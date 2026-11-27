@@ -10,7 +10,7 @@ include(CheckCXXSourceCompiles)
 
 option(GRAPHICSENGINE_BUILD_SHARED "Build GraphicsEngine as a shared runtime library." ON)
 option(GRAPHICSENGINE_BUILD_TESTS "Build GraphicsEngine contract tests." OFF)
-option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build the private GraphicsEnginePerfTests workloads (Release only, not part of ctest)." OFF)
+option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Release recommended; includes a CTest smoke when tests are enabled)." OFF)
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 
 set(CMAKE_CXX_STANDARD 17)

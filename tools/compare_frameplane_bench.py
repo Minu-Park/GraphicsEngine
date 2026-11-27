@@ -4,6 +4,8 @@ import argparse
 import glob
 import json
 import statistics
+import subprocess
+import tempfile
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -23,9 +25,14 @@ def load(patterns):
     return groups
 
 
-def value(row, path):
+def raw_value(row, path):
     for key in path.split("."):
         row = row[key]
+    return row
+
+
+def value(row, path):
+    row = raw_value(row, path)
     if not isinstance(row, (int, float)) or isinstance(row, bool):
         raise ValueError(f"{path} is not numeric")
     return row
@@ -80,16 +87,46 @@ def compare_p0(candidate, host_cpu_rows=None):
                 check(profile, path, actual <= limit, f"mean={actual:.3f} limit={limit:.3f} baseline_mean={base:g}{note}")
             except (KeyError, ValueError) as error:
                 check(profile, path, False, f"missing: {error}")
+        for path in ("commitBytes.host", "commitBytes.producer"):
+            print(f"{profile:8} {path:30} {'N/A':6} P0 commit baseline not published")
     return 1 if failures else 0
+
+
+def self_test():
+    row = {"profile": "C", "immutability_violations": 0, "copies_window": {"count": 0, "bytes": 0},
+           "totals": {"verifyFailures": 0}, "window": {"droppedNoGrant": 0},
+           "publishToReceiveNs": {"p95": 1, "p99": 1}, "cpuTimeNs": {"host": 1, "producer": 1},
+           "workingSetBytes": {"host": None, "producer": None}, "commitBytes": {"host": None, "producer": None}}
+    with tempfile.TemporaryDirectory() as directory:
+        baseline = Path(directory) / "baseline.json"
+        candidate = Path(directory) / "candidate.json"
+        baseline.write_text(json.dumps({"runs": [row]}), encoding="utf8")
+        candidate.write_text(json.dumps({"runs": [row]}), encoding="utf8")
+        command = [sys.executable, __file__, "--baseline", str(baseline), "--candidate", str(candidate)]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0 or "N/A" not in result.stdout:
+            raise ValueError("both-null self-test failed: " + result.stdout + result.stderr)
+        row["commitBytes"]["host"] = 1
+        candidate.write_text(json.dumps({"runs": [row]}), encoding="utf8")
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 1 or "commitBytes.host" not in result.stdout or "FAIL" not in result.stdout:
+            raise ValueError("one-null self-test failed: " + result.stdout + result.stderr)
+    print("self-test passed: paired null is N/A; asymmetric null fails")
+    return 0
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--baseline", nargs="+")
     parser.add_argument("--reference", choices=("p0-windows",))
-    parser.add_argument("--candidate", nargs="+", required=True)
+    parser.add_argument("--candidate", nargs="+")
+    parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--host-cpu-from", help="directory of B no-page diagnostic JSON files")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.candidate:
+        parser.error("--candidate is required")
     if bool(args.baseline) == bool(args.reference):
         parser.error("specify exactly one of --baseline or --reference")
     candidate = load(args.candidate)
@@ -140,6 +177,14 @@ def main():
         paths = ("publishToReceiveNs.p95", "publishToReceiveNs.p99", "cpuTimeNs.host", "cpuTimeNs.producer", "workingSetBytes.host", "workingSetBytes.producer", "commitBytes.host", "commitBytes.producer")
         for path in paths:
             try:
+                reference_raw = [raw_value(row, path) for row in baseline[profile]]
+                measured_raw = [raw_value(row, path) for row in rows]
+                if all(v is None for v in reference_raw + measured_raw):
+                    print(f"{profile:8} {path:30} {'N/A':6} unavailable on both sides")
+                    continue
+                if any(v is None for v in reference_raw + measured_raw):
+                    check(profile, path, False, "null availability differs or is mixed")
+                    continue
                 reference = [value(row, path) for row in baseline[profile]]
                 measured = statistics.mean(value(row, path) for row in rows)
                 if path.endswith("p95"):

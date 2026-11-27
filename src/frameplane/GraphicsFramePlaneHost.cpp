@@ -961,7 +961,6 @@ struct GraphicsFramePlaneHostSession::Impl
 
         bool shouldWake = false;
         bool committed = false;
-        std::size_t failedBackingCount = 0;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
             OutboundBatch batch;
@@ -1017,13 +1016,11 @@ struct GraphicsFramePlaneHostSession::Impl
                             && backing->installLink.isIdle()) {
                             pendingGrantScratch[k].newBacking = std::move(bIt->second);
                             installed.erase(bIt);
-                            ++failedBackingCount;
                         }
                     }
                 }
             }
         }
-        (void)failedBackingCount;
         // Destroy any rolled-back InstalledBackings outside locks.
         pendingGrantScratch.clear();
         outbox.wakeOutsideLock(shouldWake);
@@ -1532,9 +1529,6 @@ struct GraphicsFramePlaneHostSession::Impl
                 GrantRecord& rec = grantPool[i];
                 if (rec.active && !rec.published && rec.grantSequence > peerGrantsReceived) {
                     (void)shared->broker.releaseLease(rec.leaseId, rec.generation, peerId, epoch);
-                    if (rec.classIndex < classStateCount && classStates[rec.classIndex].outstanding > 0U) {
-                        --classStates[rec.classIndex].outstanding;
-                    }
                     releaseGrantRecord(&rec);
                 }
             }
