@@ -1,9 +1,9 @@
 #pragma once
 
+#include "engine/GraphicsAllocation.h"
 #include "graphics/data/GraphicsData.h"
 
-#include <optional>
-
+class GraphicsFrameBuilder;
 class QString;
 class vtkPolyData;
 
@@ -18,6 +18,10 @@ namespace VtkPolyDataGeometry
 /** @brief Recognizes PLY headers explicitly declaring point-cloud geometry. */
 [[nodiscard]] bool plyHeaderDeclaresPointCloud(const QString& filePath);
 
-[[nodiscard]] std::optional<PointCloudData> pointCloudFrom(vtkPolyData* data);
-[[nodiscard]] std::optional<SurfaceMeshData> surfaceMeshFrom(vtkPolyData* data);
+[[nodiscard]] GraphicsResult<PointCloudData> pointCloudFrom(
+    GraphicsFrameBuilder& builder,
+    vtkPolyData* data);
+[[nodiscard]] GraphicsResult<SurfaceMeshData> surfaceMeshFrom(
+    GraphicsFrameBuilder& builder,
+    vtkPolyData* data);
 }

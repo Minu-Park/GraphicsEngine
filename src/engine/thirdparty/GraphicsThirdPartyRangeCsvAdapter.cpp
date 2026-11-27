@@ -200,8 +200,9 @@ bool GraphicsThirdPartyRangeCsvAdapter::canLoad(const QString& filePath)
     return false;
 }
 
-std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
+GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     const QString& filePath,
+    GraphicsFrameBuilder& builder,
     const std::size_t maxSamples,
     QString* diagnostic)
 {
@@ -213,7 +214,7 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly))
     {
-        return std::nullopt;
+        return GraphicsFrameError::InvalidInput;
     }
 
     PartLayout layout;
@@ -222,7 +223,7 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
         || layout.width > (std::numeric_limits<int>::max)()
         || layout.height > (std::numeric_limits<int>::max)())
     {
-        return std::nullopt;
+        return GraphicsFrameError::InvalidInput;
     }
 
     const std::size_t sampleBudget = maxSamples == 0
@@ -235,12 +236,15 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     frame.height = sampling.height;
     const std::size_t sampleCount = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
-    GraphicsFrameBuilder builder;
     auto zRegionRes = builder.reserve<float>(sampleCount);
-    auto maskRegionRes = builder.reserve<std::uint8_t>(sampleCount);
-    if (!zRegionRes || !maskRegionRes)
+    if (!zRegionRes)
     {
-        return std::nullopt;
+        return zRegionRes.error();
+    }
+    auto maskRegionRes = builder.reserve<std::uint8_t>(sampleCount);
+    if (!maskRegionRes)
+    {
+        return maskRegionRes.error();
     }
     GraphicsWriteRegion<float> zRegion = std::move(zRegionRes).value();
     GraphicsWriteRegion<std::uint8_t> maskRegion = std::move(maskRegionRes).value();
@@ -273,7 +277,7 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
 
     if (!file.seek(layout.dataOffset))
     {
-        return std::nullopt;
+        return GraphicsFrameError::InvalidInput;
     }
 
     QString line;
@@ -335,7 +339,7 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
 
     if (outputRow != frame.height)
     {
-        return std::nullopt;
+        return GraphicsFrameError::InvalidInput;
     }
     frame.zValues = builder.seal(std::move(zRegion));
     frame.validMask = builder.seal(std::move(maskRegion));
@@ -363,5 +367,9 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
                           .arg(frame.height);
     }
 
-    return frame.isValid() ? std::optional<RangeFrame>(std::move(frame)) : std::nullopt;
+    if (!frame.isValid())
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    return frame;
 }

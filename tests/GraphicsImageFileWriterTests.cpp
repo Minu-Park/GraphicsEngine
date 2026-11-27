@@ -91,7 +91,8 @@ private slots:
                     reinterpret_cast<quint16*>(source.scanLine(y))[x] = quint16((y * 1280 + x) & 0xffff);
                 else source.scanLine(y)[x] = uchar((x + y * 17) & 0xff);
             }
-            const auto image = graphicsImageFromQImage(source);
+            GraphicsFrameBuilder adapterBuilder(GraphicsFrameContext::local());
+            const auto image = graphicsImageFromQImage(adapterBuilder, source).value();
             const auto original = makeGraphicsImagePreview(image, source.rect());
             QVERIFY2(original.error.isEmpty(), qPrintable(original.error));
             QCOMPARE(original.image.size(), source.size());
@@ -106,10 +107,11 @@ private slots:
             const QRect rect(13, 17, 127, 63);
             QCOMPARE(makeGraphicsImagePreview(image, rect).image, source.copy(rect));
         }
+        GraphicsFrameBuilder previewBuilder(GraphicsFrameContext::local());
         QImage wide(3001, 64, QImage::Format_Grayscale8); wide.fill(71);
-        QCOMPARE(makeGraphicsImagePreview(graphicsImageFromQImage(wide), wide.rect()).image, wide);
+        QCOMPARE(makeGraphicsImagePreview(graphicsImageFromQImage(previewBuilder, wide).value(), wide.rect()).image, wide);
         QImage oversized(4097, 4096, QImage::Format_Grayscale8); oversized.fill(0);
-        const auto rejected = makeGraphicsImagePreview(graphicsImageFromQImage(oversized), oversized.rect());
+        const auto rejected = makeGraphicsImagePreview(graphicsImageFromQImage(previewBuilder, oversized).value(), oversized.rect());
         QVERIFY(rejected.image.isNull()); QVERIFY(rejected.error.contains("64 MiB"));
     }
     void advertisedImageAliasesMatchConcreteWriters()
@@ -245,7 +247,7 @@ private slots:
         const auto nativeResult = GraphicsImageFileWriter::saveImage(image, nativePath);
         QVERIFY2(nativeResult.success, qPrintable(nativeResult.error));
         QVERIFY(nativeResult.filePath.endsWith(QStringLiteral(".tif")));
-        const auto loaded = GraphicsInputFileLoader::loadFrame(nativeResult.filePath);
+        const auto loaded = GraphicsInputFileLoader::loadFrame(nativeResult.filePath, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images().size(), std::size_t(1));
         for (int index = 0; index < 4; ++index)

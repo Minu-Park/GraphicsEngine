@@ -338,7 +338,7 @@ void GraphicsSaveCoordinatorTests::graphicsFrameRunsInWorkerWithoutRenderedConve
     QVERIFY(!reportHasStage(*report, "image.render"));
     QVERIFY(!reportHasStage(*report, "image.renderedSource"));
 
-    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path);
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     QCOMPARE(loaded.frame.ranges().size(), std::size_t(1));
     const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
@@ -372,7 +372,7 @@ void GraphicsSaveCoordinatorTests::sceneWriterRunsInWorkerWithoutRenderedConvers
     QVERIFY(reportHasStage(*report, "writer.vtk.encode"));
     QVERIFY(!reportHasStage(*report, "image.render"));
 
-    const auto loaded = GraphicsSceneFileIO::loadVti(path);
+    const auto loaded = GraphicsSceneFileIO::loadVti(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     QCOMPARE(loaded.frame.ranges().size(), std::size_t(1));
     const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;

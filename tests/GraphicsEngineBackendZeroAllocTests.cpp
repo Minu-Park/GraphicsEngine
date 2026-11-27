@@ -228,5 +228,68 @@ int main()
         assert(counter.count() == 0U);
     }
 
+    // 4. Warm already-admitted external backing borrow -> publish -> release performs zero
+    //    backend allocations (only std::make_shared<GraphicsFrameContent> allocates).
+    struct AlignedExternal
+    {
+        alignas(64) std::byte data[256]{};
+    };
+    auto externalOwner = std::make_shared<AlignedExternal>();
+    auto externalBacking = makeGraphicsExternalBacking(
+        externalOwner, externalOwner->data, sizeof(AlignedExternal), 64U).value();
+    {
+        GraphicsFrameBuilder warmup(producer.context());
+        auto span = warmup.borrow<std::uint8_t>(externalBacking, 0U, 256U).value();
+        GraphicsImage img;
+        img.pixels = std::move(span);
+        img.width = 256;
+        img.height = 1;
+        img.stride = 256;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        warmup.addImage("ext", std::move(img));
+        auto warmFrame = std::move(warmup).publish().value();
+        assert(warmFrame.isValid());
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        builder.content().images.reserve(1U);
+        ScopedAllocationCounter counter;
+        auto s1 = builder.borrow<std::uint8_t>(externalBacking, 0U, 128U).value();
+        auto s2 = builder.borrow<std::uint8_t>(externalBacking, 128U, 128U).value();
+        assert(s1.allocation() == s2.allocation());
+        assert(counter.count() == 0U);
+
+        GraphicsImage img;
+        img.pixels = std::move(s1);
+        img.width = 128;
+        img.height = 1;
+        img.stride = 128;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("ext", std::move(img));
+        assert(counter.count() == 0U);
+
+        auto frame = std::move(builder).publish().value();
+        assert(counter.count() == 1U);
+
+        // 5. Warm revise + Managed domain-validated publish over an already-admitted frame
+        //    adds zero allocations beyond std::make_shared<GraphicsFrameContent>.
+        {
+            GraphicsFrameBuilder reviser(producer.context());
+            reviser.content().images.reserve(1U);
+            reviser.revise(frame);
+            counter.reset();
+            auto revised = std::move(reviser).publish().value();
+            assert(counter.count() == 1U);
+            counter.reset();
+            revised = {};
+            assert(counter.count() == 0U);
+        }
+
+        counter.reset();
+        frame = {};
+        assert(counter.count() == 0U);
+    }
+
     return 0;
 }

@@ -12,7 +12,8 @@
  * | Write  | reserve<T>() + seal()    | none   |
  * | Copy   | copy<T>()                | one    |
  * | Move   | adopt<T>(std::vector&&)  | none   |
- * | Borrow | borrow<T>(owner, ...)    | none for Immutable, one for Mutable |
+ * | Borrow | borrow<T>(backing, ...)  | none   |
+ * | Borrow | borrow<T>(owner, ...)    | none for Immutable on Local, one for Mutable |
  *
  * The builder is neither copyable nor movable, so the write regions it grants
  * can refer to it. Destroying it without publishing releases everything it
@@ -123,11 +124,23 @@ public:
         return GraphicsSpan<T>(std::move(ref), data, count);
     }
 
-    /** Borrow: references Immutable storage through @p owner, or copies Mutable storage. */
+    /**
+     * Borrow: references Immutable storage through @p owner on Local contexts, or copies Mutable storage.
+     * Managed contexts reject span-only Immutable ownership claims with InvalidInput because a span
+     * length alone cannot attribute or deduplicate the whole backing block; use
+     * makeGraphicsExternalBacking() with borrow(const GraphicsExternalBacking&, ...) instead.
+     */
     template <typename T>
     [[nodiscard]] GraphicsResult<GraphicsSpan<T>> borrow(std::shared_ptr<const void> owner, const T* data,
                                                          const std::size_t count, const GraphicsBorrow mode)
     {
+        if (m_published) return GraphicsFrameError::InvalidInput;
+        if (mode == GraphicsBorrow::Immutable && owner && m_context->isManaged())
+        {
+            // Managed contexts reject span-only Immutable ownership claims so capacity is
+            // attributed once per GraphicsExternalBacking block rather than per span.
+            return GraphicsFrameError::InvalidInput;
+        }
         if (count == 0) return GraphicsSpan<T>();
         if (data == nullptr || reinterpret_cast<std::uintptr_t>(data) % alignof(T) != 0
             || count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
@@ -149,6 +162,46 @@ public:
             &state);
         if (!refResult) return refResult.error();
         return GraphicsSpan<T>(std::move(refResult).value(), data, count);
+    }
+
+    /** Borrow: references an immutable external backing block at @p byteOffset for @p elementCount samples. */
+    template <class T>
+    [[nodiscard]] GraphicsResult<GraphicsSpan<T>> borrow(const GraphicsExternalBacking& backing,
+                                                         const std::size_t byteOffset,
+                                                         const std::size_t elementCount)
+    {
+        static_assert(std::is_trivially_copyable_v<T>, "frame samples must be trivially copyable");
+        if (m_published || !backing) return GraphicsFrameError::InvalidInput;
+        const GraphicsAllocationRef& backingRef = backing.m_allocation;
+        if (!backingRef || !backingRef->base() || backingRef->capacity() == 0U
+            || backingRef->state() != GraphicsAllocationState::Published)
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        if (elementCount > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        const std::size_t byteExtent = elementCount * sizeof(T);
+        const std::size_t backingCapacity = backingRef->capacity();
+        if (byteOffset > backingCapacity || byteExtent > backingCapacity - byteOffset)
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        const std::byte* const ptr = backingRef->base() + byteOffset;
+        if (reinterpret_cast<std::uintptr_t>(ptr) % alignof(T) != 0U)
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        if (elementCount == 0U) return GraphicsSpan<T>();
+        if (!hasRecordedAllocation(backingRef))
+        {
+            auto admitted = m_context->admitExternal(backingRef);
+            if (!admitted) return admitted.error();
+            recordReserved(admitted.value());
+            return GraphicsSpan<T>(std::move(admitted).value(), reinterpret_cast<const T*>(ptr), elementCount);
+        }
+        return GraphicsSpan<T>(backingRef, reinterpret_cast<const T*>(ptr), elementCount);
     }
 
     /** Slices a typed immutable span out of an existing byte span in the same allocation. */
@@ -234,6 +287,13 @@ public:
         if (m_published) return GraphicsFrameError::InvalidInput;
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
         if (!m_content.isValid()) return GraphicsFrameError::InvalidInput;
+        if (m_context->isManaged() && !allSpansBelongToManagedDomain(m_content))
+        {
+            // Managed publication-domain rule: reject any frame referencing a backing that is
+            // neither admitted in this engine nor reserved by this builder (for example,
+            // foreign or Local spans brought in via revise() or content()).
+            return GraphicsFrameError::InvalidInput;
+        }
         auto published = std::make_shared<GraphicsFrameContent>(std::move(m_content));
         publishContentSpans(*published);
         m_published = true;
@@ -249,15 +309,50 @@ public:
 private:
     static constexpr std::size_t kInlineReservedCapacity = 4U;
 
+    struct SpanDomainValidator final
+    {
+        const GraphicsFrameBuilder* builder = nullptr;
+        std::uint64_t expectedDomainId = 0U;
+        bool valid = true;
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+        {
+            if (span.empty() || !valid) return;
+            const GraphicsAllocationRef& allocation = span.allocation();
+            if (!allocation || expectedDomainId == 0U || allocation->domainId() != expectedDomainId)
+            {
+                valid = false;
+                return;
+            }
+            const bool isAdmittedPublished = allocation->state() == GraphicsAllocationState::Published;
+            const bool isReservedByBuilder = builder->hasRecordedAllocation(allocation);
+            if (!isAdmittedPublished && !isReservedByBuilder)
+            {
+                valid = false;
+            }
+        }
+    };
+
     struct SpanPublisher final
     {
         template <typename T>
         void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) const noexcept
         {
             const GraphicsAllocationRef& allocation = span.allocation();
-            if (allocation) allocation.mutableGet()->publish();
+            if (allocation && allocation->state() == GraphicsAllocationState::Writable)
+            {
+                allocation.mutableGet()->publish();
+            }
         }
     };
+
+    [[nodiscard]] bool allSpansBelongToManagedDomain(const GraphicsFrameContent& content) const noexcept
+    {
+        SpanDomainValidator validator{this, m_context->domainId(), true};
+        graphics_frame_detail::forEachSpan(content, validator);
+        return validator.valid;
+    }
 
     static void publishContentSpans(const GraphicsFrameContent& content) noexcept
     {
@@ -265,12 +360,18 @@ private:
         graphics_frame_detail::forEachSpan(content, visitor);
     }
 
-    void recordReserved(const GraphicsAllocationRef& allocation)
+    [[nodiscard]] bool hasRecordedAllocation(const GraphicsAllocationRef& allocation) const noexcept
     {
         for (std::size_t i = 0; i < m_reservedInlineCount; ++i)
-            if (m_reservedInline[i].get() == allocation.get()) return;
+            if (m_reservedInline[i].get() == allocation.get()) return true;
         for (const auto& existing : m_reservedOverflow)
-            if (existing.get() == allocation.get()) return;
+            if (existing.get() == allocation.get()) return true;
+        return false;
+    }
+
+    void recordReserved(const GraphicsAllocationRef& allocation)
+    {
+        if (hasRecordedAllocation(allocation)) return;
         if (m_reservedInlineCount < kInlineReservedCapacity)
         {
             m_reservedInline[m_reservedInlineCount++] = allocation;

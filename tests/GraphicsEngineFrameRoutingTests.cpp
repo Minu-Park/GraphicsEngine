@@ -133,6 +133,19 @@ GraphicsFrame singleImageFrame(std::string id, GraphicsImage image,
     });
 }
 
+GraphicsFrame singleImageFrame(std::string id, const QImage& image,
+                               std::string displayName = {}, std::string groupId = {},
+                               std::optional<std::uint64_t> frameIndex = {},
+                               bool loadedFromFile = false)
+{
+    return buildFrame([&](GraphicsFrameBuilder& builder) {
+        builder.addImage(std::move(id), graphicsImageFromQImage(builder, image).value(),
+                         std::move(displayName), std::move(groupId));
+        if (frameIndex) builder.content().metadata.frameIndex = *frameIndex;
+        builder.content().metadata.loadedFromFile = loadedFromFile;
+    });
+}
+
 RangeFrame makeRange(GraphicsFrameBuilder& builder)
 {
     RangeFrame frame;
@@ -254,7 +267,7 @@ GraphicsFrame frameForMask(const int mask)
     QImage source(2, 2, QImage::Format_RGB888);
     source.fill(Qt::red);
     return buildFrame([&](GraphicsFrameBuilder& builder) {
-        if (hasComponent(mask, 1)) builder.addImage("image", graphicsImageFromQImage(source), "Image");
+        if (hasComponent(mask, 1)) builder.addImage("image", graphicsImageFromQImage(builder, source).value(), "Image");
         if (hasComponent(mask, 2)) builder.addRange("range", makeRange(builder), "Range");
         if (hasComponent(mask, 4)) builder.addPointCloud("point-cloud", makeCloud(builder), "Point Cloud");
         if (hasComponent(mask, 8)) builder.addSurface("surface", makeSurface(builder), "Surface");
@@ -374,7 +387,7 @@ private slots:
         engine.saveCurrentImage();
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
-        const auto loaded = GraphicsInputFileLoader::loadFrame(path);
+        const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         const auto& raw = loaded.frame.images().front().payload;
         QCOMPARE(raw.pixelFormat, image.pixelFormat);
@@ -488,7 +501,7 @@ private slots:
         engine.saveCurrentData();
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
-        const auto loaded = GraphicsSceneFileLoader::load(path);
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images().size(), std::size_t(1));
         const GraphicsImage& saved = loaded.frame.images().front().payload;
@@ -948,7 +961,7 @@ private slots:
             {
                 QImage other(16, 16, QImage::Format_RGB888);
                 other.fill(Qt::blue);
-                engine.setFrame(singleImageFrame("other", graphicsImageFromQImage(other)));
+                engine.setFrame(singleImageFrame("other", other));
             }
             else
             {
@@ -979,7 +992,7 @@ private slots:
         changeScene();
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
-        const auto loaded = GraphicsSceneFileLoader::load(path);
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images().size(), std::size_t(1));
         const GraphicsImage& saved = loaded.frame.images().front().payload;
@@ -2135,7 +2148,7 @@ private slots:
 
         QImage image(2, 2, QImage::Format_Grayscale8);
         image.fill(0);
-        engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(image), "Image", {}, {}, true));
+        engine.setFrame(singleImageFrame("image", image, "Image", {}, {}, true));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(view->currentPolyData());
         checkAxes();
@@ -2339,7 +2352,7 @@ private slots:
         GraphicsViewer engine;
         QImage pixels(2, 2, QImage::Format_Grayscale8);
         pixels.fill(42);
-        engine.setFrame(singleImageFrame("image.clear", graphicsImageFromQImage(pixels)));
+        engine.setFrame(singleImageFrame("image.clear", pixels));
         QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.clear"));
         engine.clearData();
         QVERIFY(engine.activeFrameResource().isEmpty());
@@ -2488,7 +2501,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPaire
     {
         QImage pixels(32, 32, QImage::Format_Grayscale8);
         pixels.fill(value);
-        return singleImageFrame("image", graphicsImageFromQImage(pixels));
+        return singleImageFrame("image", pixels);
     };
     engine.setFrame(frame(10));
     AnalysisRequest request;
@@ -2557,7 +2570,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     {
         QImage image(128, 128, QImage::Format_Grayscale8);
         image.fill(value);
-        return singleImageFrame("image", graphicsImageFromQImage(image), {}, {},
+        return singleImageFrame("image", image, {}, {},
                                 static_cast<std::uint64_t>(value));
     };
     engine.setFrame(frame(10));
@@ -2707,7 +2720,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     {
         QImage image(side, side, QImage::Format_Grayscale8);
         image.fill(value);
-        return singleImageFrame("image", graphicsImageFromQImage(image), {}, {},
+        return singleImageFrame("image", image, {}, {},
                                 static_cast<std::uint64_t>(value));
     };
     engine.setFrame(frame(128, 10));
@@ -2795,7 +2808,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
     engine.show();
     QImage pixels(32, 32, QImage::Format_Grayscale8);
     pixels.fill(10);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels)));
+    engine.setFrame(singleImageFrame("image", pixels));
     AnalysisRequest request;
     request.mode = AnalysisMode::Histogram;
     request.region.shape = AnalysisRegionShape::Rectangle;
@@ -2809,7 +2822,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
     {
         pixels.fill(99);
         GraphicsPresentationFrame input;
-        input.payload = singleImageFrame("image", graphicsImageFromQImage(pixels), {}, {}, 99U);
+        input.payload = singleImageFrame("image", pixels, {}, {}, 99U);
         return input;
     };
     // Occupy the only worker deterministically: the engine must keep the old paired display.
@@ -2858,7 +2871,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
     pixels.fill(10);
     auto* closing = new GraphicsViewer;
     closing->show();
-    closing->setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels)));
+    closing->setFrame(singleImageFrame("image", pixels));
     closing->showAnalysisFromRequest(request);
     QTRY_COMPARE(closing->m_liveAnalysisBindings.size(), 1);
     closing->handleLivePlotModeRequested(closing->m_liveAnalysisBindings.front().plot, true);
@@ -2889,7 +2902,7 @@ void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesReten
     engine->show();
     QImage pixels(32, 32, QImage::Format_Grayscale8);
     pixels.fill(10);
-    const GraphicsFrame root = singleImageFrame("image", graphicsImageFromQImage(pixels));
+    const GraphicsFrame root = singleImageFrame("image", pixels);
     engine->setFrame(root);
     AnalysisRequest request;
     request.mode = AnalysisMode::Histogram;
@@ -2928,7 +2941,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
     {
         QImage pixels(32, 32, QImage::Format_Grayscale8);
         pixels.fill(value);
-        return singleImageFrame("image", graphicsImageFromQImage(pixels));
+        return singleImageFrame("image", pixels);
     };
     QVERIFY(engine.setSourceFrame("a", "A", frame(10)));
     QVERIFY(engine.setSourceFrame("b", "B", frame(20)));
@@ -3008,7 +3021,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndepende
     const auto image = [](int value) {
         QImage pixels(32, 32, QImage::Format_Grayscale8);
         pixels.fill(value);
-        return singleImageFrame("image", graphicsImageFromQImage(pixels));
+        return singleImageFrame("image", pixels);
     };
     const GraphicsFrame mixed = buildFrame([&](GraphicsFrameBuilder& builder) {
         builder.revise(image(20));
@@ -3064,11 +3077,11 @@ void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChang
     QVERIFY(backend != nullptr);
     QImage pixels(4, 4, QImage::Format_Grayscale8);
     pixels.fill(11);
-    const GraphicsFrame frame11 = singleImageFrame("image", graphicsImageFromQImage(pixels), "Image");
+    const GraphicsFrame frame11 = singleImageFrame("image", pixels, "Image");
     engine.setFrame(frame11);
     QSignalSpy applied(backend, &MultiSourceImageBackend::activeImagePresented);
     pixels.fill(22);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels), "Image"));
+    engine.setFrame(singleImageFrame("image", pixels, "Image"));
     QCOMPARE(applied.size(), 0);
     auto options = engine.displayOptions();
     QVERIFY(options.limitToMonitorRefresh);
@@ -3078,12 +3091,12 @@ void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChang
     QVERIFY(limiter != nullptr && !limiter->isChecked());
     QCOMPARE(applied.size(), 1); // The already pending payload is flushed now.
     pixels.fill(33);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels), "Image"));
+    engine.setFrame(singleImageFrame("image", pixels, "Image"));
     QCOMPARE(applied.size(), 2); // No event-loop turn or pacing timer is required.
     limiter->setChecked(true);
     QVERIFY(engine.displayOptions().limitToMonitorRefresh);
     pixels.fill(44);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels), "Image"));
+    engine.setFrame(singleImageFrame("image", pixels, "Image"));
     QCOMPARE(applied.size(), 2);
     QTRY_COMPARE(applied.size(), 3);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(4)); // GUI setFrame calls count as ingress input.
@@ -3102,7 +3115,7 @@ void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSetting
     GraphicsPresentationFrame frame;
     QImage pixels(4, 4, QImage::Format_Grayscale8);
     pixels.fill(17);
-    frame.payload = singleImageFrame("image", graphicsImageFromQImage(pixels));
+    frame.payload = singleImageFrame("image", pixels);
     QVERIFY(engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered));
     QTRY_COMPARE(input->text(), QStringLiteral("1"));
     QCOMPARE(applied->text(), QStringLiteral("1"));
@@ -3198,7 +3211,7 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
     // changing sources/layout (early-return rebuild must re-sync visibility).
     QImage pixels(32, 32, QImage::Format_RGB888);
     pixels.fill(Qt::cyan);
-    const GraphicsFrame frame = singleImageFrame("image", graphicsImageFromQImage(pixels));
+    const GraphicsFrame frame = singleImageFrame("image", pixels);
     QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
     QVERIFY(engine.setSourceFrame("a", "A", frame));
     QVERIFY(engine.setSourceFrame("b", "B", frame));
@@ -3214,7 +3227,7 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
     // and must not re-show controls while viewport-only suppression is active.
     QImage nextPixels(32, 32, QImage::Format_RGB888);
     nextPixels.fill(Qt::magenta);
-    const GraphicsFrame nextFrame = singleImageFrame("image", graphicsImageFromQImage(nextPixels));
+    const GraphicsFrame nextFrame = singleImageFrame("image", nextPixels);
     QVERIFY(engine.setSourceFrame("a", "A", nextFrame));
     QVERIFY(engine.setSourceFrame("b", "B", nextFrame));
     QApplication::processEvents();
@@ -3262,7 +3275,7 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
     };
     QImage rgb(4, 4, QImage::Format_RGB888);
     rgb.fill(Qt::red);
-    const GraphicsFrame rgbFrame = singleImageFrame("image", graphicsImageFromQImage(rgb));
+    const GraphicsFrame rgbFrame = singleImageFrame("image", rgb);
     engine.setFrame(rgbFrame);
     checkModes(false);
     QCOMPARE(label->text(), QStringLiteral("Image"));
@@ -3275,7 +3288,7 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QImage scalar(4, 4, QImage::Format_Grayscale16);
     scalar.fill(31);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(scalar)));
+    engine.setFrame(singleImageFrame("image", scalar));
     checkModes(true);
     if (!captureDir.isEmpty())
     {
@@ -3287,11 +3300,11 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
     checkModes(false);
     QImage tiny(1, 1, QImage::Format_Grayscale16);
     tiny.fill(1);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(tiny)));
+    engine.setFrame(singleImageFrame("image", tiny));
     checkModes(false);
     QImage large(2049, 2048, QImage::Format_Grayscale8);
     large.fill(1);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(large)));
+    engine.setFrame(singleImageFrame("image", large));
     checkModes(true);
     engine.clearData();
     QVERIFY(button->isHidden());
@@ -3504,8 +3517,8 @@ void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
     QImage pixels(4, 4, QImage::Format_Grayscale16);
     pixels.fill(0x1234);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameBuilder& builder) {
-        builder.addImage("a", graphicsImageFromQImage(pixels), "A");
-        builder.addImage("b", graphicsImageFromQImage(pixels), "B");
+        builder.addImage("a", graphicsImageFromQImage(builder, pixels).value(), "A");
+        builder.addImage("b", graphicsImageFromQImage(builder, pixels).value(), "B");
     });
     engine.setFrame(frame);
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
@@ -3551,9 +3564,9 @@ void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(Qt::red);
         return buildFrame([&](GraphicsFrameBuilder& builder) {
-            builder.addImage("image.a", graphicsImageFromQImage(image), "A", "camera")
-                .addImage("image.b", graphicsImageFromQImage(image), "B", "camera")
-                .addImage("image.c", graphicsImageFromQImage(image), "C", "camera")
+            builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "A", "camera")
+                .addImage("image.b", graphicsImageFromQImage(builder, image).value(), "B", "camera")
+                .addImage("image.c", graphicsImageFromQImage(builder, image).value(), "C", "camera")
                 .addRange("range", makeRange(builder), "Range", "camera");
         });
     };
@@ -3891,7 +3904,7 @@ void GraphicsEngineFrameRoutingTests::guiOrderedWaitsForStrictPaint()
     {
         QImage pixels(32, 32, QImage::Format_Grayscale8);
         pixels.fill(static_cast<int>(index));
-        return singleImageFrame("image", graphicsImageFromQImage(pixels), {}, {}, index);
+        return singleImageFrame("image", pixels, {}, {}, index);
     };
     engine.setFrame(frame(0));
     QTest::qWait(50);
@@ -3996,7 +4009,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
     {
         QImage pixels(32, 32, QImage::Format_Grayscale8);
         pixels.fill(static_cast<int>(index));
-        return singleImageFrame("image", graphicsImageFromQImage(pixels), {}, {}, index);
+        return singleImageFrame("image", pixels, {}, {}, index);
     };
     engine->setFrame(frame(0));
     QTest::qWait(50);
@@ -4277,7 +4290,7 @@ void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
     {
         QImage pixels(32, 32, QImage::Format_Grayscale8);
         pixels.fill(static_cast<int>(index));
-        return singleImageFrame("image", graphicsImageFromQImage(pixels), {}, {}, index);
+        return singleImageFrame("image", pixels, {}, {}, index);
     };
     engine.setFrame(frame(1));
     AnalysisRequest request;
@@ -5169,7 +5182,7 @@ void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfter
     GraphicsViewer engine;
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(image), "Image"));
+    engine.setFrame(singleImageFrame("image", image, "Image"));
     QVERIFY(!engine.m_viewRateSamples.isEmpty());
     const auto source = engine.m_viewRateSamples.begin().key();
     const auto now = engine.m_frameRateTimer.elapsed();
@@ -5192,7 +5205,7 @@ void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfter
     QVERIFY(namedEngine.setSources({
         {0U, "first", "First"},
         {1U, "second", "Second"}}));
-    const GraphicsFrame namedFrame = singleImageFrame("image", graphicsImageFromQImage(image), "Image");
+    const GraphicsFrame namedFrame = singleImageFrame("image", image, "Image");
     QVERIFY(namedEngine.setPreviewSourceFrame(
         QStringLiteral("first"), QStringLiteral("First"), namedFrame));
     QVERIFY(namedEngine.m_viewRateSamples.contains(QStringLiteral("first")));
@@ -5228,7 +5241,7 @@ void GraphicsEngineFrameRoutingTests::selectsImageModeForImageOnlyFrame()
     source.fill(Qt::red);
 
     GraphicsViewer engine;
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(source), "Image"));
+    engine.setFrame(singleImageFrame("image", source, "Image"));
 
     QVERIFY(engine.currentFrame().hasImage());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
@@ -5299,7 +5312,7 @@ void GraphicsEngineFrameRoutingTests::preservesAllFrameAssets()
     QImage source(2, 2, QImage::Format_RGB888);
     source.fill(Qt::red);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameBuilder& builder) {
-        builder.addImage("image", graphicsImageFromQImage(source), "Image")
+        builder.addImage("image", graphicsImageFromQImage(builder, source).value(), "Image")
             .addRange("range", makeRange(builder), "Range")
             .addPointCloud("point-cloud", makeCloud(builder), "Point Cloud")
             .addSurface("surface", makeSurface(builder), "Surface");
@@ -5319,9 +5332,9 @@ void GraphicsEngineFrameRoutingTests::selectsStrictResourceCohorts()
     imageA.fill(Qt::red);
     imageB.fill(Qt::blue);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameBuilder& builder) {
-        builder.addImage("image.a", graphicsImageFromQImage(imageA), "Image A", "a")
+        builder.addImage("image.a", graphicsImageFromQImage(builder, imageA).value(), "Image A", "a")
             .addRange("range.a", makeRange(builder), "Range A", "a")
-            .addImage("image.b", graphicsImageFromQImage(imageB), "Image B", "b")
+            .addImage("image.b", graphicsImageFromQImage(builder, imageB).value(), "Image B", "b")
             .addRange("range.b", makeRange(builder), "Range B", "b");
     });
 
@@ -5344,7 +5357,7 @@ void GraphicsEngineFrameRoutingTests::excludesResourcesFromOtherGroups()
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameBuilder& builder) {
-        builder.addImage("image.a", graphicsImageFromQImage(image), "Image A", "a")
+        builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "Image A", "a")
             .addRange("range.b", makeRange(builder), "Range B", "b");
     });
 
@@ -5421,8 +5434,8 @@ void GraphicsEngineFrameRoutingTests::reusesSourceBackendsAcrossFrameRevisions()
         first.fill(Qt::red);
         second.fill(Qt::blue);
         return buildFrame([&](GraphicsFrameBuilder& builder) {
-            builder.addImage("image.a", graphicsImageFromQImage(first), "Image A", "a")
-                .addImage("image.b", graphicsImageFromQImage(second), "Image B", "b");
+            builder.addImage("image.a", graphicsImageFromQImage(builder, first).value(), "Image A", "a")
+                .addImage("image.b", graphicsImageFromQImage(builder, second).value(), "Image B", "b");
         });
     };
     const auto sourcePage = [](GraphicsViewer& engine, const QString& id) -> QWidget*
@@ -5455,7 +5468,7 @@ void GraphicsEngineFrameRoutingTests::defaultsMultipleSourcesToTabsAndPreservesG
                 QImage image(2, 2, QImage::Format_RGB888);
                 image.fill(QColor::fromHsv(index * 80, 255, 255));
                 const std::string id = "image." + std::to_string(index);
-                builder.addImage(id, graphicsImageFromQImage(image), id);
+                builder.addImage(id, graphicsImageFromQImage(builder, image).value(), id);
             }
         });
     };
@@ -5481,8 +5494,8 @@ void GraphicsEngineFrameRoutingTests::advancesInactiveSourceGenerations()
         first.fill(Qt::red);
         second.fill(Qt::blue);
         return buildFrame([&](GraphicsFrameBuilder& builder) {
-            builder.addImage("image.a", graphicsImageFromQImage(first), "Image A", "a")
-                .addImage("image.b", graphicsImageFromQImage(second), "Image B", "b");
+            builder.addImage("image.a", graphicsImageFromQImage(builder, first).value(), "Image A", "a")
+                .addImage("image.b", graphicsImageFromQImage(builder, second).value(), "Image B", "b");
         });
     };
 
@@ -5501,7 +5514,7 @@ void GraphicsEngineFrameRoutingTests::emitsDisplayModeChangesForSourceSelection(
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameBuilder& builder) {
-        builder.addImage("image", graphicsImageFromQImage(image), "Image", "image")
+        builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image", "image")
             .addRange("range", makeRange(builder), "Range", "range");
     });
 
@@ -5523,7 +5536,7 @@ void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()
     {
         QImage image(64, 48, QImage::Format_RGB888);
         image.fill(QColor::fromHsv(seed % 360, 200, 200));
-        return singleImageFrame("dma.0", graphicsImageFromQImage(image), "DMA 0", "dma.0",
+        return singleImageFrame("dma.0", image, "DMA 0", "dma.0",
                                 static_cast<std::uint64_t>(seed) + 1U);
     };
 
@@ -5576,7 +5589,7 @@ void GraphicsEngineFrameRoutingTests::fallbackUsesFirstAvailableComponent()
     engine.setFrame(frameForMask(15));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
 
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(source), "Image"));
+    engine.setFrame(singleImageFrame("image", source, "Image"));
 
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QVERIFY(engine.currentFrame().hasImage());
@@ -5778,7 +5791,7 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
         const std::uint64_t previousGeneration = engine.measurementGeneration(sourceId);
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(QColor::fromHsv(index * 80, 255, 255));
-        const GraphicsFrame frame = singleImageFrame("image", graphicsImageFromQImage(image), "Image");
+        const GraphicsFrame frame = singleImageFrame("image", image, "Image");
         QVERIFY(engine.setPreviewSourceFrame(
             sourceId,
             QStringLiteral("Input %1").arg(index + 1),
@@ -5858,7 +5871,7 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
     GraphicsPresentationFrame unknown;
-    unknown.payload = singleImageFrame("image", graphicsImageFromQImage(image), "Image");
+    unknown.payload = singleImageFrame("image", image, "Image");
     unknown.sourceId = "dma.1";
     QVERIFY(!engine.submitPresentation(std::move(unknown), GraphicsPresentationPolicy::LatestOnly));
 }
@@ -5874,7 +5887,7 @@ void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(sequence % 2U == 0U ? Qt::red : Qt::blue);
         GraphicsPresentationFrame presentation;
-        presentation.payload = singleImageFrame("image", graphicsImageFromQImage(image), "Image", {}, sequence);
+        presentation.payload = singleImageFrame("image", image, "Image", {}, sequence);
         presentation.sourceId = sourceId;
         return engine.submitPresentation(std::move(presentation), GraphicsPresentationPolicy::LatestOnly);
     };
@@ -6140,7 +6153,7 @@ void GraphicsEngineFrameRoutingTests::analysisResultRetainsSnapshotAfterReplacem
     GraphicsViewer engine;
     QImage pixels(4, 4, QImage::Format_Grayscale8);
     pixels.fill(12);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels)));
+    engine.setFrame(singleImageFrame("image", pixels));
     AnalysisRequest request;
     request.mode = AnalysisMode::Measure;
     request.region.shape = AnalysisRegionShape::Rectangle;
@@ -6157,7 +6170,7 @@ void GraphicsEngineFrameRoutingTests::analysisResultRetainsSnapshotAfterReplacem
     const auto dataset = result->dataset;
     const auto counts = result->sampleCounts;
     pixels.fill(99);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels)));
+    engine.setFrame(singleImageFrame("image", pixels));
     engine.clearData();
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
     QCOMPARE(result->resultId, id);
@@ -6188,7 +6201,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
     const auto frame = [](int value) {
         QImage pixels(8, 8, QImage::Format_RGB888);
         pixels.fill(QColor(value, value + 1, value + 2));
-        return singleImageFrame("image", graphicsImageFromQImage(pixels));
+        return singleImageFrame("image", pixels);
     };
     engine.setFrame(frame(10));
     QVector<AnalysisResultPtr> results;
@@ -6307,7 +6320,7 @@ void GraphicsEngineFrameRoutingTests::measureTableLifecycleRemovesBindings()
 {
     GraphicsViewer engine;
     QImage pixels(8, 8, QImage::Format_Grayscale8); pixels.fill(10);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels)));
+    engine.setFrame(singleImageFrame("image", pixels));
     AnalysisRequest request;
     request.mode = AnalysisMode::Measure;
     request.region.shape = AnalysisRegionShape::Rectangle;
@@ -6348,7 +6361,7 @@ void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometr
     {
         QImage pixels(width, height, QImage::Format_Grayscale8);
         pixels.fill(static_cast<uchar>(value));
-        return singleImageFrame("image", graphicsImageFromQImage(pixels), "Image");
+        return singleImageFrame("image", pixels, "Image");
     };
     engine.setFrame(imageFrame(4, 4, 10));
 
@@ -6415,7 +6428,7 @@ void GraphicsEngineFrameRoutingTests::publicLiveBindingsRejectSourceRoiAndFieldI
 {
     GraphicsViewer engine;
     QImage pixels(8, 8, QImage::Format_Grayscale8); pixels.fill(10);
-    engine.setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels)));
+    engine.setFrame(singleImageFrame("image", pixels));
     AnalysisRegion geometry; geometry.shape = AnalysisRegionShape::Rectangle;
     geometry.center = QPointF(3.5, 3.5); geometry.width = geometry.height = 4;
     const auto roi = engine.createRoi("image", geometry); QCOMPARE(roi.error, RoiError::None); QVERIFY(roi.record);
@@ -6518,7 +6531,7 @@ void GraphicsEngineFrameRoutingTests::destroyingEngineWithLivePlotsAndMeasureRow
     engine->show();
     QImage pixels(4, 4, QImage::Format_Grayscale8);
     pixels.fill(37);
-    engine->setFrame(singleImageFrame("image", graphicsImageFromQImage(pixels), "Image"));
+    engine->setFrame(singleImageFrame("image", pixels, "Image"));
 
     AnalysisRequest histogram;
     histogram.mode = AnalysisMode::Histogram;
@@ -6657,7 +6670,7 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     GraphicsFrame frame;
     const QString file=qEnvironmentVariable("GRAPHICSENGINE_TEST_TIFF");
     if(!file.isEmpty()) {
-        const auto loaded=GraphicsInputFileLoader::loadFrame(file);
+        const auto loaded=GraphicsInputFileLoader::loadFrame(file, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic)); frame=loaded.frame;
     } else {
         frame = buildFrame([](GraphicsFrameBuilder& builder) {
@@ -6714,7 +6727,7 @@ void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildO
     GraphicsViewer engine;
     const auto makeFrame = [] {
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(10);
-        return singleImageFrame("image", graphicsImageFromQImage(pixels));
+        return singleImageFrame("image", pixels);
     };
     engine.setFrame(makeFrame());
     bool cameraReady = false;
@@ -6752,7 +6765,7 @@ void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCade
     QVERIFY(engine.setSources({{0U, "camera", "Camera"}}));
     const auto makeFrame = [](int value) {
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(value);
-        return singleImageFrame("image", graphicsImageFromQImage(pixels));
+        return singleImageFrame("image", pixels);
     };
     QVERIFY(engine.setSourceFrame("camera", "Camera", makeFrame(10)));
     bool pending2DCompleted = false;
@@ -6808,7 +6821,7 @@ void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameR
     const auto imageFrame = [](int value, bool color = false) {
         QImage pixels(4, 3, color ? QImage::Format_RGB888 : QImage::Format_Grayscale8);
         pixels.fill(QColor(value, value, value));
-        return singleImageFrame("local-image", graphicsImageFromQImage(pixels), "Image");
+        return singleImageFrame("local-image", pixels, "Image");
     };
     QVERIFY(engine.setSourceFrame("a", "A", imageFrame(10)));
     QVERIFY(engine.setSourceFrame("b", "B", imageFrame(20)));
@@ -6961,7 +6974,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     GraphicsFrame frame;
     const QString file = qEnvironmentVariable("GRAPHICSENGINE_TEST_TIFF");
     if (!file.isEmpty()) {
-        const auto loaded = GraphicsInputFileLoader::loadFrame(file);
+        const auto loaded = GraphicsInputFileLoader::loadFrame(file, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic)); frame = loaded.frame;
     } else {
         frame = buildFrame([](GraphicsFrameBuilder& builder) {
@@ -7038,7 +7051,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     QCOMPARE(engine.m_activeFrameResourceId,QString("image.1"));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QImage image(2,2,QImage::Format_RGB888); image.fill(Qt::red);
-    engine.setFrame(singleImageFrame("image.1",graphicsImageFromQImage(image),"RGB","stack"));
+    engine.setFrame(singleImageFrame("image.1",image,"RGB","stack"));
     QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Image2D);
     QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
 }

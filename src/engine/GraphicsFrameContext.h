@@ -15,46 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <utility>
-
-/** Typed reason a frame transaction step failed. */
-enum class GraphicsFrameError : std::uint8_t
-{
-    None,
-    /** Size, alignment, layout or resource relationships are invalid. */
-    InvalidInput,
-    /** The request exceeds a context or producer budget. */
-    Capacity,
-    /** The allocator refused the request or returned an unusable slice. */
-    Allocation,
-    /** The managed backend is gone. */
-    Disconnected,
-    /** A managed grant was reclaimed before use. */
-    StaleGeneration,
-    /** publish() was called while a write region was still open. */
-    UnsealedWrite
-};
-
-/** Minimal C++17 result: a value or a GraphicsFrameError, never both. */
-template <typename T>
-class GraphicsResult final
-{
-public:
-    GraphicsResult(T value) : m_value(std::move(value)) {}
-    GraphicsResult(const GraphicsFrameError error) noexcept : m_error(error) {}
-
-    [[nodiscard]] bool hasValue() const noexcept { return m_value.has_value(); }
-    explicit operator bool() const noexcept { return hasValue(); }
-    [[nodiscard]] GraphicsFrameError error() const noexcept { return m_error; }
-    [[nodiscard]] T& value() & { return *m_value; }
-    [[nodiscard]] const T& value() const& { return *m_value; }
-    [[nodiscard]] T&& value() && { return std::move(*m_value); }
-
-private:
-    std::optional<T> m_value;
-    GraphicsFrameError m_error = GraphicsFrameError::None;
-};
 
 struct GraphicsAllocationSlice
 {
@@ -90,6 +51,33 @@ public:
         if (allocation == nullptr) return GraphicsFrameError::Allocation;
         return GraphicsAllocationRef::adoptNew(allocation);
     }
+
+    /**
+     * Admits an existing Published external allocation into this context's domain.
+     * Local contexts return @p allocation directly; Managed contexts bind and charge it once.
+     */
+    [[nodiscard]] virtual GraphicsResult<GraphicsAllocationRef> admitExternal(
+        const GraphicsAllocationRef& allocation) noexcept
+    {
+        if (!allocation || !allocation->base() || allocation->capacity() == 0U
+            || allocation->state() != GraphicsAllocationState::Published
+            || (allocation->origin() != GraphicsAllocationOrigin::Adopted
+                && allocation->origin() != GraphicsAllocationOrigin::Borrowed))
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        return allocation;
+    }
+
+    [[nodiscard]] virtual bool isManaged() const noexcept { return false; }
+    [[nodiscard]] virtual std::uint64_t domainId() const noexcept { return 0U; }
+
+protected:
+    [[nodiscard]] static bool tryInstallAdmission(const GraphicsAllocationRef& allocation,
+                                                  GraphicsAllocationAdmission* const admission) noexcept
+    {
+        return allocation && allocation.mutableGet()->tryInstallAdmission(admission);
+    }
 };
 
 class GraphicsFrameContext final
@@ -120,6 +108,23 @@ public:
     {
         if (!m_allocator) return GraphicsFrameError::Disconnected;
         return m_allocator->admitExternal(origin, bytes, factory, state);
+    }
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
+        const GraphicsAllocationRef& allocation) const noexcept
+    {
+        if (!m_allocator) return GraphicsFrameError::Disconnected;
+        return m_allocator->admitExternal(allocation);
+    }
+
+    [[nodiscard]] bool isManaged() const noexcept
+    {
+        return m_allocator && m_allocator->isManaged();
+    }
+
+    [[nodiscard]] std::uint64_t domainId() const noexcept
+    {
+        return m_allocator ? m_allocator->domainId() : 0U;
     }
 
 private:

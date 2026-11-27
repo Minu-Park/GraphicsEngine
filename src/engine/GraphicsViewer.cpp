@@ -817,8 +817,8 @@ void GraphicsViewer::loadFileInternal(const QString& filePath, const bool offerR
         FileLoadResult result;
         result.kind = FileLoadKind::Frame;
         result.frameResult = imageFile
-            ? GraphicsInputFileLoader::loadFrame(filePath)
-            : GraphicsSceneFileLoader::load(filePath);
+            ? GraphicsInputFileLoader::loadFrame(filePath, GraphicsFrameContext::local())
+            : GraphicsSceneFileLoader::load(filePath, GraphicsFrameContext::local());
         return result;
     }));
 }

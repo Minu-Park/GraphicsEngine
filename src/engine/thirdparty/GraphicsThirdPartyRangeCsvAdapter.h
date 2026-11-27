@@ -8,12 +8,13 @@
  * public rendering API stays sensor-independent.
  */
 
+#include "engine/GraphicsAllocation.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <cstddef>
 #include <QString>
 
-#include <optional>
+class GraphicsFrameBuilder;
 
 class GraphicsThirdPartyRangeCsvAdapter final
 {
@@ -21,8 +22,9 @@ public:
     static constexpr std::size_t DefaultMaxSamples = 2'000'000U;
 
     [[nodiscard]] static bool canLoad(const QString& filePath);
-    [[nodiscard]] static std::optional<RangeFrame> load(
+    [[nodiscard]] static GraphicsResult<RangeFrame> load(
         const QString& filePath,
+        GraphicsFrameBuilder& builder,
         std::size_t maxSamples = DefaultMaxSamples,
         QString* diagnostic = nullptr);
 };

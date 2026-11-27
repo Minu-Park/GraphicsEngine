@@ -235,7 +235,7 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
     const auto result = GraphicsSaveFormatPlan::execute(request);
     QVERIFY2(result.success, qPrintable(result.error));
     QCOMPARE(result.filePath, directory.filePath(QStringLiteral("scene.") + extension));
-    const auto loaded = GraphicsSceneFileLoader::load(result.filePath);
+    const auto loaded = GraphicsSceneFileLoader::load(result.filePath, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     if (extension == QStringLiteral("gfd"))
     {
