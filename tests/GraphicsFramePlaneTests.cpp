@@ -456,6 +456,8 @@ private slots:
     void noAllocFreedNotification();
     void noAllocDuplicateCheck();
     void noAllocViewsScratch();
+    void noAllocDuplicateCheckMultiLease();
+    void noAllocViewsScratchMultiLease();
     void noAllocRoster();
     void noAllocReaderSlot();
 #endif
@@ -658,6 +660,75 @@ void GraphicsFramePlaneTests::pendingCreditRequestsCoalesceByClass()
     QCOMPARE(largeRequests.load(), 1U);
     QCOMPARE(otherRequests.load(), 0U);
     QCOMPARE(peer.acc.session->stats().creditRequests, std::uint64_t{2});
+}
+
+void runMultiLeaseAllocationProbe(const GraphicsFramePlaneTestProbe::Path path)
+{
+    selectedFramePlaneProbe.store(-1);
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-multi-lease-probe", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver hostObserver;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    ReaderObserver readerObserver;
+    QString err;
+    auto readerInvitation = host.createReaderInvitation(300U, &err);
+    QVERIFY2(readerInvitation != nullptr, qPrintable(err));
+    auto reader = connectPeer(host, *readerInvitation, GraphicsPeerRole::Reader, readerObserver.options());
+    QVERIFY(reader.acc && reader.conn);
+
+    constexpr std::size_t kSlots = 3U;
+    constexpr std::size_t kBytes = 4096U;
+    constexpr int kWarmupFrames = 6;
+    constexpr int kMeasuredFrames = 12;
+    auto producerInvitation = host.createProducerInvitation(100U, producer, {{kBytes, 64U, kSlots}}, &err);
+    QVERIFY2(producerInvitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *producerInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+
+    for (int index = 0; index < kWarmupFrames; ++index) {
+        QVERIFY2(publishWhenCredited(session, static_cast<std::uint8_t>(index + 1U), kBytes),
+                 qPrintable(QString("multi-lease warm-up frame %1").arg(index)));
+    }
+    QVERIFY(waitUntil([&] {
+        return hostObserver.frameCount() == kWarmupFrames && readerObserver.frameCount() == kWarmupFrames;
+    }));
+
+    framePlaneProbeCalls.store(0U);
+    framePlaneProbeAllocations.store(0U);
+    selectedFramePlaneProbe.store(static_cast<int>(path));
+    const auto resetProbe = qScopeGuard([] { selectedFramePlaneProbe.store(-1); });
+    for (int index = 0; index < kMeasuredFrames; ++index) {
+        GraphicsFrame frame;
+        QVERIFY2(waitUntil([&] {
+                     frame = makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(index + 17U), kBytes, 3U);
+                     return frame.isValid();
+                 }),
+                 qPrintable(QString("multi-lease measured frame %1").arg(index)));
+        QCOMPARE(frame.images().size(), std::size_t{3U});
+        QCOMPARE(session.publish(frame), GraphicsPublishResult::Sent);
+    }
+    QVERIFY(waitUntil([&] {
+        return hostObserver.frameCount() == kWarmupFrames + kMeasuredFrames
+            && readerObserver.frameCount() == kWarmupFrames + kMeasuredFrames;
+    }));
+    selectedFramePlaneProbe.store(-1);
+    QVERIFY(framePlaneProbeCalls.load() > 1U);
+    QCOMPARE(framePlaneProbeAllocations.load(), std::size_t{0});
+}
+
+void GraphicsFramePlaneTests::noAllocDuplicateCheckMultiLease()
+{
+    runMultiLeaseAllocationProbe(GraphicsFramePlaneTestProbe::Path::Duplicate);
+}
+
+void GraphicsFramePlaneTests::noAllocViewsScratchMultiLease()
+{
+    runMultiLeaseAllocationProbe(GraphicsFramePlaneTestProbe::Path::Views);
 }
 
 #define RUN_PROBE_TEST(name, path, scenario) \
