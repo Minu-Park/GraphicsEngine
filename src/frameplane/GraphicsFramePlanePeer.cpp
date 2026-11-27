@@ -450,7 +450,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::atomic<bool> localClose{false};
 
     // Lock order: publishMutex -> classStateMutex -> leaseIndexMutex -> outbox.mutex().
-    // Never hold installMutex inside outbox.mutex(). creditWaitMutex is always a leaf lock.
+    // Never hold installMutex inside outbox.mutex(). waitForCredit() takes
+    // creditWaitMutex -> classStateMutex -> wallet mutex, so notifyWaiters() must be called
+    // with no other peer lock held.
     Outbox outbox;
     OutboundLink goodbyeLink;
     bool goodbyeQueued = false;

@@ -2744,6 +2744,13 @@ void GraphicsFramePlaneTests::publishBatchAtomicAndBadLeaseRejection()
 
     // Empty / oversized batch rejected upfront.
     QCOMPARE(session.publishBatch(Span<const GraphicsFrame* const>{}), GraphicsPublishResult::InvalidBatch);
+    {
+        GraphicsFrame f = makeFilledImageFrame(*session.context(), 0x5AU);
+        const std::vector<const GraphicsFrame*> oversized(GraphicsFrameWire::kMaxFrames + 1U, &f);
+        QCOMPARE(session.publishBatch(Span<const GraphicsFrame* const>(oversized.data(), oversized.size())),
+                 GraphicsPublishResult::InvalidBatch);
+    }
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 4U; }));
 
     const std::array<std::uint8_t, 4U> routeTag{0x11U, 0x22U, 0x33U, 0x44U};
     {
@@ -2780,8 +2787,6 @@ void GraphicsFramePlaneTests::publishBatchAtomicAndBadLeaseRejection()
         GraphicsSubmittedLease{g.allocationId, g.leaseId, g.generation},
         GraphicsSubmittedLease{g.allocationId, g.leaseId + 9999U, g.generation}};
     badBatch.frameBodies = {encodeBodyWithIndex(0U), encodeBodyWithIndex(0U)};
-    const std::size_t hostFramesBefore = host.sessionCount();
-    (void)hostFramesBefore;
     QVERIFY(raw.peer.send(encodePublish(badBatch)));
     QVERIFY(waitUntil([&] {
         std::lock_guard<std::mutex> lock(mutex);
@@ -2793,9 +2798,46 @@ void GraphicsFramePlaneTests::publishBatchAtomicAndBadLeaseRejection()
     {
         std::lock_guard<std::mutex> lock(mutex);
         QCOMPARE(hostFirstPixels.size(), std::size_t{3U});
+        QCOMPARE(readerFirstPixels.size(), std::size_t{3U});
         QCOMPARE(broker.backingState(g.allocationId).value(), GraphicsBackingState::Retiring);
         QVERIFY(broker.quarantinedBackingCount() >= 1U);
     }
+
+    // A raw wire Publish whose frame count is 0 or above kMaxFrames ends the session with InvalidBatch.
+    const auto expectInvalidBatch = [&](const GraphicsPeerId peerId, const std::size_t frameCount) {
+        auto inv = host.createProducerInvitation(peerId, producer, {{256U, 64U, 1U}}, &err);
+        QVERIFY2(inv != nullptr, qPrintable(err));
+        auto hostile = connectRaw(host, *inv, GraphicsPeerRole::Producer);
+        QVERIFY(hostile.ok && hostile.peer.pumpGrants(1U));
+        const GrantMessage grant = hostile.peer.grants.front();
+        const GraphicsSubmittedLease sub{grant.allocationId, grant.leaseId, grant.generation};
+        std::vector<std::uint8_t> wire;
+        beginPublishMessage(wire, &sub, 1U, nullptr, 0U, frameCount);
+        QVERIFY(hostile.peer.send(QByteArray(reinterpret_cast<const char*>(wire.data()),
+                                             static_cast<qsizetype>(wire.size()))));
+        QVERIFY(waitUntil([&] {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (const auto& ev : events) {
+                if (ev.peerId == peerId && ev.kind == GraphicsSessionEvent::Kind::Ended) return true;
+            }
+            return false;
+        }));
+        std::lock_guard<std::mutex> lock(mutex);
+        bool checked = false;
+        for (const auto& ev : events) {
+            if (ev.peerId == peerId && ev.kind == GraphicsSessionEvent::Kind::Ended) {
+                QCOMPARE(ev.reason, GraphicsSessionEndReason::ProtocolError);
+                QCOMPARE(ev.protocolError, GraphicsProtocolError::InvalidBatch);
+                checked = true;
+            }
+        }
+        QVERIFY(checked);
+        QCOMPARE(hostFirstPixels.size(), std::size_t{3U});
+        QCOMPARE(readerFirstPixels.size(), std::size_t{3U});
+    };
+    expectInvalidBatch(102U, 0U);
+    if (QTest::currentTestFailed()) return;
+    expectInvalidBatch(103U, GraphicsFrameWire::kMaxFrames + 1U);
 }
 
 void GraphicsFramePlaneTests::liveClassDemandPrepareClassesAndRefuse()
