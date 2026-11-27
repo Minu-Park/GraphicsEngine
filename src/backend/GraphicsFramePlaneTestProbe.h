@@ -1,9 +1,12 @@
 #pragma once
+#include <cstdint>
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
 namespace GraphicsFramePlaneTestProbe {
 enum class Path { Retire, Release, FinalRelease, Freed, Duplicate, Views, Roster, ReaderSlot };
 void begin(Path) noexcept;
 void end(Path) noexcept;
+void waitPeerPumpGate() noexcept;
+void recordCreditRequest(std::uint64_t bytes, std::uint64_t alignment) noexcept;
 struct Scope { explicit Scope(Path p) noexcept : path(p) { begin(p); } ~Scope() { end(path); } Path path; };
 }
 #define FRAMEPLANE_TEST_PROBE(path) GraphicsFramePlaneTestProbe::Scope framePlaneTestScope(GraphicsFramePlaneTestProbe::Path::path)

@@ -50,8 +50,29 @@ namespace {
 std::atomic<int> selectedFramePlaneProbe{-1};
 std::atomic<std::size_t> framePlaneProbeCalls{0};
 std::atomic<std::size_t> framePlaneProbeAllocations{0};
+std::mutex peerGateMutex;
+std::condition_variable peerGateCondition;
+bool peerGateClosed = false;
+bool peerGateEntered = false;
+std::atomic<unsigned> smallRequests{0};
+std::atomic<unsigned> largeRequests{0};
+std::atomic<unsigned> otherRequests{0};
 }
 namespace GraphicsFramePlaneTestProbe {
+void waitPeerPumpGate() noexcept
+{
+    std::unique_lock<std::mutex> lock(peerGateMutex);
+    if (!peerGateClosed) return;
+    peerGateEntered = true;
+    peerGateCondition.notify_all();
+    peerGateCondition.wait(lock, [] { return !peerGateClosed; });
+}
+void recordCreditRequest(std::uint64_t bytes, std::uint64_t alignment) noexcept
+{
+    if (bytes == 256U && alignment == 64U) ++smallRequests;
+    else if (bytes == 512U && alignment == 64U) ++largeRequests;
+    else ++otherRequests;
+}
 void begin(Path path) noexcept
 {
     if (selectedFramePlaneProbe.load(std::memory_order_relaxed) == static_cast<int>(path)) {
@@ -402,6 +423,7 @@ class GraphicsFramePlaneTests final : public QObject
 
 private slots:
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    void pendingCreditRequestsCoalesceByClass();
     void noAllocRetire();
     void noAllocRelease();
     void noAllocFinalRelease();
@@ -437,6 +459,64 @@ private slots:
 };
 
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+void GraphicsFramePlaneTests::pendingCreditRequestsCoalesceByClass()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-credit-pending", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(100U, producer,
+        {{256U, 64U, 1U}, {512U, 64U, 1U}}, &error);
+    QVERIFY2(invitation != nullptr, qPrintable(error));
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 2U; }));
+    GraphicsFrameBuilder heldSmall(*peer.conn.session->context());
+    GraphicsFrameBuilder heldLarge(*peer.conn.session->context());
+    auto small = heldSmall.reserve<std::uint8_t>(256U, 64U);
+    auto large = heldLarge.reserve<std::uint8_t>(512U, 64U);
+    QVERIFY(small && large);
+    smallRequests = 0; largeRequests = 0; otherRequests = 0;
+    {
+        std::lock_guard<std::mutex> lock(peerGateMutex);
+        peerGateEntered = false;
+        peerGateClosed = true;
+    }
+    const auto releaseGate = qScopeGuard([] {
+        { std::lock_guard<std::mutex> lock(peerGateMutex); peerGateClosed = false; }
+        peerGateCondition.notify_all();
+    });
+    GraphicsFrameBuilder first(*peer.conn.session->context());
+    QVERIFY(!first.reserve<std::uint8_t>(256U, 64U));
+    {
+        std::unique_lock<std::mutex> lock(peerGateMutex);
+        QVERIFY(peerGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return peerGateEntered; }));
+    }
+    for (int i = 0; i < 10; ++i) {
+        GraphicsFrameBuilder smallRetry(*peer.conn.session->context());
+        GraphicsFrameBuilder largeRetry(*peer.conn.session->context());
+        QVERIFY(!smallRetry.reserve<std::uint8_t>(256U, 64U));
+        QVERIFY(!largeRetry.reserve<std::uint8_t>(512U, 64U));
+    }
+    QCOMPARE(smallRequests.load(), 0U);
+    QCOMPARE(largeRequests.load(), 0U);
+    {
+        std::lock_guard<std::mutex> lock(peerGateMutex);
+        peerGateClosed = false;
+    }
+    peerGateCondition.notify_all();
+    QVERIFY(waitUntil([] { return smallRequests.load() >= 1U && largeRequests.load() >= 1U; }));
+    // Goodbye is behind all admitted requests, so host closure proves the FIFO drained.
+    peer.conn.session->goodbye();
+    QVERIFY(waitUntil([&] { return peer.acc.session->hasEnded(); }));
+    QCOMPARE(smallRequests.load(), 1U);
+    QCOMPARE(largeRequests.load(), 1U);
+    QCOMPARE(otherRequests.load(), 0U);
+    QCOMPARE(peer.acc.session->stats().creditRequests, std::uint64_t{2});
+}
+
 #define RUN_PROBE_TEST(name, path, scenario) \
 void GraphicsFramePlaneTests::name() \
 { \

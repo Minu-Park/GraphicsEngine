@@ -648,6 +648,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         bool running = !outbox.hasStateViolation();
 
         while (running) {
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            GraphicsFramePlaneTestProbe::waitPeerPumpGate();
+#endif
             if (outbox.hasStateViolation()) {
                 running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
                     QStringLiteral("Outbound link state violation."));

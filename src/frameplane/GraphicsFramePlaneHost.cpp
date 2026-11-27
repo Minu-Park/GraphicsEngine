@@ -759,6 +759,9 @@ struct GraphicsFramePlaneHostSession::Impl
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed CreditRequest."));
         }
         statCreditRequests.fetch_add(1U, std::memory_order_relaxed);
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        GraphicsFramePlaneTestProbe::recordCreditRequest(request.requestedBytes, request.alignment);
+#endif
         constexpr auto kMax = static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
         if (request.requestedBytes > kMax || request.alignment > kMax) return true; // no class can fit it
         return grantOne(static_cast<std::size_t>(request.requestedBytes), static_cast<std::size_t>(request.alignment))
