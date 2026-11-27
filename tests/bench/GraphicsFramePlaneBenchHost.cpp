@@ -89,26 +89,28 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     std::vector<std::unique_ptr<Consumer>> consumers;
     for (int i = 0; i < consumerCount; ++i) consumers.push_back(std::make_unique<Consumer>(i == 0 ? slowMs : 0));
     GraphicsFramePlaneHostCallbacks callbacks;
-    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrame frame) {
-        const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
-        std::lock_guard<std::mutex> lock(mutex);
-        if (frame.images().size() != 1 || frame.images()[0].payload.pixels.size() != bytes) { ++failures; return; }
-        const auto& pixels = frame.images()[0].payload.pixels;
-        std::uint64_t seq = 0; std::int64_t sent = 0, copied = 0, start = 0;
-        std::memcpy(&seq, pixels.data(), 8); std::memcpy(&sent, pixels.data()+8, 8); std::memcpy(&copied, pixels.data()+16, 8); std::memcpy(&start, pixels.data()+24, 8);
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
+        for (auto& frame : batch) {
+            const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+            std::lock_guard<std::mutex> lock(mutex);
+            if (frame.images().size() != 1 || frame.images()[0].payload.pixels.size() != bytes) { ++failures; return; }
+            const auto& pixels = frame.images()[0].payload.pixels;
+            std::uint64_t seq = 0; std::int64_t sent = 0, copied = 0, start = 0;
+            std::memcpy(&seq, pixels.data(), 8); std::memcpy(&sent, pixels.data()+8, 8); std::memcpy(&copied, pixels.data()+16, 8); std::memcpy(&start, pixels.data()+24, 8);
 
-        if (seq <= last || sent <= 0 || start <= 0 || sent < start || copied < 0) ++failures;
-        last = seq; ++received;
-        if (traceAllocations && BenchAlloc::trace.load() && Clock::now() < BenchAlloc::traceEnd) ++traceFrames;
-        if (pageVerify) for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++immutabilityViolations; if (verify) ++failures; break; }
-        const bool inWindow = sent >= start + std::int64_t(warmup * 1e9) && sent < start + std::int64_t((warmup + seconds) * 1e9);
-        for (auto& consumer : consumers) consumer->submit(frame, sent, inWindow, std::size_t(credits));
-        if (inWindow) {
-            ++windowReceived;
-            if (windowLast && seq > windowLast + 1) gaps += seq - windowLast - 1;
-            windowLast = seq;
-            if (now >= sent && sent > 0) latency.push_back(std::uint64_t(now - sent));
-            if (copied >= 0) copy.push_back(std::uint64_t(copied));
+            if (seq <= last || sent <= 0 || start <= 0 || sent < start || copied < 0) ++failures;
+            last = seq; ++received;
+            if (traceAllocations && BenchAlloc::trace.load() && Clock::now() < BenchAlloc::traceEnd) ++traceFrames;
+            if (pageVerify) for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++immutabilityViolations; if (verify) ++failures; break; }
+            const bool inWindow = sent >= start + std::int64_t(warmup * 1e9) && sent < start + std::int64_t((warmup + seconds) * 1e9);
+            for (auto& consumer : consumers) consumer->submit(frame, sent, inWindow, std::size_t(credits));
+            if (inWindow) {
+                ++windowReceived;
+                if (windowLast && seq > windowLast + 1) gaps += seq - windowLast - 1;
+                windowLast = seq;
+                if (now >= sent && sent > 0) latency.push_back(std::uint64_t(now - sent));
+                if (copied >= 0) copy.push_back(std::uint64_t(copied));
+            }
         }
     };
     auto holder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
