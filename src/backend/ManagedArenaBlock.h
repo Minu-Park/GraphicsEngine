@@ -78,4 +78,10 @@ private:
     ManagedBackingKind m_backingKind = ManagedBackingKind::Heap;
 };
 
+/** Marks @p allocation Published in @p arena; a null arena is ignored. */
+void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* allocation) noexcept;
+/** Returns true when @p arena took @p allocation back for reuse or retirement; false leaves it to the caller. */
+[[nodiscard]] bool retireOrFreeInArena(
+    const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* allocation) noexcept;
+
 } // namespace graphics_backend_detail
