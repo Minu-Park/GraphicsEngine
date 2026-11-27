@@ -231,6 +231,8 @@ struct GraphicsFramePlaneHostSession::Impl
     };
 
 
+    using ReaderLeaseIndex = std::unordered_map<GraphicsLeaseId, ReaderLease*>;
+
     struct InstalledBacking final
     {
         GraphicsAllocationId allocationId = 0;
@@ -244,6 +246,8 @@ struct GraphicsFramePlaneHostSession::Impl
         std::uint64_t alignment = 0;
         OutboundLink installLink;
         OutboundLink retireLink;
+        ReaderLease readerSlot;
+        ReaderLeaseIndex::node_type readerNode;
     };
 
     struct GrantRecord final
@@ -265,7 +269,7 @@ struct GraphicsFramePlaneHostSession::Impl
     std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> installed;
     std::unordered_map<GraphicsLeaseId, std::unique_ptr<GrantRecord>> grants; // producer; I/O thread writes, teardown drains
     std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
-    std::unordered_map<GraphicsLeaseId, std::unique_ptr<ReaderLease>> readerLeases;
+    ReaderLeaseIndex readerLeases;
 
     // Producer I/O thread publish scratch (sized once at setup).
     std::size_t publishScratchCap = 0;
@@ -569,7 +573,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> droppedInstalled;
         std::unordered_map<GraphicsLeaseId, std::unique_ptr<GrantRecord>> droppedGrants;
-        std::unordered_map<GraphicsLeaseId, std::unique_ptr<ReaderLease>> droppedReaderLeases;
+        ReaderLeaseIndex droppedReaderLeases;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
             std::lock_guard<std::mutex> readerLock(readerMutex);
@@ -864,8 +868,6 @@ struct GraphicsFramePlaneHostSession::Impl
         std::vector<GraphicsReaderLease> shareLeases;
         shareLeases.reserve(leases.size());
         std::vector<std::unique_ptr<InstalledBacking>> coldInstalls;
-        std::vector<std::unique_ptr<ReaderLease>> preparedLeases;
-        preparedLeases.reserve(leases.size());
 
         const auto rollbackShares = [&] {
             for (const GraphicsReaderLease& lease : shareLeases) {
@@ -899,15 +901,13 @@ struct GraphicsFramePlaneHostSession::Impl
                 backing->alignment = readerLease.alignment;
                 backing->installLink.bind(&outbox, backing.get(), OutboundKind::HostInstall);
                 backing->retireLink.bind(&outbox, backing.get(), OutboundKind::HostRetire);
+                backing->readerSlot.allocationId = readerLease.allocationId;
+                backing->readerSlot.frameLink.bind(&outbox, &backing->readerSlot, OutboundKind::HostFrame);
+                ReaderLeaseIndex preparedNode;
+                preparedNode.emplace(0U, &backing->readerSlot);
+                backing->readerNode = preparedNode.extract(0U);
                 coldInstalls.push_back(std::move(backing));
             }
-
-            auto leaseRec = std::make_unique<ReaderLease>();
-            leaseRec->allocationId = readerLease.allocationId;
-            leaseRec->leaseId = readerLease.leaseId;
-            leaseRec->generation = readerLease.generation;
-            leaseRec->frameLink.bind(&outbox, leaseRec.get(), OutboundKind::HostFrame);
-            preparedLeases.push_back(std::move(leaseRec));
 
             frame.readerLeases.push_back(FrameLeaseEntry{
                 readerLease.allocationId, readerLease.leaseId, readerLease.generation, readerLease.mappedBytes,
@@ -919,12 +919,11 @@ struct GraphicsFramePlaneHostSession::Impl
             rollbackShares();
             return;
         }
-        preparedLeases.front()->encodedFrame = std::move(encodedFrame);
 
         bool shouldWake = false;
         bool committed = false;
         std::vector<std::unique_ptr<InstalledBacking>> failedInstalls;
-        std::vector<std::unique_ptr<ReaderLease>> failedLeases;
+        QByteArray failedFrame;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
             std::lock_guard<std::mutex> readerLock(readerMutex);
@@ -933,7 +932,10 @@ struct GraphicsFramePlaneHostSession::Impl
             std::vector<GraphicsAllocationId> insertedInstallIds;
             insertedInstallIds.reserve(coldInstalls.size());
             std::vector<InstalledBacking*> pinnedBackings;
-            pinnedBackings.reserve(preparedLeases.size());
+            pinnedBackings.reserve(shareLeases.size());
+            if (!coldInstalls.empty()) {
+                readerLeases.reserve(installed.size() + coldInstalls.size());
+            }
             bool missingInstall = false;
 
             for (auto& backing : coldInstalls) {
@@ -949,20 +951,33 @@ struct GraphicsFramePlaneHostSession::Impl
             }
 
             std::vector<GraphicsLeaseId> insertedLeaseIds;
-            insertedLeaseIds.reserve(preparedLeases.size());
-            ReaderLease* leaderPtr = preparedLeases.front().get();
+            insertedLeaseIds.reserve(shareLeases.size());
+            ReaderLease* leaderPtr = nullptr;
             if (!missingInstall) {
-                for (auto& rec : preparedLeases) {
-                    const auto bIt = installed.find(rec->allocationId);
-                    if (bIt == installed.end()) {
+                for (const auto& rec : shareLeases) {
+                    const auto bIt = installed.find(rec.allocationId);
+                    if (bIt == installed.end() || bIt->second->readerNode.empty()) {
                         missingInstall = true;
                         break;
                     }
-                    ++bIt->second->activeDependents;
-                    pinnedBackings.push_back(bIt->second.get());
-                    const GraphicsLeaseId lid = rec->leaseId;
-                    readerLeases.emplace(lid, std::move(rec));
-                    insertedLeaseIds.push_back(lid);
+                    InstalledBacking* const backing = bIt->second.get();
+                    ReaderLease* const slot = &backing->readerSlot;
+                    slot->leaseId = rec.leaseId;
+                    slot->generation = rec.generation;
+                    backing->readerNode.key() = rec.leaseId;
+                    auto inserted = readerLeases.insert(std::move(backing->readerNode));
+                    if (!inserted.inserted) {
+                        backing->readerNode = std::move(inserted.node);
+                        missingInstall = true;
+                        break;
+                    }
+                    if (leaderPtr == nullptr) {
+                        leaderPtr = slot;
+                        slot->encodedFrame = std::move(encodedFrame);
+                    }
+                    ++backing->activeDependents;
+                    pinnedBackings.push_back(backing);
+                    insertedLeaseIds.push_back(rec.leaseId);
                 }
             }
             if (!missingInstall) {
@@ -986,8 +1001,12 @@ struct GraphicsFramePlaneHostSession::Impl
                 for (const GraphicsLeaseId lid : insertedLeaseIds) {
                     const auto rIt = readerLeases.find(lid);
                     if (rIt != readerLeases.end()) {
-                        failedLeases.push_back(std::move(rIt->second));
-                        readerLeases.erase(rIt);
+                        ReaderLease* const slot = rIt->second;
+                        const auto bIt = installed.find(slot->allocationId);
+                        if (bIt != installed.end()) {
+                            bIt->second->readerNode = readerLeases.extract(rIt);
+                            if (slot == leaderPtr) failedFrame = std::move(slot->encodedFrame);
+                        }
                     }
                 }
                 for (const GraphicsAllocationId allocId : insertedInstallIds) {
@@ -999,7 +1018,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
         }
-        failedLeases.clear();
+        failedFrame.clear();
         failedInstalls.clear();
         if (!committed) {
             outbox.wakeOutsideLock(shouldWake);
@@ -1050,7 +1069,6 @@ struct GraphicsFramePlaneHostSession::Impl
                 return protocolFail(err, std::move(errDetail));
             }
         } else {
-            std::unique_ptr<ReaderLease> releasedLease;
             GraphicsProtocolError err = GraphicsProtocolError::None;
             QString errDetail;
             {
@@ -1069,14 +1087,16 @@ struct GraphicsFramePlaneHostSession::Impl
                     errDetail = QStringLiteral("Lease %1 was released before its Frame completed.").arg(release.leaseId);
                 } else {
                     const auto bIt = installed.find(it->second->allocationId);
-                    if (bIt != installed.end() && bIt->second->activeDependents > 0U) {
+                    if (bIt == installed.end() || bIt->second->activeDependents == 0U
+                        || !bIt->second->readerNode.empty()) {
+                        err = GraphicsProtocolError::ReleaseRejected;
+                        errDetail = QStringLiteral("Reader lease slot is inconsistent.");
+                    } else {
                         --bIt->second->activeDependents;
+                        bIt->second->readerNode = readerLeases.extract(it);
                     }
-                    releasedLease = std::move(it->second);
-                    readerLeases.erase(it);
                 }
             }
-            releasedLease.reset();
             if (err != GraphicsProtocolError::None) {
                 return protocolFail(err, std::move(errDetail));
             }
