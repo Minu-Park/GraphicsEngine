@@ -159,6 +159,7 @@ private:
     friend class GraphicsAllocationRef;
     friend class GraphicsFrameAllocator;
     friend class GraphicsFrameBuilder;
+    friend class GraphicsSharedAllocation;
 
     bool tryInstallAdmission(GraphicsAllocationAdmission* const admission) noexcept
     {

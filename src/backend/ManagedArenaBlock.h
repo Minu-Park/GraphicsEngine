@@ -24,11 +24,29 @@ class GraphicsSharedAllocation;
 namespace graphics_backend_detail {
 
 class ManagedArena;
+struct SharedArenaAccess;
 
 enum class ManagedBackingKind : std::uint8_t
 {
     Heap = 0,
     Shared = 1
+};
+
+enum class BrokerArenaEventKind : std::uint8_t
+{
+    LocalRefsReleasedWhilePinned = 1,
+    BecameIdle = 2,
+    Freed = 3
+};
+
+class BrokerArenaObserver
+{
+public:
+    virtual ~BrokerArenaObserver() = default;
+    virtual void onArenaBackingEvent(
+        std::uint64_t allocationId,
+        BrokerArenaEventKind kind,
+        std::uint64_t arenaSeq) noexcept = 0;
 };
 
 class GRAPHICSENGINEBACKEND_EXPORT ManagedArenaBlock : public GraphicsAllocation
@@ -62,6 +80,7 @@ protected:
 private:
     friend class ManagedArena;
     friend class ::GraphicsSharedAllocation;
+    friend struct SharedArenaAccess;
 
     [[nodiscard]] std::uint64_t producerId() const noexcept { return m_producerId; }
     [[nodiscard]] std::thread::id reserveThread() const noexcept { return m_reserveThread; }
@@ -74,8 +93,20 @@ private:
 
     ManagedArenaBlock* m_prev = nullptr;
     ManagedArenaBlock* m_next = nullptr;
+    ManagedArenaBlock* m_brokerPrev = nullptr;
+    ManagedArenaBlock* m_brokerNext = nullptr;
     bool m_inWritableList = false;
+    bool m_inIdleList = false;
+    bool m_inBrokerList = false;
+    bool m_brokerManaged = false;
+    bool m_brokerPinned = false;
+    bool m_brokerQuarantined = false;
+    bool m_brokerRetired = false;
+    bool m_localRefsActive = true;
     ManagedBackingKind m_backingKind = ManagedBackingKind::Heap;
+    std::uint64_t m_brokerAllocationId = 0;
+    std::uint64_t m_brokerArenaSeq = 0;
+    std::weak_ptr<BrokerArenaObserver> m_brokerObserver;
 };
 
 } // namespace graphics_backend_detail

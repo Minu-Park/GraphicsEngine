@@ -213,6 +213,8 @@ add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE}
     src/backend/GraphicsEngine.h
     src/backend/GraphicsSharedAllocation.cpp
     src/backend/GraphicsSharedAllocation.h
+    src/backend/GraphicsSharedBroker.cpp
+    src/backend/GraphicsSharedBroker.h
     src/backend/ManagedArenaBlock.h
 )
 add_library(GraphicsEngine::Engine ALIAS GraphicsEngineBackend)
@@ -388,6 +390,30 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PROPERTIES
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>"
+    )
+
+    qt_add_executable(GraphicsEngineSharedBrokerTests
+        tests/GraphicsSharedBrokerTests.cpp
+    )
+    set_target_properties(GraphicsEngineSharedBrokerTests PROPERTIES
+        AUTOMOC ON
+        AUTORCC OFF
+        AUTOUIC OFF
+    )
+    target_include_directories(GraphicsEngineSharedBrokerTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineSharedBrokerTests
+        PRIVATE GraphicsEngine::Engine GraphicsEngine::LocalIpc Qt6::Test Threads::Threads
+    )
+    target_compile_features(GraphicsEngineSharedBrokerTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineSharedBrokerTests
+        COMMAND GraphicsEngineSharedBrokerTests
+            -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineSharedBrokerTests.txt,txt" -o -,txt)
+    set_tests_properties(GraphicsEngineSharedBrokerTests
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>"
     )
 endif()
 
