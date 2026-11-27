@@ -53,11 +53,11 @@ def compare_p0(candidate, host_cpu_rows=None):
                 check(profile, path, maximum == 0, f"max={maximum:g}")
             except (KeyError, ValueError) as error:
                 check(profile, path, False, f"missing: {error}")
-        if profile in ("A", "B"):
-            path = "window.geAppliedFps" if profile == "A" else "window.hostReceivedFps"
+        if profile in ("A", "B", "C"):
+            path = "window.hostReceivedFps" if profile == "B" else "window.geAppliedFps"
             try:
                 actual = min(value(row, path) for row in rows)
-                floor = 19.0 if profile == "A" else 79.0
+                floor = 79.0 if profile == "B" else 19.0
                 check(profile, path, actual >= floor, f"min={actual:g} floor={floor:g}")
             except (KeyError, ValueError) as error:
                 check(profile, path, False, f"missing: {error}")
