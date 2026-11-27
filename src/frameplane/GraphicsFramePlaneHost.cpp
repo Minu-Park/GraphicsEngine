@@ -2,6 +2,7 @@
 
 #include "frameplane/GraphicsFramePlaneOutbox.h"
 #include "frameplane/GraphicsFramePlaneStorage.h"
+#include "backend/GraphicsFramePlaneTestProbe.h"
 #include "frameplane/GraphicsFrameWire.h"
 
 #include <QDebug>
@@ -65,6 +66,7 @@ struct HostShared
 
     [[nodiscard]] std::shared_ptr<const SessionList> roster() const noexcept
     {
+        FRAMEPLANE_TEST_PROBE(Roster);
         return std::atomic_load_explicit(&m_roster, std::memory_order_acquire);
     }
 
@@ -775,6 +777,8 @@ struct GraphicsFramePlaneHostSession::Impl
 
         // Every lease must be one this session was granted, unpublished, with the granted allocation and
         // generation. Nothing is published until all of them check out.
+        {
+        FRAMEPLANE_TEST_PROBE(Duplicate);
         if (++publishStamp == 0U) {
             std::fill(publishSeenStamps.begin(), publishSeenStamps.end(), 0U);
             ++publishStamp;
@@ -810,6 +814,7 @@ struct GraphicsFramePlaneHostSession::Impl
                     QStringLiteral("Lease %1 does not match its grant.").arg(lease.leaseId));
             }
         }
+        }
         for (const GraphicsSubmittedLease& lease : publish.leases) {
             const auto result = shared->broker.publish(lease.leaseId, lease.generation, peerId, epoch);
             if (!result) {
@@ -826,7 +831,10 @@ struct GraphicsFramePlaneHostSession::Impl
                 return protocolFail(GraphicsProtocolError::FrameDecodeFailed,
                     QStringLiteral("No local view for lease %1: %2").arg(lease.leaseId).arg(leaseErrorText(view.error())));
             }
-            views.push_back(std::move(view).value());
+            {
+                FRAMEPLANE_TEST_PROBE(Views);
+                views.push_back(std::move(view).value());
+            }
         }
         LeaseViewImporter importer(views.data(), views.size());
         GraphicsFrameWire::WireReader reader(
@@ -977,7 +985,10 @@ struct GraphicsFramePlaneHostSession::Impl
                     slot->leaseId = rec.leaseId;
                     slot->generation = rec.generation;
                     backing->readerNode.key() = rec.leaseId;
-                    auto inserted = readerLeases.insert(std::move(backing->readerNode));
+                    auto inserted = [&] {
+                        FRAMEPLANE_TEST_PROBE(ReaderSlot);
+                        return readerLeases.insert(std::move(backing->readerNode));
+                    }();
                     if (!inserted.inserted) {
                         backing->readerNode = std::move(inserted.node);
                         missingInstall = true;
@@ -1128,6 +1139,7 @@ struct GraphicsFramePlaneHostSession::Impl
 
     void enqueueRetire(const GraphicsAllocationId allocationId) noexcept
     {
+        FRAMEPLANE_TEST_PROBE(Retire);
         if (ended.load(std::memory_order_acquire)) return;
         std::optional<Ipc::RegionDescriptor> droppedDesc;
         std::unique_ptr<InstalledBacking> droppedBacking;
@@ -1284,6 +1296,7 @@ void HostShared::onBackingFreedThunk(void* const ctx, const GraphicsFreedBacking
 
 void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcept
 {
+    FRAMEPLANE_TEST_PROBE(Freed);
     if (stopping.load(std::memory_order_acquire) || freed.peerId == 0U || freed.epoch == 0U) return;
     const auto live = roster();
     for (const auto& session : *live) {

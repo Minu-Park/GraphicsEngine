@@ -3,6 +3,7 @@
 #include "backend/GraphicsSharedAllocation.h"
 #include "frameplane/GraphicsFramePlaneOutbox.h"
 #include "frameplane/GraphicsFramePlaneStorage.h"
+#include "backend/GraphicsFramePlaneTestProbe.h"
 #include "frameplane/GraphicsFrameWire.h"
 #include "ipc/IpcChannel.h"
 
@@ -331,6 +332,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     /** Called when the last local holder of a backing's lease drops; links Release into the intrusive outbox. */
     void enqueueRelease(const GraphicsLeaseId leaseId, const std::uint32_t generation) noexcept
     {
+        FRAMEPLANE_TEST_PROBE(Release);
         if (closed.load(std::memory_order_acquire)) return;
         bool shouldWake = false;
         {

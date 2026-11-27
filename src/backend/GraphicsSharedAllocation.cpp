@@ -1,3 +1,4 @@
+#include "backend/GraphicsFramePlaneTestProbe.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "engine/GraphicsFrameBuilder.h"
 
@@ -410,6 +411,7 @@ void GraphicsSharedAllocation::onPublish() noexcept
 
 void GraphicsSharedAllocation::destroy() noexcept
 {
+    FRAMEPLANE_TEST_PROBE(FinalRelease);
     if (m_finalRelease)
     {
         FinalReleaseAction hook = std::move(m_finalRelease);

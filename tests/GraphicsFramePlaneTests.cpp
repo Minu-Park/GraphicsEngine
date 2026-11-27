@@ -3,6 +3,7 @@
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include "frameplane/GraphicsFramePlaneOutbox.h"
+#include "backend/GraphicsFramePlaneTestProbe.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
 #include "frameplane/GraphicsFrameWire.h"
@@ -19,6 +20,9 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <new>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 #include <functional>
 #include <future>
 #include <limits>
@@ -41,6 +45,31 @@ thread_local bool countFramePlaneNew = false;
 thread_local std::size_t framePlaneNewCount = 0;
 }
 
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+namespace {
+std::atomic<int> selectedFramePlaneProbe{-1};
+std::atomic<std::size_t> framePlaneProbeCalls{0};
+std::atomic<std::size_t> framePlaneProbeAllocations{0};
+}
+namespace GraphicsFramePlaneTestProbe {
+void begin(Path path) noexcept
+{
+    if (selectedFramePlaneProbe.load(std::memory_order_relaxed) == static_cast<int>(path)) {
+        framePlaneNewCount = 0;
+        countFramePlaneNew = true;
+    }
+}
+void end(Path path) noexcept
+{
+    if (selectedFramePlaneProbe.load(std::memory_order_relaxed) == static_cast<int>(path)) {
+        countFramePlaneNew = false;
+        framePlaneProbeAllocations.fetch_add(framePlaneNewCount, std::memory_order_relaxed);
+        framePlaneProbeCalls.fetch_add(1U, std::memory_order_relaxed);
+    }
+}
+}
+#endif
+
 void* operator new(std::size_t size)
 {
     if (countFramePlaneNew) ++framePlaneNewCount;
@@ -52,6 +81,47 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+    if (countFramePlaneNew) ++framePlaneNewCount;
+    return std::malloc(size == 0U ? 1U : size);
+}
+void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept { return ::operator new(size, tag); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void* operator new(std::size_t size, std::align_val_t alignment)
+{
+    if (countFramePlaneNew) ++framePlaneNewCount;
+    const auto align = static_cast<std::size_t>(alignment);
+#ifdef _WIN32
+    if (void* p = _aligned_malloc(size == 0U ? 1U : size, align)) return p;
+#else
+    void* p = nullptr;
+    if (posix_memalign(&p, align, size == 0U ? 1U : size) == 0) return p;
+#endif
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size, std::align_val_t alignment) { return ::operator new(size, alignment); }
+void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new(size, alignment); } catch (...) { return nullptr; }
+}
+void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t& tag) noexcept
+{ return ::operator new(size, alignment, tag); }
+void freeFramePlaneAligned(void* p) noexcept
+{
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+void operator delete(void* p, std::align_val_t) noexcept { freeFramePlaneAligned(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { freeFramePlaneAligned(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { freeFramePlaneAligned(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { freeFramePlaneAligned(p); }
+void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { freeFramePlaneAligned(p); }
+void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { freeFramePlaneAligned(p); }
 
 using namespace GraphicsFramePlane;
 using FramePlaneTest::makeFilledImageFrame;
@@ -331,6 +401,16 @@ class GraphicsFramePlaneTests final : public QObject
     Q_OBJECT
 
 private slots:
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    void noAllocRetire();
+    void noAllocRelease();
+    void noAllocFinalRelease();
+    void noAllocFreedNotification();
+    void noAllocDuplicateCheck();
+    void noAllocViewsScratch();
+    void noAllocRoster();
+    void noAllocReaderSlot();
+#endif
     void outboxPreservesBatchAndReleaseOrder();
     void outboxCommitReusesLinksWithoutAllocating();
     void allocationCounterDetectsOperatorNew();
@@ -355,6 +435,29 @@ private slots:
     void shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwards();
     void secondHostOnSameBrokerRefusedUntilFirstDestroyed();
 };
+
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+#define RUN_PROBE_TEST(name, path, scenario) \
+void GraphicsFramePlaneTests::name() \
+{ \
+    framePlaneProbeCalls.store(0U); \
+    framePlaneProbeAllocations.store(0U); \
+    selectedFramePlaneProbe.store(static_cast<int>(GraphicsFramePlaneTestProbe::Path::path)); \
+    scenario(); \
+    selectedFramePlaneProbe.store(-1); \
+    QVERIFY(framePlaneProbeCalls.load() > 1U); \
+    QCOMPARE(framePlaneProbeAllocations.load(), std::size_t{0}); \
+}
+RUN_PROBE_TEST(noAllocRetire, Retire, retireDropsPeerMappingsAndTheCountStaysBounded)
+RUN_PROBE_TEST(noAllocRelease, Release, roundTripProducerToHostToReader)
+RUN_PROBE_TEST(noAllocFinalRelease, FinalRelease, roundTripProducerToHostToReader)
+RUN_PROBE_TEST(noAllocFreedNotification, Freed, retireDropsPeerMappingsAndTheCountStaysBounded)
+RUN_PROBE_TEST(noAllocDuplicateCheck, Duplicate, roundTripProducerToHostToReader)
+RUN_PROBE_TEST(noAllocViewsScratch, Views, roundTripProducerToHostToReader)
+RUN_PROBE_TEST(noAllocRoster, Roster, roundTripProducerToHostToReader)
+RUN_PROBE_TEST(noAllocReaderSlot, ReaderSlot, roundTripProducerToHostToReader)
+#undef RUN_PROBE_TEST
+#endif
 
 void GraphicsFramePlaneTests::allocationCounterDetectsOperatorNew()
 {
