@@ -57,11 +57,15 @@ private:
     std::vector<Range> m_ranges;
 };
 
-/** Receiver side: imports spans from the read-only allocations of a message's lease list. */
+/** Receiver side: imports spans from a caller-owned borrowed array of read-only allocations for a message's lease list. */
 class LeaseViewImporter final : public GraphicsWireSpanImporter
 {
 public:
-    explicit LeaseViewImporter(std::vector<GraphicsAllocationRef> views) : m_views(std::move(views)) {}
+    LeaseViewImporter(const GraphicsAllocationRef* const views, const std::size_t viewCount) noexcept
+        : m_views(views)
+        , m_viewCount(viewCount)
+    {
+    }
 
     /** True when the body named a storage index outside the lease list. */
     [[nodiscard]] bool sawIndexOutOfRange() const noexcept { return m_outOfRange; }
@@ -72,7 +76,7 @@ public:
         const std::uint64_t bytes,
         const std::size_t alignment) const noexcept override
     {
-        if (storageIndex >= m_views.size())
+        if (m_views == nullptr || storageIndex >= m_viewCount)
         {
             m_outOfRange = true;
             return GraphicsFrameError::InvalidInput;
@@ -84,7 +88,8 @@ public:
     }
 
 private:
-    std::vector<GraphicsAllocationRef> m_views;
+    const GraphicsAllocationRef* m_views = nullptr;
+    std::size_t m_viewCount = 0;
     mutable bool m_outOfRange = false;
 };
 

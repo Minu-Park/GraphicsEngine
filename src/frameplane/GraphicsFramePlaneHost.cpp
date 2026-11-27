@@ -4,13 +4,15 @@
 #include "frameplane/GraphicsFramePlaneStorage.h"
 #include "frameplane/GraphicsFrameWire.h"
 
+#include <QScopeGuard>
+
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 
 namespace GraphicsFramePlane {
 
@@ -52,16 +54,17 @@ GraphicsPeerAcceptResult rejectAndClose(
 
 struct HostShared
 {
+    using SessionList = std::vector<std::shared_ptr<GraphicsFramePlaneHostSession>>;
+
     HostShared(GraphicsSharedBroker& brokerRef, GraphicsFramePlaneHostCallbacks callbacksIn)
         : broker(brokerRef)
         , callbacks(std::move(callbacksIn))
     {
     }
 
-    [[nodiscard]] std::vector<std::shared_ptr<GraphicsFramePlaneHostSession>> snapshot() const
+    [[nodiscard]] std::shared_ptr<const SessionList> roster() const noexcept
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        return sessions;
+        return std::atomic_load_explicit(&m_roster, std::memory_order_acquire);
     }
 
     /** Tells every peer that had the freed backing installed to drop its mapping. Runs on any thread, lock-free of the broker. */
@@ -72,7 +75,8 @@ struct HostShared
     const GraphicsFramePlaneHostCallbacks callbacks;
     std::atomic<bool> stopping{false};
     mutable std::mutex mutex;
-    std::vector<std::shared_ptr<GraphicsFramePlaneHostSession>> sessions;
+    const std::shared_ptr<const SessionList> emptyRoster = std::make_shared<const SessionList>();
+    std::shared_ptr<const SessionList> m_roster = emptyRoster;
 };
 
 // ---------------------------------------------------------------------------
@@ -165,6 +169,26 @@ struct GraphicsFramePlaneHostSession::Impl
         , process(std::move(processIn))
     {
         outbox.setHooks(Outbox::Hooks{&Impl::wakeThunk, this});
+        if (role == GraphicsPeerRole::Producer) {
+            std::size_t slotSum = 0U;
+            for (const GraphicsBackingClass& cls : classes) {
+                if (cls.slotCount > GraphicsFrameWire::kMaxStorageRefs - slotSum) {
+                    slotSum = GraphicsFrameWire::kMaxStorageRefs;
+                    break;
+                }
+                slotSum += cls.slotCount;
+            }
+            publishScratchCap = slotSum;
+            publishViewsScratch.reserve(publishScratchCap);
+            if (publishScratchCap > 3U) {
+                std::size_t tableCap = 16U;
+                while (tableCap < publishScratchCap * 2U) {
+                    tableCap <<= 1U;
+                }
+                publishSeenKeys.assign(tableCap, 0U);
+                publishSeenStamps.assign(tableCap, 0U);
+            }
+        }
     }
 
     enum class GrantResult : std::uint8_t { Granted, Capacity, Failed };
@@ -196,6 +220,17 @@ struct GraphicsFramePlaneHostSession::Impl
     GraphicsProtocolError protocolError = GraphicsProtocolError::None;
     QString endDetail;
 
+    struct ReaderLease final
+    {
+        GraphicsAllocationId allocationId = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+        bool active = false;
+        QByteArray encodedFrame;
+        OutboundLink frameLink;
+    };
+
+
     struct InstalledBacking final
     {
         GraphicsAllocationId allocationId = 0;
@@ -224,15 +259,6 @@ struct GraphicsFramePlaneHostSession::Impl
         OutboundLink grantLink;
     };
 
-    struct ReaderLease final
-    {
-        GraphicsAllocationId allocationId = 0;
-        GraphicsLeaseId leaseId = 0;
-        std::uint32_t generation = 0;
-        QByteArray encodedFrame;
-        OutboundLink frameLink;
-    };
-
     // Lock order: transactionMutex -> installedMutex -> readerMutex -> outbox.mutex(). Never call broker inside locks.
     std::mutex transactionMutex;
     std::mutex installedMutex;
@@ -240,6 +266,13 @@ struct GraphicsFramePlaneHostSession::Impl
     std::unordered_map<GraphicsLeaseId, std::unique_ptr<GrantRecord>> grants; // producer; I/O thread writes, teardown drains
     std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
     std::unordered_map<GraphicsLeaseId, std::unique_ptr<ReaderLease>> readerLeases;
+
+    // Producer I/O thread publish scratch (sized once at setup).
+    std::size_t publishScratchCap = 0;
+    std::vector<GraphicsAllocationRef> publishViewsScratch;
+    std::vector<GraphicsLeaseId> publishSeenKeys;
+    std::vector<std::uint32_t> publishSeenStamps;
+    std::uint32_t publishStamp = 0;
 
     Outbox outbox;
     std::size_t activeRetireQueued = 0;
@@ -732,9 +765,28 @@ struct GraphicsFramePlaneHostSession::Impl
 
         // Every lease must be one this session was granted, unpublished, with the granted allocation and
         // generation. Nothing is published until all of them check out.
-        std::unordered_set<GraphicsLeaseId> seen;
-        for (const GraphicsSubmittedLease& lease : publish.leases) {
-            if (!seen.insert(lease.leaseId).second) {
+        if (++publishStamp == 0U) {
+            std::fill(publishSeenStamps.begin(), publishSeenStamps.end(), 0U);
+            ++publishStamp;
+        }
+        for (std::size_t i = 0; i < publish.leases.size(); ++i) {
+            const GraphicsSubmittedLease& lease = publish.leases[i];
+            bool duplicate = false;
+            if (publish.leases.size() <= 3U || publish.leases.size() > publishScratchCap) {
+                for (std::size_t j = 0; j < i; ++j) {
+                    duplicate |= publish.leases[j].leaseId == lease.leaseId;
+                }
+            } else {
+                const std::size_t mask = publishSeenKeys.size() - 1U;
+                std::size_t slot = std::hash<GraphicsLeaseId>{}(lease.leaseId) & mask;
+                while (publishSeenStamps[slot] == publishStamp && publishSeenKeys[slot] != lease.leaseId) {
+                    slot = (slot + 1U) & mask;
+                }
+                duplicate = publishSeenStamps[slot] == publishStamp;
+                publishSeenStamps[slot] = publishStamp;
+                publishSeenKeys[slot] = lease.leaseId;
+            }
+            if (duplicate) {
                 return protocolFail(GraphicsProtocolError::DuplicateLease, QStringLiteral("Lease %1 appears twice.").arg(lease.leaseId));
             }
             const auto it = grants.find(lease.leaseId);
@@ -756,8 +808,8 @@ struct GraphicsFramePlaneHostSession::Impl
             grants.at(lease.leaseId)->published = true;
         }
 
-        std::vector<GraphicsAllocationRef> views;
-        views.reserve(publish.leases.size());
+        auto& views = publishViewsScratch;
+        const auto clearViews = qScopeGuard([&views] { views.clear(); });
         for (const GraphicsSubmittedLease& lease : publish.leases) {
             auto view = shared->broker.createLocalReaderView(lease.allocationId, lease.generation);
             if (!view) {
@@ -766,7 +818,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             views.push_back(std::move(view).value());
         }
-        LeaseViewImporter importer(std::move(views));
+        LeaseViewImporter importer(views.data(), views.size());
         GraphicsFrameWire::WireReader reader(
             publish.frameBody.constData(), static_cast<std::size_t>(publish.frameBody.size()));
         auto decoded = decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local());
@@ -790,7 +842,7 @@ struct GraphicsFramePlaneHostSession::Impl
 
     void fanOutToReaders(const std::vector<GraphicsSubmittedLease>& leases, const QByteArray& body) const
     {
-        for (const auto& other : shared->snapshot()) {
+        for (const auto& other : *shared->roster()) {
             Impl& reader = *other->m_impl;
             if (reader.role == GraphicsPeerRole::Reader && !reader.ended.load(std::memory_order_acquire)) {
                 reader.enqueueFrame(leases, body);
@@ -1197,8 +1249,8 @@ void HostShared::onBackingFreedThunk(void* const ctx, const GraphicsFreedBacking
 void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcept
 {
     if (stopping.load(std::memory_order_acquire) || freed.peerId == 0U || freed.epoch == 0U) return;
-    const auto live = snapshot();
-    for (const auto& session : live) {
+    const auto live = roster();
+    for (const auto& session : *live) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
         if (impl.peerId == freed.peerId && impl.epoch == freed.epoch) {
             impl.enqueueRetire(freed.allocationId);
@@ -1249,24 +1301,25 @@ GraphicsFramePlaneHost::~GraphicsFramePlaneHost()
 
 std::size_t GraphicsFramePlaneHost::sessionCount() const
 {
-    std::lock_guard<std::mutex> lock(m_shared->mutex);
-    return m_shared->sessions.size();
+    return m_shared->roster()->size();
 }
 
 void GraphicsFramePlaneHost::shutdown() noexcept
 {
     if (!m_shared) return;
-    m_shared->stopping.store(true, std::memory_order_release);
+    std::shared_ptr<const HostShared::SessionList> sessions;
+    {
+        std::lock_guard<std::mutex> lock(m_shared->mutex);
+        m_shared->stopping.store(true, std::memory_order_release);
+        sessions = std::atomic_exchange_explicit(&m_shared->m_roster, m_shared->emptyRoster, std::memory_order_acq_rel);
+    }
     m_freedRegistration.unregister();
-    const auto sessions = m_shared->snapshot();
-    for (const auto& session : sessions) {
+    for (const auto& session : *sessions) {
         session->m_impl->requestStop();
     }
-    for (const auto& session : sessions) {
+    for (const auto& session : *sessions) {
         session->m_impl->joinThreads();
     }
-    std::lock_guard<std::mutex> lock(m_shared->mutex);
-    m_shared->sessions.clear();
 }
 
 std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createProducerInvitation(
@@ -1399,15 +1452,17 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
         std::vector<std::shared_ptr<GraphicsFramePlaneHostSession>> finishedSessions;
         {
             std::lock_guard<std::mutex> lock(m_shared->mutex);
-            auto& sessions = m_shared->sessions;
-            for (auto it = sessions.begin(); it != sessions.end();) {
+            auto sessions = std::make_shared<HostShared::SessionList>(*m_shared->roster());
+            for (auto it = sessions->begin(); it != sessions->end();) {
                 if ((*it)->m_impl->finished.load(std::memory_order_acquire)) {
                     finishedSessions.push_back(std::move(*it));
-                    it = sessions.erase(it);
+                    it = sessions->erase(it);
                 } else {
                     ++it;
                 }
             }
+            std::shared_ptr<const HostShared::SessionList> published = std::move(sessions);
+            std::atomic_store_explicit(&m_shared->m_roster, std::move(published), std::memory_order_release);
         }
         for (const auto& session : finishedSessions) {
             session->m_impl->joinThreads();
@@ -1514,9 +1569,16 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
     std::shared_ptr<GraphicsFramePlaneHostSession> session(new GraphicsFramePlaneHostSession(std::move(impl)));
     {
         std::lock_guard<std::mutex> lock(m_shared->mutex);
-        m_shared->sessions.push_back(session);
+        if (m_shared->stopping.load(std::memory_order_acquire)) {
+            return GraphicsPeerAcceptResult{nullptr, GraphicsPeerRejectReason::ChannelError,
+                QStringLiteral("Host is shutting down.")};
+        }
+        auto sessions = std::make_shared<HostShared::SessionList>(*m_shared->roster());
+        sessions->push_back(session);
+        std::shared_ptr<const HostShared::SessionList> published = std::move(sessions);
+        session->m_impl->start();
+        std::atomic_store_explicit(&m_shared->m_roster, std::move(published), std::memory_order_release);
     }
-    session->m_impl->start();
     return GraphicsPeerAcceptResult{std::move(session), GraphicsPeerRejectReason::None, {}};
 }
 

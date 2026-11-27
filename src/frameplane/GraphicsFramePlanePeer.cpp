@@ -896,7 +896,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             }
             views.push_back(std::move(view).value());
         }
-        LeaseViewImporter importer(std::move(views));
+        LeaseViewImporter importer(views.data(), views.size());
         GraphicsFrameWire::WireReader reader(frame.frameBody.constData(), static_cast<std::size_t>(frame.frameBody.size()));
         auto decoded = decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local());
         if (!decoded) {
