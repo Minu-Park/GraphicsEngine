@@ -82,6 +82,7 @@ private slots:
     void foreignPidIsRefused();
     void readerRefusesFrameWithMismatchedGenerationWord();
     void readerDescriptorRefusesWritableMapping();
+    void quarantinedBackingNotRegrantedUntilExitProof();
 private:
     void exerciseReaders(bool fault);
 };
@@ -470,6 +471,196 @@ void GraphicsFramePlaneProcessTests::readerDescriptorRefusesWritableMapping()
     QVERIFY2(writer.waitForFinished(10000), "writer did not exit cleanly");
     QCOMPARE(reader.exitCode(), 0);
     QCOMPARE(writer.exitCode(), 0);
+}
+
+void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProof()
+{
+    GraphicsEngine engine({768U});
+    auto producer = engine.registerProducer({"quarantine-no-regrant", 0U, 768U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    std::mutex mutex;
+    bool retainOnHost = false;
+    std::vector<GraphicsFrame> retained;
+    std::vector<std::uint8_t> observedFills;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrame frame) {
+        const std::uint8_t fill = frame.images()[0].payload.pixels[0];
+        std::lock_guard<std::mutex> lock(mutex);
+        observedFills.push_back(fill);
+        if (retainOnHost) retained.push_back(std::move(frame));
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+
+    QProcess reader;
+    QProcess writer;
+    auto cleanup = qScopeGuard([&] {
+        for (QProcess* proc : {&reader, &writer}) {
+            if (proc->state() != QProcess::NotRunning) {
+                proc->kill();
+                proc->waitForFinished(5000);
+            }
+        }
+    });
+
+    QString error;
+    auto readerInvitation = host.createReaderInvitation(200U, &error);
+    QVERIFY2(readerInvitation, qPrintable(error));
+    QVERIFY2(startPeerProcess(reader, readerInvitation->childToken(), QStringLiteral("reader-hold"), {},
+                 [&](std::function<void()>* setup, QString* childError) {
+                     return readerInvitation->channel()->childProcessSetup(setup, childError);
+                 },
+                 &error),
+        qPrintable(error));
+    auto readerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(reader.processId()), &error);
+    QVERIFY2(readerPin.hasValue(), qPrintable(error));
+    auto readerAccepted = host.accept(*readerInvitation, std::move(readerPin).value(), 20000);
+    QVERIFY2(readerAccepted, qPrintable(readerAccepted.errorMessage));
+    QByteArray line;
+    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
+    QCOMPARE(line, QByteArray("READY"));
+
+    auto writerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 3U}}, &error);
+    QVERIFY2(writerInvitation, qPrintable(error));
+    QVERIFY2(startPeerProcess(writer, writerInvitation->childToken(), QStringLiteral("producer-step"), {},
+                 [&](std::function<void()>* setup, QString* childError) {
+                     return writerInvitation->channel()->childProcessSetup(setup, childError);
+                 },
+                 &error),
+        qPrintable(error));
+    auto writerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(writer.processId()), &error);
+    QVERIFY2(writerPin.hasValue(), qPrintable(error));
+    auto writerAccepted = host.accept(*writerInvitation, std::move(writerPin).value(), 20000);
+    QVERIFY2(writerAccepted, qPrintable(writerAccepted.errorMessage));
+    QVERIFY2(readLineWithin(writer, &line, 10000), "writer did not report READY");
+    QCOMPARE(line, QByteArray("READY"));
+    QTRY_COMPARE_WITH_TIMEOUT(writerAccepted.session->stats().grants, std::uint64_t{3}, 10000);
+
+    const auto publishStep = [&](const int fill, const std::size_t expectedFrames) {
+        const QByteArray command = QByteArray("PUBLISH ") + QByteArray::number(fill) + '\n';
+        QCOMPARE(writer.write(command), static_cast<qint64>(command.size()));
+        QVERIFY2(writer.waitForBytesWritten(5000), "failed to write PUBLISH command");
+        QByteArray ack;
+        QVERIFY2(readLineWithin(writer, &ack, 15000), qPrintable(QStringLiteral("writer timed out on fill %1").arg(fill)));
+        QCOMPARE(ack, QByteArray("PUBLISHED ") + QByteArray::number(fill));
+        QTRY_COMPARE_WITH_TIMEOUT(([&] {
+            std::lock_guard<std::mutex> lock(mutex);
+            return observedFills.size();
+        })(), expectedFrames, 10000);
+    };
+
+    // Frame 1 shares one backing with the reader; the reader holds it while the writer releases its lease.
+    publishStep(1, 1U);
+    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not receive first frame");
+    QCOMPARE(line, QByteArray("FRAME 1 1 1"));
+
+    // Close the reader's channel while its process stays alive: its shared backing is quarantined.
+    readerAccepted.session->close();
+    QTRY_VERIFY_WITH_TIMEOUT(readerAccepted.session->hasEnded(), 10000);
+    QVERIFY(!readerAccepted.session->isEpochDead());
+    QCOMPARE(reader.state(), QProcess::Running);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{1}, 10000);
+
+    GraphicsAllocationId quarantinedId = 0;
+    std::vector<GraphicsAllocationId> otherIds;
+    for (GraphicsAllocationId id = 1U; id <= 3U; ++id) {
+        if (broker.backingState(id).value() == GraphicsBackingState::Retiring) {
+            quarantinedId = id;
+        } else {
+            otherIds.push_back(id);
+        }
+    }
+    QVERIFY(quarantinedId != 0U);
+    QCOMPARE(otherIds.size(), std::size_t{2});
+    const GraphicsAllocationId otherA = otherIds[0];
+    const GraphicsAllocationId otherB = otherIds[1];
+    QCOMPARE(broker.backingGeneration(quarantinedId).value(), std::uint32_t{1});
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256});
+
+    // While quarantined, exhaust every other available backing (otherA and otherB) simultaneously on the host.
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        retainOnHost = true;
+    }
+    publishStep(2, 2U);
+    publishStep(3, 3U);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherA).value(), GraphicsBackingState::Shared, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherB).value(), GraphicsBackingState::Shared, 10000);
+    QCOMPARE(engine.stats().managedBytes, std::size_t{768});
+    QCOMPARE(engine.stats().publishedBytes, std::size_t{512});
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256});
+    QCOMPARE(engine.stats().mappedRegions, std::size_t{3});
+    QCOMPARE(broker.backingState(quarantinedId).value(), GraphicsBackingState::Retiring);
+    QCOMPARE(broker.backingGeneration(quarantinedId).value(), std::uint32_t{1});
+
+    // Drop the non-quarantined backings and request/publish more frames: only otherA and otherB regrant, never quarantinedId.
+    {
+        std::vector<GraphicsFrame> toDrop;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            retainOnHost = false;
+            toDrop.swap(retained);
+        }
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherA).value(), GraphicsBackingState::Idle, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherB).value(), GraphicsBackingState::Idle, 10000);
+    publishStep(4, 4U);
+    publishStep(5, 5U);
+    publishStep(6, 6U);
+    publishStep(7, 7U);
+    QCOMPARE(broker.backingState(quarantinedId).value(), GraphicsBackingState::Retiring);
+    QCOMPARE(broker.backingGeneration(quarantinedId).value(), std::uint32_t{1});
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{1});
+    QCOMPARE(engine.stats().mappedRegions, std::size_t{3});
+    QVERIFY(broker.backingGeneration(otherA).value() >= 2U || broker.backingGeneration(otherB).value() >= 2U);
+
+    // Hold every non-quarantined backing again so no capacity remains until the pinned exit proof arrives.
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        retainOnHost = true;
+    }
+    publishStep(8, 8U);
+    publishStep(9, 9U);
+    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{512}, 10000);
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256});
+    QCOMPARE(engine.stats().managedBytes, std::size_t{768});
+    QCOMPARE(broker.backingState(quarantinedId).value(), GraphicsBackingState::Retiring);
+
+    // Now let the pinned reader exit: the proof clears quarantine, retires the backing and frees its capacity.
+    reader.kill();
+    QVERIFY2(reader.waitForFinished(10000), "reader did not exit after kill");
+    QTRY_VERIFY_WITH_TIMEOUT(readerAccepted.session->isEpochDead(), 20000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0});
+    QCOMPARE(engine.stats().mappedRegions, std::size_t{2});
+    QCOMPARE(broker.backingState(quarantinedId).error(), GraphicsLeaseError::UnknownBacking);
+    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->stats().retires >= 1U, 10000);
+
+    // With otherA and otherB still held, the freed capacity can now be granted for a new frame.
+    publishStep(10, 10U);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        QCOMPARE(observedFills.back(), std::uint8_t{10});
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{768}, 10000);
+    QCOMPARE(engine.stats().mappedRegions, std::size_t{3});
+
+    {
+        std::vector<GraphicsFrame> toDrop;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            retainOnHost = false;
+            toDrop.swap(retained);
+        }
+    }
+    QCOMPARE(writer.write("QUIT\n"), qint64{5});
+    QVERIFY2(writer.waitForBytesWritten(5000), "failed to write QUIT");
+    writer.closeWriteChannel();
+    QVERIFY2(writer.waitForFinished(10000), "writer did not exit cleanly");
+    QCOMPARE(writer.exitCode(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->hasEnded(), 10000);
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneProcessTests)

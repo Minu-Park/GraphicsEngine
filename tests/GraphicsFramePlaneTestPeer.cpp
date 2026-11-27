@@ -12,6 +12,9 @@
 //   GraphicsFramePlaneTestPeer <token> producer-stream <count>
 //       publishes <count> frames filled with 1..<count> one after another, waiting (bounded) for a credit whenever the
 //       wallet is empty. Prints PUBLISHED <n> after each Sent, DONE after the last and then waits for stdin to close.
+//   GraphicsFramePlaneTestPeer <token> producer-step
+//       waits for the initial credit and prints READY, then reads "PUBLISH <n>" commands from stdin (one per line),
+//       publishing one frame per command and printing "PUBLISHED <n>" until "QUIT" or EOF.
 //
 // Reader modes (print READY once connected, then one report line per event):
 //   GraphicsFramePlaneTestPeer <token> reader-hold     prints FRAME <first> <last> <generation> per frame and holds the latest
@@ -290,6 +293,50 @@ int main(int argc, char** argv)
         std::puts("DONE");
         std::fflush(stdout);
         (void)std::getchar();
+        return 0;
+    }
+
+    if (std::strcmp(mode, "producer-step") == 0) {
+        const auto initDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (session.availableCredits() == 0U) {
+            if (std::chrono::steady_clock::now() > initDeadline) return 4;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::puts("READY");
+        std::fflush(stdout);
+
+        char line[128];
+        while (std::fgets(line, sizeof(line), stdin) != nullptr) {
+            const std::size_t len = std::strlen(line);
+            std::size_t trimmed = len;
+            while (trimmed > 0U && (line[trimmed - 1U] == '\n' || line[trimmed - 1U] == '\r')) --trimmed;
+            line[trimmed] = '\0';
+            if (std::strcmp(line, "QUIT") == 0) break;
+            if (std::strncmp(line, "PUBLISH ", 8) == 0) {
+                const int fill = std::atoi(line + 8);
+                if (fill < 0 || fill > 255) return 2;
+                GraphicsFrame frame;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                for (;;) {
+                    frame = FramePlaneTest::makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(fill));
+                    if (frame.isValid()) break;
+                    if (std::chrono::steady_clock::now() > deadline) {
+                        std::printf("NO-CREDIT %d\n", fill);
+                        std::fflush(stdout);
+                        return 6;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (session.publish(frame) != GraphicsPublishResult::Sent) {
+                    std::printf("PUBLISH-FAILED %d\n", fill);
+                    std::fflush(stdout);
+                    return 5;
+                }
+                std::printf("PUBLISHED %d\n", fill);
+                std::fflush(stdout);
+            }
+        }
+        session.goodbye();
         return 0;
     }
 
