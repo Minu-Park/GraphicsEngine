@@ -55,7 +55,8 @@ struct HostShared
     }
 
     /** Tells every peer that had the freed backing installed to drop its mapping. Runs on any thread, lock-free of the broker. */
-    void onBackingFreed(const GraphicsFreedBacking& freed) const;
+    static void onBackingFreedThunk(void* ctx, GraphicsFreedBacking freed) noexcept;
+    void onBackingFreed(const GraphicsFreedBacking& freed) const noexcept;
 
     GraphicsSharedBroker& broker;
     const GraphicsFramePlaneHostCallbacks callbacks;
@@ -678,16 +679,19 @@ GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
     return stats;
 }
 
-void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const
+void HostShared::onBackingFreedThunk(void* const ctx, const GraphicsFreedBacking freed) noexcept
 {
-    if (stopping.load(std::memory_order_acquire)) return;
+    static_cast<HostShared*>(ctx)->onBackingFreed(freed);
+}
+
+void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcept
+{
+    if (stopping.load(std::memory_order_acquire) || freed.peerId == 0U || freed.epoch == 0U) return;
     const auto live = snapshot();
-    for (const GraphicsPeerEpochId& key : freed.installedPeers) {
-        for (const auto& session : live) {
-            GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
-            if (impl.peerId == key.peerId && impl.epoch == key.epoch) {
-                impl.sendRetire(freed.allocationId);
-            }
+    for (const auto& session : live) {
+        GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
+        if (impl.peerId == freed.peerId && impl.epoch == freed.epoch) {
+            impl.sendRetire(freed.allocationId);
         }
     }
 }
@@ -702,12 +706,9 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
     QString* error)
 {
     auto shared = std::make_shared<HostShared>(broker, std::move(callbacks));
-    const auto registered = broker.setBackingFreedCallback(
-        [weak = std::weak_ptr<HostShared>(shared)](const GraphicsFreedBacking& freed) {
-            if (const auto locked = weak.lock()) {
-                locked->onBackingFreed(freed);
-            }
-        });
+    auto registered = broker.setBackingFreedCallback(GraphicsSharedBroker::BackingFreedCallback{
+        shared,
+        &HostShared::onBackingFreedThunk});
     if (!registered) {
         if (error) {
             *error = (registered.error() == GraphicsLeaseError::CallbackAlreadySet)
@@ -717,12 +718,17 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
         }
         return registered.error();
     }
-    return std::unique_ptr<GraphicsFramePlaneHost>(new GraphicsFramePlaneHost(broker, std::move(shared)));
+    return std::unique_ptr<GraphicsFramePlaneHost>(
+        new GraphicsFramePlaneHost(broker, std::move(shared), std::move(registered).value()));
 }
 
-GraphicsFramePlaneHost::GraphicsFramePlaneHost(GraphicsSharedBroker& broker, std::shared_ptr<HostShared> shared) noexcept
+GraphicsFramePlaneHost::GraphicsFramePlaneHost(
+    GraphicsSharedBroker& broker,
+    std::shared_ptr<HostShared> shared,
+    GraphicsSharedBroker::BackingFreedRegistration freedRegistration) noexcept
     : m_broker(broker)
     , m_shared(std::move(shared))
+    , m_freedRegistration(std::move(freedRegistration))
 {
 }
 
@@ -740,10 +746,8 @@ std::size_t GraphicsFramePlaneHost::sessionCount() const
 void GraphicsFramePlaneHost::shutdown() noexcept
 {
     if (!m_shared) return;
-    const bool wasStopping = m_shared->stopping.exchange(true, std::memory_order_acq_rel);
-    if (!wasStopping) {
-        (void)m_broker.setBackingFreedCallback({});
-    }
+    m_shared->stopping.store(true, std::memory_order_release);
+    m_freedRegistration.unregister();
     const auto sessions = m_shared->snapshot();
     for (const auto& session : sessions) {
         session->m_impl->requestStop();

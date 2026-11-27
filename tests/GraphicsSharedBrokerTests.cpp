@@ -1513,12 +1513,22 @@ void GraphicsEngineSharedBrokerTests::freedBackingCallbackNamesInstalledPeers()
     auto p2 = engine.registerProducer({"freed-p2", 0U, 512U}).value();
     GraphicsSharedBroker broker(engine);
 
-    std::mutex mutex;
-    std::vector<GraphicsFreedBacking> freed;
-    QVERIFY(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
-        std::lock_guard<std::mutex> lock(mutex);
-        freed.push_back(backing);
-    }).hasValue());
+    struct FreedCollector
+    {
+        std::mutex mutex;
+        std::vector<GraphicsFreedBacking> entries;
+
+        static void notify(void* const ctx, const GraphicsFreedBacking freed) noexcept
+        {
+            auto* self = static_cast<FreedCollector*>(ctx);
+            std::lock_guard<std::mutex> lock(self->mutex);
+            self->entries.push_back(freed);
+        }
+    };
+    auto collector = std::make_shared<FreedCollector>();
+    auto reg = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{collector, &FreedCollector::notify});
+    QVERIFY(reg.hasValue());
 
     const GraphicsConnectionEpoch w1Epoch = 11301U;
     const GraphicsConnectionEpoch w2Epoch = 11302U;
@@ -1534,26 +1544,25 @@ void GraphicsEngineSharedBrokerTests::freedBackingCallbackNamesInstalledPeers()
     QVERIFY(broker.releaseLease(g1.leaseId, 1U, 1U, w1Epoch).hasValue());
     QCOMPARE(broker.backingState(g1.allocationId).value(), GraphicsBackingState::Idle);
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        QVERIFY(freed.empty());
+        std::lock_guard<std::mutex> lock(collector->mutex);
+        QVERIFY(collector->entries.empty());
     }
 
-    // Granting 512 bytes on p2 evicts the Idle backing; the callback names every peer it was installed into.
+    // Granting 512 bytes on p2 evicts the Idle backing; the callback emits one record per installed peer/epoch.
     QVERIFY(broker.grantWriter(2U, w2Epoch, 512U, 64U).hasValue());
     QCOMPARE(broker.backingState(g1.allocationId).error(), GraphicsLeaseError::UnknownBacking);
-    std::lock_guard<std::mutex> lock(mutex);
-    QCOMPARE(freed.size(), std::size_t{1U});
-    QCOMPARE(freed[0].allocationId, g1.allocationId);
+    std::lock_guard<std::mutex> lock(collector->mutex);
+    QCOMPARE(collector->entries.size(), std::size_t{2U});
     bool sawWriter = false;
     bool sawReader = false;
-    for (const auto& peer : freed[0].installedPeers)
+    for (const auto& entry : collector->entries)
     {
-        sawWriter = sawWriter || (peer.peerId == 1U && peer.epoch == w1Epoch);
-        sawReader = sawReader || (peer.peerId == 3U && peer.epoch == rEpoch);
+        QCOMPARE(entry.allocationId, g1.allocationId);
+        sawWriter = sawWriter || (entry.peerId == 1U && entry.epoch == w1Epoch);
+        sawReader = sawReader || (entry.peerId == 3U && entry.epoch == rEpoch);
     }
     QVERIFY(sawWriter);
     QVERIFY(sawReader);
-    QCOMPARE(freed[0].installedPeers.size(), std::size_t{2U});
 }
 
 void GraphicsEngineSharedBrokerTests::leaseRecordsStayBoundedAcrossAcquireReleaseCycles()
@@ -1629,20 +1638,44 @@ void GraphicsEngineSharedBrokerTests::secondBackingFreedCallbackRefusedUntilOwne
     auto p2 = engine.registerProducer({"cb-p2", 0U, 512U}).value();
     GraphicsSharedBroker broker(engine);
 
-    std::mutex mutex;
-    std::vector<GraphicsAllocationId> firstFreed;
-    std::vector<GraphicsAllocationId> secondFreed;
+    struct FreedLog
+    {
+        std::mutex mutex;
+        std::vector<GraphicsAllocationId> firstFreed;
+        std::vector<GraphicsAllocationId> secondFreed;
 
-    QVERIFY(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
-        std::lock_guard<std::mutex> lock(mutex);
-        firstFreed.push_back(backing.allocationId);
-    }).hasValue());
+        static void recordFirst(void* const ctx, const GraphicsFreedBacking freed) noexcept
+        {
+            auto* self = static_cast<FreedLog*>(ctx);
+            std::lock_guard<std::mutex> lock(self->mutex);
+            self->firstFreed.push_back(freed.allocationId);
+        }
 
-    // Second non-empty registration is refused without replacing the first callback.
-    QCOMPARE(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
-        std::lock_guard<std::mutex> lock(mutex);
-        secondFreed.push_back(backing.allocationId);
-    }).error(), GraphicsLeaseError::CallbackAlreadySet);
+        static void recordSecond(void* const ctx, const GraphicsFreedBacking freed) noexcept
+        {
+            auto* self = static_cast<FreedLog*>(ctx);
+            std::lock_guard<std::mutex> lock(self->mutex);
+            self->secondFreed.push_back(freed.allocationId);
+        }
+    };
+    auto log = std::make_shared<FreedLog>();
+
+    // Empty callback is rejected with InvalidInput.
+    QCOMPARE(broker.setBackingFreedCallback({}).error(), GraphicsLeaseError::InvalidInput);
+
+    auto firstReg = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{log, &FreedLog::recordFirst});
+    QVERIFY(firstReg.hasValue());
+    QVERIFY(static_cast<bool>(firstReg.value()));
+
+    // Second registration is refused without replacing the first callback.
+    QCOMPARE(broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{log, &FreedLog::recordSecond}).error(),
+        GraphicsLeaseError::CallbackAlreadySet);
+
+    // An unrelated empty handle cannot unregister the active owner.
+    GraphicsSharedBroker::BackingFreedRegistration nonOwner;
+    nonOwner.unregister();
 
     const GraphicsConnectionEpoch w1Epoch = 11701U;
     const GraphicsConnectionEpoch w2Epoch = 11702U;
@@ -1655,21 +1688,25 @@ void GraphicsEngineSharedBrokerTests::secondBackingFreedCallbackRefusedUntilOwne
     QVERIFY(broker.grantWriter(2U, w2Epoch, 512U, 64U).hasValue());
 
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        QCOMPARE(firstFreed, std::vector<GraphicsAllocationId>{g1.allocationId});
-        QVERIFY(secondFreed.empty());
+        std::lock_guard<std::mutex> lock(log->mutex);
+        QCOMPARE(log->firstFreed, std::vector<GraphicsAllocationId>{g1.allocationId});
+        QVERIFY(log->secondFreed.empty());
     }
 
-    // Clearing allows a new callback registration; post-shutdown registration is rejected.
-    QVERIFY(broker.setBackingFreedCallback({}).hasValue());
-    QVERIFY(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
-        std::lock_guard<std::mutex> lock(mutex);
-        secondFreed.push_back(backing.allocationId);
-    }).hasValue());
+    // Owner unregister clears only itself and allows a new registration; stale handle cannot clear the new one.
+    firstReg.value().unregister();
+    QVERIFY(!firstReg.value().isRegistered());
+    auto secondReg = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{log, &FreedLog::recordSecond});
+    QVERIFY(secondReg.hasValue());
+    firstReg.value().unregister();
+    QVERIFY(secondReg.value().isRegistered());
 
     broker.shutdown();
-    QCOMPARE(broker.setBackingFreedCallback([&](const GraphicsFreedBacking&) {}).error(),
-             GraphicsLeaseError::Disconnected);
+    QVERIFY(!secondReg.value().isRegistered());
+    QCOMPARE(broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{log, &FreedLog::recordFirst}).error(),
+        GraphicsLeaseError::Disconnected);
 }
 
 void GraphicsEngineSharedBrokerTests::allocateEpochIsMonotonicSkipsUsedAndRejectsShutdown()
@@ -1704,12 +1741,22 @@ void GraphicsEngineSharedBrokerTests::quarantinedBackingCountExcludesClearedReti
     auto producer = engine.registerProducer({"quarantine-count", 0U, 1024U}).value();
     GraphicsSharedBroker broker(engine);
 
-    std::mutex freedMutex;
-    std::vector<GraphicsAllocationId> freedIds;
-    QVERIFY(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& freed) {
-        std::lock_guard<std::mutex> lock(freedMutex);
-        freedIds.push_back(freed.allocationId);
-    }).hasValue());
+    struct FreedCollector
+    {
+        std::mutex mutex;
+        std::vector<GraphicsAllocationId> ids;
+
+        static void notify(void* const ctx, const GraphicsFreedBacking freed) noexcept
+        {
+            auto* self = static_cast<FreedCollector*>(ctx);
+            std::lock_guard<std::mutex> lock(self->mutex);
+            self->ids.push_back(freed.allocationId);
+        }
+    };
+    auto freed = std::make_shared<FreedCollector>();
+    auto reg = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{freed, &FreedCollector::notify});
+    QVERIFY(reg.hasValue());
 
     const GraphicsConnectionEpoch writerEpoch = broker.allocateEpoch().value();
     QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, {{256U, 64U, 1U}}).hasValue());
@@ -1748,8 +1795,8 @@ void GraphicsEngineSharedBrokerTests::quarantinedBackingCountExcludesClearedReti
     QCOMPARE(broker.backingState(grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
     QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
     QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
-    std::lock_guard<std::mutex> lock(freedMutex);
-    QCOMPARE(freedIds, std::vector<GraphicsAllocationId>{grant.allocationId});
+    std::lock_guard<std::mutex> lock(freed->mutex);
+    QCOMPARE(freed->ids, std::vector<GraphicsAllocationId>{grant.allocationId});
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

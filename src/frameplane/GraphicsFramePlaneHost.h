@@ -184,7 +184,10 @@ public:
     void shutdown() noexcept;
 
 private:
-    GraphicsFramePlaneHost(GraphicsSharedBroker& broker, std::shared_ptr<HostShared> shared) noexcept;
+    GraphicsFramePlaneHost(
+        GraphicsSharedBroker& broker,
+        std::shared_ptr<HostShared> shared,
+        GraphicsSharedBroker::BackingFreedRegistration freedRegistration) noexcept;
 
     [[nodiscard]] GraphicsPeerAcceptResult handshake(
         GraphicsPeerInvitation& invitation,
@@ -193,6 +196,7 @@ private:
 
     GraphicsSharedBroker& m_broker;
     std::shared_ptr<HostShared> m_shared;
+    GraphicsSharedBroker::BackingFreedRegistration m_freedRegistration;
 };
 
 } // namespace GraphicsFramePlane

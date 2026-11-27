@@ -129,6 +129,8 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         std::ptrdiff_t delta) noexcept;
 };
 
+[[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT bool shouldForceAllocationFailure() noexcept;
+
 } // namespace graphics_backend_detail
 
 class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final : public graphics_backend_detail::ManagedArenaBlock

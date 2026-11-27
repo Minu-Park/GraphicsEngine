@@ -2129,6 +2129,11 @@ void SharedArenaAccess::brokerAdjustGrantedCredits(
     if (arena) arena->brokerAdjustGrantedCredits(producerId, delta);
 }
 
+bool shouldForceAllocationFailure() noexcept
+{
+    return ::shouldForceAllocationFailure();
+}
+
 } // namespace graphics_backend_detail
 
 GraphicsProducer::GraphicsProducer(

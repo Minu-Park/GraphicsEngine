@@ -148,11 +148,15 @@ struct GraphicsPeerEpochId
     GraphicsConnectionEpoch epoch = 0;
 };
 
-/** A backing the arena freed, with the peers it had been installed into so their mappings can be retired. */
+/**
+ * Notification for a backing freed by the arena. Emitted once per installed peer/epoch
+ * endpoint, or once with zero peerId and epoch when no installed endpoints remain.
+ */
 struct GraphicsFreedBacking
 {
     GraphicsAllocationId allocationId = 0;
-    std::vector<GraphicsPeerEpochId> installedPeers;
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
 };
 
 struct GraphicsWriterGrant
@@ -256,6 +260,9 @@ private:
  */
 class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedBroker final
 {
+private:
+    struct Impl;
+
 public:
     explicit GraphicsSharedBroker(GraphicsEngine& engine);
     ~GraphicsSharedBroker();
@@ -358,19 +365,51 @@ public:
     [[nodiscard]] std::size_t totalGrantedCredits() const;
     [[nodiscard]] std::size_t quarantinedBackingCount() const;
 
-    using BackingFreedCallback = std::function<void(const GraphicsFreedBacking&)>;
+    struct BackingFreedCallback
+    {
+        std::shared_ptr<void> context;
+        void (*notify)(void* context, GraphicsFreedBacking freed) noexcept = nullptr;
+
+        [[nodiscard]] explicit operator bool() const noexcept
+        {
+            return context != nullptr && notify != nullptr;
+        }
+    };
+
+    class GRAPHICSENGINEBACKEND_EXPORT BackingFreedRegistration final
+    {
+    public:
+        BackingFreedRegistration() noexcept = default;
+        ~BackingFreedRegistration();
+        BackingFreedRegistration(const BackingFreedRegistration&) = delete;
+        BackingFreedRegistration& operator=(const BackingFreedRegistration&) = delete;
+        BackingFreedRegistration(BackingFreedRegistration&& other) noexcept;
+        BackingFreedRegistration& operator=(BackingFreedRegistration&& other) noexcept;
+
+        [[nodiscard]] bool isRegistered() const noexcept;
+        [[nodiscard]] explicit operator bool() const noexcept { return isRegistered(); }
+        void unregister() noexcept;
+
+    private:
+        friend class GraphicsSharedBroker;
+        BackingFreedRegistration(std::weak_ptr<Impl> broker, std::uint64_t registrationId) noexcept;
+
+        std::weak_ptr<Impl> m_broker;
+        std::uint64_t m_registrationId = 0;
+    };
 
     /**
      * Observes backings freed by the arena, so peers can drop their mappings. The callback runs on the thread
-     * that drove the arena event, outside every broker lock, and may run concurrently with itself. No new
-     * callback starts after shutdown(); a running one may finish later. Refuses a second non-empty callback
-     * with CallbackAlreadySet while one is registered; pass an empty callback to clear it.
+     * that drove the arena event, outside every broker and arena lock, and may run concurrently with itself. No
+     * new callback starts after shutdown() or after the returned registration is unregistered or destroyed; a
+     * running one may finish later. Refuses an empty callback with InvalidInput and a second registration while
+     * one is active with CallbackAlreadySet.
      */
-    [[nodiscard]] GraphicsBrokerResult<void> setBackingFreedCallback(BackingFreedCallback callback);
+    [[nodiscard]] GraphicsBrokerResult<BackingFreedRegistration> setBackingFreedCallback(
+        BackingFreedCallback callback);
 
     void shutdown() noexcept;
 
 private:
-    struct Impl;
     std::shared_ptr<Impl> m_impl;
 };
