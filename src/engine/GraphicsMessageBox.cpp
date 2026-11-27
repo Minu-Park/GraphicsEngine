@@ -12,9 +12,9 @@ GraphicsEngineMessageBox::Presenter presenter;
 
 namespace GraphicsEngineMessageBox
 {
-void setPresenter(Presenter newPresenter)
+Presenter setPresenter(Presenter newPresenter)
 {
-    presenter = std::move(newPresenter);
+    return std::exchange(presenter, std::move(newPresenter));
 }
 
 void information(QWidget* parent, const QString& title, const QString& text)

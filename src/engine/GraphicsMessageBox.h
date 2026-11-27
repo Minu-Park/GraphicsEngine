@@ -26,8 +26,9 @@ struct Presenter
 /**
  * @brief Installs host callbacks for GraphicsEngine message presentation.
  * @param presenter Host-owned information and critical message callbacks.
+ * @return The previous presenter, for callers that temporarily override it.
  */
-void setPresenter(Presenter presenter);
+Presenter setPresenter(Presenter presenter);
 
 /**
  * @brief Shows an information message through the installed presenter.

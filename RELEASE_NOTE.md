@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return the previous GraphicsEngine message presenter when installing a replacement so temporary overrides can restore it.
+
 - Replace the floating save card with a GraphicsEngine status-bar save bubble and local wait spinner, disable Save while writing, report success only through System Logs, and show a detailed critical message box after `saveFinished` on failure.
 
 - Retain a separate verbose report for each QtTest suite in the CTest build tree.
