@@ -176,6 +176,15 @@ protected:
         return false;
     }
 
+    /**
+     * Returns true when exactly one reference is alive.
+     * Precondition: the caller holds that reference, and no other thread can copy it concurrently.
+     */
+    [[nodiscard]] bool hasSoleReference() const noexcept
+    {
+        return m_references.load(std::memory_order_acquire) == 1U;
+    }
+
     [[nodiscard]] std::byte* writableBase() const noexcept
     {
         return m_state.load(std::memory_order_acquire) == GraphicsAllocationState::Writable ? m_base : nullptr;

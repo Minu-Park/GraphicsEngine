@@ -160,11 +160,21 @@ public:
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> createReadOnlyView(
         const GraphicsAllocationRef& source) noexcept;
 
+    /**
+     * Returns a Writable allocation over @p source's mapping that keeps @p source alive.
+     * The alias has its own reference count, so its holders are distinguishable from the
+     * source's. Precondition: the caller owns @p source's write authority and hands it to the alias.
+     */
+    [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> createWritableAlias(
+        const GraphicsAllocationRef& source) noexcept;
+
     [[nodiscard]] static GraphicsResult<GraphicsSpan<std::uint8_t>> importReadOnlyBytes(
         const GraphicsAllocationRef& allocation,
         std::size_t byteOffset = 0U,
         std::size_t bytes = (std::numeric_limits<std::size_t>::max)(),
         std::size_t alignment = 1U) noexcept;
+
+    using GraphicsAllocation::hasSoleReference;
 
     [[nodiscard]] bool isReadOnlyView() const noexcept { return m_readOnlyView; }
     [[nodiscard]] std::size_t payloadOffset() const noexcept { return m_payloadOffset; }

@@ -263,6 +263,8 @@ private:
     static void dispatchBrokerNotifications(std::vector<PendingBrokerNotification>& notifications) noexcept;
     void queueBrokerFreeNotificationLocked(
         ManagedArenaBlock* block, std::vector<PendingBrokerNotification>& notifications) noexcept;
+    void releaseQuarantineHeldLocked(
+        ManagedArenaBlock* block, std::vector<PendingBrokerNotification>& notifications) noexcept;
 
     [[nodiscard]] ManagedArenaBlock* takeReusableIdleLocked(
         ProducerRecord& producer, ManagedBackingKind kind, std::size_t requestedBytes, std::size_t alignment) noexcept;
@@ -695,6 +697,30 @@ void ManagedArena::queueBrokerFreeNotificationLocked(
         BrokerArenaEventKind::Freed,
         seq
     });
+}
+
+void ManagedArena::releaseQuarantineHeldLocked(
+    ManagedArenaBlock* const block, std::vector<PendingBrokerNotification>& notifications) noexcept
+{
+    const std::size_t bytes = block->capacity();
+    const auto it = m_producers.find(block->producerId());
+    block->m_brokerQuarantineHeld = false;
+    block->m_brokerQuarantined = false;
+    m_globalQuarantinedBytes -= bytes;
+    if (it != m_producers.end()) it->second.quarantinedBytes -= bytes;
+    if (block->isSharedBacking())
+    {
+        const std::size_t mapped = block->mappedBytesForArena();
+        m_globalMappedBytes -= mapped;
+        --m_globalMappedRegions;
+        if (it != m_producers.end())
+        {
+            it->second.mappedBytes -= mapped;
+            --it->second.mappedRegions;
+        }
+    }
+    queueBrokerFreeNotificationLocked(block, notifications);
+    if (it != m_producers.end()) eraseRetiredProducerIfEmptyLocked(it);
 }
 
 GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProducer(GraphicsProducerConfig config)
@@ -1261,7 +1287,14 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
         const std::size_t mapped = isShared ? allocation->mappedBytesForArena() : 0U;
         const auto it = m_producers.find(allocation->producerId());
 
-        if (allocation->m_brokerManaged)
+        if (allocation->m_brokerManaged && allocation->m_brokerQuarantined && !m_shuttingDown)
+        {
+            // An uncertain epoch may still map this storage: keep it charged and alive until the broker
+            // clears the quarantine with a death proof or shuts down.
+            allocation->m_brokerQuarantineHeld = true;
+            keepAlive = true;
+        }
+        else if (allocation->m_brokerManaged)
         {
             const bool wasWritable = unlinkWritableLocked(allocation);
             if (wasWritable)
@@ -1516,7 +1549,15 @@ void ManagedArena::shutdown() noexcept
             ManagedArenaBlock* next = brokerCur->m_brokerNext;
             brokerCur->m_brokerRetired = true;
             brokerCur->m_brokerPinned = false;
-            unlinkBrokerBlockLocked(brokerCur);
+            if (brokerCur->m_brokerQuarantineHeld)
+            {
+                releaseQuarantineHeldLocked(brokerCur, notifications);
+                pushToFreeChain(toFreeHead, brokerCur);
+            }
+            else
+            {
+                unlinkBrokerBlockLocked(brokerCur);
+            }
             brokerCur = next;
         }
         m_brokerBlocksByKey.clear();
@@ -1816,6 +1857,7 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
                     m_globalMappedIdleBytes -= mapped;
                     it->second.quarantinedBytes += bytes;
                     m_globalQuarantinedBytes += bytes;
+                    block->m_brokerQuarantineHeld = true;
                 }
                 else
                 {
@@ -1829,7 +1871,35 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
                 }
             }
 
-            if (!block->m_brokerPinned && block->m_inIdleList
+            bool releasedHeld = false;
+            if (!quarantined && block->m_brokerQuarantined)
+            {
+                if (block->m_brokerQuarantineHeld)
+                {
+                    releaseQuarantineHeldLocked(block, notifications);
+                    releasedHeld = true;
+                }
+                else
+                {
+                    // Live holders remain: the bytes return to Published until the last reference drops.
+                    block->m_brokerQuarantined = false;
+                    m_globalQuarantinedBytes -= bytes;
+                    m_globalPublishedBytes += bytes;
+                    if (it != m_producers.end())
+                    {
+                        it->second.quarantinedBytes -= bytes;
+                        it->second.publishedBytes += bytes;
+                    }
+                }
+            }
+
+            if (releasedHeld)
+            {
+                result.arenaSeq = block->m_brokerArenaSeq;
+                result.outcome = BrokerPinOutcome::Freed;
+                idleToFree = block;
+            }
+            else if (!block->m_brokerPinned && block->m_inIdleList
                 && (block->m_brokerQuarantined || block->m_brokerRetired || m_shuttingDown))
             {
                 if (it != m_producers.end())

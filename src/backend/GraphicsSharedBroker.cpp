@@ -111,7 +111,32 @@ struct GraphicsSharedCreditWallet::Impl final
         GraphicsAllocationId allocationId = 0;
         GraphicsLeaseId leaseId = 0;
         std::uint32_t generation = 0;
+        std::size_t bucketIndex = 0;
+        // The wallet's own reference, so a builder dropped before publication cannot strand the credit.
+        GraphicsAllocationRef backing;
     };
+
+    /** Returns reserved credits of @p bucketIndex that were never published and are no longer referenced elsewhere. */
+    void reclaimAbandonedLocked(const std::size_t bucketIndex)
+    {
+        auto& bucket = buckets[bucketIndex];
+        for (auto it = reservedByAlloc.begin(); it != reservedByAlloc.end();)
+        {
+            ReservedRecord& record = it->second;
+            const auto* shared = static_cast<const GraphicsSharedAllocation*>(record.backing.get());
+            if (record.bucketIndex == bucketIndex && shared->state() == GraphicsAllocationState::Writable
+                && shared->hasSoleReference())
+            {
+                bucket.freeCredits.push_back(CreditEntry{
+                    record.allocationId, record.leaseId, record.generation, std::move(record.backing)});
+                it = reservedByAlloc.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
 
     Impl(const GraphicsPeerId peer,
          const GraphicsConnectionEpoch epoch,
@@ -194,6 +219,10 @@ public:
             }
 
             auto& bucket = impl->buckets[bucketIndex];
+            if (bucket.freeCredits.empty())
+            {
+                impl->reclaimAbandonedLocked(bucketIndex);
+            }
             if (!bucket.freeCredits.empty())
             {
                 auto credit = std::move(bucket.freeCredits.back());
@@ -204,9 +233,10 @@ public:
                 {
                     return GraphicsFrameError::Allocation;
                 }
+                GraphicsAllocationRef handed = credit.backing;
                 impl->reservedByAlloc[key] = GraphicsSharedCreditWallet::Impl::ReservedRecord{
-                    credit.allocationId, credit.leaseId, credit.generation};
-                return GraphicsAllocationSlice{std::move(credit.backing), 0U, bytes};
+                    credit.allocationId, credit.leaseId, credit.generation, bucketIndex, std::move(credit.backing)};
+                return GraphicsAllocationSlice{std::move(handed), 0U, bytes};
             }
 
             if (impl->requestCallback)
@@ -280,6 +310,11 @@ bool GraphicsSharedCreditWallet::depositCredit(
         return false;
     }
 
+    // Frames reference a wallet-owned alias, so its reference count shows when a reservation was abandoned.
+    auto aliasRes = GraphicsSharedAllocation::createWritableAlias(writableBacking);
+    if (!aliasRes) return false;
+    writableBacking = std::move(aliasRes).value();
+
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     if (m_impl->shuttingDown) return false;
 
@@ -339,6 +374,8 @@ std::vector<GraphicsSubmittedLease> GraphicsSharedCreditWallet::takeSubmittedLea
     LeaseSpanCollector collector;
     graphics_frame_detail::forEachSpan(frame, collector);
 
+    // Declared before the lock so the wallet's references drop after it is released.
+    std::vector<GraphicsAllocationRef> released;
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     for (const GraphicsAllocation* alloc : collector.allocations)
     {
@@ -347,6 +384,7 @@ std::vector<GraphicsSubmittedLease> GraphicsSharedCreditWallet::takeSubmittedLea
         {
             out.push_back(GraphicsSubmittedLease{
                 it->second.allocationId, it->second.leaseId, it->second.generation});
+            released.push_back(std::move(it->second.backing));
             m_impl->reservedByAlloc.erase(it);
         }
     }
@@ -357,6 +395,7 @@ void GraphicsSharedCreditWallet::shutdown() noexcept
 {
     if (!m_impl) return;
     std::vector<Impl::CreditEntry> toDrop;
+    std::unordered_map<const GraphicsAllocation*, Impl::ReservedRecord> reservedToDrop;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         m_impl->shuttingDown = true;
@@ -368,9 +407,10 @@ void GraphicsSharedCreditWallet::shutdown() noexcept
             }
             bucket.freeCredits.clear();
         }
-        m_impl->reservedByAlloc.clear();
+        reservedToDrop.swap(m_impl->reservedByAlloc);
     }
     toDrop.clear();
+    reservedToDrop.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -512,9 +552,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         }
         if (backing.state == GraphicsBackingState::Retiring)
         {
-            return !backing.quarantineEpochs.empty()
-                || !backing.activeReaderLeases.empty()
-                || backing.localViewPins > 0U;
+            // Quarantine is enforced by the arena, which keeps the block charged and alive without a reference.
+            return !backing.activeReaderLeases.empty() || backing.localViewPins > 0U;
         }
         return false;
     }

@@ -192,6 +192,24 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createReadOnlyVi
     return GraphicsAllocationRef::adoptNew(view);
 }
 
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAlias(
+    const GraphicsAllocationRef& source) noexcept
+{
+    const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(source.get());
+    if (shared == nullptr || shared->m_readOnlyView || !shared->m_region || !shared->m_region->isWritable()
+        || shared->state() != GraphicsAllocationState::Writable || shared->generation() == 0U)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    // The alias shares the writable mapping; no new OS mapping is created.
+    auto* alias = new (std::nothrow) GraphicsSharedAllocation(
+        {}, shared->domainId(), 0U, shared->m_region, const_cast<std::byte*>(shared->base()),
+        shared->capacity(), shared->m_payloadOffset, shared->m_alignment, shared->generation(),
+        shared->origin(), GraphicsAllocationState::Writable, std::thread::id{}, source, false);
+    if (alias == nullptr) return GraphicsFrameError::Allocation;
+    return GraphicsAllocationRef::adoptNew(alias);
+}
+
 GraphicsResult<GraphicsSpan<std::uint8_t>> GraphicsSharedAllocation::importReadOnlyBytes(
     const GraphicsAllocationRef& allocation,
     const std::size_t byteOffset,

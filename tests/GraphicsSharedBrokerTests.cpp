@@ -73,6 +73,9 @@ private slots:
     void staleAndDuplicateReleasesRejectedWithoutStateChange();
     void zeroAndWrongIdentityRejectedWithoutStateChange();
     void uncertainDisconnectQuarantineAndDeadEpochProof();
+    void quarantinedIdleBackingIsReleasedByDeathProofOrShutdown();
+    void quarantinedBackingOutlivesLocalFrameDropUntilDeathProof();
+    void reservationDroppedBeforePublishReturnsItsCredit();
     void creditExhaustionReturnsCapacityWithoutCopy();
     void evictionDuringGrantUnderBudgetPressureDoesNotDeadlock();
     void newReaderLeaseOrLocalViewRePinsAfterPriorReaderRelease();
@@ -448,21 +451,147 @@ void GraphicsEngineSharedBrokerTests::uncertainDisconnectQuarantineAndDeadEpochP
     QCOMPARE(broker.backingState(grantB.allocationId).value(), GraphicsBackingState::Retiring);
     QCOMPARE(engine.stats().quarantinedBytes, std::size_t{512U});
 
-    // Declaring writerEpoch1 dead frees A immediately (no local ref), while B stays quarantined until localFrameB drops.
+    // Declaring writerEpoch1 dead frees A immediately (no local ref). B's quarantine clears, but localFrameB keeps it
+    // alive and charged as Published until it drops.
     const GraphicsDeadEpochProof writerDeadProof{
         GraphicsEpochDeathReason::ProcessTerminated, 4243U, 9, true};
     QVERIFY(broker.declareEpochDead(kWriterPeer, writerEpoch1, writerDeadProof).hasValue());
     QCOMPARE(broker.backingState(grantA.allocationId).error(), GraphicsLeaseError::UnknownBacking);
     QCOMPARE(broker.backingState(grantB.allocationId).value(), GraphicsBackingState::Retiring);
-    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256U});
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0U});
+    QCOMPARE(engine.stats().publishedBytes, std::size_t{256U});
     QCOMPARE(engine.stats().mappedRegions, std::size_t{2U}); // B + epoch2's 512 backing.
 
     // Dropping localFrameB now frees B cleanly.
     localFrameB = {};
     QCOMPARE(broker.backingState(grantB.allocationId).error(), GraphicsLeaseError::UnknownBacking);
     QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0U});
+    QCOMPARE(engine.stats().publishedBytes, std::size_t{0U});
     QCOMPARE(engine.stats().mappedRegions, std::size_t{1U});
     QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::quarantinedIdleBackingIsReleasedByDeathProofOrShutdown()
+{
+    const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4300U, 0, true};
+    for (const bool useShutdown : {false, true})
+    {
+        GraphicsEngine engine({1024U});
+        auto producer = engine.registerProducer({"quarantine-idle", 0U, 1024U}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch writerEpoch = 9101U;
+        const GraphicsConnectionEpoch readerEpoch = 9201U;
+        QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, {{512U, 64U, 1U}}).hasValue());
+        QVERIFY(broker.registerReaderPeer(kReaderPeer1, readerEpoch).hasValue());
+
+        // Granted -> Published -> Shared -> Idle while the writer epoch keeps its installed mapping.
+        const GraphicsWriterGrant grant = broker.grantWriter(kWriterPeer, writerEpoch, 512U, 64U).value();
+        QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
+        const GraphicsReaderLease reader = broker.share(
+            grant.allocationId, grant.generation, kReaderPeer1, readerEpoch).value();
+        QVERIFY(broker.releaseLease(reader.leaseId, reader.generation, kReaderPeer1, readerEpoch).hasValue());
+        QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
+
+        // The uncertain writer may still map the Idle backing: it stays charged and is never regranted.
+        QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, writerEpoch).hasValue());
+        QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Retiring);
+        QCOMPARE(engine.stats().quarantinedBytes, std::size_t{512U});
+        QCOMPARE(engine.stats().mappedRegions, std::size_t{1U});
+
+        if (useShutdown)
+        {
+            broker.shutdown();
+        }
+        else
+        {
+            QVERIFY(broker.declareEpochDead(kWriterPeer, writerEpoch, proof).hasValue());
+            QCOMPARE(broker.backingState(grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+        }
+        QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0U});
+        QCOMPARE(engine.stats().mappedRegions, std::size_t{0U});
+        QCOMPARE(engine.stats().mappedBytes, std::size_t{0U});
+
+        if (!useShutdown)
+        {
+            // The released budget is available to a new epoch.
+            const GraphicsConnectionEpoch nextEpoch = 9102U;
+            QVERIFY(broker.registerPeer(kWriterPeer, nextEpoch, producer, {{1024U, 64U, 1U}}).hasValue());
+            QVERIFY(broker.grantWriter(kWriterPeer, nextEpoch, 1024U, 64U).hasValue());
+        }
+    }
+}
+
+void GraphicsEngineSharedBrokerTests::quarantinedBackingOutlivesLocalFrameDropUntilDeathProof()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"quarantine-local", 0U, 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    const GraphicsConnectionEpoch writerEpoch = 9301U;
+    QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+
+    const GraphicsWriterGrant grant = broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U).value();
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
+    GraphicsFrame localFrame;
+    {
+        auto localView = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+        auto imported = GraphicsSharedAllocation::importReadOnlyBytes(localView, 0U, 256U, 64U).value();
+        GraphicsFrameBuilder fb;
+        fb.addImage("local", makeMonoImageFromSpan(imported, 256, 1));
+        localFrame = std::move(fb).publish().value();
+    }
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Shared);
+
+    QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, writerEpoch).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Retiring);
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256U});
+
+    // Dropping the last local frame must not release storage an uncertain epoch may still map.
+    localFrame = {};
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Retiring);
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256U});
+    QCOMPARE(engine.stats().mappedRegions, std::size_t{1U});
+
+    const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4301U, 0, true};
+    QVERIFY(broker.declareEpochDead(kWriterPeer, writerEpoch, proof).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0U});
+    QCOMPARE(engine.stats().mappedRegions, std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::reservationDroppedBeforePublishReturnsItsCredit()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"abandoned-reserve", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    const GraphicsConnectionEpoch writerEpoch = 9401U;
+    const std::vector<GraphicsBackingClass> classes = {{256U, 64U, 1U}};
+    QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, classes).hasValue());
+    GraphicsSharedCreditWallet wallet(kWriterPeer, writerEpoch, producer.context().domainId(), classes);
+    const GraphicsWriterGrant grant = grantIntoWallet(broker, kWriterPeer, writerEpoch, 256U, 64U, wallet).value();
+
+    for (int round = 0; round < 3; ++round)
+    {
+        GraphicsFrameBuilder abandoned(wallet.context());
+        auto region = abandoned.reserve<std::uint8_t>(256U, 64U);
+        QVERIFY(region.hasValue());
+        // Dropped without publication.
+    }
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Granted);
+    QCOMPARE(broker.totalGrantedCredits(), std::size_t{1U});
+
+    // The next reservation reuses the same credit instead of returning Capacity.
+    GraphicsFrameBuilder builder(wallet.context());
+    auto region = builder.reserve<std::uint8_t>(256U, 64U);
+    QVERIFY(region.hasValue());
+    std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x5AU});
+    builder.addImage("kept", makeMonoImageFromSpan(builder.seal(std::move(region).value()), 256, 1));
+    GraphicsFrame frame = std::move(builder).publish().value();
+    const auto submitted = wallet.takeSubmittedLeases(frame);
+    QCOMPARE(submitted.size(), std::size_t{1U});
+    QCOMPARE(submitted[0].allocationId, grant.allocationId);
+    QCOMPARE(submitted[0].leaseId, grant.leaseId);
+    QCOMPARE(submitted[0].generation, grant.generation);
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
 }
 
 void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy()

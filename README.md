@@ -28,8 +28,10 @@ GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organ
 
 ```cmake
 add_subdirectory(path/to/GraphicsEngine GraphicsEngine-build)
-target_link_libraries(consumer PRIVATE GraphicsEngine::GraphicsEngine)
+target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 ```
+
+`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::LocalIpc` holds the Qt Core local IPC primitives, and `GraphicsEngine::FrameWire` is the renderer-free frame-body codec.
 
 Consumers that only convert SDK payloads into neutral frame values can link `GraphicsEngine::Contracts` instead. It has no Qt, VTK, OpenGL, or OpenMP dependency. The full visualization target consumes the contracts target and retains the presentation dependencies.
 
@@ -41,18 +43,20 @@ add_subdirectory(path/to/GraphicsEngine GraphicsEngine-contracts-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Contracts)
 ```
 
-The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsEngine::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used. It also routes VTK diagnostics, including OpenGL context failures, to Qt warnings instead of VTK's interactive output window.
+The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsViewer::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used. It also routes VTK diagnostics, including OpenGL context failures, to Qt warnings instead of VTK's interactive output window.
 
 ```cpp
-#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsFrameContext.h"
+#include "engine/GraphicsViewer.h"
 #include <QApplication>
 
 int main(int argc, char* argv[])
 {
-    GraphicsEngine::installDefaultSurfaceFormat();
+    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication app(argc, argv);
 
-    GraphicsEngine view;
+    // The viewer builds derived frames in the context it is given; there is no default context.
+    GraphicsViewer view(GraphicsFrameContext::local());
     view.show();
     return app.exec();
 }

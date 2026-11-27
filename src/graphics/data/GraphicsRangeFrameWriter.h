@@ -187,12 +187,6 @@ public:
         initialize(plan.value());
     }
 
-    GraphicsRangeFrameWriter(GraphicsFrameBuilder& builder, const GraphicsRangeWriteLayout& plan)
-        : _builder(&builder), _layout(plan.source)
-    {
-        initialize(plan);
-    }
-
 private:
     void initialize(const GraphicsRangeWriteLayout& plan)
     {

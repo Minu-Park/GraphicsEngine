@@ -108,6 +108,8 @@ private:
     bool m_brokerPinned = false;
     bool m_brokerQuarantined = false;
     bool m_brokerRetired = false;
+    // Quarantined with no references left: the arena keeps it mapped and charged until the broker clears quarantine.
+    bool m_brokerQuarantineHeld = false;
     ManagedBackingKind m_backingKind = ManagedBackingKind::Heap;
     std::uint64_t m_brokerId = 0;
     std::uint64_t m_brokerAllocationId = 0;

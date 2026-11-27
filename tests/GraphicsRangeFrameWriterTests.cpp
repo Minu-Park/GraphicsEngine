@@ -424,7 +424,8 @@ void GraphicsRangeFrameWriterTests::plannedChannelsFollowEncodedOrder()
     auto allocator = std::make_shared<RecordingAllocator>();
     GraphicsFrameContext context(allocator);
     GraphicsFrameBuilder builder(context);
-    GraphicsRangeFrameWriter writer(builder, p);
+    // The layout constructor reserves exactly the planned block.
+    GraphicsRangeFrameWriter writer(builder, allChannels(3, 1));
     QVERIFY(writer.isValid());
     QCOMPARE(allocator->requested, p.totalBytes);
     GraphicsRangeFrameLayout invalid;
