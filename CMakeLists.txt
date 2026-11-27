@@ -952,11 +952,10 @@ endif()
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
-    # Test-only seams live in the viewer library and in every test executable
-    # created below. They must agree on the class layout, so the definition is
-    # shared by the library and all test targets; production builds omit it.
+    # The scheduler's test-only lock observer and the viewer's projection test
+    # hooks are compiled into the library and the owning test targets only.
+    # PRIVATE keeps them out of production consumers; the class layout is macro-independent.
     target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_TESTING)
-    add_compile_definitions(GRAPHICSENGINE_TESTING)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
 
     function(graphicsengine_set_test_runtime test_name)
@@ -1069,6 +1068,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_TESTING)
     target_link_libraries(
         GraphicsEngineFrameRoutingTests
         PRIVATE
