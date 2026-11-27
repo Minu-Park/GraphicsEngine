@@ -444,7 +444,23 @@ Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRA
 
 The following tests characterize the current surface before the single-ingress cut. Names without a suite prefix are `GraphicsEngineFrameRoutingTests`; these tests do not assert the future API shape. Native exact-revision render completion remains unpinned by the offscreen suite.
 
-For the planned per-source paint observation, a content revision replaced before paint must not increment painted; it contributes one superseded outcome for its source. Per-source painted and rendered dimensions are not yet implemented at this revision.
+Per-source observations use producer identities, not resource or page ids. A revision replaced before paint contributes superseded rather than painted. Observations do not extend the ingress conservation identity; multiple drawing surfaces may count one source separately. Global cancelled and staleDiscarded remain ingress outcomes, while the per-source observations below also cover conversion and pending paint outcomes. Snapshots are independently loaded relaxed atomics, not an atomic cross-counter snapshot.
+
+| Counter | Exact observation | Test evidence |
+|---|---|---|
+| Global painted | Each image paint or completed VTK render with newly installed content, summed over surfaces; unchanged repaints excluded. | `paintedFramesCountOncePerPresentedRevision`; `twelveSourcesLatestOnlyPaintOnceAfterOnePaint` |
+| Global rendered | Completed VTK renders with newly installed content; also included in global painted. | Not pinned per revision by offscreen tests. |
+| Global paintCalls | Every image-view paint and completed VTK render, including unchanged repaints. | `paintedFramesCountOncePerPresentedRevision` |
+| Global superseded | Conversions or installed revisions superseded or coalesced before completion. | `revisionReplacedBeforePaintCountsSuperseded` |
+| Global skippedHidden | Admissions skipped during GUI application because the viewer is hidden. | `hiddenSkipCancelStaleAndResetObservationCounters` |
+| Per-source painted | New image content painted on a target for the contributing producer; an unchanged repaint does not increment it. | `sourcePaintedOncePerRevision`, `twelveSourcesLatestOnlyPaintOnceAfterOnePaint`, `mixedSceneMapsResourceIdsToProducerSources` |
+| Per-source rendered | New VTK content rendered on a target for the contributing producer. | Not pinned by an offscreen render test. |
+| Per-source superseded | Submitted conversions, queued visible payloads or installed revisions replaced before completion. | `revisionReplacedBeforePaintCountsSuperseded` |
+| Per-source skippedHidden | Admissions skipped during GUI application because the viewer is hidden. | `hiddenSkipCancelStaleAndResetObservationCounters` |
+| Per-source cancelled | Submissions or queued/in-flight conversions dropped by clear, re-registration or shutdown; pending paint contributions cleared also count. | `hiddenSkipCancelStaleAndResetObservationCounters` pins clear; other paths unpinned. |
+| Per-source staleDiscarded | Submissions or conversions discarded due to stale route, revision, mode, viewport or display options. | `hiddenSkipCancelStaleAndResetObservationCounters` pins route; other paths unpinned. |
+
+`warmedContributionPathDoesNotAllocate` counts C++ allocations in the warmed contribution tracker submit, install and paint-completion sequence for 12 registered sources; it does not measure Qt painting, conversion or allocations inside shared libraries. `unboundedObservationSlotsNeverCapOrMove` checks stable source slots through 320 registrations. `resetPresentationStats` resets the observation counters and preserves slot identity; `hiddenSkipCancelStaleAndResetObservationCounters` checks the zero values.
 
 | Current public entry point | Characterization evidence |
 |---|---|
