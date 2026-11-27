@@ -1,3 +1,4 @@
+#include "BenchAllocation.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include <QCoreApplication>
@@ -53,7 +54,7 @@ int main(int argc, char** argv)
             if (std::getchar() == EOF) return 10;
             start += Clock::now() - paused;
             startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
-            initialStats = session.stats(); startedWindow = true;
+            initialStats = session.stats(); BenchAlloc::count = 0; BenchAlloc::enabled = true; startedWindow = true;
         }
         GraphicsFrameBuilder builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
@@ -76,6 +77,8 @@ int main(int argc, char** argv)
         if (!frame || session.publish(frame.value()) != GraphicsPublishResult::Sent) return 6;
         ++published;
     }
+    BenchAlloc::enabled = false;
+    const auto allocations = BenchAlloc::count.load();
     const auto windowEndStats = session.stats();
     std::puts("ENDWINDOW"); std::fflush(stdout);
     if (std::getchar() == EOF) return 11;
@@ -84,7 +87,7 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (session.stats().frames < published) return 7;
     const auto finalStats = session.stats();
-    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants));
+    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants), allocations);
     std::fflush(stdout);
     if (std::getchar() == EOF) return 8;
     session.goodbye();

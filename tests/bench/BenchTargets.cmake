@@ -22,9 +22,18 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     target_compile_features(GraphicsEngineFramePlaneBenchProducer PRIVATE cxx_std_17)
 endif()
 if(GRAPHICSENGINE_BUILD_PERF_TESTS)
-    add_executable(GraphicsEngineFramePlaneBenchHost tests/bench/GraphicsFramePlaneBenchHost.cpp)
-    target_include_directories(GraphicsEngineFramePlaneBenchHost PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(GraphicsEngineFramePlaneBenchHost PRIVATE GraphicsEngine::FramePlane Threads::Threads)
+    add_executable(GraphicsEngineFramePlaneBenchHost tests/bench/GraphicsFramePlaneBenchHost.cpp
+        src/frameplane/GraphicsFramePlaneHost.cpp src/frameplane/GraphicsFramePlanePeer.cpp
+        src/frameplane/GraphicsFramePlaneProtocol.cpp src/frameplane/GraphicsFramePlaneTypes.cpp
+        src/frameplane/GraphicsPeerProcess.cpp src/backend/GraphicsEngine.cpp
+        src/backend/GraphicsSharedAllocation.cpp src/backend/GraphicsSharedBroker.cpp)
+    target_compile_definitions(GraphicsEngineFramePlaneBenchHost PRIVATE GRAPHICSENGINEFRAMEPLANE_STATIC_DEFINE GRAPHICSENGINEBACKEND_STATIC_DEFINE)
+    target_include_directories(GraphicsEngineFramePlaneBenchHost PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/backend ${CMAKE_CURRENT_BINARY_DIR}/frameplane)
+    target_link_libraries(GraphicsEngineFramePlaneBenchHost PRIVATE GraphicsEngine::Contracts GraphicsEngine::LocalIpc GraphicsEngine::FrameWire Threads::Threads)
+    if(WIN32)
+        target_compile_definitions(GraphicsEngineFramePlaneBenchHost PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(GraphicsEngineFramePlaneBenchHost PRIVATE bcrypt)
+    endif()
     target_compile_features(GraphicsEngineFramePlaneBenchHost PRIVATE cxx_std_17)
     add_dependencies(GraphicsEngineFramePlaneBenchHost GraphicsEngineFramePlaneBenchProducer)
 endif()
