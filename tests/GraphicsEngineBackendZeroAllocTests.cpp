@@ -529,8 +529,12 @@ void runSharedBrokerZeroAllocTests()
 
     // 6. GraphicsSharedCreditWallet reserve, abandon/reclaim, callback request, query, and shutdown = 0 allocs.
     {
-        auto pWallet = engine.registerProducer({"wallet-za", 0U, 1024U}).value();
-        const GraphicsConnectionEpoch wEpoch = broker.allocateEpoch().value();
+        auto producerResult = engine.registerProducer({"wallet-za", 0U, 1024U});
+        assert(producerResult.hasValue());
+        auto pWallet = std::move(producerResult).value();
+        auto epochResult = broker.allocateEpoch();
+        assert(epochResult.hasValue());
+        const GraphicsConnectionEpoch wEpoch = epochResult.value();
         assert(broker.registerPeer(103U, wEpoch, pWallet, {{256U, 64U, 2U}}).hasValue());
 
         std::atomic<std::size_t> reqCount{0};
@@ -541,10 +545,18 @@ void runSharedBrokerZeroAllocTests()
                 reqPtr->fetch_add(1U, std::memory_order_relaxed);
             });
 
-        const auto wg1 = broker.grantWriter(103U, wEpoch, 256U, 64U).value();
-        const auto wg2 = broker.grantWriter(103U, wEpoch, 256U, 64U).value();
-        auto wv1 = broker.writableView(wg1.leaseId, wg1.generation, 103U, wEpoch).value();
-        auto wv2 = broker.writableView(wg2.leaseId, wg2.generation, 103U, wEpoch).value();
+        auto wg1Result = broker.grantWriter(103U, wEpoch, 256U, 64U);
+        assert(wg1Result.hasValue());
+        const auto wg1 = wg1Result.value();
+        auto wg2Result = broker.grantWriter(103U, wEpoch, 256U, 64U);
+        assert(wg2Result.hasValue());
+        const auto wg2 = wg2Result.value();
+        auto wv1Result = broker.writableView(wg1.leaseId, wg1.generation, 103U, wEpoch);
+        assert(wv1Result.hasValue());
+        auto wv1 = std::move(wv1Result).value();
+        auto wv2Result = broker.writableView(wg2.leaseId, wg2.generation, 103U, wEpoch);
+        assert(wv2Result.hasValue());
+        auto wv2 = std::move(wv2Result).value();
         assert(wallet.depositCredit(wg1, std::move(wv1.backing)));
         assert(wallet.depositCredit(wg2, std::move(wv2.backing)));
 
@@ -575,11 +587,19 @@ void runSharedBrokerZeroAllocTests()
         }
         assert(reqCount.load(std::memory_order_relaxed) == 1U);
 
+        // Granted backings remain pinned until the peer explicitly releases the unused credits.
+        assert(broker.releaseLease(wg1.leaseId, wg1.generation, 103U, wEpoch).hasValue());
+        assert(broker.releaseLease(wg2.leaseId, wg2.generation, 103U, wEpoch).hasValue());
+
         // Also check broker closeEpoch & shutdown & registration unregister while live backings exist.
-        const auto wg3 = broker.grantWriter(103U, wEpoch, 256U, 64U).value();
+        auto wg3Result = broker.grantWriter(103U, wEpoch, 256U, 64U);
+        assert(wg3Result.hasValue());
+        const auto wg3 = wg3Result.value();
         assert(broker.publish(wg3.leaseId, wg3.generation, 103U, wEpoch).hasValue());
         assert(broker.releaseLease(wg3.leaseId, wg3.generation, 103U, wEpoch).hasValue());
-        const auto wg4 = broker.grantWriter(103U, wEpoch, 256U, 64U).value();
+        auto wg4Result = broker.grantWriter(103U, wEpoch, 256U, 64U);
+        assert(wg4Result.hasValue());
+        const auto wg4 = wg4Result.value();
         (void)wg4;
 
         {
