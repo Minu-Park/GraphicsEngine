@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a renderer-free frame-plane benchmark with process metrics, windowed credit counters, fan-out and a smoke test.
+
 - Add a headless process test for a killed producer and host-retained frame.
 - Queue frame-plane session sends through per-session intrusive duplex outboxes, preserving message order while avoiding socket waits on backing and final-holder release paths. Reuse Publish scratch, immutable session rosters and reader lease index nodes after setup.
 - Keep range projection busy through result application, release admission before future completion so continuations can start a new projection, queue fast worker completion on the GUI thread, and balance the long-task notification.

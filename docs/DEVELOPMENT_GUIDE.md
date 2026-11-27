@@ -567,3 +567,13 @@ observed render/finish intervals. `qt.frameSwap.latency` ends at Qt's swap signa
 not physical display/compositor completion. Offscreen reports mark unavailable
 GPU/swap stages explicitly and retain identical stage names. No acquisition,
 admission, routing, ownership or OpenMP policy is changed by this harness.
+
+## Frame-plane benchmark
+
+Configure with `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`; the frame-plane benchmark also builds with `GRAPHICSENGINE_BUILD_RENDERER=OFF`. Run `GraphicsEngineFramePlaneBenchHost --profile A --runs 3 --verify --json result.json` from the Release output directory. Profiles A and B use 13376x9528 with 12 credits at 19.2 FPS and unpaced respectively; D runs 1024x1024 unpaced and at 1000 FPS; F uses A with three host-side consumer threads and a 500 ms stall every five seconds. C and E are not implemented. Override with `--width`, `--height`, `--fps`, `--credits`, `--consumers`, `--slow-consumer-ms`, `--warmup`, `--duration` and `--runs`. Defaults are five seconds warmup and twenty seconds measurement.
+
+`window` and `sessionStats.*_window` cover the measurement window; `totals` and `sessionStats.*_total` cover the session, except `totals.sequenceGaps`, which counts gaps in the window. The host and producer exchange boundary messages, so snapshots have process scheduling and IPC skew. `allocations_window` counts global C++ new calls from all threads in each executable; allocations inside DLLs are excluded. `steadyAllocsPerFrame` divides by host window receipts. `immutability_violations` checks one byte per 4 KiB page after publication. `copies_window` counts only instrumented payload copies in benchmark code after the single SDK-equivalent source copy; it does not observe copies within GE. F consumers are host threads holding independent frame references, not separate frame-plane reader sessions.
+
+`cpuTimeNs` is process user plus kernel CPU over the window and `cpuPercentOneCore` is the corresponding percentage of one core. `workingSetBytes` and `commitBytes` are end samples; `peakWorkingSetBytes` and `peakCommitBytes` are process-lifetime OS high-water values, not window-only peaks. macOS does not report commit here. `publishToReceiveNs` and `producerCopyNs` contain nanosecond quantiles; F also reports each consumer's counts and latency. `GraphicsEngineFramePlaneBenchSmoke` checks D's JSON and hard gates.
+
+Compare matching before and after JSON sets from this bench on the same machine with `python tools/compare_frameplane_bench.py --baseline before/*.json --candidate after/*.json`. The comparator treats D and F as trend-only for performance, checks their integrity gates, and fails when a required A/B measurement is missing. Results are comparable only on the same machine and comparable builds.
