@@ -707,12 +707,14 @@ void ImageViewWidget::setImage(
     auto* view = static_cast<ImageGraphicsView*>(m_view);
     if (!image.isNull())
     {
-        view->contributionTracker.installRevision(conversionRevision);
+        view->contributionTracker.installRevision(conversionRevision, view->paintCounters.get());
         view->paintRevision.noteContentChanged();
     }
     else
     {
-        view->contributionTracker.clearPending();
+        view->contributionTracker.clearPending(
+            view->paintCounters.get(),
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
     }
 
     // Reapplying the view transform for every identical live frame makes Qt
@@ -750,19 +752,23 @@ std::uint64_t ImageViewWidget::allocateConversionRevision() noexcept
 
 void ImageViewWidget::submitConversion(const std::uint64_t revision, const std::size_t slotIndex)
 {
-    static_cast<ImageGraphicsView*>(m_view)->contributionTracker.submitConversion(revision, slotIndex);
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    view->contributionTracker.submitConversion(revision, slotIndex, view->paintCounters.get());
 }
 
 void ImageViewWidget::submitConversion(
     const std::uint64_t revision, const std::size_t* slotIndices, const std::size_t count)
 {
-    static_cast<ImageGraphicsView*>(m_view)->contributionTracker.submitConversion(
-        revision, slotIndices, count);
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    view->contributionTracker.submitConversion(revision, slotIndices, count, view->paintCounters.get());
 }
 
-void ImageViewWidget::discardConversion(const std::uint64_t revision) noexcept
+void ImageViewWidget::discardConversion(
+    const std::uint64_t revision,
+    const graphics::PresentationPaintCounters::ContributionOutcome outcome) noexcept
 {
-    static_cast<ImageGraphicsView*>(m_view)->contributionTracker.discardSubmitted(revision);
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    view->contributionTracker.discardSubmitted(revision, view->paintCounters.get(), outcome);
 }
 
 void ImageViewWidget::whenPresented(std::function<void()> completion)
@@ -855,7 +861,7 @@ bool ImageViewWidget::setTileImage(
     if (!image.isNull())
     {
         auto* view = static_cast<ImageGraphicsView*>(m_view);
-        view->contributionTracker.installRevision(conversionRevision);
+        view->contributionTracker.installRevision(conversionRevision, view->paintCounters.get());
         view->paintRevision.noteContentChanged();
     }
     if (geometryChanged) applyViewTransform();

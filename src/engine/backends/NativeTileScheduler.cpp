@@ -85,7 +85,7 @@ bool NativeTileScheduler::request(Request request, const QRect& visibleRect, con
     {
         if (m_pending.has_value() && m_dropRevision)
         {
-            m_dropRevision(m_pending->request.conversionRevision);
+            m_dropRevision(m_pending->request.conversionRevision, DropReason::Superseded);
         }
         m_pending = std::move(job);
         return true;
@@ -94,22 +94,23 @@ bool NativeTileScheduler::request(Request request, const QRect& visibleRect, con
     return true;
 }
 
-void NativeTileScheduler::invalidate()
+void NativeTileScheduler::invalidate(const DropReason reason)
 {
     if (m_activeCancellation) m_activeCancellation->store(true, std::memory_order_relaxed);
     ++m_generation;
+    m_invalidationReason = reason;
     if (m_pending.has_value() && m_dropRevision)
     {
-        m_dropRevision(m_pending->request.conversionRevision);
+        m_dropRevision(m_pending->request.conversionRevision, reason);
     }
     m_pending.reset();
 }
 
-void NativeTileScheduler::dropPending()
+void NativeTileScheduler::dropPending(const DropReason reason)
 {
     if (m_pending.has_value() && m_dropRevision)
     {
-        m_dropRevision(m_pending->request.conversionRevision);
+        m_dropRevision(m_pending->request.conversionRevision, reason);
     }
     m_pending.reset();
 }
@@ -227,8 +228,10 @@ void NativeTileScheduler::start(Job job)
 void NativeTileScheduler::handleFinished()
 {
     Result result = m_watcher.result();
-    const bool current = result.job.generation == m_generation
-        && (!m_currentSourceSerial || result.job.request.sourceSerial == m_currentSourceSerial());
+    const bool generationMatch = result.job.generation == m_generation;
+    const bool sourceMatch =
+        !m_currentSourceSerial || result.job.request.sourceSerial == m_currentSourceSerial();
+    const bool current = generationMatch && sourceMatch;
     // FirstFrame observation belongs to the source, even if a pan has made
     // this tile too small to show. Export must keep the same observed range.
     if (result.convertedRange && current && !result.image.isNull() && m_rangeMapped)
@@ -248,7 +251,16 @@ void NativeTileScheduler::handleFinished()
     }
     else if (m_dropRevision)
     {
-        m_dropRevision(result.job.request.conversionRevision);
+        DropReason reason = DropReason::StaleDiscarded;
+        if (!sourceMatch)
+        {
+            reason = DropReason::Superseded;
+        }
+        else if (!generationMatch)
+        {
+            reason = m_invalidationReason;
+        }
+        m_dropRevision(result.job.request.conversionRevision, reason);
     }
 
     // Requests made by accept/shown callbacks belong in the pending slot;

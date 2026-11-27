@@ -1039,6 +1039,7 @@ void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
     // Cleared only by handleDerivedBuildFinished(): QFuture reports
     // "finished" before the queued signal reaches the GUI thread.
     m_derivedBuildRunning = true;
+    m_derivedBuildCancelled = false;
     m_runningDerivedKind = request.kind;
     m_derivedBuildCancellation = std::make_shared<std::atomic<bool>>(false);
     auto cancellation = m_derivedBuildCancellation;
@@ -1084,6 +1085,8 @@ void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
 
 void GraphicsViewer::handleDerivedBuildFinished()
 {
+    const bool cancelledRunning = m_derivedBuildCancelled;
+    m_derivedBuildCancelled = false;
     m_derivedBuildRunning = false;
     m_derivedBuildCancellation.reset();
     // Move the result out: result() would copy cloud arrays on the GUI thread.
@@ -1123,7 +1126,9 @@ void GraphicsViewer::handleDerivedBuildFinished()
         }
         else
         {
-            m_vtkBackend->discardConversion(result.conversionRevision);
+            m_vtkBackend->discardConversion(
+                result.conversionRevision,
+                graphics::PresentationPaintCounters::ContributionOutcome::StaleDiscarded);
             // A failed newest build must not leave older geometry presented as current.
             qWarning() << "[GraphicsEngine] outcome=not-rendered stage=derived-geometry reason=no-derived-geometry generation="
                 << result.generation << "frameError=" << static_cast<int>(result.cloudError);
@@ -1135,7 +1140,11 @@ void GraphicsViewer::handleDerivedBuildFinished()
 
     if (!current)
     {
-        m_vtkBackend->discardConversion(result.conversionRevision);
+        m_vtkBackend->discardConversion(
+            result.conversionRevision,
+            cancelledRunning
+                ? graphics::PresentationPaintCounters::ContributionOutcome::Cancelled
+                : graphics::PresentationPaintCounters::ContributionOutcome::StaleDiscarded);
         qInfo() << "[GraphicsEngine] outcome=stale-discarded stage=derived-geometry reason=generation-mode-or-source-changed generation="
             << result.generation << "currentGeneration=" << m_derivedBuildGeneration;
     }
@@ -1165,12 +1174,18 @@ void GraphicsViewer::cancelDerivedBuild()
 {
     // Cancel only existing invalidation paths, preserving normal latest-pending
     // behavior. The worker observes this without accessing the engine or VTK.
+    if (m_derivedBuildRunning)
+    {
+        m_derivedBuildCancelled = true;
+    }
     if (m_derivedBuildCancellation)
         m_derivedBuildCancellation->store(true, std::memory_order_relaxed);
     ++m_derivedBuildGeneration;
     if (m_pendingDerivedBuild)
     {
-        m_vtkBackend->discardConversion(m_pendingDerivedBuild->conversionRevision);
+        m_vtkBackend->discardConversion(
+            m_pendingDerivedBuild->conversionRevision,
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
         qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-geometry reason=clear-mode-change-or-shutdown generation="
             << m_pendingDerivedBuild->generation;
     }
@@ -2201,6 +2216,7 @@ bool GraphicsViewer::applyPresentationPayload(GraphicsPresentationFrame&& frame)
 {
     if (!isVisible())
     {
+        m_presentationScheduler->recordSkippedHidden(frame.sourceId);
         logPresentationDrop(frame, "skipped", "target-hidden");
         if (frame.onApplied)
         {
@@ -2396,9 +2412,13 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
     {
         m_presentationScheduler->releaseAnalysis(*work.root);
         work.frame.payload = std::move(*work.root);
-        if (cancelled) m_presentationScheduler->recordCancelled();
-        else if (!work.frame.isRouteCurrent()) m_presentationScheduler->recordStaleDiscarded();
-        else m_presentationScheduler->recordApplied(false);
+        if (cancelled) m_presentationScheduler->recordCancelled(work.sourceId);
+        else if (!work.frame.isRouteCurrent()) m_presentationScheduler->recordStaleDiscarded(work.sourceId);
+        else
+        {
+            m_presentationScheduler->recordSkippedHidden(work.sourceId);
+            m_presentationScheduler->recordApplied(false);
+        }
         logPresentationDrop(work.frame, cancelled ? "cancelled" : (!work.frame.isRouteCurrent() ? "stale-discarded" : "skipped"),
                             "live-presentation-invalidated-before-commit");
         work.applied = true; // The terminal outcome is already recorded.
@@ -2514,7 +2534,7 @@ void GraphicsViewer::applyPresentation(
     if (!frame.isRouteCurrent())
     {
         logPresentationDrop(frame, "stale-discarded", "route-invalidated-before-gui-application");
-        m_presentationScheduler->recordStaleDiscarded();
+        m_presentationScheduler->recordStaleDiscarded(frame.sourceId);
         m_presentationScheduler->releaseInFlight(admissionSequence);
         if (waiter)
         {

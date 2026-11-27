@@ -74,7 +74,10 @@ public:
     [[nodiscard]] std::uint64_t allocateConversionRevision() noexcept;
     void submitConversion(std::uint64_t revision, std::size_t slotIndex);
     void submitConversion(std::uint64_t revision, const std::size_t* slotIndices, std::size_t count);
-    void discardConversion(std::uint64_t revision) noexcept;
+    void discardConversion(
+        std::uint64_t revision,
+        graphics::PresentationPaintCounters::ContributionOutcome outcome =
+            graphics::PresentationPaintCounters::ContributionOutcome::Superseded) noexcept;
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);

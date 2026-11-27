@@ -56,10 +56,21 @@ class PresentationPaintCounters
 public:
     static constexpr std::size_t kInvalidSlotIndex = (std::numeric_limits<std::size_t>::max)();
 
+    enum class ContributionOutcome
+    {
+        Superseded,
+        Cancelled,
+        StaleDiscarded
+    };
+
     struct SourceCounters
     {
         std::atomic<std::uint64_t> painted{0};
         std::atomic<std::uint64_t> rendered{0};
+        std::atomic<std::uint64_t> superseded{0};
+        std::atomic<std::uint64_t> skippedHidden{0};
+        std::atomic<std::uint64_t> cancelled{0};
+        std::atomic<std::uint64_t> staleDiscarded{0};
     };
 
     struct SourceSnapshot
@@ -67,6 +78,10 @@ public:
         std::string sourceId;
         std::uint64_t painted = 0;
         std::uint64_t rendered = 0;
+        std::uint64_t superseded = 0;
+        std::uint64_t skippedHidden = 0;
+        std::uint64_t cancelled = 0;
+        std::uint64_t staleDiscarded = 0;
     };
 
     PresentationPaintCounters() = default;
@@ -131,6 +146,57 @@ public:
         }
     }
 
+    void noteSourceSuperseded(const std::size_t slotIndex) noexcept
+    {
+        m_supersededFrames.fetch_add(1, std::memory_order_relaxed);
+        if (SourceCounters* counters = slotPtr(slotIndex))
+        {
+            counters->superseded.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    void noteSourceSkippedHidden(const std::size_t slotIndex) noexcept
+    {
+        m_skippedHiddenFrames.fetch_add(1, std::memory_order_relaxed);
+        if (SourceCounters* counters = slotPtr(slotIndex))
+        {
+            counters->skippedHidden.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    void noteSourceCancelled(const std::size_t slotIndex) noexcept
+    {
+        if (SourceCounters* counters = slotPtr(slotIndex))
+        {
+            counters->cancelled.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    void noteSourceStaleDiscarded(const std::size_t slotIndex) noexcept
+    {
+        if (SourceCounters* counters = slotPtr(slotIndex))
+        {
+            counters->staleDiscarded.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    void noteSourceOutcome(
+        const std::size_t slotIndex, const ContributionOutcome outcome) noexcept
+    {
+        switch (outcome)
+        {
+        case ContributionOutcome::Superseded:
+            noteSourceSuperseded(slotIndex);
+            break;
+        case ContributionOutcome::Cancelled:
+            noteSourceCancelled(slotIndex);
+            break;
+        case ContributionOutcome::StaleDiscarded:
+            noteSourceStaleDiscarded(slotIndex);
+            break;
+        }
+    }
+
     [[nodiscard]] std::size_t slotCount() const noexcept
     {
         return m_slotCount.load(std::memory_order_acquire);
@@ -143,6 +209,14 @@ public:
     [[nodiscard]] std::uint64_t renderedFrames() const noexcept
     {
         return m_renderedFrames.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t supersededFrames() const noexcept
+    {
+        return m_supersededFrames.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t skippedHiddenFrames() const noexcept
+    {
+        return m_skippedHiddenFrames.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::uint64_t paintCalls() const noexcept
     {
@@ -164,7 +238,11 @@ public:
             out.push_back({
                 m_sourceIds[index],
                 counters->painted.load(std::memory_order_relaxed),
-                counters->rendered.load(std::memory_order_relaxed)
+                counters->rendered.load(std::memory_order_relaxed),
+                counters->superseded.load(std::memory_order_relaxed),
+                counters->skippedHidden.load(std::memory_order_relaxed),
+                counters->cancelled.load(std::memory_order_relaxed),
+                counters->staleDiscarded.load(std::memory_order_relaxed)
             });
         }
     }
@@ -173,6 +251,8 @@ public:
     {
         m_paintedFrames.store(0, std::memory_order_relaxed);
         m_renderedFrames.store(0, std::memory_order_relaxed);
+        m_supersededFrames.store(0, std::memory_order_relaxed);
+        m_skippedHiddenFrames.store(0, std::memory_order_relaxed);
         m_paintCalls.store(0, std::memory_order_relaxed);
         const std::size_t count = m_slotCount.load(std::memory_order_acquire);
         for (std::size_t index = 0; index < count; ++index)
@@ -181,6 +261,10 @@ public:
             {
                 counters->painted.store(0, std::memory_order_relaxed);
                 counters->rendered.store(0, std::memory_order_relaxed);
+                counters->superseded.store(0, std::memory_order_relaxed);
+                counters->skippedHidden.store(0, std::memory_order_relaxed);
+                counters->cancelled.store(0, std::memory_order_relaxed);
+                counters->staleDiscarded.store(0, std::memory_order_relaxed);
             }
         }
     }
@@ -239,6 +323,8 @@ private:
 
     std::atomic<std::uint64_t> m_paintedFrames{0};
     std::atomic<std::uint64_t> m_renderedFrames{0};
+    std::atomic<std::uint64_t> m_supersededFrames{0};
+    std::atomic<std::uint64_t> m_skippedHiddenFrames{0};
     std::atomic<std::uint64_t> m_paintCalls{0};
     std::atomic<std::size_t> m_slotCount{0};
     mutable std::mutex m_slotMutex;
@@ -290,23 +376,30 @@ public:
         return m_nextRevision;
     }
 
-    void submitConversion(const std::uint64_t revision, const std::size_t slotIndex)
+    void submitConversion(
+        const std::uint64_t revision,
+        const std::size_t slotIndex,
+        PresentationPaintCounters* counters = nullptr)
     {
         if (slotIndex == PresentationPaintCounters::kInvalidSlotIndex)
         {
             return;
         }
-        submitConversion(revision, &slotIndex, 1U);
+        submitConversion(revision, &slotIndex, 1U, counters);
     }
 
     void submitConversion(
-        const std::uint64_t revision, const std::size_t* slotIndices, const std::size_t count)
+        const std::uint64_t revision,
+        const std::size_t* slotIndices,
+        const std::size_t count,
+        PresentationPaintCounters* counters = nullptr)
     {
         if (revision == 0U)
         {
             return;
         }
         SubmittedSet* target = nullptr;
+        bool evicted = false;
         for (SubmittedSet& entry : m_submitted)
         {
             if (entry.revision == revision)
@@ -324,6 +417,14 @@ public:
             // Evict the oldest unconsumed submission when exceeding the target bound.
             target = m_submitted[0].revision <= m_submitted[1].revision
                 ? &m_submitted[0] : &m_submitted[1];
+            evicted = true;
+        }
+        if (evicted && counters != nullptr)
+        {
+            for (const std::size_t oldSlot : target->slotIndices)
+            {
+                counters->noteSourceSuperseded(oldSlot);
+            }
         }
         target->revision = revision;
         target->slotIndices.clear();
@@ -351,10 +452,19 @@ public:
         }
     }
 
-    void installRevision(const std::uint64_t revision) noexcept
+    void installRevision(
+        const std::uint64_t revision,
+        PresentationPaintCounters* counters = nullptr) noexcept
     {
         if (revision == 0U)
         {
+            if (counters != nullptr)
+            {
+                for (const std::size_t slotIndex : m_pending)
+                {
+                    counters->noteSourceSuperseded(slotIndex);
+                }
+            }
             m_pending.clear();
             return;
         }
@@ -362,6 +472,13 @@ public:
         {
             if (entry.revision == revision)
             {
+                if (counters != nullptr)
+                {
+                    for (const std::size_t slotIndex : m_pending)
+                    {
+                        counters->noteSourceSuperseded(slotIndex);
+                    }
+                }
                 m_pending.swap(entry.slotIndices);
                 entry.slotIndices.clear();
                 entry.revision = 0U;
@@ -370,7 +487,11 @@ public:
         }
     }
 
-    void discardSubmitted(const std::uint64_t revision) noexcept
+    void discardSubmitted(
+        const std::uint64_t revision,
+        PresentationPaintCounters* counters = nullptr,
+        const PresentationPaintCounters::ContributionOutcome outcome =
+            PresentationPaintCounters::ContributionOutcome::Superseded) noexcept
     {
         if (revision == 0U)
         {
@@ -380,6 +501,13 @@ public:
         {
             if (entry.revision == revision)
             {
+                if (counters != nullptr)
+                {
+                    for (const std::size_t slotIndex : entry.slotIndices)
+                    {
+                        counters->noteSourceOutcome(slotIndex, outcome);
+                    }
+                }
                 entry.slotIndices.clear();
                 entry.revision = 0U;
                 return;
@@ -387,7 +515,20 @@ public:
         }
     }
 
-    void clearPending() noexcept { m_pending.clear(); }
+    void clearPending(
+        PresentationPaintCounters* counters = nullptr,
+        const PresentationPaintCounters::ContributionOutcome outcome =
+            PresentationPaintCounters::ContributionOutcome::Cancelled) noexcept
+    {
+        if (counters != nullptr)
+        {
+            for (const std::size_t slotIndex : m_pending)
+            {
+                counters->noteSourceOutcome(slotIndex, outcome);
+            }
+        }
+        m_pending.clear();
+    }
 
     void beginPaintOrRender() noexcept
     {

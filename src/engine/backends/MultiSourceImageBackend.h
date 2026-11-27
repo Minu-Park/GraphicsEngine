@@ -216,6 +216,9 @@ private:
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
     void synchronizeActiveActions();
     void activate(const QString& sourceId);
+    void notePendingPayloadDropped(
+        const SourceEntry& entry,
+        graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept;
     void completePendingPresentations(const QVector<ImageViewBackend*>& presentedBackends);
     void cancelPendingPresentations();
 

@@ -960,6 +960,7 @@ private:
     bool m_derivedBuildTaskActive = false;
     /** True from dispatch until the finished handler runs on the GUI thread. */
     bool m_derivedBuildRunning = false;
+    bool m_derivedBuildCancelled = false;
     std::shared_ptr<std::atomic<bool>> m_derivedBuildCancellation;
     // Declared last among build members: destroyed first, so no finished
     // signal reaches the engine; the pool destructor then waits for the job.

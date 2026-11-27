@@ -308,7 +308,9 @@ void VtkViewWidget::clearData()
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
     clearPickInfo();
-    m_contributionTracker.clearPending();
+    m_contributionTracker.clearPending(
+        m_paintCounters.get(),
+        graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
     scheduleRender(true);
 }
 
@@ -712,7 +714,7 @@ const GraphicsScreenProjection::Transform& VtkViewWidget::screenProjection() con
 void VtkViewWidget::finishGeometryUpdate(
     const bool firstContent, const std::uint64_t conversionRevision)
 {
-    m_contributionTracker.installRevision(conversionRevision);
+    m_contributionTracker.installRevision(conversionRevision, m_paintCounters.get());
     m_paintRevision.noteContentChanged();
     if (firstContent)
     {

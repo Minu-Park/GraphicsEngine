@@ -404,6 +404,7 @@ void PresentationScheduler::cancelLocked(std::vector<Item>& cancelledOut)
     for (Item& item : m_ordered)
     {
         m_ledger.removeFrame(item.admissionSequence);
+        m_paintCounters->noteSourceCancelled(m_paintCounters->ensureSlot(item.sourceId));
         if (item.waiter)
         {
             item.waiter->complete(false);
@@ -419,6 +420,8 @@ void PresentationScheduler::cancelLocked(std::vector<Item>& cancelledOut)
             continue;
         }
         m_ledger.removeFrame(pending->second.admissionSequence);
+        m_paintCounters->noteSourceCancelled(
+            m_paintCounters->ensureSlot(pending->second.sourceId));
         if (pending->second.waiter)
         {
             pending->second.waiter->complete(false);
@@ -487,6 +490,7 @@ void PresentationScheduler::rejectLocked(Result& result, GraphicsSourcePresentat
         break;
     case GraphicsSubmitStatus::Stale:
         ++m_stats.staleDiscarded;
+        m_paintCounters->noteSourceStaleDiscarded(m_paintCounters->ensureSlot(source.sourceId));
         break;
     case GraphicsSubmitStatus::InvalidPayload:
         ++m_stats.invalidPayload;
@@ -635,6 +639,8 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
                     if (m_shuttingDown)
                     {
                         ++m_stats.cancelled;
+                        m_paintCounters->noteSourceCancelled(
+                            m_paintCounters->ensureSlot(source.sourceId));
                         popTicketLocked(ticket);
                         result.submission.status = GraphicsSubmitStatus::ShuttingDown;
                         result.outcome = kCancelled;
@@ -1260,6 +1266,8 @@ GraphicsPresentationStats PresentationScheduler::stats() const
     result.retainedBytes = m_ledger.retainedBytes();
     result.peakRetainedBytes = m_ledger.peakRetainedBytes();
     result.oldestPendingAgeNs = oldestPendingAgeLocked();
+    result.superseded = m_paintCounters->supersededFrames();
+    result.skippedHidden = m_paintCounters->skippedHiddenFrames();
     result.perSource = m_perSource;
     std::vector<graphics::PresentationPaintCounters::SourceSnapshot> slotSnapshots;
     m_paintCounters->snapshotSources(slotSnapshots);
@@ -1274,6 +1282,10 @@ GraphicsPresentationStats PresentationScheduler::stats() const
         }
         it->painted = slot.painted;
         it->rendered = slot.rendered;
+        it->superseded = slot.superseded;
+        it->skippedHidden = slot.skippedHidden;
+        it->cancelled = slot.cancelled;
+        it->staleDiscarded = slot.staleDiscarded;
     }
     return result;
 }
@@ -1341,16 +1353,24 @@ void PresentationScheduler::recordApplied(const bool presented)
     ++(presented ? m_stats.presented : m_stats.skipped);
 }
 
-void PresentationScheduler::recordStaleDiscarded()
+void PresentationScheduler::recordSkippedHidden(const std::string& sourceId)
+{
+    Lock lock(*this);
+    m_paintCounters->noteSourceSkippedHidden(m_paintCounters->ensureSlot(sourceId));
+}
+
+void PresentationScheduler::recordStaleDiscarded(const std::string& sourceId)
 {
     Lock lock(*this);
     ++m_stats.staleDiscarded;
+    m_paintCounters->noteSourceStaleDiscarded(m_paintCounters->ensureSlot(sourceId));
 }
 
-void PresentationScheduler::recordCancelled()
+void PresentationScheduler::recordCancelled(const std::string& sourceId)
 {
     Lock lock(*this);
     ++m_stats.cancelled;
+    m_paintCounters->noteSourceCancelled(m_paintCounters->ensureSlot(sourceId));
 }
 
 void PresentationScheduler::markApplied(const Item& item)

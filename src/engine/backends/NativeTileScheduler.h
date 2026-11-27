@@ -9,6 +9,7 @@
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
+#include "graphics/PresentationPaintCounters.h"
 
 #include <QFutureWatcher>
 #include <QImage>
@@ -67,7 +68,8 @@ public:
         std::uint64_t conversionRevision = 0;
     };
 
-    using DropRevision = std::function<void(std::uint64_t revision)>;
+    using DropReason = graphics::PresentationPaintCounters::ContributionOutcome;
+    using DropRevision = std::function<void(std::uint64_t revision, DropReason reason)>;
 
     /** A tile-local text snapshot that retains no source frame storage. */
     using PixelValues = std::function<QString(const QPoint&)>;
@@ -110,9 +112,9 @@ public:
     [[nodiscard]] std::uint64_t acceptingConversionRevision() const noexcept { return m_acceptingRevision; }
 
     /** @brief Makes every earlier request stale and drops the pending one. */
-    void invalidate();
+    void invalidate(DropReason reason = DropReason::Cancelled);
     /** @brief Drops the pending request without making the running one stale. */
-    void dropPending();
+    void dropPending(DropReason reason = DropReason::Superseded);
     /** @brief Forgets the displayed tile, so the next request always converts. */
     void forgetDisplayed();
 
@@ -154,6 +156,7 @@ private:
     std::function<void(const RangeImageDisplayOptions&)> m_rangeMapped;
     std::function<std::uint64_t()> m_currentSourceSerial;
     DropRevision m_dropRevision;
+    DropReason m_invalidationReason = DropReason::Cancelled;
     std::uint64_t m_acceptingRevision = 0;
     struct RangeState
     {

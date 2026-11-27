@@ -198,7 +198,8 @@ private:
     void completePresentationWaiters();
     void cancelPresentationWaiters();
     /** Cancels pending waits, clears the tile display, and invalidates queued tiles. */
-    void cancelPresentationWork();
+    void cancelPresentationWork(
+        NativeTileScheduler::DropReason reason = NativeTileScheduler::DropReason::Cancelled);
     /** Updates the native-tile display state and emits its change signal once. */
     void setNativeTileDisplayed(bool displayed);
     void refreshImageView();

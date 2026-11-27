@@ -192,10 +192,12 @@ public:
 
     /** Records one GUI application outcome in the shared statistics. */
     void recordApplied(bool presented);
+    /** Records an admission skipped at GUI application because the viewer target is hidden. */
+    void recordSkippedHidden(const std::string& sourceId = {});
     /** Records a Producer route invalidated before GUI application. */
-    void recordStaleDiscarded();
+    void recordStaleDiscarded(const std::string& sourceId = {});
     /** Records an in-flight (already dequeued) frame invalidated by clear/shutdown. */
-    void recordCancelled();
+    void recordCancelled(const std::string& sourceId = {});
 
     /** Moves one in-flight item to the current retained frame. */
     void markApplied(const Item& item);

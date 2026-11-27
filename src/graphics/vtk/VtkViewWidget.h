@@ -181,15 +181,18 @@ public:
     }
     void submitConversion(std::uint64_t revision, std::size_t slotIndex)
     {
-        m_contributionTracker.submitConversion(revision, slotIndex);
+        m_contributionTracker.submitConversion(revision, slotIndex, m_paintCounters.get());
     }
     void submitConversion(std::uint64_t revision, const std::size_t* slotIndices, std::size_t count)
     {
-        m_contributionTracker.submitConversion(revision, slotIndices, count);
+        m_contributionTracker.submitConversion(revision, slotIndices, count, m_paintCounters.get());
     }
-    void discardConversion(std::uint64_t revision) noexcept
+    void discardConversion(
+        std::uint64_t revision,
+        graphics::PresentationPaintCounters::ContributionOutcome outcome =
+            graphics::PresentationPaintCounters::ContributionOutcome::Superseded) noexcept
     {
-        m_contributionTracker.discardSubmitted(revision);
+        m_contributionTracker.discardSubmitted(revision, m_paintCounters.get(), outcome);
     }
 
 signals:

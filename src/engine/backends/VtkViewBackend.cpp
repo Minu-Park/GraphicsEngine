@@ -132,9 +132,11 @@ void VtkViewBackend::submitConversion(
     if (m_widget != nullptr) m_widget->submitConversion(revision, slotIndices, count);
 }
 
-void VtkViewBackend::discardConversion(const std::uint64_t revision) noexcept
+void VtkViewBackend::discardConversion(
+    const std::uint64_t revision,
+    const graphics::PresentationPaintCounters::ContributionOutcome outcome) noexcept
 {
-    if (m_widget != nullptr) m_widget->discardConversion(revision);
+    if (m_widget != nullptr) m_widget->discardConversion(revision, outcome);
 }
 
 void VtkViewBackend::whenPresented(std::function<void()> completion)
