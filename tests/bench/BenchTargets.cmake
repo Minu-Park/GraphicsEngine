@@ -1,4 +1,4 @@
-﻿if(GRAPHICSENGINE_BUILD_PERF_TESTS)
+if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     add_executable(GraphicsEngineFramePlaneBenchProducer
         tests/bench/GraphicsFramePlaneBenchProducer.cpp
         src/frameplane/GraphicsFramePlaneHost.cpp
@@ -21,5 +21,3 @@
     endif()
     target_compile_features(GraphicsEngineFramePlaneBenchProducer PRIVATE cxx_std_17)
 endif()
-
-
