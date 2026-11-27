@@ -454,7 +454,7 @@ The following tests characterize the current surface before the single-ingress c
 | `submitPresentation` | `guiOrderedSubmissionKeepsFifoOrder`, `coalescesLatestFramesPerSource`, `strictHiddenCompletesTrue` |
 | `loadFile` and Open | `fileLoadBypassesIngressAccounting`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
 | `projectRange` | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange` |
-| `setSources` and `sources` | `validatesExplicitSourceRegistry`, `sourceReregistrationAndImageOnlyTransitionDiscardOldGeometry` |
+| `setSources` and `sources` | `validatesExplicitSourceRegistry`, `sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity` |
 | Active resource, 2D source and source layout | `publicPageStateAndCommandsFollowModeFilter`, `activeResourcesAliasCurrentFrame` |
 | `clearData` and `enqueuePresentationClear` | `clearRemovesActiveResourceIdentity`, `presentationStatsAccountForEveryOutcome` |
 | Shutdown and destruction | `shutdownCancelsQueuedStrict`, `destroyingEngineReleasesBlockedProducers` |
