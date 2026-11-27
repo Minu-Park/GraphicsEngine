@@ -12,6 +12,14 @@
 using Clock = std::chrono::steady_clock;
 using namespace GraphicsFramePlane;
 
+struct PayloadCopies {
+    std::uint64_t count = 0, bytes = 0;
+    void copy(void* destination, const void* source, std::size_t size, bool sdkEquivalent) {
+        std::memcpy(destination, source, size);
+        if (!sdkEquivalent) { ++count; bytes += size; }
+    }
+};
+
 // Private producer protocol: token width height fps durationSeconds. The host supplies the invitation.
 int main(int argc, char** argv)
 {
@@ -39,6 +47,7 @@ int main(int argc, char** argv)
     if (std::getchar() == EOF) return 5;
     auto start = Clock::now();
     std::uint64_t published = 0, dropped = 0, windowDropped = 0;
+    PayloadCopies copies;
     GraphicsFramePlaneStats initialStats{};
     bool startedWindow = false;
     auto startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
@@ -54,13 +63,13 @@ int main(int argc, char** argv)
             if (std::getchar() == EOF) return 10;
             start += Clock::now() - paused;
             startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
-            initialStats = session.stats(); BenchAlloc::count = 0; BenchAlloc::enabled = true; startedWindow = true;
+            initialStats = session.stats(); copies = {}; BenchAlloc::count = 0; BenchAlloc::enabled = true; startedWindow = true;
         }
         GraphicsFrameBuilder builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
         if (!region) { ++dropped; if (inWindow) ++windowDropped; if (fps == 0) std::this_thread::yield(); continue; }
         const auto copyStart = Clock::now();
-        std::memcpy(region.value().data(), sources[(sequence - 1) % sources.size()].data(), bytes);
+        copies.copy(region.value().data(), sources[(sequence - 1) % sources.size()].data(), bytes, true);
         const auto copyEnd = Clock::now();
         const auto copyNs = std::chrono::duration_cast<std::chrono::nanoseconds>(copyEnd - copyStart).count();
         const auto publishNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
@@ -87,7 +96,7 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (session.stats().frames < published) return 7;
     const auto finalStats = session.stats();
-    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants), allocations);
+    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants), allocations, static_cast<unsigned long long>(copies.count), static_cast<unsigned long long>(copies.bytes));
     std::fflush(stdout);
     if (std::getchar() == EOF) return 8;
     session.goodbye();

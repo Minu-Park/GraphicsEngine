@@ -143,8 +143,8 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
         }
     }
     if (!sawStart || !sawEnd) { child.kill(); child.waitForFinished(); return false; }
-    unsigned long long published = 0, dropped = 0, windowDropped = 0, peerRequests = 0, peerGrants = 0, peerRequestsTotal = 0, peerGrantsTotal = 0, peerAllocs = 0;
-    if (std::sscanf(done.constData(), "DONE %llu %llu %llu %llu %llu %llu %llu %llu", &published, &dropped, &windowDropped, &peerRequests, &peerGrants, &peerRequestsTotal, &peerGrantsTotal, &peerAllocs) != 8) { child.kill(); child.waitForFinished(); return false; }
+    unsigned long long published = 0, dropped = 0, windowDropped = 0, peerRequests = 0, peerGrants = 0, peerRequestsTotal = 0, peerGrantsTotal = 0, peerAllocs = 0, payloadCopies = 0, payloadCopyBytes = 0;
+    if (std::sscanf(done.constData(), "DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu", &published, &dropped, &windowDropped, &peerRequests, &peerGrants, &peerRequestsTotal, &peerGrantsTotal, &peerAllocs, &payloadCopies, &payloadCopyBytes) != 10) { child.kill(); child.waitForFinished(); return false; }
     const auto limit = Clock::now() + std::chrono::seconds(30);
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex); if (received >= published) break; }
@@ -166,11 +166,12 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
            {"window", QJsonObject{{"seconds",seconds},{"hostReceived",double(windowReceived)},{"droppedNoGrant",double(windowDropped)},{"hostReceivedFps",double(windowReceived)/seconds},{"geAppliedFps",double(windowReceived)/seconds}}},
            {"sessionStats", QJsonObject{{"producer_window", QJsonObject{{"creditRequests",double(peerRequests)},{"grants",double(peerGrants)}}},{"producer_total", QJsonObject{{"creditRequests",double(peerRequestsTotal)},{"grants",double(peerGrantsTotal)}}},{"host_window", QJsonObject{{"creditRequests",double(hostEnd.creditRequests-hostStart.creditRequests)},{"grants",double(hostEnd.grants-hostStart.grants)}}},{"host_total", QJsonObject{{"creditRequests",double(hostStats.creditRequests)},{"grants",double(hostStats.grants)}}}}},
            {"immutability_violations",double(immutabilityViolations)},
+           {"copies_window",QJsonObject{{"count",double(payloadCopies)},{"bytes",double(payloadCopyBytes)}}},
            {"consumers",consumerResults},
            {"allocations_window",QJsonObject{{"host",double(BenchAlloc::count.load())},{"producer",double(peerAllocs)}}},
            {"steadyAllocsPerFrame",QJsonObject{{"host",windowReceived ? double(BenchAlloc::count.load())/windowReceived : 0.0},{"producer",windowReceived ? double(peerAllocs)/windowReceived : 0.0}}},
            {"producerCopyNs",quantiles(copy)}, {"publishToReceiveNs",quantiles(latency)}};
-    return failures == 0 && immutabilityViolations == 0;
+    return failures == 0 && immutabilityViolations == 0 && payloadCopies == 0 && payloadCopyBytes == 0;
 }
 
 int main(int argc, char** argv)
