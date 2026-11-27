@@ -201,6 +201,7 @@ private slots:
     void oversizeRejectedWhenNotEmpty();
     void oversizeAboveCeilingRejected();
     void sharedStorageCountedOnce();
+    void sharedSlicesAndExclusiveZeroCredit();
     void sharedStoragePendingAndCurrentNotDoubleSubtracted();
     void ticketOrderFifoAmongWaiters();
     void strictTicketOrderNoStarvation();
@@ -1521,6 +1522,33 @@ void PresentationSchedulerTests::oversizeAboveCeilingRejected()
     QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
     QCOMPARE(scheduler.stats().oversize, std::uint64_t(1U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
+}
+
+// Run 2 retains allocation-identity credits and exclusive occupancy (#663).
+void PresentationSchedulerTests::sharedSlicesAndExclusiveZeroCredit()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a", "b"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
+    GraphicsFrameBuilder builder;
+    const auto allocation = builder.adopt(std::vector<std::uint8_t>(1024U * 1024U)).value();
+    const auto first = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 0U, 16U).value();
+    const auto second = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 16U, 16U).value();
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", first), PresentationScheduler::Mode::Configured).submission.admitted());
+    auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(current.has_value());
+    scheduler.markApplied(*current);
+    QCOMPARE(scheduler.stats().retainedBytes, 1U * kMiB);
+    QVERIFY(scheduler.submitWorker(sizedFrame(2U, "a", second), PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0));
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1));
+    GraphicsFrameBuilder largeBuilder;
+    const auto large = largeBuilder.adopt(std::vector<std::uint8_t>(65U * kMiB)).value();
+    const auto admission = scheduler.submitWorker(sizedFrame(3U, "b", large), PresentationScheduler::Mode::ExplicitLatest);
+    QEXPECT_FAIL("", "#663: zero-byte-credit pending item is treated as an empty queue", Continue);
+    QVERIFY(!admission.submission.admitted());
 }
 
 void PresentationSchedulerTests::sharedStorageCountedOnce()
