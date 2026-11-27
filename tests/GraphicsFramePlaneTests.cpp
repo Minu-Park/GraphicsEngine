@@ -333,6 +333,7 @@ class GraphicsFramePlaneTests final : public QObject
 private slots:
     void outboxPreservesBatchAndReleaseOrder();
     void outboxCommitReusesLinksWithoutAllocating();
+    void allocationCounterDetectsOperatorNew();
     void outboxRejectsWholeInvalidBatch();
     void outboxCancelsUnstartedInstall();
     void handshakeProducerAndReaderSucceed();
@@ -354,6 +355,17 @@ private slots:
     void shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwards();
     void secondHostOnSameBrokerRefusedUntilFirstDestroyed();
 };
+
+void GraphicsFramePlaneTests::allocationCounterDetectsOperatorNew()
+{
+    framePlaneNewCount = 0;
+    countFramePlaneNew = true;
+    void* const allocation = ::operator new(64U);
+    countFramePlaneNew = false;
+    const auto observed = framePlaneNewCount;
+    ::operator delete(allocation);
+    QCOMPARE(observed, std::size_t{1});
+}
 
 void GraphicsFramePlaneTests::outboxCommitReusesLinksWithoutAllocating()
 {

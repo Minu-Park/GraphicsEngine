@@ -520,11 +520,47 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineFramePlaneTests
             -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneTests.txt,txt" -o -,txt)
 
+    # Compile frame-plane and backend implementations into the test executable so
+    # operator new interposition sees their allocations on Windows and macOS.
+    # LocalIpc remains linked: its duplex pump has a separate no-allocation contract.
+    qt_add_executable(GraphicsEngineFramePlaneZeroAllocTests
+        tests/GraphicsFramePlaneTests.cpp
+        tests/FramePlaneTestSupport.h
+        src/frameplane/GraphicsFramePlaneHost.cpp
+        src/frameplane/GraphicsFramePlanePeer.cpp
+        src/frameplane/GraphicsFramePlaneProtocol.cpp
+        src/frameplane/GraphicsFramePlaneTypes.cpp
+        src/frameplane/GraphicsPeerProcess.cpp
+        src/backend/GraphicsEngine.cpp
+        src/backend/GraphicsSharedAllocation.cpp
+        src/backend/GraphicsSharedBroker.cpp
+    )
+    target_compile_definitions(GraphicsEngineFramePlaneZeroAllocTests PRIVATE
+        GRAPHICSENGINEFRAMEPLANE_STATIC_DEFINE GRAPHICSENGINEBACKEND_STATIC_DEFINE
+        GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+        GRAPHICS_PEER_PROCESS_TEST_HELPER_PATH="$<TARGET_FILE:GraphicsPeerProcessTestHelper>"
+        GRAPHICS_FRAMEPLANE_TEST_PEER_PATH="$<TARGET_FILE:GraphicsFramePlaneTestPeer>"
+    )
+    target_include_directories(GraphicsEngineFramePlaneZeroAllocTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${CMAKE_CURRENT_BINARY_DIR}/backend ${CMAKE_CURRENT_BINARY_DIR}/frameplane)
+    target_link_libraries(GraphicsEngineFramePlaneZeroAllocTests PRIVATE
+        GraphicsEngine::Contracts GraphicsEngine::LocalIpc GraphicsEngine::FrameWire Qt6::Test Threads::Threads)
+    if(WIN32)
+        target_compile_definitions(GraphicsEngineFramePlaneZeroAllocTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(GraphicsEngineFramePlaneZeroAllocTests PRIVATE bcrypt)
+    endif()
+    target_compile_features(GraphicsEngineFramePlaneZeroAllocTests PRIVATE cxx_std_17)
+    add_dependencies(GraphicsEngineFramePlaneZeroAllocTests GraphicsPeerProcessTestHelper GraphicsFramePlaneTestPeer)
+    add_test(NAME GraphicsEngineFramePlaneZeroAllocTests
+        COMMAND GraphicsEngineFramePlaneZeroAllocTests -v1
+            -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneZeroAllocTests.txt,txt" -o -,txt)
+
     # The backend, IPC, and FramePlane tests load Qt Core through GraphicsEngine::LocalIpc; resolve the configured Qt and
     # GraphicsEngine runtimes before any other copy on PATH.
     set_tests_properties(
         GraphicsFrameSliceTests GraphicsEngineBackendTests GraphicsEngineBackendZeroAllocTests IpcChannelTests
-        GraphicsEngineSharedBrokerTests GraphicsEngineFramePlaneTests
+        GraphicsEngineSharedBrokerTests GraphicsEngineFramePlaneTests GraphicsEngineFramePlaneZeroAllocTests
         PROPERTIES
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::FramePlane>"
