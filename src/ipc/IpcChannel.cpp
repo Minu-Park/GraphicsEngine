@@ -548,9 +548,13 @@ struct IpcChannel::Impl
         ~IoGuard() { release(); }
     };
 
-    bool acquireIo(IoGuard& guard)
+    bool acquireIo(IoGuard& guard, bool* duplexRefused = nullptr)
     {
         std::lock_guard<std::mutex> lock(stateMutex);
+        if (duplexRefused && duplex) {
+            *duplexRefused = true;
+            return false;
+        }
 #ifdef Q_OS_WIN
         if (closed.load(std::memory_order_acquire) || !pipe) return false;
         guard.pipe = pipe;
@@ -1040,8 +1044,10 @@ bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor*
     }
 
     Impl::IoGuard io;
-    if (!_impl->acquireIo(io)) {
-        if (error) *error = closedError();
+    bool duplexRefused = false;
+    if (!_impl->acquireIo(io, &duplexRefused)) {
+        if (error) *error = duplexRefused
+            ? QStringLiteral("Synchronous IPC operations are unavailable in duplex mode.") : closedError();
         return false;
     }
 
@@ -1133,9 +1139,11 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
         return ReceiveStatus::Closed;
     }
     Impl::IoGuard io;
-    if (!_impl->acquireIo(io)) {
-        if (error) *error = closedError();
-        return ReceiveStatus::Closed;
+    bool duplexRefused = false;
+    if (!_impl->acquireIo(io, &duplexRefused)) {
+        if (error) *error = duplexRefused
+            ? QStringLiteral("Synchronous IPC operations are unavailable in duplex mode.") : closedError();
+        return duplexRefused ? ReceiveStatus::Error : ReceiveStatus::Closed;
     }
 #ifdef Q_OS_WIN
     std::function<void(void*)> timeoutHook;
