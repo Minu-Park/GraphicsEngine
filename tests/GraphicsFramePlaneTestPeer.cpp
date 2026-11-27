@@ -26,6 +26,27 @@ int main(int argc, char** argv)
     const QString token = QString::fromLocal8Bit(argv[1]);
     const char* mode = argv[2];
 
+    if (std::strcmp(mode, "reader-hold") == 0 || std::strcmp(mode, "reader-fault") == 0) {
+        GraphicsFrame held;
+        GraphicsPeerOptions options;
+        options.onFrame = [&](GraphicsFrame frame) {
+            held = std::move(frame);
+            const auto& pixels = held.images()[0].payload.pixels;
+            if (std::strcmp(mode, "reader-fault") == 0) {
+                volatile auto* writable = const_cast<volatile std::uint8_t*>(pixels.data());
+                *writable = 0x12;
+                std::_Exit(7);
+            }
+            std::printf("FRAME %u %u %u\n", unsigned(pixels[0]), unsigned(pixels[pixels.size()-1]), unsigned(pixels.allocation()->generation()));
+            std::fflush(stdout);
+        };
+        auto reader = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::Reader, std::move(options));
+        if (!reader) return 3;
+        std::puts("READY");
+        std::fflush(stdout);
+        (void)std::getchar();
+        return 0;
+    }
     std::mutex eventMutex;
     std::condition_variable eventCv;
     bool ended = false;
