@@ -933,6 +933,8 @@ private:
     std::uint64_t m_fileLoadSerial = 0;
     std::weak_ptr<const GraphicsFrame> m_fileOriginFrame;
     std::shared_ptr<std::atomic_bool> m_rangeProjectionCancellation;
+    std::function<void()> m_projectionWorkerHookForTest;
+    bool m_waitForProjectionWorkerForTest = false;
     int m_longTaskDepth = 0;
     int m_pendingVtkRenderTasks = 0;
     /** Single-worker save admission; owns the immutable request until completion. */

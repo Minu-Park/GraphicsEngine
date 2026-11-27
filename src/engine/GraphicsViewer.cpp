@@ -55,6 +55,7 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QPromise>
 #include <QMetaObject>
 #include <QPalette>
 #include <QStackedLayout>
@@ -892,10 +893,12 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
     if (!mesh && !cloud) return fail(Error::NoGeometry);
     auto cancelled = std::make_shared<std::atomic_bool>(false);
     m_rangeProjectionCancellation = cancelled;
+    bool taskStarted = false;
 
     try
     {
-        auto future = QtConcurrent::run([current, resourceId, options, mesh, cloud, cancelled, context = m_frameContext]() mutable -> Work {
+        auto future = QtConcurrent::run([current, resourceId, options, mesh, cloud, cancelled, hook = m_projectionWorkerHookForTest, context = m_frameContext]() mutable -> Work {
+            if (hook) hook();
             try
             {
                 const auto& xyz = mesh ? mesh->xyz : cloud->xyz;
@@ -918,31 +921,69 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
                 return {{Error::Failed}, {}};
             }
         });
-        auto completion = future.then(this, [this, current, resourceId, cancelled, fileOrigin](Work work) {
-            m_rangeProjectionCancellation.reset();
-            const QPointer<GraphicsViewer> self(this);
-            const auto finish = qScopeGuard([self] { if (self) self->endLongTask(); });
-            if (cancelled->load(std::memory_order_relaxed) || m_currentFrame != current
-                || projectionResourceId() != resourceId) return Result{Error::SourceChanged};
-            if (work.result.error != Error::None) return work.result;
-            const auto accounting = GraphicsFrameAccounting::measure(*work.frame);
-            if (!accounting.valid || presentationConfigState().effective.exceedsFrameCeiling(accounting.backingBytes))
-                return Result{Error::InvalidGrid};
-            applyFrame(std::move(*work.frame));
-            const auto projected = self ? self->m_currentFrame : nullptr;
-            if (!self || !self->setActiveFrameResource(work.result.rangeResourceId)) return Result{Error::Failed};
-            if (self) self->resetView();
-            if (self && fileOrigin && self->m_currentFrame == projected) {
-                self->m_fileOriginFrame = self->m_currentFrame;
-                emit self->fileFrameDisplayed(self->m_currentFrame);
+        auto promise = std::make_shared<QPromise<Result>>();
+        promise->start();
+        auto completion = promise->future();
+        auto* watcher = new QFutureWatcher<Work>(this);
+        auto completed = std::make_shared<bool>(false);
+        connect(this, &QObject::destroyed, watcher, [promise, completed] {
+            if (!*completed) {
+                *completed = true;
+                promise->future().cancel();
+                promise->finish();
             }
-            return work.result;
         });
+        connect(watcher, &QFutureWatcher<Work>::finished, this,
+                [this, watcher, promise, completed, current, resourceId, cancelled, fileOrigin] {
+            const QPointer<GraphicsViewer> self(this);
+            const auto finish = qScopeGuard([self, promise, completed] {
+                if (self) self->endLongTask();
+                if (!*completed) {
+                    *completed = true;
+                    promise->future().cancel();
+                    promise->finish();
+                }
+                if (self) self->m_rangeProjectionCancellation.reset();
+            });
+            Result result{Error::Failed};
+            try {
+                const auto apply = [&]() -> Result {
+                    Work work = watcher->result();
+                    if (cancelled->load(std::memory_order_relaxed) || m_currentFrame != current
+                        || projectionResourceId() != resourceId) return Result{Error::SourceChanged};
+                    if (work.result.error != Error::None) return work.result;
+                    const auto accounting = GraphicsFrameAccounting::measure(*work.frame);
+                    if (!accounting.valid || presentationConfigState().effective.exceedsFrameCeiling(accounting.backingBytes))
+                        return Result{Error::InvalidGrid};
+                    applyFrame(std::move(*work.frame));
+                    const auto projected = self ? self->m_currentFrame : nullptr;
+                    if (!self || !self->setActiveFrameResource(work.result.rangeResourceId)) return Result{Error::Failed};
+                    if (self) self->resetView();
+                    if (self && fileOrigin && self->m_currentFrame == projected) {
+                        self->m_fileOriginFrame = self->m_currentFrame;
+                        emit self->fileFrameDisplayed(self->m_currentFrame);
+                    }
+                    return work.result;
+                };
+                result = apply();
+            } catch (...) {
+                result = Result{Error::Failed};
+            }
+            if (!self || *completed) return;
+            promise->addResult(result);
+            *completed = true;
+            promise->finish();
+            if (self) watcher->deleteLater();
+        }, Qt::QueuedConnection);
+        taskStarted = true;
         beginLongTask(tr("Creating 2D Range..."));
+        if (m_waitForProjectionWorkerForTest) future.waitForFinished();
+        watcher->setFuture(future);
         return completion;
     }
     catch (...)
     {
+        if (taskStarted) endLongTask();
         m_rangeProjectionCancellation.reset();
         return fail(Error::Failed);
     }

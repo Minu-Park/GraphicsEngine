@@ -2255,9 +2255,20 @@ private slots:
         QTRY_COMPARE(offered.count(), 1);
 
         GeometryRangeBuilder::ProjectionOptions settings;
+        auto workerStarted = std::make_shared<QSemaphore>();
+        auto releaseWorker = std::make_shared<QSemaphore>();
+        engine.m_projectionWorkerHookForTest = [workerStarted, releaseWorker] {
+            workerStarted->release(); releaseWorker->acquire();
+        };
+        const auto releaseGate = qScopeGuard([releaseWorker] { releaseWorker->release(2); });
         auto pending = engine.projectRange(settings);
-        QCOMPARE(engine.projectRange(settings).result().error, GraphicsRangeProjectionError::Busy);
+        QVERIFY(workerStarted->tryAcquire(1, 5000));
+        auto refused = engine.projectRange(settings);
+        QVERIFY(refused.isFinished());
+        QCOMPARE(refused.result().error, GraphicsRangeProjectionError::Busy);
+        engine.m_projectionWorkerHookForTest = {};
         engine.clearData();
+        releaseWorker->release();
         QTRY_VERIFY(pending.isFinished());
         QCOMPARE(pending.result().error, GraphicsRangeProjectionError::SourceChanged);
         QVERIFY(!engine.currentFrame().hasRangeFrame());
@@ -2270,8 +2281,33 @@ private slots:
         QTRY_COMPARE(fileFrames, 1);
         QVERIFY(fileRoot && !fileRoot->hasRangeFrame());
         const GraphicsFrame unrelated = *fileRoot;
+        QSignalSpy started(&engine, &GraphicsViewer::longTaskStarted);
+        QSignalSpy finished(&engine, &GraphicsViewer::longTaskFinished);
+        int reentrantAttempts = 0;
+        GraphicsRangeProjectionError reentrantError = GraphicsRangeProjectionError::None;
+        bool reentrantReady = false;
+        const auto reentrant = connect(&engine, &GraphicsViewer::fileFrameDisplayed, &engine,
+            [&](std::shared_ptr<const GraphicsFrame>) {
+                ++reentrantAttempts;
+                auto refusal = engine.projectRange(settings);
+                reentrantReady = refusal.isFinished();
+                if (reentrantReady) reentrantError = refusal.result().error;
+            });
+        engine.m_waitForProjectionWorkerForTest = true;
         auto fileProjection = engine.projectRange(settings);
+        engine.m_waitForProjectionWorkerForTest = false;
+        QVERIFY(!fileProjection.isFinished());
+        auto fastRefusal = engine.projectRange(settings);
+        QVERIFY(fastRefusal.isFinished());
+        QCOMPARE(fastRefusal.result().error, GraphicsRangeProjectionError::Busy);
         QTRY_VERIFY(fileProjection.isFinished());
+        disconnect(reentrant);
+        QCOMPARE(reentrantAttempts, 1);
+        QVERIFY(reentrantReady);
+        QCOMPARE(reentrantError, GraphicsRangeProjectionError::Busy);
+        QTRY_COMPARE(engine.m_longTaskDepth, 0);
+        QVERIFY(started.count() >= 1);
+        QVERIFY(finished.count() >= 1);
         QCOMPARE(fileProjection.result().error, GraphicsRangeProjectionError::None);
         QCOMPARE(fileFrames, 2);
         QVERIFY(fileRoot->hasRangeFrame());
@@ -2281,6 +2317,26 @@ private slots:
         QTRY_VERIFY(otherProjection.isFinished());
         QCOMPARE(otherProjection.result().error, GraphicsRangeProjectionError::None);
         QCOMPARE(fileFrames, 2);
+
+        auto destroyedViewer = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
+        destroyedViewer->loadFile(geometry);
+        QTRY_VERIFY(destroyedViewer->currentFrame().hasPointCloud());
+        auto destructionStarted = std::make_shared<QSemaphore>();
+        auto destructionRelease = std::make_shared<QSemaphore>();
+        auto destructionExited = std::make_shared<QSemaphore>();
+        destroyedViewer->m_projectionWorkerHookForTest = [destructionStarted, destructionRelease, destructionExited] {
+            destructionStarted->release();
+            destructionRelease->acquire();
+            destructionExited->release();
+        };
+        const auto unblockDestruction = qScopeGuard([destructionRelease] { destructionRelease->release(); });
+        auto destroyedFuture = destroyedViewer->projectRange(settings);
+        QVERIFY(destructionStarted->tryAcquire(1, 5000));
+        destroyedViewer.reset();
+        QVERIFY(destroyedFuture.isFinished());
+        QVERIFY(destroyedFuture.isCanceled());
+        destructionRelease->release();
+        QVERIFY(destructionExited->tryAcquire(1, 5000));
     }
 
     void organizedStlStartsInSurfaceAndRespectsExplicitRangePreference()
