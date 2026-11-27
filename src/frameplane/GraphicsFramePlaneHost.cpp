@@ -4,6 +4,7 @@
 #include "frameplane/GraphicsFramePlaneStorage.h"
 #include "frameplane/GraphicsFrameWire.h"
 
+#include <QDebug>
 #include <QScopeGuard>
 
 #include <algorithm>
@@ -246,6 +247,11 @@ struct GraphicsFramePlaneHostSession::Impl
         std::uint64_t alignment = 0;
         OutboundLink installLink;
         OutboundLink retireLink;
+        // One live reader lease per backing in the frame-plane path: broker reuse
+        // requires Idle (GraphicsSharedBroker.cpp:1269), reached on BecameIdle
+        // after holders drop (GraphicsSharedBroker.cpp:933; GraphicsEngine.cpp:1392).
+        // handlePublish rejects re-publication of a grant (:807) and fan-out
+        // shares each submitted lease once per reader (:885).
         ReaderLease readerSlot;
         ReaderLeaseIndex::node_type readerNode;
     };
@@ -924,6 +930,7 @@ struct GraphicsFramePlaneHostSession::Impl
         bool committed = false;
         std::vector<std::unique_ptr<InstalledBacking>> failedInstalls;
         QByteArray failedFrame;
+        GraphicsAllocationId duplicateSlotAllocation = 0;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
             std::lock_guard<std::mutex> readerLock(readerMutex);
@@ -956,7 +963,12 @@ struct GraphicsFramePlaneHostSession::Impl
             if (!missingInstall) {
                 for (const auto& rec : shareLeases) {
                     const auto bIt = installed.find(rec.allocationId);
-                    if (bIt == installed.end() || bIt->second->readerNode.empty()) {
+                    if (bIt == installed.end()) {
+                        missingInstall = true;
+                        break;
+                    }
+                    if (bIt->second->readerNode.empty()) {
+                        duplicateSlotAllocation = rec.allocationId;
                         missingInstall = true;
                         break;
                     }
@@ -1023,6 +1035,10 @@ struct GraphicsFramePlaneHostSession::Impl
         if (!committed) {
             outbox.wakeOutsideLock(shouldWake);
             rollbackShares();
+            if (duplicateSlotAllocation != 0U) {
+                qWarning() << "Frame-plane reader lease slot already occupied for allocation" << duplicateSlotAllocation;
+                Q_ASSERT_X(false, "GraphicsFramePlaneHostSession::enqueueFrame", "reader lease slot already occupied");
+            }
             return;
         }
         outbox.wakeOutsideLock(shouldWake);

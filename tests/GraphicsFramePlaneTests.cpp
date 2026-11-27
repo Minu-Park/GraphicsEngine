@@ -774,6 +774,7 @@ void GraphicsFramePlaneTests::repeatPublishOfHeldFrameHasNoGrantedStorage()
     QVERIFY(held.isValid());
     QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return readerObserver.frameCount() == 1U; }));
+    // Republish while held is refused at the peer with NoGrantedStorage.
     QCOMPARE(session.publish(held), GraphicsPublishResult::NoGrantedStorage);
     QCOMPARE(readerObserver.frameCount(), std::size_t{1U});
 }
