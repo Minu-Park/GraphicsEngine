@@ -357,17 +357,23 @@ bool parseSocketBody(const QByteArray& body, Ipc::IpcChannel::Message* message,
 
 namespace Ipc
 {
-#ifndef Q_OS_WIN
-namespace
-{
-// Lock order: g_hostChildMutex before IpcChannel::Impl::stateMutex.
-std::mutex g_hostChildMutex;
-std::unordered_map<int, IpcChannel::Impl*> g_hostChildFds;
-} // namespace
-#endif
-
 struct IpcChannel::Impl
 {
+#ifndef Q_OS_WIN
+    // Registry of host channels by the child's socket fd. Lock order: hostChildMutex() before stateMutex.
+    // It lives in Impl because the type is private to IpcChannel.
+    static std::mutex& hostChildMutex() noexcept
+    {
+        static std::mutex mutex;
+        return mutex;
+    }
+    static std::unordered_map<int, Impl*>& hostChildFds() noexcept
+    {
+        static std::unordered_map<int, Impl*> fds;
+        return fds;
+    }
+#endif
+
     QString endpoint;
     std::atomic<bool> closed{false};
     std::mutex stateMutex;
@@ -533,7 +539,7 @@ void IpcChannel::setReadTimeoutHookForTest(std::function<void(void*)> hook)
 void IpcChannel::Impl::close()
 {
 #ifndef Q_OS_WIN
-    std::lock_guard<std::mutex> registryLock(g_hostChildMutex);
+    std::lock_guard<std::mutex> registryLock(Impl::hostChildMutex());
 #endif
     std::lock_guard<std::mutex> lock(stateMutex);
     const bool alreadyClosed = closed.exchange(true, std::memory_order_acq_rel);
@@ -556,7 +562,7 @@ void IpcChannel::Impl::close()
             ::shutdown(fd, SHUT_RDWR);
         }
         if (childFd >= 0) {
-            g_hostChildFds.erase(childFd);
+            Impl::hostChildFds().erase(childFd);
             ::close(childFd);
             childFd = -1;
         }
@@ -661,8 +667,8 @@ std::unique_ptr<IpcChannel> IpcChannel::createHost(QString* error)
 #endif
     impl->endpoint = QString::number(impl->childFd);
     {
-        std::lock_guard<std::mutex> registryLock(g_hostChildMutex);
-        g_hostChildFds[impl->childFd] = impl.get();
+        std::lock_guard<std::mutex> registryLock(Impl::hostChildMutex());
+        Impl::hostChildFds()[impl->childFd] = impl.get();
     }
     return std::unique_ptr<IpcChannel>(new IpcChannel(std::move(impl)));
 #endif
@@ -704,9 +710,9 @@ std::unique_ptr<IpcChannel> IpcChannel::connectChild(const QString& endpoint, QS
         return {};
     }
     {
-        std::lock_guard<std::mutex> registryLock(g_hostChildMutex);
-        const auto it = g_hostChildFds.find(fd);
-        if (it != g_hostChildFds.end()) {
+        std::lock_guard<std::mutex> registryLock(Impl::hostChildMutex());
+        const auto it = Impl::hostChildFds().find(fd);
+        if (it != Impl::hostChildFds().end()) {
             Impl* const owner = it->second;
             std::lock_guard<std::mutex> ownerLock(owner->stateMutex);
             if (owner->closed.load(std::memory_order_acquire) || owner->childFd != fd) {
@@ -714,7 +720,7 @@ std::unique_ptr<IpcChannel> IpcChannel::connectChild(const QString& endpoint, QS
                 return {};
             }
             owner->childFd = -1;
-            g_hostChildFds.erase(it);
+            Impl::hostChildFds().erase(it);
         }
     }
     int type = 0;
@@ -921,11 +927,11 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
     Q_UNUSED(timeoutMs);
     const bool sameProcess = (peerProcessId == qint64(::getpid()));
     if (!sameProcess) {
-        std::lock_guard<std::mutex> registryLock(g_hostChildMutex);
+        std::lock_guard<std::mutex> registryLock(Impl::hostChildMutex());
         std::lock_guard<std::mutex> lock(_impl->stateMutex);
         // The peer inherited its end before exec; the Host no longer needs it.
         if (_impl->childFd >= 0) {
-            g_hostChildFds.erase(_impl->childFd);
+            Impl::hostChildFds().erase(_impl->childFd);
             ::close(_impl->childFd);
             _impl->childFd = -1;
         }
