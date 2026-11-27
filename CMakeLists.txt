@@ -125,72 +125,7 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfigVersion.cmake"
     DESTINATION lib/cmake/GraphicsEngineContracts COMPONENT PluginSDK EXCLUDE_FROM_ALL)
 
-if(GRAPHICSENGINE_BUILD_SHARED)
-    set(GRAPHICSENGINE_BACKEND_LIBRARY_TYPE SHARED)
-else()
-    set(GRAPHICSENGINE_BACKEND_LIBRARY_TYPE STATIC)
-endif()
-
-add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE}
-    src/backend/GraphicsEngine.cpp
-    src/backend/GraphicsEngine.h
-)
-add_library(GraphicsEngine::Engine ALIAS GraphicsEngineBackend)
 include(GenerateExportHeader)
-generate_export_header(GraphicsEngineBackend
-    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h")
-target_sources(GraphicsEngineBackend PRIVATE
-    "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h")
-if(NOT GRAPHICSENGINE_BUILD_SHARED)
-    target_compile_definitions(GraphicsEngineBackend PUBLIC GRAPHICSENGINEBACKEND_STATIC_DEFINE)
-endif()
-if(WIN32)
-    target_compile_definitions(GraphicsEngineBackend PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-endif()
-if(GRAPHICSENGINE_BUILD_TESTS)
-    target_sources(GraphicsEngineBackend PRIVATE src/backend/GraphicsEngineTestHooks.h)
-    target_compile_definitions(GraphicsEngineBackend PRIVATE GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
-endif()
-set_target_properties(GraphicsEngineBackend PROPERTIES
-    EXPORT_NAME Engine
-    VERSION ${PROJECT_VERSION}
-    AUTOMOC OFF
-    AUTORCC OFF
-    AUTOUIC OFF
-)
-target_compile_features(GraphicsEngineBackend PUBLIC cxx_std_17)
-target_include_directories(GraphicsEngineBackend
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/backend>
-        $<INSTALL_INTERFACE:include/GraphicsEngine>
-        $<INSTALL_INTERFACE:include/GraphicsEngine/backend>
-)
-target_link_libraries(GraphicsEngineBackend
-    PUBLIC
-        GraphicsEngine::Contracts
-        Threads::Threads
-)
-graphicsengine_assert_no_qt_or_vtk(GraphicsEngineBackend)
-install(FILES
-    src/backend/GraphicsEngine.h
-    "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
-    DESTINATION "include/GraphicsEngine/backend" COMPONENT EngineSDK EXCLUDE_FROM_ALL)
-install(TARGETS GraphicsEngineBackend EXPORT GraphicsEngineEngineTargets
-    ARCHIVE DESTINATION lib COMPONENT EngineSDK EXCLUDE_FROM_ALL
-    LIBRARY DESTINATION lib COMPONENT EngineSDK EXCLUDE_FROM_ALL
-    RUNTIME DESTINATION bin COMPONENT EngineSDK EXCLUDE_FROM_ALL)
-install(EXPORT GraphicsEngineEngineTargets NAMESPACE GraphicsEngine::
-    DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
-configure_package_config_file(cmake/GraphicsEngineEngineConfig.cmake.in
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
-    INSTALL_DESTINATION lib/cmake/GraphicsEngineEngine)
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
-    DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
-
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
 
 if(GRAPHICSENGINE_BUILD_SHARED)
@@ -267,6 +202,76 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfigVersion.cmake"
     DESTINATION lib/cmake/GraphicsEngineLocalIpc COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
 
+if(GRAPHICSENGINE_BUILD_SHARED)
+    set(GRAPHICSENGINE_BACKEND_LIBRARY_TYPE SHARED)
+else()
+    set(GRAPHICSENGINE_BACKEND_LIBRARY_TYPE STATIC)
+endif()
+
+add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE}
+    src/backend/GraphicsEngine.cpp
+    src/backend/GraphicsEngine.h
+    src/backend/GraphicsSharedAllocation.cpp
+    src/backend/GraphicsSharedAllocation.h
+    src/backend/ManagedArenaBlock.h
+)
+add_library(GraphicsEngine::Engine ALIAS GraphicsEngineBackend)
+generate_export_header(GraphicsEngineBackend
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h")
+target_sources(GraphicsEngineBackend PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h")
+if(NOT GRAPHICSENGINE_BUILD_SHARED)
+    target_compile_definitions(GraphicsEngineBackend PUBLIC GRAPHICSENGINEBACKEND_STATIC_DEFINE)
+endif()
+if(WIN32)
+    target_compile_definitions(GraphicsEngineBackend PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(GRAPHICSENGINE_BUILD_TESTS)
+    target_sources(GraphicsEngineBackend PRIVATE src/backend/GraphicsEngineTestHooks.h)
+    target_compile_definitions(GraphicsEngineBackend PRIVATE GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
+endif()
+set_target_properties(GraphicsEngineBackend PROPERTIES
+    EXPORT_NAME Engine
+    VERSION ${PROJECT_VERSION}
+    AUTOMOC OFF
+    AUTORCC OFF
+    AUTOUIC OFF
+)
+target_compile_features(GraphicsEngineBackend PUBLIC cxx_std_17)
+target_include_directories(GraphicsEngineBackend
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/backend>
+        $<INSTALL_INTERFACE:include/GraphicsEngine>
+        $<INSTALL_INTERFACE:include/GraphicsEngine/backend>
+)
+target_link_libraries(GraphicsEngineBackend
+    PUBLIC
+        GraphicsEngine::Contracts
+        Threads::Threads
+    PRIVATE
+        GraphicsEngine::LocalIpc
+)
+graphicsengine_assert_qt_core_only(GraphicsEngineBackend)
+install(FILES
+    src/backend/GraphicsEngine.h
+    "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
+    DESTINATION "include/GraphicsEngine/backend" COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+install(TARGETS GraphicsEngineBackend EXPORT GraphicsEngineEngineTargets
+    ARCHIVE DESTINATION lib COMPONENT EngineSDK EXCLUDE_FROM_ALL
+    LIBRARY DESTINATION lib COMPONENT EngineSDK EXCLUDE_FROM_ALL
+    RUNTIME DESTINATION bin COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+install(EXPORT GraphicsEngineEngineTargets NAMESPACE GraphicsEngine::
+    DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+configure_package_config_file(cmake/GraphicsEngineEngineConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
+    INSTALL_DESTINATION lib/cmake/GraphicsEngineEngine)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
+    DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+
 add_library(GraphicsEngineFrameWire STATIC src/frameplane/GraphicsFrameWire.cpp src/frameplane/GraphicsFrameWire.h)
 add_library(GraphicsEngine::FrameWire ALIAS GraphicsEngineFrameWire)
 target_link_libraries(GraphicsEngineFrameWire PUBLIC GraphicsEngine::Contracts)
@@ -309,17 +314,20 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         AUTORCC OFF
         AUTOUIC OFF
     )
-    target_link_libraries(GraphicsEngineBackendTests PRIVATE GraphicsEngine::Engine Threads::Threads)
+    target_link_libraries(GraphicsEngineBackendTests
+        PRIVATE GraphicsEngine::Engine GraphicsEngine::LocalIpc Threads::Threads)
     target_compile_features(GraphicsEngineBackendTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineBackendTests
         COMMAND GraphicsEngineBackendTests)
 
-    # Compile GraphicsEngine.cpp directly into this executable so global operator new
-    # interposition observes every allocation inside ManagedArena across macOS/Windows.
+    # Compile GraphicsEngine.cpp and GraphicsSharedAllocation.cpp directly into this executable
+    # so global operator new interposition observes every allocation inside ManagedArena across macOS/Windows.
     add_executable(GraphicsEngineBackendZeroAllocTests
         tests/GraphicsEngineBackendZeroAllocTests.cpp
         src/backend/GraphicsEngine.cpp
         src/backend/GraphicsEngine.h
+        src/backend/GraphicsSharedAllocation.cpp
+        src/backend/GraphicsSharedAllocation.h
     )
     set_target_properties(GraphicsEngineBackendZeroAllocTests PROPERTIES
         AUTOMOC OFF
@@ -334,7 +342,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_BINARY_DIR}/backend
     )
-    target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
+    target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE GraphicsEngine::Contracts GraphicsEngine::LocalIpc Threads::Threads)
     target_compile_features(GraphicsEngineBackendZeroAllocTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineBackendZeroAllocTests
         COMMAND GraphicsEngineBackendZeroAllocTests)

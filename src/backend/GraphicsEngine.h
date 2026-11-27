@@ -20,6 +20,7 @@
 
 namespace graphics_backend_detail {
 class ManagedArena;
+struct SharedArenaAccess;
 }
 
 struct GraphicsProducerConfig
@@ -46,6 +47,9 @@ struct GraphicsProducerStats
     std::size_t adoptedBytes = 0;
     std::size_t borrowedBytes = 0;
     std::size_t managedBytes = 0;
+    std::size_t mappedBytes = 0;
+    std::size_t mappedIdleBytes = 0;
+    std::size_t mappedRegions = 0;
 };
 
 struct GraphicsEngineStats
@@ -57,6 +61,9 @@ struct GraphicsEngineStats
     std::size_t adoptedBytes = 0;
     std::size_t borrowedBytes = 0;
     std::size_t managedBytes = 0;
+    std::size_t mappedBytes = 0;
+    std::size_t mappedIdleBytes = 0;
+    std::size_t mappedRegions = 0;
     std::size_t activeProducers = 0;
     std::size_t attachedViewers = 0;
     std::vector<GraphicsProducerStats> producers;
@@ -81,6 +88,7 @@ public:
 
 private:
     friend class GraphicsEngine;
+    friend struct graphics_backend_detail::SharedArenaAccess;
 
     GraphicsProducer(std::uint64_t id, std::string name,
                      std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
@@ -112,6 +120,7 @@ public:
 
 private:
     friend class GraphicsEngine;
+    friend struct graphics_backend_detail::SharedArenaAccess;
 
     GraphicsViewerRegistration(std::uint64_t id, std::string name,
                                std::weak_ptr<graphics_backend_detail::ManagedArena> arena) noexcept;
@@ -158,5 +167,7 @@ public:
     void beginShutdown() noexcept;
 
 private:
+    friend struct graphics_backend_detail::SharedArenaAccess;
+
     std::shared_ptr<graphics_backend_detail::ManagedArena> m_arena;
 };

@@ -150,7 +150,10 @@ protected:
         m_references.store(1U, std::memory_order_release);
     }
 
-    [[nodiscard]] std::byte* writableBase() const noexcept { return m_base; }
+    [[nodiscard]] std::byte* writableBase() const noexcept
+    {
+        return m_state.load(std::memory_order_acquire) == GraphicsAllocationState::Writable ? m_base : nullptr;
+    }
 
 private:
     friend class GraphicsAllocationRef;

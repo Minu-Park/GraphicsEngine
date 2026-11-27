@@ -36,6 +36,8 @@
 #include <utility>
 #include <vector>
 
+class GraphicsSharedAllocation;
+
 /** Whether borrowed producer storage may change after it is handed over. */
 enum class GraphicsBorrow : std::uint8_t
 {
@@ -307,6 +309,28 @@ public:
     [[nodiscard]] std::size_t openWriteRegions() const noexcept { return m_openRegions; }
 
 private:
+    friend class GraphicsSharedAllocation;
+
+    [[nodiscard]] static GraphicsResult<GraphicsSpan<std::uint8_t>> importPublishedBytes(
+        const GraphicsAllocationRef& allocation,
+        const std::uint8_t* const data,
+        const std::size_t bytes) noexcept
+    {
+        if (!allocation || allocation->base() == nullptr
+            || allocation->state() != GraphicsAllocationState::Published)
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        if (bytes == 0U) return GraphicsSpan<std::uint8_t>();
+        const std::byte* const base = allocation->base();
+        const std::byte* const ptr = reinterpret_cast<const std::byte*>(data);
+        const std::size_t cap = allocation->capacity();
+        if (data == nullptr || ptr < base) return GraphicsFrameError::InvalidInput;
+        const std::size_t offset = static_cast<std::size_t>(ptr - base);
+        if (offset > cap || bytes > cap - offset) return GraphicsFrameError::InvalidInput;
+        return GraphicsSpan<std::uint8_t>(allocation, data, bytes);
+    }
+
     static constexpr std::size_t kInlineReservedCapacity = 4U;
 
     struct SpanDomainValidator final

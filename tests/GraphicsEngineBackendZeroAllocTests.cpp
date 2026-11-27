@@ -4,6 +4,7 @@
 #endif
 
 #include "backend/GraphicsEngine.h"
+#include "backend/GraphicsSharedAllocation.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <algorithm>
@@ -137,14 +138,12 @@ public:
     }
 };
 
-} // namespace
-
-int main()
+void runHeapZeroAllocTests()
 {
     GraphicsEngine engine({4096U});
     auto producer = engine.registerProducer({"steady", 0U, 4096U}).value();
 
-    // Warm the pool with a 1024-byte 64-byte-aligned block.
+    // Warm the pool with a 1024-byte 64-byte-aligned heap block.
     const GraphicsAllocation* warmedAlloc = nullptr;
     {
         GraphicsFrameBuilder builder(producer.context());
@@ -157,11 +156,15 @@ int main()
         img.stride = 1024;
         img.pixelFormat = GraphicsImagePixelFormat::Mono8;
         warmedAlloc = img.pixels.allocation().get();
+        assert(dynamic_cast<const GraphicsSharedAllocation*>(warmedAlloc) == nullptr);
         builder.addImage("img", img);
         auto frame = std::move(builder).publish().value();
         assert(frame.isValid());
     }
     assert(engine.stats().idleBytes == 1024U);
+    assert(engine.stats().mappedBytes == 0U);
+    assert(engine.stats().mappedIdleBytes == 0U);
+    assert(engine.stats().mappedRegions == 0U);
 
     // 1. Steady-state raw allocate -> release -> regrant cycle performs zero heap allocations.
     {
@@ -290,6 +293,128 @@ int main()
         frame = {};
         assert(counter.count() == 0U);
     }
+}
 
+void runSharedMappedZeroAllocTests()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"steady-shared", 0U, 4096U}).value();
+    GraphicsFrameContext sharedContext =
+        graphics_backend_detail::SharedArenaAccess::createSharedContext(producer);
+
+    // Warm the pool with a 1024-byte 64-byte-aligned mapping-backed block.
+    const GraphicsAllocation* warmedAlloc = nullptr;
+    const GraphicsSharedAllocation* warmedShared = nullptr;
+    std::size_t warmedMappedBytes = 0U;
+    {
+        GraphicsFrameBuilder builder(sharedContext);
+        auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
+        std::fill(region.begin(), region.end(), 1U);
+        GraphicsImage img;
+        img.pixels = builder.seal(std::move(region));
+        img.width = 1024;
+        img.height = 1;
+        img.stride = 1024;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        warmedAlloc = img.pixels.allocation().get();
+        warmedShared = dynamic_cast<const GraphicsSharedAllocation*>(warmedAlloc);
+        assert(warmedShared != nullptr);
+        assert(warmedShared->readOnlyDescriptor().valid());
+        warmedMappedBytes = warmedShared->mappedBytes();
+        assert(warmedMappedBytes > 1024U);
+        assert(warmedShared->loadPublishedGeneration() == 0U);
+        builder.addImage("img", img);
+        auto frame = std::move(builder).publish().value();
+        assert(frame.isValid());
+        assert(warmedShared->loadPublishedGeneration() == 1U);
+    }
+    assert(engine.stats().idleBytes == 1024U);
+    assert(engine.stats().mappedBytes == warmedMappedBytes);
+    assert(engine.stats().mappedIdleBytes == warmedMappedBytes);
+    assert(engine.stats().mappedRegions == 1U);
+
+    // 1. Steady-state allocateShared -> release -> regrant cycle performs zero heap allocations.
+    {
+        ScopedAllocationCounter counter;
+        for (int i = 0; i < 8; ++i)
+        {
+            auto ref = graphics_backend_detail::SharedArenaAccess::allocateShared(producer, 1024U, 64U);
+            assert(ref && ref.value().get() == warmedAlloc);
+            assert(ref.value()->generation() == static_cast<std::uint32_t>(2 + i));
+            assert(warmedShared->loadPublishedGeneration() == 0U);
+            ref = GraphicsFrameError::None;
+        }
+        assert(counter.count() == 0U);
+    }
+
+    // 2. Steady-state reserve -> seal -> abort -> regrant cycle performs zero heap allocations.
+    {
+        ScopedAllocationCounter counter;
+        for (int i = 0; i < 5; ++i)
+        {
+            GraphicsFrameBuilder builder(sharedContext);
+            auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
+            std::fill(region.begin(), region.end(), static_cast<std::uint8_t>(i));
+            auto span = builder.seal(std::move(region));
+            assert(span.allocation().get() == warmedAlloc);
+            assert(warmedShared->loadPublishedGeneration() == 0U);
+        }
+        assert(counter.count() == 0U);
+    }
+
+    // 3. Steady-state reserve -> seal -> publish -> importReadOnlyBytes -> release -> regrant cycle:
+    //    only P1's std::make_shared<GraphicsFrameContent> allocates.
+    for (int i = 0; i < 5; ++i)
+    {
+        GraphicsFrameBuilder builder(sharedContext);
+        builder.content().images.reserve(1U);
+
+        ScopedAllocationCounter counter;
+        auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
+        std::fill(region.begin(), region.end(), static_cast<std::uint8_t>(i));
+        GraphicsImage img;
+        img.pixels = builder.seal(std::move(region));
+        img.width = 1024;
+        img.height = 1;
+        img.stride = 1024;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        assert(img.pixels.allocation().get() == warmedAlloc);
+        assert(warmedShared->loadPublishedGeneration() == 0U);
+        assert(counter.count() == 0U);
+
+        builder.addImage("img", std::move(img));
+        assert(counter.count() == 0U);
+
+        auto frame = std::move(builder).publish().value();
+        assert(counter.count() == 1U);
+        assert(warmedShared->loadPublishedGeneration() == frame.images()[0].payload.pixels.allocation()->generation());
+
+        counter.reset();
+        auto imported = GraphicsSharedAllocation::importReadOnlyBytes(
+            frame.images()[0].payload.pixels.allocation(), 0U, 1024U, 64U);
+        assert(imported && imported.value().size() == 1024U);
+        imported = GraphicsFrameError::None;
+        assert(counter.count() == 0U);
+
+        counter.reset();
+        frame = {};
+        assert(counter.count() == 0U);
+
+        GraphicsFrameBuilder nextBuilder(sharedContext);
+        auto nextRegion = nextBuilder.reserve<std::uint8_t>(1024U, 64U).value();
+        assert(nextRegion.isOpen());
+        assert(counter.count() == 0U);
+    }
+    assert(engine.stats().mappedBytes == warmedMappedBytes);
+    assert(engine.stats().mappedIdleBytes == warmedMappedBytes);
+    assert(engine.stats().mappedRegions == 1U);
+}
+
+} // namespace
+
+int main()
+{
+    runHeapZeroAllocTests();
+    runSharedMappedZeroAllocTests();
     return 0;
 }
