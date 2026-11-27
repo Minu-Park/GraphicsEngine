@@ -2441,6 +2441,8 @@ private slots:
     void fileLoadBypassesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
     void sourceReregistrationCancelsQueuedFrame();
+    void sourceResetReleasesRetainedCredit();
+    void shutdownCancelsQueuedStrict();
     void ungroupedMixedSourcesKeepEmptyGroups();
     void callbackSubmitsAnotherFrame();
     void queuedSubmissionSurvivesReparent();
@@ -3754,6 +3756,41 @@ void GraphicsEngineFrameRoutingTests::sourceCountersTrackLatestReplacement()
     QVERIFY(stats.peakPendingBytes >= stats.pendingBytes);
     viewer.clearData();
     QCOMPARE(viewer.presentationStats().pendingBytes, std::uint64_t(0));
+}
+
+// Run 2 reconciles retained credit when source topology resets (#663).
+void GraphicsEngineFrameRoutingTests::sourceResetReleasesRetainedCredit()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(viewer.setSources({{0U, "a", "A"}}));
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Ordered));
+    QTRY_VERIFY(viewer.presentationStats().retainedBytes > 0);
+    QVERIFY(viewer.setSources({{0U, "a", "New A"}}));
+    QEXPECT_FAIL("", "#663: topology reset does not release current ledger credit", Continue);
+    QCOMPARE(viewer.presentationStats().retainedBytes, std::uint64_t(0));
+}
+
+// Run 2 closes admission and wakes in-flight producers without a GUI wait (#662).
+void GraphicsEngineFrameRoutingTests::shutdownCancelsQueuedStrict()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    std::atomic<bool> result{true};
+    std::thread producer([&] {
+        auto frame = presentationFor(1U);
+        result = viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Strict);
+    });
+    auto join = qScopeGuard([&] { viewer.beginPresentationShutdown(); producer.join(); });
+    QElapsedTimer deadline;
+    deadline.start();
+    while (viewer.presentationStats().queueDepth == 0 && deadline.elapsed() < 5000)
+        std::this_thread::yield();
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    viewer.beginPresentationShutdown();
+    producer.join();
+    join.dismiss();
+    QVERIFY(!result.load());
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(0));
 }
 
 // Run 2 fences a pending source incarnation when topology is replaced (#662).
