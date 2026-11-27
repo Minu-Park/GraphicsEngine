@@ -117,6 +117,10 @@ void managedConstructionWithNoFallback()
         std::fill(reserved.value().begin(), reserved.value().end(), 33U);
         auto reservedSpan = builder.seal(std::move(reserved).value());
         assert(reservedSpan.allocation()->origin() == GraphicsAllocationOrigin::Managed);
+        assert(dynamic_cast<const GraphicsSharedAllocation*>(reservedSpan.allocation().get()) == nullptr);
+        assert(engine.stats().mappedBytes == 0U);
+        assert(engine.stats().mappedIdleBytes == 0U);
+        assert(engine.stats().mappedRegions == 0U);
 
         const std::uint8_t srcCopy[32] = {9U};
         auto copied = builder.copy(srcCopy, 32U);
@@ -1163,13 +1167,14 @@ void sharedAllocationLifecycleAndReadOnlyViews()
 {
     GraphicsEngine engine({4096U});
     auto producer = engine.registerProducer({"shared", 0U, 4096U}).value();
+    auto sharedContext = graphics_backend_detail::SharedArenaAccess::createSharedContext(producer);
 
     GraphicsAllocationRef writableRef;
     const GraphicsSharedAllocation* shared = nullptr;
     std::size_t expectedMappedBytes = 0U;
 
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameBuilder builder(sharedContext);
         auto region = builder.reserve<std::uint32_t>(64U, 64U).value();
         for (std::size_t i = 0; i < 64U; ++i)
         {
@@ -1321,7 +1326,7 @@ void sharedAllocationLifecycleAndReadOnlyViews()
 
     // Regrant resets header generation to 0 while Writable, then publish seals generation 2.
     {
-        GraphicsFrameBuilder builder2(producer.context());
+        GraphicsFrameBuilder builder2(sharedContext);
         auto region2 = builder2.reserve<std::uint32_t>(64U, 64U).value();
         auto sealed2 = builder2.seal(std::move(region2));
         const auto* shared2 = dynamic_cast<const GraphicsSharedAllocation*>(sealed2.allocation().get());
@@ -1366,10 +1371,12 @@ void mappedBudgetAccountingAndTrimming()
     GraphicsEngine engine({640U});
     auto pA = engine.registerProducer({"A", 0U, 512U}).value();
     auto pB = engine.registerProducer({"B", 0U, 512U}).value();
+    auto sharedA = graphics_backend_detail::SharedArenaAccess::createSharedContext(pA);
+    auto sharedB = graphics_backend_detail::SharedArenaAccess::createSharedContext(pB);
 
     std::size_t aMapped = 0U;
     {
-        GraphicsFrameBuilder bA(pA.context());
+        GraphicsFrameBuilder bA(sharedA);
         bA.addImage("a", makeMonoImage(bA, 256, 1, 4U));
         auto f = std::move(bA).publish().value();
         const auto s = engine.stats();
@@ -1391,7 +1398,7 @@ void mappedBudgetAccountingAndTrimming()
     // B allocating 512 trims A's 256-byte idle SharedRegion completely.
     GraphicsFrame bFrame;
     {
-        GraphicsFrameBuilder bB(pB.context());
+        GraphicsFrameBuilder bB(sharedB);
         bB.addImage("b", makeMonoImage(bB, 512, 1, 8U));
         bFrame = std::move(bB).publish().value();
     }
@@ -1431,17 +1438,18 @@ void shutdownWithRetainedSharedAndReadOnlyViews()
     {
         GraphicsEngine engine({2048U});
         auto producer = engine.registerProducer({"shutdown-ro", 0U, 2048U}).value();
+        auto sharedContext = graphics_backend_detail::SharedArenaAccess::createSharedContext(producer);
 
         // Seed one idle mapping-backed block that shutdown must unmap and free.
         {
-            GraphicsFrameBuilder idleSeed(producer.context());
+            GraphicsFrameBuilder idleSeed(sharedContext);
             idleSeed.addImage("idle", makeMonoImage(idleSeed, 16, 8, 3U));
             auto idleFrame = std::move(idleSeed).publish().value();
         }
         assert(engine.stats().idleBytes == 128U);
         assert(engine.stats().mappedRegions == 1U);
 
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameBuilder builder(sharedContext);
         builder.addImage("retained", makeMonoImage(builder, 16, 16, 42U));
         retained = std::move(builder).publish().value();
 
@@ -1476,6 +1484,112 @@ void shutdownWithRetainedSharedAndReadOnlyViews()
     openedView = {};
 }
 
+void mixedHeapAndSharedRealizationsInSameArena()
+{
+    GraphicsEngine engine({1280U});
+    auto pA = engine.registerProducer({"mixA", 0U, 1024U}).value();
+    auto pB = engine.registerProducer({"mixB", 0U, 1280U}).value();
+
+    // 1. Heap allocation on ordinary context leaves mapped counters at 0.
+    const GraphicsAllocation* heapPtr = nullptr;
+    {
+        GraphicsFrameBuilder bHeap(pA.context());
+        auto reg = bHeap.reserve<std::uint8_t>(256U, 64U).value();
+        auto span = bHeap.seal(std::move(reg));
+        heapPtr = span.allocation().get();
+        assert(dynamic_cast<const GraphicsSharedAllocation*>(heapPtr) == nullptr);
+        GraphicsImage img;
+        img.pixels = span;
+        img.width = 256; img.height = 1; img.stride = 256;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        bHeap.addImage("heap", img);
+        auto f = std::move(bHeap).publish().value();
+    }
+    assert(engine.stats().idleBytes == 256U);
+    assert(engine.stats().mappedBytes == 0U);
+    assert(engine.stats().mappedIdleBytes == 0U);
+    assert(engine.stats().mappedRegions == 0U);
+
+    // 2. Shared allocation of matching size/alignment never reuses the Heap idle block.
+    const GraphicsAllocation* sharedPtr = nullptr;
+    std::size_t sharedMapped = 0U;
+    {
+        auto sharedRes = graphics_backend_detail::SharedArenaAccess::allocateShared(pA, 256U, 64U);
+        assert(sharedRes);
+        const auto* sharedAlloc = dynamic_cast<const GraphicsSharedAllocation*>(sharedRes.value().get());
+        assert(sharedAlloc != nullptr);
+        sharedPtr = sharedAlloc;
+        assert(sharedPtr != heapPtr);
+        sharedMapped = sharedAlloc->mappedBytes();
+
+        const auto s = engine.stats();
+        assert(s.writableBytes == 256U);
+        assert(s.idleBytes == 256U);
+        assert(s.mappedBytes == sharedMapped);
+        assert(s.mappedIdleBytes == 0U);
+        assert(s.mappedRegions == 1U);
+    }
+    // Both 256-byte Heap and 256-byte Shared blocks are now idle.
+    {
+        const auto s = engine.stats();
+        assert(s.idleBytes == 512U);
+        assert(s.mappedBytes == sharedMapped);
+        assert(s.mappedIdleBytes == sharedMapped);
+        assert(s.mappedRegions == 1U);
+    }
+
+    // 3. Regranting Heap reuses Heap (gen 2), leaving Shared idle; regranting Shared reuses Shared (gen 2).
+    {
+        auto heapSlice = pA.context().allocate(256U, 64U).value();
+        assert(heapSlice.backing.get() == heapPtr);
+        assert(heapSlice.backing->generation() == 2U);
+        assert(dynamic_cast<const GraphicsSharedAllocation*>(heapSlice.backing.get()) == nullptr);
+        assert(engine.stats().mappedIdleBytes == sharedMapped);
+        assert(engine.stats().mappedRegions == 1U);
+
+        auto sharedRef = graphics_backend_detail::SharedArenaAccess::allocateShared(pA, 256U, 64U).value();
+        assert(sharedRef.get() == sharedPtr);
+        assert(sharedRef->generation() == 2U);
+        assert(engine.stats().writableBytes == 512U);
+        assert(engine.stats().idleBytes == 0U);
+        assert(engine.stats().mappedIdleBytes == 0U);
+        assert(engine.stats().mappedRegions == 1U);
+    }
+    assert(engine.stats().idleBytes == 512U);
+    assert(engine.stats().mappedIdleBytes == sharedMapped);
+
+    // 4. Forced allocation failure on shared path leaves counters clean.
+    {
+        graphics_backend_testing::ScopedAllocationFailure failAlloc(true);
+        assert(graphics_backend_detail::SharedArenaAccess::allocateShared(pA, 128U, 64U).error()
+               == GraphicsFrameError::Allocation);
+    }
+    assert(engine.stats().writableBytes == 0U);
+    assert(engine.stats().idleBytes == 512U);
+    assert(engine.stats().mappedRegions == 1U);
+
+    // 5. Heap allocation on producer B trims both A's Heap and Shared idle blocks under the shared global budget.
+    {
+        GraphicsFrameBuilder bB(pB.context());
+        bB.addImage("b1280", makeMonoImage(bB, 1280, 1, 7U));
+        auto f = std::move(bB).publish().value();
+        const auto s = engine.stats();
+        assert(s.publishedBytes == 1280U);
+        assert(s.idleBytes == 0U);
+        assert(s.mappedBytes == 0U);
+        assert(s.mappedIdleBytes == 0U);
+        assert(s.mappedRegions == 0U);
+    }
+
+    // 6. Disconnected checks for allocateShared on inactive/shutdown producers.
+    engine.beginShutdown();
+    assert(graphics_backend_detail::SharedArenaAccess::allocateShared(pA, 64U, 64U).error()
+           == GraphicsFrameError::Disconnected);
+    GraphicsProducer movedFrom;
+    assert(graphics_backend_detail::SharedArenaAccess::allocateShared(movedFrom, 64U, 64U).error()
+           == GraphicsFrameError::Disconnected);
+}
+
 } // namespace
 
 int main()
@@ -1499,5 +1613,6 @@ int main()
     sharedAllocationLifecycleAndReadOnlyViews();
     mappedBudgetAccountingAndTrimming();
     shutdownWithRetainedSharedAndReadOnlyViews();
+    mixedHeapAndSharedRealizationsInSameArena();
     return 0;
 }
