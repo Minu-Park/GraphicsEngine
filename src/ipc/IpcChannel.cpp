@@ -982,7 +982,7 @@ IpcChannel::~IpcChannel()
 std::unique_ptr<IpcChannel> IpcChannel::createHost(QString* error)
 {
 #ifdef Q_OS_WIN
-    return createHostWithPipeQuotaForTest(64 * 1024, 64 * 1024, error);
+    return createHostWithPipeQuota(64 * 1024, 64 * 1024, error);
 #else
     auto impl = std::make_unique<Impl>();
     if (!impl->initEvents(error)) return {};
@@ -1316,6 +1316,12 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
 
 #ifdef Q_OS_WIN
 std::unique_ptr<IpcChannel> IpcChannel::createHostWithPipeQuotaForTest(
+    quint32 outBytes, quint32 inBytes, QString* error)
+{
+    return createHostWithPipeQuota(outBytes, inBytes, error);
+}
+
+std::unique_ptr<IpcChannel> IpcChannel::createHostWithPipeQuota(
     quint32 outBytes, quint32 inBytes, QString* error)
 {
     auto impl = std::make_unique<Impl>();

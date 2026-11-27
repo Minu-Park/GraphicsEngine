@@ -253,6 +253,9 @@ private:
     void setDuplexCloseCancelHookForTest(std::function<void()> hook);
     static std::unique_ptr<IpcChannel> createHostWithPipeQuotaForTest(
         quint32 outBytes, quint32 inBytes, QString* error);
+    /** Creates the host pipe with explicit kernel quotas; createHost() uses 64 KiB each way. */
+    static std::unique_ptr<IpcChannel> createHostWithPipeQuota(
+        quint32 outBytes, quint32 inBytes, QString* error);
 #else
     bool setSocketBufferSizesForTest(int sndBufBytes, int rcvBufBytes,
                                      int* actualSndBuf, int* actualRcvBuf, QString* error);
