@@ -23,6 +23,8 @@
 
 #include <QString>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -33,8 +35,8 @@ namespace GraphicsFramePlane {
 struct GraphicsPeerOptions
 {
     int handshakeTimeoutMs = 10000;
-    /** Reader only: a frame arrived. Runs on the I/O thread; the frame keeps its read-only backings alive. */
-    std::function<void(GraphicsFrame frame)> onFrame;
+    /** Reader only: a frame batch arrived. Runs on the I/O thread; frames keep their read-only backings alive. */
+    std::function<void(GraphicsFrameBatchView batch)> onFrame;
     /** The session ended. Runs on the I/O thread. */
     std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
 };
@@ -52,7 +54,11 @@ enum class GraphicsPublishResult : std::uint8_t
     /** The frame could not be encoded against the granted storage. */
     EncodeFailed,
     /** The channel refused the message; the session is closed. */
-    SendFailed
+    SendFailed,
+    /** routeBytes exceeded kMaxRouteBytes. */
+    RouteTooLarge,
+    /** Batch is empty, exceeded kMaxFrames, or could not be published atomically. */
+    InvalidBatch
 };
 
 class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlanePeerSession final
@@ -66,15 +72,44 @@ public:
     [[nodiscard]] GraphicsConnectionEpoch epoch() const noexcept;
     [[nodiscard]] GraphicsPeerRole role() const noexcept;
     [[nodiscard]] std::uint64_t domainId() const noexcept;
-    [[nodiscard]] const std::vector<GraphicsBackingClass>& classes() const noexcept;
+    [[nodiscard]] std::vector<GraphicsBackingClass> classes() const;
 
     /** Producer only (null for a reader): reserve() and publication serve from pre-granted credits and never block. */
     [[nodiscard]] GraphicsFrameContext* context() noexcept;
+    /** Producer only: whole-frame single-credit context source. */
+    [[nodiscard]] GraphicsFrameContextSource& frameSource() noexcept;
     /** Producer only: credits currently in the wallet, summed over classes. */
     [[nodiscard]] std::size_t availableCredits() const noexcept;
+    /** Producer only: ready credits currently fitting (bytes, alignment). */
+    [[nodiscard]] std::size_t availableCreditsFor(std::size_t bytes, std::size_t alignment) const noexcept;
 
-    /** Sends one Publish for a frame built from context(). The frame stays valid until its holders drop. */
-    [[nodiscard]] GraphicsPublishResult publish(const GraphicsFrame& frame);
+    /** Producer only: current live preparation/refusal/readiness state for (bytes, alignment). */
+    [[nodiscard]] GraphicsClassState classState(std::size_t bytes, std::size_t alignment) const noexcept;
+    /** Producer only: refusal reason string if (bytes, alignment) was refused by the host. */
+    [[nodiscard]] QString classRefusalReason(std::size_t bytes, std::size_t alignment) const;
+
+    /** Producer only: asks the host to prepare or grow a class for (bytes, alignment); coalesced to <=1 in flight per shape. */
+    bool demandClass(std::size_t bytes, std::size_t alignment);
+
+    /** Producer only: blocks until a credit is available for (bytes, alignment), refused, cancelled, closed, or timed out. */
+    [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
+        std::size_t bytes,
+        std::size_t alignment,
+        std::chrono::steady_clock::time_point deadline,
+        const std::atomic<bool>* cancel = nullptr);
+
+    /** Wakes any threads currently waiting in waitForCredit(). */
+    void notifyCreditWaiters() noexcept;
+
+    /** Sends one Publish for a frame built from context() or frameSource(). The frame stays valid until its holders drop. */
+    [[nodiscard]] GraphicsPublishResult publish(
+        const GraphicsFrame& frame,
+        Span<const std::uint8_t> routeBytes = {});
+
+    /** Sends one atomic Publish batch for multiple frames with shared route metadata. */
+    [[nodiscard]] GraphicsPublishResult publishBatch(
+        Span<const GraphicsFrame* const> frames,
+        Span<const std::uint8_t> routeBytes = {});
 
     /**
      * Graceful shutdown. Closes publish and credit-request admission, drops unused credits so their Releases queue

@@ -569,7 +569,7 @@ void runSharedBrokerZeroAllocTests()
             assert(wallet.availableCreditsFor(256U, 64U) == 0U);
 
             // Empty -> triggers immutable requestCallback without copying/allocating.
-            assert(wallet.context().allocate(256U, 64U).error() == GraphicsFrameError::Capacity);
+            assert(wallet.context().allocate(256U, 64U).error() == GraphicsFrameError::NoReadyCredit);
             assert(wallet.asyncRequestCount() == 1U);
 
             // Drop s1 (abandon), then reserve reclaims s1's node/slot without allocating.

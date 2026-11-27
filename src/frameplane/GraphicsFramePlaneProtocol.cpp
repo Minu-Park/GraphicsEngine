@@ -178,7 +178,7 @@ MessageHeaderStatus peekMessageHeader(const QByteArray& payload, MessageType* ty
     if (r.u16(flags) != GraphicsFrameWire::WireError::None) return MessageHeaderStatus::Truncated;
     if (flags != 0U) return MessageHeaderStatus::BadFlags;
     if (typeCode < static_cast<std::uint16_t>(MessageType::Hello)
-        || typeCode > static_cast<std::uint16_t>(MessageType::Reclaim)) {
+        || typeCode > static_cast<std::uint16_t>(MessageType::ClassRefused)) {
         return MessageHeaderStatus::UnknownType;
     }
     *typeOut = static_cast<MessageType>(typeCode);
@@ -440,17 +440,21 @@ bool decodeCreditRequest(const QByteArray& payload, CreditRequestMessage* out)
 void beginPublishMessage(
     std::vector<std::uint8_t>& out,
     const GraphicsSubmittedLease* const leases,
-    const std::size_t leaseCount)
+    const std::size_t leaseCount,
+    const std::uint8_t* const routeBytes,
+    const std::size_t routeSize,
+    const std::size_t frameCount)
 {
     out.clear();
     GraphicsFrameWire::WireWriter w(out);
-    const std::size_t headerBytes = 12U + leaseCount * 24U;
+    const std::size_t headerBytes = 16U + leaseCount * 24U + routeSize;
     if (out.capacity() < headerBytes) {
         w.reserve(headerBytes);
     }
     writeHeader(w, MessageType::Publish);
     w.u32(static_cast<std::uint32_t>(leaseCount));
-    w.u32(0U);
+    w.u32(static_cast<std::uint32_t>(routeSize));
+    w.u32(static_cast<std::uint32_t>(frameCount));
     for (std::size_t i = 0; i < leaseCount; ++i) {
         const auto& lease = leases[i];
         w.u64(lease.allocationId);
@@ -458,96 +462,299 @@ void beginPublishMessage(
         w.u32(lease.generation);
         w.u32(0U);
     }
+    if (routeSize > 0U && routeBytes != nullptr) {
+        w.bytes(routeBytes, routeSize);
+    }
 }
 
-void finishPublishMessage(
+std::size_t beginPublishFrame(std::vector<std::uint8_t>& out)
+{
+    const std::size_t offset = out.size();
+    GraphicsFrameWire::WireWriter w(out);
+    w.u32(0U);
+    return offset;
+}
+
+void finishPublishFrame(
     std::vector<std::uint8_t>& out,
+    const std::size_t sizeOffset,
     const std::size_t bodyBytes) noexcept
 {
-    if (out.size() < 12U) return;
+    if (sizeOffset + 4U > out.size()) return;
     const auto v = static_cast<std::uint32_t>(bodyBytes);
-    out[8] = static_cast<std::uint8_t>(v & 0xFFU);
-    out[9] = static_cast<std::uint8_t>((v >> 8U) & 0xFFU);
-    out[10] = static_cast<std::uint8_t>((v >> 16U) & 0xFFU);
-    out[11] = static_cast<std::uint8_t>((v >> 24U) & 0xFFU);
+    out[sizeOffset + 0U] = static_cast<std::uint8_t>(v & 0xFFU);
+    out[sizeOffset + 1U] = static_cast<std::uint8_t>((v >> 8U) & 0xFFU);
+    out[sizeOffset + 2U] = static_cast<std::uint8_t>((v >> 16U) & 0xFFU);
+    out[sizeOffset + 3U] = static_cast<std::uint8_t>((v >> 24U) & 0xFFU);
 }
 
-bool decodePublishView(
+DecodePayloadStatus decodePublishView(
     const char* const data,
     const std::size_t size,
     std::vector<GraphicsSubmittedLease>& leasesOut,
-    const char** const bodyDataOut,
-    std::size_t* const bodySizeOut) noexcept
+    const std::uint8_t** const routeDataOut,
+    std::size_t* const routeSizeOut,
+    std::vector<FrameBodySlice>& framesOut) noexcept
 {
-    if (!data || !bodyDataOut || !bodySizeOut) return false;
+    if (!data || !routeDataOut || !routeSizeOut) return DecodePayloadStatus::Malformed;
     GraphicsFrameWire::WireReader r(data, size);
-    if (!readHeader(r, MessageType::Publish)) return false;
+    if (!readHeader(r, MessageType::Publish)) return DecodePayloadStatus::Malformed;
     std::uint32_t leaseCount = 0;
-    std::uint32_t bodyBytes = 0;
-    if (r.u32(leaseCount) != GraphicsFrameWire::WireError::None) return false;
-    if (r.u32(bodyBytes) != GraphicsFrameWire::WireError::None) return false;
-    if (leaseCount == 0U || bodyBytes == 0U) return false;
+    std::uint32_t routeSize = 0;
+    std::uint32_t frameCount = 0;
+    if (r.u32(leaseCount) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+    if (r.u32(routeSize) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+    if (r.u32(frameCount) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+    if (routeSize > kMaxRouteBytes) return DecodePayloadStatus::RouteTooLarge;
+    if (frameCount == 0U || frameCount > GraphicsFrameWire::kMaxFrames) return DecodePayloadStatus::InvalidBatch;
+    if (leaseCount == 0U) return DecodePayloadStatus::Malformed;
     if (r.checkCount(leaseCount, 24U, GraphicsFrameWire::kMaxStorageRefs) != GraphicsFrameWire::WireError::None) {
-        return false;
+        return DecodePayloadStatus::Malformed;
     }
     leasesOut.clear();
     if (leasesOut.capacity() < leaseCount) {
         try {
             leasesOut.reserve(leaseCount);
         } catch (...) {
-            return false;
+            return DecodePayloadStatus::Malformed;
         }
     }
     for (std::uint32_t i = 0; i < leaseCount; ++i) {
         GraphicsSubmittedLease lease;
         std::uint32_t reserved = 0;
-        if (r.u64(lease.allocationId) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u64(lease.leaseId) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u32(lease.generation) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u32(reserved) != GraphicsFrameWire::WireError::None) return false;
+        if (r.u64(lease.allocationId) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u64(lease.leaseId) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u32(lease.generation) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u32(reserved) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
         if (reserved != 0U || lease.allocationId == 0U || lease.leaseId == 0U || lease.generation == 0U) {
-            return false;
+            return DecodePayloadStatus::Malformed;
         }
         leasesOut.push_back(lease);
     }
-    if (r.remaining() != static_cast<std::size_t>(bodyBytes)) return false;
-    *bodyDataOut = data + (size - static_cast<std::size_t>(bodyBytes));
-    *bodySizeOut = static_cast<std::size_t>(bodyBytes);
-    return true;
+
+    const std::size_t routeOffset = size - r.remaining();
+    GraphicsFrameWire::WireReader routeSub(nullptr, 0U);
+    if (r.subreader(routeSize, routeSub) != GraphicsFrameWire::WireError::None) {
+        return DecodePayloadStatus::Malformed;
+    }
+    *routeDataOut = (routeSize == 0U) ? nullptr : reinterpret_cast<const std::uint8_t*>(data + routeOffset);
+    *routeSizeOut = routeSize;
+
+    framesOut.clear();
+    if (framesOut.capacity() < frameCount) {
+        try {
+            framesOut.reserve(frameCount);
+        } catch (...) {
+            return DecodePayloadStatus::Malformed;
+        }
+    }
+    for (std::uint32_t i = 0; i < frameCount; ++i) {
+        std::uint32_t bodyBytes = 0;
+        if (r.u32(bodyBytes) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (bodyBytes == 0U) return DecodePayloadStatus::InvalidBatch;
+        const std::size_t bodyOffset = size - r.remaining();
+        GraphicsFrameWire::WireReader bodySub(nullptr, 0U);
+        if (r.subreader(bodyBytes, bodySub) != GraphicsFrameWire::WireError::None) {
+            return DecodePayloadStatus::Malformed;
+        }
+        framesOut.push_back(FrameBodySlice{data + bodyOffset, bodyBytes});
+    }
+    if (r.remaining() != 0U) return DecodePayloadStatus::Malformed;
+    return DecodePayloadStatus::Ok;
 }
 
 QByteArray encodePublish(const PublishMessage& msg)
 {
+    if (msg.leases.empty() || msg.frameBodies.empty()
+        || msg.frameBodies.size() > GraphicsFrameWire::kMaxFrames
+        || static_cast<std::size_t>(msg.routeBytes.size()) > kMaxRouteBytes) {
+        return {};
+    }
+    std::size_t totalBodies = 0U;
+    for (const auto& body : msg.frameBodies) {
+        if (body.isEmpty()) return {};
+        totalBodies += 4U + static_cast<std::size_t>(body.size());
+    }
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
-    w.reserve(12U + msg.leases.size() * 24U + static_cast<std::size_t>(msg.frameBody.size()));
-    beginPublishMessage(buf, msg.leases.data(), msg.leases.size());
-    w.bytes(msg.frameBody.constData(), static_cast<std::size_t>(msg.frameBody.size()));
-    finishPublishMessage(buf, static_cast<std::size_t>(msg.frameBody.size()));
+    w.reserve(16U + msg.leases.size() * 24U + static_cast<std::size_t>(msg.routeBytes.size()) + totalBodies);
+    beginPublishMessage(
+        buf,
+        msg.leases.data(),
+        msg.leases.size(),
+        reinterpret_cast<const std::uint8_t*>(msg.routeBytes.constData()),
+        static_cast<std::size_t>(msg.routeBytes.size()),
+        msg.frameBodies.size());
+    for (const auto& body : msg.frameBodies) {
+        const std::size_t sizeOffset = beginPublishFrame(buf);
+        w.bytes(body.constData(), static_cast<std::size_t>(body.size()));
+        finishPublishFrame(buf, sizeOffset, static_cast<std::size_t>(body.size()));
+    }
     return toQByteArray(buf);
 }
 
 bool decodePublish(const QByteArray& payload, PublishMessage* out)
 {
     if (!out) return false;
-    const char* bodyData = nullptr;
-    std::size_t bodySize = 0;
-    if (!decodePublishView(
-            payload.constData(), static_cast<std::size_t>(payload.size()), out->leases, &bodyData, &bodySize)) {
+    const std::uint8_t* routeData = nullptr;
+    std::size_t routeSize = 0U;
+    std::vector<FrameBodySlice> frames;
+    if (decodePublishView(
+            payload.constData(), static_cast<std::size_t>(payload.size()),
+            out->leases, &routeData, &routeSize, frames) != DecodePayloadStatus::Ok) {
         return false;
     }
-    out->frameBody = QByteArray(bodyData, static_cast<qsizetype>(bodySize));
+    out->routeBytes = (routeSize == 0U)
+        ? QByteArray()
+        : QByteArray(reinterpret_cast<const char*>(routeData), static_cast<qsizetype>(routeSize));
+    out->frameBodies.clear();
+    out->frameBodies.reserve(frames.size());
+    for (const FrameBodySlice& s : frames) {
+        out->frameBodies.emplace_back(s.data, static_cast<qsizetype>(s.size));
+    }
     return true;
+}
+
+void encodeFrameFromTail(
+    std::vector<std::uint8_t>& out,
+    const FrameLeaseEntry* const leases,
+    const std::size_t leaseCount,
+    const std::uint8_t* const routeData,
+    const std::size_t routeSize,
+    const std::size_t frameCount,
+    const char* const encodedFramesTail,
+    const std::size_t encodedFramesTailBytes)
+{
+    out.clear();
+    GraphicsFrameWire::WireWriter w(out);
+    const std::size_t needed = 16U + leaseCount * 56U + routeSize + encodedFramesTailBytes;
+    if (out.capacity() < needed) {
+        w.reserve(needed);
+    }
+    writeHeader(w, MessageType::Frame);
+    w.u32(static_cast<std::uint32_t>(leaseCount));
+    w.u32(static_cast<std::uint32_t>(routeSize));
+    w.u32(static_cast<std::uint32_t>(frameCount));
+    for (std::size_t i = 0; i < leaseCount; ++i) {
+        const auto& entry = leases[i];
+        w.u64(entry.allocationId);
+        w.u64(entry.leaseId);
+        w.u32(entry.generation);
+        w.u32(0U);
+        w.u64(entry.mappedBytes);
+        w.u64(entry.payloadOffset);
+        w.u64(entry.payloadCapacity);
+        w.u64(entry.alignment);
+    }
+    if (routeSize > 0U && routeData != nullptr) {
+        w.bytes(routeData, routeSize);
+    }
+    if (encodedFramesTailBytes > 0U && encodedFramesTail != nullptr) {
+        w.bytes(encodedFramesTail, encodedFramesTailBytes);
+    }
+}
+
+DecodePayloadStatus decodeFrameView(
+    const char* const data,
+    const std::size_t size,
+    std::vector<FrameLeaseEntry>& leasesOut,
+    const std::uint8_t** const routeDataOut,
+    std::size_t* const routeSizeOut,
+    std::vector<FrameBodySlice>& framesOut) noexcept
+{
+    if (!data || !routeDataOut || !routeSizeOut) return DecodePayloadStatus::Malformed;
+    GraphicsFrameWire::WireReader r(data, size);
+    if (!readHeader(r, MessageType::Frame)) return DecodePayloadStatus::Malformed;
+    std::uint32_t leaseCount = 0;
+    std::uint32_t routeSize = 0;
+    std::uint32_t frameCount = 0;
+    if (r.u32(leaseCount) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+    if (r.u32(routeSize) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+    if (r.u32(frameCount) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+    if (routeSize > kMaxRouteBytes) return DecodePayloadStatus::RouteTooLarge;
+    if (frameCount == 0U || frameCount > GraphicsFrameWire::kMaxFrames) return DecodePayloadStatus::InvalidBatch;
+    if (leaseCount == 0U) return DecodePayloadStatus::Malformed;
+    if (r.checkCount(leaseCount, 56U, GraphicsFrameWire::kMaxStorageRefs) != GraphicsFrameWire::WireError::None) {
+        return DecodePayloadStatus::Malformed;
+    }
+    leasesOut.clear();
+    if (leasesOut.capacity() < leaseCount) {
+        try {
+            leasesOut.reserve(leaseCount);
+        } catch (...) {
+            return DecodePayloadStatus::Malformed;
+        }
+    }
+    for (std::uint32_t i = 0; i < leaseCount; ++i) {
+        FrameLeaseEntry entry;
+        std::uint32_t reserved = 0;
+        if (r.u64(entry.allocationId) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u64(entry.leaseId) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u32(entry.generation) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u32(reserved) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u64(entry.mappedBytes) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u64(entry.payloadOffset) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u64(entry.payloadCapacity) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (r.u64(entry.alignment) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (reserved != 0U || entry.allocationId == 0U || entry.leaseId == 0U || entry.generation == 0U
+            || entry.mappedBytes == 0U || entry.payloadCapacity == 0U || !isPowerOfTwo64(entry.alignment)
+            || entry.payloadOffset > entry.mappedBytes
+            || entry.payloadCapacity > entry.mappedBytes - entry.payloadOffset) {
+            return DecodePayloadStatus::Malformed;
+        }
+        leasesOut.push_back(entry);
+    }
+
+    const std::size_t routeOffset = size - r.remaining();
+    GraphicsFrameWire::WireReader routeSub(nullptr, 0U);
+    if (r.subreader(routeSize, routeSub) != GraphicsFrameWire::WireError::None) {
+        return DecodePayloadStatus::Malformed;
+    }
+    *routeDataOut = (routeSize == 0U) ? nullptr : reinterpret_cast<const std::uint8_t*>(data + routeOffset);
+    *routeSizeOut = routeSize;
+
+    framesOut.clear();
+    if (framesOut.capacity() < frameCount) {
+        try {
+            framesOut.reserve(frameCount);
+        } catch (...) {
+            return DecodePayloadStatus::Malformed;
+        }
+    }
+    for (std::uint32_t i = 0; i < frameCount; ++i) {
+        std::uint32_t bodyBytes = 0;
+        if (r.u32(bodyBytes) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (bodyBytes == 0U) return DecodePayloadStatus::InvalidBatch;
+        const std::size_t bodyOffset = size - r.remaining();
+        GraphicsFrameWire::WireReader bodySub(nullptr, 0U);
+        if (r.subreader(bodyBytes, bodySub) != GraphicsFrameWire::WireError::None) {
+            return DecodePayloadStatus::Malformed;
+        }
+        framesOut.push_back(FrameBodySlice{data + bodyOffset, bodyBytes});
+    }
+    if (r.remaining() != 0U) return DecodePayloadStatus::Malformed;
+    return DecodePayloadStatus::Ok;
 }
 
 QByteArray encodeFrame(const FrameMessage& msg)
 {
+    if (msg.readerLeases.empty() || msg.frameBodies.empty()
+        || msg.frameBodies.size() > GraphicsFrameWire::kMaxFrames
+        || static_cast<std::size_t>(msg.routeBytes.size()) > kMaxRouteBytes) {
+        return {};
+    }
+    std::size_t totalBodies = 0U;
+    for (const auto& body : msg.frameBodies) {
+        if (body.isEmpty()) return {};
+        totalBodies += 4U + static_cast<std::size_t>(body.size());
+    }
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
-    w.reserve(12U + msg.readerLeases.size() * 56U + static_cast<std::size_t>(msg.frameBody.size()));
+    w.reserve(16U + msg.readerLeases.size() * 56U + static_cast<std::size_t>(msg.routeBytes.size()) + totalBodies);
     writeHeader(w, MessageType::Frame);
     w.u32(static_cast<std::uint32_t>(msg.readerLeases.size()));
-    w.u32(static_cast<std::uint32_t>(msg.frameBody.size()));
+    w.u32(static_cast<std::uint32_t>(msg.routeBytes.size()));
+    w.u32(static_cast<std::uint32_t>(msg.frameBodies.size()));
     for (const auto& entry : msg.readerLeases) {
         w.u64(entry.allocationId);
         w.u64(entry.leaseId);
@@ -558,50 +765,36 @@ QByteArray encodeFrame(const FrameMessage& msg)
         w.u64(entry.payloadCapacity);
         w.u64(entry.alignment);
     }
-    w.bytes(msg.frameBody.constData(), static_cast<std::size_t>(msg.frameBody.size()));
+    if (!msg.routeBytes.isEmpty()) {
+        w.bytes(msg.routeBytes.constData(), static_cast<std::size_t>(msg.routeBytes.size()));
+    }
+    for (const auto& body : msg.frameBodies) {
+        w.u32(static_cast<std::uint32_t>(body.size()));
+        w.bytes(body.constData(), static_cast<std::size_t>(body.size()));
+    }
     return toQByteArray(buf);
 }
 
 bool decodeFrame(const QByteArray& payload, FrameMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
-    if (!readHeader(r, MessageType::Frame)) return false;
-    std::uint32_t leaseCount = 0;
-    std::uint32_t bodyBytes = 0;
-    if (r.u32(leaseCount) != GraphicsFrameWire::WireError::None) return false;
-    if (r.u32(bodyBytes) != GraphicsFrameWire::WireError::None) return false;
-    if (leaseCount == 0U || bodyBytes == 0U) return false;
-    if (r.checkCount(leaseCount, 56U, GraphicsFrameWire::kMaxStorageRefs) != GraphicsFrameWire::WireError::None) {
+    const std::uint8_t* routeData = nullptr;
+    std::size_t routeSize = 0U;
+    std::vector<FrameBodySlice> frames;
+    if (decodeFrameView(
+            payload.constData(), static_cast<std::size_t>(payload.size()),
+            out->readerLeases, &routeData, &routeSize, frames) != DecodePayloadStatus::Ok) {
         return false;
     }
-    out->readerLeases.clear();
-    out->readerLeases.reserve(leaseCount);
-    for (std::uint32_t i = 0; i < leaseCount; ++i) {
-        FrameLeaseEntry entry;
-        std::uint32_t reserved = 0;
-        if (r.u64(entry.allocationId) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u64(entry.leaseId) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u32(entry.generation) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u32(reserved) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u64(entry.mappedBytes) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u64(entry.payloadOffset) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u64(entry.payloadCapacity) != GraphicsFrameWire::WireError::None) return false;
-        if (r.u64(entry.alignment) != GraphicsFrameWire::WireError::None) return false;
-        if (reserved != 0U || entry.allocationId == 0U || entry.leaseId == 0U || entry.generation == 0U
-            || entry.mappedBytes == 0U || entry.payloadCapacity == 0U || !isPowerOfTwo64(entry.alignment)
-            || entry.payloadOffset > entry.mappedBytes
-            || entry.payloadCapacity > entry.mappedBytes - entry.payloadOffset) {
-            return false;
-        }
-        out->readerLeases.push_back(entry);
+    out->routeBytes = (routeSize == 0U)
+        ? QByteArray()
+        : QByteArray(reinterpret_cast<const char*>(routeData), static_cast<qsizetype>(routeSize));
+    out->frameBodies.clear();
+    out->frameBodies.reserve(frames.size());
+    for (const FrameBodySlice& s : frames) {
+        out->frameBodies.emplace_back(s.data, static_cast<qsizetype>(s.size));
     }
-    if (r.remaining() != static_cast<std::size_t>(bodyBytes)) return false;
-    out->frameBody.resize(static_cast<qsizetype>(bodyBytes));
-    if (r.bytes(out->frameBody.data(), static_cast<std::size_t>(bodyBytes)) != GraphicsFrameWire::WireError::None) {
-        return false;
-    }
-    return r.remaining() == 0U;
+    return true;
 }
 
 QByteArray encodeRelease(const ReleaseMessage& msg)
@@ -668,6 +861,103 @@ bool decodeReclaim(const QByteArray& payload, ReclaimMessage* out)
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->count) != GraphicsFrameWire::WireError::None) return false;
     return r.remaining() == 0U && out->classBytes != 0U && isPowerOfTwo64(out->alignment) && out->count != 0U;
+}
+
+QByteArray encodeClassUpdate(const ClassUpdateMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(8U + msg.classes.size() * 24U);
+    writeHeader(w, MessageType::ClassUpdate);
+    w.u32(static_cast<std::uint32_t>(msg.classes.size()));
+    for (const auto& cls : msg.classes) {
+        w.u64(static_cast<std::uint64_t>(cls.bytes));
+        w.u64(static_cast<std::uint64_t>(cls.alignment));
+        w.u64(static_cast<std::uint64_t>(cls.slotCount));
+    }
+    return toQByteArray(buf);
+}
+
+bool decodeClassUpdate(const QByteArray& payload, ClassUpdateMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::ClassUpdate)) return false;
+    std::uint32_t count = 0;
+    if (r.u32(count) != GraphicsFrameWire::WireError::None) return false;
+    if (r.checkCount(count, 24U, kMaxBackingClasses) != GraphicsFrameWire::WireError::None) return false;
+    if (r.remaining() != static_cast<std::size_t>(count) * 24U) return false;
+    out->classes.clear();
+    out->classes.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint64_t b = 0, a = 0, s = 0;
+        if (r.u64(b) != GraphicsFrameWire::WireError::None) return false;
+        if (r.u64(a) != GraphicsFrameWire::WireError::None) return false;
+        if (r.u64(s) != GraphicsFrameWire::WireError::None) return false;
+        if (b == 0U || !isPowerOfTwo64(a) || s == 0U
+            || b > (std::numeric_limits<std::size_t>::max)()
+            || a > (std::numeric_limits<std::size_t>::max)()
+            || s > (std::numeric_limits<std::size_t>::max)()) {
+            return false;
+        }
+        out->classes.push_back(GraphicsBackingClass{
+            static_cast<std::size_t>(b),
+            static_cast<std::size_t>(a),
+            static_cast<std::size_t>(s)});
+    }
+    return r.remaining() == 0U;
+}
+
+QByteArray encodeClassDemand(const ClassDemandMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(20U);
+    writeHeader(w, MessageType::ClassDemand);
+    w.u64(msg.bytes);
+    w.u64(msg.alignment);
+    return toQByteArray(buf);
+}
+
+bool decodeClassDemand(const QByteArray& payload, ClassDemandMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::ClassDemand)) return false;
+    if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
+    return r.remaining() == 0U && out->bytes != 0U && isPowerOfTwo64(out->alignment);
+}
+
+QByteArray encodeClassRefused(const ClassRefusedMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(24U + msg.reason.size());
+    writeHeader(w, MessageType::ClassRefused);
+    w.u64(msg.bytes);
+    w.u64(msg.alignment);
+    if (w.string(msg.reason) != GraphicsFrameWire::WireError::None) {
+        std::vector<std::uint8_t> fallback;
+        GraphicsFrameWire::WireWriter wf(fallback);
+        writeHeader(wf, MessageType::ClassRefused);
+        wf.u64(msg.bytes);
+        wf.u64(msg.alignment);
+        (void)wf.string("Class preparation refused.");
+        return toQByteArray(fallback);
+    }
+    return toQByteArray(buf);
+}
+
+bool decodeClassRefused(const QByteArray& payload, ClassRefusedMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::ClassRefused)) return false;
+    if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
+    if (r.string(out->reason) != GraphicsFrameWire::WireError::None) return false;
+    return r.remaining() == 0U && out->bytes != 0U && isPowerOfTwo64(out->alignment);
 }
 
 } // namespace GraphicsFramePlane

@@ -95,6 +95,13 @@ struct GraphicsSharedCreditWallet::Impl final
         GraphicsBackingClass spec;
         std::vector<CreditSlot*> freeCredits;
         std::size_t reservedCount = 0;
+        bool everGranted = false;
+    };
+
+    struct RefusedShape final
+    {
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
     };
 
     [[nodiscard]] static std::size_t nextPowerOfTwo(const std::size_t minCap) noexcept
@@ -159,6 +166,20 @@ struct GraphicsSharedCreditWallet::Impl final
             releaseFreeSlotLocked(dropHead);
             dropHead = next;
         }
+    }
+
+    [[nodiscard]] CreditSlot* findReservedLocked(const GraphicsAllocation* const key) const noexcept
+    {
+        if (reservedTable == nullptr || reservedCapacity == 0U || key == nullptr) return nullptr;
+        std::size_t idx = hashAlloc(key);
+        for (std::size_t probed = 0U; probed < reservedCapacity; ++probed)
+        {
+            CreditSlot* const cand = reservedTable[idx];
+            if (cand == nullptr) return nullptr;
+            if (cand->backing.get() == key) return cand;
+            idx = (idx + 1U) & reservedMask;
+        }
+        return nullptr;
     }
 
     [[nodiscard]] bool insertReservedLocked(CreditSlot* const slot) noexcept
@@ -318,13 +339,14 @@ struct GraphicsSharedCreditWallet::Impl final
         totalSlots = computedSlots;
         if (totalSlots > 0U)
         {
-            slotPool = std::make_unique<CreditSlot[]>(totalSlots);
+            auto chunk = std::make_unique<CreditSlot[]>(totalSlots);
             for (std::size_t i = totalSlots; i > 0U; --i)
             {
-                CreditSlot& s = slotPool[i - 1U];
+                CreditSlot& s = chunk[i - 1U];
                 s.nextFree = freeSlotHead;
                 freeSlotHead = &s;
             }
+            slotChunks.push_back(std::move(chunk));
             const std::size_t minCap = (totalSlots <= (std::numeric_limits<std::size_t>::max)() / 2U)
                 ? (totalSlots * 2U)
                 : (std::numeric_limits<std::size_t>::max)();
@@ -336,6 +358,24 @@ struct GraphicsSharedCreditWallet::Impl final
     }
 
     ~Impl() = default;
+
+    [[nodiscard]] bool isRefusedLocked(const std::size_t bytes, const std::size_t alignment) const noexcept
+    {
+        for (const auto& r : refusedShapes)
+        {
+            if (r.bytes == bytes && r.alignment == alignment) return true;
+        }
+        return false;
+    }
+
+    [[nodiscard]] bool isRefusedBytesLocked(const std::size_t bytes) const noexcept
+    {
+        for (const auto& r : refusedShapes)
+        {
+            if (r.bytes == bytes) return true;
+        }
+        return false;
+    }
 
     [[nodiscard]] std::size_t findFittingBucketLocked(
         const std::size_t bytes, const std::size_t alignment) const noexcept
@@ -349,6 +389,33 @@ struct GraphicsSharedCreditWallet::Impl final
         }
         return buckets.size();
     }
+
+    [[nodiscard]] std::size_t findFittingBucketForBytesLocked(const std::size_t bytes) const noexcept
+    {
+        for (std::size_t i = 0; i < buckets.size(); ++i)
+        {
+            if (buckets[i].spec.bytes >= bytes)
+            {
+                return i;
+            }
+        }
+        return buckets.size();
+    }
+
+    struct BatchCheckVisitor final
+    {
+        const Impl& impl;
+        std::size_t matched = 0;
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+        {
+            if (!span.empty() && impl.findReservedLocked(span.allocation().get()) != nullptr)
+            {
+                ++matched;
+            }
+        }
+    };
 
     struct SubmittedLeaseSpanVisitor final
     {
@@ -380,6 +447,55 @@ struct GraphicsSharedCreditWallet::Impl final
         }
     };
 
+    [[nodiscard]] GraphicsResult<GraphicsAllocationSlice> reserveFromBucketLocked(
+        const std::size_t bucketIndex,
+        const std::size_t sliceBytes,
+        bool& outHasCallback,
+        GraphicsPeerId& outPeer,
+        GraphicsConnectionEpoch& outEpoch,
+        std::size_t& outReqBytes,
+        std::size_t& outReqAlign,
+        CreditSlot*& outBadSlot) noexcept
+    {
+        auto& bucket = buckets[bucketIndex];
+        if (bucket.freeCredits.empty())
+        {
+            reclaimAbandonedLocked(bucketIndex);
+        }
+        if (!bucket.freeCredits.empty())
+        {
+            auto* const slot = bucket.freeCredits.back();
+            bucket.freeCredits.pop_back();
+            const GraphicsAllocation* key = slot->backing.get();
+            if (key == nullptr || slot->backing->state() != GraphicsAllocationState::Writable
+                || slot->backing->capacity() < sliceBytes)
+            {
+                slot->nextDrop = nullptr;
+                outBadSlot = slot;
+                return GraphicsFrameError::Allocation;
+            }
+            if (!insertReservedLocked(slot))
+            {
+                slot->nextDrop = nullptr;
+                outBadSlot = slot;
+                return GraphicsFrameError::Allocation;
+            }
+            GraphicsAllocationRef handed = slot->backing;
+            linkReservedLocked(slot);
+            return GraphicsAllocationSlice{std::move(handed), 0U, sliceBytes};
+        }
+        if (requestCallback)
+        {
+            ++asyncRequests;
+            outHasCallback = true;
+            outPeer = peerId;
+            outEpoch = epoch;
+            outReqBytes = bucket.spec.bytes;
+            outReqAlign = bucket.spec.alignment;
+        }
+        return GraphicsFrameError::NoReadyCredit;
+    }
+
     const GraphicsPeerId peerId = 0;
     const GraphicsConnectionEpoch epoch = 0;
     const std::uint64_t domainId = 0;
@@ -391,7 +507,8 @@ struct GraphicsSharedCreditWallet::Impl final
     bool shuttingDown = false;
     std::size_t asyncRequests = 0;
     std::vector<ClassBucket> buckets;
-    std::unique_ptr<CreditSlot[]> slotPool;
+    std::vector<RefusedShape> refusedShapes;
+    std::vector<std::unique_ptr<CreditSlot[]>> slotChunks;
     CreditSlot* freeSlotHead = nullptr;
     std::unique_ptr<CreditSlot*[]> reservedTable;
     std::size_t reservedCapacity = 0;
@@ -421,60 +538,32 @@ public:
         bool hasCallback = false;
         GraphicsPeerId peer = 0;
         GraphicsConnectionEpoch epoch = 0;
-        GraphicsFrameError failError = GraphicsFrameError::Capacity;
-        GraphicsResult<GraphicsAllocationSlice> okSlice(GraphicsFrameError::Capacity);
-        bool reservedOk = false;
+        std::size_t reqBytes = bytes;
+        std::size_t reqAlign = alignment;
+        GraphicsResult<GraphicsAllocationSlice> result(GraphicsFrameError::ClassNotPrepared);
         // Declared before the mutex so invalid slots and their backing refs drop outside the lock.
         GraphicsSharedCreditWallet::Impl::CreditSlot* badSlot = nullptr;
         {
             std::lock_guard<std::mutex> lock(impl->mutex);
             if (impl->shuttingDown)
             {
-                failError = GraphicsFrameError::Disconnected;
+                result = GraphicsFrameError::Disconnected;
             }
             else
             {
                 const std::size_t bucketIndex = impl->findFittingBucketLocked(bytes, alignment);
                 if (bucketIndex < impl->buckets.size())
                 {
-                    auto& bucket = impl->buckets[bucketIndex];
-                    if (bucket.freeCredits.empty())
-                    {
-                        impl->reclaimAbandonedLocked(bucketIndex);
-                    }
-                    if (!bucket.freeCredits.empty())
-                    {
-                        auto* const slot = bucket.freeCredits.back();
-                        bucket.freeCredits.pop_back();
-                        const GraphicsAllocation* key = slot->backing.get();
-                        if (key == nullptr || slot->backing->state() != GraphicsAllocationState::Writable
-                            || slot->backing->capacity() < bytes)
-                        {
-                            slot->nextDrop = nullptr;
-                            badSlot = slot;
-                            failError = GraphicsFrameError::Allocation;
-                        }
-                        else if (!impl->insertReservedLocked(slot))
-                        {
-                            slot->nextDrop = nullptr;
-                            badSlot = slot;
-                            failError = GraphicsFrameError::Allocation;
-                        }
-                        else
-                        {
-                            GraphicsAllocationRef handed = slot->backing;
-                            impl->linkReservedLocked(slot);
-                            okSlice = GraphicsAllocationSlice{std::move(handed), 0U, bytes};
-                            reservedOk = true;
-                        }
-                    }
-                    else if (impl->requestCallback)
-                    {
-                        ++impl->asyncRequests;
-                        hasCallback = true;
-                        peer = impl->peerId;
-                        epoch = impl->epoch;
-                    }
+                    result = impl->reserveFromBucketLocked(
+                        bucketIndex, bytes, hasCallback, peer, epoch, reqBytes, reqAlign, badSlot);
+                }
+                else if (impl->isRefusedLocked(bytes, alignment))
+                {
+                    result = GraphicsFrameError::ClassRefused;
+                }
+                else
+                {
+                    result = GraphicsFrameError::ClassNotPrepared;
                 }
             }
         }
@@ -483,12 +572,12 @@ public:
             impl->returnDropListOutsideAndRecycle(badSlot);
         }
 
-        if (reservedOk) return okSlice;
+        if (result.hasValue()) return result;
         if (hasCallback)
         {
-            impl->requestCallback(peer, epoch, bytes, alignment);
+            impl->requestCallback(peer, epoch, reqBytes, reqAlign);
         }
-        return failError;
+        return result;
     }
 
     GraphicsResult<GraphicsAllocationRef> admitExternal(
@@ -535,6 +624,205 @@ GraphicsConnectionEpoch GraphicsSharedCreditWallet::epoch() const noexcept
     return m_impl ? m_impl->epoch : 0U;
 }
 
+std::uint64_t GraphicsSharedCreditWallet::domainId() const noexcept
+{
+    return m_impl ? m_impl->domainId : 0U;
+}
+
+bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* const classes, const std::size_t count)
+{
+    if (!m_impl || (count > 0U && classes == nullptr)) return false;
+    if (count == 0U) return true;
+
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return false;
+
+    std::size_t addedSlots = 0U;
+    std::vector<GraphicsBackingClass> toInsert;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const GraphicsBackingClass& cls = classes[i];
+        if (!isValidBackingClass(cls)) return false;
+        bool found = false;
+        for (const auto& bucket : m_impl->buckets)
+        {
+            if (bucket.spec.bytes == cls.bytes && bucket.spec.alignment == cls.alignment)
+            {
+                if (cls.slotCount > bucket.spec.slotCount)
+                {
+                    addedSlots += (cls.slotCount - bucket.spec.slotCount);
+                }
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            bool dupPending = false;
+            for (auto& pending : toInsert)
+            {
+                if (pending.bytes == cls.bytes && pending.alignment == cls.alignment)
+                {
+                    if (cls.slotCount > pending.slotCount)
+                    {
+                        addedSlots += (cls.slotCount - pending.slotCount);
+                        pending.slotCount = cls.slotCount;
+                    }
+                    dupPending = true;
+                    break;
+                }
+            }
+            if (!dupPending)
+            {
+                toInsert.push_back(cls);
+                addedSlots += cls.slotCount;
+            }
+        }
+    }
+
+    if (addedSlots > 0U)
+    {
+        auto chunk = std::make_unique<Impl::CreditSlot[]>(addedSlots);
+        const std::size_t newTotal = m_impl->totalSlots + addedSlots;
+        const std::size_t minCap = (newTotal <= (std::numeric_limits<std::size_t>::max)() / 2U)
+            ? (newTotal * 2U)
+            : (std::numeric_limits<std::size_t>::max)();
+        const std::size_t newCap = Impl::nextPowerOfTwo(minCap);
+        std::unique_ptr<Impl::CreditSlot*[]> newTable;
+        if (newCap > m_impl->reservedCapacity)
+        {
+            newTable = std::make_unique<Impl::CreditSlot*[]>(newCap);
+        }
+        m_impl->slotChunks.reserve(m_impl->slotChunks.size() + 1U);
+        m_impl->buckets.reserve(m_impl->buckets.size() + toInsert.size());
+
+        // Commit allocations safely.
+        for (std::size_t i = addedSlots; i > 0U; --i)
+        {
+            Impl::CreditSlot& s = chunk[i - 1U];
+            s.nextFree = m_impl->freeSlotHead;
+            m_impl->freeSlotHead = &s;
+        }
+        m_impl->slotChunks.push_back(std::move(chunk));
+        m_impl->totalSlots = newTotal;
+
+        if (newTable)
+        {
+            m_impl->reservedTable = std::move(newTable);
+            m_impl->reservedCapacity = newCap;
+            m_impl->reservedMask = newCap - 1U;
+            for (Impl::CreditSlot* cur = m_impl->reservedHead; cur != nullptr; cur = cur->nextReserved)
+            {
+                (void)m_impl->insertReservedLocked(cur);
+            }
+        }
+        (void)m_impl->aliasPool.warmup(newTotal);
+    }
+
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const GraphicsBackingClass& cls = classes[i];
+        for (auto& bucket : m_impl->buckets)
+        {
+            if (bucket.spec.bytes == cls.bytes && bucket.spec.alignment == cls.alignment)
+            {
+                if (cls.slotCount > bucket.spec.slotCount)
+                {
+                    bucket.spec.slotCount = cls.slotCount;
+                    bucket.freeCredits.reserve(cls.slotCount);
+                }
+                break;
+            }
+        }
+    }
+    for (const auto& cls : toInsert)
+    {
+        Impl::ClassBucket bucket;
+        bucket.spec = cls;
+        bucket.freeCredits.reserve(cls.slotCount);
+        m_impl->buckets.push_back(std::move(bucket));
+    }
+
+    std::vector<std::pair<Impl::CreditSlot*, GraphicsBackingClass>> reservedSpecs;
+    for (Impl::CreditSlot* cur = m_impl->reservedHead; cur != nullptr; cur = cur->nextReserved)
+    {
+        if (cur->bucketIndex < m_impl->buckets.size())
+        {
+            reservedSpecs.emplace_back(cur, m_impl->buckets[cur->bucketIndex].spec);
+        }
+    }
+
+    std::sort(m_impl->buckets.begin(), m_impl->buckets.end(),
+              [](const Impl::ClassBucket& a, const Impl::ClassBucket& b) {
+                  if (a.spec.bytes != b.spec.bytes) return a.spec.bytes < b.spec.bytes;
+                  return a.spec.alignment < b.spec.alignment;
+              });
+    for (std::size_t bi = 0; bi < m_impl->buckets.size(); ++bi)
+    {
+        for (Impl::CreditSlot* const s : m_impl->buckets[bi].freeCredits)
+        {
+            s->bucketIndex = bi;
+        }
+    }
+    for (const auto& entry : reservedSpecs)
+    {
+        for (std::size_t bi = 0; bi < m_impl->buckets.size(); ++bi)
+        {
+            if (m_impl->buckets[bi].spec.bytes == entry.second.bytes
+                && m_impl->buckets[bi].spec.alignment == entry.second.alignment)
+            {
+                entry.first->bucketIndex = bi;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+void GraphicsSharedCreditWallet::markClassRefused(const std::size_t bytes, const std::size_t alignment)
+{
+    if (!m_impl || bytes == 0U || !isPowerOfTwo(alignment)) return;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (!m_impl->isRefusedLocked(bytes, alignment))
+    {
+        m_impl->refusedShapes.push_back(Impl::RefusedShape{bytes, alignment});
+    }
+}
+
+bool GraphicsSharedCreditWallet::isClassRefused(
+    const std::size_t bytes, const std::size_t alignment) const noexcept
+{
+    if (!m_impl || bytes == 0U || !isPowerOfTwo(alignment)) return false;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->isRefusedLocked(bytes, alignment);
+}
+
+GraphicsWalletClassProbe GraphicsSharedCreditWallet::probeClass(
+    const std::size_t bytes, const std::size_t alignment) const noexcept
+{
+    GraphicsWalletClassProbe probe{};
+    if (!m_impl || bytes == 0U || !isPowerOfTwo(alignment)) return probe;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return probe;
+    const std::size_t idx = m_impl->findFittingBucketLocked(bytes, alignment);
+    if (idx < m_impl->buckets.size())
+    {
+        if (m_impl->buckets[idx].freeCredits.empty())
+        {
+            m_impl->reclaimAbandonedLocked(idx);
+        }
+        const auto& bucket = m_impl->buckets[idx];
+        probe.prepared = true;
+        probe.everGranted = bucket.everGranted;
+        probe.freeCredits = bucket.freeCredits.size();
+        probe.classBytes = bucket.spec.bytes;
+        probe.classAlignment = bucket.spec.alignment;
+        return probe;
+    }
+    probe.refused = m_impl->isRefusedLocked(bytes, alignment);
+    return probe;
+}
+
 bool GraphicsSharedCreditWallet::depositCredit(
     const GraphicsWriterGrant& grant, GraphicsAllocationRef writableBacking)
 {
@@ -575,8 +863,60 @@ bool GraphicsSharedCreditWallet::depositCredit(
     slot->generation = grant.generation;
     slot->bucketIndex = bucketIndex;
     slot->backing = std::move(alias);
+    bucket.everGranted = true;
     bucket.freeCredits.push_back(slot);
     return true;
+}
+
+GraphicsResult<GraphicsAllocationSlice> GraphicsSharedCreditWallet::reserveFrameCredit(
+    const std::size_t sampleBytes) noexcept
+{
+    if (sampleBytes == 0U) return GraphicsFrameError::InvalidInput;
+    auto impl = m_impl;
+    if (!impl) return GraphicsFrameError::Disconnected;
+
+    bool hasCallback = false;
+    GraphicsPeerId peer = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    std::size_t reqBytes = sampleBytes;
+    std::size_t reqAlign = 0;
+    GraphicsResult<GraphicsAllocationSlice> result(GraphicsFrameError::ClassNotPrepared);
+    Impl::CreditSlot* badSlot = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        if (impl->shuttingDown)
+        {
+            result = GraphicsFrameError::Disconnected;
+        }
+        else
+        {
+            const std::size_t bucketIndex = impl->findFittingBucketForBytesLocked(sampleBytes);
+            if (bucketIndex < impl->buckets.size())
+            {
+                const std::size_t capBytes = impl->buckets[bucketIndex].spec.bytes;
+                result = impl->reserveFromBucketLocked(
+                    bucketIndex, capBytes, hasCallback, peer, epoch, reqBytes, reqAlign, badSlot);
+            }
+            else if (impl->isRefusedBytesLocked(sampleBytes))
+            {
+                result = GraphicsFrameError::ClassRefused;
+            }
+            else
+            {
+                result = GraphicsFrameError::ClassNotPrepared;
+            }
+        }
+    }
+    if (badSlot != nullptr)
+    {
+        impl->returnDropListOutsideAndRecycle(badSlot);
+    }
+    if (result.hasValue()) return result;
+    if (hasCallback && impl->requestCallback)
+    {
+        impl->requestCallback(peer, epoch, reqBytes, reqAlign);
+    }
+    return result;
 }
 
 std::size_t GraphicsSharedCreditWallet::availableCredits() const noexcept
@@ -599,7 +939,12 @@ std::size_t GraphicsSharedCreditWallet::availableCreditsFor(
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     if (m_impl->shuttingDown) return 0U;
     const std::size_t idx = m_impl->findFittingBucketLocked(bytes, alignment);
-    return idx < m_impl->buckets.size() ? m_impl->buckets[idx].freeCredits.size() : 0U;
+    if (idx >= m_impl->buckets.size()) return 0U;
+    if (m_impl->buckets[idx].freeCredits.empty())
+    {
+        m_impl->reclaimAbandonedLocked(idx);
+    }
+    return m_impl->buckets[idx].freeCredits.size();
 }
 
 std::size_t GraphicsSharedCreditWallet::asyncRequestCount() const noexcept
@@ -634,11 +979,52 @@ std::size_t GraphicsSharedCreditWallet::takeSubmittedLeases(
 std::vector<GraphicsSubmittedLease> GraphicsSharedCreditWallet::takeSubmittedLeases(const GraphicsFrame& frame)
 {
     std::vector<GraphicsSubmittedLease> out;
-    if (!m_impl || m_impl->totalSlots == 0U) return out;
-    out.resize(m_impl->totalSlots);
+    if (!m_impl) return out;
+    std::size_t cap = 0U;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        cap = m_impl->totalSlots;
+    }
+    if (cap == 0U) return out;
+    out.resize(cap);
     const std::size_t count = takeSubmittedLeases(frame, out.data(), out.size());
     out.resize(count);
     return out;
+}
+
+std::size_t GraphicsSharedCreditWallet::takeSubmittedLeasesBatch(
+    const GraphicsFrame* const* const frames,
+    const std::size_t frameCount,
+    GraphicsSubmittedLease* const outLeases,
+    const std::size_t maxLeases) noexcept
+{
+    if (!m_impl || frames == nullptr || frameCount == 0U || (maxLeases > 0U && outLeases == nullptr))
+    {
+        return 0U;
+    }
+
+    std::size_t count = 0U;
+    Impl::CreditSlot* dropHead = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (!m_impl->shuttingDown)
+        {
+            for (std::size_t i = 0; i < frameCount; ++i)
+            {
+                if (frames[i] == nullptr) return 0U;
+                Impl::BatchCheckVisitor check{*m_impl, 0U};
+                graphics_frame_detail::forEachSpan(*frames[i], check);
+                if (check.matched == 0U) return 0U;
+            }
+            Impl::SubmittedLeaseSpanVisitor visitor{*m_impl, outLeases, maxLeases, count, dropHead};
+            for (std::size_t i = 0; i < frameCount; ++i)
+            {
+                graphics_frame_detail::forEachSpan(*frames[i], visitor);
+            }
+        }
+    }
+    m_impl->returnDropListOutsideAndRecycle(dropHead);
+    return count;
 }
 
 std::size_t GraphicsSharedCreditWallet::reclaimCredits(
@@ -1582,7 +1968,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerPeer(
     const GraphicsProducer& producer,
     std::vector<GraphicsBackingClass> classes)
 {
-    if (peerId == 0U || epoch == 0U || classes.empty())
+    if (peerId == 0U || epoch == 0U)
     {
         return GraphicsLeaseError::InvalidInput;
     }
@@ -1696,6 +2082,95 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerPeer(
     }
     m_impl->usedEpochs.insert(epoch);
     m_impl->epochs.emplace(epoch, std::move(session));
+    (void)m_impl->localViewPool.warmup(std::max<std::size_t>(m_impl->leases.bucket_count() * 2U + 4U, 16U));
+    return {};
+}
+
+GraphicsBrokerResult<void> GraphicsSharedBroker::prepareClasses(
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    std::vector<GraphicsBackingClass> classes)
+{
+    if (peerId == 0U || epoch == 0U || classes.empty())
+    {
+        return GraphicsLeaseError::InvalidInput;
+    }
+    for (const auto& cls : classes)
+    {
+        if (!isValidBackingClass(cls)) return GraphicsLeaseError::InvalidInput;
+    }
+    std::sort(classes.begin(), classes.end(),
+              [](const GraphicsBackingClass& a, const GraphicsBackingClass& b) {
+                  if (a.bytes != b.bytes) return a.bytes < b.bytes;
+                  return a.alignment < b.alignment;
+              });
+    for (std::size_t i = 1; i < classes.size(); ++i)
+    {
+        if (classes[i].bytes == classes[i - 1U].bytes
+            && classes[i].alignment == classes[i - 1U].alignment)
+        {
+            return GraphicsLeaseError::InvalidInput;
+        }
+    }
+
+    auto lockedArena = m_impl->arena.lock();
+    if (!lockedArena) return GraphicsLeaseError::Disconnected;
+
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
+    const auto epIt = m_impl->epochs.find(epoch);
+    if (epIt == m_impl->epochs.end()) return GraphicsLeaseError::WrongEpoch;
+    Impl::PeerEpochSession& session = epIt->second;
+    if (session.peerId != peerId) return GraphicsLeaseError::WrongPeer;
+    if (!session.isWriter) return GraphicsLeaseError::InvalidInput;
+    if (session.status != Impl::EpochStatus::Active) return GraphicsLeaseError::Disconnected;
+
+    std::vector<Impl::ClassSlotState> merged = session.classes;
+    std::size_t addedSlots = 0U;
+    for (const auto& cls : classes)
+    {
+        bool found = false;
+        for (auto& existing : merged)
+        {
+            if (existing.spec.bytes == cls.bytes && existing.spec.alignment == cls.alignment)
+            {
+                if (cls.slotCount > existing.spec.slotCount)
+                {
+                    addedSlots += (cls.slotCount - existing.spec.slotCount);
+                    existing.spec.slotCount = cls.slotCount;
+                }
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            merged.push_back(Impl::ClassSlotState{cls, 0U, 0U});
+            addedSlots += cls.slotCount;
+        }
+    }
+    std::sort(merged.begin(), merged.end(),
+              [](const Impl::ClassSlotState& a, const Impl::ClassSlotState& b) {
+                  if (a.spec.bytes != b.spec.bytes) return a.spec.bytes < b.spec.bytes;
+                  return a.spec.alignment < b.spec.alignment;
+              });
+
+    try
+    {
+        if (graphics_backend_detail::shouldForceAllocationFailure())
+        {
+            throw std::bad_alloc();
+        }
+        m_impl->freeLeaseNodes.reserve(std::min<std::size_t>(
+            m_impl->freeLeaseNodes.capacity() + addedSlots, 8192U));
+        m_impl->leases.reserve(m_impl->leases.size() + addedSlots);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsLeaseError::Allocation;
+    }
+
+    session.classes = std::move(merged);
     (void)m_impl->localViewPool.warmup(std::max<std::size_t>(m_impl->leases.bucket_count() * 2U + 4U, 16U));
     return {};
 }

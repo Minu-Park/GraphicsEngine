@@ -96,9 +96,9 @@ void GraphicsFramePlaneProcessTests::killedProducerRetainedFrameSurvives()
     std::mutex mutex;
     GraphicsFrame retained;
     GraphicsFramePlaneHostCallbacks callbacks;
-    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrame frame) {
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
         std::lock_guard<std::mutex> lock(mutex);
-        retained = std::move(frame);
+        retained = batch[0];
     };
     auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
@@ -148,9 +148,9 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
     std::mutex mutex;
     GraphicsFrame retained;
     GraphicsFramePlaneHostCallbacks callbacks;
-    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrame frame) {
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
         std::lock_guard<std::mutex> lock(mutex);
-        retained = std::move(frame);
+        retained = batch[0];
     };
     auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
@@ -485,11 +485,12 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
     std::vector<GraphicsFrame> retained;
     std::vector<std::uint8_t> observedFills;
     GraphicsFramePlaneHostCallbacks callbacks;
-    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrame frame) {
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
+        const GraphicsFrame& frame = batch[0];
         const std::uint8_t fill = frame.images()[0].payload.pixels[0];
         std::lock_guard<std::mutex> lock(mutex);
         observedFills.push_back(fill);
-        if (retainOnHost) retained.push_back(std::move(frame));
+        if (retainOnHost) retained.push_back(frame);
     };
     auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
@@ -683,8 +684,8 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
     std::mutex mutex;
     std::vector<HostFrameInfo> hostFrames;
     GraphicsFramePlaneHostCallbacks callbacks;
-    callbacks.onFrame = [&](const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, GraphicsFrame frame) {
-        const auto& pixels = frame.images()[0].payload.pixels;
+    callbacks.onFrame = [&](const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch) {
+        const auto& pixels = batch[0].images()[0].payload.pixels;
         HostFrameInfo info{
             peerId, epoch, pixels[0], pixels[pixels.size() - 1U], pixels.size(), pixels.allocation()->generation()};
         std::lock_guard<std::mutex> lock(mutex);

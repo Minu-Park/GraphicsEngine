@@ -142,11 +142,12 @@ public:
         FrameMessage frame;
         frame.readerLeases.push_back(FrameLeaseEntry{
             m_allocationId, leaseId, leaseGeneration, m_mappedBytes, m_payloadOffset, kPayloadBytes, kAlignment});
-        frame.frameBody = encodeFirstLeaseImageBody(fill, kPayloadBytes);
-        if (frame.frameBody.isEmpty()) {
+        const QByteArray body = encodeFirstLeaseImageBody(fill, kPayloadBytes);
+        if (body.isEmpty()) {
             if (error) *error = QStringLiteral("The frame body could not be encoded.");
             return false;
         }
+        frame.frameBodies.push_back(body);
         return m_channel->send(encodeFrame(frame), error);
     }
 

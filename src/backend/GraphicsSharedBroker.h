@@ -212,6 +212,16 @@ struct GraphicsWritableView
     [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(backing) && data != nullptr; }
 };
 
+struct GraphicsWalletClassProbe
+{
+    bool prepared = false;
+    bool everGranted = false;
+    bool refused = false;
+    std::size_t freeCredits = 0;
+    std::size_t classBytes = 0;
+    std::size_t classAlignment = 0;
+};
+
 /**
  * Producer-side pre-granted credit wallet and GraphicsFrameContext source.
  * Holds no reference to GraphicsSharedBroker so reserve() and publish()/submit()
@@ -241,11 +251,23 @@ public:
 
     [[nodiscard]] GraphicsPeerId peerId() const noexcept;
     [[nodiscard]] GraphicsConnectionEpoch epoch() const noexcept;
+    [[nodiscard]] std::uint64_t domainId() const noexcept;
     [[nodiscard]] GraphicsFrameContext& context() noexcept { return m_context; }
     [[nodiscard]] const GraphicsFrameContext& context() const noexcept { return m_context; }
 
+    /** Inserts new backing classes or raises existing slotCounts on a live session (cold path). */
+    [[nodiscard]] bool prepareClasses(const GraphicsBackingClass* classes, std::size_t count);
+
+    /** Records a sticky host refusal for (@p bytes, @p alignment). */
+    void markClassRefused(std::size_t bytes, std::size_t alignment);
+    [[nodiscard]] bool isClassRefused(std::size_t bytes, std::size_t alignment) const noexcept;
+    [[nodiscard]] GraphicsWalletClassProbe probeClass(std::size_t bytes, std::size_t alignment) const noexcept;
+
     /** Deposits one asynchronously granted credit and its writable allocation into the wallet. */
     [[nodiscard]] bool depositCredit(const GraphicsWriterGrant& grant, GraphicsAllocationRef writableBacking);
+
+    /** Reserves one whole-frame credit from the smallest prepared class with bytes >= @p sampleBytes. */
+    [[nodiscard]] GraphicsResult<GraphicsAllocationSlice> reserveFrameCredit(std::size_t sampleBytes) noexcept;
 
     /** Returns available pre-granted credits across all classes or for the smallest fitting class. */
     [[nodiscard]] std::size_t availableCredits() const noexcept;
@@ -261,6 +283,16 @@ public:
      */
     [[nodiscard]] std::size_t takeSubmittedLeases(
         const GraphicsFrame& frame,
+        GraphicsSubmittedLease* outLeases,
+        std::size_t maxLeases) noexcept;
+
+    /**
+     * Atomically verifies every frame in @p frames has at least one granted span in this wallet
+     * and extracts their deduplicated lease metadata without allocating.
+     */
+    [[nodiscard]] std::size_t takeSubmittedLeasesBatch(
+        const GraphicsFrame* const* frames,
+        std::size_t frameCount,
         GraphicsSubmittedLease* outLeases,
         std::size_t maxLeases) noexcept;
 
@@ -298,6 +330,12 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch,
         const GraphicsProducer& producer,
+        std::vector<GraphicsBackingClass> classes);
+
+    /** Adds new classes or raises existing slotCount on an active writer peer (never shrinks). */
+    [[nodiscard]] GraphicsBrokerResult<void> prepareClasses(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
         std::vector<GraphicsBackingClass> classes);
 
     [[nodiscard]] GraphicsBrokerResult<void> registerReaderPeer(

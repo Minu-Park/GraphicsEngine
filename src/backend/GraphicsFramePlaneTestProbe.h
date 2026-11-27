@@ -16,7 +16,8 @@ enum class Path {
     HostRelease,
     PeerPublish,
     HostPublishDecode,
-    LocalReaderView
+    LocalReaderView,
+    FrameSourceBegin
 };
 void begin(Path) noexcept;
 void end(Path) noexcept;

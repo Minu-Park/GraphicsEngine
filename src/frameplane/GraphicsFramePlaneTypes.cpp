@@ -12,6 +12,7 @@ const char* endReasonName(const GraphicsSessionEndReason reason) noexcept
     case GraphicsSessionEndReason::ProtocolError: return "ProtocolError";
     case GraphicsSessionEndReason::LocalClose: return "LocalClose";
     case GraphicsSessionEndReason::Shutdown: return "Shutdown";
+    case GraphicsSessionEndReason::MappingFailed: return "MappingFailed";
     }
     return "Unknown";
 }
@@ -36,6 +37,8 @@ const char* protocolErrorName(const GraphicsProtocolError error) noexcept
     case GraphicsProtocolError::InstallRejected: return "InstallRejected";
     case GraphicsProtocolError::GrantRejected: return "GrantRejected";
     case GraphicsProtocolError::OutboundStateViolation: return "OutboundStateViolation";
+    case GraphicsProtocolError::RouteTooLarge: return "RouteTooLarge";
+    case GraphicsProtocolError::InvalidBatch: return "InvalidBatch";
     }
     return "Unknown";
 }

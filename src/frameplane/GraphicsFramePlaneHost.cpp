@@ -183,50 +183,28 @@ struct GraphicsFramePlaneHostSession::Impl
                 [](const GraphicsBackingClass& a, const GraphicsBackingClass& b) {
                     return a.bytes != b.bytes ? a.bytes < b.bytes : a.alignment < b.alignment;
                 });
-            classStateCount = sortedClasses.size();
-            if (classStateCount > 0U) {
-                classStates = std::make_unique<ClassGrantState[]>(classStateCount);
-            }
+            classStates.reserve(sortedClasses.size());
             std::size_t totalSlots = 0U;
-            for (std::size_t i = 0; i < classStateCount; ++i) {
-                classStates[i].bytes = sortedClasses[i].bytes;
-                classStates[i].alignment = sortedClasses[i].alignment;
-                classStates[i].target = sortedClasses[i].slotCount;
-                classStates[i].reclaimLink.bind(&outbox, &classStates[i], OutboundKind::HostReclaim);
-                totalSlots += sortedClasses[i].slotCount;
+            for (const GraphicsBackingClass& sortedCls : sortedClasses) {
+                auto cls = std::make_unique<ClassGrantState>();
+                cls->bytes = sortedCls.bytes;
+                cls->alignment = sortedCls.alignment;
+                cls->target = sortedCls.slotCount;
+                cls->reclaimLink.bind(&outbox, cls.get(), OutboundKind::HostReclaim);
+                classStates.push_back(std::move(cls));
+                totalSlots += sortedCls.slotCount;
             }
-            grantPoolSize = totalSlots;
-            if (grantPoolSize > 0U) {
-                grantPool = std::make_unique<GrantRecord[]>(grantPoolSize);
-                for (std::size_t i = grantPoolSize; i > 0U; --i) {
-                    GrantRecord& rec = grantPool[i - 1U];
-                    rec.grantLink.bind(&outbox, &rec, OutboundKind::HostGrant);
-                    rec.nextFree = grantFreeHead;
-                    grantFreeHead = &rec;
-                }
-                pendingGrantScratch.reserve(grantPoolSize);
-            }
-
-            std::size_t slotSum = 0U;
-            for (const GraphicsBackingClass& cls : classes) {
-                if (cls.slotCount > GraphicsFrameWire::kMaxStorageRefs - slotSum) {
-                    slotSum = GraphicsFrameWire::kMaxStorageRefs;
-                    break;
-                }
-                slotSum += cls.slotCount;
-            }
-            publishScratchCap = slotSum;
-            publishLeasesScratch.reserve(publishScratchCap);
-            publishViewsScratch.reserve(publishScratchCap);
-            publishMatchedGrantsScratch.reserve(publishScratchCap);
-            framePool = GraphicsFrameContentPool::create(std::max<std::size_t>(totalSlots * 2U + 4U, 16U));
-            if (publishScratchCap > 3U) {
-                std::size_t tableCap = 16U;
-                while (tableCap < publishScratchCap * 2U) {
-                    tableCap <<= 1U;
-                }
-                publishSeenKeys.assign(tableCap, 0U);
-                publishSeenStamps.assign(tableCap, 0U);
+            allocateGrantChunk(totalSlots);
+            publishFramesScratch.reserve(GraphicsFrameWire::kMaxFrames);
+            publishFrameSlicesScratch.reserve(GraphicsFrameWire::kMaxFrames);
+            ensurePublishScratchForSlots(totalSlots);
+        } else {
+            std::lock_guard<std::mutex> bufLock(readerBufferMutex);
+            freeReaderFrameBuffers.reserve(16U);
+            for (std::size_t i = 0; i < 4U; ++i) {
+                std::vector<std::uint8_t> buf;
+                buf.reserve(4096U);
+                freeReaderFrameBuffers.push_back(std::move(buf));
             }
         }
     }
@@ -265,8 +243,25 @@ struct GraphicsFramePlaneHostSession::Impl
         GraphicsLeaseId leaseId = 0;
         std::uint32_t generation = 0;
         bool active = false;
-        QByteArray encodedFrame;
+        std::vector<std::uint8_t> encodedFrame;
         OutboundLink frameLink;
+    };
+
+    struct PendingControlMessage final
+    {
+        std::vector<std::uint8_t> payload;
+        OutboundLink link;
+    };
+
+    struct ShapeKey final
+    {
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+
+        [[nodiscard]] bool operator==(const ShapeKey& other) const noexcept
+        {
+            return bytes == other.bytes && alignment == other.alignment;
+        }
     };
 
 
@@ -294,23 +289,6 @@ struct GraphicsFramePlaneHostSession::Impl
         ReaderLeaseIndex::node_type readerNode;
     };
 
-    struct GrantRecord final
-    {
-        GraphicsAllocationId allocationId = 0;
-        GraphicsLeaseId leaseId = 0;
-        std::uint32_t generation = 0;
-        std::size_t classIndex = 0;
-        std::uint64_t classBytes = 0;
-        std::uint64_t alignment = 0;
-        std::uint64_t mappedBytes = 0;
-        std::uint64_t payloadOffset = 0;
-        std::uint64_t grantSequence = 0;
-        bool active = false;
-        bool published = false;
-        OutboundLink grantLink;
-        GrantRecord* nextFree = nullptr;
-    };
-
     struct ClassGrantState final
     {
         std::size_t bytes = 0;
@@ -323,6 +301,23 @@ struct GraphicsFramePlaneHostSession::Impl
         std::uint64_t reclaimCount = 0;
     };
 
+    struct GrantRecord final
+    {
+        GraphicsAllocationId allocationId = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+        ClassGrantState* classState = nullptr;
+        std::uint64_t classBytes = 0;
+        std::uint64_t alignment = 0;
+        std::uint64_t mappedBytes = 0;
+        std::uint64_t payloadOffset = 0;
+        std::uint64_t grantSequence = 0;
+        bool active = false;
+        bool published = false;
+        OutboundLink grantLink;
+        GrantRecord* nextFree = nullptr;
+    };
+
     struct PendingGrant final
     {
         GrantRecord* grantRec = nullptr;
@@ -330,17 +325,31 @@ struct GraphicsFramePlaneHostSession::Impl
         GraphicsAllocationId allocationId = 0;
     };
 
-    // Lock order: transactionMutex -> installedMutex -> readerMutex -> outbox.mutex(). Never call broker inside locks.
+    // Lock order: transactionMutex -> installedMutex -> readerMutex -> classControlMutex -> controlMessagesMutex -> outbox.mutex().
+    // Never call broker inside locks.
     std::mutex transactionMutex;
     std::mutex installedMutex;
     std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> installed;
     std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
     ReaderLeaseIndex readerLeases;
+    std::mutex readerBufferMutex;
+    std::vector<std::vector<std::uint8_t>> freeReaderFrameBuffers;
+    std::vector<GraphicsReaderLease> readerShareLeasesScratch;
+    std::vector<std::unique_ptr<InstalledBacking>> readerColdInstallsScratch;
+    std::vector<FrameLeaseEntry> readerEntriesScratch;
 
-    // Producer I/O thread grant pool and credit state (sized once at setup).
-    std::unique_ptr<ClassGrantState[]> classStates;
-    std::size_t classStateCount = 0;
-    std::unique_ptr<GrantRecord[]> grantPool;
+    std::mutex classControlMutex;
+    std::vector<GraphicsBackingClass> pendingClassOps;
+    std::vector<ShapeKey> refusedShapes;
+    std::atomic<bool> classUpdatePending{false};
+
+    std::mutex controlMessagesMutex;
+    std::unordered_map<PendingControlMessage*, std::unique_ptr<PendingControlMessage>> pendingControlMessages;
+
+    // Producer I/O thread grant pool and credit state (stable addresses across prepareClasses growth).
+    std::vector<std::unique_ptr<ClassGrantState>> classStates;
+    std::vector<std::unique_ptr<GrantRecord[]>> grantChunks;
+    std::vector<GrantRecord*> allGrantRecords;
     std::size_t grantPoolSize = 0;
     GrantRecord* grantFreeHead = nullptr;
     std::vector<PendingGrant> pendingGrantScratch;
@@ -352,11 +361,14 @@ struct GraphicsFramePlaneHostSession::Impl
     std::atomic<bool> hasAnyStarved{false};
     std::atomic<bool> hasUnusedGrants{false};
 
-    // Producer I/O thread publish scratch (sized once at setup).
+    // Producer I/O thread publish scratch (grown only at setup or prepareClasses).
     std::size_t publishScratchCap = 0;
+    std::size_t framePoolCapacity = 0;
     std::vector<GraphicsSubmittedLease> publishLeasesScratch;
     std::vector<GraphicsAllocationRef> publishViewsScratch;
     std::vector<GrantRecord*> publishMatchedGrantsScratch;
+    std::vector<FrameBodySlice> publishFrameSlicesScratch;
+    std::vector<GraphicsFrame> publishFramesScratch;
     std::vector<GraphicsLeaseId> publishSeenKeys;
     std::vector<std::uint32_t> publishSeenStamps;
     std::uint32_t publishStamp = 0;
@@ -502,8 +514,8 @@ struct GraphicsFramePlaneHostSession::Impl
         case OutboundKind::HostFrame: {
             auto* const lease = static_cast<ReaderLease*>(link.record);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{
-                lease->encodedFrame.constData(),
-                static_cast<std::size_t>(lease->encodedFrame.size())};
+                reinterpret_cast<const char*>(lease->encodedFrame.data()),
+                lease->encodedFrame.size()};
             tx.sliceCount = 1U;
             break;
         }
@@ -519,6 +531,15 @@ struct GraphicsFramePlaneHostSession::Impl
             const std::size_t wireBytes = encodeReclaimInline(
                 controlTxBuffer.data(), cls->bytes, cls->alignment, cls->reclaimCount);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
+            break;
+        }
+        case OutboundKind::HostClassUpdate:
+        case OutboundKind::HostClassRefused: {
+            const auto* const msg = static_cast<const PendingControlMessage*>(link.record);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{
+                reinterpret_cast<const char*>(msg->payload.data()),
+                msg->payload.size()};
             tx.sliceCount = 1U;
             break;
         }
@@ -552,13 +573,13 @@ struct GraphicsFramePlaneHostSession::Impl
             break;
         case OutboundKind::HostFrame: {
             auto* const lease = static_cast<ReaderLease*>(link.record);
-            QByteArray droppedFrame;
+            std::vector<std::uint8_t> recycled;
             {
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
                 outbox.completeLocked(link);
-                droppedFrame = std::move(lease->encodedFrame);
+                recycled = std::move(lease->encodedFrame);
             }
-            droppedFrame = QByteArray();
+            returnReaderFrameBuffer(std::move(recycled));
             statFrames.fetch_add(1U, std::memory_order_relaxed);
             break;
         }
@@ -592,6 +613,25 @@ struct GraphicsFramePlaneHostSession::Impl
             outbox.complete(link);
             statReclaims.fetch_add(1U, std::memory_order_relaxed);
             break;
+        case OutboundKind::HostClassUpdate:
+        case OutboundKind::HostClassRefused: {
+            auto* const msg = static_cast<PendingControlMessage*>(link.record);
+            std::unique_ptr<PendingControlMessage> droppedMsg;
+            {
+                std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    outbox.completeLocked(link);
+                }
+                const auto it = pendingControlMessages.find(msg);
+                if (it != pendingControlMessages.end()) {
+                    droppedMsg = std::move(it->second);
+                    pendingControlMessages.erase(it);
+                }
+            }
+            droppedMsg.reset();
+            break;
+        }
         default:
             outbox.complete(link);
             break;
@@ -619,6 +659,10 @@ struct GraphicsFramePlaneHostSession::Impl
 
         while (running) {
             if (role == GraphicsPeerRole::Producer) {
+                if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
+                    running = processPendingClassUpdates();
+                    if (!running) break;
+                }
                 if (reclaimPending.exchange(false, std::memory_order_acq_rel)) {
                     running = processReclaimPending();
                     if (!running) break;
@@ -685,9 +729,11 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> droppedInstalled;
         ReaderLeaseIndex droppedReaderLeases;
+        std::unordered_map<PendingControlMessage*, std::unique_ptr<PendingControlMessage>> droppedControlMessages;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
             std::lock_guard<std::mutex> readerLock(readerMutex);
+            std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
             std::lock_guard<std::mutex> outLock(outbox.mutex());
             OutboundLink* detached = outbox.unlinkAllLocked();
             while (detached != nullptr) {
@@ -698,7 +744,13 @@ struct GraphicsFramePlaneHostSession::Impl
             activeRetireQueued = 0U;
             droppedInstalled.swap(installed);
             droppedReaderLeases.swap(readerLeases);
+            droppedControlMessages.swap(pendingControlMessages);
         }
+        {
+            std::lock_guard<std::mutex> bufLock(readerBufferMutex);
+            freeReaderFrameBuffers.clear();
+        }
+        droppedControlMessages.clear();
         droppedReaderLeases.clear();
         droppedInstalled.clear();
     }
@@ -733,29 +785,119 @@ struct GraphicsFramePlaneHostSession::Impl
         if (role == GraphicsPeerRole::Producer) {
             if (type == MessageType::CreditRequest) return handleCreditRequest(payload);
             if (type == MessageType::Publish) return handlePublish(payload);
+            if (type == MessageType::ClassDemand) return handleClassDemand(payload);
         }
         return protocolFail(GraphicsProtocolError::UnexpectedMessage,
             QStringLiteral("Message type %1 is not valid here.").arg(static_cast<int>(type)));
     }
 
-    // -- Producer: grants ------------------------------------------------------
-
-    [[nodiscard]] std::size_t findFittingClassIndex(
-        const std::size_t bytes, const std::size_t alignment) const noexcept
+    [[nodiscard]] std::vector<std::uint8_t> acquireReaderFrameBuffer()
     {
-        for (std::size_t i = 0; i < classStateCount; ++i) {
-            if (classStates[i].bytes >= bytes && classStates[i].alignment >= alignment) {
-                return i;
+        std::vector<std::uint8_t> buf;
+        {
+            std::lock_guard<std::mutex> bufLock(readerBufferMutex);
+            if (!freeReaderFrameBuffers.empty()) {
+                buf = std::move(freeReaderFrameBuffers.back());
+                freeReaderFrameBuffers.pop_back();
             }
         }
-        return classStateCount;
+        buf.clear();
+        return buf;
     }
 
-    [[nodiscard]] GrantRecord* findActiveGrant(const GraphicsLeaseId leaseId) noexcept
+    void returnReaderFrameBuffer(std::vector<std::uint8_t>&& buf) noexcept
     {
-        for (std::size_t i = 0; i < grantPoolSize; ++i) {
-            if (grantPool[i].active && grantPool[i].leaseId == leaseId) {
-                return &grantPool[i];
+        buf.clear();
+        std::lock_guard<std::mutex> bufLock(readerBufferMutex);
+        if (freeReaderFrameBuffers.size() < 64U) {
+            freeReaderFrameBuffers.push_back(std::move(buf));
+        }
+    }
+
+    void allocateGrantChunk(const std::size_t count)
+    {
+        if (count == 0U) return;
+        auto chunk = std::make_unique<GrantRecord[]>(count);
+        GrantRecord* const base = chunk.get();
+        allGrantRecords.reserve(allGrantRecords.size() + count);
+        for (std::size_t i = 0; i < count; ++i) {
+            allGrantRecords.push_back(&base[i]);
+        }
+        for (std::size_t i = count; i > 0U; --i) {
+            GrantRecord& rec = base[i - 1U];
+            rec.grantLink.bind(&outbox, &rec, OutboundKind::HostGrant);
+            rec.nextFree = grantFreeHead;
+            grantFreeHead = &rec;
+        }
+        grantChunks.push_back(std::move(chunk));
+        grantPoolSize += count;
+    }
+
+    void ensurePublishScratchForSlots(const std::size_t totalSlots)
+    {
+        std::size_t slotSum = totalSlots;
+        if (slotSum > GraphicsFrameWire::kMaxStorageRefs) {
+            slotSum = GraphicsFrameWire::kMaxStorageRefs;
+        }
+        if (slotSum > publishScratchCap) {
+            publishScratchCap = slotSum;
+            publishLeasesScratch.reserve(publishScratchCap);
+            publishViewsScratch.reserve(publishScratchCap);
+            publishMatchedGrantsScratch.reserve(publishScratchCap);
+            if (publishScratchCap > 3U) {
+                std::size_t tableCap = 16U;
+                while (tableCap < publishScratchCap * 2U) {
+                    tableCap <<= 1U;
+                }
+                if (tableCap > publishSeenKeys.size()) {
+                    publishSeenKeys.assign(tableCap, 0U);
+                    publishSeenStamps.assign(tableCap, 0U);
+                    publishStamp = 0U;
+                }
+            }
+        }
+        const std::size_t wantedPool = std::max<std::size_t>(totalSlots * 2U + 8U, 32U);
+        if (!framePool || wantedPool > framePoolCapacity) {
+            framePoolCapacity = wantedPool;
+            framePool = GraphicsFrameContentPool::create(framePoolCapacity);
+        }
+        if (pendingGrantScratch.capacity() < totalSlots) {
+            pendingGrantScratch.reserve(totalSlots);
+        }
+    }
+
+    [[nodiscard]] static bool fitsSize(const std::uint64_t value) noexcept
+    {
+        return value <= static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
+    }
+
+    [[nodiscard]] ClassGrantState* findFittingClass(
+        const std::size_t bytes, const std::size_t alignment) const noexcept
+    {
+        for (const auto& cls : classStates) {
+            if (cls->bytes >= bytes && cls->alignment >= alignment) {
+                return cls.get();
+            }
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] ClassGrantState* findExactClass(
+        const std::size_t bytes, const std::size_t alignment) const noexcept
+    {
+        for (const auto& cls : classStates) {
+            if (cls->bytes == bytes && cls->alignment == alignment) {
+                return cls.get();
+            }
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] GrantRecord* findActiveGrant(const GraphicsLeaseId leaseId) const noexcept
+    {
+        for (GrantRecord* const rec : allGrantRecords) {
+            if (rec->active && rec->leaseId == leaseId) {
+                return rec;
             }
         }
         return nullptr;
@@ -780,6 +922,7 @@ struct GraphicsFramePlaneHostSession::Impl
         rec->allocationId = 0;
         rec->leaseId = 0;
         rec->generation = 0;
+        rec->classState = nullptr;
         rec->grantSequence = 0;
         rec->nextFree = grantFreeHead;
         grantFreeHead = rec;
@@ -788,8 +931,8 @@ struct GraphicsFramePlaneHostSession::Impl
     void syncHasUnusedGrants() noexcept
     {
         bool anyUnused = false;
-        for (std::size_t i = 0; i < classStateCount; ++i) {
-            if (classStates[i].outstanding > 0U) {
+        for (const auto& cls : classStates) {
+            if (cls->outstanding > 0U) {
                 anyUnused = true;
                 break;
             }
@@ -797,10 +940,8 @@ struct GraphicsFramePlaneHostSession::Impl
         hasUnusedGrants.store(anyUnused, std::memory_order_release);
     }
 
-    void setClassStarved(const std::size_t classIdx, const bool value) noexcept
+    void setClassStarved(ClassGrantState& cls, const bool value) noexcept
     {
-        if (classIdx >= classStateCount) return;
-        ClassGrantState& cls = classStates[classIdx];
         if (cls.starved == value) return;
         cls.starved = value;
         if (value) {
@@ -822,8 +963,8 @@ struct GraphicsFramePlaneHostSession::Impl
 
     [[nodiscard]] bool preGrant()
     {
-        for (std::size_t i = 0; i < classStateCount; ++i) {
-            if (!topUpClass(i, true, false)) {
+        for (const auto& cls : classStates) {
+            if (!topUpClass(*cls, true, false)) {
                 return false;
             }
         }
@@ -832,8 +973,8 @@ struct GraphicsFramePlaneHostSession::Impl
 
     [[nodiscard]] bool topUpStarvedClasses()
     {
-        for (std::size_t i = 0; i < classStateCount; ++i) {
-            if (classStates[i].starved && !topUpClass(i, false, false)) {
+        for (const auto& cls : classStates) {
+            if (cls->starved && !topUpClass(*cls, false, false)) {
                 return false;
             }
         }
@@ -847,15 +988,14 @@ struct GraphicsFramePlaneHostSession::Impl
         bool shouldWake = false;
         {
             std::lock_guard<std::mutex> outLock(outbox.mutex());
-            for (std::size_t i = 0; i < classStateCount; ++i) {
-                ClassGrantState& cls = classStates[i];
-                if (cls.outstanding == 0U) continue;
-                const auto count = static_cast<std::uint64_t>(cls.outstanding);
-                if (cls.reclaimLink.isIdle()) {
-                    cls.reclaimCount = count;
-                    batch.push(cls.reclaimLink);
-                } else if (cls.reclaimLink.state == OutboundState::Linked && count > cls.reclaimCount) {
-                    cls.reclaimCount = count;
+            for (const auto& cls : classStates) {
+                if (cls->outstanding == 0U) continue;
+                const auto count = static_cast<std::uint64_t>(cls->outstanding);
+                if (cls->reclaimLink.isIdle()) {
+                    cls->reclaimCount = count;
+                    batch.push(cls->reclaimLink);
+                } else if (cls->reclaimLink.state == OutboundState::Linked && count > cls->reclaimCount) {
+                    cls->reclaimCount = count;
                 }
             }
             if (!batch.empty()) {
@@ -870,14 +1010,218 @@ struct GraphicsFramePlaneHostSession::Impl
         return true;
     }
 
-    /** Tops up one class up to its target; Install precedes the Grant that first names a backing. */
-    [[nodiscard]] bool topUpClass(const std::size_t classIdx, const bool fromPreGrant, const bool fromPublish)
+    [[nodiscard]] bool prepareClasses(const Span<const GraphicsBackingClass> incoming)
     {
-        if (classIdx >= classStateCount) return true;
-        ClassGrantState& cls = classStates[classIdx];
+        if (role != GraphicsPeerRole::Producer || incoming.empty() || ended.load(std::memory_order_acquire)) {
+            return false;
+        }
+        std::vector<GraphicsBackingClass> merged;
+        merged.reserve(incoming.size());
+        for (const GraphicsBackingClass& cls : incoming) {
+            if (cls.bytes == 0U || cls.alignment == 0U
+                || (cls.alignment & (cls.alignment - 1U)) != 0U || cls.slotCount == 0U) {
+                return false;
+            }
+            bool found = false;
+            for (GraphicsBackingClass& existing : merged) {
+                if (existing.bytes == cls.bytes && existing.alignment == cls.alignment) {
+                    if (cls.slotCount > existing.slotCount) {
+                        existing.slotCount = cls.slotCount;
+                    }
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                merged.push_back(cls);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> clsLock(classControlMutex);
+            if (ended.load(std::memory_order_acquire)) return false;
+            for (const GraphicsBackingClass& cls : merged) {
+                const ShapeKey key{cls.bytes, cls.alignment};
+                if (std::find(refusedShapes.begin(), refusedShapes.end(), key) != refusedShapes.end()) {
+                    return false;
+                }
+            }
+        }
+        if (!shared->broker.prepareClasses(peerId, epoch, merged)) {
+            return false;
+        }
 
+        ClassUpdateMessage wireMsg;
+        wireMsg.classes = merged;
+        QByteArray wireBytes = encodeClassUpdate(wireMsg);
+        if (wireBytes.isEmpty()) {
+            return false;
+        }
+
+        auto msg = std::make_unique<PendingControlMessage>();
+        msg->payload.assign(
+            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()),
+            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()) + wireBytes.size());
+        PendingControlMessage* const msgPtr = msg.get();
+
+        bool shouldWake = false;
+        bool committed = false;
+        {
+            std::lock_guard<std::mutex> clsLock(classControlMutex);
+            if (!ended.load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
+                auto inserted = pendingControlMessages.emplace(msgPtr, std::move(msg));
+                if (inserted.second) {
+                    inserted.first->second->link.bind(&outbox, msgPtr, OutboundKind::HostClassUpdate);
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    OutboundBatch batch;
+                    batch.push(inserted.first->second->link);
+                    if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
+                        committed = true;
+                        for (const GraphicsBackingClass& c : merged) {
+                            pendingClassOps.push_back(c);
+                        }
+                        classUpdatePending.store(true, std::memory_order_release);
+                    } else {
+                        pendingControlMessages.erase(inserted.first);
+                    }
+                }
+            }
+        }
+        outbox.wakeOutsideLock(shouldWake);
+        return committed;
+    }
+
+    [[nodiscard]] bool refuseClass(
+        const std::size_t bytes, const std::size_t alignment, const QString& reason)
+    {
+        if (role != GraphicsPeerRole::Producer || bytes == 0U || alignment == 0U
+            || (alignment & (alignment - 1U)) != 0U || ended.load(std::memory_order_acquire)) {
+            return false;
+        }
+        ClassRefusedMessage wireMsg;
+        wireMsg.bytes = bytes;
+        wireMsg.alignment = alignment;
+        wireMsg.reason = reason.toStdString();
+        QByteArray wireBytes = encodeClassRefused(wireMsg);
+        if (wireBytes.isEmpty()) {
+            return false;
+        }
+
+        auto msg = std::make_unique<PendingControlMessage>();
+        msg->payload.assign(
+            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()),
+            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()) + wireBytes.size());
+        PendingControlMessage* const msgPtr = msg.get();
+
+        bool shouldWake = false;
+        bool committed = false;
+        {
+            std::lock_guard<std::mutex> clsLock(classControlMutex);
+            if (!ended.load(std::memory_order_acquire)) {
+                const ShapeKey key{bytes, alignment};
+                if (std::find(refusedShapes.begin(), refusedShapes.end(), key) == refusedShapes.end()) {
+                    refusedShapes.push_back(key);
+                }
+                std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
+                auto inserted = pendingControlMessages.emplace(msgPtr, std::move(msg));
+                if (inserted.second) {
+                    inserted.first->second->link.bind(&outbox, msgPtr, OutboundKind::HostClassRefused);
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    OutboundBatch batch;
+                    batch.push(inserted.first->second->link);
+                    if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
+                        committed = true;
+                    } else {
+                        pendingControlMessages.erase(inserted.first);
+                    }
+                }
+            }
+        }
+        outbox.wakeOutsideLock(shouldWake);
+        return committed;
+    }
+
+    [[nodiscard]] bool processPendingClassUpdates()
+    {
+        std::vector<GraphicsBackingClass> ops;
+        {
+            std::lock_guard<std::mutex> clsLock(classControlMutex);
+            ops.swap(pendingClassOps);
+        }
+        if (ops.empty()) return true;
+
+        std::vector<ClassGrantState*> classesToTopUp;
+        classesToTopUp.reserve(ops.size());
+        std::size_t addedGrants = 0U;
+        for (const GraphicsBackingClass& op : ops) {
+            ClassGrantState* clsPtr = findExactClass(op.bytes, op.alignment);
+            if (clsPtr != nullptr) {
+                if (op.slotCount > clsPtr->target) {
+                    addedGrants += (op.slotCount - clsPtr->target);
+                    clsPtr->target = op.slotCount;
+                    if (std::find(classesToTopUp.begin(), classesToTopUp.end(), clsPtr) == classesToTopUp.end()) {
+                        classesToTopUp.push_back(clsPtr);
+                    }
+                }
+            } else {
+                auto newCls = std::make_unique<ClassGrantState>();
+                newCls->bytes = op.bytes;
+                newCls->alignment = op.alignment;
+                newCls->target = op.slotCount;
+                clsPtr = newCls.get();
+                clsPtr->reclaimLink.bind(&outbox, clsPtr, OutboundKind::HostReclaim);
+                classStates.push_back(std::move(newCls));
+                std::sort(classStates.begin(), classStates.end(),
+                    [](const std::unique_ptr<ClassGrantState>& a, const std::unique_ptr<ClassGrantState>& b) {
+                        return a->bytes != b->bytes ? a->bytes < b->bytes : a->alignment < b->alignment;
+                    });
+                addedGrants += op.slotCount;
+                classesToTopUp.push_back(clsPtr);
+            }
+        }
+        if (addedGrants > 0U) {
+            allocateGrantChunk(addedGrants);
+        }
+        std::size_t totalSlots = 0U;
+        for (const auto& cls : classStates) {
+            totalSlots += cls->target;
+        }
+        ensurePublishScratchForSlots(totalSlots);
+        for (ClassGrantState* const clsPtr : classesToTopUp) {
+            if (!topUpClass(*clsPtr, true, false)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool handleClassDemand(const QByteArray& payload)
+    {
+        ClassDemandMessage demand;
+        if (!decodeClassDemand(payload, &demand)) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed ClassDemand."));
+        }
+        if (demand.bytes == 0U || demand.alignment == 0U
+            || (demand.alignment & (demand.alignment - 1U)) != 0U
+            || !fitsSize(demand.bytes) || !fitsSize(demand.alignment)) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Invalid ClassDemand shape."));
+        }
+        const auto bytes = static_cast<std::size_t>(demand.bytes);
+        const auto alignment = static_cast<std::size_t>(demand.alignment);
+        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onClassDemand) {
+            shared->callbacks.onClassDemand(peerId, epoch, bytes, alignment);
+        }
+        if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
+            return processPendingClassUpdates();
+        }
+        return true;
+    }
+
+    /** Tops up one class up to its target; Install precedes the Grant that first names a backing. */
+    [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish)
+    {
         if (cls.starved && cls.outstanding > 0U) {
-            setClassStarved(classIdx, false);
+            setClassStarved(cls, false);
         }
         if (cls.outstanding >= cls.target) {
             return true;
@@ -895,7 +1239,7 @@ struct GraphicsFramePlaneHostSession::Impl
 
         if (fromPreGrant && cls.outstanding == 0U) {
             // Mark starved before calling grantWriter so budget-full Capacity can raise Reclaim without a race.
-            setClassStarved(classIdx, true);
+            setClassStarved(cls, true);
         }
 
         pendingGrantScratch.clear();
@@ -951,7 +1295,7 @@ struct GraphicsFramePlaneHostSession::Impl
             grantRec->allocationId = grant.allocationId;
             grantRec->leaseId = grant.leaseId;
             grantRec->generation = grant.generation;
-            grantRec->classIndex = classIdx;
+            grantRec->classState = &cls;
             grantRec->classBytes = grant.classBytes;
             grantRec->alignment = grant.alignment;
             grantRec->mappedBytes = grant.mappedBytes;
@@ -1007,7 +1351,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 cls.outstanding += pendingGrantScratch.size();
                 syncHasUnusedGrants();
                 if (cls.starved && cls.outstanding > 0U) {
-                    setClassStarved(classIdx, false);
+                    setClassStarved(cls, false);
                 }
             } else {
                 for (std::size_t k = 0; k < addedDependents; ++k) {
@@ -1050,29 +1394,36 @@ struct GraphicsFramePlaneHostSession::Impl
 #endif
         constexpr auto kMax = static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
         if (request.requestedBytes > kMax || request.alignment > kMax) return true; // no class can fit it
-        const std::size_t classIdx = findFittingClassIndex(
+        ClassGrantState* const cls = findFittingClass(
             static_cast<std::size_t>(request.requestedBytes),
             static_cast<std::size_t>(request.alignment));
-        if (classIdx >= classStateCount) return true;
-        setClassStarved(classIdx, true);
-        return topUpClass(classIdx, false, false);
+        if (cls == nullptr) return true;
+        setClassStarved(*cls, true);
+        return topUpClass(*cls, false, false);
     }
 
     // -- Producer: publish -----------------------------------------------------
 
     bool handlePublish(const QByteArray& payload)
     {
-        const char* bodyData = nullptr;
-        std::size_t bodySize = 0U;
+        const std::uint8_t* routeData = nullptr;
+        std::size_t routeSize = 0U;
         {
             FRAMEPLANE_TEST_PROBE(HostPublishDecode);
-            if (!decodePublishView(
-                    payload.constData(), static_cast<std::size_t>(payload.size()),
-                    publishLeasesScratch, &bodyData, &bodySize)) {
+            const DecodePayloadStatus status = decodePublishView(
+                payload.constData(), static_cast<std::size_t>(payload.size()),
+                publishLeasesScratch, &routeData, &routeSize, publishFrameSlicesScratch);
+            if (status == DecodePayloadStatus::RouteTooLarge) {
+                return protocolFail(GraphicsProtocolError::RouteTooLarge, QStringLiteral("Publish route metadata exceeds maximum."));
+            }
+            if (status == DecodePayloadStatus::InvalidBatch) {
+                return protocolFail(GraphicsProtocolError::InvalidBatch, QStringLiteral("Invalid Publish batch."));
+            }
+            if (status != DecodePayloadStatus::Ok || publishFrameSlicesScratch.empty()) {
                 return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Publish."));
             }
         }
-        statFrames.fetch_add(1U, std::memory_order_relaxed);
+        statFrames.fetch_add(publishFrameSlicesScratch.size(), std::memory_order_relaxed);
 
         // Every lease must be one this session was granted, unpublished, with the granted allocation and
         // generation. Nothing is published until all of them check out.
@@ -1117,8 +1468,8 @@ struct GraphicsFramePlaneHostSession::Impl
             publishMatchedGrantsScratch.push_back(rec);
         }
         }
-        for (std::size_t i = 0; i < classStateCount; ++i) {
-            classStates[i].publishTopUpPending = false;
+        for (const auto& cls : classStates) {
+            cls->publishTopUpPending = false;
         }
         for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
             const GraphicsSubmittedLease& lease = publishLeasesScratch[i];
@@ -1128,8 +1479,8 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             GrantRecord* const rec = publishMatchedGrantsScratch[i];
             rec->published = true;
-            if (rec->classIndex < classStateCount) {
-                ClassGrantState& cls = classStates[rec->classIndex];
+            if (rec->classState != nullptr) {
+                ClassGrantState& cls = *rec->classState;
                 if (cls.outstanding > 0U) {
                     --cls.outstanding;
                 }
@@ -1137,6 +1488,11 @@ struct GraphicsFramePlaneHostSession::Impl
             }
         }
         syncHasUnusedGrants();
+
+        const char* const framesTailData = publishFrameSlicesScratch[0].data - 4U;
+        const std::size_t framesTailBytes = static_cast<std::size_t>(
+            (payload.constData() + payload.size()) - framesTailData);
+        const std::size_t frameCount = publishFrameSlicesScratch.size();
 
         {
             FRAMEPLANE_TEST_PROBE(LocalReaderView);
@@ -1154,32 +1510,40 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
             LeaseViewImporter importer(views.data(), views.size());
-            GraphicsFrameWire::WireReader reader(bodyData, bodySize);
-            auto decoded = [&] {
-                FRAMEPLANE_TEST_PROBE(HostPublishDecode);
-                return decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local(), framePool.get());
-            }();
-            if (!decoded) {
-                return protocolFail(
-                    importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
-                                                  : GraphicsProtocolError::FrameDecodeFailed,
-                    QStringLiteral("The frame body was refused."));
-            }
-            if (reader.remaining() != 0U) {
-                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
+            publishFramesScratch.clear();
+            const auto clearFrames = qScopeGuard([&] { publishFramesScratch.clear(); });
+            for (const FrameBodySlice& slice : publishFrameSlicesScratch) {
+                GraphicsFrameWire::WireReader reader(slice.data, slice.size);
+                auto decoded = [&] {
+                    FRAMEPLANE_TEST_PROBE(HostPublishDecode);
+                    return decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local(), framePool.get());
+                }();
+                if (!decoded) {
+                    return protocolFail(
+                        importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
+                                                      : GraphicsProtocolError::FrameDecodeFailed,
+                        QStringLiteral("The frame body was refused."));
+                }
+                if (reader.remaining() != 0U) {
+                    return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
+                }
+                publishFramesScratch.push_back(std::move(decoded).value());
             }
 
-            GraphicsFrame frame = std::move(decoded).value();
             if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onFrame) {
-                shared->callbacks.onFrame(peerId, epoch, std::move(frame));
+                const GraphicsFrameBatchView batchView(
+                    publishFramesScratch.data(), publishFramesScratch.size(), routeData, routeSize);
+                shared->callbacks.onFrame(peerId, epoch, batchView);
             }
         }
-        fanOutToReaders(publishLeasesScratch.data(), publishLeasesScratch.size(), bodyData, bodySize);
+        fanOutToReaders(
+            publishLeasesScratch.data(), publishLeasesScratch.size(),
+            routeData, routeSize, frameCount, framesTailData, framesTailBytes);
 
-        for (std::size_t i = 0; i < classStateCount; ++i) {
-            if (classStates[i].publishTopUpPending) {
-                classStates[i].publishTopUpPending = false;
-                if (!topUpClass(i, false, true)) {
+        for (const auto& cls : classStates) {
+            if (cls->publishTopUpPending) {
+                cls->publishTopUpPending = false;
+                if (!topUpClass(*cls, false, true)) {
                     return false;
                 }
             }
@@ -1190,13 +1554,16 @@ struct GraphicsFramePlaneHostSession::Impl
     void fanOutToReaders(
         const GraphicsSubmittedLease* const leases,
         const std::size_t leaseCount,
-        const char* const bodyData,
-        const std::size_t bodySize) const
+        const std::uint8_t* const routeData,
+        const std::size_t routeSize,
+        const std::size_t frameCount,
+        const char* const framesTailData,
+        const std::size_t framesTailBytes) const
     {
         for (const auto& other : *shared->roster()) {
             Impl& reader = *other->m_impl;
             if (reader.role == GraphicsPeerRole::Reader && !reader.ended.load(std::memory_order_acquire)) {
-                reader.enqueueFrame(leases, leaseCount, bodyData, bodySize);
+                reader.enqueueFrame(leases, leaseCount, routeData, routeSize, frameCount, framesTailData, framesTailBytes);
             }
         }
     }
@@ -1207,21 +1574,31 @@ struct GraphicsFramePlaneHostSession::Impl
     void enqueueFrame(
         const GraphicsSubmittedLease* const leases,
         const std::size_t leaseCount,
-        const char* const bodyData,
-        const std::size_t bodySize)
+        const std::uint8_t* const routeData,
+        const std::size_t routeSize,
+        const std::size_t frameCount,
+        const char* const framesTailData,
+        const std::size_t framesTailBytes)
     {
-        if (leases == nullptr || leaseCount == 0U || ended.load(std::memory_order_acquire)) return;
+        if (leases == nullptr || leaseCount == 0U || frameCount == 0U
+            || framesTailData == nullptr || framesTailBytes == 0U
+            || ended.load(std::memory_order_acquire)) {
+            return;
+        }
         std::lock_guard<std::mutex> txLock(transactionMutex);
         if (ended.load(std::memory_order_acquire)) return;
 
-        FrameMessage frame;
-        frame.frameBody = QByteArray(bodyData, static_cast<qsizetype>(bodySize));
-        std::vector<GraphicsReaderLease> shareLeases;
-        shareLeases.reserve(leaseCount);
-        std::vector<std::unique_ptr<InstalledBacking>> coldInstalls;
+        readerShareLeasesScratch.clear();
+        readerColdInstallsScratch.clear();
+        readerEntriesScratch.clear();
+        const auto clearReaderScratch = qScopeGuard([&] {
+            readerShareLeasesScratch.clear();
+            readerColdInstallsScratch.clear();
+            readerEntriesScratch.clear();
+        });
 
         const auto rollbackShares = [&] {
-            for (const GraphicsReaderLease& lease : shareLeases) {
+            for (const GraphicsReaderLease& lease : readerShareLeasesScratch) {
                 (void)shared->broker.rollbackUnsentShare(lease);
             }
         };
@@ -1234,7 +1611,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 return;
             }
             const GraphicsReaderLease readerLease = shareResult.value();
-            shareLeases.push_back(readerLease);
+            readerShareLeasesScratch.push_back(readerLease);
 
             if (readerLease.needsInstall) {
                 auto descriptor = shared->broker.exportReadOnlyDescriptor(readerLease.allocationId, readerLease.generation);
@@ -1258,16 +1635,20 @@ struct GraphicsFramePlaneHostSession::Impl
                 ReaderLeaseIndex preparedNode;
                 preparedNode.emplace(0U, &backing->readerSlot);
                 backing->readerNode = preparedNode.extract(0U);
-                coldInstalls.push_back(std::move(backing));
+                readerColdInstallsScratch.push_back(std::move(backing));
             }
 
-            frame.readerLeases.push_back(FrameLeaseEntry{
+            readerEntriesScratch.push_back(FrameLeaseEntry{
                 readerLease.allocationId, readerLease.leaseId, readerLease.generation, readerLease.mappedBytes,
                 readerLease.payloadOffset, readerLease.payloadCapacity, readerLease.alignment});
         }
 
-        QByteArray encodedFrame = encodeFrame(frame);
-        if (encodedFrame.isEmpty()) {
+        std::vector<std::uint8_t> encodedFrame = acquireReaderFrameBuffer();
+        encodeFrameFromTail(
+            encodedFrame, readerEntriesScratch.data(), readerEntriesScratch.size(),
+            routeData, routeSize, frameCount, framesTailData, framesTailBytes);
+        if (encodedFrame.empty()) {
+            returnReaderFrameBuffer(std::move(encodedFrame));
             rollbackShares();
             return;
         }
@@ -1275,7 +1656,7 @@ struct GraphicsFramePlaneHostSession::Impl
         bool shouldWake = false;
         bool committed = false;
         std::vector<std::unique_ptr<InstalledBacking>> failedInstalls;
-        QByteArray failedFrame;
+        std::vector<std::uint8_t> failedFrame;
         GraphicsAllocationId duplicateSlotAllocation = 0;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
@@ -1283,15 +1664,15 @@ struct GraphicsFramePlaneHostSession::Impl
 
             OutboundBatch batch;
             std::vector<GraphicsAllocationId> insertedInstallIds;
-            insertedInstallIds.reserve(coldInstalls.size());
+            insertedInstallIds.reserve(readerColdInstallsScratch.size());
             std::vector<InstalledBacking*> pinnedBackings;
-            pinnedBackings.reserve(shareLeases.size());
-            if (!coldInstalls.empty()) {
-                readerLeases.reserve(installed.size() + coldInstalls.size());
+            pinnedBackings.reserve(readerShareLeasesScratch.size());
+            if (!readerColdInstallsScratch.empty()) {
+                readerLeases.reserve(installed.size() + readerColdInstallsScratch.size());
             }
             bool missingInstall = false;
 
-            for (auto& backing : coldInstalls) {
+            for (auto& backing : readerColdInstallsScratch) {
                 const GraphicsAllocationId allocId = backing->allocationId;
                 if (installed.find(allocId) != installed.end()) {
                     missingInstall = true;
@@ -1304,10 +1685,10 @@ struct GraphicsFramePlaneHostSession::Impl
             }
 
             std::vector<GraphicsLeaseId> insertedLeaseIds;
-            insertedLeaseIds.reserve(shareLeases.size());
+            insertedLeaseIds.reserve(readerShareLeasesScratch.size());
             ReaderLease* leaderPtr = nullptr;
             if (!missingInstall) {
-                for (const auto& rec : shareLeases) {
+                for (const auto& rec : readerShareLeasesScratch) {
                     const auto bIt = installed.find(rec.allocationId);
                     if (bIt == installed.end()) {
                         missingInstall = true;
@@ -1379,7 +1760,11 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
         }
-        failedFrame.clear();
+        if (!failedFrame.empty()) {
+            returnReaderFrameBuffer(std::move(failedFrame));
+        } else if (!encodedFrame.empty()) {
+            returnReaderFrameBuffer(std::move(encodedFrame));
+        }
         failedInstalls.clear();
         if (!committed) {
             outbox.wakeOutsideLock(shouldWake);
@@ -1425,8 +1810,8 @@ struct GraphicsFramePlaneHostSession::Impl
                     if (bIt != installed.end() && bIt->second->activeDependents > 0U) {
                         --bIt->second->activeDependents;
                     }
-                    if (!rec->published && rec->classIndex < classStateCount) {
-                        ClassGrantState& cls = classStates[rec->classIndex];
+                    if (!rec->published && rec->classState != nullptr) {
+                        ClassGrantState& cls = *rec->classState;
                         if (cls.outstanding > 0U) {
                             --cls.outstanding;
                         }
@@ -1547,30 +1932,29 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         channel->close();
 
-        for (std::size_t i = 0; i < classStateCount; ++i) {
-            setClassStarved(i, false);
+        for (const auto& cls : classStates) {
+            setClassStarved(*cls, false);
         }
 
         if (endReason == GraphicsSessionEndReason::CleanGoodbye && endSet && role == GraphicsPeerRole::Producer) {
-            for (std::size_t i = 0; i < grantPoolSize; ++i) {
-                GrantRecord& rec = grantPool[i];
-                if (rec.active && !rec.published && rec.grantSequence > peerGrantsReceived) {
-                    (void)shared->broker.releaseLease(rec.leaseId, rec.generation, peerId, epoch);
-                    if (rec.classIndex < classStateCount && classStates[rec.classIndex].outstanding > 0U) {
-                        --classStates[rec.classIndex].outstanding;
+            for (GrantRecord* const rec : allGrantRecords) {
+                if (rec->active && !rec->published && rec->grantSequence > peerGrantsReceived) {
+                    (void)shared->broker.releaseLease(rec->leaseId, rec->generation, peerId, epoch);
+                    if (rec->classState != nullptr && rec->classState->outstanding > 0U) {
+                        --rec->classState->outstanding;
                     }
-                    releaseGrantRecord(&rec);
+                    releaseGrantRecord(rec);
                 }
             }
         }
 
-        for (std::size_t i = 0; i < grantPoolSize; ++i) {
-            if (grantPool[i].active) {
-                releaseGrantRecord(&grantPool[i]);
+        for (GrantRecord* const rec : allGrantRecords) {
+            if (rec->active) {
+                releaseGrantRecord(rec);
             }
         }
-        for (std::size_t i = 0; i < classStateCount; ++i) {
-            classStates[i].outstanding = 0U;
+        for (const auto& cls : classStates) {
+            cls->outstanding = 0U;
         }
         syncHasUnusedGrants();
 
@@ -1648,6 +2032,17 @@ GraphicsPeerRole GraphicsFramePlaneHostSession::role() const noexcept { return m
 const GraphicsPeerProcess& GraphicsFramePlaneHostSession::peerProcess() const noexcept { return *m_impl->process; }
 bool GraphicsFramePlaneHostSession::hasEnded() const noexcept { return m_impl->ended.load(std::memory_order_acquire); }
 bool GraphicsFramePlaneHostSession::isEpochDead() const noexcept { return m_impl->epochDead.load(std::memory_order_acquire); }
+bool GraphicsFramePlaneHostSession::prepareClasses(const Span<const GraphicsBackingClass> classes)
+{
+    return m_impl->prepareClasses(classes);
+}
+
+bool GraphicsFramePlaneHostSession::refuseClass(
+    const std::size_t bytes, const std::size_t alignment, const QString& reason)
+{
+    return m_impl->refuseClass(bytes, alignment, reason);
+}
+
 void GraphicsFramePlaneHostSession::close() noexcept { m_impl->requestClose(); }
 
 GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
@@ -1834,7 +2229,7 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createProducerIn
     std::vector<GraphicsBackingClass> classes,
     QString* error)
 {
-    if (peerId == 0U || !producer.isActive() || classes.empty()) {
+    if (peerId == 0U || !producer.isActive()) {
         if (error) *error = QStringLiteral("Invalid producer invitation parameters.");
         return nullptr;
     }
