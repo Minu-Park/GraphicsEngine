@@ -11,8 +11,10 @@
 #include <QString>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 
 using namespace GraphicsFramePlane;
@@ -23,7 +25,21 @@ int main(int argc, char** argv)
     const QString token = QString::fromLocal8Bit(argv[1]);
     const char* mode = argv[2];
 
-    auto connected = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::Producer);
+    std::mutex eventMutex;
+    std::condition_variable eventCv;
+    bool ended = false;
+    GraphicsPeerOptions options;
+    options.onSessionEvent = [&](const GraphicsSessionEvent& event) {
+        if (event.kind == GraphicsSessionEvent::Kind::Ended) {
+            {
+                std::lock_guard<std::mutex> lock(eventMutex);
+                ended = true;
+            }
+            eventCv.notify_all();
+        }
+    };
+
+    auto connected = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::Producer, std::move(options));
     if (!connected) return 3;
     GraphicsFramePlanePeerSession& session = *connected.session;
 
@@ -35,6 +51,10 @@ int main(int argc, char** argv)
 
     GraphicsFrame frame = FramePlaneTest::makeFilledImageFrame(*session.context(), 0x5AU);
     if (!frame.isValid() || session.publish(frame) != GraphicsPublishResult::Sent) return 5;
+    while (session.stats().frames == 0U) {
+        if (std::chrono::steady_clock::now() > deadline) return 6;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 
     if (std::strcmp(mode, "crash") == 0) {
         std::_Exit(9);
@@ -42,6 +62,10 @@ int main(int argc, char** argv)
     if (std::strcmp(mode, "goodbye") == 0) {
         frame = {};
         session.goodbye();
+        std::unique_lock<std::mutex> lock(eventMutex);
+        if (!eventCv.wait_for(lock, std::chrono::seconds(10), [&] { return ended; })) {
+            return 7;
+        }
         return 0;
     }
     // abandon: the host sees EOF with a published frame and unused credits outstanding, but the process lives on.

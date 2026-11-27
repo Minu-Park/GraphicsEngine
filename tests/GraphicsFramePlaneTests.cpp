@@ -532,7 +532,7 @@ void GraphicsFramePlaneTests::epochsNeverReusedAcrossReconnectsOfSamePeerId()
         seenEpochs.push_back(epoch);
         // The same PeerId reconnects under a new epoch; the previous one ends cleanly first.
         connected.conn.session->goodbye();
-        QVERIFY(waitUntil([&] { return connected.acc.session->hasEnded(); }));
+        QVERIFY(waitUntil([&] { return connected.acc.session->hasEnded() && connected.conn.session->isClosed(); }));
     }
 }
 
@@ -1033,7 +1033,7 @@ void GraphicsFramePlaneTests::goodbyeClosesCleanlyAndLeftoverLeasesAreUncertain(
         QCOMPARE(broker.grantWriter(100U, prod.acc.session->epoch(), 256U, 64U).error(), GraphicsLeaseError::Disconnected);
         QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
         QCOMPARE(broker.totalGrantedCredits(), std::size_t{0U});
-        QVERIFY(waitUntil([&] { return prod.acc.session->hasEnded(); }));
+        QVERIFY(waitUntil([&] { return prod.acc.session->hasEnded() && prod.conn.session->isClosed(); }));
         QVERIFY(!prod.acc.session->isEpochDead());
     }
     {
@@ -1052,6 +1052,7 @@ void GraphicsFramePlaneTests::goodbyeClosesCleanlyAndLeftoverLeasesAreUncertain(
         QVERIFY(ended.has_value());
         QCOMPARE(ended->reason, GraphicsSessionEndReason::LeftoverLeases);
         QVERIFY(broker.quarantinedBackingCount() >= 1U);
+        QVERIFY(waitUntil([&] { return prod.conn.session->isClosed(); }));
         QCOMPARE(held.images()[0].payload.pixels[0], std::uint8_t{0x20U}); // the retained frame stays readable
     }
 }
@@ -1319,7 +1320,10 @@ void GraphicsFramePlaneTests::secondHostOnSameBrokerRefusedUntilFirstDestroyed()
     // After the first host is destroyed, a new host can register on the same broker.
     a.conn.session->goodbye();
     b.conn.session->goodbye();
-    QVERIFY(waitUntil([&] { return a.acc.session->hasEnded() && b.acc.session->hasEnded(); }));
+    QVERIFY(waitUntil([&] {
+        return a.acc.session->hasEnded() && b.acc.session->hasEnded()
+            && a.conn.session->isClosed() && b.conn.session->isClosed();
+    }));
     firstHost.reset();
 
     QString thirdErr;

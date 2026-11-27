@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 
@@ -28,8 +30,16 @@ namespace GraphicsFramePlane {
 namespace {
 
 constexpr int kReceiveSliceMs = 60000;
+constexpr int kGracefulGoodbyeTimeoutMs = 5000;
 // A failed reserve() asks the host for a credit; at most one request per class per interval goes out.
 constexpr std::int64_t kMinCreditRequestIntervalNs = 1000000;
+
+[[nodiscard]] QString failureText(const Ipc::IpcChannel::IpcFailure& failure)
+{
+    if (!failure.operation) return {};
+    if (failure.nativeCode == 0U) return QString::fromLatin1(failure.operation);
+    return QStringLiteral("%1 (%2)").arg(QString::fromLatin1(failure.operation)).arg(failure.nativeCode);
+}
 
 std::uint64_t currentOsProcessId() noexcept
 {
@@ -123,13 +133,28 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::thread ioThread;
     std::atomic<bool> closed{false};
     std::atomic<bool> localClose{false};
-    std::atomic<bool> goodbyeSent{false};
+
+    enum class OutboundCounter : std::uint8_t { None, CreditRequest, Frame, Release, Goodbye };
+    struct PendingOutbound
+    {
+        QByteArray payload;
+        OutboundCounter counter = OutboundCounter::None;
+    };
+
+    std::mutex outboxMutex;
+    std::deque<PendingOutbound> outboundQueue;
+    bool publishAdmissionClosed = false;
+    bool releaseAdmissionClosed = false;
+    bool goodbyeQueued = false;
+    bool localCloseRequested = false;
 
     mutable std::mutex installMutex; // installs: the I/O thread maps and retires, publish() reads
     std::unordered_map<GraphicsAllocationId, Installed> installs;
 
     // I/O thread only.
     bool endSet = false;
+    bool goodbyeWritten = false;
+    std::chrono::steady_clock::time_point goodbyeDeadline{};
     GraphicsSessionEndReason endReason = GraphicsSessionEndReason::PeerClosed;
     GraphicsProtocolError protocolError = GraphicsProtocolError::None;
     QString endDetail;
@@ -186,20 +211,26 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             || !lastRequestNs[index].compare_exchange_strong(last, now, std::memory_order_relaxed)) {
             return;
         }
-        QString error;
-        if (channel->send(encodeCreditRequest(CreditRequestMessage{bytes, alignment}), &error)) {
-            statCreditRequests.fetch_add(1U, std::memory_order_relaxed);
+        QByteArray payload = encodeCreditRequest(CreditRequestMessage{bytes, alignment});
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            if (publishAdmissionClosed || releaseAdmissionClosed || closed.load(std::memory_order_acquire)) return;
+            outboundQueue.push_back(PendingOutbound{std::move(payload), OutboundCounter::CreditRequest});
         }
+        channel->wakeDuplex();
     }
 
-    /** Called when the last local holder of a backing's lease drops; sends nothing once the session is closed. */
+    /** Called when the last local holder of a backing's lease drops; sends nothing once Release admission closes. */
     void sendRelease(const GraphicsLeaseId leaseId, const std::uint32_t generation)
     {
         if (closed.load(std::memory_order_acquire)) return;
-        QString error;
-        if (channel->send(encodeRelease(ReleaseMessage{leaseId, generation}), &error)) {
-            statReleases.fetch_add(1U, std::memory_order_relaxed);
+        QByteArray payload = encodeRelease(ReleaseMessage{leaseId, generation});
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            if (releaseAdmissionClosed || closed.load(std::memory_order_acquire)) return;
+            outboundQueue.push_back(PendingOutbound{std::move(payload), OutboundCounter::Release});
         }
+        channel->wakeDuplex();
     }
 
     static void releaseThunk(
@@ -258,28 +289,51 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         PublishMessage message;
         message.leases = leases;
         message.frameBody = QByteArray(reinterpret_cast<const char*>(body.data()), static_cast<qsizetype>(body.size()));
-        QString error;
-        if (!channel->send(encodePublish(message), &error)) {
-            channel->close();
-            return GraphicsPublishResult::SendFailed;
+        QByteArray encoded = encodePublish(message);
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            if (publishAdmissionClosed || releaseAdmissionClosed || closed.load(std::memory_order_acquire)) {
+                return GraphicsPublishResult::Closed;
+            }
+            outboundQueue.push_back(PendingOutbound{std::move(encoded), OutboundCounter::Frame});
         }
-        statFrames.fetch_add(1U, std::memory_order_relaxed);
+        channel->wakeDuplex();
         return GraphicsPublishResult::Sent;
     }
 
     void goodbye() noexcept
     {
-        if (closed.load(std::memory_order_acquire) || goodbyeSent.exchange(true)) return;
-        // Dropping the unused credits releases their leases (final-release hooks) before Goodbye is sent.
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            if (goodbyeQueued || localCloseRequested || closed.load(std::memory_order_acquire)) return;
+            goodbyeQueued = true;
+            publishAdmissionClosed = true;
+        }
+        // Dropping the unused credits emits their final-release hooks ahead of Goodbye before closing Release admission.
         if (wallet) wallet->shutdown();
-        QString error;
-        (void)channel->send(encodeGoodbye(), &error);
-        channel->close();
+        bool enqueued = false;
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            if (!localCloseRequested && !releaseAdmissionClosed && !closed.load(std::memory_order_acquire)) {
+                outboundQueue.push_back(PendingOutbound{encodeGoodbye(), OutboundCounter::Goodbye});
+                enqueued = true;
+            }
+            releaseAdmissionClosed = true;
+        }
+        if (enqueued) channel->wakeDuplex();
     }
 
     void close() noexcept
     {
-        localClose.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            if (!closed.load(std::memory_order_acquire)) {
+                localCloseRequested = true;
+                publishAdmissionClosed = true;
+                releaseAdmissionClosed = true;
+                localClose.store(true, std::memory_order_release);
+            }
+        }
         channel->close();
     }
 
@@ -306,59 +360,149 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
 
     [[nodiscard]] GraphicsSessionEndReason closedReason() const
     {
-        if (goodbyeSent.load(std::memory_order_acquire)) return GraphicsSessionEndReason::CleanGoodbye;
         if (localClose.load(std::memory_order_acquire)) return GraphicsSessionEndReason::LocalClose;
+        if (goodbyeWritten) return GraphicsSessionEndReason::CleanGoodbye;
         return GraphicsSessionEndReason::PeerClosed;
+    }
+
+    void completeOutbound(const OutboundCounter counter) noexcept
+    {
+        switch (counter) {
+        case OutboundCounter::None:
+            break;
+        case OutboundCounter::CreditRequest:
+            statCreditRequests.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        case OutboundCounter::Frame:
+            statFrames.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        case OutboundCounter::Release:
+            statReleases.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        case OutboundCounter::Goodbye:
+            goodbyeWritten = true;
+            goodbyeDeadline = std::chrono::steady_clock::now()
+                + std::chrono::milliseconds(kGracefulGoodbyeTimeoutMs);
+            break;
+        }
+    }
+
+    void closeOutboxAndDiscard() noexcept
+    {
+        std::deque<PendingOutbound> dropped;
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            publishAdmissionClosed = true;
+            releaseAdmissionClosed = true;
+            dropped.swap(outboundQueue);
+        }
+        dropped.clear();
     }
 
     void run()
     {
+        QString duplexError;
+        if (!channel->beginDuplex(&duplexError)) {
+            const GraphicsSessionEndReason reason = channel->isClosed()
+                ? closedReason()
+                : GraphicsSessionEndReason::ChannelError;
+            (void)fail(reason, GraphicsProtocolError::None, duplexError);
+            closeOutboxAndDiscard();
+            finish();
+            return;
+        }
+
+        Ipc::IpcChannel::TxCursor activeTx;
+        std::optional<PendingOutbound> inFlight;
         bool running = true;
+
         while (running) {
-            Ipc::IpcChannel::Message message;
-            QString error;
-            switch (channel->receive(&message, kReceiveSliceMs, &error)) {
-            case Ipc::IpcChannel::ReceiveStatus::Message:
-                running = handleMessage(message);
-                break;
-            case Ipc::IpcChannel::ReceiveStatus::Timeout:
-                break;
-            case Ipc::IpcChannel::ReceiveStatus::Closed:
-                running = fail(closedReason(), GraphicsProtocolError::None, error);
-                break;
-            case Ipc::IpcChannel::ReceiveStatus::Error:
-                running = fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, error);
-                break;
+            if (!inFlight) {
+                {
+                    std::lock_guard<std::mutex> lock(outboxMutex);
+                    if (!outboundQueue.empty()) {
+                        inFlight = std::move(outboundQueue.front());
+                        outboundQueue.pop_front();
+                    }
+                }
+                if (inFlight) {
+                    activeTx.reset();
+                    activeTx.slices[0] = Ipc::IpcChannel::TxSlice{
+                        inFlight->payload.constData(),
+                        static_cast<std::size_t>(inFlight->payload.size())};
+                    activeTx.sliceCount = 1U;
+                }
+            }
+
+            Ipc::IpcChannel::DuplexDeadline deadline{kReceiveSliceMs};
+            if (goodbyeWritten && !inFlight) {
+                const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    goodbyeDeadline - std::chrono::steady_clock::now()).count();
+                if (remainingMs <= 0) {
+                    running = fail(GraphicsSessionEndReason::CleanGoodbye, GraphicsProtocolError::None);
+                    break;
+                }
+                deadline.timeoutMs = std::min(kReceiveSliceMs, static_cast<int>(remainingMs));
+            }
+
+            Ipc::IpcChannel::RxFrameView rx{};
+            Ipc::IpcChannel::IpcFailure failure{};
+            const auto events = channel->pumpDuplex(
+                inFlight.has_value() ? &activeTx : nullptr, &rx, deadline, &failure);
+
+            if (events.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
+                if (inFlight) {
+                    completeOutbound(inFlight->counter);
+                    inFlight.reset();
+                    activeTx.reset();
+                }
+            }
+            if (events.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
+                running = handleMessage(rx);
+            }
+            if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Closed)) {
+                running = fail(closedReason(), GraphicsProtocolError::None, failureText(failure));
+            }
+            if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Error)) {
+                running = fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, failureText(failure));
             }
         }
+
+        inFlight.reset();
+        activeTx.reset();
+        closeOutboxAndDiscard();
         finish();
     }
 
-    bool handleMessage(Ipc::IpcChannel::Message& message)
+    bool handleMessage(Ipc::IpcChannel::RxFrameView& rx)
     {
+        const QByteArray payload = QByteArray::fromRawData(rx.data, rx.size);
         MessageType type{};
-        switch (peekMessageHeader(message.payload, &type)) {
+        switch (peekMessageHeader(payload, &type)) {
         case MessageHeaderStatus::Ok:
             break;
         case MessageHeaderStatus::UnknownType:
+            rx.descriptor.reset();
             return protocolFail(GraphicsProtocolError::UnknownMessageType, QStringLiteral("Unknown message type."));
         case MessageHeaderStatus::Truncated:
         case MessageHeaderStatus::BadFlags:
+            rx.descriptor.reset();
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed message header."));
         }
-        if (type != MessageType::Install && message.descriptor.has_value()) {
+        if (type != MessageType::Install && rx.descriptor.has_value()) {
+            rx.descriptor.reset();
             return protocolFail(GraphicsProtocolError::UnsolicitedDescriptor, QStringLiteral("Unexpected region descriptor."));
         }
         switch (type) {
         case MessageType::Install:
-            return handleInstall(message);
+            return handleInstall(rx, payload);
         case MessageType::Retire:
-            return handleRetire(message.payload);
+            return handleRetire(payload);
         case MessageType::Grant:
-            if (role == GraphicsPeerRole::Producer) return handleGrant(message.payload);
+            if (role == GraphicsPeerRole::Producer) return handleGrant(payload);
             break;
         case MessageType::Frame:
-            if (role == GraphicsPeerRole::Reader) return handleFrame(message.payload);
+            if (role == GraphicsPeerRole::Reader) return handleFrame(payload);
             break;
         default:
             break;
@@ -367,29 +511,32 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             QStringLiteral("Message type %1 is not valid here.").arg(static_cast<int>(type)));
     }
 
-    bool handleInstall(Ipc::IpcChannel::Message& message)
+    bool handleInstall(Ipc::IpcChannel::RxFrameView& rx, const QByteArray& payload)
     {
-        if (!message.descriptor.has_value()) {
+        if (!rx.descriptor.has_value()) {
             return protocolFail(GraphicsProtocolError::MissingDescriptor, QStringLiteral("Install carries no descriptor."));
         }
         InstallMessage install;
-        if (!decodeInstall(message.payload, &install)) {
+        if (!decodeInstall(payload, &install)) {
+            rx.descriptor.reset();
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Install."));
         }
         GraphicsSharedAllocation::SharedLayout layout;
         if (!toLayout(install.mappedBytes, install.payloadOffset, install.payloadCapacity, install.alignment, &layout)) {
+            rx.descriptor.reset();
             return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("Install layout is out of range."));
         }
         {
             std::lock_guard<std::mutex> lock(installMutex);
             if (installs.count(install.allocationId) != 0U) {
+                rx.descriptor.reset();
                 return protocolFail(GraphicsProtocolError::InstallRejected,
                     QStringLiteral("Backing %1 is installed twice.").arg(install.allocationId));
             }
         }
         // The one map this backing will ever need on this peer.
         auto mapping = GraphicsSharedAllocation::mapBacking(
-            std::move(*message.descriptor), layout, role == GraphicsPeerRole::Producer);
+            std::move(*rx.descriptor), layout, role == GraphicsPeerRole::Producer);
         if (!mapping) {
             return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("The region could not be mapped."));
         }

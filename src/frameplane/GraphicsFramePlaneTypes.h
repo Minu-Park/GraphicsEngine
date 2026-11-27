@@ -60,7 +60,9 @@ enum class GraphicsProtocolError : std::uint8_t
     /** A region descriptor could not be mapped or does not match its layout, or a backing is installed twice. */
     InstallRejected,
     /** A Grant does not match the installed backing or the wallet refused the credit. */
-    GrantRejected
+    GrantRejected,
+    /** An intrusive outbox batch violated link ownership or state invariants. */
+    OutboundStateViolation
 };
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT const char* endReasonName(GraphicsSessionEndReason reason) noexcept;

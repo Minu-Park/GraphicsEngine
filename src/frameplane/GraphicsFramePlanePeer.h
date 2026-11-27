@@ -9,9 +9,9 @@
  * A reader peer maps each installed backing read-only once and receives one message per frame. Each backing's
  * lease is released when the last local holder of the backing drops, detected by the allocation's final release.
  *
- * Threads: each session owns one I/O thread that owns receiving. Callbacks run on it and never after the session is
- * destroyed. Sends (publish, goodbye, the Release sent when a frame is dropped) may come from any thread, so a frame
- * may be dropped on any thread. A callback must not destroy its own session.
+ * Threads: each session owns one I/O thread that owns both reading and asynchronous outbox draining. Callbacks run on
+ * it and never after the session is destroyed. Enqueues (publish, goodbye, the Release queued when a frame is dropped)
+ * may come from any thread, so a frame may be dropped on any thread. A callback must not destroy its own session.
  */
 
 #include "GraphicsEngineFramePlaneExport.h"
@@ -41,6 +41,7 @@ struct GraphicsPeerOptions
 
 enum class GraphicsPublishResult : std::uint8_t
 {
+    /** Accepted for asynchronous delivery; completion is observed via peer stats() or host receipt. */
     Sent = 0,
     /** Reader sessions do not publish. */
     NotProducer,
@@ -76,11 +77,13 @@ public:
     [[nodiscard]] GraphicsPublishResult publish(const GraphicsFrame& frame);
 
     /**
-     * Graceful shutdown. Drops the unused credits, which releases their leases, sends Goodbye and closes the
-     * channel. Call it after dropping every frame; a lease still held makes the host treat the epoch as uncertain.
+     * Graceful shutdown. Closes publish and credit-request admission, drops unused credits so their Releases queue
+     * ahead of Goodbye, appends Goodbye, and waits asynchronously for drain and host close up to a bounded deadline.
+     * Call after dropping owned frames; any retained lease makes the host treat the epoch as uncertain. Wait for the
+     * Ended event before destroying the session, because explicit close() and destruction are abortive.
      */
     void goodbye() noexcept;
-    /** Closes the channel without Goodbye. */
+    /** Abortively closes the channel without waiting for queued writes or sending Goodbye. */
     void close() noexcept;
 
     [[nodiscard]] bool isClosed() const noexcept;

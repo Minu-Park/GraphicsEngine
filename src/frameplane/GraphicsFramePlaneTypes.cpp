@@ -35,6 +35,7 @@ const char* protocolErrorName(const GraphicsProtocolError error) noexcept
     case GraphicsProtocolError::UnknownBacking: return "UnknownBacking";
     case GraphicsProtocolError::InstallRejected: return "InstallRejected";
     case GraphicsProtocolError::GrantRejected: return "GrantRejected";
+    case GraphicsProtocolError::OutboundStateViolation: return "OutboundStateViolation";
     }
     return "Unknown";
 }

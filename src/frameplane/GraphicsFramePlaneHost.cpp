@@ -3,8 +3,10 @@
 #include "frameplane/GraphicsFramePlaneStorage.h"
 #include "frameplane/GraphicsFrameWire.h"
 
+#include <deque>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -13,12 +15,19 @@ namespace GraphicsFramePlane {
 
 namespace {
 
-// Receive slice of the I/O loop. close() wakes a blocked receive at once, so this only bounds idle wakeups.
+// Receive slice of the I/O loop. close() and wakeDuplex() wake a blocked pumpDuplex at once, so this only bounds idle wakeups.
 constexpr int kReceiveSliceMs = 60000;
 
 [[nodiscard]] QString leaseErrorText(const GraphicsLeaseError error)
 {
     return QStringLiteral("broker error %1").arg(static_cast<int>(error));
+}
+
+[[nodiscard]] QString failureText(const Ipc::IpcChannel::IpcFailure& failure)
+{
+    if (!failure.operation) return {};
+    if (failure.nativeCode == 0U) return QString::fromLatin1(failure.operation);
+    return QStringLiteral("%1 (%2)").arg(QString::fromLatin1(failure.operation)).arg(failure.nativeCode);
 }
 
 GraphicsPeerAcceptResult rejectAndClose(
@@ -195,6 +204,19 @@ struct GraphicsFramePlaneHostSession::Impl
     std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
     std::unordered_map<GraphicsLeaseId, ReaderLease> readerLeases;
 
+    enum class OutboundCounter : std::uint8_t { None, Install, Grant, Frame, Retire };
+    struct PendingOutbound
+    {
+        QByteArray payload;
+        std::optional<Ipc::RegionDescriptor> descriptor;
+        bool readOnlyDescriptor = false;
+        OutboundCounter counter = OutboundCounter::None;
+    };
+
+    std::mutex outboxMutex;
+    std::deque<PendingOutbound> outboundQueue;
+    bool outboundClosed = false;
+
     std::atomic<std::uint64_t> statInstalls{0};
     std::atomic<std::uint64_t> statRetires{0};
     std::atomic<std::uint64_t> statGrants{0};
@@ -281,38 +303,141 @@ struct GraphicsFramePlaneHostSession::Impl
         }
     }
 
+    void completeOutbound(const OutboundCounter counter) noexcept
+    {
+        switch (counter) {
+        case OutboundCounter::None:
+            break;
+        case OutboundCounter::Install:
+            statInstalls.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        case OutboundCounter::Grant:
+            statGrants.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        case OutboundCounter::Frame:
+            statFrames.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        case OutboundCounter::Retire:
+            statRetires.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        }
+    }
+
+    bool enqueueOutbound(PendingOutbound item)
+    {
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            if (outboundClosed || ended.load(std::memory_order_acquire)) return false;
+            outboundQueue.push_back(std::move(item));
+        }
+        channel->wakeDuplex();
+        return true;
+    }
+
+    bool enqueueOutboundBatch(std::vector<PendingOutbound>& items)
+    {
+        if (items.empty()) return true;
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            if (outboundClosed || ended.load(std::memory_order_acquire)) return false;
+            for (PendingOutbound& item : items) {
+                outboundQueue.push_back(std::move(item));
+            }
+        }
+        channel->wakeDuplex();
+        return true;
+    }
+
     // -- I/O loop -------------------------------------------------------------
 
     void run()
     {
+        QString duplexError;
+        if (!channel->beginDuplex(&duplexError)) {
+            const GraphicsSessionEndReason reason = channel->isClosed()
+                ? closedReason()
+                : GraphicsSessionEndReason::ChannelError;
+            (void)fail(reason, GraphicsProtocolError::None, duplexError);
+            closeOutboxAndDiscard();
+            finish();
+            return;
+        }
+
+        Ipc::IpcChannel::TxCursor activeTx;
+        std::optional<PendingOutbound> inFlight;
         bool running = (role != GraphicsPeerRole::Producer) || preGrant();
+
         while (running) {
-            Ipc::IpcChannel::Message message;
-            QString error;
-            switch (channel->receive(&message, kReceiveSliceMs, &error)) {
-            case Ipc::IpcChannel::ReceiveStatus::Message:
-                running = handleMessage(message);
-                break;
-            case Ipc::IpcChannel::ReceiveStatus::Timeout:
-                break;
-            case Ipc::IpcChannel::ReceiveStatus::Closed:
-                running = fail(closedReason(), GraphicsProtocolError::None, error);
-                break;
-            case Ipc::IpcChannel::ReceiveStatus::Error:
-                running = fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, error);
-                break;
+            if (!inFlight) {
+                {
+                    std::lock_guard<std::mutex> lock(outboxMutex);
+                    if (!outboundQueue.empty()) {
+                        inFlight = std::move(outboundQueue.front());
+                        outboundQueue.pop_front();
+                    }
+                }
+                if (inFlight) {
+                    activeTx.reset();
+                    activeTx.slices[0] = Ipc::IpcChannel::TxSlice{
+                        inFlight->payload.constData(),
+                        static_cast<std::size_t>(inFlight->payload.size())};
+                    activeTx.sliceCount = 1U;
+                    if (inFlight->descriptor.has_value()) {
+                        activeTx.descriptor = std::move(*inFlight->descriptor);
+                        activeTx.readOnlyDescriptor = inFlight->readOnlyDescriptor;
+                    }
+                }
+            }
+
+            Ipc::IpcChannel::RxFrameView rx{};
+            Ipc::IpcChannel::IpcFailure failure{};
+            const auto events = channel->pumpDuplex(
+                inFlight.has_value() ? &activeTx : nullptr, &rx, {kReceiveSliceMs}, &failure);
+
+            if (events.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
+                if (inFlight) {
+                    completeOutbound(inFlight->counter);
+                    inFlight.reset();
+                    activeTx.reset();
+                }
+            }
+            if (events.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
+                running = handleMessage(rx);
+            }
+            if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Closed)) {
+                running = fail(closedReason(), GraphicsProtocolError::None, failureText(failure));
+            }
+            if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Error)) {
+                running = fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, failureText(failure));
             }
         }
+
+        inFlight.reset();
+        activeTx.reset();
+        closeOutboxAndDiscard();
         finish();
     }
 
-    bool handleMessage(Ipc::IpcChannel::Message& message)
+    void closeOutboxAndDiscard() noexcept
     {
-        if (message.descriptor.has_value()) {
+        std::deque<PendingOutbound> dropped;
+        {
+            std::lock_guard<std::mutex> lock(outboxMutex);
+            outboundClosed = true;
+            dropped.swap(outboundQueue);
+        }
+        dropped.clear();
+    }
+
+    bool handleMessage(Ipc::IpcChannel::RxFrameView& rx)
+    {
+        if (rx.descriptor.has_value()) {
+            rx.descriptor.reset();
             return protocolFail(GraphicsProtocolError::UnsolicitedDescriptor, QStringLiteral("The peer attached a region descriptor."));
         }
+        const QByteArray payload = QByteArray::fromRawData(rx.data, rx.size);
         MessageType type{};
-        switch (peekMessageHeader(message.payload, &type)) {
+        switch (peekMessageHeader(payload, &type)) {
         case MessageHeaderStatus::Ok:
             break;
         case MessageHeaderStatus::UnknownType:
@@ -323,15 +448,15 @@ struct GraphicsFramePlaneHostSession::Impl
         }
 
         if (type == MessageType::Goodbye) {
-            if (!decodeGoodbye(message.payload)) {
+            if (!decodeGoodbye(payload)) {
                 return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Goodbye."));
             }
             return fail(GraphicsSessionEndReason::CleanGoodbye, GraphicsProtocolError::None);
         }
-        if (type == MessageType::Release) return handleRelease(message.payload);
+        if (type == MessageType::Release) return handleRelease(payload);
         if (role == GraphicsPeerRole::Producer) {
-            if (type == MessageType::CreditRequest) return handleCreditRequest(message.payload);
-            if (type == MessageType::Publish) return handlePublish(message.payload);
+            if (type == MessageType::CreditRequest) return handleCreditRequest(payload);
+            if (type == MessageType::Publish) return handlePublish(payload);
         }
         return protocolFail(GraphicsProtocolError::UnexpectedMessage,
             QStringLiteral("Message type %1 is not valid here.").arg(static_cast<int>(type)));
@@ -367,7 +492,8 @@ struct GraphicsFramePlaneHostSession::Impl
         const GraphicsWriterGrant grant = granted.value();
         grants.emplace(grant.leaseId, GrantRecord{grant.allocationId, grant.generation, false});
 
-        QString error;
+        std::vector<PendingOutbound> batch;
+        batch.reserve(grant.needsInstall ? 2U : 1U);
         if (grant.needsInstall) {
             auto descriptor = shared->broker.exportWritableDescriptor(grant.leaseId, grant.generation, peerId, epoch);
             if (!descriptor) {
@@ -376,20 +502,24 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             const InstallMessage install{
                 grant.allocationId, grant.mappedBytes, grant.payloadOffset, grant.classBytes, grant.alignment};
-            if (!channel->sendWithDescriptor(encodeInstall(install), descriptor.value(), &error)) {
-                fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, error);
-                return GrantResult::Failed;
-            }
-            statInstalls.fetch_add(1U, std::memory_order_relaxed);
+            PendingOutbound installOut;
+            installOut.payload = encodeInstall(install);
+            installOut.descriptor = std::move(descriptor).value();
+            installOut.readOnlyDescriptor = false;
+            installOut.counter = OutboundCounter::Install;
+            batch.push_back(std::move(installOut));
         }
         const GrantMessage message{
             grant.allocationId, grant.leaseId, grant.generation, grant.classBytes, grant.alignment,
             grant.mappedBytes, grant.payloadOffset};
-        if (!channel->send(encodeGrant(message), &error)) {
-            fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, error);
+        PendingOutbound grantOut;
+        grantOut.payload = encodeGrant(message);
+        grantOut.counter = OutboundCounter::Grant;
+        batch.push_back(std::move(grantOut));
+        if (!enqueueOutboundBatch(batch)) {
+            fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, QStringLiteral("Outbox closed."));
             return GrantResult::Failed;
         }
-        statGrants.fetch_add(1U, std::memory_order_relaxed);
         return GrantResult::Granted;
     }
 
@@ -502,7 +632,8 @@ struct GraphicsFramePlaneHostSession::Impl
             }
         };
 
-        QString error;
+        std::vector<PendingOutbound> batch;
+        batch.reserve(leases.size() + 1U);
         for (const GraphicsSubmittedLease& lease : leases) {
             auto shareResult = shared->broker.share(lease.allocationId, lease.generation, peerId, epoch);
             if (!shareResult) {
@@ -517,23 +648,31 @@ struct GraphicsFramePlaneHostSession::Impl
             shareLeases.push_back(readerLease);
             if (readerLease.needsInstall) {
                 auto descriptor = shared->broker.exportReadOnlyDescriptor(readerLease.allocationId, readerLease.generation);
-                const InstallMessage install{
-                    readerLease.allocationId, readerLease.mappedBytes, readerLease.payloadOffset,
-                    readerLease.payloadCapacity, readerLease.alignment};
-                if (!descriptor || !channel->sendReadOnlyDescriptor(encodeInstall(install), descriptor.value(), &error)) {
+                if (!descriptor) {
                     rollback();
                     return;
                 }
-                statInstalls.fetch_add(1U, std::memory_order_relaxed);
+                const InstallMessage install{
+                    readerLease.allocationId, readerLease.mappedBytes, readerLease.payloadOffset,
+                    readerLease.payloadCapacity, readerLease.alignment};
+                PendingOutbound installOut;
+                installOut.payload = encodeInstall(install);
+                installOut.descriptor = std::move(descriptor).value();
+                installOut.readOnlyDescriptor = true;
+                installOut.counter = OutboundCounter::Install;
+                batch.push_back(std::move(installOut));
             }
             frame.readerLeases.push_back(FrameLeaseEntry{
                 readerLease.allocationId, readerLease.leaseId, readerLease.generation, readerLease.mappedBytes,
                 readerLease.payloadOffset, readerLease.payloadCapacity, readerLease.alignment});
         }
-        if (!channel->send(encodeFrame(frame), &error)) {
-            return; // the channel is dying; the reader's epoch handling covers the leases it holds
+        PendingOutbound frameOut;
+        frameOut.payload = encodeFrame(frame);
+        frameOut.counter = OutboundCounter::Frame;
+        batch.push_back(std::move(frameOut));
+        if (!enqueueOutboundBatch(batch)) {
+            rollback();
         }
-        statFrames.fetch_add(1U, std::memory_order_relaxed);
     }
 
     // -- Release -------------------------------------------------------------------
@@ -578,10 +717,10 @@ struct GraphicsFramePlaneHostSession::Impl
     void sendRetire(const GraphicsAllocationId allocationId)
     {
         if (ended.load(std::memory_order_acquire)) return;
-        QString error;
-        if (channel->send(encodeRetire(RetireMessage{allocationId}), &error)) {
-            statRetires.fetch_add(1U, std::memory_order_relaxed);
-        }
+        PendingOutbound item;
+        item.payload = encodeRetire(RetireMessage{allocationId});
+        item.counter = OutboundCounter::Retire;
+        (void)enqueueOutbound(std::move(item));
     }
 
     // -- End of session --------------------------------------------------------------------
