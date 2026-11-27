@@ -320,6 +320,7 @@ private slots:
     void replayedHelloOnALiveSessionIsAProtocolError();
     void epochsNeverReusedAcrossReconnectsOfSamePeerId();
     void roundTripProducerToHostToReader();
+    void readerReceivesInstallBeforeFrame();
     void creditsRefillAsynchronouslyAndExhaustionIsImmediateCapacity();
     void writerRetentionBlocksRegrantWhileTheWorkerHoldsItsFrame();
     void repeatPublishOfHeldFrameHasNoGrantedStorage();
@@ -602,6 +603,42 @@ void GraphicsFramePlaneTests::epochsNeverReusedAcrossReconnectsOfSamePeerId()
 // ---------------------------------------------------------------------------------------------------------------
 // 4. Round trip
 // ---------------------------------------------------------------------------------------------------------------
+
+void GraphicsFramePlaneTests::readerReceivesInstallBeforeFrame()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-order", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    QString error;
+    auto readerInvitation = host.createReaderInvitation(300U, &error);
+    QVERIFY2(readerInvitation != nullptr, qPrintable(error));
+    auto reader = connectRaw(host, *readerInvitation, GraphicsPeerRole::Reader);
+    QVERIFY(reader.ok);
+    auto producerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(producerInvitation != nullptr, qPrintable(error));
+    auto prod = connectPeer(host, *producerInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    QVERIFY(waitUntil([&] { return prod.conn.session->availableCredits() == 1U; }));
+    QVERIFY(publishWhenCredited(*prod.conn.session, 0x42U));
+    Ipc::IpcChannel::Message first;
+    QCOMPARE(reader.peer.channel->receive(&first, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+    InstallMessage install;
+    QVERIFY(decodeInstall(first.payload, &install));
+    QVERIFY(first.descriptor.has_value());
+    Ipc::IpcChannel::Message second;
+    QCOMPARE(reader.peer.channel->receive(&second, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+    FrameMessage frame;
+    QVERIFY(decodeFrame(second.payload, &frame));
+    QVERIFY(!second.descriptor.has_value());
+    QCOMPARE(frame.readerLeases.size(), std::size_t{1});
+    QCOMPARE(frame.readerLeases[0].allocationId, install.allocationId);
+    const auto& lease = frame.readerLeases[0];
+    QVERIFY(reader.peer.send(encodeRelease(ReleaseMessage{lease.leaseId, lease.generation})));
+    QVERIFY(waitUntil([&] { return reader.acc.session->stats().releases == 1U; }));
+}
 
 void GraphicsFramePlaneTests::roundTripProducerToHostToReader()
 {
