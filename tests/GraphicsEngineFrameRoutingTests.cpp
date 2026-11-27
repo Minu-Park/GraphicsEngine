@@ -2440,6 +2440,10 @@ private slots:
     void reparentPreservesCurrentFrame();
     void fileLoadBypassesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
+    void sourceReregistrationCancelsQueuedFrame();
+    void ungroupedMixedSourcesKeepEmptyGroups();
+    void callbackSubmitsAnotherFrame();
+    void queuedSubmissionSurvivesReparent();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
     void orderedWorkerBlocksAtConfiguredCapacity();
@@ -3750,6 +3754,81 @@ void GraphicsEngineFrameRoutingTests::sourceCountersTrackLatestReplacement()
     QVERIFY(stats.peakPendingBytes >= stats.pendingBytes);
     viewer.clearData();
     QCOMPARE(viewer.presentationStats().pendingBytes, std::uint64_t(0));
+}
+
+// Run 2 fences a pending source incarnation when topology is replaced (#662).
+void GraphicsEngineFrameRoutingTests::sourceReregistrationCancelsQueuedFrame()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(viewer.setSources({{0U, "a", "A"}}));
+    std::thread producer([&] {
+        auto frame = sourceFrame("a");
+        viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered);
+    });
+    producer.join();
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    QVERIFY(viewer.setSources({{0U, "a", "New A"}}));
+    QCOMPARE(viewer.presentationStats().cancelled, std::uint64_t(1));
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(0));
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Ordered));
+    QTRY_COMPARE(viewer.presentationStats().presented, std::uint64_t(1));
+}
+
+// Run 2 preserves empty groups instead of synthesizing source group identities (#664).
+void GraphicsEngineFrameRoutingTests::ungroupedMixedSourcesKeepEmptyGroups()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QVERIFY(viewer.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    builder.revise(frameForMask(3));
+    builder.content().images.front().descriptor.groupId.clear();
+    builder.content().ranges.front().descriptor.groupId.clear();
+    const auto frame = std::move(builder).publish().value();
+    QVERIFY(viewer.setSourceFrame("a", "A", frame));
+    QVERIFY(viewer.setSourceFrame("b", "B", frame));
+    QVERIFY(!viewer.currentFrame().images().empty());
+    QEXPECT_FAIL("", "#664: mixed-source assembly prefixes empty group IDs", Continue);
+    QVERIFY(viewer.currentFrame().images().front().descriptor.groupId.empty());
+}
+
+// Run 2 publishes coherent outcomes before allowing reentrant submission (#665).
+void GraphicsEngineFrameRoutingTests::callbackSubmitsAnotherFrame()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.resize(320, 240);
+    viewer.show();
+    int callbacks = 0;
+    GraphicsPresentationFrame first = presentationFor(1U, [&] {
+        ++callbacks;
+        viewer.setFrame(presentationFor(2U).payload);
+    });
+    std::thread producer([&] { viewer.submitPresentation(std::move(first), GraphicsPresentationPolicy::Ordered); });
+    producer.join();
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    QTRY_COMPARE(callbacks, 1);
+    QTRY_COMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(2));
+}
+
+// Run 2 preserves the viewer and queued payload across host reparenting.
+void GraphicsEngineFrameRoutingTests::queuedSubmissionSurvivesReparent()
+{
+    QWidget first;
+    QWidget second;
+    GraphicsViewer viewer(GraphicsFrameContext::local(), &first);
+    first.show();
+    second.show();
+    viewer.show();
+    std::thread producer([&] {
+        auto frame = presentationFor(7U);
+        viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered);
+    });
+    producer.join();
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    viewer.setParent(&second);
+    viewer.show();
+    QTRY_COMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(7));
+    viewer.setParent(nullptr);
 }
 
 // Run 2 routes file payloads through setFrame instead of applying them directly.
