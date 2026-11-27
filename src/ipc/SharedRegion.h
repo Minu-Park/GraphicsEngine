@@ -36,6 +36,7 @@ public:
     [[nodiscard]] RegionDescriptor exportReadOnlyDescriptor(QString* error = nullptr) const;
 
     [[nodiscard]] bool isWritable() const { return _writable; }
+    /** Writable bytes, or `nullptr` for a read-only view; readers use `constData()`. */
     [[nodiscard]] void* data() const { return _writable ? _data : nullptr; }
     [[nodiscard]] const void* constData() const { return _data; }
     [[nodiscard]] qsizetype size() const { return _size; }
