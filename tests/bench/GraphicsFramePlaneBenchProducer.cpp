@@ -15,12 +15,13 @@ using namespace GraphicsFramePlane;
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
-    if (argc != 6) return 2;
+    if (argc != 7) return 2;
     const int width = std::atoi(argv[2]);
     const int height = std::atoi(argv[3]);
     const double fps = std::atof(argv[4]);
     const double seconds = std::atof(argv[5]);
-    if (width <= 0 || height <= 0 || fps < 0 || seconds <= 0) return 2;
+    const double warmup = std::atof(argv[6]);
+    if (width <= 0 || height <= 0 || fps < 0 || seconds <= 0 || warmup < 0) return 2;
     const auto bytes = std::size_t(width) * std::size_t(height);
     if (bytes < 32 || bytes > 1024ULL * 1024 * 1024) return 2;
     std::vector<std::vector<std::uint8_t>> sources;
@@ -36,15 +37,20 @@ int main(int argc, char** argv)
     std::fflush(stdout);
     if (std::getchar() == EOF) return 5;
     const auto start = Clock::now();
-    std::uint64_t published = 0, dropped = 0;
-    for (std::uint64_t sequence = 1; Clock::now() - start < std::chrono::duration<double>(seconds); ++sequence) {
+    std::uint64_t published = 0, dropped = 0, windowDropped = 0;
+    GraphicsFramePlaneStats initialStats{};
+    bool startedWindow = false;
+    const auto startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
+    for (std::uint64_t sequence = 1; Clock::now() - start < std::chrono::duration<double>(seconds + warmup); ++sequence) {
         if (fps > 0) {
             const auto delay = std::chrono::duration<double>((sequence - 1) / fps);
             std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(delay));
         }
+        const bool inWindow = Clock::now() - start >= std::chrono::duration<double>(warmup);
+        if (inWindow && !startedWindow) { initialStats = session.stats(); startedWindow = true; }
         GraphicsFrameBuilder builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
-        if (!region) { ++dropped; if (fps == 0) std::this_thread::yield(); continue; }
+        if (!region) { ++dropped; if (inWindow) ++windowDropped; if (fps == 0) std::this_thread::yield(); continue; }
         const auto copyStart = Clock::now();
         std::memcpy(region.value().data(), sources[(sequence - 1) % sources.size()].data(), bytes);
         const auto copyEnd = Clock::now();
@@ -53,6 +59,7 @@ int main(int argc, char** argv)
         std::memcpy(region.value().data(), &sequence, sizeof(sequence));
         std::memcpy(region.value().data() + 8, &publishNs, sizeof(publishNs));
         std::memcpy(region.value().data() + 16, &copyNs, sizeof(copyNs));
+        std::memcpy(region.value().data() + 24, &startNs, sizeof(startNs));
         GraphicsImage image;
         image.pixels = builder.seal(std::move(region).value());
         image.width = width; image.height = height; image.stride = width; image.bitsPerPixel = 8;
@@ -66,7 +73,8 @@ int main(int argc, char** argv)
     while (session.stats().frames < published && Clock::now() < drainDeadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (session.stats().frames < published) return 7;
-    std::printf("DONE %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped));
+    const auto finalStats = session.stats();
+    std::printf("DONE %llu %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(finalStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(finalStats.grants - initialStats.grants));
     std::fflush(stdout);
     if (std::getchar() == EOF) return 8;
     session.goodbye();
