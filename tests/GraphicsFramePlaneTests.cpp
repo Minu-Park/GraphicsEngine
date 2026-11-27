@@ -17,6 +17,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <new>
 #include <functional>
 #include <future>
 #include <limits>
@@ -33,6 +35,23 @@
 #else
 #include <unistd.h>
 #endif
+
+namespace {
+thread_local bool countFramePlaneNew = false;
+thread_local std::size_t framePlaneNewCount = 0;
+}
+
+void* operator new(std::size_t size)
+{
+    if (countFramePlaneNew) ++framePlaneNewCount;
+    if (void* p = std::malloc(size == 0U ? 1U : size)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace GraphicsFramePlane;
 using FramePlaneTest::makeFilledImageFrame;
@@ -313,6 +332,7 @@ class GraphicsFramePlaneTests final : public QObject
 
 private slots:
     void outboxPreservesBatchAndReleaseOrder();
+    void outboxCommitReusesLinksWithoutAllocating();
     void outboxRejectsWholeInvalidBatch();
     void outboxCancelsUnstartedInstall();
     void handshakeProducerAndReaderSucceed();
@@ -334,6 +354,31 @@ private slots:
     void shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwards();
     void secondHostOnSameBrokerRefusedUntilFirstDestroyed();
 };
+
+void GraphicsFramePlaneTests::outboxCommitReusesLinksWithoutAllocating()
+{
+    Outbox box;
+    OutboundLink first, second;
+    first.bind(&box, nullptr, OutboundKind::HostInstall);
+    second.bind(&box, nullptr, OutboundKind::HostFrame);
+    OutboundBatch warmup;
+    warmup.push(first); warmup.push(second);
+    QCOMPARE(box.commit(warmup), Outbox::CommitStatus::Committed);
+    QCOMPARE(box.startNext(), &first); box.complete(first);
+    QCOMPARE(box.startNext(), &second); box.complete(second);
+
+    OutboundBatch batch;
+    batch.push(first); batch.push(second);
+    // Count only the warmed outbox commit, excluding codecs and test assertions.
+    framePlaneNewCount = 0;
+    countFramePlaneNew = true;
+    const auto status = box.commit(batch);
+    countFramePlaneNew = false;
+    QCOMPARE(framePlaneNewCount, std::size_t{0});
+    QCOMPARE(status, Outbox::CommitStatus::Committed);
+    QCOMPARE(box.startNext(), &first); box.complete(first);
+    QCOMPARE(box.startNext(), &second); box.complete(second);
+}
 
 void GraphicsFramePlaneTests::outboxPreservesBatchAndReleaseOrder()
 {
