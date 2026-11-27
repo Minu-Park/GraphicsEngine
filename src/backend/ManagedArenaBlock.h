@@ -34,9 +34,15 @@ enum class ManagedBackingKind : std::uint8_t
 
 enum class BrokerArenaEventKind : std::uint8_t
 {
-    LocalRefsReleasedWhilePinned = 1,
-    BecameIdle = 2,
-    Freed = 3
+    BecameIdle = 1,
+    Freed = 2
+};
+
+struct BrokerArenaEvent final
+{
+    std::uint64_t allocationId = 0;
+    BrokerArenaEventKind kind = BrokerArenaEventKind::Freed;
+    std::uint64_t arenaSeq = 0;
 };
 
 class BrokerArenaObserver
@@ -102,9 +108,10 @@ private:
     bool m_brokerPinned = false;
     bool m_brokerQuarantined = false;
     bool m_brokerRetired = false;
-    bool m_localRefsActive = true;
     ManagedBackingKind m_backingKind = ManagedBackingKind::Heap;
+    std::uint64_t m_brokerId = 0;
     std::uint64_t m_brokerAllocationId = 0;
+    std::uint64_t m_brokerPinEpoch = 0;
     std::uint64_t m_brokerArenaSeq = 0;
     std::weak_ptr<BrokerArenaObserver> m_brokerObserver;
 };

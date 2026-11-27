@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -33,6 +35,32 @@ GraphicsImage makeMonoImageFromSpan(
     return img;
 }
 
+GraphicsBrokerResult<GraphicsWriterGrant> grantIntoWallet(
+    GraphicsSharedBroker& broker,
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    const std::size_t bytes,
+    const std::size_t alignment,
+    GraphicsSharedCreditWallet& wallet)
+{
+    auto grantRes = broker.grantWriter(peerId, epoch, bytes, alignment);
+    if (!grantRes) return grantRes.error();
+    GraphicsWriterGrant grant = std::move(grantRes).value();
+
+    auto viewRes = broker.writableView(grant.leaseId, grant.generation, peerId, epoch);
+    if (!viewRes)
+    {
+        (void)broker.releaseLease(grant.leaseId, grant.generation, peerId, epoch);
+        return viewRes.error();
+    }
+    if (!wallet.depositCredit(grant, std::move(viewRes).value().backing))
+    {
+        (void)broker.releaseLease(grant.leaseId, grant.generation, peerId, epoch);
+        return GraphicsLeaseError::InvalidInput;
+    }
+    return grant;
+}
+
 } // namespace
 
 class GraphicsEngineSharedBrokerTests final : public QObject
@@ -43,8 +71,12 @@ private slots:
     void grantWritePublishShareReleaseRegrantHappyPath();
     void noRegrantWhileLocalFrameOrRemoteReaderOutstanding();
     void staleAndDuplicateReleasesRejectedWithoutStateChange();
+    void zeroAndWrongIdentityRejectedWithoutStateChange();
     void uncertainDisconnectQuarantineAndDeadEpochProof();
     void creditExhaustionReturnsCapacityWithoutCopy();
+    void evictionDuringGrantUnderBudgetPressureDoesNotDeadlock();
+    void newReaderLeaseOrLocalViewRePinsAfterPriorReaderRelease();
+    void concurrentLocalFrameDropVsBrokerLifecycleAndUnregister();
     void concurrentAllocateAndReleaseUnderTsan();
     void retainedFrameAndReaderViewSurviveBrokerAndEngineDestruction();
     void terminalAccountingExact();
@@ -62,37 +94,29 @@ void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyP
         kWriterPeer, writerEpoch, producer, {{256U, 64U, 1U}}).hasValue());
     QVERIFY(broker.registerReaderPeer(kReaderPeer1, readerEpoch).hasValue());
 
-    // Explicit install -> Granted -> Published -> Shared -> Idle -> Granted (regrant).
-    auto installedRes = broker.installBacking(kWriterPeer, writerEpoch, 256U, 64U);
-    QVERIFY(installedRes.hasValue());
-    const GraphicsAllocationId allocId = installedRes.value();
-    QCOMPARE(broker.backingState(allocId).value(), GraphicsBackingState::Installed);
+    // Grant -> Published -> Shared -> Idle -> Granted (regrant).
+    auto grant1Res = broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U);
+    QVERIFY(grant1Res.hasValue());
+    const GraphicsWriterGrant grant1 = grant1Res.value();
+    const GraphicsAllocationId allocId = grant1.allocationId;
+    QCOMPARE(grant1.generation, std::uint32_t{1U});
+    QCOMPARE(grant1.needsInstall, true);
+    QCOMPARE(broker.backingState(allocId).value(), GraphicsBackingState::Granted);
     QCOMPARE(broker.backingGeneration(allocId).value(), std::uint32_t{1U});
     QCOMPARE(broker.totalGrantedCredits(), std::size_t{1U});
     QCOMPARE(engine.stats().grantedCredits, std::size_t{1U});
 
-    auto grant1Res = broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U);
-    QVERIFY(grant1Res.hasValue());
-    const GraphicsWriterGrant grant1 = grant1Res.value();
-    QCOMPARE(grant1.allocationId, allocId);
-    QCOMPARE(grant1.generation, std::uint32_t{1U});
-    QCOMPARE(grant1.needsInstall, false); // Already installed explicitly above.
-    QCOMPARE(broker.backingState(allocId).value(), GraphicsBackingState::Granted);
-
-    // Writable descriptor is borrowable by the installed writer peer only.
-    auto writableDescRes = broker.borrowWritableDescriptor(allocId, kWriterPeer, writerEpoch);
-    QVERIFY(writableDescRes.hasValue());
-    QVERIFY(writableDescRes.value().valid());
-    QCOMPARE(broker.borrowWritableDescriptor(allocId, kReaderPeer1, readerEpoch).error(),
+    // Writable access enforces lease identity and exposes the underlying writable descriptor.
+    QCOMPARE(broker.writableView(grant1.leaseId, grant1.generation, kReaderPeer1, readerEpoch).error(),
              GraphicsLeaseError::WrongPeer);
-
-    // Write payload while Granted; header generation word must be 0 before publish.
     {
-        auto viewRes = broker.writableView(grant1.leaseId, grant1.generation);
+        auto viewRes = broker.writableView(grant1.leaseId, grant1.generation, kWriterPeer, writerEpoch);
         QVERIFY(viewRes.hasValue());
         auto view = std::move(viewRes).value();
         const auto* shared = dynamic_cast<const GraphicsSharedAllocation*>(view.backing.get());
         QVERIFY(shared != nullptr);
+        QVERIFY(shared->sharedRegion() != nullptr);
+        QVERIFY(shared->sharedRegion()->descriptor().valid());
         QCOMPARE(shared->loadPublishedGeneration(), std::uint32_t{0U});
         std::memset(view.data, 0x2A, view.size);
     }
@@ -149,7 +173,7 @@ void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyP
     QCOMPARE(broker.backingState(allocId).value(), GraphicsBackingState::Granted);
 
     {
-        auto viewRes = broker.writableView(grant2.leaseId, 2U);
+        auto viewRes = broker.writableView(grant2.leaseId, 2U, kWriterPeer, writerEpoch);
         QVERIFY(viewRes.hasValue());
         const auto* shared = dynamic_cast<const GraphicsSharedAllocation*>(viewRes.value().backing.get());
         QVERIFY(shared != nullptr);
@@ -188,10 +212,10 @@ void GraphicsEngineSharedBrokerTests::noRegrantWhileLocalFrameOrRemoteReaderOuts
 
     const GraphicsWriterGrant grant1 = broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U).value();
     {
-        auto view = broker.writableView(grant1.leaseId, 1U).value();
+        auto view = broker.writableView(grant1.leaseId, 1U, kWriterPeer, writerEpoch).value();
         std::memset(view.data, 0x77, view.size);
     }
-    QVERIFY(broker.publish(grant1.leaseId, 1U).hasValue());
+    QVERIFY(broker.publish(grant1.leaseId, 1U, kWriterPeer, writerEpoch).hasValue());
 
     // Create a local reader GraphicsFrame AND two remote reader leases.
     GraphicsFrame localReaderFrame;
@@ -298,6 +322,61 @@ void GraphicsEngineSharedBrokerTests::staleAndDuplicateReleasesRejectedWithoutSt
     QCOMPARE(broker.backingState(grant1.allocationId).value(), GraphicsBackingState::Idle);
 }
 
+void GraphicsEngineSharedBrokerTests::zeroAndWrongIdentityRejectedWithoutStateChange()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"identity-guard", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    const GraphicsConnectionEpoch writerEpoch = 3101U;
+    const GraphicsConnectionEpoch readerEpoch = 4101U;
+    QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, readerEpoch).hasValue());
+
+    const GraphicsWriterGrant grant = broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U).value();
+
+    // Zero lease/gen/peer/epoch on writableView and publish must fail with InvalidInput.
+    QCOMPARE(broker.writableView(0U, 1U, kWriterPeer, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.writableView(grant.leaseId, 0U, kWriterPeer, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.writableView(grant.leaseId, 1U, 0U, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.writableView(grant.leaseId, 1U, kWriterPeer, 0U).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.writableView(grant.leaseId, 1U, kReaderPeer1, writerEpoch).error(), GraphicsLeaseError::WrongPeer);
+    QCOMPARE(broker.writableView(grant.leaseId, 1U, kWriterPeer, readerEpoch).error(), GraphicsLeaseError::WrongEpoch);
+
+    QCOMPARE(broker.publish(0U, 1U, kWriterPeer, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.publish(grant.leaseId, 0U, kWriterPeer, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.publish(grant.leaseId, 1U, 0U, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.publish(grant.leaseId, 1U, kWriterPeer, 0U).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.publish(grant.leaseId, 1U, kReaderPeer1, writerEpoch).error(), GraphicsLeaseError::WrongPeer);
+    QCOMPARE(broker.publish(grant.leaseId, 1U, kWriterPeer, readerEpoch).error(), GraphicsLeaseError::WrongEpoch);
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Granted);
+
+    // Zero identity on releaseLease of an active Writer lease must fail with InvalidInput.
+    QCOMPARE(broker.releaseLease(0U, 1U, kWriterPeer, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.releaseLease(grant.leaseId, 0U, kWriterPeer, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.releaseLease(grant.leaseId, 1U, 0U, writerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.releaseLease(grant.leaseId, 1U, kWriterPeer, 0U).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.releaseLease(grant.leaseId, 1U, kReaderPeer1, writerEpoch).error(), GraphicsLeaseError::WrongPeer);
+    QCOMPARE(broker.releaseLease(grant.leaseId, 1U, kWriterPeer, readerEpoch).error(), GraphicsLeaseError::WrongEpoch);
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Granted);
+
+    QVERIFY(broker.publish(grant.leaseId, 1U, kWriterPeer, writerEpoch).hasValue());
+    const GraphicsReaderLease reader = broker.share(grant.allocationId, 1U, kReaderPeer1, readerEpoch).value();
+
+    // Zero or wrong peer/epoch on releaseLease of a Reader lease must fail without changing state.
+    QCOMPARE(broker.releaseLease(0U, 1U, kReaderPeer1, readerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.releaseLease(reader.leaseId, 0U, kReaderPeer1, readerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.releaseLease(reader.leaseId, 1U, 0U, readerEpoch).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.releaseLease(reader.leaseId, 1U, kReaderPeer1, 0U).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.releaseLease(reader.leaseId, 1U, kWriterPeer, readerEpoch).error(), GraphicsLeaseError::WrongPeer);
+    QCOMPARE(broker.releaseLease(reader.leaseId, 1U, kReaderPeer1, writerEpoch).error(), GraphicsLeaseError::WrongEpoch);
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Shared);
+    QCOMPARE(broker.activeLeaseCount(grant.allocationId), std::size_t{1U});
+
+    QVERIFY(broker.releaseLease(reader.leaseId, 1U, kReaderPeer1, readerEpoch).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
+}
+
 void GraphicsEngineSharedBrokerTests::uncertainDisconnectQuarantineAndDeadEpochProof()
 {
     GraphicsEngine engine({1024U});
@@ -314,10 +393,10 @@ void GraphicsEngineSharedBrokerTests::uncertainDisconnectQuarantineAndDeadEpochP
     // Backing B: Published + Shared with readerEpoch1 AND held by a local GraphicsFrame.
     const GraphicsWriterGrant grantB = broker.grantWriter(kWriterPeer, writerEpoch1, 256U, 64U).value();
     {
-        auto view = broker.writableView(grantB.leaseId, 1U).value();
+        auto view = broker.writableView(grantB.leaseId, 1U, kWriterPeer, writerEpoch1).value();
         std::memset(view.data, 0x33, view.size);
     }
-    QVERIFY(broker.publish(grantB.leaseId, 1U).hasValue());
+    QVERIFY(broker.publish(grantB.leaseId, 1U, kWriterPeer, writerEpoch1).hasValue());
     const GraphicsReaderLease readerB = broker.share(grantB.allocationId, 1U, kReaderPeer1, readerEpoch1).value();
 
     GraphicsFrame localFrameB;
@@ -426,9 +505,9 @@ void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy
     }
 
     // Pre-grant 2 credits for the 256-byte class; 3rd grant hits slotCount=2 -> Capacity.
-    QVERIFY(broker.deliverWriterCredit(kWriterPeer, writerEpoch, 256U, 64U, wallet).hasValue());
-    QVERIFY(broker.deliverWriterCredit(kWriterPeer, writerEpoch, 256U, 64U, wallet).hasValue());
-    QCOMPARE(broker.deliverWriterCredit(kWriterPeer, writerEpoch, 256U, 64U, wallet).error(),
+    QVERIFY(grantIntoWallet(broker, kWriterPeer, writerEpoch, 256U, 64U, wallet).hasValue());
+    QVERIFY(grantIntoWallet(broker, kWriterPeer, writerEpoch, 256U, 64U, wallet).hasValue());
+    QCOMPARE(grantIntoWallet(broker, kWriterPeer, writerEpoch, 256U, 64U, wallet).error(),
              GraphicsLeaseError::Capacity);
     QCOMPARE(wallet.availableCreditsFor(256U, 64U), std::size_t{2U});
     QCOMPARE(engine.stats().grantedCredits, std::size_t{2U});
@@ -477,20 +556,292 @@ void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy
 
     // Even after frame1 drops, reader1 still holds sub1.allocationId -> credit cannot be re-issued yet.
     frame1 = {};
-    QCOMPARE(broker.deliverWriterCredit(kWriterPeer, writerEpoch, 256U, 64U, wallet).error(),
+    QCOMPARE(grantIntoWallet(broker, kWriterPeer, writerEpoch, 256U, 64U, wallet).error(),
              GraphicsLeaseError::Capacity);
 
     // Once reader1 releases with proof, last-owner proof exists -> credit re-issued at gen 2.
     QVERIFY(broker.releaseLease(reader1.leaseId, reader1.generation, kReaderPeer1, readerEpoch).hasValue());
-    auto reissued = broker.deliverWriterCredit(kWriterPeer, writerEpoch, 256U, 64U, wallet);
+    auto reissued = grantIntoWallet(broker, kWriterPeer, writerEpoch, 256U, 64U, wallet);
     QVERIFY(reissued.hasValue());
     QCOMPARE(reissued.value().allocationId, sub1.allocationId);
     QCOMPARE(reissued.value().generation, std::uint32_t{2U});
     QCOMPARE(reissued.value().needsInstall, false);
     QCOMPARE(wallet.availableCreditsFor(256U, 64U), std::size_t{1U});
 
+    // Sharing and releasing sub2 after dropping frame2 returns sub2 to Idle.
+    const GraphicsReaderLease reader2 = broker.share(
+        sub2.allocationId, sub2.generation, kReaderPeer1, readerEpoch).value();
     frame2 = {};
-    QVERIFY(broker.releasePublished(sub2.allocationId, sub2.generation).hasValue());
+    QVERIFY(broker.releaseLease(reader2.leaseId, reader2.generation, kReaderPeer1, readerEpoch).hasValue());
+    QCOMPARE(broker.backingState(sub2.allocationId).value(), GraphicsBackingState::Idle);
+}
+
+void GraphicsEngineSharedBrokerTests::evictionDuringGrantUnderBudgetPressureDoesNotDeadlock()
+{
+    auto future = std::async(std::launch::async, []() -> bool {
+        GraphicsEngine engine({512U});
+        auto p1 = engine.registerProducer({"evict-p1", 0U, 512U}).value();
+        auto p2 = engine.registerProducer({"evict-p2", 0U, 512U}).value();
+        GraphicsSharedBroker broker(engine);
+
+        const GraphicsConnectionEpoch w1Epoch = 8101U;
+        const GraphicsConnectionEpoch w2Epoch = 8102U;
+        const GraphicsConnectionEpoch rEpoch = 8201U;
+        if (!broker.registerPeer(1U, w1Epoch, p1, {{256U, 64U, 2U}}).hasValue()) return false;
+        if (!broker.registerPeer(2U, w2Epoch, p2, {{512U, 64U, 1U}}).hasValue()) return false;
+        if (!broker.registerReaderPeer(3U, rEpoch).hasValue()) return false;
+
+        // Allocate two 256-byte backings on p1 and release both to Idle (fills 512-byte budget).
+        const auto g1 = broker.grantWriter(1U, w1Epoch, 256U, 64U).value();
+        const auto g2 = broker.grantWriter(1U, w1Epoch, 256U, 64U).value();
+        if (!broker.publish(g1.leaseId, 1U, 1U, w1Epoch).hasValue()) return false;
+        if (!broker.publish(g2.leaseId, 1U, 1U, w1Epoch).hasValue()) return false;
+        const auto r1 = broker.share(g1.allocationId, 1U, 3U, rEpoch).value();
+        const auto r2 = broker.share(g2.allocationId, 1U, 3U, rEpoch).value();
+        if (!broker.releaseLease(r1.leaseId, 1U, 3U, rEpoch).hasValue()) return false;
+        if (!broker.releaseLease(r2.leaseId, 1U, 3U, rEpoch).hasValue()) return false;
+        if (engine.stats().idleBytes != 512U) return false;
+
+        // Granting 512 bytes on p2 forces ensureCapacityLocked to evict both idle broker backings.
+        auto g3 = broker.grantWriter(2U, w2Epoch, 512U, 64U);
+        if (!g3.hasValue()) return false;
+        if (broker.backingState(g1.allocationId).error() != GraphicsLeaseError::UnknownBacking) return false;
+        if (broker.backingState(g2.allocationId).error() != GraphicsLeaseError::UnknownBacking) return false;
+        if (engine.stats().idleBytes != 0U || engine.stats().writableBytes != 512U) return false;
+        return true;
+    });
+
+    QCOMPARE(future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    QVERIFY(future.get());
+}
+
+void GraphicsEngineSharedBrokerTests::newReaderLeaseOrLocalViewRePinsAfterPriorReaderRelease()
+{
+    // Subcase A: share() gives reader B a lease after reader A released while local frame is alive.
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"f2-share", 0U, 4096U}).value();
+        GraphicsSharedBroker broker(engine);
+
+        const GraphicsConnectionEpoch wEpoch = 8301U;
+        const GraphicsConnectionEpoch rAEpoch = 8401U;
+        const GraphicsConnectionEpoch rBEpoch = 8402U;
+        QVERIFY(broker.registerPeer(kWriterPeer, wEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+
+        GraphicsSharedCreditWallet wallet(
+            kWriterPeer, wEpoch, producer.context().domainId(), {{256U, 64U, 1U}});
+        const auto grant = grantIntoWallet(broker, kWriterPeer, wEpoch, 256U, 64U, wallet).value();
+
+        GraphicsFrame localFrame;
+        GraphicsSubmittedLease sub;
+        {
+            GraphicsFrameBuilder fb(wallet.context());
+            auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
+            std::fill(reg.begin(), reg.end(), std::uint8_t{0x42U});
+            fb.addImage("f2", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
+            localFrame = std::move(fb).publish().value();
+            sub = wallet.takeSubmittedLeases(localFrame)[0];
+        }
+        QVERIFY(broker.publish(sub.leaseId, 1U, kWriterPeer, wEpoch).hasValue());
+
+        // 1. Reader A shares then releases while localFrame stays alive -> pin drops, state stays Shared.
+        const auto readerA = broker.share(sub.allocationId, 1U, kReaderPeer1, rAEpoch).value();
+        QVERIFY(broker.releaseLease(readerA.leaseId, 1U, kReaderPeer1, rAEpoch).hasValue());
+        QCOMPARE(broker.backingState(sub.allocationId).value(), GraphicsBackingState::Shared);
+
+        // 2. share() gives reader B a lease -> must re-pin the arena block.
+        const auto readerB = broker.share(sub.allocationId, 1U, kReaderPeer2, rBEpoch).value();
+        auto roDescB = broker.exportReadOnlyDescriptor(sub.allocationId, 1U).value();
+        auto openedB = GraphicsSharedAllocation::openReadOnly(
+            std::move(roDescB), readerB.mappedBytes, readerB.payloadOffset,
+            readerB.payloadCapacity, readerB.alignment, 1U).value();
+
+        // 3. Last local ref drops -> block MUST stay Shared (not Idle) while B's lease is live.
+        localFrame = {};
+        QCOMPARE(broker.backingState(sub.allocationId).value(), GraphicsBackingState::Shared);
+        QCOMPARE(broker.backingGeneration(sub.allocationId).value(), std::uint32_t{1U});
+
+        // 4. Regrant must be impossible while B's lease is live; B's bytes remain unchanged.
+        QCOMPARE(broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U).error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(openedB->base()[0], std::byte{0x42});
+        QCOMPARE(openedB->base()[255], std::byte{0x42});
+        openedB = {};
+
+        // 5. Only after B releases does the backing return to Idle and allow regrant.
+        QVERIFY(broker.releaseLease(readerB.leaseId, 1U, kReaderPeer2, rBEpoch).hasValue());
+        QCOMPARE(broker.backingState(sub.allocationId).value(), GraphicsBackingState::Idle);
+        auto regrant = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U);
+        QVERIFY(regrant.hasValue());
+        QCOMPARE(regrant.value().allocationId, sub.allocationId);
+        QCOMPARE(regrant.value().generation, std::uint32_t{2U});
+    }
+
+    // Subcase B: createLocalReaderView() re-pins after reader A released while local frame is alive.
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"f2-localview", 0U, 4096U}).value();
+        GraphicsSharedBroker broker(engine);
+
+        const GraphicsConnectionEpoch wEpoch = 8501U;
+        const GraphicsConnectionEpoch rAEpoch = 8601U;
+        QVERIFY(broker.registerPeer(kWriterPeer, wEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+
+        GraphicsSharedCreditWallet wallet(
+            kWriterPeer, wEpoch, producer.context().domainId(), {{256U, 64U, 1U}});
+        (void)grantIntoWallet(broker, kWriterPeer, wEpoch, 256U, 64U, wallet).value();
+
+        GraphicsFrame localFrame;
+        GraphicsSubmittedLease sub;
+        {
+            GraphicsFrameBuilder fb(wallet.context());
+            auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
+            std::fill(reg.begin(), reg.end(), std::uint8_t{0x61U});
+            fb.addImage("f2v", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
+            localFrame = std::move(fb).publish().value();
+            sub = wallet.takeSubmittedLeases(localFrame)[0];
+        }
+        QVERIFY(broker.publish(sub.leaseId, 1U, kWriterPeer, wEpoch).hasValue());
+
+        const auto readerA = broker.share(sub.allocationId, 1U, kReaderPeer1, rAEpoch).value();
+        QVERIFY(broker.releaseLease(readerA.leaseId, 1U, kReaderPeer1, rAEpoch).hasValue());
+        QCOMPARE(broker.backingState(sub.allocationId).value(), GraphicsBackingState::Shared);
+
+        // createLocalReaderView() must re-pin the arena block.
+        GraphicsAllocationRef localRoView = broker.createLocalReaderView(sub.allocationId, 1U).value();
+        localFrame = {};
+
+        QCOMPARE(broker.backingState(sub.allocationId).value(), GraphicsBackingState::Shared);
+        QCOMPARE(broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U).error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(localRoView->base()[0], std::byte{0x61});
+        QCOMPARE(localRoView->base()[255], std::byte{0x61});
+
+        localRoView = {};
+        QCOMPARE(broker.backingState(sub.allocationId).value(), GraphicsBackingState::Idle);
+        auto regrant = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U);
+        QVERIFY(regrant.hasValue());
+        QCOMPARE(regrant.value().generation, std::uint32_t{2U});
+    }
+}
+
+void GraphicsEngineSharedBrokerTests::concurrentLocalFrameDropVsBrokerLifecycleAndUnregister()
+{
+    // 1. 1000 iterations racing last local GraphicsFrame drop vs releaseLease / quarantine / dead-epoch proof.
+    {
+        GraphicsEngine engine({64U * 1024U});
+        auto producer = engine.registerProducer({"f3-race", 0U, 64U * 1024U}).value();
+        GraphicsSharedBroker broker(engine);
+
+        const GraphicsConnectionEpoch wEpoch = 8701U;
+        QVERIFY(broker.registerPeer(kWriterPeer, wEpoch, producer, {{256U, 64U, 4U}}).hasValue());
+        GraphicsSharedCreditWallet wallet(
+            kWriterPeer, wEpoch, producer.context().domainId(), {{256U, 64U, 4U}});
+
+        for (int iter = 0; iter < 1000; ++iter)
+        {
+            const auto grantRes = grantIntoWallet(broker, kWriterPeer, wEpoch, 256U, 64U, wallet);
+            QVERIFY(grantRes.hasValue());
+
+            GraphicsFrame localFrame;
+            GraphicsSubmittedLease sub;
+            {
+                GraphicsFrameBuilder fb(wallet.context());
+                auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
+                std::fill(reg.begin(), reg.end(), static_cast<std::uint8_t>(iter & 0xFF));
+                fb.addImage("race", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
+                localFrame = std::move(fb).publish().value();
+                sub = wallet.takeSubmittedLeases(localFrame)[0];
+            }
+            QVERIFY(broker.publish(sub.leaseId, sub.generation, kWriterPeer, wEpoch).hasValue());
+
+            const GraphicsConnectionEpoch rEpoch = 880000ULL + static_cast<std::uint64_t>(iter);
+            const auto reader = broker.share(sub.allocationId, sub.generation, kReaderPeer1, rEpoch).value();
+
+            std::atomic<bool> go{false};
+            std::thread dropThread([&] {
+                while (!go.load(std::memory_order_acquire)) {}
+                localFrame = {};
+            });
+            std::thread brokerThread([&] {
+                while (!go.load(std::memory_order_acquire)) {}
+                if ((iter % 3) == 0)
+                {
+                    (void)broker.markEpochDisconnectedUncertain(kReaderPeer1, rEpoch);
+                    const GraphicsDeadEpochProof proof{
+                        GraphicsEpochDeathReason::ProcessExited, 9001U, 0, true};
+                    (void)broker.declareEpochDead(kReaderPeer1, rEpoch, proof);
+                }
+                else
+                {
+                    (void)broker.releaseLease(reader.leaseId, reader.generation, kReaderPeer1, rEpoch);
+                }
+            });
+
+            go.store(true, std::memory_order_release);
+            dropThread.join();
+            brokerThread.join();
+        }
+
+        broker.shutdown();
+        QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
+        QCOMPARE(engine.stats().mappedRegions, std::size_t{0U});
+    }
+
+    // 2. Producer unregistration with a backing still recorded, racing local frame drop vs releaseLease.
+    {
+        GraphicsEngine engine({8192U});
+        GraphicsSharedBroker broker(engine);
+        auto producer = engine.registerProducer({"f3-unreg", 0U, 8192U}).value();
+
+        const GraphicsConnectionEpoch wEpoch = 8901U;
+        const GraphicsConnectionEpoch rEpoch = 8902U;
+        QVERIFY(broker.registerPeer(kWriterPeer, wEpoch, producer, {{256U, 64U, 2U}}).hasValue());
+
+        GraphicsSharedCreditWallet wallet(
+            kWriterPeer, wEpoch, producer.context().domainId(), {{256U, 64U, 2U}});
+        (void)grantIntoWallet(broker, kWriterPeer, wEpoch, 256U, 64U, wallet).value();
+
+        GraphicsFrame localFrame;
+        GraphicsSubmittedLease sub;
+        {
+            GraphicsFrameBuilder fb(wallet.context());
+            auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
+            std::fill(reg.begin(), reg.end(), std::uint8_t{0x3CU});
+            fb.addImage("unreg", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
+            localFrame = std::move(fb).publish().value();
+            sub = wallet.takeSubmittedLeases(localFrame)[0];
+        }
+        QVERIFY(broker.publish(sub.leaseId, sub.generation, kWriterPeer, wEpoch).hasValue());
+        const auto reader = broker.share(sub.allocationId, sub.generation, kReaderPeer1, rEpoch).value();
+
+        // Also create a second Idle backing owned by this producer before unregistering.
+        const auto gIdle = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U).value();
+        QVERIFY(broker.publish(gIdle.leaseId, 1U, kWriterPeer, wEpoch).hasValue());
+        const auto rIdle = broker.share(gIdle.allocationId, 1U, kReaderPeer1, rEpoch).value();
+        QVERIFY(broker.releaseLease(rIdle.leaseId, 1U, kReaderPeer1, rEpoch).hasValue());
+        QCOMPARE(broker.backingState(gIdle.allocationId).value(), GraphicsBackingState::Idle);
+
+        // Unregister producer while gIdle is Idle and sub is Shared + held by localFrame.
+        producer = {};
+        QCOMPARE(broker.backingState(gIdle.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+        QCOMPARE(broker.backingState(sub.allocationId).value(), GraphicsBackingState::Shared);
+
+        std::atomic<bool> go{false};
+        std::thread dropThread([&] {
+            while (!go.load(std::memory_order_acquire)) {}
+            localFrame = {};
+        });
+        std::thread releaseThread([&] {
+            while (!go.load(std::memory_order_acquire)) {}
+            (void)broker.releaseLease(reader.leaseId, reader.generation, kReaderPeer1, rEpoch);
+        });
+        go.store(true, std::memory_order_release);
+        dropThread.join();
+        releaseThread.join();
+
+        QCOMPARE(broker.backingState(sub.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+        QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
+        QCOMPARE(engine.stats().mappedRegions, std::size_t{0U});
+    }
 }
 
 void GraphicsEngineSharedBrokerTests::concurrentAllocateAndReleaseUnderTsan()
@@ -519,12 +870,10 @@ void GraphicsEngineSharedBrokerTests::concurrentAllocateAndReleaseUnderTsan()
             const GraphicsWriterGrant grant = grantRes.value();
 
             {
-                auto allocRes = broker.acquireWritableAllocation(grant.leaseId, grant.generation);
-                if (allocRes)
+                auto viewRes = broker.writableView(grant.leaseId, grant.generation, wPeer, wEpoch);
+                if (viewRes)
                 {
-                    GraphicsFrameBuilder fb(wPeer == 1U ? p1.context() : p2.context());
-                    auto* ptr = const_cast<std::byte*>(allocRes.value()->base());
-                    std::memset(ptr, static_cast<int>(seed + iter), 512U);
+                    std::memset(viewRes.value().data, static_cast<int>(seed + iter), viewRes.value().size);
                 }
             }
 
@@ -574,7 +923,7 @@ void GraphicsEngineSharedBrokerTests::concurrentAllocateAndReleaseUnderTsan()
         std::thread feeder([&] {
             for (int i = 0; i < 40; ++i)
             {
-                (void)broker.deliverWriterCredit(5U, wEpoch3, 256U, 64U, wallet);
+                (void)grantIntoWallet(broker, 5U, wEpoch3, 256U, 64U, wallet);
                 std::this_thread::yield();
             }
         });
@@ -638,8 +987,8 @@ void GraphicsEngineSharedBrokerTests::retainedFrameAndReaderViewSurviveBrokerAnd
 
                 GraphicsSharedCreditWallet wallet(
                     kWriterPeer, 10U, producer.context().domainId(), {{256U, 64U, 1U}});
-                const GraphicsWriterGrant grant = broker.deliverWriterCredit(
-                    kWriterPeer, 10U, 256U, 64U, wallet).value();
+                const GraphicsWriterGrant grant = grantIntoWallet(
+                    broker, kWriterPeer, 10U, 256U, 64U, wallet).value();
                 {
                     GraphicsFrameBuilder wb(wallet.context());
                     auto reg = wb.reserve<std::uint8_t>(256U, 64U).value();
@@ -648,7 +997,7 @@ void GraphicsEngineSharedBrokerTests::retainedFrameAndReaderViewSurviveBrokerAnd
                     retainedWriterFrame = std::move(wb).publish().value();
                     (void)wallet.takeSubmittedLeases(retainedWriterFrame);
                 }
-                QVERIFY(broker.publish(grant.leaseId, 1U).hasValue());
+                QVERIFY(broker.publish(grant.leaseId, 1U, kWriterPeer, 10U).hasValue());
 
                 auto localRo = broker.createLocalReaderView(grant.allocationId, 1U).value();
                 auto roImported = GraphicsSharedAllocation::importReadOnlyBytes(localRo, 0U, 256U, 64U).value();
@@ -699,10 +1048,10 @@ void GraphicsEngineSharedBrokerTests::retainedFrameAndReaderViewSurviveBrokerAnd
             // Backing 2: Published with retained reader frame + remote opened view.
             const GraphicsWriterGrant g2 = broker->grantWriter(kWriterPeer, 20U, 256U, 64U).value();
             {
-                auto view = broker->writableView(g2.leaseId, 1U).value();
+                auto view = broker->writableView(g2.leaseId, 1U, kWriterPeer, 20U).value();
                 std::memset(view.data, 0x6E, 256U);
             }
-            QVERIFY(broker->publish(g2.leaseId, 1U).hasValue());
+            QVERIFY(broker->publish(g2.leaseId, 1U, kWriterPeer, 20U).hasValue());
             auto localRo = broker->createLocalReaderView(g2.allocationId, 1U).value();
             auto roImported = GraphicsSharedAllocation::importReadOnlyBytes(localRo, 0U, 256U, 64U).value();
             GraphicsFrameBuilder rb;
@@ -750,7 +1099,7 @@ void GraphicsEngineSharedBrokerTests::terminalAccountingExact()
             QCOMPARE(s.grantedCredits, std::size_t{1U});
         }
 
-        QVERIFY(broker.publish(g1.leaseId, 1U).hasValue());
+        QVERIFY(broker.publish(g1.leaseId, 1U, kWriterPeer, 100U).hasValue());
         {
             const auto s = engine.stats();
             QCOMPARE(s.writableBytes, std::size_t{0U});

@@ -7,8 +7,8 @@
  * GraphicsSharedBroker is the sole grant authority for GraphicsSharedAllocation
  * backings owned through GraphicsEngine's ManagedArena. It manages size/alignment
  * credit classes, explicit Writer/Reader leases, per-backing state transitions
- * (Installed -> Granted -> Published -> Shared -> Idle | Retiring -> Freed),
- * generation sealing/verification, and quarantine on uncertain disconnect.
+ * (Granted -> Published -> Shared -> Idle | Retiring -> Freed), generation
+ * sealing/verification, and quarantine on uncertain disconnect.
  */
 
 #include "GraphicsEngineBackendExport.h"
@@ -41,13 +41,12 @@ enum class GraphicsLeaseRole : std::uint8_t
 
 enum class GraphicsBackingState : std::uint8_t
 {
-    Installed = 1,
-    Granted = 2,
-    Published = 3,
-    Shared = 4,
-    Idle = 5,
-    Retiring = 6,
-    Freed = 7
+    Granted = 1,
+    Published = 2,
+    Shared = 3,
+    Idle = 4,
+    Retiring = 5,
+    Freed = 6
 };
 
 enum class GraphicsLeaseError : std::uint8_t
@@ -118,6 +117,13 @@ enum class GraphicsEpochDeathReason : std::uint8_t
     ExplicitPeerShutdownProof = 3
 };
 
+/**
+ * Caller-asserted proof that a disconnected epoch's peer process has terminated.
+ *
+ * At P3d (before the P3e IPC supervisor), the caller (the P3e supervisor) is
+ * responsible for the truth of `verified` and `osProcessId`; the broker checks
+ * only the structural shape via `isValid()`.
+ */
 struct GraphicsDeadEpochProof
 {
     GraphicsEpochDeathReason reason = GraphicsEpochDeathReason::ProcessExited;
@@ -251,59 +257,27 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch);
 
-    [[nodiscard]] GraphicsBrokerResult<GraphicsAllocationId> installBacking(
-        GraphicsPeerId peerId,
-        GraphicsConnectionEpoch epoch,
-        std::size_t requestedBytes,
-        std::size_t alignment = alignof(std::max_align_t));
-
     [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> grantWriter(
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch,
         std::size_t requestedBytes,
-        std::size_t alignment = alignof(std::max_align_t));
-
-    [[nodiscard]] GraphicsBrokerResult<std::size_t> grantWriterCredits(
-        GraphicsPeerId peerId,
-        GraphicsConnectionEpoch epoch,
-        std::size_t requestedBytes,
-        std::size_t alignment,
-        std::size_t maxToGrant,
-        std::vector<GraphicsWriterGrant>& outGrants);
-
-    [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> deliverWriterCredit(
-        GraphicsPeerId peerId,
-        GraphicsConnectionEpoch epoch,
-        std::size_t requestedBytes,
-        std::size_t alignment,
-        GraphicsSharedCreditWallet& wallet);
-
-    [[nodiscard]] GraphicsBrokerResult<Ipc::RegionDescriptor> borrowWritableDescriptor(
-        GraphicsAllocationId allocationId,
-        GraphicsPeerId peerId,
-        GraphicsConnectionEpoch epoch) const;
-
-    [[nodiscard]] GraphicsBrokerResult<Ipc::RegionDescriptor> exportReadOnlyDescriptor(
-        GraphicsAllocationId allocationId,
-        std::uint32_t expectedGeneration) const;
+        std::size_t alignment);
 
     [[nodiscard]] GraphicsBrokerResult<GraphicsWritableView> writableView(
         GraphicsLeaseId writerLeaseId,
-        std::uint32_t expectedGeneration);
-
-    [[nodiscard]] GraphicsBrokerResult<GraphicsAllocationRef> acquireWritableAllocation(
-        GraphicsLeaseId writerLeaseId,
-        std::uint32_t expectedGeneration);
+        std::uint32_t expectedGeneration,
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch);
 
     [[nodiscard]] GraphicsBrokerResult<void> publish(
         GraphicsLeaseId writerLeaseId,
         std::uint32_t generation,
-        GraphicsPeerId peerId = 0,
-        GraphicsConnectionEpoch epoch = 0);
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch);
 
-    [[nodiscard]] GraphicsBrokerResult<void> releasePublished(
+    [[nodiscard]] GraphicsBrokerResult<Ipc::RegionDescriptor> exportReadOnlyDescriptor(
         GraphicsAllocationId allocationId,
-        std::uint32_t expectedGeneration);
+        std::uint32_t expectedGeneration) const;
 
     [[nodiscard]] GraphicsBrokerResult<GraphicsReaderLease> share(
         GraphicsAllocationId allocationId,
@@ -318,8 +292,8 @@ public:
     [[nodiscard]] GraphicsBrokerResult<void> releaseLease(
         GraphicsLeaseId leaseId,
         std::uint32_t expectedGeneration,
-        GraphicsPeerId peerId = 0,
-        GraphicsConnectionEpoch epoch = 0);
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch);
 
     [[nodiscard]] GraphicsBrokerResult<void> markEpochDisconnectedUncertain(
         GraphicsPeerId peerId,

@@ -27,6 +27,7 @@
 #include <limits>
 #include <memory>
 #include <thread>
+#include <vector>
 
 class GraphicsEngine;
 class GraphicsProducer;
@@ -46,9 +47,23 @@ enum class BrokerPinOutcome : std::uint8_t
 
 struct BrokerAllocateResult final
 {
-    GraphicsSharedAllocation* block = nullptr;
     GraphicsAllocationRef allocationRef;
     std::uint64_t arenaSeq = 0;
+    std::vector<BrokerArenaEvent> events;
+};
+
+struct BrokerPinRetainResult final
+{
+    bool retained = false;
+    GraphicsAllocationRef allocationRef;
+    std::uint64_t arenaSeq = 0;
+};
+
+struct BrokerPinResult final
+{
+    BrokerPinOutcome outcome = BrokerPinOutcome::Retained;
+    std::uint64_t arenaSeq = 0;
+    std::vector<BrokerArenaEvent> events;
 };
 
 /** Backend-private seam for broker and internal tests; not part of the installed Engine SDK. */
@@ -66,32 +81,46 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
     [[nodiscard]] static std::weak_ptr<ManagedArena> arenaOf(const GraphicsProducer& producer) noexcept;
     [[nodiscard]] static std::uint64_t producerIdOf(const GraphicsProducer& producer) noexcept;
     [[nodiscard]] static std::uint64_t domainIdOf(const std::shared_ptr<ManagedArena>& arena) noexcept;
+    [[nodiscard]] static std::uint64_t registerBroker(const std::shared_ptr<ManagedArena>& arena) noexcept;
 
     [[nodiscard]] static GraphicsResult<BrokerAllocateResult> brokerAllocateShared(
         const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
         std::uint64_t producerId,
         std::size_t bytes,
         std::size_t alignment,
         std::uint64_t allocationId,
-        std::weak_ptr<BrokerArenaObserver> observer,
-        bool retainLocalRef) noexcept;
+        std::uint64_t pinEpoch,
+        std::weak_ptr<BrokerArenaObserver> observer) noexcept;
 
     [[nodiscard]] static GraphicsResult<BrokerAllocateResult> brokerRegrantIdle(
         const std::shared_ptr<ManagedArena>& arena,
-        GraphicsSharedAllocation* block,
-        bool retainLocalRef) noexcept;
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint64_t pinEpoch) noexcept;
 
-    [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> brokerAcquireWritableRef(
+    [[nodiscard]] static BrokerPinRetainResult brokerPinAndRetain(
         const std::shared_ptr<ManagedArena>& arena,
-        GraphicsSharedAllocation* block) noexcept;
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint32_t expectedGeneration,
+        std::uint64_t pinEpoch) noexcept;
 
-    [[nodiscard]] static BrokerPinOutcome brokerUpdatePin(
+    [[nodiscard]] static BrokerPinResult brokerUpdatePin(
         const std::shared_ptr<ManagedArena>& arena,
-        GraphicsSharedAllocation* block,
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint64_t pinEpoch,
         bool pinned,
         bool quarantined,
         bool retired,
-        std::uint64_t& outArenaSeq) noexcept;
+        GraphicsAllocationRef refToRelease) noexcept;
+
+    [[nodiscard]] static GraphicsResult<Ipc::RegionDescriptor> brokerExportReadOnlyDescriptor(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint32_t expectedGeneration) noexcept;
 
     static void brokerAdjustGrantedCredits(
         const std::shared_ptr<ManagedArena>& arena,
@@ -186,10 +215,11 @@ private:
 
     [[nodiscard]] SharedHeader* mutableHeader() noexcept;
     [[nodiscard]] const SharedHeader* constHeader() const noexcept;
-    void publishFromBroker() noexcept { publish(); }
-    void clearInitialRefForBroker() noexcept { m_references.store(0U, std::memory_order_relaxed); }
-    void restoreInitialRefForBroker() noexcept { m_references.store(1U, std::memory_order_release); }
-    void retainFromBroker() noexcept { retain(); }
+    void publishFromBroker() noexcept { publishWritable(); }
+    [[nodiscard]] GraphicsAllocationRef tryRetainFromBroker() noexcept
+    {
+        return tryRetain() ? GraphicsAllocationRef::adoptNew(this) : GraphicsAllocationRef{};
+    }
     void setBrokerPin(std::shared_ptr<const void> pin) noexcept { m_brokerPin = std::move(pin); }
 
     std::size_t m_payloadOffset = 0;
