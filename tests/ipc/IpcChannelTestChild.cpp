@@ -39,7 +39,20 @@ void onReadOnlyFaultSignal(int sig)
     if (sig == SIGBUS) _exit(78);
     _exit(79);
 }
-#elif !defined(_MSC_VER)
+#elif defined(_MSC_VER)
+// Kept free of objects with destructors: MSVC rejects __try in a function that needs unwinding.
+int storeExpectingAccessViolation(volatile quint8* target)
+{
+    __try {
+        *target = 0xAA;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
+            ? EXCEPTION_EXECUTE_HANDLER
+            : EXCEPTION_CONTINUE_SEARCH) {
+        return 77;
+    }
+    return 0;
+}
+#else
 LONG CALLBACK onWindowsAccessViolation(EXCEPTION_POINTERS* info)
 {
     if (info && info->ExceptionRecord
@@ -109,13 +122,7 @@ int runReadOnlyStoreFault(Ipc::IpcChannel& channel)
 #ifdef Q_OS_WIN
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #ifdef _MSC_VER
-    __try {
-        *target = 0xAA;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
-            ? EXCEPTION_EXECUTE_HANDLER
-            : EXCEPTION_CONTINUE_SEARCH) {
-        return 77;
-    }
+    if (storeExpectingAccessViolation(target) == 77) return 77;
 #else
     PVOID handler = AddVectoredExceptionHandler(1, onWindowsAccessViolation);
     *target = 0xAA;

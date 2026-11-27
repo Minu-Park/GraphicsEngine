@@ -306,7 +306,7 @@ void roundTripImage() {
     img.frameSequence = 9876543210ULL;
 
     InitialView3D view{{0.1, 0.2, 0.3}, {0.0, 1.0, 0.0}, 2.5, true};
-    GraphicsFrameMetadata meta{"src-한글", "cohort-µm", "frame-1", 42ULL, true, GraphicsFrameComponent::Image};
+    GraphicsFrameMetadata meta{"src-\xED\x95\x9C\xEA\xB8\x80", "cohort-\xC2\xB5m", "frame-1", 42ULL, true, GraphicsFrameComponent::Image};
     srcBuilder.setMetadata(meta);
     srcBuilder.content().images.push_back({{"img-0", "Image 0", "grp", "", GraphicsImageRegistration::Unregistered, ""}, img, view});
     auto srcFrame = std::move(srcBuilder).publish();
@@ -345,7 +345,7 @@ void roundTripRangeAllChannels() {
     r.xOffset = -1.0; r.yOffset = 2.0; r.zOffset = 3.0;
     r.rangeBits = 14; r.intensityBits = 12; r.confidenceBits = 8;
     r.sensorType = "Gocator"; r.frameId = "rf-1";
-    r.rangeField = {"z", "Height", "µm", MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 14};
+    r.rangeField = {"z", "Height", "\xC2\xB5m", MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 14};
     r.intensityField = {"i", "Intensity", "", MeasurementValueDomain::Decoded, MeasurementSampleKind::GridSample, 12};
     r.confidenceField = {"c", "Confidence", "%", MeasurementValueDomain::Derived, MeasurementSampleKind::Scalar, 8};
 
@@ -378,7 +378,7 @@ void roundTripRangeAllChannels() {
     assert(p.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
     assert(p.rangeBits == 14 && p.intensityBits == 12 && p.confidenceBits == 8);
     assert(p.sensorType == "Gocator" && p.frameId == "rf-1");
-    assert(p.rangeField.id == "z" && p.rangeField.unitSymbol == "µm" && p.rangeField.bitsPerSample == 14);
+    assert(p.rangeField.id == "z" && p.rangeField.unitSymbol == "\xC2\xB5m" && p.rangeField.bitsPerSample == 14);
     assert(p.intensityField.domain == MeasurementValueDomain::Decoded && p.confidenceField.sampleKind == MeasurementSampleKind::Scalar);
     assert(p.zValues.data() == r.zValues.data() && p.xValues.data() == r.xValues.data() && p.yValues.data() == r.yValues.data());
     assert(p.validMask.data() == r.validMask.data() && p.intensityValidMask.data() == r.intensityValidMask.data() && p.confidenceValidMask.data() == r.confidenceValidMask.data());
