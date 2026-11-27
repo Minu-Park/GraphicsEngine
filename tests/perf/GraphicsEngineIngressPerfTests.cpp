@@ -43,7 +43,7 @@ QJsonObject distribution(std::vector<double> values)
 GraphicsFrame imageFrame(int width, int height)
 {
     const std::size_t count = std::size_t(width) * height;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
     auto region = builder.reserve<std::uint8_t>(count);
     if (!region) return {};
     std::memset(region.value().data(), 85, count);

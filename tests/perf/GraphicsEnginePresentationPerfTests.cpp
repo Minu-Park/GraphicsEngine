@@ -2,6 +2,7 @@
  * @brief Private native/offscreen presentation comparison; never a product render policy.
  */
 #include "engine/GraphicsViewer.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/vtk/VtkViewWidget.h"
 #include <QApplication>
@@ -131,13 +132,18 @@ RangeFrame rangeFixture(const int width, const int height, const int revision, c
     RangeFrame frame;
     frame.width = width; frame.height = height;
     frame.xScale = frame.yScale = 0.02;
-    frame.zValues.resize(static_cast<std::size_t>(width) * height);
-    for (std::size_t i = 0; i < frame.zValues.size(); ++i)
+    const std::size_t count = static_cast<std::size_t>(width) * height;
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    auto zRegion = builder.reserve<float>(count);
+    if (!zRegion) return {};
+    float* const zValues = zRegion.value().data();
+    for (std::size_t i = 0; i < count; ++i)
     {
         const auto seed = topology ? revision * 11U : 0U;
-        frame.zValues[i] = (i + seed) % 20U == 0U ? std::numeric_limits<float>::quiet_NaN()
+        zValues[i] = (i + seed) % 20U == 0U ? std::numeric_limits<float>::quiet_NaN()
             : float(10.0 + std::sin(double(i % width) * 0.01) + revision * 0.01);
     }
+    frame.zValues = builder.seal(std::move(zRegion).value());
     return frame;
 }
 
@@ -251,11 +257,12 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     }
     const auto frameFor = [&](const int revision)
     {
-        GraphicsFrame frame;
-        if (directCloud) frame.addPointCloud("cloud", revision % 2 ? cloudB : cloudA);
-        else if (directMesh) frame.addSurface("mesh", *(revision % 2 ? meshB : meshA));
-        else frame.addRange("range", revision % 2 ? sourceB : sourceA);
-        return frame;
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        if (directCloud) builder.addPointCloud("cloud", revision % 2 ? cloudB : cloudA);
+        else if (directMesh) builder.addSurface("mesh", *(revision % 2 ? meshB : meshA));
+        else builder.addRange("range", revision % 2 ? sourceB : sourceA);
+        auto published = std::move(builder).publish();
+        return published ? std::move(published).value() : GraphicsFrame{};
     };
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setDiagnosticsEnabled(false);
