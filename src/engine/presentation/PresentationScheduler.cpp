@@ -304,9 +304,24 @@ PresentationScheduler::Item PresentationScheduler::retireLatestSlotLocked(
     return std::move(old);
 }
 
+PresentationScheduler::PaintSlot& PresentationScheduler::paintSlotLocked(const std::string& sourceId)
+{
+    for (auto& slot : m_paintSlots)
+        if (slot.sourceId == sourceId) return slot;
+    m_paintSlots.emplace_back(sourceId);
+    return m_paintSlots.back();
+}
+
+std::atomic<std::uint64_t>* PresentationScheduler::sourcePaintCounter(const std::string& sourceId)
+{
+    Lock lock(*this);
+    return &paintSlotLocked(sourceId).painted;
+}
+
 GraphicsSourcePresentationStats& PresentationScheduler::sourceStatsLocked(
     const std::string& sourceId)
 {
+    (void)paintSlotLocked(sourceId);
     for (GraphicsSourcePresentationStats& stats : m_perSource)
     {
         if (stats.sourceId == sourceId)
@@ -1069,6 +1084,7 @@ void PresentationScheduler::setRegisteredSources(
     {
         Lock lock(*this);
         cancelLocked(cancelled);
+        for (const auto& id : ids) (void)paintSlotLocked(id);
         m_registeredSources = std::move(ids);
         updateConfigStateLocked();
     }
@@ -1246,6 +1262,17 @@ GraphicsPresentationStats PresentationScheduler::stats() const
     result.peakRetainedBytes = m_ledger.peakRetainedBytes();
     result.oldestPendingAgeNs = oldestPendingAgeLocked();
     result.perSource = m_perSource;
+    for (const auto& slot : m_paintSlots)
+    {
+        auto it = std::find_if(result.perSource.begin(), result.perSource.end(),
+            [&](const auto& source) { return source.sourceId == slot.sourceId; });
+        if (it == result.perSource.end())
+        {
+            result.perSource.push_back({slot.sourceId});
+            it = std::prev(result.perSource.end());
+        }
+        it->painted = slot.painted.load(std::memory_order_relaxed);
+    }
     return result;
 }
 
@@ -1283,6 +1310,7 @@ void PresentationScheduler::resetStats()
     Lock lock(*this);
     m_stats = {};
     m_perSource.clear();
+    for (auto& slot : m_paintSlots) slot.painted.store(0, std::memory_order_relaxed);
     m_ledger.resetPeaks();
     updateQueueStatsLocked();
 }

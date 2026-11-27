@@ -203,6 +203,7 @@ private slots:
     void sharedStorageCountedOnce();
     void sharedSlicesAndExclusiveZeroCredit();
     void latestSlotsAreNotBoundedByFifoDepth();
+    void paintCountersStayStableAndReset();
     void sharedStoragePendingAndCurrentNotDoubleSubtracted();
     void ticketOrderFifoAmongWaiters();
     void strictTicketOrderNoStarvation();
@@ -1525,6 +1526,29 @@ void PresentationSchedulerTests::oversizeAboveCeilingRejected()
     QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
     QCOMPARE(scheduler.stats().oversize, std::uint64_t(1U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
+}
+
+// Observation slots remain stable across registration growth, retirement and statistics reset.
+void PresentationSchedulerTests::paintCountersStayStableAndReset()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a"}, cancelled);
+    auto* first = scheduler.sourcePaintCounter("a");
+    first->fetch_add(1, std::memory_order_relaxed);
+    std::set<std::string> sources;
+    for (int i = 0; i < 100; ++i) sources.insert("s" + std::to_string(i));
+    scheduler.setRegisteredSources(std::move(sources), cancelled);
+    QCOMPARE(scheduler.sourcePaintCounter("a"), first);
+    auto stats = scheduler.stats();
+    auto it = std::find_if(stats.perSource.begin(), stats.perSource.end(),
+                           [](const auto& source) { return source.sourceId == "a"; });
+    QVERIFY(it != stats.perSource.end());
+    QCOMPARE(it->painted, std::uint64_t(1));
+    scheduler.resetStats();
+    QCOMPARE(first->load(std::memory_order_relaxed), std::uint64_t(0));
+    QCOMPARE(scheduler.sourcePaintCounter("a"), first);
 }
 
 // LatestOnly has one slot per source; the FIFO depth is not a total ticket bound.

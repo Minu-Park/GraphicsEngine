@@ -174,6 +174,8 @@ public:
 
     GraphicsPresentationStats stats() const;
     void resetStats();
+    /** Stable until scheduler destruction; acquire on source registration or first use. */
+    std::atomic<std::uint64_t>* sourcePaintCounter(const std::string& sourceId);
     bool isPaused() const;
     bool isShuttingDown() const;
     /** True when no frame is pending and shutdown has not started. */
@@ -316,6 +318,15 @@ private:
     std::uint64_t m_lastFrameBytes = 0;
     PresentationByteLedger m_ledger;
     std::vector<GraphicsSourcePresentationStats> m_perSource;
+    struct PaintSlot
+    {
+        explicit PaintSlot(std::string id) : sourceId(std::move(id)) {}
+        std::string sourceId;
+        std::atomic<std::uint64_t> painted{0};
+    };
+    // deque growth does not move existing slots; retired slots remain valid until destruction.
+    std::deque<PaintSlot> m_paintSlots;
+    PaintSlot& paintSlotLocked(const std::string& sourceId);
     std::uint64_t m_admissionSequence = 0;
     bool m_fifoWakePosted = false;
     bool m_latestWakePosted = false;

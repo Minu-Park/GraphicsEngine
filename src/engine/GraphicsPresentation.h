@@ -99,6 +99,8 @@ struct GraphicsSourcePresentationStats
     std::uint64_t coalesced = 0;
     std::uint64_t rejected = 0;
     std::uint64_t presented = 0;
+    /** New content painted for this source; a revision replaced before paint is not counted. */
+    std::uint64_t painted = 0;
 };
 
 /**
