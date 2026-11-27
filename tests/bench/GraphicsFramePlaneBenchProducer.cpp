@@ -1,4 +1,4 @@
-﻿#include "engine/GraphicsFrameBuilder.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include <QCoreApplication>
 #include <chrono>
@@ -11,7 +11,7 @@
 using Clock = std::chrono::steady_clock;
 using namespace GraphicsFramePlane;
 
-// Private producer protocol: token width height fps attempts. The host supplies the invitation.
+// Private producer protocol: token width height fps durationSeconds. The host supplies the invitation.
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -19,8 +19,8 @@ int main(int argc, char** argv)
     const int width = std::atoi(argv[2]);
     const int height = std::atoi(argv[3]);
     const double fps = std::atof(argv[4]);
-    const auto attempts = std::strtoull(argv[5], nullptr, 10);
-    if (width <= 0 || height <= 0 || fps < 0 || attempts == 0) return 2;
+    const double seconds = std::atof(argv[5]);
+    if (width <= 0 || height <= 0 || fps < 0 || seconds <= 0) return 2;
     const auto bytes = std::size_t(width) * std::size_t(height);
     if (bytes < 32 || bytes > 1024ULL * 1024 * 1024) return 2;
     std::vector<std::uint8_t> source(bytes, 0x11);
@@ -36,14 +36,14 @@ int main(int argc, char** argv)
     if (std::getchar() == EOF) return 5;
     const auto start = Clock::now();
     std::uint64_t published = 0, dropped = 0;
-    for (std::uint64_t sequence = 1; sequence <= attempts; ++sequence) {
+    for (std::uint64_t sequence = 1; Clock::now() - start < std::chrono::duration<double>(seconds); ++sequence) {
         if (fps > 0) {
             const auto delay = std::chrono::duration<double>((sequence - 1) / fps);
             std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(delay));
         }
         GraphicsFrameBuilder builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
-        if (!region) { ++dropped; continue; }
+        if (!region) { ++dropped; if (fps == 0) std::this_thread::yield(); continue; }
         const auto copyStart = Clock::now();
         std::memcpy(region.value().data(), source.data(), bytes);
         const auto copyEnd = Clock::now();

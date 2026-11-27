@@ -1,0 +1,125 @@
+﻿#include "backend/GraphicsEngine.h"
+#include "backend/GraphicsSharedBroker.h"
+#include "frameplane/GraphicsFramePlaneHost.h"
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+using namespace GraphicsFramePlane;
+using Clock = std::chrono::steady_clock;
+
+static QJsonObject quantiles(std::vector<std::uint64_t> values)
+{
+    std::sort(values.begin(), values.end());
+    auto q = [&](double f) { return values.empty() ? 0.0 : double(values[std::size_t(f * (values.size() - 1))]); };
+    return {{"count", double(values.size())}, {"p50", q(.5)}, {"p95", q(.95)}, {"p99", q(.99)}};
+}
+
+static bool run(int width, int height, double fps, int credits, double seconds, bool verify, QJsonObject& out)
+{
+    const auto bytes = std::size_t(width) * std::size_t(height);
+    const auto budget = (bytes + 65536) * std::size_t(credits + 2);
+    GraphicsEngine engine({budget});
+    auto registration = engine.registerProducer({"frame-plane-bench", 0, budget});
+    if (!registration) return false;
+    auto producer = std::move(registration).value();
+    GraphicsSharedBroker broker(engine);
+    std::mutex mutex;
+    std::uint64_t received = 0, gaps = 0, failures = 0, last = 0;
+    std::vector<std::uint64_t> latency, copy;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrame frame) {
+        const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+        std::lock_guard<std::mutex> lock(mutex);
+        if (frame.images().size() != 1 || frame.images()[0].payload.pixels.size() != bytes) { ++failures; return; }
+        const auto& pixels = frame.images()[0].payload.pixels;
+        std::uint64_t seq = 0; std::int64_t sent = 0, copied = 0;
+        std::memcpy(&seq, pixels.data(), 8); std::memcpy(&sent, pixels.data()+8, 8); std::memcpy(&copied, pixels.data()+16, 8);
+        if (last && seq > last + 1) gaps += seq - last - 1;
+        if (seq <= last) ++failures;
+        last = seq; ++received;
+        if (verify) for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != 0x11) { ++failures; break; }
+        if (now >= sent && sent > 0) latency.push_back(std::uint64_t(now - sent));
+        if (copied >= 0) copy.push_back(std::uint64_t(copied));
+    };
+    auto holder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    if (!holder) return false;
+    auto& host = *holder.value();
+    QString error;
+    auto invitation = host.createProducerInvitation(100, producer, {{bytes, 64, std::size_t(credits)}}, &error);
+    if (!invitation) { std::fprintf(stderr, "invitation: %s\n", qPrintable(error)); return false; }
+    QProcess child;
+    child.setProgram(QCoreApplication::applicationDirPath() + "/GraphicsEngineFramePlaneBenchProducer");
+    child.setArguments({invitation->childToken(), QString::number(width), QString::number(height), QString::number(fps), QString::number(seconds)});
+#ifndef Q_OS_WIN
+    std::function<void()> setup;
+    if (!invitation->channel()->childProcessSetup(&setup, &error)) return false;
+    child.setChildProcessModifier(setup);
+#endif
+    child.start();
+    if (!child.waitForStarted(10000)) return false;
+    auto pinned = GraphicsPeerProcess::pin(std::uint64_t(child.processId()), &error);
+    if (!pinned) { child.kill(); child.waitForFinished(); return false; }
+    auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
+    if (!accepted) { std::fprintf(stderr, "accept: %s\n", qPrintable(accepted.errorMessage)); child.kill(); child.waitForFinished(); return false; }
+    if (!child.waitForReadyRead(30000) || child.readLine().trimmed() != "READY") { child.kill(); child.waitForFinished(); return false; }
+    child.write("\n"); child.waitForBytesWritten(5000);
+    QByteArray done;
+    while (child.state() != QProcess::NotRunning && !done.startsWith("DONE ")) {
+        if (!child.canReadLine() && !child.waitForReadyRead(60000)) break;
+        while (child.canReadLine()) { done = child.readLine().trimmed(); if (done.startsWith("DONE ")) break; }
+    }
+    unsigned long long published = 0, dropped = 0;
+    if (std::sscanf(done.constData(), "DONE %llu %llu", &published, &dropped) != 2) { child.kill(); child.waitForFinished(); return false; }
+    const auto limit = Clock::now() + std::chrono::seconds(30);
+    for (;;) {
+        { std::lock_guard<std::mutex> lock(mutex); if (received >= published) break; }
+        if (Clock::now() >= limit) { child.kill(); child.waitForFinished(); return false; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    child.write("\n"); child.waitForBytesWritten(5000);
+    if (!child.waitForFinished(30000) || child.exitCode() != 0) { child.kill(); child.waitForFinished(); return false; }
+    host.shutdown();
+    out = {{"config", QJsonObject{{"width",width},{"height",height},{"fps",fps},{"slots",credits},{"durationSeconds",seconds}}},
+           {"totals", QJsonObject{{"published",double(published)},{"droppedNoGrant",double(dropped)},{"hostReceived",double(received)},{"sequenceGaps",double(gaps)},{"verifyFailures",double(failures)}}},
+           {"window", QJsonObject{{"seconds",seconds},{"hostReceived",double(received)},{"hostReceivedFps",double(received)/seconds},{"geAppliedFps",double(received)/seconds}}},
+           {"producerCopyNs",quantiles(copy)}, {"publishToReceiveNs",quantiles(latency)}};
+    return failures == 0;
+}
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    QCommandLineParser p; p.addHelpOption();
+    p.addOption({"profile", "Profile A, B or D", "profile", "D"});
+    p.addOption({"duration", "Duration in seconds", "seconds", "20"});
+    p.addOption({"runs", "Runs", "count", "1"});
+    p.addOption({"json", "Output JSON", "path"});
+    p.addOption({"verify", "Verify image pages"});
+    p.process(app);
+    const auto profile = p.value("profile");
+    if (profile != "A" && profile != "B" && profile != "D") return 2;
+    const double seconds = p.value("duration").toDouble(); const int runs = p.value("runs").toInt();
+    if (seconds <= 0 || runs <= 0) return 2;
+    QJsonArray results;
+    for (int i=0; i<runs; ++i) {
+        QJsonObject result;
+        if (!run(profile == "D" ? 1024 : 13376, profile == "D" ? 1024 : 9528, profile == "A" ? 19.2 : 0, 12, seconds, p.isSet("verify"), result)) return 1;
+        result.insert("profile", profile); result.insert("run", i+1); results.append(result);
+    }
+    const QByteArray json = QJsonDocument(QJsonObject{{"runs", results}}).toJson();
+    if (p.isSet("json")) { QFile file(p.value("json")); if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size()) return 1; }
+    std::fwrite(json.constData(), 1, std::size_t(json.size()), stdout);
+    return 0;
+}
