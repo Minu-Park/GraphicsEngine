@@ -328,6 +328,7 @@ private slots:
     void retireDropsPeerMappingsAndTheCountStaysBounded();
     void hostilePublishClosesTheSessionWithANamedError();
     void goodbyeClosesCleanlyAndLeftoverLeasesAreUncertain();
+    void goodbyeReleasesAllUnusedCreditsBeforeClose();
     void disconnectQuarantinesUntilPinnedProcessExit();
     void pinnedProcessExitProducesValidProofWithExitCode();
     void shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwards();
@@ -1136,6 +1137,28 @@ void GraphicsFramePlaneTests::hostilePublishClosesTheSessionWithANamedError()
 // ---------------------------------------------------------------------------------------------------------------
 // Goodbye
 // ---------------------------------------------------------------------------------------------------------------
+
+void GraphicsFramePlaneTests::goodbyeReleasesAllUnusedCreditsBeforeClose()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-goodbye-unused", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    QString error;
+    auto invitation = hostHolder.value()->createProducerInvitation(102U, producer, {{256U, 64U, 3U}}, &error);
+    QVERIFY2(invitation != nullptr, qPrintable(error));
+    auto peer = connectPeer(*hostHolder.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 3U; }));
+    peer.conn.session->goodbye();
+    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 102U);
+    QVERIFY(ended.has_value());
+    QCOMPARE(ended->reason, GraphicsSessionEndReason::CleanGoodbye);
+    QCOMPARE(peer.acc.session->stats().releases, std::uint64_t{3U});
+    QCOMPARE(broker.totalGrantedCredits(), std::size_t{0U});
+}
 
 void GraphicsFramePlaneTests::goodbyeClosesCleanlyAndLeftoverLeasesAreUncertain()
 {

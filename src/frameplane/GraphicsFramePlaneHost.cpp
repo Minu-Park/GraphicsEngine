@@ -247,11 +247,11 @@ struct GraphicsFramePlaneHostSession::Impl
         std::uint64_t alignment = 0;
         OutboundLink installLink;
         OutboundLink retireLink;
-        // One live reader lease per backing in the frame-plane path: broker reuse
-        // requires Idle (GraphicsSharedBroker.cpp:1269), reached on BecameIdle
-        // after holders drop (GraphicsSharedBroker.cpp:933; GraphicsEngine.cpp:1392).
-        // handlePublish rejects re-publication of a grant (:807) and fan-out
-        // shares each submitted lease once per reader (:885).
+        // One live reader lease per backing in the frame-plane path: the broker's
+        // findIdleReusableBackingLocked requires Idle, reached when the arena's
+        // retireOrFree emits BecameIdle and applyArenaEventLocked handles it after
+        // holders drop. handlePublish rejects re-publication of a grant and
+        // fanOutToReaders shares each submitted lease once per reader.
         ReaderLease readerSlot;
         ReaderLeaseIndex::node_type readerNode;
     };
