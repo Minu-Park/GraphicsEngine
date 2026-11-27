@@ -1,5 +1,6 @@
 # GraphicsEngine Release Note
 
+- Add a viewer reparenting characterization and document the same-machine presentation baseline manifest.
 ## Unreleased
 
 - Add backend-private `GraphicsSharedBroker` and `GraphicsSharedCreditWallet` (`src/backend/GraphicsSharedBroker.{h,cpp}`) over `GraphicsEngine::Engine`'s `ManagedArena` for transport-agnostic shared-backing grant authority (`grantWriter`, `writableView`, `publish`, `share`/`createLocalReaderView`/`exportReadOnlyDescriptor`, `releaseLease`), size/alignment writer credit classes without synchronous producer round-trips or copy fallbacks, wallet-owned writable aliases that return credits dropped before publication, per-backing `Granted -> Published -> Shared -> Idle | Retiring -> Freed` lease tracking with real `GraphicsAllocationRef` ownership, non-reentrant arena event returns, mandatory `(lease, generation, peer, epoch)` release/publish proof, uncertain-disconnect quarantine that `ManagedArena` keeps mapped and charged, even with no references left, until a caller-asserted `GraphicsDeadEpochProof` or shutdown clears it, `weak_ptr`-fenced post-teardown reader validity, and exact `quarantinedBytes` and `grantedCredits` accounting in `GraphicsProducerStats` and `GraphicsEngineStats`.

@@ -436,6 +436,10 @@ completion, cumulative process peak RSS, sampled CPU payload and GPU/transient
 peaks remain different measurements. No production API or private friend probe
 is added, and no blanket one-percent gate is imposed.
 
+### P6 same-machine baseline manifest
+
+Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Record the commit, machine, Qt and VTK versions, display visibility and environment with every report. Run the ingress normal, mixed and ceiling commands and the presentation offscreen and native commands below in three independent sequential processes per condition. Use the same inputs, warmup and platform for both revisions; retain the JSON and external peak RSS. The ingress apply hook is not a paint measurement, and Grid paints can exceed submitted frames. Record unavailable per-source paint and device workload metrics as missing rather than inferring them from applied counts. Device and Script workloads require their own consumer harness and hardware.
+
 ### Continuous native ingress comparison
 
 `GraphicsEngineIngressPerfTests` is a private Release-only, non-CTest target under

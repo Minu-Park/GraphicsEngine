@@ -2437,6 +2437,7 @@ private slots:
     void latestOnlyPresentsWaitingSourcesInArrivalOrder();
     void presentationStatsAccountForEveryOutcome();
     void paintedFramesCountOncePerPresentedRevision();
+    void reparentPreservesCurrentFrame();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
     void orderedWorkerBlocksAtConfiguredCapacity();
@@ -3717,6 +3718,23 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
         QCOMPARE(fastAppliedWhenSlowPresented, 0);
         QVERIFY(accountsEveryInput(engine.presentationStats()));
     }
+}
+
+// Run 2 must preserve the viewer and its committed root across host reparenting.
+void GraphicsEngineFrameRoutingTests::reparentPreservesCurrentFrame()
+{
+    QWidget first;
+    QWidget second;
+    GraphicsViewer viewer(GraphicsFrameContext::local(), &first);
+    QImage pixels(4, 4, QImage::Format_Grayscale8);
+    pixels.fill(42);
+    viewer.setFrame(singleImageFrame("image", pixels, "Image"));
+    const auto before = viewer.currentFrameSnapshot();
+    QVERIFY(before);
+    viewer.setParent(&second);
+    QCOMPARE(viewer.parentWidget(), &second);
+    QCOMPARE(viewer.currentFrameSnapshot(), before);
+    viewer.setParent(nullptr);
 }
 
 // Observation-only paint counters: sum over views of paints that drew content newly installed in
