@@ -37,3 +37,11 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     target_compile_features(GraphicsEngineFramePlaneBenchHost PRIVATE cxx_std_17)
     add_dependencies(GraphicsEngineFramePlaneBenchHost GraphicsEngineFramePlaneBenchProducer)
 endif()
+if(GRAPHICSENGINE_BUILD_PERF_TESTS AND GRAPHICSENGINE_BUILD_TESTS)
+    add_test(NAME GraphicsEngineFramePlaneBenchSmoke
+        COMMAND ${CMAKE_COMMAND} -DBENCH=$<TARGET_FILE:GraphicsEngineFramePlaneBenchHost>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/Smoke.cmake)
+    set_tests_properties(GraphicsEngineFramePlaneBenchSmoke PROPERTIES
+        LABELS "benchmark;smoke"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>")
+endif()
