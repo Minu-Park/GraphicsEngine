@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <new>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -14,6 +16,23 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+namespace {
+thread_local bool countAllocations = false;
+thread_local std::size_t allocationCount = 0;
+}
+
+void* operator new(std::size_t size)
+{
+    if (countAllocations) ++allocationCount;
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 using graphics::presentation::PresentationScheduler;
 
@@ -235,6 +254,7 @@ private slots:
     void countedAllocationRetainsOwnerUntilReleased();
     void inFlightVectorAnalysisNotDoubleCounted();
     void unboundedObservationSlotsNeverCapOrMove();
+    void warmedContributionPathDoesNotAllocate();
 };
 
 void PresentationSchedulerTests::parityOrderedWorkerCapacityOne()
@@ -2721,6 +2741,32 @@ void PresentationSchedulerTests::unboundedObservationSlotsNeverCapOrMove()
     QCOMPARE(ptr319->load(std::memory_order_relaxed), std::uint64_t(0U));
     QCOMPARE(scheduler.sourcePaintCounter("src-0"), ptr0);
     QCOMPARE(scheduler.sourcePaintCounter("src-319"), ptr319);
+}
+
+void PresentationSchedulerTests::warmedContributionPathDoesNotAllocate()
+{
+    graphics::PresentationPaintCounters counters;
+    graphics::SourceContributionTracker tracker;
+    std::size_t sourceSlots[12];
+    for (std::size_t i = 0; i < 12; ++i)
+        sourceSlots[i] = counters.ensureSlot("source-" + std::to_string(i));
+    tracker.reserveSlots(12);
+    const auto run = [&] {
+        const auto revision = tracker.allocateRevision();
+        tracker.submitConversion(revision, sourceSlots, 12, &counters);
+        tracker.installRevision(revision, &counters);
+        tracker.beginPaintOrRender();
+        counters.notePaintCall();
+        counters.notePaintedFrame();
+        tracker.completePaint(&counters, true);
+    };
+    run();
+    allocationCount = 0;
+    countAllocations = true;
+    run();
+    countAllocations = false;
+    QCOMPARE(allocationCount, std::size_t(0));
+    QCOMPARE(counters.paintedFrames(), std::uint64_t(2));
 }
 
 }
