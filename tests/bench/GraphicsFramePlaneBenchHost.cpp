@@ -1,4 +1,4 @@
-﻿#include "backend/GraphicsEngine.h"
+#include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include <QCommandLineParser>
@@ -49,7 +49,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
         if (last && seq > last + 1) gaps += seq - last - 1;
         if (seq <= last) ++failures;
         last = seq; ++received;
-        if (verify) for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != 0x11) { ++failures; break; }
+        if (verify) for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++failures; break; }
         if (now >= sent && sent > 0) latency.push_back(std::uint64_t(now - sent));
         if (copied >= 0) copy.push_back(std::uint64_t(copied));
     };
@@ -114,9 +114,12 @@ int main(int argc, char** argv)
     if (seconds <= 0 || runs <= 0) return 2;
     QJsonArray results;
     for (int i=0; i<runs; ++i) {
-        QJsonObject result;
-        if (!run(profile == "D" ? 1024 : 13376, profile == "D" ? 1024 : 9528, profile == "A" ? 19.2 : 0, 12, seconds, p.isSet("verify"), result)) return 1;
-        result.insert("profile", profile); result.insert("run", i+1); results.append(result);
+        for (int mode = 0; mode < (profile == "D" ? 2 : 1); ++mode) {
+            QJsonObject result;
+            const double fps = profile == "A" ? 19.2 : (mode == 1 ? 1000.0 : 0.0);
+            if (!run(profile == "D" ? 1024 : 13376, profile == "D" ? 1024 : 9528, fps, 12, seconds, p.isSet("verify"), result)) return 1;
+            result.insert("profile", profile); result.insert("run", i+1); results.append(result);
+        }
     }
     const QByteArray json = QJsonDocument(QJsonObject{{"runs", results}}).toJson();
     if (p.isSet("json")) { QFile file(p.value("json")); if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size()) return 1; }

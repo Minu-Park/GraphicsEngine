@@ -23,7 +23,8 @@ int main(int argc, char** argv)
     if (width <= 0 || height <= 0 || fps < 0 || seconds <= 0) return 2;
     const auto bytes = std::size_t(width) * std::size_t(height);
     if (bytes < 32 || bytes > 1024ULL * 1024 * 1024) return 2;
-    std::vector<std::uint8_t> source(bytes, 0x11);
+    std::vector<std::vector<std::uint8_t>> sources;
+    for (int i = 1; i <= 4; ++i) sources.emplace_back(bytes, std::uint8_t(0x11 * i));
     auto connected = GraphicsFramePlanePeer::connect(QString::fromLocal8Bit(argv[1]), GraphicsPeerRole::Producer);
     if (!connected) return 3;
     auto& session = *connected.session;
@@ -45,7 +46,7 @@ int main(int argc, char** argv)
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
         if (!region) { ++dropped; if (fps == 0) std::this_thread::yield(); continue; }
         const auto copyStart = Clock::now();
-        std::memcpy(region.value().data(), source.data(), bytes);
+        std::memcpy(region.value().data(), sources[(sequence - 1) % sources.size()].data(), bytes);
         const auto copyEnd = Clock::now();
         const auto copyNs = std::chrono::duration_cast<std::chrono::nanoseconds>(copyEnd - copyStart).count();
         const auto publishNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
