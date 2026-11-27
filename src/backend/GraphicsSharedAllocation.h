@@ -131,6 +131,27 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
 
 } // namespace graphics_backend_detail
 
+/**
+ * Allocation-free callback descriptor invoked at most once when the last reference drops.
+ * Declared at namespace scope so its default member initializers are complete where
+ * GraphicsSharedAllocation uses it as a default argument (GCC and Clang reject the nested form).
+ */
+struct GraphicsSharedAllocationFinalReleaseAction final
+{
+    std::weak_ptr<void> owner;
+    std::uint64_t leaseId = 0;
+    std::uint32_t generation = 0;
+    void (*invoke)(
+        const std::weak_ptr<void>& owner,
+        std::uint64_t leaseId,
+        std::uint32_t generation) noexcept = nullptr;
+
+    [[nodiscard]] explicit operator bool() const noexcept
+    {
+        return invoke != nullptr;
+    }
+};
+
 class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final : public graphics_backend_detail::ManagedArenaBlock
 {
 public:
@@ -169,22 +190,7 @@ public:
         const SharedLayout& layout,
         bool writable);
 
-    /** Allocation-free callback descriptor invoked at most once when the last reference drops. */
-    struct FinalReleaseAction final
-    {
-        std::weak_ptr<void> owner;
-        std::uint64_t leaseId = 0;
-        std::uint32_t generation = 0;
-        void (*invoke)(
-            const std::weak_ptr<void>& owner,
-            std::uint64_t leaseId,
-            std::uint32_t generation) noexcept = nullptr;
-
-        [[nodiscard]] explicit operator bool() const noexcept
-        {
-            return invoke != nullptr;
-        }
-    };
+    using FinalReleaseAction = GraphicsSharedAllocationFinalReleaseAction;
 
     /**
      * Binds a Published read-only allocation to @p mapping after verifying the sealed generation word.
