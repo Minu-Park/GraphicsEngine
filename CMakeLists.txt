@@ -584,6 +584,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
 endif()
 
+include(tests/bench/BenchTargets.cmake)
+
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)
     message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts, GraphicsEngine::Engine, and GraphicsEngine::LocalIpc only.")
     return()

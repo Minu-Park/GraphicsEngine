@@ -1,0 +1,75 @@
+﻿#include "engine/GraphicsFrameBuilder.h"
+#include "frameplane/GraphicsFramePlanePeer.h"
+#include <QCoreApplication>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+using Clock = std::chrono::steady_clock;
+using namespace GraphicsFramePlane;
+
+// Private producer protocol: token width height fps attempts. The host supplies the invitation.
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    if (argc != 6) return 2;
+    const int width = std::atoi(argv[2]);
+    const int height = std::atoi(argv[3]);
+    const double fps = std::atof(argv[4]);
+    const auto attempts = std::strtoull(argv[5], nullptr, 10);
+    if (width <= 0 || height <= 0 || fps < 0 || attempts == 0) return 2;
+    const auto bytes = std::size_t(width) * std::size_t(height);
+    if (bytes < 32 || bytes > 1024ULL * 1024 * 1024) return 2;
+    std::vector<std::uint8_t> source(bytes, 0x11);
+    auto connected = GraphicsFramePlanePeer::connect(QString::fromLocal8Bit(argv[1]), GraphicsPeerRole::Producer);
+    if (!connected) return 3;
+    auto& session = *connected.session;
+    const auto deadline = Clock::now() + std::chrono::seconds(30);
+    while (session.availableCredits() == 0 && Clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (session.availableCredits() == 0) return 4;
+    std::puts("READY");
+    std::fflush(stdout);
+    if (std::getchar() == EOF) return 5;
+    const auto start = Clock::now();
+    std::uint64_t published = 0, dropped = 0;
+    for (std::uint64_t sequence = 1; sequence <= attempts; ++sequence) {
+        if (fps > 0) {
+            const auto delay = std::chrono::duration<double>((sequence - 1) / fps);
+            std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(delay));
+        }
+        GraphicsFrameBuilder builder(*session.context());
+        auto region = builder.reserve<std::uint8_t>(bytes, 64);
+        if (!region) { ++dropped; continue; }
+        const auto copyStart = Clock::now();
+        std::memcpy(region.value().data(), source.data(), bytes);
+        const auto copyEnd = Clock::now();
+        const auto copyNs = std::chrono::duration_cast<std::chrono::nanoseconds>(copyEnd - copyStart).count();
+        const auto publishNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+        std::memcpy(region.value().data(), &sequence, sizeof(sequence));
+        std::memcpy(region.value().data() + 8, &publishNs, sizeof(publishNs));
+        std::memcpy(region.value().data() + 16, &copyNs, sizeof(copyNs));
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(region).value());
+        image.width = width; image.height = height; image.stride = width; image.bitsPerPixel = 8;
+        image.pixelFormat = width == 1024 && height == 1024 ? GraphicsImagePixelFormat::Mono8 : GraphicsImagePixelFormat::BayerRG8;
+        builder.addImage("img", image);
+        auto frame = std::move(builder).publish();
+        if (!frame || session.publish(frame.value()) != GraphicsPublishResult::Sent) return 6;
+        ++published;
+    }
+    const auto drainDeadline = Clock::now() + std::chrono::seconds(30);
+    while (session.stats().frames < published && Clock::now() < drainDeadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (session.stats().frames < published) return 7;
+    std::printf("DONE %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped));
+    std::fflush(stdout);
+    if (std::getchar() == EOF) return 8;
+    session.goodbye();
+    while (!session.isClosed() && Clock::now() < drainDeadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return session.isClosed() ? 0 : 9;
+}
