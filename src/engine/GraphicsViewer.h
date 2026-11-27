@@ -18,6 +18,7 @@ struct GraphicsSaveSnapshot;
 #include "GraphicsPresentation.h"
 #include "GraphicsPresentationConfig.h"
 #include "GraphicsDiagnostics.h"
+#include "GraphicsFrameContext.h"
 #include "GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisResultStore.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
@@ -122,9 +123,10 @@ public:
     /**
      * @brief Creates the engine with its 2D and 3D backends and chrome.
      *
+     * @param frameContext Allocation context used for viewer-owned file loads and derived frames.
      * @param parent Qt parent widget; a null parent creates a top-level widget.
      */
-    explicit GraphicsViewer(QWidget* parent = nullptr);
+    explicit GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* parent = nullptr);
     /**
      * @brief Shuts down presentation ingress and waits for worker calls in flight.
      *
@@ -488,6 +490,7 @@ private:
     struct DerivedGeometryResult
     {
         PointCloudData cloud;
+        GraphicsFrameError cloudError = GraphicsFrameError::None;
         std::shared_ptr<RangeSurfaceGeometry> surface;
         DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
         std::vector<std::size_t> rowPointStarts;
@@ -796,6 +799,7 @@ private:
      * source views alias its resources instead of copying payloads (GE-37).
      * Never null.
      */
+    GraphicsFrameContext m_frameContext;
     std::shared_ptr<const GraphicsFrame> m_currentFrame = std::make_shared<const GraphicsFrame>();
     QString m_activeFrameResourceId;
     QString m_primarySourceId;

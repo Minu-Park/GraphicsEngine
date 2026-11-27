@@ -239,7 +239,11 @@ GraphicsFrame GraphicsSaveSnapshot::materializeFrame() const
     {
         return {};
     }
-    GraphicsFrameBuilder builder;
+    if (!hasFrameOverrides())
+    {
+        return *frame;
+    }
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
     builder.revise(*frame);
     applyOverride(builder.content().ranges, selected.rangeId, selected.range, selected.rangeView);
     applyOverride(builder.content().pointClouds, selected.pointCloudId,
@@ -256,7 +260,7 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
     {
         return {};
     }
-    GraphicsFrameBuilder builder;
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
     auto& content = builder.content();
     content.metadata = frame->metadata();
     appendSelection(frame->ranges(), selected.rangeId, selected.range,

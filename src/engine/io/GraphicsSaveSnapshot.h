@@ -78,8 +78,8 @@ struct GraphicsSaveSnapshot
 
     [[nodiscard]] bool hasFrame() const noexcept;
     [[nodiscard]] bool hasFrameOverrides() const;
-    /** Returns the complete frame with active payload/view overrides. */
+    /** Returns the complete frame with active payload/view overrides, sharing immutable samples without copying. */
     [[nodiscard]] GraphicsFrame materializeFrame() const;
-    /** Returns only the active resources for geometry/scene exports. */
+    /** Returns only the active resources for geometry/scene exports, sharing immutable samples without copying. */
     [[nodiscard]] GraphicsFrame materializeSelection() const;
 };

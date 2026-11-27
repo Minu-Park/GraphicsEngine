@@ -235,8 +235,9 @@ void GraphicsViewer::installDefaultSurfaceFormat()
     });
 }
 
-GraphicsViewer::GraphicsViewer(QWidget* parent)
+GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* parent)
     : QWidget(parent)
+    , m_frameContext(frameContext)
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new MultiSourceImageBackend(this))
     , m_vtkBackend(createVtkBackend(this))
@@ -812,13 +813,13 @@ void GraphicsViewer::loadFileInternal(const QString& filePath, const bool offerR
             emit rangeProjectionRequested();
     });
     const bool imageFile = GraphicsLoadFormatPlan::isImageRoute(route);
-    watcher->setFuture(QtConcurrent::run([filePath, imageFile]()
+    watcher->setFuture(QtConcurrent::run([filePath, imageFile, context = m_frameContext]() mutable
     {
         FileLoadResult result;
         result.kind = FileLoadKind::Frame;
         result.frameResult = imageFile
-            ? GraphicsInputFileLoader::loadFrame(filePath, GraphicsFrameContext::local())
-            : GraphicsSceneFileLoader::load(filePath, GraphicsFrameContext::local());
+            ? GraphicsInputFileLoader::loadFrame(filePath, context)
+            : GraphicsSceneFileLoader::load(filePath, context);
         return result;
     }));
 }
@@ -894,7 +895,7 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
 
     try
     {
-        auto future = QtConcurrent::run([current, resourceId, options, mesh, cloud, cancelled]() -> Work {
+        auto future = QtConcurrent::run([current, resourceId, options, mesh, cloud, cancelled, context = m_frameContext]() mutable -> Work {
             try
             {
                 const auto& xyz = mesh ? mesh->xyz : cloud->xyz;
@@ -903,9 +904,14 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
                 if (!grid) return {{Error::InvalidGrid}, {}};
                 auto frame = std::make_shared<GraphicsFrame>(*current);
                 const auto output = GeometryRangeBuilder::projectIntoFrame(
-                    *frame, resourceId.toStdString(), options, cancelled.get());
-                if (!output) return {{Error::Empty}, {}};
-                return {{Error::None, QString::fromStdString(*output), grid->width, grid->height}, std::move(frame)};
+                    context, *frame, resourceId.toStdString(), options, cancelled.get());
+                if (!output)
+                {
+                    const Error error = output.error() == GraphicsFrameError::InvalidInput
+                        ? Error::Empty : Error::Failed;
+                    return {{error}, {}};
+                }
+                return {{Error::None, QString::fromStdString(output.value()), grid->width, grid->height}, std::move(frame)};
             }
             catch (...)
             {
@@ -1033,16 +1039,36 @@ void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
     // The worker captures shared source/topology data and its stop flag, never the engine.
     m_derivedBuildWatcher.setFuture(QtConcurrent::run(
         &m_derivedBuildPool,
-        [request = std::move(request), cancellation]()
+        [request = std::move(request), cancellation, context = m_frameContext]() mutable
         {
             DerivedGeometryResult result;
             result.kind = request.kind;
             if (request.kind == DerivedGeometryKind::Surface) {
                 auto surface = RangeSurfaceGeometry::build(*request.source, request.topology, cancellation.get());
                 if (surface) result.surface = std::make_shared<RangeSurfaceGeometry>(std::move(*surface));
-            } else
-                result.cloud = RangeFrameGeometryBuilder::buildPointCloud(
-                    *request.source, true, &result.rowPointStarts, cancellation.get());
+            } else {
+                GraphicsFrameBuilder builder(context);
+                auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                    builder, *request.source, true, &result.rowPointStarts, cancellation.get());
+                if (cloud)
+                {
+                    builder.addPointCloud("derived", std::move(cloud).value(), "Derived Point Cloud");
+                    auto published = std::move(builder).publish();
+                    if (published)
+                    {
+                        result.cloud = published.value().pointClouds().front().payload;
+                    }
+                    else
+                    {
+                        result.cloudError = published.error();
+                        result.rowPointStarts.clear();
+                    }
+                }
+                else
+                {
+                    result.cloudError = cloud.error();
+                }
+            }
             result.source = request.source;
             result.generation = request.generation;
             return result;
@@ -1089,7 +1115,7 @@ void GraphicsViewer::handleDerivedBuildFinished()
         {
             // A failed newest build must not leave older geometry presented as current.
             qWarning() << "[GraphicsEngine] outcome=not-rendered stage=derived-geometry reason=no-derived-geometry generation="
-                << result.generation;
+                << result.generation << "frameError=" << static_cast<int>(result.cloudError);
             m_pointCloudPointCount = 0;
             m_displayedDerivedSource.reset();
             m_vtkBackend->clearData();
@@ -1523,7 +1549,7 @@ bool GraphicsViewer::setSourceFrame(const QString& sourceId, const QString& sour
         m_primarySourceId = id;
         return true;
     }
-    GraphicsFrameBuilder combinedBuilder;
+    GraphicsFrameBuilder combinedBuilder(GraphicsFrameContext::local());
     GraphicsFrameContent& combined = combinedBuilder.content();
     // The assembled root has no common producer identity; original roots retain their metadata.
     auto keys = m_sourceFrames.keys();
