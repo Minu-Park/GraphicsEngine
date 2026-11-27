@@ -5,6 +5,10 @@
 
 #include <QString>
 
+#ifdef Q_OS_MACOS
+struct kevent;
+#endif
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -55,6 +59,9 @@ private:
     struct Impl;
     explicit GraphicsPeerProcess(std::uint64_t osProcessId, std::unique_ptr<Impl> impl) noexcept;
     bool pollExitLocked() const;
+#ifdef Q_OS_MACOS
+    bool applyExitEventLocked(const struct kevent& event) const;
+#endif
 
     std::uint64_t m_osProcessId = 0;
     mutable std::mutex m_stateMutex;

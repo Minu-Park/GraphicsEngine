@@ -194,6 +194,14 @@ GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> GraphicsPeerProcess::pin(
         if (error) *error = posixErrorText(QStringLiteral("kevent(EVFILT_PROC)"), err);
         return err == ESRCH ? GraphicsFrameError::Disconnected : GraphicsFrameError::InvalidInput;
     }
+    // cancelWait() writes the cancel pipe, which wakes a blocked kevent in waitForExit().
+    struct kevent cancelKev{};
+    EV_SET(&cancelKev, static_cast<uintptr_t>(impl->cancelPipe[0]), EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, nullptr);
+    while (::kevent(impl->waitFd, &cancelKev, 1, nullptr, 0, nullptr) != 0) {
+        if (errno == EINTR) continue;
+        if (error) *error = posixErrorText(QStringLiteral("kevent(EVFILT_READ)"), errno);
+        return GraphicsFrameError::Allocation;
+    }
 #else
     if (error) *error = QStringLiteral("Process pinning is unsupported on this platform.");
     return GraphicsFrameError::InvalidInput;
@@ -244,32 +252,39 @@ bool GraphicsPeerProcess::pollExitLocked() const
     return true;
 #elif defined(Q_OS_MACOS)
     if (!m_impl || m_impl->waitFd < 0) return false;
-    struct kevent ev{};
+    struct kevent events[2]{};
     struct timespec zeroTimeout{0, 0};
     int ready = 0;
     do {
-        ready = ::kevent(m_impl->waitFd, nullptr, 0, &ev, 1, &zeroTimeout);
+        ready = ::kevent(m_impl->waitFd, nullptr, 0, events, 2, &zeroTimeout);
     } while (ready < 0 && errno == EINTR);
-    if (ready <= 0) return false;
-    if (ev.filter == EVFILT_PROC && (ev.fflags & NOTE_EXIT) != 0U) {
-        m_status.exited = true;
-#ifdef NOTE_EXITSTATUS
-        const int waitStatus = static_cast<int>(ev.data);
-        if (WIFEXITED(waitStatus)) {
-            m_status.terminated = false;
-            m_status.exitCode = static_cast<std::int64_t>(WEXITSTATUS(waitStatus));
-        } else if (WIFSIGNALED(waitStatus)) {
-            m_status.terminated = true;
-            m_status.exitCode = static_cast<std::int64_t>(WTERMSIG(waitStatus));
-        }
-#endif
-        return true;
+    for (int index = 0; index < ready; ++index) {
+        if (applyExitEventLocked(events[index])) return true;
     }
     return false;
 #else
     return false;
 #endif
 }
+
+#ifdef Q_OS_MACOS
+bool GraphicsPeerProcess::applyExitEventLocked(const struct kevent& ev) const
+{
+    if (ev.filter != EVFILT_PROC || (ev.fflags & NOTE_EXIT) == 0U) return false;
+    m_status.exited = true;
+#ifdef NOTE_EXITSTATUS
+    const int waitStatus = static_cast<int>(ev.data);
+    if (WIFEXITED(waitStatus)) {
+        m_status.terminated = false;
+        m_status.exitCode = static_cast<std::int64_t>(WEXITSTATUS(waitStatus));
+    } else if (WIFSIGNALED(waitStatus)) {
+        m_status.terminated = true;
+        m_status.exitCode = static_cast<std::int64_t>(WTERMSIG(waitStatus));
+    }
+#endif
+    return true;
+}
+#endif
 
 bool GraphicsPeerProcess::hasExited() const
 {
@@ -301,6 +316,24 @@ bool GraphicsPeerProcess::waitForExit(const int timeoutMs)
         return pollExitLocked();
     }
     return false;
+#elif defined(Q_OS_MACOS)
+    struct kevent events[2]{};
+    struct timespec timeout{};
+    const struct timespec* timeoutPtr = nullptr;
+    if (timeoutMs >= 0) {
+        timeout.tv_sec = timeoutMs / 1000;
+        timeout.tv_nsec = static_cast<long>(timeoutMs % 1000) * 1000000L;
+        timeoutPtr = &timeout;
+    }
+    int ready = 0;
+    do {
+        ready = ::kevent(m_impl->waitFd, nullptr, 0, events, 2, timeoutPtr);
+    } while (ready < 0 && errno == EINTR && !m_impl->cancelled.load(std::memory_order_acquire));
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    for (int index = 0; index < ready; ++index) {
+        if (applyExitEventLocked(events[index])) return true;
+    }
+    return m_status.exited; // a cancelled wait still reports an exit that was already observed
 #else
     struct pollfd pfds[2] = {
         {m_impl->waitFd, POLLIN, 0},
