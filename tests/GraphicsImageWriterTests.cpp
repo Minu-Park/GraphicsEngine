@@ -165,7 +165,7 @@ void verifyBytes(const GraphicsImage& image, const std::vector<std::uint8_t>& ex
 class RefusingAllocator final : public GraphicsFrameAllocator
 {
 public:
-    GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes, const std::size_t) noexcept override
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, const std::size_t) noexcept override
     {
         ++requests;
         lastRequested = bytes;
@@ -198,12 +198,12 @@ public:
     {
     }
 
-    GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes, const std::size_t) noexcept override
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, const std::size_t) noexcept override
     {
         ++requests;
         lastRequested = bytes;
         if (bytes != m_capacity) return GraphicsFrameError::Capacity;
-        return m_prebuilt;
+        return GraphicsAllocationSlice{m_prebuilt, 0U, bytes};
     }
 
     std::size_t requests = 0U;
@@ -220,6 +220,31 @@ class GraphicsImageWriterTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void plannedBytesMatchReservation()
+    {
+        const auto bytes = makeBytes(12U);
+        auto source = baseSource(bytes.data(), bytes.size(), 3, 2, 6, GraphicsImagePixelFormat::Mono16);
+        const auto plan = planGraphicsImageWrite(source);
+        QVERIFY(plan);
+        QCOMPARE(plan.value().alignment, std::size_t{2});
+        auto allocator = std::make_shared<RefusingAllocator>();
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder builder(context);
+        const auto image = writeGraphicsImage(builder, source);
+        QVERIFY(!image.isValid());
+        QCOMPARE(allocator->lastRequested, plan.value().bytes);
+        source.width = 0;
+        QCOMPARE(planGraphicsImageWrite(source).error(), GraphicsFrameError::InvalidInput);
+        source.width = 3;
+        source.pixelFormat = GraphicsImagePixelFormat::Unknown;
+        QCOMPARE(planGraphicsImageWrite(source).error(), GraphicsFrameError::InvalidInput);
+        source.pixelFormat = GraphicsImagePixelFormat::Mono16;
+        source.width = (std::numeric_limits<int>::max)();
+        source.height = (std::numeric_limits<int>::max)();
+        source.stride = 0;
+        QVERIFY(!planGraphicsImageWrite(source));
+    }
+
     void plainCopyMatchesSource()
     {
         const std::vector<std::uint8_t> bytes = makeBytes(8U);

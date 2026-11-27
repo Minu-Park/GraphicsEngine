@@ -26,7 +26,7 @@ enum class GraphicsFrameError : std::uint8_t
     InvalidInput,
     /** The request exceeds a context or producer budget. */
     Capacity,
-    /** The allocator refused the request. */
+    /** The allocator refused the request or returned an unusable slice. */
     Allocation,
     /** The managed backend is gone. */
     Disconnected,
@@ -56,6 +56,13 @@ private:
     GraphicsFrameError m_error = GraphicsFrameError::None;
 };
 
+struct GraphicsAllocationSlice
+{
+    GraphicsAllocationRef backing;
+    std::size_t offset = 0;
+    std::size_t size = 0;
+};
+
 /** Allocation source behind a context. Implementations must be thread-safe. */
 class GraphicsFrameAllocator
 {
@@ -64,10 +71,10 @@ public:
 
     virtual ~GraphicsFrameAllocator() = default;
     /**
-     * Returns a Writable allocation of at least @p bytes aligned to @p alignment
-     * carrying one creation reference, or the reason it cannot.
+     * Returns a slice of a Writable backing with at least @p bytes aligned to @p alignment,
+     * or the reason it cannot. The builder rejects unusable slices with Allocation.
      */
-    [[nodiscard]] virtual GraphicsResult<GraphicsAllocationRef> allocate(std::size_t bytes,
+    [[nodiscard]] virtual GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t bytes,
                                                                          std::size_t alignment) noexcept = 0;
     /**
      * Admits external Adopted or Borrowed storage of @p bytes constructed by @p factory.
@@ -100,7 +107,7 @@ public:
         return context;
     }
 
-    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes,
+    [[nodiscard]] GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
                                                                  const std::size_t alignment) const noexcept
     {
         if (!m_allocator) return GraphicsFrameError::Disconnected;
@@ -119,15 +126,31 @@ private:
     class LocalHeapAllocator final : public GraphicsFrameAllocator
     {
     public:
-        GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes,
+        GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
                                                        const std::size_t alignment) noexcept override
         {
             if (alignment == 0 || (alignment & (alignment - 1U)) != 0U) return GraphicsFrameError::InvalidInput;
             auto* allocation = graphics_allocation_detail::HeapAllocation::create(bytes, alignment);
             if (allocation == nullptr) return GraphicsFrameError::Allocation;
-            return GraphicsAllocationRef::adoptNew(allocation);
+            return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(allocation), 0U, bytes};
         }
     };
 
     std::shared_ptr<GraphicsFrameAllocator> m_allocator;
+};
+
+class GraphicsFrameContextSource
+{
+public:
+    virtual ~GraphicsFrameContextSource() = default;
+    [[nodiscard]] virtual GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t sampleBytes) noexcept = 0;
+};
+
+class GraphicsLocalFrameContextSource final : public GraphicsFrameContextSource
+{
+public:
+    [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t) noexcept override
+    {
+        return GraphicsFrameContext::local();
+    }
 };

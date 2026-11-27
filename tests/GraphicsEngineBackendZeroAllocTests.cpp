@@ -169,8 +169,8 @@ int main()
         for (int i = 0; i < 8; ++i)
         {
             auto ref = producer.context().allocate(1024U, 64U);
-            assert(ref && ref.value().get() == warmedAlloc);
-            assert(ref.value()->generation() == static_cast<std::uint32_t>(2 + i));
+            assert(ref && ref.value().backing.get() == warmedAlloc);
+            assert(ref.value().backing->generation() == static_cast<std::uint32_t>(2 + i));
             ref = GraphicsFrameError::None;
         }
         assert(counter.count() == 0U);

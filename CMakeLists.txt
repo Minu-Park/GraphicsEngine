@@ -286,6 +286,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineFrameBuilderContractTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFrameBuilderContractTests
         COMMAND GraphicsEngineFrameBuilderContractTests)
+    add_executable(GraphicsFrameSliceTests tests/GraphicsFrameSliceTests.cpp)
+    target_link_libraries(GraphicsFrameSliceTests PRIVATE GraphicsEngine::Contracts GraphicsEngine::Engine)
+    target_compile_features(GraphicsFrameSliceTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsFrameSliceTests COMMAND GraphicsFrameSliceTests)
     add_executable(GraphicsEngineBackendTests
         tests/GraphicsEngineBackendTests.cpp
     )
@@ -792,6 +796,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_compile_definitions(GraphicsEngineRangeFrameWriterTests PRIVATE GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/writer-frames.gfd")
     target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::Viewer Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineRangeFrameWriterTests)
 

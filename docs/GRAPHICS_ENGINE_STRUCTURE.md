@@ -680,3 +680,5 @@ materialization. Snapshots exclude image staging, GPU buffers, VTK spare capacit
 allocator metadata, pending ingress, worker/analysis snapshots and transient peaks.
 VTK CPU timing includes failed Render attempts and does not imply render success. The consumer chooses report cadence and
 must label sampled checkpoint peaks and instrumentation overhead accurately.
+
+`GraphicsFrameAllocator::allocate` returns a writable backing allocation and a checked byte slice. Local and managed contexts return offset zero; builders reject invalid allocator slices with `GraphicsFrameError::Allocation` before granting a write region, and shared backings are counted once. Frame span traversal supplies element alignment and backing-relative byte offset.
