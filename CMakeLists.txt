@@ -380,14 +380,17 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_test(NAME GraphicsEngineBackendTests
         COMMAND GraphicsEngineBackendTests)
 
-    # Compile GraphicsEngine.cpp and GraphicsSharedAllocation.cpp directly into this executable
-    # so global operator new interposition observes every allocation inside ManagedArena across macOS/Windows.
+    # Compile GraphicsEngine.cpp, GraphicsSharedAllocation.cpp, and GraphicsSharedBroker.cpp directly
+    # into this executable so global operator new interposition observes every allocation across macOS/Windows.
     add_executable(GraphicsEngineBackendZeroAllocTests
         tests/GraphicsEngineBackendZeroAllocTests.cpp
         src/backend/GraphicsEngine.cpp
         src/backend/GraphicsEngine.h
         src/backend/GraphicsSharedAllocation.cpp
         src/backend/GraphicsSharedAllocation.h
+        src/backend/GraphicsSharedBroker.cpp
+        src/backend/GraphicsSharedBroker.h
+        src/backend/ManagedArenaBlock.h
     )
     set_target_properties(GraphicsEngineBackendZeroAllocTests PROPERTIES
         AUTOMOC OFF

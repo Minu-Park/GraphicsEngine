@@ -5,13 +5,17 @@
 
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedAllocation.h"
+#include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
+#include <mutex>
 #include <new>
 #include <utility>
 
@@ -410,11 +414,193 @@ void runSharedMappedZeroAllocTests()
     assert(engine.stats().mappedRegions == 1U);
 }
 
+void runSharedBrokerZeroAllocTests()
+{
+    auto enginePtr = std::make_unique<GraphicsEngine>(GraphicsEngine::Config{4096U});
+    GraphicsEngine& engine = *enginePtr;
+    auto p1 = engine.registerProducer({"broker-za-1", 0U, 2048U}).value();
+    auto p2 = engine.registerProducer({"broker-za-2", 0U, 2048U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    struct FreedRing
+    {
+        std::mutex mutex;
+        std::array<GraphicsFreedBacking, 16> items{};
+        std::size_t count = 0;
+
+        static void notify(void* const ctx, const GraphicsFreedBacking freed) noexcept
+        {
+            auto* self = static_cast<FreedRing*>(ctx);
+            std::lock_guard<std::mutex> lock(self->mutex);
+            if (self->count < self->items.size())
+            {
+                self->items[self->count++] = freed;
+            }
+        }
+    };
+    auto ring = std::make_shared<FreedRing>();
+    auto reg = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{ring, &FreedRing::notify}).value();
+
+    const GraphicsConnectionEpoch w1Epoch = broker.allocateEpoch().value();
+    const GraphicsConnectionEpoch w2Epoch = broker.allocateEpoch().value();
+    assert(broker.registerPeer(101U, w1Epoch, p1, {{256U, 64U, 2U}}).hasValue());
+    assert(broker.registerPeer(102U, w2Epoch, p2, {{256U, 64U, 2U}}).hasValue());
+
+    // Warm one cycle so credit cell, idle backing, and arena state are established.
+    const auto warmGrant = broker.grantWriter(101U, w1Epoch, 256U, 64U).value();
+    {
+        auto view = broker.writableView(warmGrant.leaseId, warmGrant.generation, 101U, w1Epoch).value();
+        view.data[0] = std::byte{0x11};
+    }
+    assert(broker.publish(warmGrant.leaseId, warmGrant.generation, 101U, w1Epoch).hasValue());
+    assert(broker.releaseLease(warmGrant.leaseId, warmGrant.generation, 101U, w1Epoch).hasValue());
+
+    // 1. publish() + releaseLease() to Idle performs zero heap allocations.
+    const auto g1 = broker.grantWriter(101U, w1Epoch, 256U, 64U).value();
+    {
+        ScopedAllocationCounter counter;
+        assert(broker.publish(g1.leaseId, g1.generation, 101U, w1Epoch).hasValue());
+        assert(broker.releaseLease(g1.leaseId, g1.generation, 101U, w1Epoch).hasValue());
+        assert(counter.count() == 0U);
+    }
+
+    // 2. Local view pin release back to Idle performs zero heap allocations.
+    const auto g2 = broker.grantWriter(101U, w1Epoch, 256U, 64U).value();
+    assert(broker.publish(g2.leaseId, g2.generation, 101U, w1Epoch).hasValue());
+    auto localView = broker.createLocalReaderView(g2.allocationId, g2.generation).value();
+    assert(broker.releaseLease(g2.leaseId, g2.generation, 101U, w1Epoch).hasValue());
+    {
+        ScopedAllocationCounter counter;
+        localView = {};
+        assert(counter.count() == 0U);
+    }
+    assert(broker.backingState(g2.allocationId).value() == GraphicsBackingState::Idle);
+
+    // 3. markEpochDisconnectedUncertain + declareEpochDead (inline PinSyncBatch + Freed notification) = 0 allocs.
+    {
+        ScopedAllocationCounter counter;
+        assert(broker.markEpochDisconnectedUncertain(101U, w1Epoch).hasValue());
+        const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 5100U, 0, true};
+        assert(broker.declareEpochDead(101U, w1Epoch, proof).hasValue());
+        assert(counter.count() == 0U);
+    }
+    assert(ring->count == 1U);
+    assert(ring->items[0].allocationId == g2.allocationId);
+
+    // 4. Unregistering producer evicts its Idle backing and fires Freed notification with 0 allocs.
+    const auto g3 = broker.grantWriter(102U, w2Epoch, 256U, 64U).value();
+    assert(broker.publish(g3.leaseId, g3.generation, 102U, w2Epoch).hasValue());
+    assert(broker.releaseLease(g3.leaseId, g3.generation, 102U, w2Epoch).hasValue());
+    {
+        ScopedAllocationCounter counter;
+        p2 = {};
+        assert(counter.count() == 0U);
+    }
+    assert(ring->count == 2U);
+    assert(ring->items[1].allocationId == g3.allocationId);
+    assert(ring->items[1].peerId == 102U);
+    assert(ring->items[1].epoch == w2Epoch);
+
+    // 5. FinalReleaseAction execution on bindReadOnly/bindWritable destruction performs zero allocations.
+    {
+        auto writable = GraphicsSharedAllocation::createWritable(256U, 64U, 1U, 99U).value();
+        const auto* rawShared = static_cast<const GraphicsSharedAllocation*>(writable.get());
+        auto desc = rawShared->exportWritableDescriptor();
+        const GraphicsSharedAllocation::SharedLayout layout{
+            rawShared->mappedBytes(), rawShared->payloadOffset(), rawShared->capacity(), rawShared->payloadAlignment()};
+        auto map = GraphicsSharedAllocation::mapBacking(std::move(desc), layout, true).value();
+        auto owner = std::make_shared<std::atomic<int>>(0);
+        auto thunk = +[](const std::weak_ptr<void>& w, std::uint64_t leaseId, std::uint32_t gen) noexcept {
+            if (auto ptr = std::static_pointer_cast<std::atomic<int>>(w.lock()))
+            {
+                if (leaseId == 77U && gen == 1U) ptr->fetch_add(1, std::memory_order_relaxed);
+            }
+        };
+        auto bound = GraphicsSharedAllocation::bindWritable(
+            map, layout, 1U, 99U, GraphicsSharedAllocation::FinalReleaseAction{owner, 77U, 1U, thunk}).value();
+        {
+            ScopedAllocationCounter counter;
+            bound = {};
+            assert(counter.count() == 0U);
+        }
+        assert(owner->load(std::memory_order_relaxed) == 1);
+    }
+
+    // 6. GraphicsSharedCreditWallet reserve, abandon/reclaim, callback request, query, and shutdown = 0 allocs.
+    {
+        auto pWallet = engine.registerProducer({"wallet-za", 0U, 1024U}).value();
+        const GraphicsConnectionEpoch wEpoch = broker.allocateEpoch().value();
+        assert(broker.registerPeer(103U, wEpoch, pWallet, {{256U, 64U, 2U}}).hasValue());
+
+        std::atomic<std::size_t> reqCount{0};
+        std::atomic<std::size_t>* reqPtr = &reqCount;
+        GraphicsSharedCreditWallet wallet(
+            103U, wEpoch, pWallet.context().domainId(), {{256U, 64U, 2U}},
+            [reqPtr](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t, std::size_t) {
+                reqPtr->fetch_add(1U, std::memory_order_relaxed);
+            });
+
+        const auto wg1 = broker.grantWriter(103U, wEpoch, 256U, 64U).value();
+        const auto wg2 = broker.grantWriter(103U, wEpoch, 256U, 64U).value();
+        auto wv1 = broker.writableView(wg1.leaseId, wg1.generation, 103U, wEpoch).value();
+        auto wv2 = broker.writableView(wg2.leaseId, wg2.generation, 103U, wEpoch).value();
+        assert(wallet.depositCredit(wg1, std::move(wv1.backing)));
+        assert(wallet.depositCredit(wg2, std::move(wv2.backing)));
+
+        {
+            ScopedAllocationCounter counter;
+            auto s1 = wallet.context().allocate(256U, 64U);
+            auto s2 = wallet.context().allocate(256U, 64U);
+            assert(s1.hasValue() && s2.hasValue());
+            assert(wallet.availableCredits() == 0U);
+            assert(wallet.availableCreditsFor(256U, 64U) == 0U);
+
+            // Empty -> triggers immutable requestCallback without copying/allocating.
+            assert(wallet.context().allocate(256U, 64U).error() == GraphicsFrameError::Capacity);
+            assert(wallet.asyncRequestCount() == 1U);
+
+            // Drop s1 (abandon), then reserve reclaims s1's node/slot without allocating.
+            s1 = GraphicsFrameError::None;
+            s1 = wallet.context().allocate(256U, 64U);
+            assert(s1.hasValue());
+
+            // Shut down while credits remain reserved, then repeat shutdown.
+            wallet.shutdown();
+            wallet.shutdown();
+            assert(wallet.availableCredits() == 0U);
+            s1 = GraphicsFrameError::None;
+            s2 = GraphicsFrameError::None;
+            assert(counter.count() == 0U);
+        }
+        assert(reqCount.load(std::memory_order_relaxed) == 1U);
+
+        // Also check broker closeEpoch & shutdown & registration unregister while live backings exist.
+        const auto wg3 = broker.grantWriter(103U, wEpoch, 256U, 64U).value();
+        assert(broker.publish(wg3.leaseId, wg3.generation, 103U, wEpoch).hasValue());
+        assert(broker.releaseLease(wg3.leaseId, wg3.generation, 103U, wEpoch).hasValue());
+        const auto wg4 = broker.grantWriter(103U, wEpoch, 256U, 64U).value();
+        (void)wg4;
+
+        {
+            ScopedAllocationCounter counter;
+            assert(broker.closeEpoch(103U, wEpoch).error() == GraphicsLeaseError::OutstandingHolders);
+            reg.unregister();
+            broker.shutdown();
+            p1 = {};
+            pWallet = {};
+            enginePtr.reset();
+            assert(counter.count() == 0U);
+        }
+    }
+}
+
 } // namespace
 
 int main()
 {
     runHeapZeroAllocTests();
     runSharedMappedZeroAllocTests();
+    runSharedBrokerZeroAllocTests();
     return 0;
 }

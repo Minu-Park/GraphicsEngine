@@ -1,4 +1,5 @@
 #include "backend/GraphicsEngine.h"
+#include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrame.h"
@@ -7,6 +8,7 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -92,6 +94,11 @@ private slots:
     void secondBackingFreedCallbackRefusedUntilOwnerClears();
     void allocateEpochIsMonotonicSkipsUsedAndRejectsShutdown();
     void quarantinedBackingCountExcludesClearedRetiringBackingWithLocalHolder();
+    void freedNotificationOomDeliveryAndRecursiveFree();
+    void localPinReleaseOomAndRollback();
+    void walletOomReserveReclaimShutdown();
+    void creditAndQuarantineAccountingPreservedAfterProducerRemoval();
+    void duplicateRegistrationRefusedOwnerOnlyUnregisterAndColdOom();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -1797,6 +1804,411 @@ void GraphicsEngineSharedBrokerTests::quarantinedBackingCountExcludesClearedReti
     QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
     std::lock_guard<std::mutex> lock(freed->mutex);
     QCOMPARE(freed->ids, std::vector<GraphicsAllocationId>{grant.allocationId});
+}
+
+void GraphicsEngineSharedBrokerTests::freedNotificationOomDeliveryAndRecursiveFree()
+{
+    GraphicsEngine engine({1024U});
+    auto p1 = engine.registerProducer({"freed-oom-p1", 0U, 512U}).value();
+    auto p2 = engine.registerProducer({"freed-oom-p2", 0U, 512U}).value();
+    auto p3 = engine.registerProducer({"freed-oom-p3", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    struct FixedFreedLog
+    {
+        std::mutex mutex;
+        std::array<GraphicsFreedBacking, 32> entries{};
+        std::size_t count = 0;
+        GraphicsSharedBroker* brokerPtr = nullptr;
+        GraphicsSharedBroker::BackingFreedRegistration* selfUnregOnIdReg = nullptr;
+        GraphicsAllocationId selfUnregOnId = 0;
+        GraphicsAllocationRef recursiveDropView;
+        GraphicsAllocationId recursiveTriggerId = 0;
+        GraphicsAllocationId queriedId = 0;
+        bool recursiveQueriedOk = false;
+
+        static void notify(void* const ctx, const GraphicsFreedBacking freed) noexcept
+        {
+            auto* self = static_cast<FixedFreedLog*>(ctx);
+            GraphicsAllocationRef toDrop;
+            {
+                std::lock_guard<std::mutex> lock(self->mutex);
+                if (self->count < self->entries.size())
+                {
+                    self->entries[self->count++] = freed;
+                }
+                if (freed.allocationId == self->recursiveTriggerId && self->recursiveDropView)
+                {
+                    toDrop = std::move(self->recursiveDropView);
+                }
+            }
+            if (toDrop)
+            {
+                // Drop an active local view of another backing inside the callback to verify no deadlock.
+                toDrop = {};
+                if (self->brokerPtr != nullptr && self->queriedId != 0U)
+                {
+                    const auto st = self->brokerPtr->backingState(self->queriedId);
+                    std::lock_guard<std::mutex> lock(self->mutex);
+                    self->recursiveQueriedOk = !st.hasValue()
+                        || st.value() == GraphicsBackingState::Idle
+                        || st.value() == GraphicsBackingState::Freed;
+                }
+            }
+            if (self->selfUnregOnIdReg != nullptr && freed.allocationId == self->selfUnregOnId)
+            {
+                self->selfUnregOnIdReg->unregister();
+            }
+        }
+    };
+
+    auto log = std::make_shared<FixedFreedLog>();
+    log->brokerPtr = &broker;
+    auto regRes = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{log, &FixedFreedLog::notify});
+    QVERIFY(regRes.hasValue());
+    auto reg = std::move(regRes).value();
+
+    // Same reader peer across two epochs: alloc1 is installed on rE1 only, never rE2.
+    const GraphicsConnectionEpoch w1Epoch = broker.allocateEpoch().value();
+    const GraphicsConnectionEpoch w2Epoch = broker.allocateEpoch().value();
+    const GraphicsConnectionEpoch w3Epoch = broker.allocateEpoch().value();
+    const GraphicsConnectionEpoch rEpoch1 = broker.allocateEpoch().value();
+    const GraphicsConnectionEpoch rEpoch2 = broker.allocateEpoch().value();
+
+    QVERIFY(broker.registerPeer(kWriterPeer, w1Epoch, p1, {{256U, 64U, 1U}}).hasValue());
+    QVERIFY(broker.registerPeer(102U, w2Epoch, p2, {{256U, 64U, 1U}}).hasValue());
+    QVERIFY(broker.registerPeer(103U, w3Epoch, p3, {{512U, 64U, 1U}}).hasValue());
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, rEpoch1).hasValue());
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, rEpoch2).hasValue());
+
+    const auto g1 = broker.grantWriter(kWriterPeer, w1Epoch, 256U, 64U).value();
+    QVERIFY(broker.publish(g1.leaseId, g1.generation, kWriterPeer, w1Epoch).hasValue());
+    const auto r1 = broker.share(g1.allocationId, g1.generation, kReaderPeer1, rEpoch1).value();
+    QVERIFY(broker.releaseLease(r1.leaseId, r1.generation, kReaderPeer1, rEpoch1).hasValue());
+    QVERIFY(broker.releaseLease(g1.leaseId, g1.generation, kWriterPeer, w1Epoch).hasValue());
+
+    const auto g2 = broker.grantWriter(102U, w2Epoch, 256U, 64U).value();
+    QVERIFY(broker.publish(g2.leaseId, g2.generation, 102U, w2Epoch).hasValue());
+    const auto r2 = broker.share(g2.allocationId, g2.generation, kReaderPeer1, rEpoch2).value();
+    QVERIFY(broker.releaseLease(r2.leaseId, r2.generation, kReaderPeer1, rEpoch2).hasValue());
+    auto g2Local = broker.createLocalReaderView(g2.allocationId, g2.generation).value();
+    QVERIFY(broker.releaseLease(g2.leaseId, g2.generation, 102U, w2Epoch).hasValue());
+
+    {
+        std::lock_guard<std::mutex> lock(log->mutex);
+        log->recursiveDropView = std::move(g2Local);
+        log->recursiveTriggerId = g1.allocationId;
+        log->queriedId = g2.allocationId;
+    }
+
+    // Grant 512B on p3 while allocation failure hook is enabled after p3 creation: evicts Idle g1 and
+    // triggers Freed notifications for g1 AND recursive local-view release on g2 without deadlocking.
+    // Close g2's writer epoch cleanly? Leave active so p2 evicts next, or unregister p1 under OOM.
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        p1 = {}; // Unregisters p1 -> evicts g1 under OOM hook, triggering Freed notification for g1!
+    }
+    QCOMPARE(broker.backingState(g1.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+    // g2 local view was dropped recursively inside g1's notification -> g2 returned to Idle.
+    QCOMPARE(broker.backingState(g2.allocationId).value(), GraphicsBackingState::Idle);
+    QVERIFY(log->recursiveQueriedOk);
+
+    // Check g1 notifications delivered ONLY recorded epochs (kWriterPeer/w1Epoch and kReaderPeer1/rEpoch1),
+    // never rEpoch2 on the same peerId.
+    bool sawG1Writer = false;
+    bool sawG1Reader1 = false;
+    bool sawG1Reader2 = false;
+    {
+        std::lock_guard<std::mutex> lock(log->mutex);
+        for (std::size_t i = 0; i < log->count; ++i)
+        {
+            if (log->entries[i].allocationId == g1.allocationId)
+            {
+                sawG1Writer = sawG1Writer || (log->entries[i].peerId == kWriterPeer && log->entries[i].epoch == w1Epoch);
+                sawG1Reader1 = sawG1Reader1 || (log->entries[i].peerId == kReaderPeer1 && log->entries[i].epoch == rEpoch1);
+                sawG1Reader2 = sawG1Reader2 || (log->entries[i].peerId == kReaderPeer1 && log->entries[i].epoch == rEpoch2);
+            }
+        }
+    }
+    QVERIFY(sawG1Writer);
+    QVERIFY(sawG1Reader1);
+    QVERIFY(!sawG1Reader2);
+
+    // Now test recursive free of p2's Idle backing when p2 unregisters -> self-unregister inside notify.
+    {
+        std::lock_guard<std::mutex> lock(log->mutex);
+        log->selfUnregOnId = g2.allocationId;
+        log->selfUnregOnIdReg = &reg;
+    }
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        p2 = {}; // Evicts g2 under OOM, notifies and self-unregisters cleanly.
+        reg.unregister();
+        broker.shutdown();
+    }
+    QVERIFY(!reg.isRegistered());
+}
+
+void GraphicsEngineSharedBrokerTests::localPinReleaseOomAndRollback()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"pin-oom", 0U, 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    const GraphicsConnectionEpoch wEpoch = broker.allocateEpoch().value();
+    QVERIFY(broker.registerPeer(kWriterPeer, wEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+    const auto grant = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U).value();
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, wEpoch).hasValue());
+
+    // createLocalReaderView OOM fails before incrementing localViewPins or mutating state.
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        QCOMPARE(broker.createLocalReaderView(grant.allocationId, grant.generation).error(),
+                 GraphicsLeaseError::Allocation);
+    }
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Published);
+
+    // Succeeds once OOM clears, then holds pin across releaseLease.
+    auto localView = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+    QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, wEpoch).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Shared);
+    QCOMPARE(engine.stats().publishedBytes, std::size_t{256U});
+
+    // Dropping localView during injected allocation failure still unpins the backing cleanly.
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        localView = {};
+    }
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
+    QCOMPARE(engine.stats().publishedBytes, std::size_t{0U});
+    QCOMPARE(engine.stats().idleBytes, std::size_t{256U});
+
+    // Backing remains regrantable after OOM unpin.
+    const auto regrant = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U);
+    QVERIFY(regrant.hasValue());
+    QCOMPARE(regrant.value().allocationId, grant.allocationId);
+    QVERIFY(broker.releaseLease(regrant.value().leaseId, regrant.value().generation, kWriterPeer, wEpoch).hasValue());
+}
+
+void GraphicsEngineSharedBrokerTests::walletOomReserveReclaimShutdown()
+{
+    GraphicsEngine engine({2048U});
+    auto producer = engine.registerProducer({"wallet-oom", 0U, 2048U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    const GraphicsConnectionEpoch wEpoch = broker.allocateEpoch().value();
+    QVERIFY(broker.registerPeer(kWriterPeer, wEpoch, producer, {{256U, 64U, 2U}}).hasValue());
+
+    std::atomic<int> requests{0};
+    GraphicsSharedCreditWallet wallet(
+        kWriterPeer, wEpoch, producer.context().domainId(), {{256U, 64U, 2U}},
+        [&requests](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t, std::size_t) {
+            requests.fetch_add(1, std::memory_order_relaxed);
+        });
+
+    const auto g1 = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U).value();
+    auto bv1 = broker.writableView(g1.leaseId, g1.generation, kWriterPeer, wEpoch).value();
+    const auto g2 = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U).value();
+    auto bv2 = broker.writableView(g2.leaseId, g2.generation, kWriterPeer, wEpoch).value();
+
+    QVERIFY(wallet.depositCredit(g1, bv1.backing));
+    QCOMPARE(wallet.availableCredits(), std::size_t{1U});
+
+    // Forced allocation failure during cold depositCredit fails cleanly without mutating slot counts.
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        QVERIFY(!wallet.depositCredit(g2, bv2.backing));
+    }
+    QCOMPARE(wallet.availableCredits(), std::size_t{1U});
+    QVERIFY(wallet.depositCredit(g2, bv2.backing));
+    QCOMPARE(wallet.availableCredits(), std::size_t{2U});
+    bv1 = {};
+    bv2 = {};
+
+    // Under OOM: reserve -> abandon -> reserve reclaims without allocating -> capacity request -> shutdown.
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        auto slice1 = wallet.context().allocate(256U, 64U);
+        auto slice2 = wallet.context().allocate(256U, 64U);
+        QVERIFY(slice1.hasValue());
+        QVERIFY(slice2.hasValue());
+        QCOMPARE(wallet.availableCredits(), std::size_t{0U});
+
+        // Empty wallet invokes requestCallback and returns Capacity without OOM error.
+        QCOMPARE(wallet.context().allocate(256U, 64U).error(), GraphicsFrameError::Capacity);
+        QCOMPARE(requests.load(std::memory_order_relaxed), 1);
+
+        // Drop slice1 (abandon without publish), then reserve again -> reclaims slice1 under OOM.
+        slice1 = GraphicsFrameError::None;
+        auto slice3 = wallet.context().allocate(256U, 64U);
+        QVERIFY(slice3.hasValue());
+
+        // Shut down wallet while credits are actively reserved and another wallet has free+reserved slots.
+        wallet.shutdown();
+        QCOMPARE(wallet.availableCredits(), std::size_t{0U});
+        QCOMPARE(wallet.availableCreditsFor(256U, 64U), std::size_t{0U});
+        QCOMPARE(wallet.context().allocate(256U, 64U).error(), GraphicsFrameError::Disconnected);
+
+        slice2 = GraphicsFrameError::None;
+        slice3 = GraphicsFrameError::None;
+    }
+
+    QVERIFY(broker.releaseLease(g1.leaseId, g1.generation, kWriterPeer, wEpoch).hasValue());
+    QVERIFY(broker.releaseLease(g2.leaseId, g2.generation, kWriterPeer, wEpoch).hasValue());
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        broker.shutdown();
+    }
+    QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::creditAndQuarantineAccountingPreservedAfterProducerRemoval()
+{
+    GraphicsEngine engine({2048U});
+    auto p1 = engine.registerProducer({"acct-p1", 0U, 1024U}).value();
+    auto p2 = engine.registerProducer({"acct-p2", 0U, 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    struct CountingLog
+    {
+        std::atomic<int> count{0};
+        static void notify(void* const ctx, const GraphicsFreedBacking) noexcept
+        {
+            static_cast<CountingLog*>(ctx)->count.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    auto freedLog = std::make_shared<CountingLog>();
+    auto reg = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{freedLog, &CountingLog::notify}).value();
+
+    const GraphicsConnectionEpoch e1 = broker.allocateEpoch().value();
+    const GraphicsConnectionEpoch e2 = broker.allocateEpoch().value();
+    QVERIFY(broker.registerPeer(kWriterPeer, e1, p1, {{256U, 64U, 2U}}).hasValue());
+    QVERIFY(broker.registerPeer(102U, e2, p2, {{256U, 64U, 1U}}).hasValue());
+
+    const auto g1 = broker.grantWriter(kWriterPeer, e1, 256U, 64U).value();
+    const auto g2 = broker.grantWriter(102U, e2, 256U, 64U).value();
+    QCOMPARE(engine.stats().grantedCredits, std::size_t{2U});
+    QCOMPARE(broker.totalGrantedCredits(), std::size_t{2U});
+
+    // Remove p1 while g1 is still Granted; g1's credit cell stays valid.
+    p1 = {};
+    QCOMPARE(engine.stats().grantedCredits, std::size_t{2U});
+    QCOMPARE(engine.stats().writableBytes, std::size_t{512U});
+
+    // Quarantining e1 decrements p1's granted credit cleanly and moves g1 into quarantinedBytes.
+    QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, e1).hasValue());
+    QCOMPARE(engine.stats().grantedCredits, std::size_t{1U});
+    QCOMPARE(broker.totalGrantedCredits(), std::size_t{1U});
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256U});
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{1U});
+
+    // Publish g2 -> remaining granted credit drops to 0.
+    QVERIFY(broker.publish(g2.leaseId, g2.generation, 102U, e2).hasValue());
+    QCOMPARE(engine.stats().grantedCredits, std::size_t{0U});
+    QCOMPARE(broker.totalGrantedCredits(), std::size_t{0U});
+
+    // Death proof retires g1 completely even though p1 was already removed; p2's published g2 stays alive.
+    const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4600U, 0, true};
+    QVERIFY(broker.declareEpochDead(kWriterPeer, e1, proof).hasValue());
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0U});
+    QCOMPARE(engine.stats().grantedCredits, std::size_t{0U});
+    QCOMPARE(engine.stats().managedBytes, std::size_t{256U});
+    QCOMPARE(freedLog->count.load(std::memory_order_relaxed), 1);
+
+    // Direct release of p2 after removing p2 as well clears all remaining managed bytes and credits.
+    p2 = {};
+    QVERIFY(broker.releaseLease(g2.leaseId, g2.generation, 102U, e2).hasValue());
+    QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
+    QCOMPARE(engine.stats().grantedCredits, std::size_t{0U});
+    QCOMPARE(freedLog->count.load(std::memory_order_relaxed), 2);
+}
+
+void GraphicsEngineSharedBrokerTests::duplicateRegistrationRefusedOwnerOnlyUnregisterAndColdOom()
+{
+    GraphicsEngine engine({8192U});
+    auto p1 = engine.registerProducer({"reg-oom", 0U, 8192U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    struct DummyLog
+    {
+        std::atomic<int> calls{0};
+        static void notify(void* const ctx, const GraphicsFreedBacking) noexcept
+        {
+            static_cast<DummyLog*>(ctx)->calls.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    auto log1 = std::make_shared<DummyLog>();
+    auto log2 = std::make_shared<DummyLog>();
+
+    // setBackingFreedCallback OOM refuses cleanly without claiming the registration slot.
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        QCOMPARE(broker.setBackingFreedCallback(
+            GraphicsSharedBroker::BackingFreedCallback{log1, &DummyLog::notify}).error(),
+            GraphicsLeaseError::Allocation);
+    }
+
+    auto reg1 = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{log1, &DummyLog::notify}).value();
+    QVERIFY(reg1.isRegistered());
+    QCOMPARE(broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{log2, &DummyLog::notify}).error(),
+        GraphicsLeaseError::CallbackAlreadySet);
+
+    // Move transfers ownership; moved-from handle cannot unregister active owner.
+    GraphicsSharedBroker::BackingFreedRegistration regMoved(std::move(reg1));
+    QVERIFY(!reg1.isRegistered());
+    QVERIFY(regMoved.isRegistered());
+    reg1.unregister();
+    QVERIFY(regMoved.isRegistered());
+
+    // Cold registerPeer OOM rolls back completely and does NOT mark the epoch as used.
+    const GraphicsConnectionEpoch e1 = broker.allocateEpoch().value();
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        QCOMPARE(broker.registerPeer(kWriterPeer, e1, p1, {{256U, 64U, 18U}}).error(),
+                 GraphicsLeaseError::Allocation);
+    }
+    QVERIFY(broker.registerPeer(kWriterPeer, e1, p1, {{256U, 64U, 18U}}).hasValue());
+
+    // PinSyncBatch overflow (>16 backings) rolls back atomically on OOM without partial state mutation.
+    for (int i = 0; i < 17; ++i)
+    {
+        QVERIFY(broker.grantWriter(kWriterPeer, e1, 256U, 64U).hasValue());
+    }
+    {
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        QCOMPARE(broker.markEpochDisconnectedUncertain(kWriterPeer, e1).error(),
+                 GraphicsLeaseError::Allocation);
+    }
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+    QCOMPARE(broker.grantedCredits(kWriterPeer, e1), std::size_t{17U});
+    QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, e1).hasValue());
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{17U});
+
+    // Unregistering regMoved allows replacement registration; old handle still cannot unregister replacement.
+    regMoved.unregister();
+    QVERIFY(!regMoved.isRegistered());
+    auto regReplacement = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{log2, &DummyLog::notify}).value();
+    regMoved.unregister();
+    QVERIFY(regReplacement.isRegistered());
+
+    // Cold GraphicsSharedAllocation factories return Allocation under OOM instead of aborting.
+    {
+        auto writableOk = GraphicsSharedAllocation::createWritable(256U, 64U, 1U, p1.context().domainId()).value();
+        graphics_backend_testing::ScopedAllocationFailure oom(true);
+        QCOMPARE(GraphicsSharedAllocation::createWritable(256U, 64U, 1U, 1U).error(),
+                 GraphicsFrameError::Allocation);
+        QCOMPARE(GraphicsSharedAllocation::createWritableAlias(writableOk).error(),
+                 GraphicsFrameError::Allocation);
+        regReplacement.unregister();
+        broker.shutdown();
+    }
+    QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)
