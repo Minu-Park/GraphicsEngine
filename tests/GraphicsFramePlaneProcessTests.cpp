@@ -83,6 +83,7 @@ private slots:
     void readerRefusesFrameWithMismatchedGenerationWord();
     void readerDescriptorRefusesWritableMapping();
     void quarantinedBackingNotRegrantedUntilExitProof();
+    void fanOutDeliversToHealthyReadersWhenOneReaderStalls();
 private:
     void exerciseReaders(bool fault);
 };
@@ -661,6 +662,153 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
     QVERIFY2(writer.waitForFinished(10000), "writer did not exit cleanly");
     QCOMPARE(writer.exitCode(), 0);
     QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->hasEnded(), 10000);
+}
+
+void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReaderStalls()
+{
+    constexpr int kFrameCount = 20;
+    GraphicsEngine engine({65536U});
+    auto producer = engine.registerProducer({"fanout-stall", 0U, 65536U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    struct HostFrameInfo
+    {
+        GraphicsPeerId peerId = 0;
+        GraphicsConnectionEpoch epoch = 0;
+        std::uint8_t first = 0;
+        std::uint8_t last = 0;
+        std::size_t bytes = 0;
+        std::uint32_t generation = 0;
+    };
+    std::mutex mutex;
+    std::vector<HostFrameInfo> hostFrames;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onFrame = [&](const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, GraphicsFrame frame) {
+        const auto& pixels = frame.images()[0].payload.pixels;
+        HostFrameInfo info{
+            peerId, epoch, pixels[0], pixels[pixels.size() - 1U], pixels.size(), pixels.allocation()->generation()};
+        std::lock_guard<std::mutex> lock(mutex);
+        hostFrames.push_back(info);
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+
+    QProcess stalledReader;
+    QProcess healthyReaderA;
+    QProcess healthyReaderB;
+    QProcess writer;
+    auto cleanup = qScopeGuard([&] {
+        for (QProcess* proc : {&stalledReader, &healthyReaderA, &healthyReaderB, &writer}) {
+            if (proc->state() != QProcess::NotRunning) {
+                proc->kill();
+                proc->waitForFinished(5000);
+            }
+        }
+    });
+
+    QString error;
+    const auto launchReader = [&](QProcess& proc, const GraphicsPeerId peerId, const QString& mode,
+                                std::shared_ptr<GraphicsFramePlaneHostSession>* outSession) {
+        auto invitation = host.createReaderInvitation(peerId, &error);
+        QVERIFY2(invitation, qPrintable(error));
+        QVERIFY2(startPeerProcess(proc, invitation->childToken(), mode, {},
+                     [&](std::function<void()>* setup, QString* childError) {
+                         return invitation->channel()->childProcessSetup(setup, childError);
+                     },
+                     &error),
+            qPrintable(error));
+        auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(proc.processId()), &error);
+        QVERIFY2(pinned.hasValue(), qPrintable(error));
+        auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
+        QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+        QByteArray readyLine;
+        QVERIFY2(readLineWithin(proc, &readyLine, 10000), "reader did not report READY");
+        QCOMPARE(readyLine, QByteArray("READY"));
+        *outSession = std::move(accepted.session);
+    };
+
+    // Accept the stalled reader first so fan-out always encounters its blocked session ahead of the healthy readers.
+    std::shared_ptr<GraphicsFramePlaneHostSession> stalledSession;
+    std::shared_ptr<GraphicsFramePlaneHostSession> healthySessionA;
+    std::shared_ptr<GraphicsFramePlaneHostSession> healthySessionB;
+    launchReader(stalledReader, 200U, QStringLiteral("reader-stall"), &stalledSession);
+    launchReader(healthyReaderA, 201U, QStringLiteral("reader-report"), &healthySessionA);
+    launchReader(healthyReaderB, 202U, QStringLiteral("reader-report"), &healthySessionB);
+    if (QTest::currentTestFailed()) return;
+
+    auto writerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 24U}}, &error);
+    QVERIFY2(writerInvitation, qPrintable(error));
+    QVERIFY2(startPeerProcess(writer, writerInvitation->childToken(), QStringLiteral("producer-stream"),
+                 {QString::number(kFrameCount)},
+                 [&](std::function<void()>* setup, QString* childError) {
+                     return writerInvitation->channel()->childProcessSetup(setup, childError);
+                 },
+                 &error),
+        qPrintable(error));
+    auto writerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(writer.processId()), &error);
+    QVERIFY2(writerPin.hasValue(), qPrintable(error));
+    auto writerAccepted = host.accept(*writerInvitation, std::move(writerPin).value(), 20000);
+    QVERIFY2(writerAccepted, qPrintable(writerAccepted.errorMessage));
+
+    QList<QByteArray> writerLines;
+    QVERIFY2(readUntilLine(writer, "DONE", &writerLines, 20000), "streaming producer did not finish within watchdog");
+    QTRY_COMPARE_WITH_TIMEOUT(([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return hostFrames.size();
+    })(), static_cast<std::size_t>(kFrameCount), 10000);
+
+    std::vector<HostFrameInfo> expectedFrames;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        expectedFrames = hostFrames;
+    }
+    for (int i = 0; i < kFrameCount; ++i) {
+        const auto& info = expectedFrames[static_cast<std::size_t>(i)];
+        QCOMPARE(info.peerId, GraphicsPeerId{100});
+        QCOMPARE(info.epoch, writerAccepted.session->epoch());
+        QCOMPARE(info.first, static_cast<std::uint8_t>(i + 1));
+        QCOMPARE(info.last, static_cast<std::uint8_t>(i + 1));
+        QCOMPARE(info.bytes, std::size_t{256});
+        QVERIFY(info.generation >= 1U);
+    }
+
+    // The stalled reader prints only its first frame and blocks inside the callback.
+    QByteArray stalledLine;
+    QVERIFY2(readLineWithin(stalledReader, &stalledLine, 10000), "stalled reader did not receive first frame");
+    QCOMPARE(stalledLine,
+        QByteArray("FRAME 1 1 ") + QByteArray::number(expectedFrames.front().generation));
+
+    // Both healthy readers must receive every frame in order with exact payload and generation.
+    for (QProcess* healthy : {&healthyReaderA, &healthyReaderB}) {
+        for (int i = 0; i < kFrameCount; ++i) {
+            QByteArray frameLine;
+            QVERIFY2(readLineWithin(*healthy, &frameLine, 15000),
+                qPrintable(QStringLiteral("healthy reader missed frame %1").arg(i + 1)));
+            const QByteArray expectedLine = QByteArray("FRAME ") + QByteArray::number(i + 1) + ' '
+                + QByteArray::number(i + 1) + ' '
+                + QByteArray::number(expectedFrames[static_cast<std::size_t>(i)].generation);
+            QCOMPARE(frameLine, expectedLine);
+        }
+    }
+
+    // Shut down the stalled reader and remaining peers deterministically.
+    stalledSession->close();
+    stalledReader.closeWriteChannel();
+    if (!stalledReader.waitForFinished(5000)) {
+        stalledReader.kill();
+        QVERIFY2(stalledReader.waitForFinished(5000), "stalled reader did not exit after kill");
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(stalledSession->isEpochDead(), 20000);
+
+    for (QProcess* proc : {&healthyReaderA, &healthyReaderB, &writer}) {
+        proc->closeWriteChannel();
+        QVERIFY2(proc->waitForFinished(10000), "peer did not exit cleanly after stdin closed");
+        QCOMPARE(proc->exitCode(), 0);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(healthySessionA->isEpochDead(), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(healthySessionB->isEpochDead(), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->isEpochDead(), 20000);
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneProcessTests)
