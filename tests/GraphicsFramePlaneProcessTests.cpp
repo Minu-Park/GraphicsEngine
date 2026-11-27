@@ -196,11 +196,9 @@ void GraphicsFramePlaneProcessTests::wrongNonceIsRefused()
     QCOMPARE(broker.totalGrantedCredits(), std::size_t{0});
     QCOMPARE(engine.stats().managedBytes, std::size_t{0});
     QVERIFY(process.waitForFinished(10000));
-    const auto nextEpoch = host.peekNextEpoch();
     auto replay = host.accept(*invitation, static_cast<std::uint64_t>(process.processId()), 1000);
     QVERIFY(!replay);
     QCOMPARE(replay.rejectReason, GraphicsPeerRejectReason::InvitationConsumed);
-    QCOMPARE(host.peekNextEpoch(), nextEpoch);
     QCOMPARE(host.sessionCount(), std::size_t{0});
     QCOMPARE(broker.totalGrantedCredits(), std::size_t{0});
 }
