@@ -1611,6 +1611,7 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
 
     enum class StepResult { Idle, Pending, PartialProgress, DidWork, PeerClosed, LocalClosed, FatalError };
     DuplexEvents eventsOut = DuplexEvent::None;
+    bool retriedAbortedRead = false;
     QDeadlineTimer callTimer(deadline.timeoutMs < 0 ? -1 : deadline.timeoutMs);
 
     auto finishClose = [&]() -> DuplexEvents {
@@ -1719,6 +1720,11 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             if (_impl->closed.load(std::memory_order_acquire)) {
                 if (failure) *failure = {IpcFailure::Kind::Closed, code, "ReadFile"};
                 return StepResult::LocalClosed;
+            }
+            if (code == ERROR_OPERATION_ABORTED && !retriedAbortedRead) {
+                // Re-arm once if a prior thread exited and Windows cancelled its uncompleted read IRP.
+                retriedAbortedRead = true;
+                return StepResult::PartialProgress;
             }
             if (brokenPipe(code)) {
                 if (failure) *failure = {IpcFailure::Kind::PeerClosed, code, "ReadFile"};
@@ -1894,15 +1900,15 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             : std::max<qint64>(0, callTimer.remainingTime());
         qint64 waitMs = callerRemaining;
         if (_impl->writeNoProgressActive && hasOutboundWork) {
-            const auto remainingNoProg = std::chrono::duration_cast<std::chrono::milliseconds>(
+            const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 _impl->writeNoProgressDeadline - std::chrono::steady_clock::now()).count();
-            const qint64 boundedNoProg = std::max<qint64>(0, remainingNoProg);
-            if (boundedNoProg == 0) {
+            if (remainingNs <= 0) {
                 if (failure) {
                     *failure = {IpcFailure::Kind::Timeout, 0, "The IPC channel write timed out."};
                 }
                 return finishError();
             }
+            const qint64 boundedNoProg = std::max<qint64>(1, (remainingNs + 999'999) / 1'000'000);
             waitMs = (waitMs < 0) ? boundedNoProg : std::min(waitMs, boundedNoProg);
         }
 
@@ -1938,7 +1944,10 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
                 }
                 return finishError();
             }
-            return DuplexEvent::Timeout;
+            if (deadline.timeoutMs >= 0 && callTimer.hasExpired()) {
+                return DuplexEvent::Timeout;
+            }
+            continue;
         }
         if (WaitForSingleObject(_impl->workEvent, 0) == WAIT_OBJECT_0) {
             ResetEvent(_impl->workEvent);

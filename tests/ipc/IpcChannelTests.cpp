@@ -10,10 +10,12 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <chrono>
+#include <condition_variable>
+#include <cstring>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -93,6 +95,12 @@ private slots:
 #endif
 #ifdef Q_OS_WIN
     void completedReadSurvivesTimeoutCancellation();
+    void duplexDualSaturationWindows();
+    void duplexCloseDuringPendingReadAndWrite();
+    void duplexCompletedReadSurvivesCloseCancellation();
+    void duplexWakeWhileIdle();
+    void duplexReadOnlyDescriptorPreserved();
+    void duplexWriteNoProgressDeadlineTimesOutWhileReadsContinue();
     void foreignClientIsRefused();
     void closingClientDoesNotBlockChild();
     void hostRejectsWorkerDescriptor();
@@ -674,6 +682,557 @@ void IpcChannelTests::completedReadSurvivesTimeoutCancellation()
     QCOMPARE(host->receive(&message, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
     QCOMPARE(message.payload, QByteArrayLiteral("later"));
     QCOMPARE(host->receive(&message, 50, &error), Ipc::IpcChannel::ReceiveStatus::Timeout);
+}
+
+namespace
+{
+QByteArray makeNumberedDuplexChunk(quint32 side, quint32 seq, qsizetype payloadBytes)
+{
+    QByteArray out(payloadBytes, char(0));
+    const quint32 s = qToLittleEndian(side);
+    const quint32 n = qToLittleEndian(seq);
+    std::memcpy(out.data(), &s, 4);
+    std::memcpy(out.data() + 4, &n, 4);
+    for (qsizetype i = 8; i < payloadBytes; ++i) {
+        out[i] = char((seq * 37u + quint32(i)) & 0x7fu);
+    }
+    return out;
+}
+} // namespace
+
+void IpcChannelTests::duplexDualSaturationWindows()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHostWithPipeQuotaForTest(4096, 4096, &error);
+    QVERIFY2(host, qPrintable(error));
+    auto peer = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, qPrintable(error));
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), qPrintable(error));
+
+    QVERIFY2(host->beginDuplex(&error), qPrintable(error));
+    QVERIFY2(peer->beginDuplex(&error), qPrintable(error));
+
+    host->setDuplexReadSuppressedForTest(true);
+    peer->setDuplexReadSuppressedForTest(true);
+
+    constexpr qsizetype kChunkPayloadBytes = 64 * 1024 - 17;
+    constexpr quint32 kMaxPrefillChunks = 256;
+    constexpr quint32 kPostGateExtraChunks = 8;
+
+    enum class Phase { Saturating, VerifyStalled, Draining, Failed };
+    std::mutex coordMutex;
+    std::condition_variable coordCv;
+    Phase phase = Phase::Saturating;
+    int saturatedCount = 0;
+    int stalledVerifiedCount = 0;
+    std::atomic<bool> failed{false};
+    QString failureReason;
+
+    auto setFailure = [&](const QString& reason) {
+        std::lock_guard<std::mutex> lock(coordMutex);
+        if (!failed.exchange(true, std::memory_order_acq_rel)) {
+            failureReason = reason;
+        }
+        phase = Phase::Failed;
+        coordCv.notify_all();
+    };
+
+    std::atomic<quint32> hostTotalSent{0};
+    std::atomic<quint32> peerTotalSent{0};
+    std::atomic<bool> hostSendDone{false};
+    std::atomic<bool> peerSendDone{false};
+    quint32 hostReceived = 0;
+    quint32 peerReceived = 0;
+
+    auto runEndpoint = [&](Ipc::IpcChannel* ch, Ipc::IpcChannel* otherCh, quint32 mySide,
+                           std::atomic<quint32>& myTotalSent, std::atomic<bool>& mySendDone,
+                           const std::atomic<quint32>& otherTotalSent,
+                           const std::atomic<bool>& otherSendDone, quint32& myReceived) {
+        Ipc::IpcChannel::TxCursor tx;
+        Ipc::IpcChannel::RxFrameView rx;
+        Ipc::IpcChannel::IpcFailure fail;
+        QByteArray currentPayload;
+        quint32 nextSendSeq = 0;
+        quint32 completedSendCount = 0;
+        quint32 targetSendCount = 0;
+        bool hasInFlight = false;
+
+        auto loadNext = [&]() {
+            tx.reset();
+            currentPayload = makeNumberedDuplexChunk(mySide, nextSendSeq, kChunkPayloadBytes);
+            ++nextSendSeq;
+            tx.slices[0] = {currentPayload.constData(), size_t(currentPayload.size())};
+            tx.sliceCount = 1;
+            hasInFlight = true;
+        };
+
+        // Phase 1: prefill while reads are suppressed until pending overlapped write is observed.
+        while (!failed.load(std::memory_order_acquire)) {
+            if (!hasInFlight) {
+                if (completedSendCount >= kMaxPrefillChunks) {
+                    setFailure(QStringLiteral("Side %1 did not reach pending overlapped write within %2 chunks.")
+                        .arg(mySide).arg(kMaxPrefillChunks));
+                    return;
+                }
+                loadNext();
+            }
+            const auto ev = ch->pumpDuplex(&tx, &rx, Ipc::IpcChannel::DuplexDeadline{10}, &fail);
+            if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::Error)
+                || ev.testFlag(Ipc::IpcChannel::DuplexEvent::Closed)) {
+                setFailure(QStringLiteral("Side %1 failed during prefill (%2).")
+                    .arg(mySide).arg(fail.operation ? QString::fromLatin1(fail.operation) : QString()));
+                return;
+            }
+            if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
+                setFailure(QStringLiteral("Side %1 read a frame while read gate was closed.").arg(mySide));
+                return;
+            }
+            if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
+                ++completedSendCount;
+                tx.reset();
+                hasInFlight = false;
+            }
+            if (ch->hasPendingDuplexWriteForTest()) {
+                break;
+            }
+        }
+        if (failed.load(std::memory_order_acquire)) return;
+
+        const size_t bytesAtSat = tx.bytesSent;
+        {
+            std::unique_lock<std::mutex> lock(coordMutex);
+            ++saturatedCount;
+            coordCv.notify_all();
+            coordCv.wait(lock, [&] { return phase != Phase::Saturating; });
+            if (phase == Phase::Failed) return;
+        }
+
+        // Phase 2: while both gates stay closed, verify zero progress across pump timeouts.
+        for (int check = 0; check < 3; ++check) {
+            const auto ev = ch->pumpDuplex(&tx, &rx, Ipc::IpcChannel::DuplexDeadline{20}, &fail);
+            if (ev != Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Timeout)) {
+                setFailure(QStringLiteral("Side %1 made unexpected progress/event %2 while gated.")
+                    .arg(mySide).arg(quint32(ev.toInt())));
+                return;
+            }
+            if (tx.bytesSent != bytesAtSat || !ch->hasPendingDuplexWriteForTest()) {
+                setFailure(QStringLiteral("Side %1 changed write progress while gated.").arg(mySide));
+                return;
+            }
+        }
+
+        targetSendCount = completedSendCount + (hasInFlight ? 1u : 0u) + kPostGateExtraChunks;
+        {
+            std::unique_lock<std::mutex> lock(coordMutex);
+            ++stalledVerifiedCount;
+            coordCv.notify_all();
+            coordCv.wait(lock, [&] { return phase != Phase::VerifyStalled; });
+            if (phase == Phase::Failed) return;
+        }
+
+        // Phase 3: drain everything in both directions in strict FIFO order.
+        const quint32 otherSide = 1u - mySide;
+        while (!failed.load(std::memory_order_acquire)) {
+            if (!hasInFlight && completedSendCount < targetSendCount) {
+                loadNext();
+            }
+            const bool sendingRemaining = (hasInFlight || completedSendCount < targetSendCount);
+            if (!sendingRemaining && !mySendDone.load(std::memory_order_acquire)) {
+                myTotalSent.store(completedSendCount, std::memory_order_release);
+                mySendDone.store(true, std::memory_order_release);
+                otherCh->wakeDuplex();
+            }
+            if (mySendDone.load(std::memory_order_acquire)
+                && otherSendDone.load(std::memory_order_acquire)
+                && myReceived == otherTotalSent.load(std::memory_order_acquire)) {
+                break;
+            }
+            const auto ev = ch->pumpDuplex(
+                sendingRemaining ? &tx : nullptr, &rx,
+                Ipc::IpcChannel::DuplexDeadline{5000}, &fail);
+            if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::Error)
+                || ev.testFlag(Ipc::IpcChannel::DuplexEvent::Closed)) {
+                setFailure(QStringLiteral("Side %1 failed during drain (%2, code=%3).")
+                    .arg(mySide)
+                    .arg(fail.operation ? QString::fromLatin1(fail.operation) : QString())
+                    .arg(fail.nativeCode));
+                return;
+            }
+            if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
+                ++completedSendCount;
+                tx.reset();
+                hasInFlight = false;
+            }
+            if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
+                const QByteArray expected = makeNumberedDuplexChunk(otherSide, myReceived, kChunkPayloadBytes);
+                if (rx.descriptor.has_value() || rx.size != expected.size()
+                    || std::memcmp(rx.data, expected.constData(), size_t(expected.size())) != 0) {
+                    setFailure(QStringLiteral("Side %1 received out-of-order/corrupted chunk at seq %2 (size=%3).")
+                        .arg(mySide).arg(myReceived).arg(rx.size));
+                    return;
+                }
+                ++myReceived;
+            }
+            if (ev == Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Timeout)) {
+                setFailure(QStringLiteral("Side %1 timed out draining (sent=%2/%3, recv=%4).")
+                    .arg(mySide).arg(completedSendCount).arg(targetSendCount).arg(myReceived));
+                return;
+            }
+        }
+    };
+
+    const auto drainStart = std::chrono::steady_clock::now();
+    std::thread hostThread([&] {
+        runEndpoint(host.get(), peer.get(), 0u, hostTotalSent, hostSendDone,
+                    peerTotalSent, peerSendDone, hostReceived);
+    });
+    std::thread peerThread([&] {
+        runEndpoint(peer.get(), host.get(), 1u, peerTotalSent, peerSendDone,
+                    hostTotalSent, hostSendDone, peerReceived);
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(coordMutex);
+        const bool bothSat = coordCv.wait_for(lock, std::chrono::seconds(10), [&] {
+            return saturatedCount == 2 || phase == Phase::Failed;
+        });
+        if (!bothSat && phase != Phase::Failed) {
+            failed.store(true, std::memory_order_release);
+            failureReason = QStringLiteral("Timed out waiting for dual saturation.");
+            phase = Phase::Failed;
+        } else if (phase == Phase::Saturating) {
+            phase = Phase::VerifyStalled;
+        }
+        coordCv.notify_all();
+    }
+
+    if (!failed.load(std::memory_order_acquire)) {
+        std::unique_lock<std::mutex> lock(coordMutex);
+        const bool bothStalled = coordCv.wait_for(lock, std::chrono::seconds(10), [&] {
+            return stalledVerifiedCount == 2 || phase == Phase::Failed;
+        });
+        if (!bothStalled && phase != Phase::Failed) {
+            failed.store(true, std::memory_order_release);
+            failureReason = QStringLiteral("Timed out verifying gated stall.");
+            phase = Phase::Failed;
+        } else if (phase == Phase::VerifyStalled) {
+            phase = Phase::Draining;
+            host->setDuplexReadSuppressedForTest(false);
+            peer->setDuplexReadSuppressedForTest(false);
+            host->wakeDuplex();
+            peer->wakeDuplex();
+        }
+        coordCv.notify_all();
+    }
+
+    hostThread.join();
+    peerThread.join();
+    const auto elapsed = std::chrono::steady_clock::now() - drainStart;
+
+    QVERIFY2(!failed.load(std::memory_order_acquire), qPrintable(failureReason));
+    QVERIFY(hostTotalSent.load() >= 1);
+    QVERIFY(peerTotalSent.load() >= 1);
+    QCOMPARE(hostReceived, peerTotalSent.load());
+    QCOMPARE(peerReceived, hostTotalSent.load());
+    QVERIFY(elapsed < std::chrono::seconds(15));
+    QVERIFY(!host->isClosed());
+    QVERIFY(!peer->isClosed());
+
+    auto drainQuiet = [](Ipc::IpcChannel* ch) {
+        Ipc::IpcChannel::RxFrameView rx;
+        Ipc::IpcChannel::IpcFailure fail;
+        auto ev = ch->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{0}, &fail);
+        if (ev == Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Wake)) {
+            ev = ch->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{0}, &fail);
+        }
+        return ev;
+    };
+    QCOMPARE(drainQuiet(host.get()),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Timeout));
+    QCOMPARE(drainQuiet(peer.get()),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Timeout));
+}
+
+void IpcChannelTests::duplexCloseDuringPendingReadAndWrite()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHostWithPipeQuotaForTest(4096, 4096, &error);
+    QVERIFY2(host, qPrintable(error));
+    auto peer = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, qPrintable(error));
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), qPrintable(error));
+    QVERIFY2(host->beginDuplex(&error), qPrintable(error));
+    QVERIFY2(peer->beginDuplex(&error), qPrintable(error));
+
+    peer->setDuplexReadSuppressedForTest(true);
+    Ipc::IpcChannel::TxCursor tx;
+    Ipc::IpcChannel::RxFrameView rx;
+    Ipc::IpcChannel::IpcFailure fail;
+    QByteArray chunk;
+    for (quint32 i = 0; i < 256 && !host->hasPendingDuplexWriteForTest(); ++i) {
+        if (tx.empty() || tx.complete()) {
+            tx.reset();
+            chunk = makeNumberedDuplexChunk(0, i, 64 * 1024 - 17);
+            tx.slices[0] = {chunk.constData(), size_t(chunk.size())};
+            tx.sliceCount = 1;
+        }
+        const auto ev = host->pumpDuplex(&tx, &rx, Ipc::IpcChannel::DuplexDeadline{10}, &fail);
+        QVERIFY(!ev.testFlag(Ipc::IpcChannel::DuplexEvent::Error));
+        QVERIFY(!ev.testFlag(Ipc::IpcChannel::DuplexEvent::Closed));
+        if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
+            tx.reset();
+        }
+    }
+    QVERIFY(host->hasPendingDuplexWriteForTest());
+
+    Ipc::IpcChannel::DuplexEvents closeEvents = Ipc::IpcChannel::DuplexEvent::None;
+    std::chrono::steady_clock::duration elapsed{};
+    std::thread pumpThread([&] {
+        const auto start = std::chrono::steady_clock::now();
+        closeEvents = host->pumpDuplex(&tx, &rx, Ipc::IpcChannel::DuplexDeadline{20000}, &fail);
+        elapsed = std::chrono::steady_clock::now() - start;
+    });
+
+    while (!host->isWaitingInDuplexPumpForTest()) {
+        std::this_thread::yield();
+    }
+    host->close();
+    pumpThread.join();
+
+    QCOMPARE(closeEvents, Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Closed));
+    QCOMPARE(fail.kind, Ipc::IpcChannel::IpcFailure::Kind::Closed);
+    QVERIFY(host->isClosed());
+    QVERIFY(!closeEvents.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete));
+    QVERIFY(elapsed < std::chrono::seconds(3));
+
+    auto destroyed = std::make_shared<std::promise<void>>();
+    auto future = destroyed->get_future();
+    std::thread([ch = std::move(host), destroyed]() mutable {
+        ch.reset();
+        destroyed->set_value();
+    }).detach();
+    QVERIFY(future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+}
+
+void IpcChannelTests::duplexCompletedReadSurvivesCloseCancellation()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(host, qPrintable(error));
+    auto peer = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, qPrintable(error));
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), qPrintable(error));
+    QVERIFY2(host->beginDuplex(&error), qPrintable(error));
+    QVERIFY2(peer->beginDuplex(&error), qPrintable(error));
+
+    bool hookCalled = false;
+    bool peerSent = false;
+    const QByteArray racePayload = QByteArrayLiteral("duplex-race-payload");
+    host->setDuplexCloseCancelHookForTest([&] {
+        hookCalled = true;
+        Ipc::IpcChannel::TxCursor peerTx;
+        Ipc::IpcChannel::RxFrameView peerRx;
+        Ipc::IpcChannel::IpcFailure peerFail;
+        peerTx.slices[0] = {racePayload.constData(), size_t(racePayload.size())};
+        peerTx.sliceCount = 1;
+        const auto ev = peer->pumpDuplex(&peerTx, &peerRx,
+            Ipc::IpcChannel::DuplexDeadline{5000}, &peerFail);
+        peerSent = ev.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete);
+    });
+
+    Ipc::IpcChannel::RxFrameView rx;
+    Ipc::IpcChannel::IpcFailure fail;
+    Ipc::IpcChannel::DuplexEvents firstEvents = Ipc::IpcChannel::DuplexEvent::None;
+    std::thread pumpThread([&] {
+        firstEvents = host->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{20000}, &fail);
+    });
+
+    while (!host->isWaitingInDuplexPumpForTest()) {
+        std::this_thread::yield();
+    }
+    host->close();
+    pumpThread.join();
+    host->setDuplexCloseCancelHookForTest({});
+
+    QVERIFY(hookCalled);
+    QVERIFY(peerSent);
+    QCOMPARE(firstEvents, Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+    QCOMPARE(QByteArray(rx.data, rx.size), racePayload);
+
+    QCOMPARE(host->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{1000}, &fail),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Closed));
+}
+
+void IpcChannelTests::duplexWakeWhileIdle()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(host, qPrintable(error));
+    auto peer = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, qPrintable(error));
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), qPrintable(error));
+    QVERIFY2(host->beginDuplex(&error), qPrintable(error));
+
+    Ipc::IpcChannel::RxFrameView rx;
+    Ipc::IpcChannel::IpcFailure fail;
+    Ipc::IpcChannel::DuplexEvents events = Ipc::IpcChannel::DuplexEvent::None;
+    Ipc::IpcChannel::DuplexEvents postWakeEvents = Ipc::IpcChannel::DuplexEvent::None;
+    std::chrono::steady_clock::duration elapsed{};
+    std::thread pumpThread([&] {
+        const auto start = std::chrono::steady_clock::now();
+        events = host->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{20000}, &fail);
+        elapsed = std::chrono::steady_clock::now() - start;
+        // Manual-reset work event must be cleared after delivering Wake.
+        postWakeEvents = host->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{0}, &fail);
+    });
+
+    while (!host->isWaitingInDuplexPumpForTest()) {
+        std::this_thread::yield();
+    }
+    host->wakeDuplex();
+    pumpThread.join();
+
+    QCOMPARE(events, Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Wake));
+    QCOMPARE(postWakeEvents, Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Timeout));
+    QVERIFY(!host->isClosed());
+    QVERIFY(elapsed < std::chrono::seconds(3));
+
+    QCOMPARE(host->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{0}, &fail),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Timeout));
+}
+
+void IpcChannelTests::duplexReadOnlyDescriptorPreserved()
+{
+    QString error;
+    auto region = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(region, qPrintable(error));
+    const QByteArray pattern = QByteArrayLiteral("duplex-readonly-preserved");
+    std::memcpy(region->data(), pattern.constData(), size_t(pattern.size()));
+
+    // Verify in a separate child process that write remapping is refused.
+    {
+        QProcess child;
+        auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+        std::unique_ptr<Ipc::IpcChannel> channel;
+        QVERIFY2(startChild(&channel, &child, &error, {QStringLiteral("--readonly-remap-refused")}),
+            qPrintable(error));
+        QVERIFY2(channel->beginDuplex(&error), qPrintable(error));
+
+        Ipc::IpcChannel::RxFrameView rx;
+        Ipc::IpcChannel::IpcFailure fail;
+        QCOMPARE(channel->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &fail),
+            Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+        QCOMPARE(QByteArray(rx.data, rx.size), QByteArrayLiteral("ready"));
+
+        Ipc::IpcChannel::TxCursor tx;
+        tx.slices[0] = {pattern.constData(), size_t(pattern.size())};
+        tx.sliceCount = 1;
+        tx.descriptor = Ipc::RegionDescriptor::borrow(
+            region->readOnlyDescriptor().native(), region->readOnlyDescriptor().sizeBytes());
+        tx.readOnlyDescriptor = true;
+        QCOMPARE(channel->pumpDuplex(&tx, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &fail),
+            Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::WriteComplete));
+
+        QCOMPARE(channel->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &fail),
+            Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+        QCOMPARE(QByteArray(rx.data, rx.size), QByteArrayLiteral("remap-refused"));
+        QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+    }
+
+    // Also verify read-only store fault in a separate child process.
+    {
+        QProcess child;
+        auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+        std::unique_ptr<Ipc::IpcChannel> channel;
+        QVERIFY2(startChild(&channel, &child, &error, {QStringLiteral("--readonly-store-fault")}),
+            qPrintable(error));
+        QVERIFY2(channel->beginDuplex(&error), qPrintable(error));
+
+        Ipc::IpcChannel::RxFrameView rx;
+        Ipc::IpcChannel::IpcFailure fail;
+        QCOMPARE(channel->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &fail),
+            Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+        QCOMPARE(QByteArray(rx.data, rx.size), QByteArrayLiteral("ready"));
+
+        Ipc::IpcChannel::TxCursor tx;
+        tx.slices[0] = {pattern.constData(), size_t(pattern.size())};
+        tx.sliceCount = 1;
+        tx.descriptor = Ipc::RegionDescriptor::borrow(
+            region->readOnlyDescriptor().native(), region->readOnlyDescriptor().sizeBytes());
+        tx.readOnlyDescriptor = true;
+        QCOMPARE(channel->pumpDuplex(&tx, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &fail),
+            Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::WriteComplete));
+
+        QCOMPARE(channel->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &fail),
+            Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+        QCOMPARE(QByteArray(rx.data, rx.size), QByteArrayLiteral("mapped"));
+        QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 77);
+    }
+}
+
+void IpcChannelTests::duplexWriteNoProgressDeadlineTimesOutWhileReadsContinue()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHostWithPipeQuotaForTest(4096, 4096, &error);
+    QVERIFY2(host, qPrintable(error));
+    auto peer = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, qPrintable(error));
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), qPrintable(error));
+    QVERIFY2(host->beginDuplex(&error), qPrintable(error));
+    QVERIFY2(peer->beginDuplex(&error), qPrintable(error));
+
+    peer->setDuplexReadSuppressedForTest(true);
+    host->setWriteNoProgressTimeoutForTest(200);
+
+    Ipc::IpcChannel::TxCursor hostTx;
+    Ipc::IpcChannel::RxFrameView hostRx;
+    Ipc::IpcChannel::IpcFailure hostFail;
+    QByteArray chunk;
+    for (quint32 i = 0; i < 256 && !host->hasPendingDuplexWriteForTest(); ++i) {
+        if (hostTx.empty() || hostTx.complete()) {
+            hostTx.reset();
+            chunk = makeNumberedDuplexChunk(0, i, 64 * 1024 - 17);
+            hostTx.slices[0] = {chunk.constData(), size_t(chunk.size())};
+            hostTx.sliceCount = 1;
+        }
+        const auto ev = host->pumpDuplex(&hostTx, &hostRx, Ipc::IpcChannel::DuplexDeadline{10}, &hostFail);
+        QVERIFY(!ev.testFlag(Ipc::IpcChannel::DuplexEvent::Error));
+        if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
+            hostTx.reset();
+        }
+    }
+    QVERIFY(host->hasPendingDuplexWriteForTest());
+
+    // Peer sends a message to host while peer reads stay suppressed and host write is stalled.
+    Ipc::IpcChannel::TxCursor peerTx;
+    Ipc::IpcChannel::RxFrameView peerRx;
+    Ipc::IpcChannel::IpcFailure peerFail;
+    const QByteArray inbound = QByteArrayLiteral("inbound-during-write-stall");
+    peerTx.slices[0] = {inbound.constData(), size_t(inbound.size())};
+    peerTx.sliceCount = 1;
+    QCOMPARE(peer->pumpDuplex(&peerTx, &peerRx, Ipc::IpcChannel::DuplexDeadline{5000}, &peerFail),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::WriteComplete));
+
+    bool gotInboundRead = false;
+    Ipc::IpcChannel::DuplexEvents terminalEv = Ipc::IpcChannel::DuplexEvent::None;
+    for (int iter = 0; iter < 100; ++iter) {
+        const auto ev = host->pumpDuplex(&hostTx, &hostRx, Ipc::IpcChannel::DuplexDeadline{1000}, &hostFail);
+        if (ev.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
+            QCOMPARE(QByteArray(hostRx.data, hostRx.size), inbound);
+            gotInboundRead = true;
+            continue;
+        }
+        terminalEv = ev;
+        break;
+    }
+    QVERIFY(gotInboundRead);
+    QCOMPARE(terminalEv, Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Error));
+    QCOMPARE(hostFail.kind, Ipc::IpcChannel::IpcFailure::Kind::Timeout);
+    QVERIFY(host->isClosed());
 }
 
 void IpcChannelTests::foreignClientIsRefused()
