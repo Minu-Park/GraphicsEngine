@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hide inactive zero-count observation slots from the per-source statistics table.
+
 - Characterize viewer reparenting and file-load ingress accounting, and document the same-machine presentation baseline manifest.
 - Add stable per-source paint observation slots for future render-target attribution.
 - Count per-source painted, rendered, superseded, skipped-hidden, cancelled and stale-discarded presentation outcomes, and record unpainted contributions of removed image pages as cancelled on clear.

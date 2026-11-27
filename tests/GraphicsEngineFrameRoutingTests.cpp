@@ -7755,7 +7755,7 @@ void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCo
     QCoreApplication::processEvents();
     viewer.resetPresentationStats();
 
-    auto* stablePtr = viewer.m_presentationScheduler->sourcePaintCounter("a");
+    auto* stablePtr = viewer.m_paintCounters->sourcePaintCounter("a");
     QVERIFY(stablePtr != nullptr);
 
     // Pause ingress briefly to cancel a queued submission deterministically.
@@ -7784,7 +7784,7 @@ void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCo
 
     // resetStats() clears all observation and ingress counters while preserving slot identity.
     viewer.resetPresentationStats();
-    QCOMPARE(viewer.m_presentationScheduler->sourcePaintCounter("a"), stablePtr);
+    QCOMPARE(viewer.m_paintCounters->sourcePaintCounter("a"), stablePtr);
     const auto resetStats = viewer.presentationStats();
     QCOMPARE(resetStats.painted, std::uint64_t(0U));
     QCOMPARE(resetStats.rendered, std::uint64_t(0U));

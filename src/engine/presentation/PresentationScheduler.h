@@ -177,14 +177,6 @@ public:
 
     GraphicsPresentationStats stats() const;
     void resetStats();
-    /** Stable until scheduler destruction; acquire on source registration or first use. */
-    std::atomic<std::uint64_t>* sourcePaintCounter(const std::string& sourceId);
-    /** Cold path: registers or resolves a source's observation slot index. */
-    std::size_t ensureSourceSlot(const std::string& sourceId);
-    [[nodiscard]] const std::shared_ptr<graphics::PresentationPaintCounters>& paintCounters() const noexcept
-    {
-        return m_paintCounters;
-    }
     bool isPaused() const;
     bool isShuttingDown() const;
     /** True when no frame is pending and shutdown has not started. */

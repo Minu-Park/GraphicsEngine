@@ -168,7 +168,7 @@ class SchedulerHarness final
 {
 public:
     SchedulerHarness()
-        : scheduler([this](const PresentationScheduler::WakeClass cls) { wakes.record(cls); })
+        : scheduler([this](const PresentationScheduler::WakeClass cls) { wakes.record(cls); }, counters)
     {
     }
 
@@ -182,6 +182,7 @@ public:
     SchedulerHarness& operator=(const SchedulerHarness&) = delete;
 
     WakeLog wakes;
+    std::shared_ptr<graphics::PresentationPaintCounters> counters = std::make_shared<graphics::PresentationPaintCounters>();
     PresentationScheduler scheduler;
 };
 
@@ -254,6 +255,7 @@ private slots:
     void countedAllocationRetainsOwnerUntilReleased();
     void inFlightVectorAnalysisNotDoubleCounted();
     void unboundedObservationSlotsNeverCapOrMove();
+    void unusedObservationSlotsDoNotCreateRows();
     void warmedContributionPathDoesNotAllocate();
 };
 
@@ -1556,12 +1558,12 @@ void PresentationSchedulerTests::paintCountersStayStableAndReset()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a"}, cancelled);
-    auto* first = scheduler.sourcePaintCounter("a");
+    auto* first = harness.counters->sourcePaintCounter("a");
     first->fetch_add(1, std::memory_order_relaxed);
     std::set<std::string> sources;
     for (int i = 0; i < 100; ++i) sources.insert("s" + std::to_string(i));
     scheduler.setRegisteredSources(std::move(sources), cancelled);
-    QCOMPARE(scheduler.sourcePaintCounter("a"), first);
+    QCOMPARE(harness.counters->sourcePaintCounter("a"), first);
     auto stats = scheduler.stats();
     auto it = std::find_if(stats.perSource.begin(), stats.perSource.end(),
                            [](const auto& source) { return source.sourceId == "a"; });
@@ -1569,7 +1571,7 @@ void PresentationSchedulerTests::paintCountersStayStableAndReset()
     QCOMPARE(it->painted, std::uint64_t(1));
     scheduler.resetStats();
     QCOMPARE(first->load(std::memory_order_relaxed), std::uint64_t(0));
-    QCOMPARE(scheduler.sourcePaintCounter("a"), first);
+    QCOMPARE(harness.counters->sourcePaintCounter("a"), first);
 }
 
 // LatestOnly has one slot per source; the FIFO depth is not a total ticket bound.
@@ -2696,6 +2698,20 @@ void PresentationSchedulerTests::inFlightVectorAnalysisNotDoubleCounted()
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
 }
 
+void PresentationSchedulerTests::unusedObservationSlotsDoNotCreateRows()
+{
+    SchedulerHarness harness;
+    std::vector<PresentationScheduler::Item> cancelled;
+    harness.scheduler.setRegisteredSources({"camA", "camB"}, cancelled);
+    QCOMPARE(harness.scheduler.stats().perSource.size(), std::size_t(0));
+    harness.scheduler.resetStats();
+    QCOMPARE(harness.scheduler.stats().perSource.size(), std::size_t(0));
+    harness.scheduler.setRegisteredSources({"camC"}, cancelled);
+    QCOMPARE(harness.scheduler.stats().perSource.size(), std::size_t(0));
+    harness.counters->sourcePaintCounter("camC")->fetch_add(1);
+    QCOMPARE(harness.scheduler.stats().perSource.size(), std::size_t(1));
+}
+
 void PresentationSchedulerTests::unboundedObservationSlotsNeverCapOrMove()
 {
     SchedulerHarness harness;
@@ -2707,8 +2723,8 @@ void PresentationSchedulerTests::unboundedObservationSlotsNeverCapOrMove()
         initial.insert("src-" + std::to_string(i));
     }
     scheduler.setRegisteredSources(initial, cancelled);
-    auto* ptr0 = scheduler.sourcePaintCounter("src-0");
-    auto* ptr199 = scheduler.sourcePaintCounter("src-199");
+    auto* ptr0 = harness.counters->sourcePaintCounter("src-0");
+    auto* ptr199 = harness.counters->sourcePaintCounter("src-199");
 
     std::set<std::string> expanded = std::move(initial);
     for (int i = 200; i < 320; ++i)
@@ -2716,15 +2732,15 @@ void PresentationSchedulerTests::unboundedObservationSlotsNeverCapOrMove()
         expanded.insert("src-" + std::to_string(i));
     }
     scheduler.setRegisteredSources(expanded, cancelled);
-    auto* ptr319 = scheduler.sourcePaintCounter("src-319");
+    auto* ptr319 = harness.counters->sourcePaintCounter("src-319");
 
-    QCOMPARE(scheduler.sourcePaintCounter("src-0"), ptr0);
-    QCOMPARE(scheduler.sourcePaintCounter("src-199"), ptr199);
+    QCOMPARE(harness.counters->sourcePaintCounter("src-0"), ptr0);
+    QCOMPARE(harness.counters->sourcePaintCounter("src-199"), ptr199);
     ptr0->fetch_add(2, std::memory_order_relaxed);
     ptr319->fetch_add(5, std::memory_order_relaxed);
 
     const auto stats = scheduler.stats();
-    QCOMPARE(stats.perSource.size(), std::size_t(320U));
+    QCOMPARE(stats.perSource.size(), std::size_t(2U));
     const auto find = [&](const std::string& id)
     {
         for (const auto& item : stats.perSource)
@@ -2739,8 +2755,8 @@ void PresentationSchedulerTests::unboundedObservationSlotsNeverCapOrMove()
     scheduler.resetStats();
     QCOMPARE(ptr0->load(std::memory_order_relaxed), std::uint64_t(0U));
     QCOMPARE(ptr319->load(std::memory_order_relaxed), std::uint64_t(0U));
-    QCOMPARE(scheduler.sourcePaintCounter("src-0"), ptr0);
-    QCOMPARE(scheduler.sourcePaintCounter("src-319"), ptr319);
+    QCOMPARE(harness.counters->sourcePaintCounter("src-0"), ptr0);
+    QCOMPARE(harness.counters->sourcePaintCounter("src-319"), ptr319);
 }
 
 void PresentationSchedulerTests::warmedContributionPathDoesNotAllocate()

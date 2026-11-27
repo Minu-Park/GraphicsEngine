@@ -2209,7 +2209,6 @@ void GraphicsViewer::resetPresentationStats()
     }
     const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
     m_presentationScheduler->resetStats();
-    m_paintCounters->resetCounts();
 }
 
 bool GraphicsViewer::applyPresentationPayload(GraphicsPresentationFrame&& frame)

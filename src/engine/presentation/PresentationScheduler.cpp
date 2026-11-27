@@ -307,16 +307,6 @@ PresentationScheduler::Item PresentationScheduler::retireLatestSlotLocked(
     return std::move(old);
 }
 
-std::size_t PresentationScheduler::ensureSourceSlot(const std::string& sourceId)
-{
-    return m_paintCounters->ensureSlot(sourceId);
-}
-
-std::atomic<std::uint64_t>* PresentationScheduler::sourcePaintCounter(const std::string& sourceId)
-{
-    return m_paintCounters->sourcePaintCounter(sourceId);
-}
-
 GraphicsSourcePresentationStats& PresentationScheduler::sourceStatsLocked(
     const std::string& sourceId)
 {
@@ -1277,6 +1267,8 @@ GraphicsPresentationStats PresentationScheduler::stats() const
             [&](const auto& source) { return source.sourceId == slot.sourceId; });
         if (it == result.perSource.end())
         {
+            if (!(slot.painted || slot.rendered || slot.superseded || slot.skippedHidden || slot.cancelled || slot.staleDiscarded))
+                continue;
             result.perSource.push_back({slot.sourceId});
             it = std::prev(result.perSource.end());
         }
