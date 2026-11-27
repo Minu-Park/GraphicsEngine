@@ -51,7 +51,10 @@ def compare_p0(candidate, host_cpu_rows=None):
             failures.append((profile, metric))
     for profile in ("A", "B", "C", "E"):
         if profile not in candidate:
-            print(f"{profile:8} {'candidate':30} {'N/A':6} " + ("GUI stall deferred to P6 Run 4 matched parent" if profile == "E" else "profile not measured"))
+            if profile in ("A", "B"):
+                check(profile, "candidate", False, "required gate profile missing")
+            else:
+                print(f"{profile:8} {'candidate':30} {'N/A':6} " + ("GUI stall deferred to P6 Run 4 matched parent" if profile == "E" else "profile not measured"))
             continue
         rows, ref = candidate[profile], reference["profiles"][profile]
         for path in ("immutability_violations", "copies_window.count", "copies_window.bytes", "totals.verifyFailures", "totals.sequenceGaps", "window.droppedNoGrant"):
