@@ -73,7 +73,17 @@ struct GraphicsEngineStats
     std::vector<GraphicsProducerStats> producers;
 };
 
-/** Move-only RAII handle owning one registered producer's Managed frame context. */
+/**
+ * Move-only RAII handle owning one registered producer's Managed frame context.
+ *
+ * The context carries a producer-owned GraphicsFrameContentPool of
+ * GraphicsFrameContext::kLocalContentPoolCapacity slots: a Managed producer has
+ * no slot or credit count of its own (its bound is a byte budget), so it uses the
+ * same rule as GraphicsLocalFrameContextSource. Outstanding frames keep the pool
+ * alive through its allocator after the producer is gone; a frame beyond the bound
+ * takes the pool's counted heap fallback. Moving the producer moves the pool with
+ * the context, and a moved-from producer has no context allocator and no pool.
+ */
 class GRAPHICSENGINEBACKEND_EXPORT GraphicsProducer final
 {
 public:

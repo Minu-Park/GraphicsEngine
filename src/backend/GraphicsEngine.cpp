@@ -2345,7 +2345,9 @@ GraphicsResult<GraphicsProducer> GraphicsEngine::registerProducer(GraphicsProduc
     auto [id, name] = std::move(registered).value();
     auto allocator = std::make_shared<graphics_backend_detail::ManagedAllocator>(
         m_arena, id, m_arena->domainId());
-    GraphicsFrameContext context(std::move(allocator));
+    GraphicsFrameContext context(
+        std::move(allocator),
+        GraphicsFrameContentPool::create(GraphicsFrameContext::kLocalContentPoolCapacity));
     return GraphicsProducer(id, std::move(name), m_arena, std::move(context));
 }
 

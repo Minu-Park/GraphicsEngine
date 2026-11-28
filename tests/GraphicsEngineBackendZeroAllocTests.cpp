@@ -300,6 +300,94 @@ void runHeapZeroAllocTests()
     }
 }
 
+// 6. Steady Managed build -> publish -> release on GraphicsProducer::context(): the producer-owned content pool
+//    and the Managed idle pool serve every frame, so image + range frames with names, field ids and metadata longer
+//    than any small-string buffer allocate nothing after warmup, and the pool never falls back to the heap.
+void runManagedSteadyFrameZeroAllocTests()
+{
+    GraphicsEngine engine({8192U});
+    auto registered = engine.registerProducer({"managed.zero-alloc", 0U, 8192U}).value();
+
+    // The pool moves with the context; a moved-from producer has none.
+    auto pool = registered.context().contentPool();
+    assert(pool && pool->stats().capacity == GraphicsFrameContext::kLocalContentPoolCapacity);
+    GraphicsProducer producer(std::move(registered));
+    assert(!registered.context().contentPool());
+    assert(producer.context().contentPool() == pool);
+    GraphicsProducer assigned;
+    assigned = std::move(producer);
+    assert(!producer.context().contentPool());
+    assert(assigned.context().contentPool() == pool);
+    producer = std::move(assigned);
+    assert(producer.context().contentPool() == pool);
+
+    static constexpr const char* kImageId = "managed.zero-alloc.intensity-image";
+    static constexpr const char* kRangeId = "managed.zero-alloc.height-range";
+    static constexpr const char* kGroupId = "managed.zero-alloc.sensor-group";
+    GraphicsFrameMetadata metadata;
+    metadata.sourceName = "managed.zero-alloc.producer-source-name";
+    metadata.frameId = "managed.zero-alloc.frame-identifier";
+    MeasurementFieldDescriptor intensityField = RangeFrame{}.intensityField;
+    intensityField.id = "managed.zero-alloc.intensity-field";
+    intensityField.displayName = "Managed intensity display name";
+
+    std::uint64_t frameIndex = 0;
+    const auto buildFrame = [&] {
+        GraphicsFrameBuilder builder(producer.context());
+        auto pixels = builder.reserve<std::uint8_t>(1024U, 64U).value();
+        auto heights = builder.reserve<float>(64U).value();
+        std::fill(pixels.begin(), pixels.end(), static_cast<std::uint8_t>(frameIndex));
+        std::fill(heights.begin(), heights.end(), 1.5F);
+
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(pixels));
+        image.width = 32;
+        image.height = 32;
+        image.stride = 32;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage(kImageId, std::move(image), "Managed image display name", kGroupId);
+
+        RangeFrame range;
+        range.width = 8;
+        range.height = 8;
+        range.zValues = builder.seal(std::move(heights));
+        builder.addRange(kRangeId, std::move(range), "Managed range display name", kGroupId);
+        builder.content().ranges.back().payload.intensityField = intensityField;
+
+        metadata.frameIndex = ++frameIndex;
+        builder.setMetadata(metadata);
+        GraphicsFrame frame = std::move(builder).publish().value();
+        assert(frame.isValid() && frame.metadata().frameIndex == frameIndex);
+        assert(frame.ranges()[0].payload.intensityField.id == intensityField.id);
+        assert(frame.images()[0].descriptor.groupId == kGroupId);
+        return frame;
+    };
+    const auto runOnce = [&] { (void)buildFrame(); };
+    for (int i = 0; i < 4; ++i) runOnce();
+    {
+        ScopedAllocationCounter counter;
+        for (int i = 0; i < 64; ++i) runOnce();
+        assert(counter.count() == 0U);
+    }
+    const auto stats = pool->stats();
+    assert(stats.fallbacks == 0U && stats.inUse == 0U && stats.createdSlots == 1U);
+    assert(stats.acquisitions == 68U);
+
+    // An outstanding frame keeps the pool alive after its producer is gone; releasing it frees the pool.
+    const std::weak_ptr<GraphicsFrameContentPool> weakPool = pool;
+    pool.reset();
+    GraphicsFrame outstanding = buildFrame();
+    producer = GraphicsProducer();
+    assert(!producer.context().contentPool());
+    {
+        const auto alive = weakPool.lock();
+        assert(alive && alive->stats().inUse == 1U);
+    }
+    assert(outstanding.isValid() && outstanding.ranges()[0].payload.intensityField.id == intensityField.id);
+    outstanding = {};
+    assert(weakPool.expired());
+}
+
 void runSharedMappedZeroAllocTests()
 {
     GraphicsEngine engine({4096U});
@@ -621,6 +709,7 @@ void runSharedBrokerZeroAllocTests()
 int main()
 {
     runHeapZeroAllocTests();
+    runManagedSteadyFrameZeroAllocTests();
     runSharedMappedZeroAllocTests();
     runSharedBrokerZeroAllocTests();
     return 0;
