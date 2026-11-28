@@ -126,6 +126,11 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         const std::shared_ptr<ManagedArena>& arena,
         std::uint64_t producerId,
         std::ptrdiff_t delta) noexcept;
+
+    [[nodiscard]] static bool producerCanEverAdmit(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t producerId,
+        std::size_t bytes) noexcept;
 };
 
 [[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT bool shouldForceAllocationFailure() noexcept;

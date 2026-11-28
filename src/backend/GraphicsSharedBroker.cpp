@@ -2175,6 +2175,25 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::prepareClasses(
     return {};
 }
 
+bool GraphicsSharedBroker::canEverGrantClass(
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    const std::size_t bytes,
+    const std::size_t alignment) const
+{
+    if (!GraphicsSharedAllocation::canAllocateSize(bytes, alignment)) return false;
+    auto lockedArena = m_impl->arena.lock();
+    if (!lockedArena) return true;
+    std::uint64_t producerId = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        const auto epIt = m_impl->epochs.find(epoch);
+        if (epIt == m_impl->epochs.end() || epIt->second.peerId != peerId || !epIt->second.isWriter) return true;
+        producerId = epIt->second.producerId;
+    }
+    return graphics_backend_detail::SharedArenaAccess::producerCanEverAdmit(lockedArena, producerId, bytes);
+}
+
 GraphicsBrokerResult<void> GraphicsSharedBroker::registerReaderPeer(
     const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch)
 {

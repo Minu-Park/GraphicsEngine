@@ -1044,6 +1044,21 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
         }
+        // A class that can never be backed is refused up front, per class; the others are still prepared.
+        bool anyRefused = false;
+        for (auto it = merged.begin(); it != merged.end();) {
+            if (shared->broker.canEverGrantClass(peerId, epoch, it->bytes, it->alignment)) {
+                ++it;
+                continue;
+            }
+            (void)refuseClass(it->bytes, it->alignment,
+                QStringLiteral("The class exceeds the producer or global memory budget, or the platform mapping bound."));
+            anyRefused = true;
+            it = merged.erase(it);
+        }
+        if (merged.empty()) {
+            return false;
+        }
         if (!shared->broker.prepareClasses(peerId, epoch, merged)) {
             return false;
         }
@@ -1086,7 +1101,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
         }
         outbox.wakeOutsideLock(shouldWake);
-        return committed;
+        return committed && !anyRefused;
     }
 
     [[nodiscard]] bool refuseClass(
@@ -1258,6 +1273,19 @@ struct GraphicsFramePlaneHostSession::Impl
                     || error == GraphicsLeaseError::WrongPeer) {
                     fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, leaseErrorText(error));
                     return false;
+                }
+                // A class that holds no credit and can never be backed (allocation or mapping failure, or a
+                // size beyond the producer/global budget) is refused for that class only, so the peer stops
+                // waiting. Plain budget pressure stays a transient Capacity and is retried through reclaim.
+                if (cls.outstanding == 0U && pendingGrantScratch.empty()
+                    && (error == GraphicsLeaseError::Allocation
+                        || !shared->broker.canEverGrantClass(peerId, epoch, cls.bytes, cls.alignment))) {
+                    cls.target = 0U;
+                    setClassStarved(cls, false);
+                    (void)refuseClass(cls.bytes, cls.alignment,
+                        error == GraphicsLeaseError::Allocation
+                            ? QStringLiteral("The host could not allocate backing memory for the class.")
+                            : QStringLiteral("The class exceeds the producer or global memory budget, or the platform mapping bound."));
                 }
                 break; // Capacity: stop granting this class for now
             }

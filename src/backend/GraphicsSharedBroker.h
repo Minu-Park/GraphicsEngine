@@ -338,6 +338,17 @@ public:
         GraphicsConnectionEpoch epoch,
         std::vector<GraphicsBackingClass> classes);
 
+    /**
+     * False when the class can never be backed for this writer peer: its size exceeds the
+     * producer or global budget, or the platform cannot express such a mapping. A class that
+     * only lacks budget right now (other holders may release it) still reports true.
+     */
+    [[nodiscard]] bool canEverGrantClass(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        std::size_t bytes,
+        std::size_t alignment) const;
+
     [[nodiscard]] GraphicsBrokerResult<void> registerReaderPeer(
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch);

@@ -224,6 +224,8 @@ public:
         std::uint64_t allocationId,
         std::uint32_t expectedGeneration) const noexcept;
     void brokerAdjustGrantedCredits(std::uint64_t producerId, std::ptrdiff_t delta) noexcept;
+    /** False when a block of this size can never be admitted for the producer, whatever else is released. */
+    [[nodiscard]] bool producerCanEverAdmit(std::uint64_t producerId, std::size_t bytes) const noexcept;
 
     [[nodiscard]] GraphicsEngineStats stats() const;
     void beginShutdown() noexcept;
@@ -2057,6 +2059,14 @@ GraphicsResult<Ipc::RegionDescriptor> ManagedArena::brokerExportReadOnlyDescript
     return desc;
 }
 
+bool ManagedArena::producerCanEverAdmit(const std::uint64_t producerId, const std::size_t bytes) const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_producers.find(producerId);
+    if (it == m_producers.end() || !it->second.active) return false;
+    return bytes <= it->second.maxBytes && bytes <= m_globalBudgetBytes;
+}
+
 void ManagedArena::brokerAdjustGrantedCredits(const std::uint64_t producerId, const std::ptrdiff_t delta) noexcept
 {
     if (delta == 0) return;
@@ -2200,6 +2210,14 @@ void SharedArenaAccess::brokerAdjustGrantedCredits(
     const std::ptrdiff_t delta) noexcept
 {
     if (arena) arena->brokerAdjustGrantedCredits(producerId, delta);
+}
+
+bool SharedArenaAccess::producerCanEverAdmit(
+    const std::shared_ptr<ManagedArena>& arena,
+    const std::uint64_t producerId,
+    const std::size_t bytes) noexcept
+{
+    return arena && arena->producerCanEverAdmit(producerId, bytes);
 }
 
 bool shouldForceAllocationFailure() noexcept

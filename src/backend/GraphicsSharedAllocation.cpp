@@ -2,14 +2,38 @@
 #include "backend/GraphicsSharedAllocation.h"
 #include "engine/GraphicsFrameBuilder.h"
 
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+#include "backend/GraphicsEngineTestHooks.h"
+#include <atomic>
+#endif
+
 #include <algorithm>
 #include <mutex>
 #include <new>
 #include <utility>
 
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+namespace {
+std::atomic<std::size_t> gFailSharedPayloadBytes{0U};
+}
+namespace graphics_backend_testing {
+ScopedSharedClassFailure::ScopedSharedClassFailure(const std::size_t payloadBytes) noexcept
+    : m_previous(gFailSharedPayloadBytes.exchange(payloadBytes))
+{
+}
+ScopedSharedClassFailure::~ScopedSharedClassFailure()
+{
+    gFailSharedPayloadBytes.store(m_previous);
+}
+} // namespace graphics_backend_testing
+#endif
+
 namespace {
 
-constexpr std::size_t kMaxSharedRegionBytes = 1024ULL * 1024ULL * 1024ULL;
+// The only fixed bound is what the platform can express: the mapping size travels as qsizetype
+// (ptrdiff_t) and is cast to size_t, so it follows the pointer width (2 GiB - 1 on 32-bit builds).
+// Everything else is bounded by the arena budget and by what the OS mapping provides.
+constexpr std::size_t kMaxMappableBytes = static_cast<std::size_t>((std::numeric_limits<qsizetype>::max)());
 
 [[nodiscard]] constexpr bool isPowerOfTwo(const std::size_t value) noexcept
 {
@@ -32,7 +56,7 @@ bool GraphicsSharedAllocation::canAllocateSize(const std::size_t bytes, const st
 {
     if (bytes == 0U || !isPowerOfTwo(alignment)) return false;
     const std::size_t payloadOffset = computePayloadOffset(alignment);
-    return bytes <= (std::numeric_limits<std::size_t>::max)() - payloadOffset;
+    return bytes <= kMaxMappableBytes - payloadOffset;
 }
 
 GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
@@ -47,12 +71,11 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
     if (generation == 0U || !canAllocateSize(bytes, alignment)) return nullptr;
     const std::size_t payloadOffset = computePayloadOffset(alignment);
     const std::size_t totalBytes = payloadOffset + bytes;
-    if (totalBytes > kMaxSharedRegionBytes
-        || totalBytes > static_cast<std::size_t>((std::numeric_limits<qsizetype>::max)()))
-    {
-        return nullptr;
-    }
+    if (totalBytes > kMaxMappableBytes) return nullptr;
     if (graphics_backend_detail::shouldForceAllocationFailure()) return nullptr;
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+    if (bytes == gFailSharedPayloadBytes.load()) return nullptr;
+#endif
 
     std::shared_ptr<Ipc::SharedRegion> region;
     try
@@ -87,11 +110,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritable(
     if (generation == 0U || !canAllocateSize(bytes, alignment)) return GraphicsFrameError::InvalidInput;
     const std::size_t payloadOffset = computePayloadOffset(alignment);
     const std::size_t totalBytes = payloadOffset + bytes;
-    if (totalBytes > kMaxSharedRegionBytes
-        || totalBytes > static_cast<std::size_t>((std::numeric_limits<qsizetype>::max)()))
-    {
-        return GraphicsFrameError::Allocation;
-    }
+    if (totalBytes > kMaxMappableBytes) return GraphicsFrameError::Allocation;
 
     auto* allocation = createForArena(
         {}, domainId, 0U, bytes, alignment, generation, std::this_thread::get_id());
@@ -104,11 +123,7 @@ namespace {
 [[nodiscard]] bool layoutIsValid(const GraphicsSharedAllocation::SharedLayout& layout) noexcept
 {
     if (layout.payloadCapacity == 0U || !isPowerOfTwo(layout.alignment)) return false;
-    if (layout.mappedBytes == 0U || layout.mappedBytes > kMaxSharedRegionBytes
-        || layout.mappedBytes > static_cast<std::size_t>((std::numeric_limits<qsizetype>::max)()))
-    {
-        return false;
-    }
+    if (layout.mappedBytes == 0U || layout.mappedBytes > kMaxMappableBytes) return false;
     const std::size_t minOffset = computePayloadOffset(layout.alignment);
     return layout.payloadOffset >= minOffset && layout.payloadOffset % layout.alignment == 0U
         && layout.payloadOffset <= layout.mappedBytes

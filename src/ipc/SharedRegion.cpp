@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <limits>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -23,7 +24,16 @@ namespace Ipc
 {
 namespace
 {
-constexpr qsizetype kMaximumRegionBytes = 1024LL * 1024 * 1024;
+// There is no fixed size cap: qsizetype already bounds the size by the pointer width, and the OS
+// mapping calls report what it cannot provide. POSIX additionally needs the size to fit off_t.
+[[nodiscard]] bool regionSizeIsSupported(const qsizetype sizeBytes) noexcept
+{
+    if (sizeBytes <= 0) return false;
+#ifndef Q_OS_WIN
+    if (quint64(sizeBytes) > quint64((std::numeric_limits<off_t>::max)())) return false;
+#endif
+    return true;
+}
 
 #ifdef Q_OS_WIN
 QString win32Error(const QString& operation, DWORD code)
@@ -130,7 +140,7 @@ RegionDescriptor duplicatePosixReadOnly(int sourceFd, qsizetype sizeBytes, QStri
 
 std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString* error)
 {
-    if (sizeBytes <= 0 || sizeBytes > kMaximumRegionBytes) {
+    if (!regionSizeIsSupported(sizeBytes)) {
         if (error) *error = QStringLiteral("The shared region size is outside the supported range.");
         return {};
     }
@@ -216,7 +226,7 @@ std::shared_ptr<SharedRegion> SharedRegion::openInternal(RegionDescriptor descri
                                                          bool writable, bool requireReadOnlyDescriptor,
                                                          QString* error)
 {
-    if (!descriptor.valid() || sizeBytes <= 0 || sizeBytes > kMaximumRegionBytes) {
+    if (!descriptor.valid() || !regionSizeIsSupported(sizeBytes)) {
         if (error) *error = QStringLiteral("The shared region descriptor is invalid.");
         return {};
     }
