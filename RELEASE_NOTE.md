@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make steady `GraphicsFrameBuilder` frames allocation-free: move `GraphicsFrameContentPool` into Core as a bounded, thread-safe slot pool carried by `GraphicsFrameContext` (Local contexts, `GraphicsLocalFrameContextSource`, and frame-plane producer, host and reader sessions own one; an exhausted or missing pool takes a heap fallback counted in pool stats and `GraphicsFramePlaneStats::contentPoolFallbacks`), recycle content resources by count through `GraphicsResourceList`, return `GraphicsResourceView` from `GraphicsFrame::images()`, `ranges()`, `pointClouds()` and `surfaces()`, take `std::string_view` names and const or rvalue payloads in `add*()`, copy-assign `setMetadata()`, and remove the `decodeGraphicsFrameBody()` pool argument in favor of the context's pool.
+
 - Extend FramePlane to protocol v3 (`kProtocolVersion = 3`) with bounded opaque `routeBytes` (`<= 4096`) and atomic multi-frame batches (`GraphicsFrameBatchView`, `publishBatch()`, `RouteTooLarge`, `InvalidBatch`), live non-shrinking class negotiation (`prepareClasses()`, `refuseClass()`, `demandClass()`, `ClassUpdate`, `ClassDemand`, `ClassRefused`, `GraphicsClassState`), bounded `waitForCredit()` + `notifyCreditWaiters()`, typed allocator errors (`ClassNotPrepared`, `NoReadyCredit`, `ClassRefused`, `Disconnected`), `GraphicsSessionEndReason::MappingFailed`, and zero-allocation pooled `GraphicsFramePlanePeerSession::frameSource()` whole-frame context suballocation.
 
 - Add the ten-credit profile C and optional diagnostic B host CPU input to the P0 benchmark comparison.
