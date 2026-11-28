@@ -33,6 +33,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsSpan.h
     src/engine/GraphicsWriteRegion.h
     src/engine/GraphicsFrameContext.h
+    src/engine/GraphicsFrameContentPool.h
     src/engine/GraphicsFrameBuilder.h
     src/engine/GraphicsImage.h
     src/engine/GraphicsImageWriter.h

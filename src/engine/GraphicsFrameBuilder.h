@@ -36,6 +36,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -255,41 +256,76 @@ public:
         return *this;
     }
 
-    GraphicsFrameBuilder& addImage(std::string id, GraphicsImage value,
-                                   std::string displayName = {}, std::string groupId = {})
+    /**
+     * The add*() calls and setMetadata() assign into the recycled content (see
+     * GraphicsFrameContent::addImage()), so strings and payload descriptors that
+     * the caller keeps across frames cost no allocation once the pool is warm.
+     * An rvalue payload hands its span references to the content; a const one
+     * is copied and the caller keeps its references.
+     */
+    GraphicsFrameBuilder& addImage(const std::string_view id, const GraphicsImage& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        ensureContent().addImage(std::move(id), std::move(value), std::move(displayName), std::move(groupId));
+        ensureContent().addImage(id, value, displayName, groupId);
         return *this;
     }
 
-    GraphicsFrameBuilder& addRange(std::string id, RangeFrame value,
-                                   std::string displayName = {}, std::string groupId = {})
+    GraphicsFrameBuilder& addImage(const std::string_view id, GraphicsImage&& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        ensureContent().addRange(std::move(id), std::move(value), std::move(displayName), std::move(groupId));
+        ensureContent().addImage(id, std::move(value), displayName, groupId);
         return *this;
     }
 
-    GraphicsFrameBuilder& addPointCloud(std::string id, PointCloudData value,
-                                        std::string displayName = {}, std::string groupId = {},
-                                        std::optional<InitialView3D> initialView = {})
+    GraphicsFrameBuilder& addRange(const std::string_view id, const RangeFrame& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        ensureContent().addPointCloud(std::move(id), std::move(value), std::move(displayName), std::move(groupId),
-                                std::move(initialView));
+        ensureContent().addRange(id, value, displayName, groupId);
         return *this;
     }
 
-    GraphicsFrameBuilder& addSurface(std::string id, SurfaceMeshData value,
-                                     std::string displayName = {}, std::string groupId = {},
-                                     std::optional<InitialView3D> initialView = {})
+    GraphicsFrameBuilder& addRange(const std::string_view id, RangeFrame&& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        ensureContent().addSurface(std::move(id), std::move(value), std::move(displayName), std::move(groupId),
-                             std::move(initialView));
+        ensureContent().addRange(id, std::move(value), displayName, groupId);
         return *this;
     }
 
-    GraphicsFrameBuilder& setMetadata(GraphicsFrameMetadata value)
+    GraphicsFrameBuilder& addPointCloud(const std::string_view id, const PointCloudData& value,
+                                        const std::string_view displayName = {}, const std::string_view groupId = {},
+                                        const std::optional<InitialView3D>& initialView = {})
     {
-        ensureContent().setMetadata(std::move(value));
+        ensureContent().addPointCloud(id, value, displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameBuilder& addPointCloud(const std::string_view id, PointCloudData&& value,
+                                        const std::string_view displayName = {}, const std::string_view groupId = {},
+                                        const std::optional<InitialView3D>& initialView = {})
+    {
+        ensureContent().addPointCloud(id, std::move(value), displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameBuilder& addSurface(const std::string_view id, const SurfaceMeshData& value,
+                                     const std::string_view displayName = {}, const std::string_view groupId = {},
+                                     const std::optional<InitialView3D>& initialView = {})
+    {
+        ensureContent().addSurface(id, value, displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameBuilder& addSurface(const std::string_view id, SurfaceMeshData&& value,
+                                     const std::string_view displayName = {}, const std::string_view groupId = {},
+                                     const std::optional<InitialView3D>& initialView = {})
+    {
+        ensureContent().addSurface(id, std::move(value), displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameBuilder& setMetadata(const GraphicsFrameMetadata& value)
+    {
+        ensureContent().setMetadata(value);
         return *this;
     }
 

@@ -3347,7 +3347,7 @@ const std::optional<InitialView3D>& GraphicsViewer::pointCloudHintForActiveResou
 }
 
 template<class Resource>
-const RangeFrame* GraphicsViewer::sourceGridForResource(const std::vector<Resource>& resources, const QString& activeId) const
+const RangeFrame* GraphicsViewer::sourceGridForResource(GraphicsResourceView<Resource> resources, const QString& activeId) const
 {
     const auto id = activeId.toStdString();
     const auto geometry = std::find_if(resources.begin(), resources.end(),

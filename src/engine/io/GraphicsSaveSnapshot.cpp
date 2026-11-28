@@ -19,7 +19,7 @@ constexpr int kSaveRenderThreads = 2;
 
 template <typename T>
 const GraphicsResource<T>* findResource(
-    const std::vector<GraphicsResource<T>>& resources,
+    const GraphicsResourceView<GraphicsResource<T>> resources,
     const std::string& id)
 {
     if (id.empty()) return nullptr;
@@ -31,7 +31,7 @@ const GraphicsResource<T>* findResource(
 }
 
 template <typename T>
-bool needsOverride(const std::vector<GraphicsResource<T>>& resources,
+bool needsOverride(const GraphicsResourceView<GraphicsResource<T>> resources,
                    const std::string& id,
                    const std::shared_ptr<const T>& payload,
                    const std::optional<InitialView3D>& view)
@@ -46,7 +46,7 @@ bool needsOverride(const std::vector<GraphicsResource<T>>& resources,
 }
 
 template <typename T>
-void applyOverride(std::vector<GraphicsResource<T>>& resources,
+void applyOverride(GraphicsResourceList<T>& resources,
                    const std::string& id,
                    const std::shared_ptr<const T>& payload,
                    const std::optional<InitialView3D>& view)
@@ -68,11 +68,11 @@ void applyOverride(std::vector<GraphicsResource<T>>& resources,
 }
 
 template <typename T>
-void appendSelection(const std::vector<GraphicsResource<T>>& source,
+void appendSelection(const GraphicsResourceView<GraphicsResource<T>> source,
                      const std::string& id,
                      const std::shared_ptr<const T>& payload,
                      const std::optional<InitialView3D>& view,
-                     std::vector<GraphicsResource<T>>& destination)
+                     GraphicsResourceList<T>& destination)
 {
     if (id.empty())
     {

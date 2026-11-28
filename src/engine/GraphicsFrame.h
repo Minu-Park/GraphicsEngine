@@ -9,10 +9,12 @@
 #include "graphics/data/GraphicsData.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -103,6 +105,210 @@ using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
 
 class GraphicsFrameBuilder;
 
+/** Read-only, contiguous view over the resources of one kind in a frame. */
+template <typename T>
+class GraphicsResourceView final
+{
+public:
+    using value_type = T;
+    using const_iterator = const T*;
+    using iterator = const T*;
+
+    constexpr GraphicsResourceView() noexcept = default;
+    constexpr GraphicsResourceView(const T* const data, const std::size_t size) noexcept
+        : m_data(data)
+        , m_size(size)
+    {
+    }
+
+    [[nodiscard]] constexpr const T* data() const noexcept { return m_data; }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return m_size; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return m_size == 0U; }
+    [[nodiscard]] constexpr const T* begin() const noexcept { return m_data; }
+    [[nodiscard]] constexpr const T* end() const noexcept { return m_data + m_size; }
+    [[nodiscard]] constexpr const T* cbegin() const noexcept { return m_data; }
+    [[nodiscard]] constexpr const T* cend() const noexcept { return m_data + m_size; }
+    [[nodiscard]] constexpr const T& operator[](const std::size_t index) const noexcept { return m_data[index]; }
+    [[nodiscard]] constexpr const T& front() const noexcept { return m_data[0]; }
+    [[nodiscard]] constexpr const T& back() const noexcept { return m_data[m_size - 1U]; }
+
+private:
+    const T* m_data = nullptr;
+    std::size_t m_size = 0;
+};
+
+/**
+ * Resources of one kind in a GraphicsFrameContent, recycled by count.
+ *
+ * Only the first size() elements belong to the frame. Elements past size()
+ * stay constructed in their default state, so a later append assigns into
+ * them and reuses their string and vector capacity instead of allocating.
+ * clear() and shrinking assignments reset the dropped elements to default
+ * values, releasing every span they referenced, without destroying them.
+ * Storage grows only past the high-water mark.
+ */
+template <typename Payload>
+class GraphicsResourceList final
+{
+public:
+    using value_type = GraphicsResource<Payload>;
+    using iterator = value_type*;
+    using const_iterator = const value_type*;
+
+    GraphicsResourceList() = default;
+    GraphicsResourceList(const GraphicsResourceList& other) { assign(other.view()); }
+    GraphicsResourceList(GraphicsResourceList&& other) noexcept
+        : m_storage(std::move(other.m_storage))
+        , m_size(std::exchange(other.m_size, 0U))
+    {
+        other.m_storage.clear();
+    }
+    GraphicsResourceList& operator=(const GraphicsResourceList& other)
+    {
+        if (this != &other) assign(other.view());
+        return *this;
+    }
+    GraphicsResourceList& operator=(GraphicsResourceList&& other) noexcept
+    {
+        if (this != &other)
+        {
+            m_storage = std::move(other.m_storage);
+            m_size = std::exchange(other.m_size, 0U);
+            other.m_storage.clear();
+        }
+        return *this;
+    }
+    /** Copy-assigns @p resources element by element into the recycled storage. */
+    GraphicsResourceList& operator=(const GraphicsResourceView<value_type> resources)
+    {
+        assign(resources);
+        return *this;
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept { return m_size; }
+    [[nodiscard]] bool empty() const noexcept { return m_size == 0U; }
+    [[nodiscard]] value_type* data() noexcept { return m_storage.data(); }
+    [[nodiscard]] const value_type* data() const noexcept { return m_storage.data(); }
+    [[nodiscard]] value_type* begin() noexcept { return m_storage.data(); }
+    [[nodiscard]] value_type* end() noexcept { return m_storage.data() + m_size; }
+    [[nodiscard]] const value_type* begin() const noexcept { return m_storage.data(); }
+    [[nodiscard]] const value_type* end() const noexcept { return m_storage.data() + m_size; }
+    [[nodiscard]] const value_type* cbegin() const noexcept { return m_storage.data(); }
+    [[nodiscard]] const value_type* cend() const noexcept { return m_storage.data() + m_size; }
+    [[nodiscard]] value_type& operator[](const std::size_t index) noexcept { return m_storage[index]; }
+    [[nodiscard]] const value_type& operator[](const std::size_t index) const noexcept { return m_storage[index]; }
+    [[nodiscard]] value_type& front() noexcept { return m_storage[0]; }
+    [[nodiscard]] const value_type& front() const noexcept { return m_storage[0]; }
+    [[nodiscard]] value_type& back() noexcept { return m_storage[m_size - 1U]; }
+    [[nodiscard]] const value_type& back() const noexcept { return m_storage[m_size - 1U]; }
+
+    [[nodiscard]] GraphicsResourceView<value_type> view() const noexcept
+    {
+        return GraphicsResourceView<value_type>(m_storage.data(), m_size);
+    }
+    operator GraphicsResourceView<value_type>() const noexcept { return view(); }
+
+    /** Constructed elements kept for reuse: the high-water mark of size(). */
+    [[nodiscard]] std::size_t recycledCapacity() const noexcept { return m_storage.size(); }
+
+    /** Pre-constructs default elements so the first @p count appends reuse storage. */
+    void reserve(const std::size_t count)
+    {
+        if (count <= m_storage.size()) return;
+        m_storage.reserve(count);
+        m_storage.resize(count);
+    }
+
+    /** Copy-assigns @p value into the next recycled element, reusing its capacity. */
+    void push_back(const value_type& value)
+    {
+        appendWith([&value](value_type& target) { target = value; });
+    }
+
+    /** Moves @p value into the next recycled element, or into new storage past the high-water mark. */
+    void push_back(value_type&& value)
+    {
+        if (m_size < m_storage.size())
+        {
+            m_storage[m_size] = std::move(value);
+            ++m_size;
+            return;
+        }
+        m_storage.push_back(std::move(value));
+        ++m_size;
+    }
+
+    /**
+     * Appends the next element in its default state for in-place filling. Growing
+     * past the high-water mark invalidates references to other elements.
+     */
+    [[nodiscard]] value_type& appendRecycled()
+    {
+        if (m_size == m_storage.size()) m_storage.emplace_back();
+        return m_storage[m_size++];
+    }
+
+    /**
+     * Appends an element filled by @p fill. The fill runs before any storage
+     * growth, so its arguments may refer to elements of this list. A throwing
+     * fill leaves the list unchanged.
+     */
+    template <typename Fill>
+    value_type& appendWith(Fill&& fill)
+    {
+        if (m_size < m_storage.size())
+        {
+            value_type& target = m_storage[m_size];
+            try
+            {
+                fill(target);
+            }
+            catch (...)
+            {
+                resetElement(target);
+                throw;
+            }
+            ++m_size;
+            return target;
+        }
+        value_type fresh;
+        fill(fresh);
+        m_storage.push_back(std::move(fresh));
+        return m_storage[m_size++];
+    }
+
+    /** Resets every used element to its default state and keeps it for reuse. */
+    void clear() noexcept
+    {
+        for (std::size_t index = 0; index < m_size; ++index) resetElement(m_storage[index]);
+        m_size = 0U;
+    }
+
+private:
+    void assign(const GraphicsResourceView<value_type> resources)
+    {
+        // A view into this list never exceeds its storage, so aliasing never meets growth.
+        const std::size_t count = resources.size();
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            if (index < m_storage.size()) m_storage[index] = resources[index];
+            else m_storage.push_back(resources[index]);
+        }
+        for (std::size_t index = count; index < m_size; ++index) resetElement(m_storage[index]);
+        m_size = count;
+    }
+
+    /** Copy-assigns the default value: drops spans and views, clears strings, keeps capacity. */
+    static void resetElement(value_type& element) noexcept
+    {
+        static const value_type empty{};
+        element = empty;
+    }
+
+    std::vector<value_type> m_storage;
+    std::size_t m_size = 0;
+};
+
 /**
  * Editable resource and metadata staging struct for building a GraphicsFrame.
  *
@@ -111,13 +317,17 @@ class GraphicsFrameBuilder;
  * renderer caches for the current revision; they are discarded with that
  * revision and are never written back into this frame. The RangeFrame
  * remains the source of truth for those derived views.
+ *
+ * Content is recycled: the add*() calls and setMetadata() copy-assign into
+ * elements and strings kept from earlier frames, and reset() returns the
+ * content to its empty state without releasing that capacity.
  */
 struct GraphicsFrameContent
 {
-    std::vector<GraphicsImageResource> images;
-    std::vector<GraphicsRangeResource> ranges;
-    std::vector<GraphicsPointCloudResource> pointClouds;
-    std::vector<GraphicsSurfaceResource> surfaces;
+    GraphicsResourceList<GraphicsImage> images;
+    GraphicsResourceList<RangeFrame> ranges;
+    GraphicsResourceList<PointCloudData> pointClouds;
+    GraphicsResourceList<SurfaceMeshData> surfaces;
     GraphicsFrameMetadata metadata;
 
     [[nodiscard]] bool hasImage() const noexcept
@@ -294,61 +504,104 @@ private:
     }
 
 public:
-    GraphicsFrameContent& addImage(std::string id, GraphicsImage value,
-                                   std::string displayName = {}, std::string groupId = {})
+    /**
+     * The add*() calls assign the strings into the next recycled element, reusing
+     * its capacity. A const payload is copy-assigned, so a caller that keeps its
+     * payload descriptors across frames allocates nothing once the content is
+     * warm; it keeps its span references until it resets them. An rvalue payload
+     * is moved in, so the content takes over its span references.
+     */
+    GraphicsFrameContent& addImage(const std::string_view id, const GraphicsImage& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        images.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
-                           GraphicsImageRegistration::Unspecified}, std::move(value), {}});
+        append(images, id, value, displayName, groupId, std::nullopt);
         return *this;
     }
 
-    GraphicsFrameContent& addRange(std::string id, RangeFrame value,
-                                   std::string displayName = {}, std::string groupId = {})
+    GraphicsFrameContent& addImage(const std::string_view id, GraphicsImage&& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        ranges.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
-                           GraphicsImageRegistration::Unspecified}, std::move(value), {}});
+        append(images, id, std::move(value), displayName, groupId, std::nullopt);
         return *this;
     }
 
-    GraphicsFrameContent& addPointCloud(std::string id, PointCloudData value,
-                                        std::string displayName = {}, std::string groupId = {},
-                                        std::optional<InitialView3D> initialView = {})
+    GraphicsFrameContent& addRange(const std::string_view id, const RangeFrame& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        pointClouds.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
-                                GraphicsImageRegistration::Unspecified},
-                               std::move(value), std::move(initialView)});
+        append(ranges, id, value, displayName, groupId, std::nullopt);
         return *this;
     }
 
-    GraphicsFrameContent& addSurface(std::string id, SurfaceMeshData value,
-                                     std::string displayName = {}, std::string groupId = {},
-                                     std::optional<InitialView3D> initialView = {})
+    GraphicsFrameContent& addRange(const std::string_view id, RangeFrame&& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        surfaces.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
-                             GraphicsImageRegistration::Unspecified},
-                            std::move(value), std::move(initialView)});
+        append(ranges, id, std::move(value), displayName, groupId, std::nullopt);
         return *this;
     }
 
-    GraphicsFrameContent& setMetadata(GraphicsFrameMetadata value)
+    GraphicsFrameContent& addPointCloud(const std::string_view id, const PointCloudData& value,
+                                        const std::string_view displayName = {}, const std::string_view groupId = {},
+                                        const std::optional<InitialView3D>& initialView = {})
     {
-        metadata = std::move(value);
+        append(pointClouds, id, value, displayName, groupId, initialView);
         return *this;
     }
 
-    /** Drops every resource, span reference, and metadata value so the content can be reused. */
+    GraphicsFrameContent& addPointCloud(const std::string_view id, PointCloudData&& value,
+                                        const std::string_view displayName = {}, const std::string_view groupId = {},
+                                        const std::optional<InitialView3D>& initialView = {})
+    {
+        append(pointClouds, id, std::move(value), displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameContent& addSurface(const std::string_view id, const SurfaceMeshData& value,
+                                     const std::string_view displayName = {}, const std::string_view groupId = {},
+                                     const std::optional<InitialView3D>& initialView = {})
+    {
+        append(surfaces, id, value, displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameContent& addSurface(const std::string_view id, SurfaceMeshData&& value,
+                                     const std::string_view displayName = {}, const std::string_view groupId = {},
+                                     const std::optional<InitialView3D>& initialView = {})
+    {
+        append(surfaces, id, std::move(value), displayName, groupId, initialView);
+        return *this;
+    }
+
+    /** Copy-assigns @p value, reusing the metadata string capacity of this content. */
+    GraphicsFrameContent& setMetadata(const GraphicsFrameMetadata& value)
+    {
+        metadata = value;
+        return *this;
+    }
+
+    /** Drops every resource, span reference, and metadata value while keeping element and string capacity. */
     void reset() noexcept
     {
+        static const GraphicsFrameMetadata emptyMetadata{};
         images.clear();
         ranges.clear();
         pointClouds.clear();
         surfaces.clear();
-        metadata.sourceName.clear();
-        metadata.cohortId.clear();
-        metadata.frameId.clear();
-        metadata.frameIndex = 0U;
-        metadata.loadedFromFile = false;
-        metadata.primaryFileComponent = GraphicsFrameComponent::None;
+        metadata = emptyMetadata;
+    }
+
+private:
+    template <typename Payload, typename Value>
+    static void append(GraphicsResourceList<Payload>& resources, const std::string_view id, Value&& value,
+                       const std::string_view displayName, const std::string_view groupId,
+                       const std::optional<InitialView3D>& initialView)
+    {
+        resources.appendWith([&](GraphicsResource<Payload>& target) {
+            target.descriptor.id.assign(id.data(), id.size());
+            target.descriptor.displayName.assign(displayName.data(), displayName.size());
+            target.descriptor.groupId.assign(groupId.data(), groupId.size());
+            target.payload = std::forward<Value>(value);
+            target.initialView = initialView;
+        });
     }
 };
 
@@ -364,28 +617,24 @@ class GraphicsFrame final
 public:
     GraphicsFrame() noexcept = default;
 
-    [[nodiscard]] const std::vector<GraphicsImageResource>& images() const noexcept
+    [[nodiscard]] GraphicsResourceView<GraphicsImageResource> images() const noexcept
     {
-        static const std::vector<GraphicsImageResource> empty;
-        return m_content ? m_content->images : empty;
+        return m_content ? m_content->images.view() : GraphicsResourceView<GraphicsImageResource>();
     }
 
-    [[nodiscard]] const std::vector<GraphicsRangeResource>& ranges() const noexcept
+    [[nodiscard]] GraphicsResourceView<GraphicsRangeResource> ranges() const noexcept
     {
-        static const std::vector<GraphicsRangeResource> empty;
-        return m_content ? m_content->ranges : empty;
+        return m_content ? m_content->ranges.view() : GraphicsResourceView<GraphicsRangeResource>();
     }
 
-    [[nodiscard]] const std::vector<GraphicsPointCloudResource>& pointClouds() const noexcept
+    [[nodiscard]] GraphicsResourceView<GraphicsPointCloudResource> pointClouds() const noexcept
     {
-        static const std::vector<GraphicsPointCloudResource> empty;
-        return m_content ? m_content->pointClouds : empty;
+        return m_content ? m_content->pointClouds.view() : GraphicsResourceView<GraphicsPointCloudResource>();
     }
 
-    [[nodiscard]] const std::vector<GraphicsSurfaceResource>& surfaces() const noexcept
+    [[nodiscard]] GraphicsResourceView<GraphicsSurfaceResource> surfaces() const noexcept
     {
-        static const std::vector<GraphicsSurfaceResource> empty;
-        return m_content ? m_content->surfaces : empty;
+        return m_content ? m_content->surfaces.view() : GraphicsResourceView<GraphicsSurfaceResource>();
     }
 
     [[nodiscard]] const GraphicsFrameMetadata& metadata() const noexcept
@@ -506,10 +755,10 @@ void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
 }
 
 template <typename Visitor>
-void forEachResourceSpan(const std::vector<GraphicsImageResource>& images,
-                         const std::vector<GraphicsRangeResource>& ranges,
-                         const std::vector<GraphicsPointCloudResource>& pointClouds,
-                         const std::vector<GraphicsSurfaceResource>& surfaces,
+void forEachResourceSpan(const GraphicsResourceView<GraphicsImageResource> images,
+                         const GraphicsResourceView<GraphicsRangeResource> ranges,
+                         const GraphicsResourceView<GraphicsPointCloudResource> pointClouds,
+                         const GraphicsResourceView<GraphicsSurfaceResource> surfaces,
                          Visitor& visit) noexcept
 {
     for (const GraphicsImageResource& image : images)

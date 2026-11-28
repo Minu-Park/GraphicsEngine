@@ -43,7 +43,7 @@ public:
         /** Maximum number of slots the pool may hold. */
         std::size_t capacity = 0;
         /** Slots created so far; never exceeds capacity. */
-        std::size_t slots = 0;
+        std::size_t createdSlots = 0;
         /** Slots currently owned by a builder or an outstanding frame. */
         std::size_t inUse = 0;
         /** Contents served from a slot. */
@@ -135,7 +135,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             result.capacity = m_capacity;
-            result.slots = m_slots.size();
+            result.createdSlots = m_slots.size();
             result.inUse = m_inUse;
         }
         result.acquisitions = m_acquisitions.load(std::memory_order_relaxed);

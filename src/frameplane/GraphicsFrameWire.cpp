@@ -432,9 +432,7 @@ GraphicsFrameError readCommonResource(WireReader& r, ResourceKind kind, bool has
 }
 
 GraphicsFrameError decodeImageResource(WireReader& rr, std::uint32_t spanCount, std::uint32_t scalarCount,
-                                       GraphicsResourceDescriptor desc, std::optional<InitialView3D> initialView,
-                                       const GraphicsWireSpanImporter& importer,
-                                       std::vector<GraphicsImageResource>& target) {
+                                       const GraphicsWireSpanImporter& importer, GraphicsImage& image) {
     if (scalarCount != 0U || spanCount != 1U) return GraphicsFrameError::InvalidInput;
     std::uint32_t width = 0, height = 0, stride = 0, formatCode = 0;
     std::int32_t bitsPerPixel = 0, sourceFormat = 0;
@@ -479,7 +477,6 @@ GraphicsFrameError decodeImageResource(WireReader& rr, std::uint32_t spanCount, 
     auto pixels = importTypedSpan<std::uint8_t>(importer, row);
     if (!pixels) return pixels.error();
 
-    GraphicsImage image;
     image.pixels = std::move(pixels).value();
     image.width = static_cast<int>(width);
     image.height = static_cast<int>(height);
@@ -491,19 +488,15 @@ GraphicsFrameError decodeImageResource(WireReader& rr, std::uint32_t spanCount, 
     image.bitAlignment = bitAlignment;
     image.frameSequence = frameSequence;
     if (!image.isValid()) return GraphicsFrameError::InvalidInput;
-    target.push_back({std::move(desc), std::move(image), std::move(initialView)});
     return GraphicsFrameError::None;
 }
 
 GraphicsFrameError decodeRangeResource(WireReader& rr, std::uint32_t spanCount, std::uint32_t scalarCount,
-                                       GraphicsResourceDescriptor desc, std::optional<InitialView3D> initialView,
-                                       const GraphicsWireSpanImporter& importer,
-                                       std::vector<GraphicsRangeResource>& target) {
+                                       const GraphicsWireSpanImporter& importer, RangeFrame& range) {
     if (scalarCount != 0U || spanCount == 0U || spanCount > 12U) return GraphicsFrameError::InvalidInput;
     std::uint32_t width = 0, height = 0;
     std::uint16_t lengthUnitCode = 0, xyModeCode = 0;
     std::uint8_t reserved = 0;
-    RangeFrame range;
     WireError e = rr.u32(width);
     if (e == WireError::None) e = rr.u32(height);
     if (e == WireError::None) e = rr.u16(lengthUnitCode);
@@ -613,16 +606,13 @@ GraphicsFrameError decodeRangeResource(WireReader& rr, std::uint32_t spanCount, 
         if (err != GraphicsFrameError::None) return err;
     }
     if (!range.isValid()) return GraphicsFrameError::InvalidInput;
-    target.push_back({std::move(desc), std::move(range), std::move(initialView)});
     return GraphicsFrameError::None;
 }
 
 template<class Payload>
 GraphicsFrameError decodeGeometryResource(WireReader& rr, bool isSurface, std::uint32_t spanCount,
-                                          std::uint32_t scalarCount, GraphicsResourceDescriptor desc,
-                                          std::optional<InitialView3D> initialView,
-                                          const GraphicsWireSpanImporter& importer,
-                                          std::vector<GraphicsResource<Payload>>& target) {
+                                          std::uint32_t scalarCount, const GraphicsWireSpanImporter& importer,
+                                          Payload& payload) {
     if (spanCount < (isSurface ? 2U : 1U)) return GraphicsFrameError::InvalidInput;
     if (const auto countErr = rr.checkCount(scalarCount, 24U, kMaxSpans); countErr != WireError::None) {
         return toFrameError(countErr);
@@ -634,7 +624,6 @@ GraphicsFrameError decodeGeometryResource(WireReader& rr, bool isSurface, std::u
     if (e != WireError::None) return toFrameError(e);
     if (reserved != 0U) return GraphicsFrameError::InvalidInput;
 
-    Payload payload;
     if (!decodeLengthUnit(coordinateUnitCode, payload.coordinateUnit)) return GraphicsFrameError::InvalidInput;
     payload.scalarFields.resize(scalarCount);
     for (std::uint32_t i = 0; i < scalarCount; ++i) {
@@ -767,7 +756,6 @@ GraphicsFrameError decodeGeometryResource(WireReader& rr, bool isSurface, std::u
         }
     }
     if (!payload.isValid()) return GraphicsFrameError::InvalidInput;
-    target.push_back({std::move(desc), std::move(payload), std::move(initialView)});
     return GraphicsFrameError::None;
 }
 GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
@@ -822,28 +810,39 @@ GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
             return GraphicsFrameError::InvalidInput;
         }
         const auto kind = static_cast<ResourceKind>(kindCode);
-        GraphicsResourceDescriptor desc;
-        std::optional<InitialView3D> initialView;
-        if (const auto commonErr = readCommonResource(rr, kind, flags != 0U, registrationCode, desc, initialView);
-            commonErr != GraphicsFrameError::None) {
-            return commonErr;
-        }
+        // Decode straight into the next recycled element so its strings reuse their capacity. On failure the
+        // caller drops the whole content, which resets the partially decoded element.
+        const auto decodeInto = [&](auto& resources, auto&& decodePayload) -> GraphicsFrameError {
+            auto& resource = resources.appendRecycled();
+            if (const auto commonErr = readCommonResource(rr, kind, flags != 0U, registrationCode,
+                                                          resource.descriptor, resource.initialView);
+                commonErr != GraphicsFrameError::None) {
+                return commonErr;
+            }
+            return decodePayload(resource.payload);
+        };
 
         GraphicsFrameError err = GraphicsFrameError::None;
         switch (kind) {
         case ResourceKind::Image:
-            err = decodeImageResource(rr, spanCount, scalarCount, std::move(desc), std::move(initialView), importer, content.images);
+            err = decodeInto(content.images, [&](GraphicsImage& image) {
+                return decodeImageResource(rr, spanCount, scalarCount, importer, image);
+            });
             break;
         case ResourceKind::Range:
-            err = decodeRangeResource(rr, spanCount, scalarCount, std::move(desc), std::move(initialView), importer, content.ranges);
+            err = decodeInto(content.ranges, [&](RangeFrame& range) {
+                return decodeRangeResource(rr, spanCount, scalarCount, importer, range);
+            });
             break;
         case ResourceKind::PointCloud:
-            err = decodeGeometryResource<PointCloudData>(rr, false, spanCount, scalarCount, std::move(desc),
-                                                         std::move(initialView), importer, content.pointClouds);
+            err = decodeInto(content.pointClouds, [&](PointCloudData& cloud) {
+                return decodeGeometryResource(rr, false, spanCount, scalarCount, importer, cloud);
+            });
             break;
         case ResourceKind::Surface:
-            err = decodeGeometryResource<SurfaceMeshData>(rr, true, spanCount, scalarCount, std::move(desc),
-                                                          std::move(initialView), importer, content.surfaces);
+            err = decodeInto(content.surfaces, [&](SurfaceMeshData& surface) {
+                return decodeGeometryResource(rr, true, spanCount, scalarCount, importer, surface);
+            });
             break;
         }
         if (err != GraphicsFrameError::None) return err;
