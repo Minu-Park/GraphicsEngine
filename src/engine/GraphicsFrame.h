@@ -315,6 +315,33 @@ private:
 };
 
 /**
+ * Builder bookkeeping that rides in a recycled content slot so its capacity survives across frames:
+ * the reserved allocations of one transaction beyond the builder's inline records. It is not frame
+ * content: copying or assigning a content neither copies nor replaces it, and reset() empties it.
+ */
+class GraphicsReservedRecords final
+{
+public:
+    GraphicsReservedRecords() = default;
+    GraphicsReservedRecords(const GraphicsReservedRecords&) noexcept {}
+    GraphicsReservedRecords& operator=(const GraphicsReservedRecords&) noexcept { return *this; }
+
+    [[nodiscard]] bool contains(const GraphicsAllocation* const allocation) const noexcept
+    {
+        for (const GraphicsAllocationRef& existing : m_records)
+            if (existing.get() == allocation) return true;
+        return false;
+    }
+    void add(const GraphicsAllocationRef& allocation) { m_records.push_back(allocation); }
+    /** Drops the references and keeps the capacity. */
+    void clear() noexcept { m_records.clear(); }
+    [[nodiscard]] std::size_t capacity() const noexcept { return m_records.capacity(); }
+
+private:
+    std::vector<GraphicsAllocationRef> m_records;
+};
+
+/**
  * Editable resource and metadata staging struct for building a GraphicsFrame.
  *
  * Explicit point-cloud and surface resources are producer-owned
@@ -334,6 +361,8 @@ struct GraphicsFrameContent
     GraphicsResourceList<PointCloudData> pointClouds;
     GraphicsResourceList<SurfaceMeshData> surfaces;
     GraphicsFrameMetadata metadata;
+    /** Builder bookkeeping, not content; see GraphicsReservedRecords. */
+    GraphicsReservedRecords reservedRecords;
 
     [[nodiscard]] bool hasImage() const noexcept
     {
@@ -592,6 +621,7 @@ public:
         pointClouds.clear();
         surfaces.clear();
         metadata = emptyMetadata;
+        reservedRecords.clear();
     }
 
 private:

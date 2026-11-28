@@ -794,6 +794,59 @@ void steadyLocalBuildPublishReleaseAllocatesNothing()
     assert(counter.count() == 0U);
 }
 
+/** Twelve distinct backings borrowed into one frame: more reserves than the builder's inline records hold. */
+void manyReservesSteadyFrameAllocatesNothing()
+{
+    constexpr std::size_t kReserves = 12U;
+    static_assert(kReserves > 4U, "the case must overflow the inline reserve records");
+    std::vector<std::shared_ptr<AlignedSamples>> owners;
+    std::vector<GraphicsExternalBacking> backings;
+    std::vector<std::string> ids;
+    for (std::size_t index = 0; index < kReserves; ++index)
+    {
+        owners.push_back(std::make_shared<AlignedSamples>());
+        backings.push_back(
+            makeGraphicsExternalBacking(owners.back(), owners.back()->bytes, sizeof(AlignedSamples), 64U).value());
+        ids.push_back("contract.zero-alloc.many-reserves-image-" + std::to_string(index));
+    }
+    GraphicsLocalFrameContextSource source;
+    const auto runOnce = [&] {
+        GraphicsFrameContext context = source.beginFrame(4096U).value();
+        GraphicsFrameBuilder builder(context);
+        for (std::size_t index = 0; index < kReserves; ++index)
+        {
+            GraphicsImage image;
+            image.pixels = builder.borrow<std::uint8_t>(backings[index], 0U, 64U).value();
+            image.width = 8;
+            image.height = 8;
+            image.stride = 8;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            builder.addImage(ids[index], std::move(image));
+        }
+        GraphicsFrame frame = std::move(builder).publish().value();
+        assert(frame.isValid() && frame.images().size() == kReserves);
+    };
+    for (int index = 0; index < 4; ++index) runOnce();
+    {
+        ScopedNewCounter counter;
+        for (int index = 0; index < 64; ++index) runOnce();
+        assert(counter.count() == 0U);
+    }
+    // An aborted frame with many reserves releases every backing and leaves the slot reusable.
+    {
+        GraphicsFrameContext context = source.beginFrame(4096U).value();
+        GraphicsFrameBuilder builder(context);
+        for (std::size_t index = 0; index < kReserves; ++index)
+            assert(builder.borrow<std::uint8_t>(backings[index], 0U, 64U));
+    }
+    for (const auto& owner : owners) assert(owner.use_count() == 2L);
+    ScopedNewCounter counter;
+    runOnce();
+    assert(counter.count() == 0U);
+    const auto stats = source.contentPoolStats();
+    assert(stats.fallbacks == 0U && stats.inUse == 0U && stats.createdSlots == 1U);
+}
+
 void contentReleasedOnAnotherThreadReturnsToPool()
 {
     GraphicsLocalFrameContextSource source(1U);
@@ -984,6 +1037,7 @@ int main()
     externalBackingTokenContractAndLocalBorrow();
     resourceListRecyclesByCount();
     steadyLocalBuildPublishReleaseAllocatesNothing();
+    manyReservesSteadyFrameAllocatesNothing();
     contentReleasedOnAnotherThreadReturnsToPool();
     poolExhaustionTakesCountedFallback();
     recycledContentCarriesNoStaleState();

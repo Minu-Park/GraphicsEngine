@@ -1,5 +1,6 @@
 #include "FramePlaneTestSupport.h"
 #include "backend/GraphicsEngine.h"
+#include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include "frameplane/GraphicsFramePlaneOutbox.h"
@@ -507,6 +508,8 @@ private slots:
     void publishRouteBytesSizesAndFanOut();
     void publishBatchAtomicAndBadLeaseRejection();
     void liveClassDemandPrepareClassesAndRefuse();
+    void ungrantableClassIsRefusedPerClassAndOthersKeepWorking();
+    void largeClassIsGrantedUnderBudgetWhenLargeMemoryIsEnabled();
     void waitForCreditAndTypedErrors();
     void frameSourceSingleCreditSuballocationAndOverflow();
     void installMappingFailureSetsMappingFailed();
@@ -3026,6 +3029,86 @@ void GraphicsFramePlaneTests::liveClassDemandPrepareClassesAndRefuse()
     QVERIFY(!session.demandClass(8192U, 64U));
     const GraphicsBackingClass rejectedPrep{8192U, 64U, 1U};
     QVERIFY(!hostSessionRef->prepareClasses(Span<const GraphicsBackingClass>(&rejectedPrep, 1U)));
+}
+
+void GraphicsFramePlaneTests::ungrantableClassIsRefusedPerClassAndOthersKeepWorking()
+{
+    GraphicsEngine engine({4U * 1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-ungrantable", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+
+    QString err;
+    auto inv = host.createProducerInvitation(100U, producer, {}, &err);
+    QVERIFY2(inv != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *inv, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+    auto& hostSession = *prod.acc.session;
+
+    // Over budget: larger than the producer maximum, so no release can ever make it fit.
+    constexpr std::size_t kTooLarge = 2U * 1024U * 1024U;
+    QVERIFY(session.demandClass(kTooLarge, 64U));
+    const GraphicsBackingClass both[] = {{kTooLarge, 64U, 1U}, {1024U, 64U, 2U}};
+    QVERIFY(!hostSession.prepareClasses(Span<const GraphicsBackingClass>(both, 2U)));
+    QVERIFY(waitUntil([&] { return session.classState(kTooLarge, 64U) == GraphicsClassState::Refused; }));
+    QVERIFY(!session.classRefusalReason(kTooLarge, 64U).isEmpty());
+    QCOMPARE(session.waitForCredit(kTooLarge, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+             GraphicsCreditWaitStatus::Refused);
+    // The other class in the same call is prepared and granted.
+    QVERIFY(waitUntil([&] {
+        return session.classState(1024U, 64U) == GraphicsClassState::Ready
+            && session.availableCreditsFor(1024U, 64U) == 2U;
+    }));
+    QVERIFY(publishWhenCredited(session, 0x42U, 1024U));
+
+    // A backing that cannot be created (mapping failure) for a demanded class refuses that class only.
+    constexpr std::size_t kUnmappable = 4096U;
+    QVERIFY(session.demandClass(kUnmappable, 64U));
+    {
+        const graphics_backend_testing::ScopedSharedClassFailure failMapping(kUnmappable);
+        const GraphicsBackingClass unmappable{kUnmappable, 64U, 1U};
+        QVERIFY(hostSession.prepareClasses(Span<const GraphicsBackingClass>(&unmappable, 1U)));
+        QVERIFY(waitUntil([&] { return session.classState(kUnmappable, 64U) == GraphicsClassState::Refused; }));
+        QVERIFY(!session.classRefusalReason(kUnmappable, 64U).isEmpty());
+        QCOMPARE(session.waitForCredit(kUnmappable, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+                 GraphicsCreditWaitStatus::Refused);
+    }
+    // The session, the peer and the earlier class are unaffected.
+    QVERIFY(session.classState(1024U, 64U) != GraphicsClassState::Refused);
+    QVERIFY(publishWhenCredited(session, 0x43U, 1024U));
+    QCOMPARE(session.frameSource().beginFrame(kUnmappable).error(), GraphicsFrameError::ClassRefused);
+}
+
+void GraphicsFramePlaneTests::largeClassIsGrantedUnderBudgetWhenLargeMemoryIsEnabled()
+{
+    if constexpr (sizeof(void*) < 8U) QSKIP("A class above 1 GiB needs a 64-bit address space.");
+    if (qEnvironmentVariableIntValue("GRAPHICSENGINE_TEST_LARGE_MEMORY") == 0) {
+        QSKIP("Set GRAPHICSENGINE_TEST_LARGE_MEMORY=1 to map a real 1.25 GiB class.");
+    }
+    constexpr std::size_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    constexpr std::size_t kLargeClass = kGiB + kGiB / 4U;
+    GraphicsEngine engine({2U * kGiB});
+    auto producer = engine.registerProducer({"fp-large-class", 0U, 2U * kGiB}).value();
+    GraphicsSharedBroker broker(engine);
+    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+
+    QString err;
+    auto inv = host.createProducerInvitation(100U, producer, {}, &err);
+    QVERIFY2(inv != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *inv, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+
+    const GraphicsBackingClass large{kLargeClass, 64U, 1U};
+    QVERIFY(prod.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&large, 1U)));
+    QCOMPARE(session.waitForCredit(kLargeClass, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(30)),
+             GraphicsCreditWaitStatus::Ready);
+    QVERIFY(session.classState(kLargeClass, 64U) != GraphicsClassState::Refused);
 }
 
 void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()

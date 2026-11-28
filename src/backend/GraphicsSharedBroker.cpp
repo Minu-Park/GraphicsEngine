@@ -368,6 +368,14 @@ struct GraphicsSharedCreditWallet::Impl final
         return false;
     }
 
+    /** A refused class whose bucket never held a credit: the refusal wins over the empty bucket. */
+    [[nodiscard]] bool isRefusedUnusedBucketLocked(const std::size_t bucketIndex) const noexcept
+    {
+        const ClassBucket& bucket = buckets[bucketIndex];
+        return !bucket.everGranted && bucket.freeCredits.empty() && bucket.reservedCount == 0U
+            && isRefusedLocked(bucket.spec.bytes, bucket.spec.alignment);
+    }
+
     [[nodiscard]] bool isRefusedBytesLocked(const std::size_t bytes) const noexcept
     {
         for (const auto& r : refusedShapes)
@@ -552,7 +560,11 @@ public:
             else
             {
                 const std::size_t bucketIndex = impl->findFittingBucketLocked(bytes, alignment);
-                if (bucketIndex < impl->buckets.size())
+                if (bucketIndex < impl->buckets.size() && impl->isRefusedUnusedBucketLocked(bucketIndex))
+                {
+                    result = GraphicsFrameError::ClassRefused;
+                }
+                else if (bucketIndex < impl->buckets.size())
                 {
                     result = impl->reserveFromBucketLocked(
                         bucketIndex, bytes, hasCallback, peer, epoch, reqBytes, reqAlign, badSlot);
@@ -891,7 +903,11 @@ GraphicsResult<GraphicsAllocationSlice> GraphicsSharedCreditWallet::reserveFrame
         else
         {
             const std::size_t bucketIndex = impl->findFittingBucketForBytesLocked(sampleBytes);
-            if (bucketIndex < impl->buckets.size())
+            if (bucketIndex < impl->buckets.size() && impl->isRefusedUnusedBucketLocked(bucketIndex))
+            {
+                result = GraphicsFrameError::ClassRefused;
+            }
+            else if (bucketIndex < impl->buckets.size())
             {
                 const std::size_t capBytes = impl->buckets[bucketIndex].spec.bytes;
                 result = impl->reserveFromBucketLocked(

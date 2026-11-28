@@ -343,12 +343,13 @@ public:
             // foreign or Local spans brought in via revise() or content()).
             return GraphicsFrameError::InvalidInput;
         }
+        // The reserve records live in the content slot; drop them (capacity kept) before the slot becomes the frame.
+        m_content->reservedRecords.clear();
         std::shared_ptr<const GraphicsFrameContent> published = std::move(m_content);
         publishContentSpans(*published);
         m_published = true;
         for (std::size_t index = 0; index < m_reservedInlineCount; ++index) m_reservedInline[index] = {};
         m_reservedInlineCount = 0;
-        m_reservedOverflow.clear();
         return GraphicsFrame(std::move(published));
     }
 
@@ -441,9 +442,7 @@ private:
     {
         for (std::size_t i = 0; i < m_reservedInlineCount; ++i)
             if (m_reservedInline[i].get() == allocation.get()) return true;
-        for (const auto& existing : m_reservedOverflow)
-            if (existing.get() == allocation.get()) return true;
-        return false;
+        return m_content && m_content->reservedRecords.contains(allocation.get());
     }
 
     void recordReserved(const GraphicsAllocationRef& allocation)
@@ -454,7 +453,9 @@ private:
             m_reservedInline[m_reservedInlineCount++] = allocation;
             return;
         }
-        m_reservedOverflow.push_back(allocation);
+        // Beyond the inline records the list lives in the pooled content slot, so its capacity is
+        // recycled with the slot and a steady frame with any number of reserves allocates nothing.
+        ensureContent().reservedRecords.add(allocation);
     }
 
     GraphicsFrameContext* m_context;
@@ -465,5 +466,4 @@ private:
     /** Reserved allocations of this transaction retained until publish() or abort. */
     std::array<GraphicsAllocationRef, kInlineReservedCapacity> m_reservedInline{};
     std::size_t m_reservedInlineCount = 0;
-    std::vector<GraphicsAllocationRef> m_reservedOverflow;
 };

@@ -100,6 +100,7 @@ private slots:
     void creditAndQuarantineAccountingPreservedAfterProducerRemoval();
     void duplicateRegistrationRefusedOwnerOnlyUnregisterAndColdOom();
     void rollbackUnsentShareClearsOnlyOwnInstallMarks();
+    void classAboveOneGiBIsNotRefusedForSizeUnderBudget();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -2285,6 +2286,33 @@ void GraphicsEngineSharedBrokerTests::rollbackUnsentShareClearsOnlyOwnInstallMar
         }
     }
     QCOMPARE(readerNotifications, 1);
+}
+
+void GraphicsEngineSharedBrokerTests::classAboveOneGiBIsNotRefusedForSizeUnderBudget()
+{
+    if constexpr (sizeof(void*) < 8U) QSKIP("A class above 1 GiB needs a 64-bit address space.");
+    constexpr std::size_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    constexpr std::size_t kLargeClass = kGiB + kGiB / 4U;
+    GraphicsEngine engine({2U * kGiB});
+    auto producer = engine.registerProducer({"broker-large-class", 0U, 2U * kGiB}).value();
+    GraphicsSharedBroker broker(engine);
+
+    // No fixed 1 GiB cap: the size is bounded by the budget and the platform mapping type only.
+    QVERIFY(GraphicsSharedAllocation::canAllocateSize(kLargeClass, 64U));
+    const GraphicsConnectionEpoch writerEpoch = 9101U;
+    QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, {{kLargeClass, 64U, 1U}}).hasValue());
+    QVERIFY(broker.canEverGrantClass(kWriterPeer, writerEpoch, kLargeClass, 64U));
+    // A class beyond the producer or global budget can never be backed.
+    QVERIFY(!broker.canEverGrantClass(kWriterPeer, writerEpoch, 2U * kGiB + 1U, 64U));
+    // A class that fits the budget is not refused for size even if other holders could block it now.
+    QVERIFY(broker.canEverGrantClass(kWriterPeer, writerEpoch, 2U * kGiB, 64U));
+
+    // The real mapping commits memory, so it only runs when the host opts in.
+    if (qEnvironmentVariableIntValue("GRAPHICSENGINE_TEST_LARGE_MEMORY") == 0) return;
+    auto grant = broker.grantWriter(kWriterPeer, writerEpoch, kLargeClass, 64U);
+    QVERIFY(grant.hasValue());
+    QVERIFY(grant.value().mappedBytes > kLargeClass);
+    QVERIFY(broker.releaseLease(grant.value().leaseId, grant.value().generation, kWriterPeer, writerEpoch).hasValue());
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)
