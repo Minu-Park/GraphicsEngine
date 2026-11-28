@@ -363,7 +363,6 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // Producer I/O thread publish scratch (grown only at setup or prepareClasses).
     std::size_t publishScratchCap = 0;
-    std::size_t framePoolCapacity = 0;
     std::vector<GraphicsSubmittedLease> publishLeasesScratch;
     std::vector<GraphicsAllocationRef> publishViewsScratch;
     std::vector<GrantRecord*> publishMatchedGrantsScratch;
@@ -372,7 +371,9 @@ struct GraphicsFramePlaneHostSession::Impl
     std::vector<GraphicsLeaseId> publishSeenKeys;
     std::vector<std::uint32_t> publishSeenStamps;
     std::uint32_t publishStamp = 0;
-    std::shared_ptr<GraphicsFrameContentPool> framePool;
+    // Bounded decode content pool; grown with the granted slots, never replaced, so the decode context stays valid.
+    std::shared_ptr<GraphicsFrameContentPool> framePool = GraphicsFrameContentPool::create(32U);
+    GraphicsFrameContext decodeContext = GraphicsFrameContext::local().withContentPool(framePool);
 
     Outbox outbox;
     std::size_t activeRetireQueued = 0;
@@ -857,10 +858,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
         }
         const std::size_t wantedPool = std::max<std::size_t>(totalSlots * 2U + 8U, 32U);
-        if (!framePool || wantedPool > framePoolCapacity) {
-            framePoolCapacity = wantedPool;
-            framePool = GraphicsFrameContentPool::create(framePoolCapacity);
-        }
+        framePool->ensureCapacity(wantedPool);
         if (pendingGrantScratch.capacity() < totalSlots) {
             pendingGrantScratch.reserve(totalSlots);
         }
@@ -1513,7 +1511,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 GraphicsFrameWire::WireReader reader(slice.data, slice.size);
                 auto decoded = [&] {
                     FRAMEPLANE_TEST_PROBE(HostPublishDecode);
-                    return decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local(), framePool.get());
+                    return decodeGraphicsFrameBody(reader, importer, decodeContext);
                 }();
                 if (!decoded) {
                     return protocolFail(
@@ -2050,6 +2048,7 @@ GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
     stats.frames = m_impl->statFrames.load(std::memory_order_relaxed);
     stats.releases = m_impl->statReleases.load(std::memory_order_relaxed);
     stats.retireHighWater = m_impl->statRetireHighWater.load(std::memory_order_relaxed);
+    stats.contentPoolFallbacks = m_impl->framePool->stats().fallbacks;
     return stats;
 }
 

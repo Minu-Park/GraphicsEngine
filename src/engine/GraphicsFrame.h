@@ -335,6 +335,21 @@ public:
         metadata = std::move(value);
         return *this;
     }
+
+    /** Drops every resource, span reference, and metadata value so the content can be reused. */
+    void reset() noexcept
+    {
+        images.clear();
+        ranges.clear();
+        pointClouds.clear();
+        surfaces.clear();
+        metadata.sourceName.clear();
+        metadata.cohortId.clear();
+        metadata.frameId.clear();
+        metadata.frameIndex = 0U;
+        metadata.loadedFromFile = false;
+        metadata.primaryFileComponent = GraphicsFrameComponent::None;
+    }
 };
 
 /**

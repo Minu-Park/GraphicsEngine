@@ -199,11 +199,12 @@ void runHeapZeroAllocTests()
 
     // 3. Steady-state reserve -> seal -> publish -> release -> regrant cycle:
     //    Managed backend performs zero allocations in reserve/regrant, markPublished, and release;
-    //    the only allocation in publish() is P1's std::make_shared<GraphicsFrameContent>.
+    //    publish() hands the builder's content to the frame without allocating. The content itself is
+    //    acquired by the first content() call, outside the measured cycle.
     for (int i = 0; i < 5; ++i)
     {
         GraphicsFrameBuilder builder(producer.context());
-        builder.content().images.reserve(1U); // Pre-reserve P1 descriptor vector outside measured cycle.
+        builder.content().images.reserve(1U); // Acquire the content and its descriptor storage outside the measured cycle.
 
         ScopedAllocationCounter counter;
         auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
@@ -221,8 +222,8 @@ void runHeapZeroAllocTests()
         assert(counter.count() == 0U);
 
         auto frame = std::move(builder).publish().value();
-        // Only std::make_shared<GraphicsFrameContent> allocates; ManagedArena::markPublished allocates 0.
-        assert(counter.count() == 1U);
+        // publish() hands over the already acquired content; ManagedArena::markPublished allocates 0.
+        assert(counter.count() == 0U);
 
         counter.reset();
         frame = {};
@@ -236,7 +237,7 @@ void runHeapZeroAllocTests()
     }
 
     // 4. Warm already-admitted external backing borrow -> publish -> release performs zero
-    //    backend allocations (only std::make_shared<GraphicsFrameContent> allocates).
+    //    backend allocations; publish() hands over the already acquired content.
     struct AlignedExternal
     {
         alignas(64) std::byte data[256]{};
@@ -277,17 +278,17 @@ void runHeapZeroAllocTests()
         assert(counter.count() == 0U);
 
         auto frame = std::move(builder).publish().value();
-        assert(counter.count() == 1U);
+        assert(counter.count() == 0U);
 
         // 5. Warm revise + Managed domain-validated publish over an already-admitted frame
-        //    adds zero allocations beyond std::make_shared<GraphicsFrameContent>.
+        //    adds zero allocations once the reviser's content is acquired.
         {
             GraphicsFrameBuilder reviser(producer.context());
             reviser.content().images.reserve(1U);
             reviser.revise(frame);
             counter.reset();
             auto revised = std::move(reviser).publish().value();
-            assert(counter.count() == 1U);
+            assert(counter.count() == 0U);
             counter.reset();
             revised = {};
             assert(counter.count() == 0U);
@@ -367,7 +368,7 @@ void runSharedMappedZeroAllocTests()
     }
 
     // 3. Steady-state reserve -> seal -> publish -> importReadOnlyBytes -> release -> regrant cycle:
-    //    only P1's std::make_shared<GraphicsFrameContent> allocates.
+    //    publish() hands over the already acquired content without allocating.
     for (int i = 0; i < 5; ++i)
     {
         GraphicsFrameBuilder builder(sharedContext);
@@ -390,7 +391,7 @@ void runSharedMappedZeroAllocTests()
         assert(counter.count() == 0U);
 
         auto frame = std::move(builder).publish().value();
-        assert(counter.count() == 1U);
+        assert(counter.count() == 0U);
         assert(warmedShared->loadPublishedGeneration() == frame.images()[0].payload.pixels.allocation()->generation());
 
         counter.reset();

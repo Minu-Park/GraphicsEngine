@@ -8,9 +8,14 @@
  * heap blocks and needs no GraphicsEngine instance; a GraphicsEngine backend
  * supplies a Managed context through the same type. Both hand out the same
  * GraphicsFrameBuilder and the same published GraphicsFrame.
+ *
+ * A context may also carry the GraphicsFrameContentPool of its source. Builders
+ * on that context take their frame content from the pool; a context without a
+ * pool, or with an exhausted one, takes the counted heap fallback.
  */
 
 #include "engine/GraphicsAllocation.h"
+#include "engine/GraphicsFrameContentPool.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -83,16 +88,35 @@ protected:
 class GraphicsFrameContext final
 {
 public:
-    explicit GraphicsFrameContext(std::shared_ptr<GraphicsFrameAllocator> allocator) noexcept
+    /** Slot bound of the content pools owned by the Local context and by Local context sources. */
+    static constexpr std::size_t kLocalContentPoolCapacity = 8U;
+
+    explicit GraphicsFrameContext(std::shared_ptr<GraphicsFrameAllocator> allocator,
+                                  std::shared_ptr<GraphicsFrameContentPool> contentPool = nullptr) noexcept
         : m_allocator(std::move(allocator))
+        , m_contentPool(std::move(contentPool))
     {
     }
 
-    /** Process-wide heap context; usable without a GraphicsEngine and from any thread. */
+    /** Process-wide heap context with a small content pool; usable without a GraphicsEngine and from any thread. */
     [[nodiscard]] static GraphicsFrameContext& local() noexcept
     {
-        static GraphicsFrameContext context(std::make_shared<LocalHeapAllocator>());
+        static GraphicsFrameContext context(std::make_shared<LocalHeapAllocator>(),
+                                            GraphicsFrameContentPool::create(kLocalContentPoolCapacity));
         return context;
+    }
+
+    /** The same allocation policy with @p contentPool as the content source of its builders. */
+    [[nodiscard]] GraphicsFrameContext withContentPool(
+        std::shared_ptr<GraphicsFrameContentPool> contentPool) const noexcept
+    {
+        return GraphicsFrameContext(m_allocator, std::move(contentPool));
+    }
+
+    /** Pool that builders on this context take content from; null makes every content a counted heap fallback. */
+    [[nodiscard]] const std::shared_ptr<GraphicsFrameContentPool>& contentPool() const noexcept
+    {
+        return m_contentPool;
     }
 
     [[nodiscard]] GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
@@ -142,6 +166,7 @@ private:
     };
 
     std::shared_ptr<GraphicsFrameAllocator> m_allocator;
+    std::shared_ptr<GraphicsFrameContentPool> m_contentPool;
 };
 
 class GraphicsFrameContextSource
@@ -151,11 +176,28 @@ public:
     [[nodiscard]] virtual GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t sampleBytes) noexcept = 0;
 };
 
+/** Local heap contexts sharing one content pool owned by this source. */
 class GraphicsLocalFrameContextSource final : public GraphicsFrameContextSource
 {
 public:
+    explicit GraphicsLocalFrameContextSource(
+        const std::size_t contentPoolCapacity = GraphicsFrameContext::kLocalContentPoolCapacity)
+        : m_context(GraphicsFrameContext::local().withContentPool(
+              GraphicsFrameContentPool::create(contentPoolCapacity)))
+    {
+    }
+
     [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t) noexcept override
     {
-        return GraphicsFrameContext::local();
+        return m_context;
     }
+
+    /** Slot use and counted heap fallbacks of this source's content pool. */
+    [[nodiscard]] GraphicsFrameContentPool::Stats contentPoolStats() const
+    {
+        return m_context.contentPool()->stats();
+    }
+
+private:
+    GraphicsFrameContext m_context;
 };

@@ -263,6 +263,12 @@ struct GraphicsFramePlaneStats
     std::size_t mappedBackings = 0;
     /** Host only: peak number of backings simultaneously awaiting Retire completion. */
     std::size_t retireHighWater = 0;
+    /**
+     * Frames whose content took the counted heap fallback because the session's bounded GraphicsFrameContentPool was
+     * exhausted. Host: decoded publishes. Peer producer: frames built on context() or frameSource(). Peer reader:
+     * decoded frames. A fallback still delivers the frame.
+     */
+    std::uint64_t contentPoolFallbacks = 0;
 };
 
 } // namespace GraphicsFramePlane

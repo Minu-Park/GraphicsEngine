@@ -38,6 +38,8 @@ constexpr int kReceiveSliceMs = 60000;
 constexpr int kGracefulGoodbyeTimeoutMs = 5000;
 // A failed reserve() asks the host for a credit; at most one request per class per interval goes out.
 constexpr std::int64_t kMinCreditRequestIntervalNs = 1000000;
+// Producer frames are bounded by granted credits; the headroom covers slots still returning on a releasing thread.
+constexpr std::size_t kProducerContentPoolHeadroom = 2U;
 
 [[nodiscard]] QString failureText(const Ipc::IpcChannel::IpcFailure& failure)
 {
@@ -313,12 +315,14 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
                 }
                 totalSlots += cls.slotCount;
             }
+            producerContentPool = GraphicsFrameContentPool::create(totalSlots + kProducerContentPoolHeadroom);
             ensureProducerCapacityLocked(totalSlots);
             initialNodes = std::max<std::size_t>(totalSlots * 2U + 4U, 16U);
             (void)allocPool.warmup(initialNodes);
         } else {
             (void)allocPool.warmup(16U);
             framePool = GraphicsFrameContentPool::create(32U);
+            decodeContext = GraphicsFrameContext::local().withContentPool(framePool);
             readerBackingScratch.reserve(16U);
             readerViewsScratch.reserve(16U);
             readerLeasesScratch.reserve(16U);
@@ -412,7 +416,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
                 slot,
                 FrameScopeDeleter{m_core->frameScopePool},
                 FrameScopeControlAllocator<char>{m_core->frameScopePool});
-            return GraphicsFrameContext(std::move(alloc));
+            return GraphicsFrameContext(std::move(alloc), m_core->producerContentPool);
         }
 
     private:
@@ -471,7 +475,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::vector<LeaseStorageResolver::Range> publishRangesScratch;
     std::vector<const GraphicsFrame*> publishFramesScratch;
     GraphicsSharedAllocationPool allocPool;
-    std::shared_ptr<GraphicsFrameContentPool> framePool;
+    std::shared_ptr<GraphicsFrameContentPool> framePool; // reader only: decoded frame content
+    GraphicsFrameContext decodeContext{nullptr};          // reader only: Local context over framePool
+    std::shared_ptr<GraphicsFrameContentPool> producerContentPool; // producer only: built frame content
     std::vector<Installed> readerBackingScratch;
     std::vector<GraphicsAllocationRef> readerViewsScratch;
     std::vector<FrameLeaseEntry> readerLeasesScratch;
@@ -579,6 +585,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             }
         }
         warmupFrameScopePool(totalSlots);
+        if (producerContentPool) producerContentPool->ensureCapacity(totalSlots + kProducerContentPoolHeadroom);
     }
 
     void ensureLeaseNodesLocked(const std::size_t targetNodes)
@@ -625,6 +632,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             [weak = weak_from_this()](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
                 if (const auto core = weak.lock()) core->requestCredit(bytes, alignment);
             });
+        // context() and frameSource() frames are both bounded by the granted credits, so they share one content pool.
+        wallet->context() = wallet->context().withContentPool(producerContentPool);
         frameScopePool->onSlotReturned = [weak = weak_from_this()]() noexcept {
             if (const auto core = weak.lock()) {
                 core->notifyWaiters();
@@ -1703,7 +1712,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         bool trailingBytes = false;
         for (const FrameBodySlice& slice : readerFrameSlicesScratch) {
             GraphicsFrameWire::WireReader reader(slice.data, slice.size);
-            auto decoded = decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local(), framePool.get());
+            auto decoded = decodeGraphicsFrameBody(reader, importer, decodeContext);
             if (!decoded) {
                 decodeFailed = true;
                 break;
@@ -1863,6 +1872,9 @@ GraphicsFramePlaneStats GraphicsFramePlanePeerSession::stats() const
     {
         std::lock_guard<std::mutex> lock(m_core->installMutex);
         stats.mappedBackings = m_core->installs.size();
+    }
+    for (const auto* const pool : {m_core->producerContentPool.get(), m_core->framePool.get()}) {
+        if (pool != nullptr) stats.contentPoolFallbacks += pool->stats().fallbacks;
     }
     return stats;
 }

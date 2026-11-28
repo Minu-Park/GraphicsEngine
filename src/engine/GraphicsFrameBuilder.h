@@ -20,6 +20,10 @@
  * created while keeping unadded reserved allocations Writable; publish() marks
  * every allocation referenced by the published content as Published, including
  * spans sealed on another builder and added to this frame.
+ *
+ * The frame content comes from the context's GraphicsFrameContentPool on first
+ * use, or from the counted heap fallback when the context has no pool or the
+ * pool is exhausted. publish() hands that content to the frame without a copy.
  */
 
 #include "engine/GraphicsFrame.h"
@@ -235,27 +239,33 @@ public:
     }
 
     /** Mutable resources and metadata of this in-progress transaction. */
-    [[nodiscard]] GraphicsFrameContent& content() noexcept { return m_content; }
-    [[nodiscard]] const GraphicsFrameContent& content() const noexcept { return m_content; }
+    [[nodiscard]] GraphicsFrameContent& content() { return ensureContent(); }
+    [[nodiscard]] const GraphicsFrameContent& content() const noexcept
+    {
+        static const GraphicsFrameContent empty;
+        return m_content ? *m_content : empty;
+    }
 
     /** Seeds this transaction from a published frame without copying samples. */
     GraphicsFrameBuilder& revise(const GraphicsFrame& source)
     {
-        m_content = source.m_content ? *source.m_content : GraphicsFrameContent{};
+        GraphicsFrameContent& content = ensureContent();
+        if (source.m_content) content = *source.m_content;
+        else content.reset();
         return *this;
     }
 
     GraphicsFrameBuilder& addImage(std::string id, GraphicsImage value,
                                    std::string displayName = {}, std::string groupId = {})
     {
-        m_content.addImage(std::move(id), std::move(value), std::move(displayName), std::move(groupId));
+        ensureContent().addImage(std::move(id), std::move(value), std::move(displayName), std::move(groupId));
         return *this;
     }
 
     GraphicsFrameBuilder& addRange(std::string id, RangeFrame value,
                                    std::string displayName = {}, std::string groupId = {})
     {
-        m_content.addRange(std::move(id), std::move(value), std::move(displayName), std::move(groupId));
+        ensureContent().addRange(std::move(id), std::move(value), std::move(displayName), std::move(groupId));
         return *this;
     }
 
@@ -263,7 +273,7 @@ public:
                                         std::string displayName = {}, std::string groupId = {},
                                         std::optional<InitialView3D> initialView = {})
     {
-        m_content.addPointCloud(std::move(id), std::move(value), std::move(displayName), std::move(groupId),
+        ensureContent().addPointCloud(std::move(id), std::move(value), std::move(displayName), std::move(groupId),
                                 std::move(initialView));
         return *this;
     }
@@ -272,14 +282,14 @@ public:
                                      std::string displayName = {}, std::string groupId = {},
                                      std::optional<InitialView3D> initialView = {})
     {
-        m_content.addSurface(std::move(id), std::move(value), std::move(displayName), std::move(groupId),
+        ensureContent().addSurface(std::move(id), std::move(value), std::move(displayName), std::move(groupId),
                              std::move(initialView));
         return *this;
     }
 
     GraphicsFrameBuilder& setMetadata(GraphicsFrameMetadata value)
     {
-        m_content.setMetadata(std::move(value));
+        ensureContent().setMetadata(std::move(value));
         return *this;
     }
 
@@ -288,15 +298,16 @@ public:
     {
         if (m_published) return GraphicsFrameError::InvalidInput;
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
-        if (!m_content.isValid()) return GraphicsFrameError::InvalidInput;
-        if (m_context->isManaged() && !allSpansBelongToManagedDomain(m_content))
+        const GraphicsFrameContent& content = ensureContent();
+        if (!content.isValid()) return GraphicsFrameError::InvalidInput;
+        if (m_context->isManaged() && !allSpansBelongToManagedDomain(content))
         {
             // Managed publication-domain rule: reject any frame referencing a backing that is
             // neither admitted in this engine nor reserved by this builder (for example,
             // foreign or Local spans brought in via revise() or content()).
             return GraphicsFrameError::InvalidInput;
         }
-        auto published = std::make_shared<GraphicsFrameContent>(std::move(m_content));
+        std::shared_ptr<const GraphicsFrameContent> published = std::move(m_content);
         publishContentSpans(*published);
         m_published = true;
         for (std::size_t index = 0; index < m_reservedInlineCount; ++index) m_reservedInline[index] = {};
@@ -310,14 +321,11 @@ public:
 
 private:
     friend class GraphicsSharedAllocation;
-    friend class GraphicsFrameContentPool;
 
-    [[nodiscard]] static GraphicsResult<GraphicsFrame> wrapPooledContent(
-        std::shared_ptr<const GraphicsFrameContent> content) noexcept
+    [[nodiscard]] GraphicsFrameContent& ensureContent()
     {
-        if (!content || !content->isValid()) return GraphicsFrameError::InvalidInput;
-        publishContentSpans(*content);
-        return GraphicsFrame(std::move(content));
+        if (!m_content) m_content = GraphicsFrameContentPool::acquire(m_context->contentPool().get());
+        return *m_content;
     }
 
     [[nodiscard]] static GraphicsResult<GraphicsSpan<std::uint8_t>> importPublishedBytes(
@@ -414,7 +422,8 @@ private:
     }
 
     GraphicsFrameContext* m_context;
-    GraphicsFrameContent m_content;
+    /** Pool slot or counted heap fallback; acquired on first use and handed to the frame by publish(). */
+    std::shared_ptr<GraphicsFrameContent> m_content;
     std::size_t m_openRegions = 0;
     bool m_published = false;
     /** Reserved allocations of this transaction retained until publish() or abort. */

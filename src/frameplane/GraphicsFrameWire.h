@@ -149,50 +149,12 @@ public:
     virtual ~GraphicsWireSpanImporter() = default;
     virtual GraphicsResult<GraphicsSpan<std::uint8_t>> import(std::uint32_t storageIndex, std::uint64_t byteOffset, std::uint64_t bytes, std::size_t alignment) const noexcept = 0;
 };
-/**
- * Ref-counted pool of GraphicsFrameContent slots and std::allocate_shared control blocks
- * so decoded reader-view frames allocate zero heap blocks in steady state while safely
- * outliving the session that created them.
- */
-class GraphicsFrameContentPool final : public std::enable_shared_from_this<GraphicsFrameContentPool>
-{
-public:
-    struct Slot;
-    struct ControlBlockNode;
-
-    [[nodiscard]] static std::shared_ptr<GraphicsFrameContentPool> create(std::size_t initialCapacity = 0U);
-    ~GraphicsFrameContentPool();
-    GraphicsFrameContentPool(const GraphicsFrameContentPool&) = delete;
-    GraphicsFrameContentPool& operator=(const GraphicsFrameContentPool&) = delete;
-
-    void warmup(std::size_t targetCount);
-
-private:
-    friend GraphicsResult<GraphicsFrame> decodeGraphicsFrameBody(
-        GraphicsFrameWire::WireReader&,
-        const GraphicsWireSpanImporter&,
-        GraphicsFrameContext&,
-        GraphicsFrameContentPool*);
-
-    GraphicsFrameContentPool() = default;
-
-    struct FrameLease;
-    template <typename T>
-    struct ControlBlockAllocator;
-
-    [[nodiscard]] Slot* acquireSlot();
-    void recycleSlot(Slot* slot) noexcept;
-    [[nodiscard]] void* allocateControlBlock(std::size_t bytes, std::size_t align);
-    [[nodiscard]] bool deallocateControlBlock(void* p, std::size_t bytes, std::size_t align) noexcept;
-    [[nodiscard]] GraphicsResult<GraphicsFrame> publishSlot(Slot* slot);
-
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
-};
-
 [[nodiscard]] GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame&, const GraphicsWireStorageResolver&, GraphicsFrameWire::WireWriter&);
+/**
+ * Decodes one frame body and publishes it through a GraphicsFrameBuilder on @p context, so the frame content comes from
+ * the context's GraphicsFrameContentPool (or its counted heap fallback). Nothing is published on failure.
+ */
 [[nodiscard]] GraphicsResult<GraphicsFrame> decodeGraphicsFrameBody(
     GraphicsFrameWire::WireReader&,
     const GraphicsWireSpanImporter&,
-    GraphicsFrameContext&,
-    GraphicsFrameContentPool* pool = nullptr);
+    GraphicsFrameContext&);

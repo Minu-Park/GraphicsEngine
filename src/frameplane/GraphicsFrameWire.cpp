@@ -4,7 +4,6 @@
 #include <array>
 #include <cstring>
 #include <limits>
-#include <mutex>
 #include <new>
 #include <utility>
 
@@ -773,8 +772,7 @@ GraphicsFrameError decodeGeometryResource(WireReader& rr, bool isSurface, std::u
 }
 GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
                                              const GraphicsWireSpanImporter& importer,
-                                             GraphicsFrameContent& content,
-                                             std::vector<GraphicsResourceDescriptor>* spareDescriptors)
+                                             GraphicsFrameContent& content)
 {
     using namespace GraphicsFrameWire;
     std::uint32_t resourceCount = 0, frameFlags = 0, primaryComponentCode = 0;
@@ -825,20 +823,9 @@ GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
         }
         const auto kind = static_cast<ResourceKind>(kindCode);
         GraphicsResourceDescriptor desc;
-        if (spareDescriptors != nullptr && !spareDescriptors->empty()) {
-            desc = std::move(spareDescriptors->back());
-            spareDescriptors->pop_back();
-            desc.id.clear();
-            desc.displayName.clear();
-            desc.groupId.clear();
-            desc.registeredResourceId.clear();
-            desc.sourceGridResourceId.clear();
-            desc.registration = GraphicsImageRegistration::Unspecified;
-        }
         std::optional<InitialView3D> initialView;
         if (const auto commonErr = readCommonResource(rr, kind, flags != 0U, registrationCode, desc, initialView);
             commonErr != GraphicsFrameError::None) {
-            if (spareDescriptors != nullptr) spareDescriptors->push_back(std::move(desc));
             return commonErr;
         }
 
@@ -866,281 +853,12 @@ GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
 }
 } // namespace
 
-struct GraphicsFrameContentPool::Slot final
-{
-    GraphicsFrameContent content;
-    std::vector<GraphicsResourceDescriptor> spareDescriptors;
-    Slot* nextFree = nullptr;
-    Slot* nextAll = nullptr;
-};
-
-struct GraphicsFrameContentPool::ControlBlockNode final
-{
-    ControlBlockNode* next = nullptr;
-};
-
-struct GraphicsFrameContentPool::FrameLease final
-{
-    std::shared_ptr<GraphicsFrameContentPool> pool;
-    Slot* slot = nullptr;
-
-    FrameLease(std::shared_ptr<GraphicsFrameContentPool> poolIn, Slot* slotIn) noexcept
-        : pool(std::move(poolIn))
-        , slot(slotIn)
-    {
-    }
-
-    ~FrameLease() noexcept
-    {
-        if (pool && slot != nullptr)
-        {
-            pool->recycleSlot(slot);
-        }
-    }
-};
-
-template <typename T>
-struct GraphicsFrameContentPool::ControlBlockAllocator
-{
-    using value_type = T;
-    std::shared_ptr<GraphicsFrameContentPool> pool;
-
-    explicit ControlBlockAllocator(std::shared_ptr<GraphicsFrameContentPool> poolIn) noexcept
-        : pool(std::move(poolIn))
-    {
-    }
-
-    template <typename U>
-    ControlBlockAllocator(const ControlBlockAllocator<U>& other) noexcept
-        : pool(other.pool)
-    {
-    }
-
-    [[nodiscard]] T* allocate(const std::size_t n)
-    {
-        if (n == 1U && pool)
-        {
-            if (void* const mem = pool->allocateControlBlock(sizeof(T), alignof(T)))
-            {
-                return static_cast<T*>(mem);
-            }
-        }
-        return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t(alignof(T))));
-    }
-
-    void deallocate(T* const p, const std::size_t n) noexcept
-    {
-        if (p == nullptr) return;
-        if (n == 1U && pool && pool->deallocateControlBlock(p, sizeof(T), alignof(T)))
-        {
-            return;
-        }
-        ::operator delete(p, std::align_val_t(alignof(T)));
-    }
-
-    template <typename U>
-    bool operator==(const ControlBlockAllocator<U>& other) const noexcept
-    {
-        return pool == other.pool;
-    }
-
-    template <typename U>
-    bool operator!=(const ControlBlockAllocator<U>& other) const noexcept
-    {
-        return !(*this == other);
-    }
-};
-
-struct GraphicsFrameContentPool::Impl final
-{
-    std::mutex mutex;
-    Slot* allSlotsHead = nullptr;
-    Slot* freeSlotsHead = nullptr;
-    ControlBlockNode* freeControlHead = nullptr;
-    std::size_t slotCount = 0;
-    std::size_t controlBlockSize = 0;
-    std::size_t controlBlockAlign = 0;
-
-    ~Impl()
-    {
-        while (freeControlHead != nullptr)
-        {
-            ControlBlockNode* const node = freeControlHead;
-            freeControlHead = node->next;
-            ::operator delete(node, std::align_val_t(controlBlockAlign));
-        }
-        while (allSlotsHead != nullptr)
-        {
-            Slot* const slot = allSlotsHead;
-            allSlotsHead = slot->nextAll;
-            delete slot;
-        }
-    }
-};
-
-std::shared_ptr<GraphicsFrameContentPool> GraphicsFrameContentPool::create(const std::size_t initialCapacity)
-{
-    std::shared_ptr<GraphicsFrameContentPool> pool(new GraphicsFrameContentPool());
-    pool->m_impl = std::make_unique<Impl>();
-    if (initialCapacity > 0U)
-    {
-        pool->warmup(initialCapacity);
-    }
-    return pool;
-}
-
-GraphicsFrameContentPool::~GraphicsFrameContentPool() = default;
-
-void GraphicsFrameContentPool::warmup(const std::size_t targetCount)
-{
-    if (!m_impl || targetCount == 0U) return;
-    for (std::size_t i = m_impl->slotCount; i < targetCount; ++i)
-    {
-        auto* const slot = new Slot();
-        slot->content.images.reserve(1U);
-        slot->spareDescriptors.reserve(4U);
-        std::lock_guard<std::mutex> lock(m_impl->mutex);
-        slot->nextAll = m_impl->allSlotsHead;
-        m_impl->allSlotsHead = slot;
-        slot->nextFree = m_impl->freeSlotsHead;
-        m_impl->freeSlotsHead = slot;
-        ++m_impl->slotCount;
-    }
-
-    const auto self = shared_from_this();
-    std::vector<std::shared_ptr<FrameLease>> warmupLeases;
-    warmupLeases.reserve(targetCount);
-    for (std::size_t i = 0; i < targetCount; ++i)
-    {
-        warmupLeases.push_back(std::allocate_shared<FrameLease>(
-            ControlBlockAllocator<FrameLease>(self), self, nullptr));
-    }
-    warmupLeases.clear();
-}
-
-GraphicsFrameContentPool::Slot* GraphicsFrameContentPool::acquireSlot()
-{
-    {
-        std::lock_guard<std::mutex> lock(m_impl->mutex);
-        if (m_impl->freeSlotsHead != nullptr)
-        {
-            Slot* const slot = m_impl->freeSlotsHead;
-            m_impl->freeSlotsHead = slot->nextFree;
-            slot->nextFree = nullptr;
-            return slot;
-        }
-    }
-    auto* const slot = new Slot();
-    slot->content.images.reserve(1U);
-    slot->spareDescriptors.reserve(4U);
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    slot->nextAll = m_impl->allSlotsHead;
-    m_impl->allSlotsHead = slot;
-    ++m_impl->slotCount;
-    return slot;
-}
-
-void GraphicsFrameContentPool::recycleSlot(Slot* const slot) noexcept
-{
-    if (slot == nullptr) return;
-    GraphicsFrameContent& content = slot->content;
-    auto recycleCollection = [&](auto& resources) {
-        for (auto& res : resources)
-        {
-            res.payload = {};
-            res.initialView.reset();
-            slot->spareDescriptors.push_back(std::move(res.descriptor));
-        }
-        resources.clear();
-    };
-    recycleCollection(content.images);
-    recycleCollection(content.ranges);
-    recycleCollection(content.pointClouds);
-    recycleCollection(content.surfaces);
-    content.metadata.sourceName.clear();
-    content.metadata.cohortId.clear();
-    content.metadata.frameId.clear();
-    content.metadata.frameIndex = 0U;
-    content.metadata.loadedFromFile = false;
-    content.metadata.primaryFileComponent = GraphicsFrameComponent::None;
-
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    slot->nextFree = m_impl->freeSlotsHead;
-    m_impl->freeSlotsHead = slot;
-}
-
-void* GraphicsFrameContentPool::allocateControlBlock(const std::size_t bytes, const std::size_t align)
-{
-    if (bytes < sizeof(ControlBlockNode)) return nullptr;
-    {
-        std::lock_guard<std::mutex> lock(m_impl->mutex);
-        if (m_impl->controlBlockSize == 0U)
-        {
-            m_impl->controlBlockSize = bytes;
-            m_impl->controlBlockAlign = align;
-        }
-        if (bytes == m_impl->controlBlockSize && align == m_impl->controlBlockAlign
-            && m_impl->freeControlHead != nullptr)
-        {
-            ControlBlockNode* const node = m_impl->freeControlHead;
-            m_impl->freeControlHead = node->next;
-            return node;
-        }
-    }
-    return ::operator new(bytes, std::align_val_t(align));
-}
-
-bool GraphicsFrameContentPool::deallocateControlBlock(
-    void* const p, const std::size_t bytes, const std::size_t align) noexcept
-{
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    if (bytes == m_impl->controlBlockSize && align == m_impl->controlBlockAlign
-        && bytes >= sizeof(ControlBlockNode))
-    {
-        auto* const node = static_cast<ControlBlockNode*>(p);
-        node->next = m_impl->freeControlHead;
-        m_impl->freeControlHead = node;
-        return true;
-    }
-    return false;
-}
-
-GraphicsResult<GraphicsFrame> GraphicsFrameContentPool::publishSlot(Slot* const slot)
-{
-    const auto self = shared_from_this();
-    auto lease = std::allocate_shared<FrameLease>(
-        ControlBlockAllocator<FrameLease>(self), self, slot);
-    const GraphicsFrameContent* const contentPtr = &slot->content;
-    std::shared_ptr<const GraphicsFrameContent> aliased(std::move(lease), contentPtr);
-    return GraphicsFrameBuilder::wrapPooledContent(std::move(aliased));
-}
-
 GraphicsResult<GraphicsFrame> decodeGraphicsFrameBody(GraphicsFrameWire::WireReader& r,
                                                       const GraphicsWireSpanImporter& importer,
-                                                      GraphicsFrameContext& context,
-                                                      GraphicsFrameContentPool* const pool)
+                                                      GraphicsFrameContext& context)
 {
-    if (pool != nullptr && !context.isManaged())
-    {
-        GraphicsFrameContentPool::Slot* const slot = pool->acquireSlot();
-        const GraphicsFrameError err = decodeGraphicsFrameBodyInto(
-            r, importer, slot->content, &slot->spareDescriptors);
-        if (err != GraphicsFrameError::None)
-        {
-            pool->recycleSlot(slot);
-            return err;
-        }
-        auto frameRes = pool->publishSlot(slot);
-        if (!frameRes)
-        {
-            pool->recycleSlot(slot);
-            return frameRes.error();
-        }
-        return frameRes;
-    }
-
     GraphicsFrameBuilder builder(context);
-    const GraphicsFrameError err = decodeGraphicsFrameBodyInto(r, importer, builder.content(), nullptr);
+    const GraphicsFrameError err = decodeGraphicsFrameBodyInto(r, importer, builder.content());
     if (err != GraphicsFrameError::None) return err;
     return std::move(builder).publish();
 }
