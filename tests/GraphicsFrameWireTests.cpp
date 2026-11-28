@@ -713,8 +713,58 @@ void noAllocationProportionalToSampleBytes() {
     assert(largeStats.second < 4096U);
 }
 
+void pooledDecodeWithLongNamesAllocatesNothing() {
+    StorageArena arena;
+    GraphicsFrameBuilder srcBuilder;
+    const auto blk = arena.addBlock(srcBuilder, 256, 16);
+    GraphicsImage img;
+    img.pixels = GraphicsFrameBuilder::slice<std::uint8_t>(arena.blocks[blk], 0, 64).value();
+    img.width = 8; img.height = 8; img.stride = 8;
+    img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    srcBuilder.addImage("wire.zero-alloc.intensity-image", img, "Wire image display name", "wire.zero-alloc.sensor-group");
+    RangeFrame range;
+    range.width = 4; range.height = 4;
+    range.zValues = arena.writeAt<float>(blk, 128, std::vector<float>(16U, 2.5F));
+    range.intensityField.id = "wire.zero-alloc.intensity-field";
+    range.sensorType = "wire.zero-alloc.sensor-type";
+    srcBuilder.addRange("wire.zero-alloc.height-range", range, "Wire range display name", "wire.zero-alloc.sensor-group");
+    GraphicsFrameMetadata metadata;
+    metadata.sourceName = "wire.zero-alloc.decoded-source-name";
+    metadata.frameId = "wire.zero-alloc.frame-identifier";
+    srcBuilder.setMetadata(metadata);
+    const auto wire = encodeFrame(std::move(srcBuilder).publish().value(), arena);
+
+    // Each decoded frame is released before the next one, so one recycled slot serves every decode.
+    auto pool = GraphicsFrameContentPool::create(2U);
+    GraphicsFrameContext context = GraphicsFrameContext::local().withContentPool(pool);
+    const auto decodeOnce = [&] {
+        WireReader reader(wire.data(), wire.size());
+        auto decoded = decodeGraphicsFrameBody(reader, arena, context);
+        assert(decoded && reader.remaining() == 0U);
+        assert(decoded.value().metadata().sourceName == metadata.sourceName);
+        assert(decoded.value().ranges()[0].payload.intensityField.id == range.intensityField.id);
+        assert(decoded.value().images()[0].descriptor.groupId == "wire.zero-alloc.sensor-group");
+    };
+    for (int i = 0; i < 4; ++i) decodeOnce();
+    {
+        ScopedAllocTracker tracker;
+        for (int i = 0; i < 32; ++i) decodeOnce();
+        assert(tracker.count() == 0U);
+    }
+    const auto stats = pool->stats();
+    assert(stats.createdSlots == 1U && stats.inUse == 0U && stats.fallbacks == 0U && stats.acquisitions == 36U);
+
+    // A refused body publishes nothing and returns its slot reset.
+    std::vector<std::uint8_t> truncated(wire.begin(), wire.end() - 8);
+    WireReader reader(truncated.data(), truncated.size());
+    assert(!decodeGraphicsFrameBody(reader, arena, context));
+    assert(pool->stats().inUse == 0U);
+    decodeOnce();
+}
+
 int main()
 {
+    pooledDecodeWithLongNamesAllocatesNothing();
     geometryEncoding(false);
     geometryEncoding(true);
     rangeEncoding();

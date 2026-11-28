@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -225,13 +226,17 @@ public:
         appendWith([&value](value_type& target) { target = value; });
     }
 
-    /** Moves @p value into the next recycled element, or into new storage past the high-water mark. */
+    /**
+     * Takes over the span references of @p value and leaves it in its default
+     * state. A recycled element keeps its own string capacity: @p value is
+     * copy-assigned into it and then reset.
+     */
     void push_back(value_type&& value)
     {
         if (m_size < m_storage.size())
         {
-            m_storage[m_size] = std::move(value);
-            ++m_size;
+            push_back(static_cast<const value_type&>(value));
+            value = value_type{};
             return;
         }
         m_storage.push_back(std::move(value));
@@ -505,11 +510,11 @@ private:
 
 public:
     /**
-     * The add*() calls assign the strings into the next recycled element, reusing
-     * its capacity. A const payload is copy-assigned, so a caller that keeps its
-     * payload descriptors across frames allocates nothing once the content is
-     * warm; it keeps its span references until it resets them. An rvalue payload
-     * is moved in, so the content takes over its span references.
+     * The add*() calls assign the strings and the payload into the next recycled
+     * element, reusing its string capacity, so names and payload descriptors cost
+     * no allocation once the content is warm. A const payload is copied and the
+     * caller keeps its span references. An rvalue payload hands its span
+     * references to the content and is left in its default state.
      */
     GraphicsFrameContent& addImage(const std::string_view id, const GraphicsImage& value,
                                    const std::string_view displayName = {}, const std::string_view groupId = {})
@@ -599,7 +604,9 @@ private:
             target.descriptor.id.assign(id.data(), id.size());
             target.descriptor.displayName.assign(displayName.data(), displayName.size());
             target.descriptor.groupId.assign(groupId.data(), groupId.size());
-            target.payload = std::forward<Value>(value);
+            // Copy-assign even an rvalue so the recycled element keeps its string capacity.
+            target.payload = static_cast<const Payload&>(value);
+            if constexpr (!std::is_lvalue_reference_v<Value>) value = Payload{};
             target.initialView = initialView;
         });
     }

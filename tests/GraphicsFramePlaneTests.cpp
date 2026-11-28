@@ -472,6 +472,7 @@ private slots:
     void noAllocHostPublishDecode();
     void noAllocLocalReaderView();
     void noAllocFrameSourceBegin();
+    void noAllocFrameSourceBuildPublishRelease();
     void noAllocBatchPublishAndDecode();
 #endif
     void outboxPreservesBatchAndReleaseOrder();
@@ -1005,6 +1006,102 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBegin()
     selectedFramePlaneProbe.store(-1);
     QVERIFY(framePlaneProbeCalls.load() >= static_cast<std::size_t>(kMeasured));
     QCOMPARE(framePlaneProbeAllocations.load(), std::size_t{0});
+}
+
+void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
+{
+    selectedFramePlaneProbe.store(-1);
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-framesrc-build", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver hostObserver;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+
+    constexpr std::size_t kSlots = 2U;
+    QString err;
+    auto invitation = hostHolder.value()->createProducerInvitation(100U, producer, {{4096U, 64U, kSlots}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(*hostHolder.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == kSlots; }));
+
+    // A steady producer keeps its names, metadata and field descriptors for the run; each is longer than any small-string
+    // buffer, so building them into fresh content would allocate on every frame.
+    static constexpr const char* kImageId = "frameplane.zero-alloc.intensity-image";
+    static constexpr const char* kRangeId = "frameplane.zero-alloc.height-range";
+    static constexpr const char* kGroupId = "frameplane.zero-alloc.sensor-group";
+    GraphicsFrameMetadata metadata;
+    metadata.sourceName = "frameplane.zero-alloc.peer-source-name";
+    metadata.frameId = "frameplane.zero-alloc.frame-identifier";
+    MeasurementFieldDescriptor intensityField = RangeFrame{}.intensityField;
+    intensityField.id = "frameplane.zero-alloc.intensity-field";
+    intensityField.displayName = "Frame-plane intensity display name";
+
+    std::uint64_t frameIndex = 0;
+    // One frame: beginFrame, write and seal an image and a range, add them, publish, send, then release it. The host
+    // grants the credit again on its own thread after its Release, so wait for it without allocating.
+    const auto runOnce = [&]() -> bool {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (session.availableCredits() == 0U) {
+            if (std::chrono::steady_clock::now() > deadline) return false;
+            std::this_thread::yield();
+        }
+        auto contextResult = session.frameSource().beginFrame(1024U);
+        if (!contextResult) return false;
+        GraphicsFrameBuilder builder(contextResult.value());
+        auto pixels = builder.reserve<std::uint8_t>(256U, 64U);
+        auto heights = builder.reserve<float>(64U);
+        if (!pixels || !heights) return false;
+        std::fill(pixels.value().begin(), pixels.value().end(), static_cast<std::uint8_t>(frameIndex));
+        std::fill(heights.value().begin(), heights.value().end(), 1.5F);
+
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(pixels).value());
+        image.width = 16;
+        image.height = 16;
+        image.stride = 16;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage(kImageId, std::move(image), "Peer image display name", kGroupId);
+
+        RangeFrame range;
+        range.width = 8;
+        range.height = 8;
+        range.zValues = builder.seal(std::move(heights).value());
+        builder.addRange(kRangeId, std::move(range), "Peer range display name", kGroupId);
+        builder.content().ranges.back().payload.intensityField = intensityField;
+
+        metadata.frameIndex = ++frameIndex;
+        builder.setMetadata(metadata);
+        auto published = std::move(builder).publish();
+        if (!published) return false;
+        const GraphicsFrame& frame = published.value();
+        return frame.isValid() && frame.metadata().frameIndex == frameIndex
+            && frame.ranges()[0].payload.intensityField.id == intensityField.id
+            && frame.images()[0].descriptor.groupId == kGroupId
+            && session.publish(frame) == GraphicsPublishResult::Sent;
+    };
+
+    constexpr int kWarmup = 8;
+    constexpr int kMeasured = 64;
+    for (int index = 0; index < kWarmup; ++index) QVERIFY(runOnce());
+
+    framePlaneNewCount = 0;
+    countFramePlaneNew = true;
+    bool allBuilt = true;
+    for (int index = 0; index < kMeasured; ++index) allBuilt = runOnce() && allBuilt;
+    countFramePlaneNew = false;
+    QVERIFY(allBuilt);
+    qInfo("noAllocFrameSourceBuildPublishRelease: %d frames allocated %zu blocks", kMeasured, framePlaneNewCount);
+    QCOMPARE(framePlaneNewCount, std::size_t{0});
+    QVERIFY(waitUntil([&] {
+        return hostObserver.frameCount() == static_cast<std::size_t>(kWarmup + kMeasured)
+            && session.availableCredits() >= kSlots - 1U;
+    }));
+    // Every producer frame and every host-decoded frame took a pooled content.
+    QCOMPARE(session.stats().contentPoolFallbacks, std::uint64_t{0});
+    QCOMPARE(prod.acc.session->stats().contentPoolFallbacks, std::uint64_t{0});
 }
 
 void GraphicsFramePlaneTests::noAllocBatchPublishAndDecode()

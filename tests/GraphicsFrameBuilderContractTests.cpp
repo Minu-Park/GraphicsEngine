@@ -9,10 +9,88 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
+#include <new>
 #include <numeric>
+#include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
+
+// Counts heap allocations made on the measuring thread while countNew is set.
+namespace {
+thread_local bool countNew = false;
+thread_local std::size_t newCount = 0;
+
+void* countedAlloc(std::size_t size, std::size_t alignment) noexcept
+{
+    if (countNew) ++newCount;
+    const std::size_t requested = size == 0U ? 1U : size;
+    if (alignment <= alignof(std::max_align_t)) return std::malloc(requested);
+#ifdef _WIN32
+    return _aligned_malloc(requested, alignment);
+#else
+    void* pointer = nullptr;
+    return posix_memalign(&pointer, alignment, requested) == 0 ? pointer : nullptr;
+#endif
+}
+
+void countedFree(void* pointer, std::size_t alignment) noexcept
+{
+#ifdef _WIN32
+    if (alignment > alignof(std::max_align_t))
+    {
+        _aligned_free(pointer);
+        return;
+    }
+#else
+    (void)alignment;
+#endif
+    std::free(pointer);
+}
+
+void* countedAllocOrThrow(std::size_t size, std::size_t alignment)
+{
+    if (void* pointer = countedAlloc(size, alignment)) return pointer;
+    throw std::bad_alloc();
+}
+
+struct ScopedNewCounter
+{
+    ScopedNewCounter() noexcept
+    {
+        newCount = 0;
+        countNew = true;
+    }
+    ~ScopedNewCounter() { countNew = false; }
+    [[nodiscard]] std::size_t count() const noexcept { return newCount; }
+};
+} // namespace
+
+void* operator new(std::size_t size) { return countedAllocOrThrow(size, alignof(std::max_align_t)); }
+void* operator new[](std::size_t size) { return countedAllocOrThrow(size, alignof(std::max_align_t)); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return countedAlloc(size, alignof(std::max_align_t)); }
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return countedAlloc(size, alignof(std::max_align_t)); }
+void* operator new(std::size_t size, std::align_val_t alignment) { return countedAllocOrThrow(size, static_cast<std::size_t>(alignment)); }
+void* operator new[](std::size_t size, std::align_val_t alignment) { return countedAllocOrThrow(size, static_cast<std::size_t>(alignment)); }
+void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept { return countedAlloc(size, static_cast<std::size_t>(alignment)); }
+void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept { return countedAlloc(size, static_cast<std::size_t>(alignment)); }
+void operator delete(void* pointer) noexcept { countedFree(pointer, alignof(std::max_align_t)); }
+void operator delete[](void* pointer) noexcept { countedFree(pointer, alignof(std::max_align_t)); }
+void operator delete(void* pointer, std::size_t) noexcept { countedFree(pointer, alignof(std::max_align_t)); }
+void operator delete[](void* pointer, std::size_t) noexcept { countedFree(pointer, alignof(std::max_align_t)); }
+void operator delete(void* pointer, const std::nothrow_t&) noexcept { countedFree(pointer, alignof(std::max_align_t)); }
+void operator delete[](void* pointer, const std::nothrow_t&) noexcept { countedFree(pointer, alignof(std::max_align_t)); }
+void operator delete(void* pointer, std::align_val_t alignment) noexcept { countedFree(pointer, static_cast<std::size_t>(alignment)); }
+void operator delete[](void* pointer, std::align_val_t alignment) noexcept { countedFree(pointer, static_cast<std::size_t>(alignment)); }
+void operator delete(void* pointer, std::size_t, std::align_val_t alignment) noexcept { countedFree(pointer, static_cast<std::size_t>(alignment)); }
+void operator delete[](void* pointer, std::size_t, std::align_val_t alignment) noexcept { countedFree(pointer, static_cast<std::size_t>(alignment)); }
+void operator delete(void* pointer, std::align_val_t alignment, const std::nothrow_t&) noexcept { countedFree(pointer, static_cast<std::size_t>(alignment)); }
+void operator delete[](void* pointer, std::align_val_t alignment, const std::nothrow_t&) noexcept { countedFree(pointer, static_cast<std::size_t>(alignment)); }
 
 // Published samples are read-only: no mutable accessor and no vector bridge.
 static_assert(std::is_same_v<decltype(std::declval<GraphicsSpan<float>&>().data()), const float*>);
@@ -630,6 +708,255 @@ void externalBackingTokenContractAndLocalBorrow()
     assert(watch.expired());
 }
 
+// Names longer than every supported small-string buffer, so a fresh std::string would allocate.
+constexpr const char* kLongSourceName = "contract.zero-alloc.local-source-name";
+constexpr const char* kLongImageId = "contract.zero-alloc.intensity-image";
+constexpr const char* kLongRangeId = "contract.zero-alloc.height-range";
+constexpr const char* kLongFieldId = "contract.zero-alloc.intensity-field";
+constexpr const char* kLongGroupId = "contract.zero-alloc.sensor-group";
+
+struct AlignedSamples
+{
+    alignas(64) std::byte bytes[512]{};
+};
+
+/** One producer run: names, metadata and range descriptors kept across frames, samples borrowed from one backing. */
+struct SteadyProducer
+{
+    std::shared_ptr<AlignedSamples> samples = std::make_shared<AlignedSamples>();
+    GraphicsExternalBacking backing;
+    GraphicsFrameMetadata metadata;
+    RangeFrame rangeTemplate;
+
+    SteadyProducer()
+    {
+        backing = makeGraphicsExternalBacking(samples, samples->bytes, sizeof(AlignedSamples), 64U).value();
+        metadata.sourceName = kLongSourceName;
+        metadata.cohortId = "contract.zero-alloc.cohort-identifier";
+        metadata.frameId = "contract.zero-alloc.frame-identifier";
+        rangeTemplate.width = 4;
+        rangeTemplate.height = 4;
+        rangeTemplate.intensityField.id = kLongFieldId;
+        rangeTemplate.intensityField.displayName = "Contract intensity display name";
+        rangeTemplate.sensorType = "contract.zero-alloc.sensor-type";
+    }
+
+    /** Builds, publishes and returns one frame; the caller drops it to release. */
+    GraphicsFrame publish(GraphicsFrameContext& context, const std::uint64_t index)
+    {
+        GraphicsFrameBuilder builder(context);
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(backing, 0U, 64U).value();
+        image.width = 8;
+        image.height = 8;
+        image.stride = 8;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage(kLongImageId, std::move(image), "Contract image display name", kLongGroupId);
+
+        rangeTemplate.zValues = builder.borrow<float>(backing, 256U, 16U).value();
+        builder.addRange(kLongRangeId, rangeTemplate, "Contract range display name", kLongGroupId);
+        rangeTemplate.zValues = {};
+
+        metadata.frameIndex = index;
+        builder.setMetadata(metadata);
+        return std::move(builder).publish().value();
+    }
+};
+
+void steadyLocalBuildPublishReleaseAllocatesNothing()
+{
+    GraphicsLocalFrameContextSource source;
+    SteadyProducer producer;
+    constexpr int kWarmup = 4;
+    constexpr int kMeasured = 64;
+    const auto runOnce = [&](const std::uint64_t index) {
+        GraphicsFrameContext context = source.beginFrame(4096U).value();
+        GraphicsFrame frame = producer.publish(context, index);
+        assert(frame.isValid() && frame.images().size() == 1U && frame.ranges().size() == 1U);
+        assert(frame.metadata().frameIndex == index && frame.metadata().sourceName == kLongSourceName);
+        assert(frame.ranges()[0].payload.intensityField.id == kLongFieldId);
+        assert(frame.images()[0].descriptor.groupId == kLongGroupId);
+    };
+    for (int index = 0; index < kWarmup; ++index) runOnce(static_cast<std::uint64_t>(index));
+    {
+        ScopedNewCounter counter;
+        for (int index = 0; index < kMeasured; ++index) runOnce(static_cast<std::uint64_t>(kWarmup + index));
+        assert(counter.count() == 0U);
+    }
+    const auto stats = source.contentPoolStats();
+    assert(stats.fallbacks == 0U && stats.inUse == 0U && stats.createdSlots == 1U);
+    assert(stats.acquisitions == static_cast<std::uint64_t>(kWarmup + kMeasured));
+
+    // The default Local context carries its own pool, so a default builder is just as steady.
+    for (int index = 0; index < kWarmup; ++index) (void)producer.publish(GraphicsFrameContext::local(), 0U);
+    ScopedNewCounter counter;
+    for (int index = 0; index < kMeasured; ++index) (void)producer.publish(GraphicsFrameContext::local(), 0U);
+    assert(counter.count() == 0U);
+}
+
+void contentReleasedOnAnotherThreadReturnsToPool()
+{
+    GraphicsLocalFrameContextSource source(1U);
+    SteadyProducer producer;
+    GraphicsFrameContext context = source.beginFrame(4096U).value();
+    GraphicsFrame frame = producer.publish(context, 1U);
+    const GraphicsFrameMetadata* const slotContent = &frame.metadata();
+    assert(source.contentPoolStats().inUse == 1U);
+
+    std::thread releaser([moved = std::move(frame)]() mutable { moved = {}; });
+    releaser.join();
+    const auto released = source.contentPoolStats();
+    assert(released.inUse == 0U && released.createdSlots == 1U && released.fallbacks == 0U);
+
+    // The single slot serves the next frame again instead of a heap fallback.
+    GraphicsFrame next = producer.publish(context, 2U);
+    assert(&next.metadata() == slotContent);
+    assert(source.contentPoolStats().fallbacks == 0U);
+}
+
+void poolExhaustionTakesCountedFallback()
+{
+    GraphicsLocalFrameContextSource source(2U);
+    SteadyProducer producer;
+    GraphicsFrameContext context = source.beginFrame(4096U).value();
+    const std::uint64_t unpooledBefore = GraphicsFrameContentPool::unpooledAllocations();
+
+    GraphicsFrame first = producer.publish(context, 1U);
+    GraphicsFrame second = producer.publish(context, 2U);
+    assert(source.contentPoolStats().inUse == 2U && source.contentPoolStats().fallbacks == 0U);
+
+    // Both slots are held, so the third frame comes from the counted heap fallback and still publishes.
+    GraphicsFrame third = producer.publish(context, 3U);
+    assert(third.isValid() && third.metadata().frameIndex == 3U);
+    assert(third.ranges()[0].payload.intensityField.id == kLongFieldId);
+    auto stats = source.contentPoolStats();
+    assert(stats.fallbacks == 1U && stats.inUse == 2U && stats.createdSlots == 2U);
+    assert(GraphicsFrameContentPool::unpooledAllocations() == unpooledBefore + 1U);
+
+    // A fallback content is released normally and never enters the pool.
+    third = {};
+    first = {};
+    second = {};
+    stats = source.contentPoolStats();
+    assert(stats.inUse == 0U && stats.createdSlots == 2U);
+    GraphicsFrame fourth = producer.publish(context, 4U);
+    assert(source.contentPoolStats().fallbacks == 1U);
+
+    // A context without a pool always takes the counted fallback.
+    GraphicsFrameContext unpooled = GraphicsFrameContext::local().withContentPool(nullptr);
+    GraphicsFrame fifth = producer.publish(unpooled, 5U);
+    assert(fifth.isValid());
+    assert(GraphicsFrameContentPool::unpooledAllocations() == unpooledBefore + 2U);
+}
+
+void recycledContentCarriesNoStaleState()
+{
+    GraphicsLocalFrameContextSource source(1U);
+    GraphicsFrameContext context = source.beginFrame(4096U).value();
+    auto samples = std::make_shared<AlignedSamples>();
+    const std::weak_ptr<AlignedSamples> samplesAlive = samples;
+    auto backing = makeGraphicsExternalBacking(samples, samples->bytes, sizeof(AlignedSamples), 64U).value();
+    samples.reset();
+
+    const GraphicsFrameMetadata* slotContent = nullptr;
+    {
+        GraphicsFrameBuilder builder(context);
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(backing, 0U, 64U).value();
+        image.width = 8;
+        image.height = 8;
+        image.stride = 8;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("stale.image", std::move(image), "Stale image", "stale.group");
+        RangeFrame range;
+        range.width = 4;
+        range.height = 4;
+        range.zValues = builder.borrow<float>(backing, 256U, 16U).value();
+        range.intensityField.id = kLongFieldId;
+        range.sensorType = "stale.sensor";
+        builder.addRange("stale.range", std::move(range), "Stale range", "stale.group");
+        auto& registered = builder.content().images.front().descriptor;
+        registered.registration = GraphicsImageRegistration::RegisteredToRange;
+        registered.registeredResourceId = "stale.range";
+        PointCloudData cloud;
+        cloud.xyz = builder.borrow<float>(backing, 128U, 3U).value();
+        cloud.scalarFields.push_back({"stale.scalar", builder.borrow<float>(backing, 140U, 1U).value(), {}});
+        builder.addPointCloud("stale.cloud", std::move(cloud), "Stale cloud", "stale.group",
+                              InitialView3D{{0.0, 0.0, -1.0}, {0.0, 1.0, 0.0}, 2.0, true});
+        builder.content().pointClouds.front().descriptor.sourceGridResourceId = "stale.range";
+        GraphicsFrameMetadata metadata;
+        metadata.sourceName = kLongSourceName;
+        metadata.cohortId = "stale.cohort";
+        metadata.frameId = "stale.frame";
+        metadata.frameIndex = 41U;
+        metadata.loadedFromFile = true;
+        metadata.primaryFileComponent = GraphicsFrameComponent::Range;
+        builder.setMetadata(metadata);
+        GraphicsFrame stale = std::move(builder).publish().value();
+        assert(stale.isValid() && stale.pointClouds().size() == 1U);
+        slotContent = &stale.metadata();
+    }
+    // The recycled slot still holds its constructed elements, but no span of the released frame.
+    backing = {};
+    assert(samplesAlive.expired());
+
+    auto freshSamples = std::make_shared<AlignedSamples>();
+    auto freshBacking = makeGraphicsExternalBacking(freshSamples, freshSamples->bytes, sizeof(AlignedSamples), 64U).value();
+    GraphicsFrameBuilder builder(context);
+    assert(builder.content().images.empty() && builder.content().images.recycledCapacity() == 1U);
+    assert(builder.content().pointClouds.empty() && builder.content().pointClouds.recycledCapacity() == 1U);
+    GraphicsImage image;
+    image.pixels = builder.borrow<std::uint8_t>(freshBacking, 0U, 16U).value();
+    image.width = 4;
+    image.height = 4;
+    image.stride = 4;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    builder.addImage("fresh.image", std::move(image));
+    const GraphicsFrame fresh = std::move(builder).publish().value();
+    assert(&fresh.metadata() == slotContent);
+
+    const auto& metadata = fresh.metadata();
+    assert(metadata.sourceName.empty() && metadata.cohortId.empty() && metadata.frameId.empty());
+    assert(metadata.frameIndex == 0U && !metadata.loadedFromFile);
+    assert(metadata.primaryFileComponent == GraphicsFrameComponent::None);
+    assert(fresh.ranges().empty() && fresh.pointClouds().empty() && fresh.surfaces().empty());
+    assert(fresh.images().size() == 1U);
+    const auto& descriptor = fresh.images()[0].descriptor;
+    assert(descriptor.id == "fresh.image" && descriptor.displayName.empty() && descriptor.groupId.empty());
+    assert(descriptor.registration == GraphicsImageRegistration::Unspecified);
+    assert(descriptor.registeredResourceId.empty() && descriptor.sourceGridResourceId.empty());
+    assert(!fresh.images()[0].initialView.has_value());
+    assert(fresh.images()[0].payload.data() == reinterpret_cast<const std::uint8_t*>(freshSamples->bytes));
+}
+
+void resourceListRecyclesByCount()
+{
+    GraphicsResourceList<RangeFrame> ranges;
+    RangeFrame range;
+    range.width = 1;
+    range.intensityField.id = kLongFieldId;
+    ranges.push_back({{kLongRangeId, {}, {}, {}, GraphicsImageRegistration::Unspecified, {}}, range, {}});
+    ranges.push_back({{"second", {}, {}, {}, GraphicsImageRegistration::Unspecified, {}}, range, {}});
+    const auto* const firstElement = ranges.data();
+    ranges.clear();
+    assert(ranges.empty() && ranges.recycledCapacity() == 2U && ranges.data() == firstElement);
+    assert(firstElement->descriptor.id.empty() && firstElement->payload.intensityField.id == "intensity");
+
+    // After one warm round, steady reuse assigns into the kept elements and never allocates.
+    const auto round = [&] {
+        ranges.clear();
+        ranges.push_back({{}, {}, {}});
+        auto& recycled = ranges.appendRecycled();
+        recycled.descriptor.id = kLongRangeId;
+        recycled.payload.intensityField.id = kLongFieldId;
+        assert(ranges.size() == 2U && ranges.view().size() == 2U && ranges.data() == firstElement);
+    };
+    round();
+    ScopedNewCounter counter;
+    for (int index = 0; index < 8; ++index) round();
+    assert(counter.count() == 0U);
+}
+
 } // namespace
 
 int main()
@@ -655,5 +982,10 @@ int main()
     abandonedReservedAllocationStaysWritableAndFrees();
     sharedBackingSlices();
     externalBackingTokenContractAndLocalBorrow();
+    resourceListRecyclesByCount();
+    steadyLocalBuildPublishReleaseAllocatesNothing();
+    contentReleasedOnAnotherThreadReturnsToPool();
+    poolExhaustionTakesCountedFallback();
+    recycledContentCarriesNoStaleState();
     return 0;
 }
