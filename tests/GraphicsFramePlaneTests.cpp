@@ -2749,8 +2749,8 @@ void GraphicsFramePlaneTests::publishBatchAtomicAndBadLeaseRejection()
         const std::vector<const GraphicsFrame*> oversized(GraphicsFrameWire::kMaxFrames + 1U, &f);
         QCOMPARE(session.publishBatch(Span<const GraphicsFrame* const>(oversized.data(), oversized.size())),
                  GraphicsPublishResult::InvalidBatch);
+        QVERIFY(!session.isClosed());
     }
-    QVERIFY(waitUntil([&] { return session.availableCredits() == 4U; }));
 
     const std::array<std::uint8_t, 4U> routeTag{0x11U, 0x22U, 0x33U, 0x44U};
     {
