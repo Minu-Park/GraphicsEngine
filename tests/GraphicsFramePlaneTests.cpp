@@ -2744,19 +2744,17 @@ void GraphicsFramePlaneTests::publishBatchAtomicAndBadLeaseRejection()
 
     // Empty / oversized batch rejected upfront.
     QCOMPARE(session.publishBatch(Span<const GraphicsFrame* const>{}), GraphicsPublishResult::InvalidBatch);
-    {
-        GraphicsFrame f = makeFilledImageFrame(*session.context(), 0x5AU);
-        const std::vector<const GraphicsFrame*> oversized(GraphicsFrameWire::kMaxFrames + 1U, &f);
-        QCOMPARE(session.publishBatch(Span<const GraphicsFrame* const>(oversized.data(), oversized.size())),
-                 GraphicsPublishResult::InvalidBatch);
-        QVERIFY(!session.isClosed());
-    }
 
     const std::array<std::uint8_t, 4U> routeTag{0x11U, 0x22U, 0x33U, 0x44U};
     {
         GraphicsFrame f0 = makeFilledImageFrame(*session.context(), 0xA1U);
         GraphicsFrame f1 = makeFilledImageFrame(*session.context(), 0xB2U);
         GraphicsFrame f2 = makeFilledImageFrame(*session.context(), 0xC3U);
+        // An oversized batch is rejected before any lease is taken, so f0 stays publishable.
+        const std::vector<const GraphicsFrame*> oversized(GraphicsFrameWire::kMaxFrames + 1U, &f0);
+        QCOMPARE(session.publishBatch(Span<const GraphicsFrame* const>(oversized.data(), oversized.size())),
+                 GraphicsPublishResult::InvalidBatch);
+        QVERIFY(!session.isClosed());
         const GraphicsFrame* ptrs[3] = {&f0, &f1, &f2};
         QCOMPARE(session.publishBatch(
                      Span<const GraphicsFrame* const>(ptrs, 3U),
