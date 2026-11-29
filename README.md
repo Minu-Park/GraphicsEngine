@@ -6,11 +6,10 @@ GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organ
 
 - Validate and display stride-aware `GraphicsImage` payloads.
 - Preserve calibrated `RangeFrame` values while deriving Range2D, point-cloud, or surface presentation.
-- Accept complete `GraphicsFrame` payloads containing image, range, point-cloud,
-  and surface resources.
-- Admit live frames through bounded Ordered, LatestOnly, or Strict presentation policies.
+- Accept complete `GraphicsFrame` payloads containing image, range, point-cloud, and surface resources, one immutable root per registered source.
+- Admit frames through the single `GraphicsViewer::setFrame(frame, options)` ingress with bounded Ordered or LatestOnly queues, typed admission results and one terminal event per admitted frame.
 - Load supported image, point-cloud, mesh, third-party CSV range, and scalar depth files into `GraphicsFrame` values.
-- Save full-resolution 2D images as PNG, TIFF, BMP, JPEG, and available portable-map/WebP/GIF formats.
+- Save full-resolution 2D images as PNG, TIFF, BMP, JPEG, and available portable-map/WebP/GIF formats, and the whole scene as GFD (schema version 7). Save never captures the rendered viewport.
 - Provide line profile, projection, histogram, statistics, and one rotatable Rectangle analysis region model, plus color and render controls.
 
 ## Requirements

@@ -47,7 +47,7 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
  * that owner: aligned image storage aliases encoded pixels without copying, and
  * aligned range, point-cloud and surface sample arrays alias their encoded spans
  * without allocating. A sample array whose encoded address is not aligned to
- * alignof(T) fails the read; the version 5 writer guarantees alignment. The
+ * alignof(T) fails the read; the version 7 writer guarantees alignment. The
  * caller must not recycle or modify published bytes while views are retained.
  * storageResolver may replace an encoded image span or sample-array span with
  * independently owned storage covering the declared byte count; it also

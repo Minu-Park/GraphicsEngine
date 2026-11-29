@@ -82,9 +82,9 @@ namespace
 {
 /**
  * @brief Result summary shown beside the saved destination; empty when no size is known.
- * @details Scene formats (`.gfd`, `.ply`, `.vtp`, `.vts`, `.vti`) write the frame or
- *          selected resources, not `snapshot.image`; for 3D views that image is only
- *          a viewport capture, so its megapixels say nothing about the written file.
+ * @details Scene formats (`.gfd`, `.ply`, `.vtp`, `.vts`, `.vti`) write the scene or
+ *          selected resources, not `snapshot.image` (which is the 2D source image and is
+ *          never captured in a 3D mode), so its megapixels say nothing about the written file.
  */
 QString saveResultSummary(const GraphicsSaveSnapshot& snapshot, const QString& filePath)
 {
