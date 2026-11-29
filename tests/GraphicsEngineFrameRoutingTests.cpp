@@ -8,6 +8,7 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsSaveCoordinator.h"
 #include "engine/io/GraphicsSaveProfiler.h"
+#include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/io/GraphicsSceneFileIO.h"
@@ -2782,6 +2783,14 @@ private slots:
     void viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown();
     void sourcePaintedOncePerRevision();
     void exactImageTargetCompletesOnlyItsSerial();
+    void renderObserverNeverCompletesFromDifferentTarget();
+    void failedFileOpenPreservesCommittedScene();
+    void overlappingOpenAndClearFenceOldDecode();
+    void terminalHandlerCanDestroyViewer();
+    void orderedShutdownDeliversTypedCancelledTerminal();
+    void clearBarrierCancelsClaimedOldWorkOnly();
+    void singleResourceSavePinsSelectionAtClick();
+    void dataSaveDoesNotCaptureViewport();
     void pageTargetTracksItsOwnSource();
     void switchingBackendCancelsTarget();
     void targetCallbackMayDestroyViewer();
@@ -7453,6 +7462,326 @@ QImage solidTestImage(const int width, const int height, const int value)
     return image;
 }
 } // namespace
+
+void GraphicsEngineFrameRoutingTests::renderObserverNeverCompletesFromDifferentTarget()
+{
+    using State = graphics::SourceContributionTracker::TargetState;
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
+                        {QStringLiteral("b"), QStringLiteral("B")}});
+    backend.setSourceSlotIndex(QStringLiteral("a"), 0U);
+    backend.setSourceSlotIndex(QStringLiteral("b"), 1U);
+    backend.setSourceLayout(GraphicsSourceLayout::Grid);
+    backend.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    auto a = sourceFrame("a");
+    auto b = sourceFrame("b");
+    backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
+    backend.setImage(b.payload.images().front().payload, QStringLiteral("b"), QStringLiteral("B"));
+    const auto aSerial = backend.targetSerial(QStringLiteral("a"));
+    const auto bSerial = backend.targetSerial(QStringLiteral("b"));
+    QVERIFY(aSerial != 0U);
+    QVERIFY(bSerial != 0U);
+
+    int aCalls = 0;
+    int bCalls = 0;
+    std::optional<State> aResult;
+    std::optional<State> bResult;
+    std::optional<State> neverInstalled;
+    backend.observeTarget(QStringLiteral("a"), aSerial, [&](State state) { ++aCalls; aResult = state; });
+    backend.observeTarget(QStringLiteral("b"), bSerial, [&](State state) { ++bCalls; bResult = state; });
+    // A serial that was never installed on this surface is stale, never painted.
+    backend.observeTarget(QStringLiteral("b"), bSerial + 1000U, [&](State state) { neverInstalled = state; });
+    QTRY_VERIFY(neverInstalled.has_value());
+    QCOMPARE(*neverInstalled, State::StaleTarget);
+
+    QTRY_VERIFY(aResult.has_value() && bResult.has_value());
+    // Each observer completes exactly once, for its own page's paint.
+    QCOMPARE(*aResult, State::Painted2D);
+    QCOMPARE(*bResult, State::Painted2D);
+    QTest::qWait(20);
+    QCOMPARE(aCalls, 1);
+    QCOMPARE(bCalls, 1);
+}
+
+void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QVERIFY(viewer.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    QVERIFY(setFrameForSource(viewer, "a", "A", singleImageFrame("img", solidTestImage(8, 8, 50))));
+    QVERIFY(setFrameForSource(viewer, "b", "B", singleImageFrame("img", solidTestImage(6, 6, 90))));
+    const GraphicsSceneSnapshot before = viewer.sceneSnapshot();
+    QCOMPARE(before.sources.size(), std::size_t(2));
+    const auto activeBefore = viewer.activeFrameResource();
+    QVERIFY(activeBefore.has_value());
+    const std::string pageBefore = viewer.viewState().active2DSourceId;
+
+    QSignalSpy started(&viewer, &GraphicsViewer::longTaskStarted);
+    QSignalSpy finished(&viewer, &GraphicsViewer::longTaskFinished);
+    QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    // Previous schema version, and a current-version header whose first record is missing.
+    int opens = 0;
+    for (const char* hex : {"4746524d0006000100000000", "4746524d0007000100000000"})
+    {
+        const QString path = directory.filePath(QStringLiteral("broken-%1.gfd").arg(opens));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(QByteArray::fromHex(hex)) > 0);
+        file.close();
+        viewer.loadFile(path);
+        ++opens;
+        QTRY_COMPARE(finished.size(), opens);
+        QTRY_VERIFY(!viewer.m_openDecoding);
+    }
+    // An unsupported extension refuses before any decode starts.
+    viewer.loadFile(directory.filePath(QStringLiteral("scene.pg3d")));
+    QCOMPARE(started.size(), opens);
+    QCOMPARE(displayed.size(), 0);
+
+    // Topology, roots, revisions and selection are exactly the committed ones.
+    const GraphicsSceneSnapshot after = viewer.sceneSnapshot();
+    QCOMPARE(after.sources.size(), before.sources.size());
+    for (std::size_t index = 0; index < before.sources.size(); ++index)
+    {
+        QVERIFY(after.sources[index].revision.source == before.sources[index].revision.source);
+        QCOMPARE(after.sources[index].revision.revision, before.sources[index].revision.revision);
+        QCOMPARE(after.sources[index].descriptor.id, before.sources[index].descriptor.id);
+        QVERIFY(after.sources[index].root == before.sources[index].root);
+    }
+    const auto activeAfter = viewer.activeFrameResource();
+    QVERIFY(activeAfter.has_value());
+    QVERIFY(activeAfter->source == activeBefore->source);
+    QCOMPARE(activeAfter->resourceId, activeBefore->resourceId);
+    QCOMPARE(viewer.viewState().active2DSourceId, pageBefore);
+
+    // The viewer is not wedged by the failed Opens: the next frame commits normally.
+    QVERIFY(setFrameForSource(viewer, "a", "A", singleImageFrame("img", solidTestImage(8, 8, 70))));
+    const auto binding = viewer.sourceBinding("a");
+    QVERIFY(binding.has_value());
+    const auto snapshot = viewer.sourceSnapshot(*binding);
+    QVERIFY(snapshot.has_value());
+    QVERIFY(snapshot->revision.revision > before.sources.front().revision.revision);
+}
+
+void GraphicsEngineFrameRoutingTests::overlappingOpenAndClearFenceOldDecode()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto savePng = [&directory](const char* name, const int size)
+    {
+        QImage image(size, size, QImage::Format_RGB888);
+        image.fill(Qt::red);
+        const QString path = directory.filePath(QString::fromLatin1(name));
+        return image.save(path) ? path : QString();
+    };
+    const QString first = savePng("a.png", 4);
+    const QString second = savePng("b.png", 8);
+    const QString third = savePng("c.png", 12);
+    QVERIFY(!first.isEmpty() && !second.isEmpty() && !third.isEmpty());
+
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    // At most one decode runs and one replaceable request waits: only the newest Open is displayed.
+    viewer.loadFile(first);
+    viewer.loadFile(second);
+    viewer.loadFile(third);
+    QTRY_COMPARE(displayed.size(), 1);
+    QTRY_VERIFY(!viewer.m_openDecoding);
+    QCOMPARE(displayed.size(), 1);
+    QVERIFY(activeRoot(viewer).hasImage());
+    QCOMPARE(activeRoot(viewer).images().front().payload.width, 12);
+
+    // A clear fences a decode that is still running: its result is discarded and nothing reappears.
+    viewer.loadFile(first);
+    viewer.clearData();
+    QTRY_VERIFY(!viewer.m_openDecoding);
+    QCOMPARE(displayed.size(), 1);
+    QVERIFY(!activeRoot(viewer).isValid());
+}
+
+void GraphicsEngineFrameRoutingTests::orderedShutdownDeliversTypedCancelledTerminal()
+{
+    // Replaces the Strict shutdown test: an admitted Ordered frame that is still queued when the
+    // viewer shuts down reports exactly one typed Cancelled terminal event to the shutdown caller.
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    useCapacityOne(engine);
+    int terminals = 0;
+    GraphicsFrameOutcome outcome = GraphicsFrameOutcome::Applied;
+    FrameInput frame;
+    frame.payload = frameForMask(1);
+    frame.onTerminal = [&](GraphicsFrameOutcome value)
+    {
+        ++terminals;
+        outcome = value;
+    };
+    bool admitted = false;
+    std::thread producer([&]() { admitted = submitFrame(engine, std::move(frame), Lane::Ordered); });
+    producer.join();
+    QVERIFY(admitted);
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
+    QCOMPARE(terminals, 0);
+
+    engine.beginPresentationShutdown();
+    QCOMPARE(terminals, 1);
+    QCOMPARE(outcome, GraphicsFrameOutcome::Cancelled);
+    const auto stats = engine.presentationStats();
+    QCOMPARE(stats.queueDepth, std::uint64_t(0));
+    QCOMPARE(stats.cancelled, stats.input);
+    QCOMPARE(stats.presented, std::uint64_t(0));
+}
+
+void GraphicsEngineFrameRoutingTests::terminalHandlerCanDestroyViewer()
+{
+    for (const bool onGuiThread : {true, false})
+    {
+        QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
+        viewer->resize(320, 240);
+        viewer->show();
+        int terminals = 0;
+        GraphicsFrameOutcome seen = GraphicsFrameOutcome::Cancelled;
+        FrameInput input = presentationFor(1U);
+        input.onTerminal = [&](GraphicsFrameOutcome outcome)
+        {
+            ++terminals;
+            seen = outcome;
+            delete viewer.data();
+        };
+        GraphicsViewer* const raw = viewer.data();
+        if (onGuiThread)
+        {
+            (void)submitFrame(*raw, std::move(input), Lane::Ordered);
+        }
+        else
+        {
+            std::thread producer([&]() { (void)submitFrame(*raw, std::move(input), Lane::Ordered); });
+            producer.join();
+        }
+        QTRY_VERIFY(viewer.isNull());
+        // Exactly one terminal event, reported for the applied frame, and nothing touches the deleted viewer.
+        QCOMPARE(terminals, 1);
+        QCOMPARE(seen, GraphicsFrameOutcome::Applied);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::clearBarrierCancelsClaimedOldWorkOnly()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QVERIFY(viewer.setSources({{0U, "a", "A"}}));
+    viewer.resize(320, 240);
+    viewer.show();
+    int oldTerminals = 0;
+    int newTerminals = 0;
+    GraphicsFrameOutcome oldOutcome = GraphicsFrameOutcome::Applied;
+    GraphicsFrameOutcome newOutcome = GraphicsFrameOutcome::Cancelled;
+
+    viewer.m_presentationScheduler->pause();
+    FrameInput stale = presentationFor(1U, {}, "a");
+    stale.onTerminal = [&](GraphicsFrameOutcome outcome)
+    {
+        ++oldTerminals;
+        oldOutcome = outcome;
+        // The old ticket's terminal event runs after the barrier: a frame submitted from it belongs to the new epoch.
+        FrameInput next = presentationFor(2U, {}, "a");
+        next.onTerminal = [&](GraphicsFrameOutcome nextOutcome)
+        {
+            ++newTerminals;
+            newOutcome = nextOutcome;
+        };
+        (void)submitFrame(viewer, std::move(next), Lane::Configured);
+    };
+    QVERIFY(submitFrame(viewer, std::move(stale), Lane::Configured));
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    QCOMPARE(oldTerminals, 0);
+
+    viewer.clearData();
+    // The queued old frame is cancelled exactly once and never publishes.
+    QCOMPARE(oldTerminals, 1);
+    QCOMPARE(oldOutcome, GraphicsFrameOutcome::Cancelled);
+    QVERIFY(!activeRoot(viewer).isValid());
+
+    viewer.m_presentationScheduler->resume();
+    QTRY_COMPARE(newTerminals, 1);
+    QCOMPARE(newOutcome, GraphicsFrameOutcome::Applied);
+    QCOMPARE(activeRoot(viewer).metadata().frameIndex, std::uint64_t(2));
+    QCOMPARE(oldTerminals, 1);
+}
+
+void GraphicsEngineFrameRoutingTests::singleResourceSavePinsSelectionAtClick()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.setFrame(buildFrame([](GraphicsFrameBuilder& builder)
+    {
+        builder.addRange("r1", makeRange(builder), "R1");
+        builder.addRange("r2", makeRange(builder), "R2");
+    }));
+    QVERIFY(selectResourceById(viewer, QStringLiteral("r2")));
+    const GraphicsSaveSnapshot click = viewer.saveSnapshotForSave();
+    QCOMPARE(click.selected.rangeId, std::string("r2"));
+    QVERIFY(click.hasScene());
+    const auto rootAtClick = click.scene.sources.front().root;
+    QVERIFY(rootAtClick != nullptr);
+
+    // While the Save dialog is open the selection and the content move on.
+    QVERIFY(selectResourceById(viewer, QStringLiteral("r1")));
+    viewer.setFrame(frameForMask(1));
+    const GraphicsSaveSnapshot later = viewer.saveSnapshotForSave();
+    QVERIFY(later.selected.rangeId != std::string("r2"));
+
+    // The snapshot taken at the click is unchanged and still holds the committed root it named.
+    QCOMPARE(click.selected.rangeId, std::string("r2"));
+    QVERIFY(click.scene.sources.front().root == rootAtClick);
+    QVERIFY(click.selected.range != nullptr);
+    QCOMPARE(click.materializeSelection().ranges().size(), std::size_t(1));
+    QCOMPARE(click.materializeSelection().ranges().front().descriptor.id, std::string("r2"));
+}
+
+void GraphicsEngineFrameRoutingTests::dataSaveDoesNotCaptureViewport()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.resize(640, 480);
+    viewer.show();
+    viewer.setFrame(frameForMask(2 | 4 | 8));
+    const auto expectDataOnly = [&viewer](const GraphicsDisplayMode mode)
+    {
+        const GraphicsSaveSnapshot snapshot = viewer.saveSnapshotForSave();
+        // Save stores the data: no viewport capture, a whole scene, and no image filter in the dialog.
+        QVERIFY(!snapshot.image.isValid());
+        QCOMPARE(snapshot.image.kind, GraphicsSaveImageKind::None);
+        QVERIFY(snapshot.hasScene());
+        const auto plan = GraphicsSaveFormatPlan::prepare(
+            mode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+        QVERIFY(!plan.filters.isEmpty());
+        for (const QString& filter : plan.filters)
+        {
+            const QString extension = GraphicsSaveFormatPlan::extensionForFilter(filter);
+            QVERIFY2(!GraphicsImageFileWriter::isSupportedExtension(extension),
+                     qPrintable(QStringLiteral("image filter offered: %1").arg(filter)));
+        }
+    };
+    for (const GraphicsDisplayMode mode :
+         {GraphicsDisplayMode::Surface3D, GraphicsDisplayMode::PointCloud3D, GraphicsDisplayMode::Range2D})
+    {
+        viewer.setDisplayMode(mode);
+        QCOMPARE(viewer.displayMode(), mode);
+        expectDataOnly(mode);
+    }
+
+    // A scene with only 3D data in the 2D mode of the viewer offers no capture either.
+    GraphicsViewer geometryOnly(GraphicsFrameContext::local());
+    geometryOnly.resize(640, 480);
+    geometryOnly.show();
+    geometryOnly.setFrame(frameForMask(4 | 8));
+    const GraphicsSaveSnapshot snapshot = geometryOnly.saveSnapshotForSave();
+    QVERIFY(!snapshot.image.isValid());
+    QVERIFY(snapshot.hasScene());
+    const auto plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+    for (const QString& filter : plan.filters)
+        QVERIFY(!GraphicsImageFileWriter::isSupportedExtension(GraphicsSaveFormatPlan::extensionForFilter(filter)));
+}
 
 void GraphicsEngineFrameRoutingTests::exactImageTargetCompletesOnlyItsSerial()
 {

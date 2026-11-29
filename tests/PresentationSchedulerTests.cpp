@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <new>
 #include <memory>
@@ -298,6 +299,10 @@ private slots:
     void waiterWakesOnClear();
     void clearCancelsQueuedAndAdmitsWaiting();
     void reregisterCancelsWaitingAfterStatsReset();
+    void blockedWorkerRechecksIncarnationAfterStatsReset();
+    void exclusiveOversizeRejectsZeroCreditOccupant();
+    void currentSourcesReleaseSharedBackingExactlyOnce();
+    void warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent();
     void currentSourcesRetainSharedBacking();
     void retainedReleaseTransfersSharedPendingWithoutRefusal();
     void managedDomainRejectsLocalPayload();
@@ -1713,6 +1718,112 @@ void PresentationSchedulerTests::reregisterCancelsWaitingAfterStatsReset()
     QCOMPARE(cancelled.size(), std::size_t(1));
 }
 
+void PresentationSchedulerTests::blockedWorkerRechecksIncarnationAfterStatsReset()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    registerSources(scheduler, {"a"}, cancelled);
+    QVERIFY(useCapacityOne(scheduler));
+    const auto oldBinding = scheduler.bindingForId("a");
+    QVERIFY(oldBinding.has_value());
+    QVERIFY(submitWorker(scheduler, frameFor(1U, "a"), PresentationScheduler::Mode::Configured).submission.admitted());
+    PresentationScheduler::WorkerResult waiting;
+    std::thread worker([&] { waiting = submitWorker(scheduler, frameFor(2U, "a"), PresentationScheduler::Mode::Configured); });
+    const bool blocked = waitUntil([&] { return scheduler.waitingTicketCount() == 1U; });
+    // Reset the source statistics while the same-source waiter sleeps, then register the identical
+    // ID again: the waiter must wake, see the new incarnation and refuse exactly once.
+    scheduler.resetStats();
+    registerSources(scheduler, {"a"}, cancelled);
+    if (!blocked) scheduler.shutdown(cancelled);
+    worker.join();
+    QVERIFY(blocked);
+    QCOMPARE(waiting.submission.status, GraphicsSubmitStatus::StaleBinding);
+    QVERIFY(!waiting.submission.ticket.has_value());
+    // Only the frame queued before the re-registration is cancelled; the waiter was never admitted.
+    QCOMPARE(cancelled.size(), std::size_t(1));
+    QCOMPARE(scheduler.waitingTicketCount(), std::size_t(0));
+
+    const auto freshBinding = scheduler.bindingForId("a");
+    QVERIFY(freshBinding.has_value());
+    QCOMPARE(freshBinding->slot, oldBinding->slot);
+    QVERIFY(freshBinding->incarnation != oldBinding->incarnation);
+    // The old binding is refused; the new one is admitted into the emptied queue.
+    PresentationScheduler::Request stale;
+    stale.frame = frameFor(3U).payload;
+    stale.source = *oldBinding;
+    QCOMPARE(scheduler.submitWorker(std::move(stale), PresentationScheduler::Mode::Configured).submission.status,
+             GraphicsSubmitStatus::StaleBinding);
+    QVERIFY(submitWorker(scheduler, frameFor(4U, "a"), PresentationScheduler::Mode::Configured).submission.admitted());
+}
+
+void PresentationSchedulerTests::exclusiveOversizeRejectsZeroCreditOccupant()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    registerSources(scheduler, {"a", "b"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
+    GraphicsFrameBuilder builder;
+    const auto allocation = builder.adopt(std::vector<std::uint8_t>(1024U * 1024U)).value();
+    const auto first = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 0U, 16U).value();
+    const auto second = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 16U, 16U).value();
+    QVERIFY(submitWorker(scheduler, sizedFrame(1U, "a", first), PresentationScheduler::Mode::Configured).submission.admitted());
+    auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(current.has_value());
+    scheduler.markApplied(*current);
+    // The pending entry shares the retained backing: zero incremental bytes, but it occupies a slot.
+    QVERIFY(submitWorker(scheduler, sizedFrame(2U, "a", second), PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0));
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1));
+
+    GraphicsFrameBuilder largeBuilder;
+    const auto large = largeBuilder.adopt(std::vector<std::uint8_t>(65U * kMiB)).value();
+    // A frame above the soft cap needs exclusive pending occupancy: the zero-credit occupant refuses it
+    // as Oversize, admits nothing and leaves the occupant untouched.
+    const auto refused = submitWorker(scheduler, sizedFrame(3U, "b", large), PresentationScheduler::Mode::ExplicitLatest);
+    QCOMPARE(refused.submission.status, GraphicsSubmitStatus::Oversize);
+    QVERIFY(!refused.submission.ticket.has_value());
+    QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0));
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1));
+
+    // Once the occupant is applied the queue is empty and the same frame is admitted exclusively.
+    auto occupant = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(occupant.has_value());
+    scheduler.markApplied(*occupant);
+    QVERIFY(submitWorker(scheduler, sizedFrame(4U, "b", large), PresentationScheduler::Mode::ExplicitLatest).submission.admitted());
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1));
+}
+
+void PresentationSchedulerTests::currentSourcesReleaseSharedBackingExactlyOnce()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    registerSources(scheduler, {"a", "b"}, cancelled);
+    const auto applyFrame = [&](const char* source, const std::uint64_t index, const GraphicsSpan<std::uint8_t>& span)
+    {
+        const bool admitted = submitWorker(scheduler, sizedFrame(index, source, span),
+                                           PresentationScheduler::Mode::Configured).submission.admitted();
+        auto item = scheduler.take(PresentationScheduler::WakeClass::Latest);
+        if (admitted && item.has_value()) scheduler.markApplied(*item);
+        return admitted && item.has_value();
+    };
+    const auto shared = makeSizedSpan(4U * kMiB);
+    QVERIFY(applyFrame("a", 1U, shared));
+    QVERIFY(applyFrame("b", 2U, shared));
+    // Two current sources over one backing count it once.
+    QCOMPARE(scheduler.stats().retainedBytes, 4U * kMiB);
+    // Replacing one source keeps the backing alive for the other.
+    QVERIFY(applyFrame("a", 3U, makeSizedSpan(2U * kMiB)));
+    QCOMPARE(scheduler.stats().retainedBytes, 6U * kMiB);
+    // Replacing the last holder releases the shared backing exactly once.
+    QVERIFY(applyFrame("b", 4U, makeSizedSpan(1U * kMiB)));
+    QCOMPARE(scheduler.stats().retainedBytes, 3U * kMiB);
+    scheduler.releaseCurrent();
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0));
+}
+
 void PresentationSchedulerTests::currentSourcesRetainSharedBacking()
 {
     SchedulerHarness harness;
@@ -2523,6 +2634,50 @@ void PresentationSchedulerTests::unboundedObservationSlotsNeverCapOrMove()
     QCOMPARE(ptr319->load(std::memory_order_relaxed), std::uint64_t(0U));
     QCOMPARE(harness.counters->sourcePaintCounter("src-0"), ptr0);
     QCOMPARE(harness.counters->sourcePaintCounter("src-319"), ptr319);
+}
+
+void PresentationSchedulerTests::warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    registerSources(scheduler, {"a"}, cancelled);
+    constexpr std::size_t kFailed = (std::numeric_limits<std::size_t>::max)();
+    // One GUI admit + apply cycle with the request prepared outside the counted window. The probe
+    // proves the warmed path is steady and that neither the source binding nor a pointer-sized
+    // terminal observer adds an allocation over the implicit source with no observer.
+    const auto cycle = [&](const std::string& source, const bool withObserver, const std::uint64_t index) -> std::size_t
+    {
+        auto request = toRequest(scheduler, frameFor(index, source));
+        int sink = 0;
+        if (withObserver)
+        {
+            int* target = &sink;
+            request.onOutcome = [target](const GraphicsFrameEvent&) { ++*target; };
+        }
+        allocationCount = 0;
+        countAllocations = true;
+        auto result = scheduler.submitGui(std::move(request), PresentationScheduler::Mode::Configured);
+        const bool admitted = result.submission.admitted();
+        const std::size_t applyNow = result.applyNow.size();
+        for (auto& item : result.applyNow) scheduler.markApplied(item);
+        countAllocations = false;
+        const std::size_t counted = allocationCount;
+        return (admitted && applyNow == 1U) ? counted : kFailed;
+    };
+    // Warm the per-source tables, then measure repeated cycles.
+    QVERIFY(cycle({}, false, 1U) != kFailed);
+    QVERIFY(cycle("a", false, 2U) != kFailed);
+    const std::size_t implicitFirst = cycle({}, false, 3U);
+    const std::size_t implicitSecond = cycle({}, false, 4U);
+    const std::size_t named = cycle("a", false, 5U);
+    const std::size_t namedObserved = cycle("a", true, 6U);
+    QVERIFY(implicitFirst != kFailed);
+    QVERIFY(named != kFailed);
+    QVERIFY(namedObserved != kFailed);
+    QCOMPARE(implicitSecond, implicitFirst);
+    QCOMPARE(named, implicitFirst);
+    QCOMPARE(namedObserved, implicitFirst);
 }
 
 void PresentationSchedulerTests::warmedContributionPathDoesNotAllocate()

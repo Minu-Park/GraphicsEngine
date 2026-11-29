@@ -2,6 +2,7 @@
 #include "backend/GraphicsEngine.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsImageFileWriter.h"
+#include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 
 #include <QDir>
@@ -86,6 +87,7 @@ private slots:
     void sceneWritersPreserveFrameScope_data();
     void sceneWritersPreserveFrameScope();
     void saveSnapshotMaterializesOnlyActiveOverrides();
+    void gfdSaveWritesEverySourceOfTheScene();
     void sceneWriterFailurePreservesExistingFile_data();
     void sceneWriterFailurePreservesExistingFile();
     void diskFullFailurePreservesExistingFile();
@@ -279,6 +281,60 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
         QCOMPARE(loaded.frame.pointClouds().front().payload.xyz.size(), std::size_t(12));
         QCOMPARE(loaded.frame.pointClouds().front().payload.xyz[2], 10.F);
     }
+}
+
+void GraphicsSaveFormatPlanTests::gfdSaveWritesEverySourceOfTheScene()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    // Two sources with equal resource IDs and different samples.
+    const auto makeRoot = [](const std::vector<float>& values, const char* frameId)
+    {
+        GraphicsFrameBuilder builder;
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.zValues = makeSpan<float>(values);
+        builder.content().ranges.push_back({{"range"}, range, {}});
+        builder.content().metadata.frameId = frameId;
+        return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
+    };
+    GraphicsSaveSnapshot snapshot;
+    GraphicsSourceSnapshot first;
+    first.descriptor = GraphicsSourceDescriptor{0U, "first", "First"};
+    first.root = makeRoot({1.F, 2.F, 3.F, 4.F}, "frame-first");
+    GraphicsSourceSnapshot second;
+    second.descriptor = GraphicsSourceDescriptor{1U, "second", "Second"};
+    second.root = makeRoot({10.F, 20.F, 30.F, 40.F}, "frame-second");
+    snapshot.scene.sources = {first, second};
+    // The active selection belongs to the second source; Save still writes the whole scene.
+    snapshot.frame = second.root;
+
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::PointCloud3D, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+    request.snapshot = snapshot;
+    request.destination = directory.filePath(QStringLiteral("scene"));
+    const auto filter = std::find_if(request.plan.filters.begin(), request.plan.filters.end(),
+        [](const QString& item)
+        {
+            return GraphicsSaveFormatPlan::extensionForFilter(item) == QStringLiteral("gfd");
+        });
+    QVERIFY(filter != request.plan.filters.end());
+    request.selectedFilter = *filter;
+    const auto result = GraphicsSaveFormatPlan::execute(request);
+    QVERIFY2(result.success, qPrintable(result.error));
+
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsScene(result.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.sources.size(), std::size_t(2));
+    QCOMPARE(loaded.sources[0].descriptor.id, std::string("first"));
+    QCOMPARE(loaded.sources[1].descriptor.id, std::string("second"));
+    QCOMPARE(loaded.sources[0].root->metadata().frameId, std::string("frame-first"));
+    QCOMPARE(loaded.sources[1].root->metadata().frameId, std::string("frame-second"));
+    QCOMPARE(loaded.sources[0].root->ranges().front().descriptor.id, std::string("range"));
+    QCOMPARE(loaded.sources[1].root->ranges().front().descriptor.id, std::string("range"));
+    QCOMPARE(loaded.sources[0].root->ranges().front().payload.zValues.front(), 1.F);
+    QCOMPARE(loaded.sources[1].root->ranges().front().payload.zValues.front(), 10.F);
 }
 
 void GraphicsSaveFormatPlanTests::saveSnapshotMaterializesOnlyActiveOverrides()
