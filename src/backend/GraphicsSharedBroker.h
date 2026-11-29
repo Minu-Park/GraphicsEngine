@@ -364,7 +364,11 @@ public:
      * minus slotCount), never one that is granted, published, shared or being regranted. The freed backings leave the
      * producer and global budget accounting and are reported through the backing-freed callback on the calling
      * thread, outside every broker and arena lock. Idempotent: the excess is derived from the current state, so
-     * repeated and concurrent calls cannot free a backing twice or below the target. Not for a frame-release thread.
+     * repeated calls cannot free a backing below the target, and the claim taken before the arena frees a backing
+     * keeps any call from freeing one twice. Calls for one epoch must be serialized (the host session's I/O thread
+     * owns them): a backing claimed by one call still counts as live until the arena frees it, so a second call
+     * running at the same time would free further backings and could go below the target. Not for a frame-release
+     * thread.
      */
     [[nodiscard]] GraphicsBrokerResult<GraphicsClassRetireResult> retireExcessBackings(
         GraphicsPeerId peerId,
