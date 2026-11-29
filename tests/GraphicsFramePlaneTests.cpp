@@ -2148,7 +2148,8 @@ void GraphicsFramePlaneTests::disconnectQuarantinesUntilPinnedProcessExit()
     process.kill();
     QVERIFY(process.waitForFinished(10000));
     QVERIFY(waitUntil([&] { return acc.session->isEpochDead(); }, 20000));
-    const auto dead = observer.findEvent(GraphicsSessionEvent::Kind::EpochDead, 100U);
+    // The host sets the epoch-dead flag before it emits EpochDead, so wait for the event itself.
+    const auto dead = observer.waitEvent(GraphicsSessionEvent::Kind::EpochDead, 100U, 10000);
     QVERIFY(dead.has_value());
 #ifdef Q_OS_WIN
     QVERIFY(dead->exitCodeKnown);
