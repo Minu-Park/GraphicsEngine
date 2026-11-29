@@ -1051,9 +1051,10 @@ int main(int argc, char* argv[])
     {
         ThemedMessageBox::information(parent, title, text);
     };
-    messageBoxPresenter.critical = [](QWidget* parent, const QString& title, const QString& text)
+    messageBoxPresenter.critical = [](QWidget* parent, const QString& title, const QString& text,
+                                      const QString& detail)
     {
-        ThemedMessageBox::critical(parent, title, text);
+        ThemedMessageBox::critical(parent, title, text, detail);
     };
     GraphicsEngineMessageBox::setPresenter(messageBoxPresenter);
 #endif

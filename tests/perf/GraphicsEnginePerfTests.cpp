@@ -1365,7 +1365,7 @@ void runSaveWorkload(Runner& runner)
         return savePath;
     }});
     GraphicsEngineMessageBox::setPresenter({[](QWidget*, const QString&, const QString&) {},
-        [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+        [&](QWidget*, const QString&, const QString& message, const QString&) { failure = message; }});
     const auto resetPresenters = qScopeGuard([] {
         GraphicsEngineFileDialog::setPresenter({});
         GraphicsEngineMessageBox::setPresenter({});

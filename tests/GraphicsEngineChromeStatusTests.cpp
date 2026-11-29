@@ -2,14 +2,17 @@
 #include "engine/chrome/GraphicsEngineFrame.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 
+#include <QAction>
 #include <QFont>
 #include <QFontMetrics>
 #include <QLabel>
 #include <QMainWindow>
+#include <QProxyStyle>
 #include <QSlider>
 #include <QSplitter>
 #include <QStackedLayout>
 #include <QStatusBar>
+#include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -40,6 +43,24 @@ constexpr int kRetainedStatusOverheadPx = 12 + 3 * 8;
 {
     return other != nullptr && other->isVisible() && summary->geometry().intersects(other->geometry());
 }
+
+[[nodiscard]] QAction* saveAction(GraphicsEngineChrome& chrome)
+{
+    for (QAction* action : chrome.toolBar()->actions())
+        if (action && action->text() == QStringLiteral("Save")) return action;
+    return nullptr;
+}
+
+class NoAnimationStyle final : public QProxyStyle
+{
+public:
+    int styleHint(StyleHint hint, const QStyleOption* option = nullptr, const QWidget* widget = nullptr,
+                  QStyleHintReturn* returnData = nullptr) const override
+    {
+        if (hint == QStyle::SH_Widget_Animation_Duration) return 0;
+        return QProxyStyle::styleHint(hint, option, widget, returnData);
+    }
+};
 }
 
 class GraphicsEngineChromeStatusTests final : public QObject
@@ -60,6 +81,79 @@ private slots:
         auto* row = slider->parentWidget();
         QVERIFY(row && row->layout());
         QCOMPARE(row->layout()->property("layoutRole").toString(), QStringLiteral("header"));
+    }
+
+    void saveBubbleShowsProgressAndSuppressesSave()
+    {
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setCentralWidget(new QWidget(&window));
+        window.setStatusBar(chrome.statusBar());
+        chrome.rebuildToolBar(GraphicsDisplayMode::Image2D, true, {});
+        chrome.setSaveImageEnabled(true);
+        window.show();
+        chrome.statusBar()->setFixedWidth(900);
+        QApplication::processEvents();
+
+        auto* bubble = statusWidget(chrome, "EngineStatusSave");
+        auto* spinner = statusWidget(chrome, "EngineStatusSaveSpinner");
+        auto* text = chrome.statusBar()->findChild<QLabel*>("EngineStatusSaveText");
+        QAction* action = saveAction(chrome);
+        QVERIFY(bubble && spinner && text && action);
+        QVERIFY(bubble->isHidden());
+        QVERIFY(action->isEnabled());
+        QCOMPARE(spinner->size(), QSize(16, 16));
+
+        const QString path = QStringLiteral("/inspection/session-004/frame-000127.png");
+        chrome.setSaveInProgress(path);
+        QApplication::processEvents();
+        QVERIFY(!bubble->isHidden());
+        QCOMPARE(bubble->property("statusRole").toString(), QStringLiteral("save"));
+        QCOMPARE(text->text(), QStringLiteral("Saving frame-000127.png…"));
+        QCOMPARE(bubble->toolTip(), QStringLiteral("Saving to %1").arg(path));
+        QCOMPARE(bubble->accessibleDescription(), QStringLiteral("Saving to %1").arg(path));
+        QVERIFY(!action->isEnabled());
+        auto* timer = spinner->findChild<QTimer*>();
+        QVERIFY(timer);
+        QCOMPARE(timer->interval(), 16);
+        QCOMPARE(timer->timerType(), Qt::PreciseTimer);
+        QVERIFY(timer->isActive());
+
+        chrome.setSaveInProgress({});
+        QApplication::processEvents();
+        QVERIFY(bubble->isHidden());
+        QVERIFY(action->isEnabled());
+        QVERIFY(!timer->isActive());
+    }
+
+    void saveBubbleElidesLongFileNameAndHonorsDisabledAnimation()
+    {
+        NoAnimationStyle style;
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setCentralWidget(new QWidget(&window));
+        window.setStatusBar(chrome.statusBar());
+        chrome.setSaveImageEnabled(true);
+        window.show();
+        chrome.statusBar()->setFixedWidth(320);
+        QApplication::processEvents();
+
+        auto* bubble = statusWidget(chrome, "EngineStatusSave");
+        auto* spinner = statusWidget(chrome, "EngineStatusSaveSpinner");
+        auto* text = chrome.statusBar()->findChild<QLabel*>("EngineStatusSaveText");
+        QVERIFY(bubble && spinner && text);
+        spinner->setStyle(&style);
+        const QString fileName = QStringLiteral("frame-000127mp-bayer-with-a-very-long-name-").repeated(4)
+            + QStringLiteral(".png");
+        const QString path = QStringLiteral("/inspection/session-004/") + fileName;
+        chrome.setSaveInProgress(path);
+        QApplication::processEvents();
+        QVERIFY(!bubble->isHidden());
+        QVERIFY2(text->text().contains(QChar(0x2026)), qPrintable(text->text()));
+        QCOMPARE(bubble->toolTip(), QStringLiteral("Saving to %1").arg(path));
+        auto* timer = spinner->findChild<QTimer*>();
+        QVERIFY(timer);
+        QVERIFY(!timer->isActive());
     }
 
     void narrowStatusBarKeepsFullSummaryUncovered()

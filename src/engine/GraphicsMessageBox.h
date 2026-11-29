@@ -20,14 +20,15 @@ namespace GraphicsEngineMessageBox
 struct Presenter
 {
     std::function<void(QWidget*, const QString&, const QString&)> information;
-    std::function<void(QWidget*, const QString&, const QString&)> critical;
+    std::function<void(QWidget*, const QString&, const QString&, const QString&)> critical;
 };
 
 /**
  * @brief Installs host callbacks for GraphicsViewer message presentation.
  * @param presenter Host-owned information and critical message callbacks.
+ * @return The previous presenter, for callers that temporarily override it.
  */
-void setPresenter(Presenter presenter);
+Presenter setPresenter(Presenter presenter);
 
 /**
  * @brief Shows an information message through the installed presenter.
@@ -42,6 +43,15 @@ void information(QWidget* parent, const QString& title, const QString& text);
  * @param parent Parent widget for the message.
  * @param title Message title.
  * @param text Message body.
+ * @param detail Optional diagnostic detail shown separately from the body.
  */
-void critical(QWidget* parent, const QString& title, const QString& text);
+void critical(QWidget* parent, const QString& title, const QString& text, const QString& detail = {});
+
+/**
+ * @brief Reports a failed save through the installed critical-message presenter.
+ * @param parent Parent widget for the message.
+ * @param filePath Destination that was not saved.
+ * @param error Writer diagnostic shown as message detail.
+ */
+void saveFailed(QWidget* parent, const QString& filePath, const QString& error);
 }

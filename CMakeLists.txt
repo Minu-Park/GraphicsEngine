@@ -680,8 +680,6 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsDiagnosticBuffers.h
     src/engine/GraphicsFileDialog.cpp
     src/engine/GraphicsFileDialog.h
-    src/engine/GraphicsMessageBox.cpp
-    src/engine/GraphicsMessageBox.h
     src/engine/GraphicsImage.h
     src/engine/GraphicsImageWriter.h
     src/engine/GraphicsImageQtAdapter.cpp
