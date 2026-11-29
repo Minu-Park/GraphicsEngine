@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <functional>
-#include <list>
+#include <utility>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -350,8 +350,105 @@ public:
     static constexpr std::size_t kSubmittedBound = 2U;
     enum class TargetState { StaleTarget, Pending, Painted2D, Rendered3D, Superseded, Cancelled, SkippedHidden };
     using TargetObserver = std::function<void(TargetState)>;
-    struct Observer { std::uint64_t revision; TargetState result; TargetObserver callback; };
-    using ObserverBatch = std::list<Observer>;
+    /** One observer, linked intrusively so moving, splicing and recycling never allocate. */
+    struct Observer
+    {
+        std::uint64_t revision;
+        TargetState result;
+        TargetObserver callback;
+        Observer* next = nullptr;
+    };
+
+    /**
+     * Move-only FIFO of observers that own their nodes. Unlike `std::list`, constructing or moving
+     * an empty batch allocates nothing (MSVC's `std::list` allocates a sentinel node for both), so a
+     * paint or render callback can take, move and enqueue completed observers allocation-free.
+     * Only `push_back` allocates; it is a cold-path call.
+     */
+    class ObserverBatch
+    {
+    public:
+        ObserverBatch() noexcept = default;
+        ObserverBatch(ObserverBatch&& other) noexcept
+            : m_head(std::exchange(other.m_head, nullptr)), m_tail(std::exchange(other.m_tail, nullptr)) {}
+        ObserverBatch& operator=(ObserverBatch&& other) noexcept
+        {
+            if (this != &other)
+            {
+                clear();
+                m_head = std::exchange(other.m_head, nullptr);
+                m_tail = std::exchange(other.m_tail, nullptr);
+            }
+            return *this;
+        }
+        ObserverBatch(const ObserverBatch&) = delete;
+        ObserverBatch& operator=(const ObserverBatch&) = delete;
+        ~ObserverBatch() { clear(); }
+
+        [[nodiscard]] bool empty() const noexcept { return m_head == nullptr; }
+        [[nodiscard]] Observer& front() noexcept { return *m_head; }
+        /** Allocates one node. Cold path only. */
+        void push_back(Observer&& value) { appendNode(new Observer(std::move(value))); }
+        /** Appends an existing node, which this batch then owns. */
+        void appendNode(Observer* node) noexcept
+        {
+            node->next = nullptr;
+            if (m_tail != nullptr) m_tail->next = node; else m_head = node;
+            m_tail = node;
+        }
+        /** Detaches and returns the first node; the caller owns it. */
+        [[nodiscard]] Observer* popFront() noexcept
+        {
+            Observer* node = m_head;
+            m_head = node->next;
+            if (m_head == nullptr) m_tail = nullptr;
+            node->next = nullptr;
+            return node;
+        }
+        /** Appends every node of `other`, leaving it empty. */
+        void splice(ObserverBatch& other) noexcept
+        {
+            if (other.m_head == nullptr) return;
+            if (m_tail != nullptr) m_tail->next = other.m_head; else m_head = other.m_head;
+            m_tail = other.m_tail;
+            other.m_head = other.m_tail = nullptr;
+        }
+        template <typename Visitor>
+        void forEach(Visitor&& visit) noexcept
+        {
+            for (Observer* node = m_head; node != nullptr; node = node->next) visit(*node);
+        }
+        /** Moves every node for which `pick` holds to the end of `out`, keeping order. */
+        template <typename Predicate>
+        void moveIf(Predicate&& pick, ObserverBatch& out) noexcept
+        {
+            Observer* previous = nullptr;
+            Observer* node = m_head;
+            while (node != nullptr)
+            {
+                Observer* const following = node->next;
+                if (pick(*node))
+                {
+                    if (previous != nullptr) previous->next = following; else m_head = following;
+                    if (m_tail == node) m_tail = previous;
+                    out.appendNode(node);
+                }
+                else
+                {
+                    previous = node;
+                }
+                node = following;
+            }
+        }
+        void clear() noexcept
+        {
+            while (m_head != nullptr) delete popFront();
+        }
+
+    private:
+        Observer* m_head = nullptr;
+        Observer* m_tail = nullptr;
+    };
 
     void observe(ObserverBatch observer, bool hidden = false) noexcept
     {
@@ -359,29 +456,26 @@ public:
         auto& entry = observer.front();
         entry.result = targetState(entry.revision);
         if (hidden && entry.result == TargetState::Pending) entry.result = TargetState::SkippedHidden;
-        m_observers.splice(m_observers.end(), observer);
+        m_observers.splice(observer);
     }
     [[nodiscard]] ObserverBatch takeCompleted() noexcept
     {
         ObserverBatch completed;
-        for (auto it = m_observers.begin(); it != m_observers.end();)
-        {
-            auto current = it++;
-            if (current->result != TargetState::Pending)
-                completed.splice(completed.end(), m_observers, current);
-        }
+        m_observers.moveIf([](const Observer& node) { return node.result != TargetState::Pending; }, completed);
         return completed;
     }
     static void dispatch(ObserverBatch completed)
     {
-        for (auto& observer : completed) observer.callback(observer.result);
+        completed.forEach([](Observer& observer) { observer.callback(observer.result); });
     }
     void cancelObservations() noexcept
     {
         std::uint64_t last = std::max(m_pendingRevision, m_paintingRevision);
         for (const auto& entry : m_submitted) last = std::max(last, entry.revision);
-        for (auto& observer : m_observers)
+        m_observers.forEach([](Observer& observer)
+        {
             if (observer.result == TargetState::Pending) observer.result = TargetState::Cancelled;
+        });
         if (last != 0U)
         {
             m_completedRevision = last;
@@ -656,9 +750,11 @@ private:
         if (revision <= m_invalidatedThrough) return;
         m_completedRevision = revision;
         m_completedState = state;
-        for (auto& observer : m_observers)
+        m_observers.forEach([revision, state](Observer& observer)
+        {
             if (observer.revision == revision && observer.result == TargetState::Pending)
                 observer.result = state;
+        });
     }
     static constexpr std::size_t kInitialReserveCapacity = 16U;
 

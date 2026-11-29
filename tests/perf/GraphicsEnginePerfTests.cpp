@@ -15,6 +15,7 @@
  */
 
 #include "engine/GraphicsViewer.h"
+#include "PerfPresentation.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsFrame.h"
 #include "engine/GraphicsFrameBuilder.h"
@@ -578,7 +579,7 @@ bool waitForEnginePresentation(GraphicsViewer& engine, const int timeoutMs = 100
     const auto done = std::make_shared<bool>(false);
     QEventLoop loop;
     const QPointer<QEventLoop> guard(&loop);
-    engine.whenPresentationFinished([done, guard]()
+    perf::whenActivePresented(engine, [done, guard]()
     {
         *done = true;
         if (guard != nullptr)
@@ -1496,10 +1497,9 @@ void runSaveWorkload(Runner& runner)
                 {
                     GraphicsFrameBuilder liveBuilder(GraphicsFrameContext::local());
                     liveBuilder.addImage("live", liveImage);
-                    GraphicsSubmitOptions liveOptions;
-                    liveOptions.frameSequence = liveSequence++;
+                    ++liveSequence;
                     const GraphicsSubmitResult result =
-                        engine.setFrame(std::move(liveBuilder).publish().value(), liveOptions);
+                        engine.setFrame(std::move(liveBuilder).publish().value());
                     if (result.admitted())
                     {
                         liveSubmitted.fetch_add(1, std::memory_order_relaxed);
@@ -1808,12 +1808,22 @@ void runSourceCacheWorkload(Runner& runner)
         if (kind == 1) frameBuilder.addRange("range", makeRangeFrame(1920, 1080, 11U, 0.0), "Range");
         const GraphicsFrame frame = std::move(frameBuilder).publish().value();
         for (int source = 0; source < 3; ++source)
-            (void)engine.setSourceFrame("s" + QString::number(source), "Source", frame);
+        {
+            GraphicsSubmitOptions seed;
+            seed.source = engine.sourceBinding("s" + std::to_string(source));
+            (void)engine.setFrame(frame, std::move(seed));
+        }
         pumpEvents(50);
         runner.run({workload, names[kind], false, {},
-                    [&](const int iteration) { (void)engine.setSourceFrame("s" + QString::number(iteration % 3), "Source", frame); },
+                    [&](const int iteration) {
+                        GraphicsSubmitOptions update;
+                        update.source = engine.sourceBinding("s" + std::to_string(iteration % 3));
+                        (void)engine.setFrame(frame, std::move(update));
+                    },
                     [&]() {
-                        const auto& current = engine.currentFrame();
+                        const auto activeSnapshot = engine.activeSourceSnapshot();
+                        if (!activeSnapshot) return std::uint64_t{0};
+                        const auto& current = *activeSnapshot->root;
                         return kind == 0 ? fnv1a(current.images().front().payload.data(), current.images().front().payload.pixels.size())
                             : fnv1a(current.ranges().front().payload.zValues.data(), current.ranges().front().payload.zValues.size() * sizeof(float));
                     },
@@ -1894,7 +1904,9 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     };
     engine.setFrame(std::move(fixture));
     if (!checkpoint(QStringLiteral("image"), expectedSourceBytes, false)) return;
-    if (!engine.setActiveFrameResource(QStringLiteral("range")))
+    const auto imageSnapshot = engine.activeSourceSnapshot();
+    if (!imageSnapshot
+        || !engine.setActiveFrameResource(GraphicsResourceKey{imageSnapshot->revision.source, "range"}))
     {
         runner.fail(workload + QStringLiteral(": could not select range"));
         return;
@@ -1938,11 +1950,10 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     geometry[5] = static_cast<std::uint64_t>(replacementData->GetNumberOfCells());
     engine.clearData();
     if (!checkpoint(QStringLiteral("clear"), 0U, false)) return;
-    const auto& cleared = engine.currentFrame();
+    const auto clearedSnapshot = engine.activeSourceSnapshot();
     auto* clearedWidget = engine.findChild<VtkViewWidget*>();
     auto* clearedData = clearedWidget != nullptr ? clearedWidget->currentPolyData() : nullptr;
-    if (!cleared.images().empty() || !cleared.ranges().empty()
-        || !cleared.pointClouds().empty() || !cleared.surfaces().empty()
+    if (clearedSnapshot.has_value()
         || (clearedData != nullptr && clearedData->GetNumberOfPoints() != 0))
     {
         runner.fail(workload + QStringLiteral(": clear retained frame resources"));
@@ -1993,6 +2004,9 @@ void runIngressWorkload(Runner& runner)
     std::atomic<std::uint64_t> perSource[3]{};
     std::atomic<bool> stop{false};
     engine.resetPresentationStats();
+    // Bindings resolve on the GUI thread before the producer starts.
+    const std::optional<GraphicsSourceBinding> bindings[3] = {
+        engine.sourceBinding("s0"), engine.sourceBinding("s1"), engine.sourceBinding("s2")};
     std::thread producer([&]()
     {
         std::uint64_t sequence = 0;
@@ -2000,14 +2014,16 @@ void runIngressWorkload(Runner& runner)
         {
             for (int source = 0; source < 3; ++source)
             {
-                GraphicsPresentationFrame frame;
-                frame.sourceId = "s" + std::to_string(source);
-                frame.frameSequence = ++sequence;
+                ++sequence;
                 GraphicsFrameBuilder frameBuilder(GraphicsFrameContext::local());
                 frameBuilder.addImage("image", images[sequence % 2], "Image");
-                frame.payload = std::move(frameBuilder).publish().value();
-                frame.onApplied = [&perSource, source]() { perSource[source].fetch_add(1); };
-                (void)engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::LatestOnly);
+                GraphicsSubmitOptions submit;
+                submit.source = bindings[source];
+                submit.onOutcome = [&perSource, source](const GraphicsFrameEvent& event)
+                {
+                    if (event.outcome == GraphicsFrameOutcome::Applied) perSource[source].fetch_add(1);
+                };
+                (void)engine.setFrame(std::move(frameBuilder).publish().value(), std::move(submit));
             }
         }
     });

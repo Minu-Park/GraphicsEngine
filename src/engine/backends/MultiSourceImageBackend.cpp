@@ -279,6 +279,9 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
                 m_sources[index],
                 graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
             drainPresentationCompletions(m_sources[index].deferredCompletions);
+            // Installed-but-unpainted content is cancelled for its source, exactly as clearData() does
+            // for every page: clearing the page records the pending paint before the page is deleted.
+            m_sources[index].backend->clearData();
             QWidget* page = m_sources[index].page;
             m_viewLayout->removeWidget(page);
             m_sources.removeAt(index);
@@ -827,6 +830,9 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
         {
             existing->title = title.trimmed();
             existing->titleLabel->setText(existing->title);
+            // The tab shows the same title; a retitled page must not keep the old tab text.
+            for (int tab = 0; tab < m_tabBar->count(); ++tab)
+                if (m_tabBar->tabData(tab).toString() == existing->id) m_tabBar->setTabText(tab, existing->title);
         }
         return *existing;
     }

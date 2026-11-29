@@ -280,6 +280,63 @@ private slots:
         QVERIFY(!coveredBy(label, view));
     }
 
+    void modeWidgetVisibilityIgnoresUpdateOrder_data()
+    {
+        QTest::addColumn<bool>("availabilityFirst");
+        QTest::addColumn<bool>("twoModes");
+        QTest::addColumn<int>("barWidth");
+        QTest::addColumn<bool>("expectVisible");
+        // A bar too narrow for summary + mode + view sacrifices the mode widget however it is updated.
+        QTest::newRow("narrow label availability-first") << true << false << 60 << false;
+        QTest::newRow("narrow label texts-first") << false << false << 60 << false;
+        QTest::newRow("narrow button availability-first") << true << true << 60 << false;
+        QTest::newRow("narrow button texts-first") << false << true << 60 << false;
+        // A wide bar keeps it in both orders.
+        QTest::newRow("wide label availability-first") << true << false << 900 << true;
+        QTest::newRow("wide label texts-first") << false << false << 900 << true;
+        QTest::newRow("wide button availability-first") << true << true << 900 << true;
+        QTest::newRow("wide button texts-first") << false << true << 900 << true;
+    }
+
+    void modeWidgetVisibilityIgnoresUpdateOrder()
+    {
+        QFETCH(bool, availabilityFirst);
+        QFETCH(bool, twoModes);
+        QFETCH(int, barWidth);
+        QFETCH(bool, expectVisible);
+
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setCentralWidget(new QWidget(&window));
+        window.setStatusBar(chrome.statusBar());
+        window.show();
+        chrome.statusBar()->setFixedWidth(barWidth);
+        QApplication::processEvents();
+
+        const auto updateAvailability = [&]() { chrome.updateModeAvailability(true, twoModes, false, false); };
+        const auto updateTexts = [&]()
+        {
+            chrome.setStatusTexts(QStringLiteral("Image"), QStringLiteral("Mono 8"), kSummary,
+                                  QString(), QString(), QString());
+        };
+        if (availabilityFirst)
+        {
+            updateAvailability();
+            updateTexts();
+        }
+        else
+        {
+            updateTexts();
+            updateAvailability();
+        }
+
+        QWidget* mode = statusWidget(chrome, twoModes ? "EngineStatusModeButton" : "EngineStatusMode");
+        QWidget* unused = statusWidget(chrome, twoModes ? "EngineStatusMode" : "EngineStatusModeButton");
+        QVERIFY(mode != nullptr && unused != nullptr);
+        QVERIFY2(unused->isHidden(), "the widget of the other mode style is never shown");
+        QCOMPARE(!mode->isHidden(), expectVisible);
+    }
+
     void shorterSummaryReleasesItsReservation()
     {
         QMainWindow window;

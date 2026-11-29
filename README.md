@@ -62,7 +62,7 @@ int main(int argc, char* argv[])
 }
 ```
 
-Live producers should submit a `GraphicsFrame` through `GraphicsPresentationFrame`.
+Live producers submit a `GraphicsFrame` through `GraphicsViewer::setFrame()` with a `GraphicsSourceBinding`.
 `QImage` remains a file/Qt adapter type; native producers use the Qt-free
 `GraphicsImage` contract.
 

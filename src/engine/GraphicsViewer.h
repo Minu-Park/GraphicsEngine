@@ -17,6 +17,7 @@ struct GraphicsSaveSnapshot;
 
 #include "GraphicsPresentation.h"
 #include "GraphicsPresentationConfig.h"
+#include "GraphicsViewerTypes.h"
 #include "GraphicsDiagnostics.h"
 #include "GraphicsFrameContext.h"
 #include "GraphicsSceneTypes.h"
@@ -25,6 +26,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/analysis/RoiRepository.h"
 #include "engine/analysis/MeasurementSnapshot.h"
+#include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/vtk/ScreenProjection.h"
@@ -36,6 +38,7 @@ struct GraphicsSaveSnapshot;
 #include <QSet>
 #include <QThreadPool>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QWidget>
 
@@ -47,6 +50,7 @@ struct GraphicsSaveSnapshot;
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <unordered_set>
 #include <unordered_map>
 
@@ -61,7 +65,6 @@ class GraphicsSettingsPanel;
 class MultiSourceImageBackend;
 class PlotViewWidget;
 class VtkViewBackend;
-struct GraphicsPresentationWaiter;
 
 namespace graphics
 {
@@ -70,7 +73,9 @@ class PresentationPaintCounters;
 
 enum class GraphicsRangeProjectionError
 {
-    None, NoGeometry, InvalidGrid, Busy, Empty, SourceChanged, Failed
+    None, NoGeometry, InvalidGrid, Busy, Empty, SourceChanged, Failed,
+    /** The presentation queue is temporarily full; the projection may be retried. */
+    Capacity
 };
 
 struct GraphicsRangeProjectionResult
@@ -93,7 +98,37 @@ struct GraphicsRangeProjectionSource
 namespace graphics::presentation
 {
 class PresentationScheduler;
+struct PresentationItem;
+struct PresentationRequest;
+struct PresentationDocumentRoot;
 }
+
+/** Outcome of one exact presentation-target observation. */
+enum class GraphicsRenderResult
+{
+    Painted2D, Rendered3D, Superseded, SkippedHidden, Cancelled, StaleTarget
+};
+
+using GraphicsRenderObserver = std::function<void(GraphicsRenderResult)>;
+
+/**
+ * Opaque value captured on the GUI thread from the exact page or 3D backend,
+ * view generation and installed or reserved conversion serial. It is only
+ * meaningful to the viewer that produced it.
+ */
+class GraphicsPresentationTarget final
+{
+public:
+    GraphicsPresentationTarget() = default;
+
+private:
+    friend class GraphicsViewer;
+    enum class Kind { Image, Vtk };
+    Kind m_kind = Kind::Image;
+    QString m_pageId;
+    std::uint64_t m_serial = 0;
+    std::uint64_t m_viewGeneration = 0;
+};
 
 /**
  * @brief Top-level widget for multimodal 2D and 3D visualization.
@@ -129,13 +164,11 @@ public:
     /**
      * @brief Shuts down presentation ingress and waits for worker calls in flight.
      *
-     * Worker-thread calls to the presentation ingress API (`submitPresentation()`,
-     * `setFrame`, `clearData()`,
-     * `beginPresentationShutdown()`, `enqueuePresentationClear()`,
-     * `presentationStats()`, and `resetPresentationStats()`) that entered before
-     * destruction return safely; blocked Strict and Ordered producers are
-     * released and return `false`. Calls that start after destruction begins
-     * are rejected.
+     * Worker-thread calls to the presentation ingress API (`setFrame()`,
+     * `clearData()`, `beginPresentationShutdown()`, `presentationStats()`, and
+     * `resetPresentationStats()`) that entered before destruction return
+     * safely; blocked Ordered producers are released and return `ShuttingDown`.
+     * Calls that start after destruction begins are refused.
      *
      * @note The wait is bounded: after shutdown no worker call depends on the
      *       GUI event loop. The owner must still stop using the engine pointer
@@ -162,92 +195,70 @@ public:
     QFuture<GraphicsRangeProjectionResult> projectRange(const GeometryRangeBuilder::ProjectionOptions& options);
 
     /**
-     * @brief Replaces the complete authoritative payload through the configured ingress.
+     * @brief Replaces one source's complete payload through the configured ingress.
      *
-     * @details The sole general frame ingress. It uses the presentation policy
-     *          and capacity from `GraphicsDisplayOptions::presentation`.
-     *          A GUI-thread call never blocks its own event loop. When ingress
-     *          is not paused and no Strict frame is queued anywhere in the
-     *          FIFO, it applies the pending backlog and this frame before
-     *          return. A
-     *          worker still waiting for a FIFO credit is admitted after it.
-     *          Behind a pause or a queued Strict frame it applies nothing
-     *          synchronously: it is admitted and applied later (LatestOnly
-     *          slot, or Ordered behind the Strict frame with a free FIFO
-     *          credit) or returns `RejectedCapacity` when the FIFO or byte
-     *          cap is full, or, behind a Strict frame, while a worker is
-     *          waiting for a FIFO credit. A worker-thread call returns after admission only
-     *          (it does not wait for paint), and may wait for a FIFO credit
-     *          under the Ordered policy.
-     * @param frame Complete replacement payload.
-     * @param options Optional source identity, route token, sequence and
-     *        GUI-thread completion hook.
-     * @return The admission outcome. Display-only callers may ignore it.
+     * @details The only external frame-data ingress. `options.source` names the
+     *          source (null selects the implicit source); the options may fence
+     *          the producer route and the committed source revision and observe
+     *          the ticket's single terminal outcome. A GUI-thread call never
+     *          blocks its own event loop. When ingress is not paused it applies
+     *          the pending backlog and this frame before return. While paused it
+     *          applies nothing synchronously: it is admitted and applied later
+     *          (LatestOnly slot, or Ordered with a free FIFO credit) or returns
+     *          `RejectedCapacity` when the FIFO or byte cap is full. A
+     *          worker-thread call returns after admission only (it does not wait
+     *          for paint), and may wait for a FIFO credit under the Ordered
+     *          policy. A conditional request (`expectedRevision`) and a request
+     *          on an active stepped route never coalesce.
+     * @param frame Complete replacement payload of the source.
+     * @param options Optional source, fences and terminal observer.
+     * @return The admission result. Display-only callers may ignore it.
      */
     GraphicsSubmitResult setFrame(GraphicsFrame frame, GraphicsSubmitOptions options = {});
-    [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
-    /** @brief Shares the current immutable presentation root without copying its payload.
-     * @note GUI-thread only. The root survives replacement, clear and engine destruction.
-     * It describes accepted current scene data, not every producer frame or inactive source cache.
-     * Image storage retains its existing producer ownership and immutability contract.
+    /** @brief Resolves a normalized registered source ID to its current binding; any thread.
+     *  An empty ID returns the implicit binding; an unknown name fails.
      */
-    [[nodiscard]] std::shared_ptr<const GraphicsFrame> currentFrameSnapshot() const;
-    /** @brief Reports whether current assembly context establishes resource-wide frame attribution.
-     * @note False means attribution is not established. Combined scenes lack per-image metadata; RangeFrame identities remain independent.
-     */
-    [[nodiscard]] bool currentFrameMetadataAppliesToResources() const;
+    [[nodiscard]] std::optional<GraphicsSourceBinding> sourceBinding(std::string_view sourceId) const;
     /** @brief Copies the registered producer-source topology on the GUI thread. */
     [[nodiscard]] std::vector<GraphicsSourceDescriptor> sources() const;
-    /** @brief Shares one source's last accepted immutable root without copying its payload.
-     * @note GUI-thread only. Returns null before data arrives or after clear/re-registration.
-     * Does not enable hidden-view reception; retained roots preserve source-local resource ids.
+    /** @brief Replaces the fixed source registry used by source-aware presentation ingress.
+     *  Every older binding becomes stale, even for an identical source ID. GUI thread only.
      */
-    [[nodiscard]] std::shared_ptr<const GraphicsFrame> sourceFrameSnapshot(const QString& sourceId) const;
-    /** Returns the exact source root when it owns the current primary; combined scenes return null. */
-    [[nodiscard]] std::shared_ptr<const GraphicsFrame> displayedSourceFrameSnapshot(const QString& sourceId) const;
-    /** Selects a resource by its stable frame-local identifier. */
-    bool setActiveFrameResource(const QString& resourceId);
-    [[nodiscard]] QString activeFrameResource() const;
-    /** Replaces the fixed source registry used by source-aware presentation ingress. */
     bool setSources(std::vector<GraphicsSourceDescriptor> sources);
-    /**
-     * Adds one named image-only frame to the multi-source GUI prototype.
-     *
-     * @return `true` when the frame contains exactly one valid image.
-     * @note GUI-thread preview API only; live producers continue to use bounded
-     *       presentation ingress until the source-aware contract is complete.
+    /** @brief Shares the active source's last committed immutable root without copying its payload.
+     *  @note GUI-thread only. Empty before data arrives or after clear.
      */
-    bool setPreviewSourceFrame(const QString& sourceId,
-                               const QString& sourceTitle,
-                               const GraphicsFrame& frame);
-    /** @brief Replaces one source revision, retaining all image and geometry resources. GUI thread only. */
-    bool setSourceFrame(const QString& sourceId, const QString& sourceTitle, const GraphicsFrame& frame);
+    [[nodiscard]] std::optional<GraphicsSourceSnapshot> activeSourceSnapshot() const;
+    /** @brief Shares one source's last committed immutable root; empty for a stale or empty binding. GUI thread only. */
+    [[nodiscard]] std::optional<GraphicsSourceSnapshot> sourceSnapshot(GraphicsSourceBinding binding) const;
+    /** @brief Shares every populated source root in descriptor order plus the active key. GUI thread only. */
+    [[nodiscard]] GraphicsSceneSnapshot sceneSnapshot() const;
+    /** Selects a resource by its qualified key; a stale binding or unknown resource selects nothing. */
+    bool setActiveFrameResource(const GraphicsResourceKey& key);
+    [[nodiscard]] std::optional<GraphicsResourceKey> activeFrameResource() const;
+    /**
+     * @brief Activates or retires the finite stepped route of a source before it begins. Any thread.
+     * @details While active, a request whose route token matches takes the
+     *          non-coalescing Ordered lane. The host activates it at the start of
+     *          stepped acquisition and retires it after the last terminal receipt.
+     */
+    void setSteppedRoute(GraphicsSourceBinding source, const GraphicsPresentationRouteToken& token, bool active);
+#ifdef GRAPHICSENGINE_TESTING
+    /** Test-only: true while a range-derived 3D build has not been rendered yet. */
+    [[nodiscard]] bool derivedBuildInFlightForTest() const { return derivedBuildInFlight(); }
+#endif
+    /** @brief Captures the exact page or backend, view generation and conversion serial of a committed resource. GUI thread only. */
+    [[nodiscard]] std::optional<GraphicsPresentationTarget> presentationTarget(
+        GraphicsSourceRevision revision, const GraphicsResourceKey& key) const;
+    /**
+     * @brief Observes one exact target without blocking. GUI thread only.
+     * @return False when the target is already stale; the observer then runs once with `StaleTarget`.
+     */
+    bool observePresentation(GraphicsSourceRevision revision, const GraphicsPresentationTarget& target,
+                             GraphicsRenderObserver observer);
 
-    /**
-     * Submits a sensor-neutral live frame through the engine-owned ingress.
-     * Ordered preserves every frame in a bounded FIFO and applies backpressure;
-     * LatestOnly coalesces live input; Strict waits for paint/render completion
-     * only for non-GUI callers. GUI-thread Strict applies directly so it does
-     * not block its own event loop. Range-derived Surface/PointCloud geometry
-     * prepares asynchronously on one shared worker; whenPresentationFinished()
-     * observes the derived render rather than only source application.
-     */
-    /**
-     * @note LatestOnly keeps one pending frame per source and presents
-     *       sources in the order they became pending, so a fast source cannot
-     *       starve another. A GUI-thread Ordered call first applies frames
-     *       already queued by workers, preserving FIFO order. Behind a Strict
-     *       frame or active presentation cycle, it returns after bounded queue
-     *       admission and applies later. If the pending slot is full it returns
-     *       false without consuming the input; the caller may retry.
-     */
-    bool submitPresentation(
-        GraphicsPresentationFrame&& frame,
-        GraphicsPresentationPolicy policy = GraphicsPresentationPolicy::Ordered);
     /** Stops new submissions and releases workers waiting for presentation. */
     void beginPresentationShutdown();
-    /** Cancels pending ingress, then clears the visible scene. */
-    void enqueuePresentationClear();
     [[nodiscard]] GraphicsPresentationStats presentationStats() const;
     /** @brief Reads the requested and effective ingress configuration on any thread. */
     [[nodiscard]] GraphicsPresentationConfigState presentationConfigState() const;
@@ -274,11 +285,6 @@ public:
     [[nodiscard]] QJsonObject diagnosticSnapshot() const;
 
 
-    /**
-     * Completes after the active 2D paint or 3D VTK render for the current
-     * presentation has returned. The callback is delivered on the GUI thread.
-     */
-    void whenPresentationFinished(std::function<void()> completion);
     /** @brief Applies contract-valid surface settings; invalid values preserve current settings. */
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] SurfaceRenderOptions surfaceRenderOptions() const noexcept;
@@ -315,10 +321,11 @@ public:
     [[nodiscard]] const GraphicsDisplayOptions& displayOptions() const noexcept;
 
     /**
-     * @brief Removes all scene data.
-     * @note A GUI-thread call clears immediately. A worker-thread call is
-     *       routed to enqueuePresentationClear() and returns once the clear is
-     *       scheduled; it no longer blocks on the GUI thread.
+     * @brief Removes all scene data. GUI thread only.
+     * @note Queued, pending and claimed work is cancelled by a scene barrier; a
+     *       worker blocked on credit is admitted in the post-clear epoch. A host
+     *       on another thread posts one generation-fenced control intent to the
+     *       GUI thread instead of calling this directly.
      */
     void clearData();
 
@@ -419,12 +426,12 @@ public:
     bool setSourceLayout(GraphicsSourceLayout layout);
 
 signals:
-    /** Reports the immutable root of a file that was successfully displayed. */
-    void fileFrameDisplayed(std::shared_ptr<const GraphicsFrame> frame);
-    /** Reports an imminent primary replacement or clear and its optional producer route. */
-    void primaryFrameChanging(std::shared_ptr<const GraphicsPresentationRouteState> route);
-    /** A user chose Load and the decoded file contains explicit 3D geometry without a range. */
-    void rangeProjectionRequested();
+    /** Reports the committed scene of a file that was successfully displayed, after all state is visible. */
+    void fileFrameDisplayed(GraphicsSceneSnapshot scene);
+    /** Posted after the transaction that replaced the primary source, changed the active selection or cleared the scene. */
+    void primaryFrameCommitted(GraphicsPrimaryCommit commit);
+    /** A user chose Open and the committed file contains explicit 3D geometry without a range; names its committed revision. */
+    void rangeProjectionRequested(GraphicsSourceRevision revision);
     /**
      * @brief Reports display options accepted by the visible settings panel.
      * @details Emitted on the GUI thread after all display, range, surface, and
@@ -442,7 +449,8 @@ signals:
      *          matching completion. The save writes the data captured at the
      *          request; later frame replacement or `clearData()` does not affect
      *          it. A save is not a long task and emits neither `longTaskStarted`
-     *          nor `longTaskFinished`.
+     *          nor `longTaskFinished`. Save stores the data itself and never
+     *          captures the rendered viewport.
      * @param jobId Identifier repeated by the matching `saveFinished`.
      * @param filePath Destination selected in the dialog.
      */
@@ -470,13 +478,101 @@ private:
     struct LiveBindingEpochs;
 
     friend class GraphicsEngineFrameRoutingTests;
-    /** @brief Drops scene payload aliases and fences loads while preserving source cache and selection preference. */
+    /** @brief Drops scene payload aliases and fences loads; sources and their topology stay registered. */
     void resetScenePayload();
-    /** @brief Presents an already validated image-only root, preserving identity during cached-source restoration. */
-    void applyPreviewSourceRoot(const QString& sourceId, const QString& sourceTitle,
-                               std::shared_ptr<GraphicsFrame> acceptedRoot);
-    /** @brief Reuses unshared cache capacities while issuing a fresh root identity; pinned roots remain immutable. */
-    [[nodiscard]] std::shared_ptr<GraphicsFrame> makeSourceRoot(const QString& sourceId, const GraphicsFrame& frame);
+
+    /**
+     * One installed image or range page of one source. The page ID is created once, when the page
+     * first appears, from the source slot and a viewer-global serial; it never encodes the resource
+     * ID or the shape of the source, so it survives every revision of that resource.
+     */
+    struct PageEntry
+    {
+        QString pageId;
+        QString title;
+        std::string resourceId;
+        std::string displayName;
+        bool range = false;
+    };
+
+    /** One GUI-owned source: binding, descriptor, committed root and installed pages. Slot 0 is the implicit source. */
+    struct SourceSlot
+    {
+        GraphicsSourceBinding binding;
+        GraphicsSourceDescriptor descriptor;
+        QString id;
+        QString title;
+        std::uint64_t revision = 0;
+        std::shared_ptr<const GraphicsFrame> root;
+        std::size_t producerSlot = static_cast<std::size_t>(-1);
+        /** Pages installed in the image backend for this source's current root, images first, then ranges. */
+        std::vector<PageEntry> pages;
+        /** Tab pre-registered by the topology for the source's first page; consumed when that page appears. */
+        QString reservedPageId;
+    };
+    using SchedulerItem = graphics::presentation::PresentationItem;
+    [[nodiscard]] SourceSlot* slotFor(const GraphicsSourceBinding& binding) noexcept;
+    [[nodiscard]] const SourceSlot* slotFor(const GraphicsSourceBinding& binding) const noexcept;
+    /** Resolves (and caches) the producer counter slot of one source on the cold path. */
+    std::size_t producerSlotOf(SourceSlot& slot);
+    /** Page ID of one resource of one source, or empty when no page is installed; never allocates. */
+    [[nodiscard]] QString pageIdOf(const SourceSlot& slot, QStringView resourceId) const;
+    [[nodiscard]] QString pageIdOf(const SourceSlot& slot, const std::string& resourceId) const;
+    /** Creates the next never-reused page ID of one source (cold path: page creation only). */
+    [[nodiscard]] QString newPageId(const SourceSlot& slot);
+    /** Display title of one page (cold path: page creation and topology change only). */
+    [[nodiscard]] QString pageTitle(const SourceSlot& slot, const GraphicsFrame& root,
+                                    const std::string& resourceId, const std::string& displayName) const;
+    /** Validates a topology (non-empty unique trimmed IDs, unique indices) without changing any state. */
+    [[nodiscard]] static bool validateSources(const std::vector<GraphicsSourceDescriptor>& sources,
+                                              std::vector<QString>& ids, QHash<QString, QString>& titles);
+    /**
+     * Replaces the registered topology: new incarnations, fresh slots and reserved tabs. Drops the
+     * visible payload and selection. Returns false, with the topology unchanged, during shutdown.
+     */
+    bool replaceTopology(const std::vector<GraphicsSourceDescriptor>& sources, const std::vector<QString>& ids,
+                         const QHash<QString, QString>& titles, std::vector<SchedulerItem>& cancelled);
+    /** Releases the Live pacing wait once the exact committed resource is painted or rendered. */
+    void observeCommitted(GraphicsSourceRevision revision, GraphicsResourceKey key, std::function<void()> done);
+    /** Installs one source's image/range pages; pages of absent resources are withdrawn into `m_removedPages`. */
+    void installSourcePages(SourceSlot& slot);
+    /** Removes every page of one source from the image backend. */
+    void withdrawSourcePages(SourceSlot& slot);
+    /** Qualified selection: makes `slot` and `resourceId` the active resource. */
+    void activateSlotResource(SourceSlot& slot, const QString& resourceId);
+    /** Selects the first eligible resource of `slot` in resource order; false when it holds none. */
+    bool activateFirstResource(SourceSlot& slot);
+    [[nodiscard]] static QString firstResourceId(const GraphicsFrame& root);
+    /** Delivers one terminal event outside every lock. */
+    void deliverOutcome(SchedulerItem& item, GraphicsFrameOutcome outcome,
+                        std::optional<GraphicsSourceRevision> committed = std::nullopt,
+                        std::shared_ptr<const GraphicsFrame> root = {});
+    /** Claims one admitted item on the GUI thread: validates fences, starts Live pairing or commits.
+     *  A `direct` item is the GUI caller's own frame and applies even for a hidden viewer. */
+    void claimItem(SchedulerItem&& item, bool allowAsync, bool direct);
+    /** Outcome of one commit transaction; the terminal event is delivered by the caller afterwards. */
+    struct CommitReceipt
+    {
+        bool applied = false;
+        std::optional<GraphicsSourceRevision> committed;
+        std::shared_ptr<const GraphicsFrame> root;
+    };
+    /** Single commit of one admitted item: root(s), qualified selection, Live state and credit in one transaction. */
+    CommitReceipt commitItem(SchedulerItem& item);
+    /** Commits one source revision. Returns false when the frame is not displayable. */
+    bool commitSourceFrame(SchedulerItem& item, std::optional<GraphicsSourceRevision>& committed);
+    /** Replaces the whole scene from a decoded document, keeping host bindings registered. */
+    bool commitDocument(SchedulerItem& item, std::optional<GraphicsSourceRevision>& committed);
+    /** Validates the fences of a claimed item at the commit point; returns the terminal outcome that applies. */
+    [[nodiscard]] std::optional<GraphicsFrameOutcome> commitFenceOutcome(const SchedulerItem& item) const;
+    void dispatchSchedulerCancelled(std::vector<SchedulerItem>& items, GraphicsFrameOutcome outcome,
+                                    const char* reason);
+    /** Starts one bounded decode of `route` for `filePath` and commits it through the document scheduler. */
+    void beginFileOpen(const QString& filePath, bool offerRangeProjection);
+    /** Maps a decoded scene to bindings and submits it as one document transaction; false when refused. */
+    bool submitFileScene(GraphicsSceneFileLoadResult&& scene, bool offerRangeProjection);
+    /** Shared admission for the public ingress and the private document ingress. */
+    GraphicsSubmitResult submitRequest(graphics::presentation::PresentationRequest&& request);
 
     enum class DerivedGeometryKind { PointCloud, Surface };
 
@@ -509,7 +605,6 @@ private:
      * @details The 2D view stays white regardless of the system dark mode.
      */
     void applyLightSurfacePolicy();
-    void applyFrame(GraphicsFrame&& frame);
     void loadFileInternal(const QString& filePath, bool offerRangeProjection);
     [[nodiscard]] bool projectionUsesSurface() const noexcept;
     [[nodiscard]] QString projectionResourceId() const;
@@ -539,18 +634,6 @@ private:
     void beginVtkRenderTask(const QString& text);
     void beginLongTask(const QString& text);
     void endLongTask();
-    void applyPresentation(
-        GraphicsPresentationFrame&& frame,
-        const std::shared_ptr<GraphicsPresentationWaiter>& waiter = nullptr,
-        bool allowAsync = true,
-        std::uint64_t admissionSequence = 0);
-    /**
-     * @brief Applies one admitted frame on the GUI thread.
-     * @return `true` when the payload was applied to the visible view, which
-     *         arms render completion; `false` for a hidden target or a
-     *         rejected payload (counted as `skipped`).
-     */
-    bool applyPresentationPayload(GraphicsPresentationFrame&& frame);
     /**
      * @brief Registers a worker-thread ingress call so destruction waits for it.
      * @return `true` for GUI-thread calls (not counted) and for admitted worker
@@ -660,6 +743,8 @@ private:
     void handleLiveRegionChanged(AnalysisRegion region);
     void handleLiveRegionRemoved(const AnalysisRegionKey& regionKey);
     void refreshLiveAnalysisForSource(const QString& sourceId);
+    /** Page ID to qualified key; empty when the page is unknown. */
+    [[nodiscard]] std::optional<std::pair<std::uint32_t, QString>> pageKey(const QString& pageId) const;
     /** @brief Calculates dirty bindings from current sources after the coalescing interval. */
     void flushLiveAnalysis();
     void refreshLiveAnalysisAvailability();
@@ -671,6 +756,8 @@ private:
         std::optional<RangeFrameChannel> rangeChannel) const;
     [[nodiscard]] std::shared_ptr<const GraphicsFrame> liveSourceFrame(const QString& sourceId) const noexcept;
     [[nodiscard]] const GraphicsFrame* sourceProvenanceFrame(const QString& resourceId) const noexcept;
+    /** Original root of the source owning `pageId`; the resource ID inside that root is returned in `resourceId`. */
+    [[nodiscard]] std::shared_ptr<const GraphicsFrame> rootOfPage(const QString& pageId, QString* resourceId = nullptr) const;
     [[nodiscard]] bool liveBindingAvailable(const LiveAnalysisBinding& binding) const;
     void recalculateLiveBinding(LiveAnalysisBinding& binding);
     /** @brief Updates one existing Live view without retaining a history record. */
@@ -796,14 +883,17 @@ private:
     [[nodiscard]] const RangeFrame* sourceGridForResource(GraphicsResourceView<Resource> resources, const QString& activeId) const;
     /** @brief Returns the image page key, distinct from source-local resource identity. */
     [[nodiscard]] QString activeImagePageId() const;
+    /** Page ID of the active range resource, or empty when none is installed. */
+    [[nodiscard]] QString activeRangePageId() const;
+    /** True when a registered source shows a single named image page. */
+    [[nodiscard]] bool namedImagePage(const SourceSlot& slot) const noexcept;
     /** @brief Selects the same cadence key for input recording and status queries. */
     [[nodiscard]] QString viewInputSourceId() const;
     /** Cold path: registers or looks up a producer slot and reserves backend buffers. */
     std::size_t resolveProducerSlot(const std::string& sourceId);
     void reserveContributionBuffers();
-    [[nodiscard]] std::size_t resourceSlotForId(const QString& resourceId) const;
-    [[nodiscard]] std::size_t active3DSourceSlot(const QString& resourceId);
-    [[nodiscard]] std::uint64_t submitVtkConversionForResource(const QString& resourceId);
+    [[nodiscard]] std::size_t active3DSourceSlot();
+    [[nodiscard]] std::uint64_t submitVtkConversionForResource();
 
     /**
      * The authoritative current frame. Shared so that scene-state mirrors and
@@ -813,7 +903,6 @@ private:
     GraphicsFrameContext m_frameContext;
     std::shared_ptr<const GraphicsFrame> m_currentFrame = std::make_shared<const GraphicsFrame>();
     QString m_activeFrameResourceId;
-    QString m_primarySourceId;
     QString m_activeImageResourceId;
     QString m_activeRangeResourceId;
     QString m_activePointCloudResourceId;
@@ -836,10 +925,20 @@ private:
     PointCloudAppearance m_pointCloudAppearance;
 
     bool m_hasLiveSurfaceMeshData = false;
-    bool m_namedImagePreviewActive = false;
-    QHash<QString, QString> m_registeredSourceTitles;
-    std::vector<GraphicsSourceDescriptor> m_registeredSources;
-    QHash<QString, std::shared_ptr<GraphicsFrame>> m_sourceFrames;
+    /** GUI source slots in topology order; slot 0 is the implicit source and always exists. */
+    std::vector<SourceSlot> m_slots;
+    /** Slot of the source that owns `m_currentFrame`; valid only while `m_hasActiveSource`. */
+    std::uint32_t m_activeSlot = 0;
+    bool m_hasActiveSource = false;
+    /** Viewer-local monotonic commit serial; supplies every committed source revision. */
+    std::uint64_t m_commitSerial = 0;
+    /** Page ID to (slot, resourceId); rebuilt per source on commit. */
+    QHash<QString, std::pair<std::uint32_t, QString>> m_pageKeys;
+    /** Pages withdrawn by the last install; capacity is retained so a warmed commit never allocates. */
+    std::vector<QString> m_removedPages;
+    std::uint64_t m_pageSerial = 0;
+    /** Bumped on every renderer switch or reset so an older target is stale. */
+    std::uint64_t m_viewGeneration = 0;
     std::size_t m_pointCloudPointCount = 0;
     /** Alias of the active point-cloud resource in m_currentFrame. */
     std::shared_ptr<const PointCloudData> m_pointCloudData;
@@ -879,42 +978,23 @@ private:
         quint64 cpuWallUs = 0;
         quint64 diagnosticEpoch = 0;
     };
-    struct LivePresentationWork
-    {
-        GraphicsPresentationFrame frame;
-        std::shared_ptr<GraphicsFrame> root;
-        std::shared_ptr<GraphicsPresentationWaiter> waiter;
-        std::uint64_t admissionSequence = 0;
-        std::string sourceId;
-        std::uint64_t ingressGeneration = 0;
-        std::uint64_t epoch = 0;
-        std::uint64_t revision = 0;
-        std::uint64_t serial = 0;
-        quint64 diagnosticEpoch = 0;
-        QElapsedTimer elapsed;
-        bool applied = false;
-        bool hadLiveAnalysis = false;
-    };
-    /** @brief Starts paired presentation or a Strict paint barrier; only Live work uses a worker. */
-    bool startLivePresentation(GraphicsPresentationFrame& frame,
-                               const std::shared_ptr<GraphicsPresentationWaiter>& waiter,
-                               std::uint64_t admissionSequence);
+    struct LivePresentationWork;
+    /** @brief Starts paired Live presentation; only Live work uses a worker. */
+    bool startLivePresentation(SchedulerItem& item);
     void calculateLivePresentation();
     /** @brief Copies affected binding requests and resolves their incoming resource IDs. */
     [[nodiscard]] QVector<LiveCalculation> liveCalculationsForFrame(
-        const GraphicsPresentationFrame& frame, const GraphicsFrame& root) const;
+        const GraphicsSourceBinding& source, const GraphicsFrame& root) const;
     /** @brief Rejects obsolete worker output or commits the paired image and results. */
     void finishLivePresentationCalculation(QVector<LiveCalculation> jobs);
-    /** @brief Releases the active cycle and its Strict waiter, then wakes bounded ingress. */
+    /** @brief Releases the active cycle, then wakes bounded ingress. */
     void finishLivePresentation(bool accepted);
-    std::optional<LivePresentationWork> m_livePresentationWork;
+    std::unique_ptr<LivePresentationWork> m_livePresentationWork;
     std::uint64_t m_livePresentationEpoch = 0;
     std::uint64_t m_livePresentationRevision = 0;
     std::uint64_t m_livePresentationSerial = 0;
     bool m_livePresentationCommitting = false;
     std::shared_ptr<const GraphicsPresentationRouteState> m_applyingRoute;
-    /// Nonempty while assembling one named source; retained sources keep their generations.
-    QString m_sourceFrameUpdatePrefix;
     QTimer* m_livePresentationResumeTimer = nullptr;
     GraphicsDiagnosticTiming m_diagnosticLivePresentation;
     qint64 m_livePresentationLastCostUs = 0;
@@ -941,7 +1021,8 @@ private:
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;
     std::uint64_t m_fileLoadSerial = 0;
-    std::weak_ptr<const GraphicsFrame> m_fileOriginFrame;
+    /** Exact file origin: the source revision committed by the last successful Open. */
+    std::optional<GraphicsSourceRevision> m_fileOrigin;
     std::shared_ptr<std::atomic_bool> m_rangeProjectionCancellation;
     std::function<void()> m_projectionWorkerHookForTest;
     bool m_waitForProjectionWorkerForTest = false;
@@ -957,7 +1038,7 @@ private:
     DerivedGeometryKind m_runningDerivedKind = DerivedGeometryKind::PointCloud;
     std::shared_ptr<RangeSurfaceTopology> m_cachedSurfaceTopology;
     std::uint64_t m_derivedBuildGeneration = 0;
-    /** Presentation completions parked until the latest derived geometry is rendered. */
+    /** Live pacing observations parked until the latest derived geometry is rendered. */
     std::deque<std::function<void()>> m_derivedBuildCompletions;
     /** Source grid of the derived geometry currently in the 3D view, or null. */
     std::shared_ptr<const RangeFrame> m_displayedDerivedSource;
@@ -970,6 +1051,15 @@ private:
     // signal reaches the engine; the pool destructor then waits for the job.
     QThreadPool m_derivedBuildPool;
     QFutureWatcher<DerivedGeometryResult> m_derivedBuildWatcher;
+
+    /** Latest Open request: at most one decoding operation and one replaceable pending request. */
+    struct PendingOpen
+    {
+        QString path;
+        bool offerRangeProjection = false;
+    };
+    std::optional<PendingOpen> m_pendingOpen;
+    bool m_openDecoding = false;
 
     mutable std::mutex m_ingressMutex;
     mutable std::condition_variable m_ingressCallsChanged;
@@ -994,6 +1084,4 @@ private:
      * worker and asserts that shutdown ran.
      */
     std::unique_ptr<graphics::presentation::PresentationScheduler> m_presentationScheduler;
-    QHash<QString, std::size_t> m_resourceSourceSlots;
-    QHash<QString, std::size_t> m_pendingResourceSourceSlots;
 };

@@ -2,6 +2,7 @@
  * @brief Private native/offscreen presentation comparison; never a product render policy.
  */
 #include "engine/GraphicsViewer.h"
+#include "PerfPresentation.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/vtk/VtkViewWidget.h"
@@ -271,7 +272,7 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     engine.setFrame(frameFor(0));
     engine.setDisplayMode(cloudMode ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
     auto seeded = std::make_shared<bool>(false);
-    engine.whenPresentationFinished([seeded] { *seeded = true; });
+    perf::whenActivePresented(engine, [seeded] { *seeded = true; });
     if (!waitFor([&] { return *seeded; })) { error = "Seed presentation timed out"; return false; }
     auto* widget = engine.findChild<QVTKOpenGLNativeWidget*>();
     if (!widget || (native && (!widget->isValid() || !widget->context())))
@@ -314,7 +315,7 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
             engine.setFrame(std::move(frame));
             const auto applied = probe.epoch.nsecsElapsed();
             const QElapsedTimer epoch = probe.epoch;
-            engine.whenPresentationFinished([completion, epoch]
+            perf::whenActivePresented(engine, [completion, epoch]
             { completion->second = epoch.nsecsElapsed(); completion->first = true; });
             if (!waitFor([&] { return completion->first; })) { error = "Measured presentation timed out"; return false; }
             if (native && !waitFor([&] { return probe.swapNs >= 0; }))

@@ -969,3 +969,27 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
     return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedExtension,
                     QStringLiteral("The selected file type is not supported."));
 }
+
+GraphicsSceneFileLoadResult GraphicsSceneFileLoader::loadScene(
+    const QString& filePath,
+    GraphicsFrameContext& context,
+    const DepthRasterImportOptions& depthOptions)
+{
+    if (GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::Scene)
+        == GraphicsLoadFormatPlan::Route::GraphicsFrame)
+    {
+        return GraphicsSceneFileIO::loadGraphicsScene(filePath, context);
+    }
+    GraphicsFrameFileLoadResult single = load(filePath, context, depthOptions);
+    GraphicsSceneFileLoadResult scene;
+    scene.kind = single.kind;
+    scene.error = single.error;
+    scene.frameError = single.frameError;
+    scene.diagnostic = single.diagnostic;
+    if (single.succeeded())
+    {
+        scene.sources.push_back({GraphicsSourceDescriptor{},
+                                 std::make_shared<const GraphicsFrame>(std::move(single.frame))});
+    }
+    return scene;
+}

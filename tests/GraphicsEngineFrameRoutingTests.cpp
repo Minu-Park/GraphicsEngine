@@ -77,6 +77,9 @@
 #include <QtTest/QtTest>
 
 #include <atomic>
+#include <functional>
+#include <map>
+#include <optional>
 #include <array>
 #include <chrono>
 #include <string>
@@ -89,11 +92,204 @@
 
 namespace
 {
-void drainTargetReceipts()
+/**
+ * Event-based submit/observe fixture. Producers submit through the single `setFrame()` ingress and
+ * never wait for paint: a test observes tagged terminal events or exact presentation targets, and
+ * pumps the event loop (`QTRY_*`, `QTest::qWait`) instead of blocking a producer.
+ */
+enum class Lane
 {
-    QEventLoop loop;
-    QTimer::singleShot(500, &loop, &QEventLoop::quit);
-    loop.exec();
+    /** The viewer's configured lane (LatestOnly by default). */
+    Configured,
+    /** Non-coalescing lane through an active stepped route of the source. */
+    Ordered
+};
+
+/** Fixture payload: one frame, the logical source it targets and optional observation hooks. */
+struct FrameInput
+{
+    GraphicsFrame payload;
+    std::string sourceId;
+    std::optional<GraphicsPresentationRouteToken> routeToken;
+    std::uint64_t frameSequence = 0;
+    /** Runs on the GUI thread for an applied frame or a hidden-view skip. */
+    std::function<void()> onAppliedOrSkippedHidden;
+    /** Runs on the GUI thread only for an applied frame of a visible viewer. */
+    std::function<void()> onAppliedAndVisible;
+    /** Runs once with the ticket's terminal outcome (GUI thread, or the shutdown caller). */
+    std::function<void(GraphicsFrameOutcome)> onTerminal;
+
+    [[nodiscard]] bool isRouteCurrent() const noexcept
+    {
+        return !routeToken.has_value() || routeToken->isCurrent();
+    }
+};
+
+const GraphicsFrame& emptyFrame()
+{
+    static const GraphicsFrame frame;
+    return frame;
+}
+
+/** The active source's root, or an empty frame; the root outlives the temporary snapshot. */
+const GraphicsFrame& activeRoot(const GraphicsViewer& viewer)
+{
+    const auto snapshot = viewer.activeSourceSnapshot();
+    return snapshot && snapshot->root ? *snapshot->root : emptyFrame();
+}
+
+std::shared_ptr<const GraphicsFrame> activeRootShared(const GraphicsViewer& viewer)
+{
+    const auto snapshot = viewer.activeSourceSnapshot();
+    return snapshot && snapshot->root ? snapshot->root : std::make_shared<const GraphicsFrame>();
+}
+
+std::shared_ptr<const GraphicsFrame> rootOfSource(const GraphicsViewer& viewer, const QString& id)
+{
+    const auto binding = viewer.sourceBinding(id.trimmed().toStdString());
+    if (!binding.has_value()) return nullptr;
+    const auto snapshot = viewer.sourceSnapshot(*binding);
+    return snapshot ? snapshot->root : nullptr;
+}
+
+std::shared_ptr<const GraphicsFrame> activeRootOfSource(const GraphicsViewer& viewer, const QString& id)
+{
+    const auto snapshot = viewer.activeSourceSnapshot();
+    return snapshot && snapshot->descriptor.id == id.trimmed().toStdString() ? snapshot->root : nullptr;
+}
+
+QString activeResourceId(const GraphicsViewer& viewer)
+{
+    const auto key = viewer.activeFrameResource();
+    return key ? QString::fromStdString(key->resourceId) : QString();
+}
+
+/** Selects a resource by ID inside the active source first, then in descriptor order. */
+bool selectResourceById(GraphicsViewer& viewer, const QString& id)
+{
+    const std::string resourceId = id.toStdString();
+    const auto owns = [&resourceId](const GraphicsFrame& root)
+    {
+        const auto matches = [&resourceId](const auto& resource) { return resource.descriptor.id == resourceId; };
+        return std::any_of(root.images().begin(), root.images().end(), matches)
+            || std::any_of(root.ranges().begin(), root.ranges().end(), matches)
+            || std::any_of(root.pointClouds().begin(), root.pointClouds().end(), matches)
+            || std::any_of(root.surfaces().begin(), root.surfaces().end(), matches);
+    };
+    const GraphicsSceneSnapshot scene = viewer.sceneSnapshot();
+    if (scene.active.has_value())
+        for (const GraphicsSourceSnapshot& source : scene.sources)
+            if (source.revision.source == scene.active->source && owns(*source.root))
+                return viewer.setActiveFrameResource(GraphicsResourceKey{source.revision.source, resourceId});
+    for (const GraphicsSourceSnapshot& source : scene.sources)
+        if (owns(*source.root))
+            return viewer.setActiveFrameResource(GraphicsResourceKey{source.revision.source, resourceId});
+    return false;
+}
+
+bool setFrameForSource(GraphicsViewer& viewer, const QString& id, const QString& /*title*/, const GraphicsFrame& frame)
+{
+    const auto binding = viewer.sourceBinding(id.trimmed().toStdString());
+    if (!binding.has_value() || id.trimmed().isEmpty()) return false;
+    GraphicsSubmitOptions options;
+    options.source = *binding;
+    return viewer.setFrame(frame, std::move(options)).admitted();
+}
+
+/** Completes once the active committed resource is painted or rendered (waits for a derived build first). */
+void whenActivePresented(GraphicsViewer& viewer, std::function<void()> done)
+{
+    const QPointer<GraphicsViewer> guard(&viewer);
+    if (!guard->isVisible()) { done(); return; }
+#ifdef GRAPHICSENGINE_TESTING
+    if (guard->derivedBuildInFlightForTest())
+    {
+        QTimer::singleShot(1, guard.data(), [guard, done = std::move(done)]() mutable
+        {
+            if (!guard) { done(); return; }
+            whenActivePresented(*guard, std::move(done));
+        });
+        return;
+    }
+#endif
+    const auto snapshot = guard->activeSourceSnapshot();
+    const auto key = guard->activeFrameResource();
+    if (!snapshot || !key) { done(); return; }
+    const auto target = guard->presentationTarget(snapshot->revision, *key);
+    if (!target) { done(); return; }
+    (void)guard->observePresentation(snapshot->revision, *target, [done = std::move(done)](GraphicsRenderResult) { done(); });
+}
+
+/** Queues a clear on the GUI thread, as a host posts its generation-fenced control intent. */
+void postClear(GraphicsViewer& viewer)
+{
+    QMetaObject::invokeMethod(&viewer, [&viewer]() { viewer.clearData(); }, Qt::QueuedConnection);
+}
+
+std::shared_ptr<GraphicsPresentationRouteState> fixtureRouteState(const GraphicsViewer& viewer)
+{
+    static std::mutex mutex;
+    static std::map<const GraphicsViewer*, std::shared_ptr<GraphicsPresentationRouteState>> states;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto& state = states[&viewer];
+    if (!state)
+    {
+        state = std::make_shared<GraphicsPresentationRouteState>();
+        (void)state->advanceGeneration();
+    }
+    return state;
+}
+
+/** A binding whose slot is not registered: the scheduler refuses it as an unregistered source. */
+GraphicsSourceBinding unregisteredBinding()
+{
+    return GraphicsSourceBinding{0xFFFFU, 1U};
+}
+
+/**
+ * Submits one fixture frame; the lane selects the queue the frame takes, never a wait.
+ *
+ * `Lane::Configured` models a producer: from the GUI thread the frame is handed to a short-lived
+ * producer thread so it enters through the queued worker path (wake, Live pairing, LatestOnly
+ * coalescing, hidden-view skip), exactly like a host sink. A GUI-thread `setFrame()` applies before
+ * return and has its own coverage (`guiSetFrame*`). The hand-off is limited to a LatestOnly
+ * configuration, whose admission never waits for a FIFO credit.
+ */
+bool submitFrame(GraphicsViewer& viewer, FrameInput&& frame, const Lane policy)
+{
+    if (policy == Lane::Configured && QThread::currentThread() == viewer.thread()
+        && viewer.presentationConfigState().requested.policy == GraphicsDisplayQueuePolicy::LatestOnly)
+    {
+        bool admitted = false;
+        std::thread producer([&]() { admitted = submitFrame(viewer, std::move(frame), policy); });
+        producer.join();
+        return admitted;
+    }
+    GraphicsSubmitOptions options;
+    const auto binding = viewer.sourceBinding(frame.sourceId);
+    // An unknown name is refused as an unregistered source, exactly like an unknown binding.
+    options.source = binding.has_value() ? *binding : unregisteredBinding();
+    options.routeToken = frame.routeToken;
+    if (policy != Lane::Configured && binding.has_value())
+    {
+        if (!options.routeToken.has_value())
+        {
+            const auto state = fixtureRouteState(viewer);
+            options.routeToken = GraphicsPresentationRouteToken{state, state->currentGeneration()};
+        }
+        viewer.setSteppedRoute(*binding, *options.routeToken, true);
+    }
+    const QPointer<GraphicsViewer> guard(&viewer);
+    options.onOutcome = [guard, applied = std::move(frame.onAppliedOrSkippedHidden), presented = std::move(frame.onAppliedAndVisible),
+                         terminal = std::move(frame.onTerminal)](const GraphicsFrameEvent& event)
+    {
+        if (event.outcome == GraphicsFrameOutcome::Applied && guard && guard->isVisible() && presented) presented();
+        if ((event.outcome == GraphicsFrameOutcome::Applied || event.outcome == GraphicsFrameOutcome::SkippedHidden)
+            && applied)
+            applied();
+        if (terminal) terminal(event.outcome);
+    };
+    return viewer.setFrame(std::move(frame.payload), std::move(options)).admitted();
 }
 
 std::mutex dropLogMutex;
@@ -285,18 +481,18 @@ GraphicsFrame frameForMask(const int mask)
     });
 }
 
-GraphicsPresentationFrame presentationFor(
+FrameInput presentationFor(
     const std::uint64_t index,
-    std::function<void()> onApplied = {},
+    std::function<void()> onAppliedOrSkippedHidden = {},
     std::string sourceId = {})
 {
-    GraphicsPresentationFrame presentation;
+    FrameInput presentation;
     presentation.payload = buildFrame([&](GraphicsFrameBuilder& builder) {
         builder.revise(frameForMask(1));
         builder.content().metadata.frameIndex = index;
     });
     presentation.sourceId = std::move(sourceId);
-    presentation.onApplied = std::move(onApplied);
+    presentation.onAppliedOrSkippedHidden = std::move(onAppliedOrSkippedHidden);
     return presentation;
 }
 
@@ -1330,6 +1526,16 @@ private slots:
         QCOMPARE(engine.pointCloudRenderOptions().pointSize, 4.0);
     }
 
+    /** Page ID of one resource of one source (empty ID: implicit source; empty resource: its first page). */
+    static QString pageOf(const GraphicsViewer& viewer, const QString& sourceId, const QString& resourceId = {})
+    {
+        const auto binding = viewer.sourceBinding(sourceId.toStdString());
+        if (!binding.has_value() || binding->slot >= viewer.m_slots.size()) return {};
+        const auto& slot = viewer.m_slots[binding->slot];
+        if (resourceId.isEmpty()) return slot.pages.empty() ? QString() : slot.pages.front().pageId;
+        return viewer.pageIdOf(slot, QStringView(resourceId));
+    }
+
     void generalFileLoadPreservesImageAndDepthRouting()
     {
         QTemporaryDir directory;
@@ -1337,17 +1543,18 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         std::shared_ptr<const GraphicsFrame> imported;
         connect(&engine, &GraphicsViewer::fileFrameDisplayed, &engine,
-                [&imported](std::shared_ptr<const GraphicsFrame> frame) { imported = std::move(frame); });
+                [&imported](const GraphicsSceneSnapshot& scene)
+                { if (!scene.sources.empty()) imported = scene.sources.front().root; });
         QImage image(2, 1, QImage::Format_RGB888);
         image.fill(Qt::red);
         const QString imagePath = directory.filePath(QStringLiteral("color.PNG"));
         QVERIFY(image.save(imagePath, "PNG"));
         engine.loadFile(imagePath);
-        QTRY_COMPARE(engine.currentFrame().images().size(), std::size_t(1));
+        QTRY_COMPARE(activeRoot(engine).images().size(), std::size_t(1));
         QVERIFY(imported);
         QCOMPARE(imported->images().front().payload.data()[0], std::uint8_t(255));
-        QVERIFY(engine.currentFrame().ranges().empty());
-        const auto& pixels = engine.currentFrame().images().front().payload;
+        QVERIFY(activeRoot(engine).ranges().empty());
+        const auto& pixels = activeRoot(engine).images().front().payload;
         QVERIFY(pixels.pixelFormat == GraphicsImagePixelFormat::RGB24
                 || pixels.pixelFormat == GraphicsImagePixelFormat::RGBA32);
         QCOMPARE(pixels.width, 2);
@@ -1364,13 +1571,13 @@ private slots:
             QCOMPARE(file.write(bytes), qint64(bytes.size()));
             file.close();
             engine.loadFile(path);
-            QTRY_COMPARE(engine.currentFrame().ranges().size(), std::size_t(1));
-            QVERIFY(engine.currentFrame().images().empty());
-            QCOMPARE(toVector(engine.currentFrame().ranges().front().payload.zValues), (std::vector<float>{7, 1024}));
+            QTRY_COMPARE(activeRoot(engine).ranges().size(), std::size_t(1));
+            QVERIFY(activeRoot(engine).images().empty());
+            QCOMPARE(toVector(activeRoot(engine).ranges().front().payload.zValues), (std::vector<float>{7, 1024}));
         }
-        const auto retained = engine.currentFrameSnapshot();
+        const auto retained = activeRootShared(engine);
         engine.loadFile(directory.filePath(QStringLiteral("unsupported.ppm")));
-        QCOMPARE(engine.currentFrameSnapshot(), retained);
+        QCOMPARE(activeRootShared(engine), retained);
     }
 
     void sourceGridTransformCoversUniformExplicitAndDegenerateGrids_data()
@@ -1515,8 +1722,8 @@ private slots:
         {
             GraphicsViewer engine(GraphicsFrameContext::local());
             engine.loadFile(path);
-            QTRY_VERIFY(engine.currentFrame().isValid());
-            QVERIFY(engine.currentFrame().metadata().loadedFromFile);
+            QTRY_VERIFY(activeRoot(engine).isValid());
+            QVERIFY(activeRoot(engine).metadata().loadedFromFile);
             const auto twoDimensionalMode = path == png
                 ? GraphicsDisplayMode::Image2D : GraphicsDisplayMode::Range2D;
             engine.setDisplayMode(twoDimensionalMode);
@@ -1558,16 +1765,16 @@ private slots:
             // check self-referential, and gating the projection call to Surface3D
             // still passed because the previously applied transform persisted.
             GraphicsScreenProjection::Transform expectedProjection;
-            if (!engine.currentFrame().ranges().empty())
+            if (!activeRoot(engine).ranges().empty())
             {
                 expectedProjection = GraphicsScreenProjection::sourceGridTransform(
-                    engine.currentFrame().ranges().front().payload);
+                    activeRoot(engine).ranges().front().payload);
             }
             else
             {
                 // A scalar-image surface has no grid resource of its own; its rows
                 // are image rows and must be mirrored to run downward on screen.
-                QVERIFY(!engine.currentFrame().images().empty());
+                QVERIFY(!activeRoot(engine).images().empty());
                 expectedProjection = {0.0, true};
             }
             const auto verifyParity = [&](const char* stage) {
@@ -1665,7 +1872,7 @@ private slots:
         {
             GraphicsViewer engine(GraphicsFrameContext::local());
             engine.loadFile(path);
-            QTRY_VERIFY(engine.currentFrame().isValid());
+            QTRY_VERIFY(activeRoot(engine).isValid());
             // No 2D mode and no Surface3D pass: point cloud is the first 3D view.
             engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
             QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
@@ -1675,7 +1882,7 @@ private slots:
             QTRY_VERIFY(view->currentPolyData());
 
             const auto expected = GraphicsScreenProjection::sourceGridTransform(
-                engine.currentFrame().ranges().front().payload);
+                activeRoot(engine).ranges().front().payload);
             QVERIFY2(view->screenProjection().reflected == expected.reflected
                      && std::abs(view->screenProjection().rotationDegrees - expected.rotationDegrees) < 1.0e-9,
                      qPrintable(QStringLiteral("%1: point cloud opened with rotation=%2 reflected=%3, expected %4/%5")
@@ -1706,8 +1913,8 @@ private slots:
 
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.loadFile(vti);
-        QTRY_VERIFY(engine.currentFrame().isValid());
-        QVERIFY(engine.currentFrame().metadata().loadedFromFile);
+        QTRY_VERIFY(activeRoot(engine).isValid());
+        QVERIFY(activeRoot(engine).metadata().loadedFromFile);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* view = engine.findChild<VtkViewWidget*>();
         QVERIFY(view);
@@ -1895,11 +2102,11 @@ private slots:
         builder.content().metadata.loadedFromFile = true;
         GraphicsFrame frame = std::move(builder).publish().value();
         GraphicsViewer engine(GraphicsFrameContext::local()); engine.setFrame(std::move(frame));
-        QVERIFY(engine.setActiveFrameResource("mesh"));
+        QVERIFY(selectResourceById(engine, "mesh"));
         auto* view = engine.findChild<VtkViewWidget*>(); QVERIFY(view);
         QTRY_VERIFY(view->currentPolyData());
         const auto surfaceProjection = view->screenProjection();
-        QVERIFY(engine.setActiveFrameResource("cloud"));
+        QVERIFY(selectResourceById(engine, "cloud"));
         QTRY_VERIFY(view->currentPolyData());
         const auto cloudProjection = view->screenProjection();
         const auto expectedSurface = GraphicsScreenProjection::sourceGridTransform(second);
@@ -2003,8 +2210,8 @@ private slots:
 
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.loadFile(gfd);
-        QTRY_VERIFY(engine.currentFrame().isValid());
-        QCOMPARE(engine.currentFrame().ranges().front().initialView.has_value(), hasHint);
+        QTRY_VERIFY(activeRoot(engine).isValid());
+        QCOMPARE(activeRoot(engine).ranges().front().initialView.has_value(), hasHint);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(!engine.derivedBuildInFlight());
         auto* view = engine.findChild<VtkViewWidget*>();
@@ -2257,14 +2464,14 @@ private slots:
         };
 
         choose(imageFile);
-        QTRY_VERIFY(engine.currentFrame().hasImage());
+        QTRY_VERIFY(activeRoot(engine).hasImage());
         QCOMPARE(offered.count(), 0);
         choose(organized);
-        QTRY_VERIFY(engine.currentFrame().hasRangeFrame());
+        QTRY_VERIFY(activeRoot(engine).hasRangeFrame());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
         QCOMPARE(offered.count(), 0);
         engine.loadFile(geometry);
-        QTRY_VERIFY(engine.currentFrame().hasPointCloud() && !engine.currentFrame().hasRangeFrame());
+        QTRY_VERIFY(activeRoot(engine).hasPointCloud() && !activeRoot(engine).hasRangeFrame());
         QCOMPARE(offered.count(), 0);
         choose(geometry);
         QTRY_COMPARE(offered.count(), 1);
@@ -2286,12 +2493,13 @@ private slots:
         releaseWorker->release();
         QTRY_VERIFY(pending.isFinished());
         QCOMPARE(pending.result().error, GraphicsRangeProjectionError::SourceChanged);
-        QVERIFY(!engine.currentFrame().hasRangeFrame());
+        QVERIFY(!activeRoot(engine).hasRangeFrame());
 
         int fileFrames = 0;
         std::shared_ptr<const GraphicsFrame> fileRoot;
         connect(&engine, &GraphicsViewer::fileFrameDisplayed, &engine,
-                [&](std::shared_ptr<const GraphicsFrame> root) { ++fileFrames; fileRoot = std::move(root); });
+                [&](const GraphicsSceneSnapshot& scene)
+                { ++fileFrames; if (!scene.sources.empty()) fileRoot = scene.sources.front().root; });
         engine.loadFile(geometry);
         QTRY_COMPARE(fileFrames, 1);
         QVERIFY(fileRoot && !fileRoot->hasRangeFrame());
@@ -2302,7 +2510,7 @@ private slots:
         GraphicsRangeProjectionError reentrantError = GraphicsRangeProjectionError::None;
         bool reentrantReady = false;
         const auto reentrant = connect(&engine, &GraphicsViewer::fileFrameDisplayed, &engine,
-            [&](std::shared_ptr<const GraphicsFrame>) {
+            [&](const GraphicsSceneSnapshot&) {
                 ++reentrantAttempts;
                 auto refusal = engine.projectRange(settings);
                 reentrantReady = refusal.isFinished();
@@ -2326,7 +2534,7 @@ private slots:
         QCOMPARE(fileProjection.result().error, GraphicsRangeProjectionError::None);
         QCOMPARE(fileFrames, 2);
         QVERIFY(fileRoot->hasRangeFrame());
-        QCOMPARE(fileRoot.get(), engine.currentFrameSnapshot().get());
+        QCOMPARE(fileRoot.get(), activeRootShared(engine).get());
         engine.setFrame(unrelated);
         auto otherProjection = engine.projectRange(settings);
         QTRY_VERIFY(otherProjection.isFinished());
@@ -2355,7 +2563,7 @@ private slots:
 
         auto destroyedViewer = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
         destroyedViewer->loadFile(geometry);
-        QTRY_VERIFY(destroyedViewer->currentFrame().hasPointCloud());
+        QTRY_VERIFY(activeRoot(*destroyedViewer).hasPointCloud());
         auto destructionStarted = std::make_shared<QSemaphore>();
         auto destructionRelease = std::make_shared<QSemaphore>();
         auto destructionExited = std::make_shared<QSemaphore>();
@@ -2392,16 +2600,16 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         QSignalSpy modes(&engine, &GraphicsViewer::displayModeChanged);
         engine.loadFile(path);
-        QTRY_VERIFY(engine.currentFrame().hasSurfaceMesh());
+        QTRY_VERIFY(activeRoot(engine).hasSurfaceMesh());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
         QCOMPARE(modes.size(), 1);
-        QVERIFY(engine.currentFrame().hasRangeFrame());
-        QCOMPARE(engine.currentFrame().firstRange()->payload.zValues[3], 4.0F);
+        QVERIFY(activeRoot(engine).hasRangeFrame());
+        QCOMPARE(activeRoot(engine).firstRange()->payload.zValues[3], 4.0F);
 
         engine.setDisplayMode(GraphicsDisplayMode::Range2D);
         modes.clear();
         engine.loadFile(path);
-        QTRY_VERIFY(engine.currentFrame().hasSurfaceMesh());
+        QTRY_VERIFY(activeRoot(engine).hasSurfaceMesh());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
         QVERIFY(modes.isEmpty());
     }
@@ -2445,17 +2653,15 @@ private slots:
         QImage pixels(2, 2, QImage::Format_Grayscale8);
         pixels.fill(42);
         engine.setFrame(singleImageFrame("image.clear", pixels));
-        QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.clear"));
+        QCOMPARE(activeResourceId(engine), QStringLiteral("image.clear"));
         engine.clearData();
-        QVERIFY(engine.activeFrameResource().isEmpty());
+        QVERIFY(activeResourceId(engine).isEmpty());
         QVERIFY(engine.viewState().activeResourceId.empty());
     }
-    void guiOrderedWaitsForStrictPaint_data();
-    void guiOrderedWaitsForStrictPaint();
     void deferredGuiOrderedCancelsSafely_data();
     void deferredGuiOrderedCancelsSafely();
     void liveAdaptivePresentationKeepsUiResponsive();
-    void livePresentationCancellationAndStrictCompletion();
+    void livePresentationCancellationAndExactCompletion();
     void destructionDuringLiveAnalysisReleasesRetention();
     void livePresentationKeepsNamedSourcesIndependent();
     void livePresentationKeepsMixedSourcesIndependent();
@@ -2478,7 +2684,7 @@ private slots:
     void selectsSurfaceModeForSurfaceOnlyFrame();
     void frameReplacementClearsMissingPayloads();
     void preservesAllFrameAssets();
-    void selectsStrictResourceCohorts();
+    void selectsExactResourceCohorts();
     void excludesResourcesFromOtherGroups();
     void preservesResourceLocalViewsInSaveSnapshot();
     void reusesSourceBackendsAcrossFrameRevisions();
@@ -2502,8 +2708,6 @@ private slots:
     void derivedRangeBuildsOffGuiThread_data();
     void derivedRangeBuildsOffGuiThread();
     void derivedPointCloudUsesRangeViewHint();
-    void strictPresentationWaitsForDerivedGeometry_data();
-    void strictPresentationWaitsForDerivedGeometry();
     void derivedRangeBuildSurvivesClearAndDestruction_data();
     void derivedRangeBuildSurvivesClearAndDestruction();
     void rejectsStandaloneMeshAnalysis();
@@ -2529,11 +2733,10 @@ private slots:
     void presentationStatsAccountForEveryOutcome();
     void paintedFramesCountOncePerPresentedRevision();
     void reparentPreservesCurrentFrame();
-    void fileLoadBypassesIngressAccounting();
+    void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
     void sourceReregistrationCancelsQueuedFrame();
     void sourceResetReleasesRetainedCredit();
-    void shutdownCancelsQueuedStrict();
     void ungroupedMixedSourcesKeepEmptyGroups();
     void callbackSubmitsAnotherFrame();
     void callbackSeesCommittedAccounting();
@@ -2542,9 +2745,7 @@ private slots:
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
     void orderedWorkerBlocksAtConfiguredCapacity();
-    void strictWorkerSharesFifoSlot();
-    void strictHiddenCompletesTrue();
-    void strictPausesLatestApplyButNotAdmission();
+    void pausedLiveCommitDefersLatestApplyButNotAdmission();
     void latestCoalescesPerSourceKeepsOrder();
     void routeInvalidationReleasesBlockedWorker();
     void shutdownReleasesBlockedWorker();
@@ -2553,9 +2754,6 @@ private slots:
     void guiSetFrameNeverBlocks();
     void guiSetFrameRejectedWhilePausedFull();
     void guiSetFrameAppliesPastWaitingWorkerTicket();
-    void guiSetFrameWaitsBehindQueuedStrict();
-    void guiSetFrameWaitsBehindNonHeadStrict();
-    void workerSetFrameIsNotStrict();
     void setFrameWorkerOrderedTicketWait();
     void setFrameUsesConfiguredPolicy();
     void displayOptionsCarryPresentationConfig();
@@ -2564,7 +2762,6 @@ private slots:
     void hiddenViewAdmitsAndSkips();
     void setFrameCallFormsCompile();
     void orderedAndLatestAlternateWakes();
-    void onAppliedRunsAfterPrimaryApply();
     void primaryChangesForNamedSourceAndSelection();
     void monitorPacingCanFlushAndResumeWithoutChangingIngress();
     void presentationDiagnosticsRefreshWhileSettingsAreVisible();
@@ -2642,18 +2839,18 @@ void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPaire
         observations.push_back({binding.plot->analysisData().statistics.front().mean,
             binding.displayedGeneration, engine.measurementGeneration(binding.sourceId)});
     };
-    GraphicsPresentationFrame input;
+    FrameInput input;
     input.payload = frame(99);
     if (largeCallback)
     {
-        input.onApplied = [observe, padding = std::array<std::uint64_t, 8>{}]
+        input.onAppliedOrSkippedHidden = [observe, padding = std::array<std::uint64_t, 8>{}]
         {
             Q_UNUSED(padding);
             observe();
         };
     }
-    else input.onApplied = observe;
-    QVERIFY(engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly));
+    else input.onAppliedOrSkippedHidden = observe;
+    QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
     QTRY_VERIFY(!observations.empty() && !engine.m_livePresentationWork);
     QCOMPARE(observations.size(), std::size_t(1));
     QCOMPARE(observations.front().mean, 99.0);
@@ -2713,25 +2910,25 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     engine.setDiagnosticsEnabled(true);
     const auto submit = [&](int index, int value)
     {
-        GraphicsPresentationFrame input;
+        FrameInput input;
         input.payload = buildFrame([&](GraphicsFrameBuilder& builder) {
             builder.revise(frame(value));
             builder.content().metadata.frameIndex = index;
         });
-        input.onApplied = [&engine, value]()
+        input.onAppliedOrSkippedHidden = [&engine, value]()
         {
             for (const auto& binding : engine.m_liveAnalysisBindings)
                 if (binding.live && binding.plot)
                     QCOMPARE(binding.plot->analysisData().statistics.front().mean, double(value));
         };
-        return engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly);
+        return submitFrame(engine, std::move(input), Lane::Configured);
     };
 
     // A burst never calculates inside setFrame, and does not retain a frame queue.
     for (int index = 0; index < 100; ++index) QVERIFY(submit(index, index));
     QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(0));
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
-    QTRY_COMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(99));
+    QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(99));
     QTRY_VERIFY(!engine.m_livePresentationWork);
     QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3));
     engine.setDiagnosticsEnabled(false);
@@ -2764,7 +2961,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
         }
         QTest::qWait(1);
     }
-    QTRY_COMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(999));
+    QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(999));
     QTRY_VERIFY(!engine.m_livePresentationWork);
     const auto durationMs = elapsed.elapsed();
     heartbeat.stop();
@@ -2783,7 +2980,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     for (int index = 0; index < 3; ++index)
     {
         const auto& binding = engine.m_liveAnalysisBindings[index];
-        QCOMPARE(binding.displayedGeneration, engine.measurementGeneration(QStringLiteral("image")));
+        QCOMPARE(binding.displayedGeneration, engine.measurementGeneration(pageOf(engine, {}, QStringLiteral("image"))));
         if (binding.plot) QCOMPARE(binding.plot->analysisData().statistics.front().mean, 199.0);
     }
     auto* table = engine.findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
@@ -2858,9 +3055,9 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     const auto submit = [&](GraphicsFrame root)
     {
         const double value = root.metadata().frameIndex;
-        GraphicsPresentationFrame input;
+        FrameInput input;
         input.payload = std::move(root);
-        input.onApplied = [&engine, value]()
+        input.onAppliedOrSkippedHidden = [&engine, value]()
         {
             for (const auto& binding : engine.m_liveAnalysisBindings)
             {
@@ -2868,10 +3065,10 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
                 if (binding.plot) QCOMPARE(binding.plot->analysisData().statistics.front().mean, value);
             }
         };
-        return engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly);
+        return submitFrame(engine, std::move(input), Lane::Configured);
     };
     QVERIFY(submit(frame(128, 11)));
-    QTRY_COMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(11));
+    QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(11));
     QTRY_VERIFY(!engine.m_livePresentationWork);
     const auto smallCost = engine.m_livePresentationLastCostUs;
 
@@ -2892,7 +3089,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     });
     heartbeat.start();
     QVERIFY(submit(std::move(heavy)));
-    QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata().frameIndex, std::uint64_t(40), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(activeRoot(engine).metadata().frameIndex, std::uint64_t(40), 15000);
     QTRY_VERIFY(!engine.m_livePresentationWork);
     heartbeat.stop();
     const auto largeCost = engine.m_livePresentationLastCostUs;
@@ -2908,7 +3105,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     engine.setFrame(std::move(synchronous));
     const auto syncWallMs = sync.elapsed();
     QVERIFY(submit(frame(128, 42)));
-    QTRY_COMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(42));
+    QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(42));
     QTRY_VERIFY(!engine.m_livePresentationWork);
     QVERIFY(engine.m_livePresentationDelayMs < largeSlack);
     qInfo() << "Adaptive workload smallCostUs" << smallCost << "largeCostUs" << largeCost
@@ -2917,7 +3114,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
             << "synchronousGuiWallMs" << syncWallMs;
 }
 
-void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompletion()
+void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactCompletion()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 600);
@@ -2937,7 +3134,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
     auto incoming = [&]()
     {
         pixels.fill(99);
-        GraphicsPresentationFrame input;
+        FrameInput input;
         input.payload = singleImageFrame("image", pixels, {}, {}, 99U);
         return input;
     };
@@ -2946,21 +3143,25 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
     std::atomic<bool> done{false}, accepted{false};
     bool pairObserved = false;
     auto input = incoming();
-    input.onApplied = [&]()
+    input.onAppliedOrSkippedHidden = [&]()
     {
         pairObserved = plot->analysisData().statistics.front().mean == 99.0;
         QVERIFY(!done.load());
     };
     std::thread producer([&]()
     {
-        accepted = engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::Strict);
-        done = true;
+        input.onTerminal = [&](GraphicsFrameOutcome outcome)
+        {
+            accepted = outcome == GraphicsFrameOutcome::Applied;
+            done = true;
+        };
+        (void)submitFrame(engine, std::move(input), Lane::Ordered);
     });
     auto join = qScopeGuard([&] { engine.beginPresentationShutdown(); producer.join(); });
-    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     QVERIFY(!done.load());
     QCOMPARE(plot->analysisData().statistics.front().mean, 10.0);
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(0));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(0));
     auto edited = engine.m_liveAnalysisBindings.front().request;
     edited.histogramBinMode = HistogramBinMode::FixedCount;
     edited.bins = 16;
@@ -2968,22 +3169,25 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
     QTRY_VERIFY(pairObserved);
     QTRY_VERIFY(done.load());
     QVERIFY(accepted.load());
-    QVERIFY(!engine.m_livePresentationWork);
+    // Design (P6 run 2, terminal event and exact-target pacing): `Applied` is reported at the commit,
+    // and the Live pairing then waits for the exact target receipt of that commit before it ends. The
+    // removed Strict waiter used to hold the producer until the paint, which this assertion relied on.
+    QTRY_VERIFY(!engine.m_livePresentationWork);
     QVERIFY(engine.m_livePresentationDelayMs >= 30);
     QCOMPARE(plot->analysisData().series.front().y.size(), 16);
 
     // A clear during calculation cannot restore the old source or publish its result.
     blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
-    QVERIFY(engine.submitPresentation(incoming(), GraphicsPresentationPolicy::LatestOnly));
-    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QVERIFY(submitFrame(engine, incoming(), Lane::Configured));
+    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     const auto displayed = engine.m_liveAnalysisBindings.front().displayedGeneration;
     engine.clearData();
     QTRY_VERIFY(!engine.m_livePresentationWork);
-    QVERIFY(!engine.currentFrame().isValid());
+    QVERIFY(!activeRoot(engine).isValid());
     QCOMPARE(engine.m_liveAnalysisBindings.front().displayedGeneration, displayed);
     QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(1));
 
-    // Destruction releases Strict callers and joins the owned worker without GUI callbacks.
+    // Destruction cancels the claimed ticket (one Cancelled terminal event) and joins the owned worker without GUI callbacks.
     pixels.fill(10);
     auto* closing = new GraphicsViewer(GraphicsFrameContext::local());
     closing->show();
@@ -2995,15 +3199,20 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
     std::atomic<bool> closingDone{false}, closingAccepted{true};
     std::thread closingProducer([&]()
     {
-        closingAccepted = closing->submitPresentation(incoming(), GraphicsPresentationPolicy::Strict);
-        closingDone = true;
+        auto frame = incoming();
+        frame.onTerminal = [&](GraphicsFrameOutcome outcome)
+        {
+            closingAccepted = outcome == GraphicsFrameOutcome::Applied;
+            closingDone = true;
+        };
+        (void)submitFrame(*closing, std::move(frame), Lane::Ordered);
     });
     auto closingJoin = qScopeGuard([&]()
     {
         if (closing) { closing->beginPresentationShutdown(); delete closing; }
         closingProducer.join();
     });
-    QTRY_VERIFY(closing->m_livePresentationWork.has_value());
+    QTRY_VERIFY(closing->m_livePresentationWork != nullptr);
     delete closing;
     closing = nullptr;
     QTRY_VERIFY(closingDone.load());
@@ -3033,13 +3242,13 @@ void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesReten
     // while startLivePresentation still owns an analysis retention.
     engine->m_liveAnalysisPool.setMaxThreadCount(1);
     auto blocker = QtConcurrent::run(&engine->m_liveAnalysisPool, [] { QThread::msleep(300); });
-    GraphicsPresentationFrame input;
+    FrameInput input;
     input.payload = buildFrame([&](GraphicsFrameBuilder& builder) {
         builder.revise(root);
         builder.content().metadata.frameIndex = 1U;
     });
-    QVERIFY(engine->submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly));
-    QTRY_VERIFY(engine->m_livePresentationWork.has_value());
+    QVERIFY(submitFrame(*engine, std::move(input), Lane::Configured));
+    QTRY_VERIFY(engine->m_livePresentationWork != nullptr);
 
     // The ledger destructor assertion and scheduler teardown must not fire
     // with the retention left behind; the process aborts here if they do.
@@ -3059,14 +3268,16 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
         pixels.fill(value);
         return singleImageFrame("image", pixels);
     };
-    QVERIFY(engine.setSourceFrame("a", "A", frame(10)));
-    QVERIFY(engine.setSourceFrame("b", "B", frame(20)));
+    QVERIFY(setFrameForSource(engine, "a", "A", frame(10)));
+    QVERIFY(setFrameForSource(engine, "b", "B", frame(20)));
     for (const auto source : {QStringLiteral("a"), QStringLiteral("b")})
     {
-        QVERIFY(engine.setActive2DSource(source));
+        const QString page = pageOf(engine, source);
+        QVERIFY(!page.isEmpty());
+        QVERIFY(engine.setActive2DSource(page));
         AnalysisRequest request;
         request.mode = AnalysisMode::Histogram;
-        request.region.sourceId = source;
+        request.region.sourceId = page;
         request.region.shape = AnalysisRegionShape::Rectangle;
         request.region.width = request.region.height = 32;
         request.region.center = QPointF(15.5, 15.5);
@@ -3079,20 +3290,20 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
     QStringList order;
     const auto submit = [&](const char* source, int value)
     {
-        GraphicsPresentationFrame input;
+        FrameInput input;
         input.sourceId = source;
         input.payload = frame(value);
-        input.onApplied = [&, source = QString::fromUtf8(source), value]()
+        input.onAppliedOrSkippedHidden = [&, source = QString::fromUtf8(source), value]()
         {
             order.push_back(source + QString::number(value));
             for (const auto& binding : engine.m_liveAnalysisBindings)
-                if (binding.sourceId == source)
+                if (binding.sourceId == pageOf(engine, source))
                     QCOMPARE(binding.plot->analysisData().statistics.front().mean, double(value));
         };
-        return engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly);
+        return submitFrame(engine, std::move(input), Lane::Configured);
     };
     QVERIFY(submit("a", 11));
-    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     QVERIFY(submit("b", 22));
     QVERIFY(submit("a", 33));
     QVERIFY(submit("a", 44));
@@ -3102,7 +3313,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
     QCOMPARE(order, QStringList({"a11", "b22", "a44"}));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1));
     for (const auto& binding : engine.m_liveAnalysisBindings)
-        QCOMPARE(binding.plot->analysisData().statistics.front().mean, binding.sourceId == "a" ? 44.0 : 22.0);
+        QCOMPARE(binding.plot->analysisData().statistics.front().mean, binding.sourceId == pageOf(engine, "a") ? 44.0 : 22.0);
 
     blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
     std::atomic<bool> orderedDone{false};
@@ -3110,16 +3321,16 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
     {
         for (const int value : {55, 77})
         {
-            GraphicsPresentationFrame input;
+            FrameInput input;
             input.sourceId = "a";
             input.payload = frame(value);
-            input.onApplied = [&, value]() { order.push_back(QStringLiteral("a") + QString::number(value)); };
-            if (!engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::Ordered)) return;
+            input.onAppliedOrSkippedHidden = [&, value]() { order.push_back(QStringLiteral("a") + QString::number(value)); };
+            if (!submitFrame(engine, std::move(input), Lane::Ordered)) return;
         }
         orderedDone = true;
     });
     auto orderedJoin = qScopeGuard([&] { engine.beginPresentationShutdown(); orderedProducer.join(); });
-    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     QTRY_VERIFY(orderedDone.load()); // The Ordered slot is occupied while the worker runs.
     QVERIFY(submit("b", 66));
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(2));
@@ -3143,10 +3354,11 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndepende
         builder.revise(image(20));
         builder.addRange("range", makeRange(builder));
     });
-    QVERIFY(engine.setSourceFrame("a", "A", image(10)));
-    QVERIFY(engine.setSourceFrame("b", "B", mixed));
-    const QString a = QStringLiteral("source.1:a/image");
-    const QString b = QStringLiteral("source.1:b/image");
+    QVERIFY(setFrameForSource(engine, "a", "A", image(10)));
+    QVERIFY(setFrameForSource(engine, "b", "B", mixed));
+    const QString a = pageOf(engine, "a", QStringLiteral("image"));
+    const QString b = pageOf(engine, "b", QStringLiteral("image"));
+    QVERIFY(!a.isEmpty() && !b.isEmpty() && a != b);
     for (const auto& source : {a, b}) {
         QVERIFY(engine.setActive2DSource(source));
         AnalysisRequest request;
@@ -3161,19 +3373,19 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndepende
     for (auto& binding : engine.m_liveAnalysisBindings)
         engine.handleLivePlotModeRequested(binding.plot, true);
     const auto retainedGeneration = engine.measurementGeneration(b);
-    GraphicsPresentationFrame input;
+    FrameInput input;
     input.sourceId = "a";
     input.payload = image(33);
-    const auto jobs = engine.liveCalculationsForFrame(input, input.payload);
+    const auto jobs = engine.liveCalculationsForFrame(*engine.sourceBinding("a"), input.payload);
     QCOMPARE(jobs.size(), 1);
     QCOMPARE(jobs.front().request.region.sourceId, a);
     for (auto& binding : engine.m_liveAnalysisBindings)
         if (binding.sourceId == b) binding.refreshPending = true;
     bool applied = false;
-    input.onApplied = [&] { applied = true; };
+    input.onAppliedOrSkippedHidden = [&] { applied = true; };
     auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
-    QVERIFY(engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly));
-    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
+    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     QVERIFY(!applied);
     QTRY_VERIFY(applied);
     QTRY_VERIFY(!engine.m_livePresentationWork);
@@ -3228,11 +3440,11 @@ void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSetting
     QVERIFY(table != nullptr);
     auto* input = table->item(0, 1);
     auto* applied = table->item(2, 1);
-    GraphicsPresentationFrame frame;
+    FrameInput frame;
     QImage pixels(4, 4, QImage::Format_Grayscale8);
     pixels.fill(17);
     frame.payload = singleImageFrame("image", pixels);
-    QVERIFY(engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered));
+    QVERIFY(submitFrame(engine, std::move(frame), Lane::Ordered));
     QTRY_COMPARE(input->text(), QStringLiteral("1"));
     QCOMPARE(applied->text(), QStringLiteral("1"));
     const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
@@ -3329,8 +3541,8 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
     pixels.fill(Qt::cyan);
     const GraphicsFrame frame = singleImageFrame("image", pixels);
     QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
-    QVERIFY(engine.setSourceFrame("a", "A", frame));
-    QVERIFY(engine.setSourceFrame("b", "B", frame));
+    QVERIFY(setFrameForSource(engine, "a", "A", frame));
+    QVERIFY(setFrameForSource(engine, "b", "B", frame));
     QApplication::processEvents();
     auto* sourceControls = engine.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
     QVERIFY(sourceControls);
@@ -3344,8 +3556,8 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
     QImage nextPixels(32, 32, QImage::Format_RGB888);
     nextPixels.fill(Qt::magenta);
     const GraphicsFrame nextFrame = singleImageFrame("image", nextPixels);
-    QVERIFY(engine.setSourceFrame("a", "A", nextFrame));
-    QVERIFY(engine.setSourceFrame("b", "B", nextFrame));
+    QVERIFY(setFrameForSource(engine, "a", "A", nextFrame));
+    QVERIFY(setFrameForSource(engine, "b", "B", nextFrame));
     QApplication::processEvents();
     QVERIFY(sourceControls->isHidden());
     QVERIFY(!sourceControls->isVisible());
@@ -3368,18 +3580,33 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
     auto* button = engine.findChild<QToolButton*>("EngineStatusModeButton");
     auto* label = engine.findChild<QLabel*>("EngineStatusMode");
     QVERIFY(button != nullptr && label != nullptr);
+    // This slot checks the mode logic, not the width sacrifice, so it needs a status bar wide enough for
+    // every status widget. Showing the sized viewer lays the status bar out; an unshown viewer keeps
+    // the 100 px default and would sacrifice the mode widgets by design.
+    engine.resize(900, 650);
+    engine.show();
     const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
-    if (!captureDir.isEmpty())
+    if (!captureDir.isEmpty()) QDir().mkpath(captureDir);
+    const auto checkModes = [&](const bool surface, const char* step)
     {
-        QDir().mkpath(captureDir);
-        engine.resize(900, 650);
-        engine.show();
-    }
-    const auto checkModes = [&](const bool surface)
-    {
+        const auto* statusBar = engine.findChild<QStatusBar*>();
+        const auto widthOf = [&engine](const char* name)
+        {
+            const auto* widget = engine.findChild<QWidget*>(QLatin1String(name));
+            return widget != nullptr ? widget->sizeHint().width() : -1;
+        };
+        const QString context = QStringLiteral("%1: statusBarWidth=%2 mode='%3' button=%4 label=%5 "
+                                               "view='%6' summary='%7' zoom='%8' pointer='%9' fps='%10' "
+                                               "hints(mode=%11 view=%12 summary=%13) anyImage=%14")
+            .arg(QLatin1String(step)).arg(statusBar ? statusBar->contentsRect().width() : -1)
+            .arg(label->text()).arg(!button->isHidden()).arg(!label->isHidden())
+            .arg(engine.colorViewText()).arg(engine.statusSummaryText()).arg(engine.zoomStatusText())
+            .arg(engine.m_pointerStatusText).arg(engine.fpsText())
+            .arg(widthOf("EngineStatusMode")).arg(widthOf("EngineStatusViewButton"))
+            .arg(widthOf("EngineStatusSummary")).arg(engine.m_imageBackend->hasAnyDisplayableImage());
         QCOMPARE(button->isHidden(), !surface);
         QCOMPARE(button->isEnabled(), surface);
-        QCOMPARE(label->isHidden(), surface);
+        QVERIFY2(label->isHidden() == surface, qPrintable(context));
         int visibleCount = 0;
         for (QAction* action : button->menu()->actions())
         {
@@ -3393,7 +3620,7 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
     rgb.fill(Qt::red);
     const GraphicsFrame rgbFrame = singleImageFrame("image", rgb);
     engine.setFrame(rgbFrame);
-    checkModes(false);
+    checkModes(false, "rgb-first");
     QCOMPARE(label->text(), QStringLiteral("Image"));
     if (!captureDir.isEmpty())
     {
@@ -3405,7 +3632,7 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
     QImage scalar(4, 4, QImage::Format_Grayscale16);
     scalar.fill(31);
     engine.setFrame(singleImageFrame("image", scalar));
-    checkModes(true);
+    checkModes(true, "scalar");
     if (!captureDir.isEmpty())
     {
         engine.setSettingsPanelVisible(true);
@@ -3413,15 +3640,15 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
         QVERIFY(engine.grab().save(captureDir + "/scalar-image-settings.png"));
     }
     engine.setFrame(rgbFrame);
-    checkModes(false);
+    checkModes(false, "rgb-after-scalar");
     QImage tiny(1, 1, QImage::Format_Grayscale16);
     tiny.fill(1);
     engine.setFrame(singleImageFrame("image", tiny));
-    checkModes(false);
+    checkModes(false, "tiny-scalar");
     QImage large(2049, 2048, QImage::Format_Grayscale8);
     large.fill(1);
     engine.setFrame(singleImageFrame("image", large));
-    checkModes(true);
+    checkModes(true, "large-gray8");
     engine.clearData();
     QVERIFY(button->isHidden());
 }
@@ -3438,15 +3665,15 @@ void GraphicsEngineFrameRoutingTests::sharedCurrentFrameSurvivesReplacementAndDe
             builder.content().metadata.frameId = "retained";
         });
         engine.setFrame(frame);
-        retained = engine.currentFrameSnapshot();
-        QCOMPARE(retained.get(), &engine.currentFrame());
-        QCOMPARE(engine.currentFrameSnapshot().get(), retained.get());
+        retained = activeRootShared(engine);
+        QCOMPARE(retained.get(), &activeRoot(engine));
+        QCOMPARE(activeRootShared(engine).get(), retained.get());
         const auto* z = retained->ranges().front().payload.zValues.data();
         engine.setFrame(frameForMask(1));
-        QVERIFY(engine.currentFrameSnapshot().get() != retained.get());
+        QVERIFY(activeRootShared(engine).get() != retained.get());
         QCOMPARE(retained->ranges().front().payload.zValues.data(), z);
         engine.clearData();
-        QVERIFY(!engine.currentFrameSnapshot()->isValid());
+        QVERIFY(!activeRootShared(engine)->isValid());
         QVERIFY(retained->isValid());
     }
     QCOMPARE(retained->metadata().frameId, std::string("retained"));
@@ -3458,11 +3685,11 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransition
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "a", "A"}}));
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
-    const auto retained = engine.sourceFrameSnapshot("a");
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(2)));
+    const auto retained = rootOfSource(engine, "a");
     QVERIFY(engine.currentFrameView().hasValidRangeFrame());
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
-    QVERIFY(!engine.currentFrame().hasRangeFrame());
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(1)));
+    QVERIFY(!activeRoot(engine).hasRangeFrame());
     QVERIFY(!engine.currentFrameView().hasValidRangeFrame());
     QVERIFY(!engine.hasPointCloudData());
     QVERIFY(!engine.hasSurfaceMeshPayload());
@@ -3471,7 +3698,7 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransition
     engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QVERIFY(retained->hasRangeFrame());
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(2)));
     QVERIFY(engine.currentFrameView().hasValidRangeFrame());
     QVERIFY(engine.setSources({{0U, "new", "New"}}));
     QVERIFY(!engine.currentFrameView().hasValidRangeFrame());
@@ -3480,13 +3707,13 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransition
     QVERIFY(!engine.currentFrameView().hasValidImage());
     QVERIFY(retained->isValid());
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
-    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
-    const auto unchanged = engine.sourceFrameSnapshot("b");
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
-    QVERIFY(engine.setActiveFrameResource("source.1:a/range"));
+    QVERIFY(setFrameForSource(engine, "b", "B", frameForMask(1)));
+    const auto unchanged = rootOfSource(engine, "b");
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(2)));
+    QVERIFY(selectResourceById(engine, "range"));
     QSignalSpy modes(&engine, &GraphicsViewer::displayModeChanged);
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
-    QCOMPARE(engine.sourceFrameSnapshot("b").get(), unchanged.get());
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(1)));
+    QCOMPARE(rootOfSource(engine, "b").get(), unchanged.get());
     QVERIFY(!engine.currentFrameView().hasValidRangeFrame());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QVERIFY(!modes.isEmpty());
@@ -3498,29 +3725,38 @@ void GraphicsEngineFrameRoutingTests::publicPageStateAndCommandsFollowModeFilter
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}, {2U, "pending", "Pending"}}));
     QVERIFY(engine.viewState().pages.empty());
     QVERIFY(!engine.setSourceLayout(GraphicsSourceLayout::Grid));
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
-    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(1)));
+    QVERIFY(setFrameForSource(engine, "b", "B", frameForMask(1)));
     const auto state = engine.viewState();
+    const QString pageA = pageOf(engine, "a");
+    const QString pageB = pageOf(engine, "b");
+    QVERIFY(!pageA.isEmpty() && !pageB.isEmpty() && pageA != pageB);
     QCOMPARE(state.pages.size(), std::size_t(2));
-    QCOMPARE(state.pages.front().id, std::string("a")); QCOMPARE(state.pages.back().id, std::string("b"));
+    QCOMPARE(state.pages.front().id, pageA.toStdString()); QCOMPARE(state.pages.back().id, pageB.toStdString());
     QVERIFY(state.sourceLayoutAvailable);
+    // A page ID is an opaque handle taken from the view state; a source name is not one.
     QVERIFY(!engine.setActive2DSource("pending"));
-    QVERIFY(engine.setActive2DSource("b"));
-    QCOMPARE(engine.viewState().active2DSourceId, std::string("b"));
-    const auto root = engine.currentFrameSnapshot();
+    QVERIFY(!engine.setActive2DSource("b"));
+    QVERIFY(engine.setActive2DSource(pageB));
+    QCOMPARE(engine.viewState().active2DSourceId, pageB.toStdString());
+    const auto root = activeRootShared(engine);
     QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
-    QCOMPARE(engine.currentFrameSnapshot().get(), root.get());
+    QCOMPARE(activeRootShared(engine).get(), root.get());
     QVERIFY(!engine.setSourceLayout(static_cast<GraphicsSourceLayout>(42)));
+    // The implicit source is its own source: its commit does not replace the registered ones, so
+    // the range page appears when the user selects it (design: a commit replaces only its source).
     engine.setFrame(frameForMask(2));
+    QVERIFY(selectResourceById(engine, QStringLiteral("range")));
     QCOMPARE(engine.viewState().pages.size(), std::size_t(1));
-    QCOMPARE(engine.viewState().pages.front().id, std::string("range"));
+    QCOMPARE(engine.viewState().pages.front().id, pageOf(engine, {}, QStringLiteral("range")).toStdString());
     QVERIFY(engine.viewState().pages.front().range);
-    QVERIFY(!engine.setActive2DSource("a"));
+    QVERIFY(!engine.setActive2DSource(pageA));
     QVERIFY(!engine.setSourceLayout(GraphicsSourceLayout::Tabs));
     engine.setFrame(frameForMask(4));
+    QVERIFY(selectResourceById(engine, QStringLiteral("point-cloud")));
     QVERIFY(engine.viewState().pages.empty());
-    QVERIFY(!engine.setActive2DSource("range"));
+    QVERIFY(!engine.setActive2DSource(pageOf(engine, {}, QStringLiteral("range"))));
 }
 
 void GraphicsEngineFrameRoutingTests::sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity()
@@ -3528,67 +3764,67 @@ void GraphicsEngineFrameRoutingTests::sourceSnapshotsPreserveInactiveDataAndSour
     GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "a", "First"}, {1U, "b", "Second"}}));
     QCOMPARE(engine.sources().size(), std::size_t(2));
-    QVERIFY(!engine.sourceFrameSnapshot("a"));
+    QVERIFY(!rootOfSource(engine, "a"));
     const GraphicsFrame first = buildFrame([](GraphicsFrameBuilder& builder) {
         builder.revise(frameForMask(1));
         builder.content().metadata.frameId = "first";
     });
-    QVERIFY(engine.setSourceFrame("a", "First", first));
-    const auto retained = engine.sourceFrameSnapshot("a");
+    QVERIFY(setFrameForSource(engine, "a", "First", first));
+    const auto retained = rootOfSource(engine, "a");
     QVERIFY(retained);
     QCOMPARE(retained->images().front().descriptor.id, std::string("image"));
-    QCOMPARE(engine.sourceFrameSnapshot("a").get(), retained.get());
+    QCOMPARE(rootOfSource(engine, "a").get(), retained.get());
     const GraphicsFrame second = buildFrame([](GraphicsFrameBuilder& builder) {
         builder.revise(frameForMask(3));
         builder.content().metadata.frameId = "second";
     });
-    QVERIFY(engine.setSourceFrame("b", "Second", second));
-    const auto mixed = engine.sourceFrameSnapshot("b");
+    QVERIFY(setFrameForSource(engine, "b", "Second", second));
+    const auto mixed = rootOfSource(engine, "b");
     QVERIFY(mixed);
     QCOMPARE(mixed->ranges().front().descriptor.id, std::string("range"));
     QCOMPARE(mixed->metadata().frameId, std::string("second"));
-    QCOMPARE(engine.sourceFrameSnapshot("a").get(), retained.get());
+    QCOMPARE(rootOfSource(engine, "a").get(), retained.get());
     const GraphicsFrame replacement = buildFrame([&](GraphicsFrameBuilder& builder) {
         builder.revise(first);
         builder.content().metadata.frameId = "replacement";
     });
-    QVERIFY(engine.setSourceFrame("a", "First", replacement));
-    QVERIFY(engine.sourceFrameSnapshot("a").get() != retained.get());
+    QVERIFY(setFrameForSource(engine, "a", "First", replacement));
+    QVERIFY(rootOfSource(engine, "a").get() != retained.get());
     QCOMPARE(retained->metadata().frameId, std::string("first"));
     // Weak observations must notice replacements while preserving shared spans.
     std::weak_ptr<const GraphicsFrame> observed;
     {
-        const auto unpinned = engine.sourceFrameSnapshot("b");
+        const auto unpinned = rootOfSource(engine, "b");
         observed = unpinned;
         // The earlier mixed pin still owns B; replacement first detaches it.
-        QVERIFY(engine.setSourceFrame("b", "Second", second));
+        QVERIFY(setFrameForSource(engine, "b", "Second", second));
     }
     {
-        const auto unpinned = engine.sourceFrameSnapshot("b");
+        const auto unpinned = rootOfSource(engine, "b");
         observed = unpinned;
     }
     const GraphicsFrame updatedSecond = buildFrame([&](GraphicsFrameBuilder& builder) {
         builder.revise(second);
         builder.content().ranges.front().payload.zValues = copySpan(builder, {42.0F, 2.0F, 3.0F, 4.0F});
     });
-    QVERIFY(engine.setSourceFrame("b", "Second", updatedSecond));
+    QVERIFY(setFrameForSource(engine, "b", "Second", updatedSecond));
     {
-        const auto replaced = engine.sourceFrameSnapshot("b");
+        const auto replaced = rootOfSource(engine, "b");
         QVERIFY(observed.owner_before(replaced) || replaced.owner_before(observed));
         QCOMPARE(replaced->images().front().payload.pixels.allocation(),
                  mixed->images().front().payload.pixels.allocation());
         QCOMPARE(replaced->ranges().front().payload.zValues.front(), 42.0F);
     }
-    const GraphicsFrame* borrowed = engine.sourceFrameSnapshot("b").get();
-    QVERIFY(engine.setSourceFrame("b", "Second", *borrowed));
-    QCOMPARE(engine.sourceFrameSnapshot("b")->ranges().front().payload.zValues.front(), 42.0F);
+    const GraphicsFrame* borrowed = rootOfSource(engine, "b").get();
+    QVERIFY(setFrameForSource(engine, "b", "Second", *borrowed));
+    QCOMPARE(rootOfSource(engine, "b")->ranges().front().payload.zValues.front(), 42.0F);
     QCOMPARE(mixed->ranges().front().payload.zValues.front(), 1.0F);
     engine.clearData();
-    QVERIFY(!engine.sourceFrameSnapshot("b"));
+    QVERIFY(!rootOfSource(engine, "b"));
     QCOMPARE(mixed->ranges().front().payload.zValues.front(), 1.0F);
     QVERIFY(engine.setSources({{0U, "a", "New registration"}}));
-    QVERIFY(!engine.sourceFrameSnapshot("a"));
-    QVERIFY(!engine.sourceFrameSnapshot("unknown"));
+    QVERIFY(!rootOfSource(engine, "a"));
+    QVERIFY(!rootOfSource(engine, "unknown"));
 }
 
 void GraphicsEngineFrameRoutingTests::declaredStorageAccountsCapacityAndOverflow()
@@ -3639,28 +3875,28 @@ void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
     engine.setFrame(frame);
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
     QVERIFY(backend);
-    QVERIFY(engine.setActiveFrameResource("a"));
+    QVERIFY(selectResourceById(engine, "a"));
     auto view = backend->colorView();
     view.monoShift = 2;
     engine.setColorView(view);
     QVERIFY(engine.viewState().imageColorView);
     QVERIFY(engine.viewState().imageColorControlsAvailable);
     QCOMPARE(engine.viewState().imageColorView->monoShift, quint8(2));
-    QVERIFY(engine.setActiveFrameResource("b"));
+    QVERIFY(selectResourceById(engine, "b"));
     view = backend->colorView();
     view.monoShift = 5;
     engine.setColorView(view);
     QCOMPARE(engine.viewState().imageColorView->monoShift, quint8(5));
-    QVERIFY(engine.setActiveFrameResource("a"));
+    QVERIFY(selectResourceById(engine, "a"));
     QCOMPARE(backend->colorView().monoShift, quint8(2));
-    QVERIFY(engine.setActiveFrameResource("b"));
+    QVERIFY(selectResourceById(engine, "b"));
     QCOMPARE(backend->colorView().monoShift, quint8(5));
     engine.setFrame(frame);
-    QVERIFY(engine.setActiveFrameResource("a"));
+    QVERIFY(selectResourceById(engine, "a"));
     QCOMPARE(backend->colorView().monoShift, quint8(2));
     backend->setSourceLayout(GraphicsSourceLayout::Grid);
     backend->setSourceLayout(GraphicsSourceLayout::Tabs);
-    QVERIFY(engine.setActiveFrameResource("b"));
+    QVERIFY(selectResourceById(engine, "b"));
     QCOMPARE(backend->colorView().monoShift, quint8(5));
 }
 
@@ -3691,9 +3927,11 @@ void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
     auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
     QVERIFY(tabs != nullptr);
     QCOMPARE(tabs->count(), 3);
-    for (int i = 0; i < tabs->count(); ++i) QVERIFY(tabs->tabData(i).toString() != "range");
+    const QString rangePage = pageOf(engine, {}, QStringLiteral("range"));
+    QVERIFY(!rangePage.isEmpty());
+    for (int i = 0; i < tabs->count(); ++i) QVERIFY(tabs->tabData(i).toString() != rangePage);
     tabs->setCurrentIndex(1);
-    QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.b"));
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
     for (int i = 0; i < 3; ++i) {
@@ -3703,13 +3941,13 @@ void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
     engine.setDisplayMode(GraphicsDisplayMode::Range2D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
     QCOMPARE(tabs->count(), 1);
-    QCOMPARE(tabs->tabData(0).toString(), QStringLiteral("range"));
+    QCOMPARE(tabs->tabData(0).toString(), rangePage);
     engine.setFrame(frame());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
     engine.setDisplayMode(GraphicsDisplayMode::Image2D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QCOMPARE(tabs->count(), 3);
-    QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.b"));
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
     QVERIFY(backend != nullptr);
     backend->setSourceLayout(GraphicsSourceLayout::Grid);
@@ -3741,10 +3979,10 @@ void GraphicsEngineFrameRoutingTests::latestOnlyWorkerStressAccountsEveryInput()
     {
         while (!stop.load())
         {
-            GraphicsPresentationFrame frame;
+            FrameInput frame;
             frame.payload = frameForMask(1);
-            (void)engine.submitPresentation(
-                std::move(frame), GraphicsPresentationPolicy::LatestOnly);
+            (void)submitFrame(engine,
+                std::move(frame), Lane::Configured);
         }
     });
 
@@ -3768,12 +4006,12 @@ void GraphicsEngineFrameRoutingTests::latestOnlyWorkerStressAccountsEveryInput()
 
 namespace
 {
-GraphicsPresentationFrame sourceFrame(const char* sourceId, std::function<void()> onApplied = {})
+FrameInput sourceFrame(const char* sourceId, std::function<void()> onAppliedOrSkippedHidden = {})
 {
-    GraphicsPresentationFrame frame;
+    FrameInput frame;
     frame.payload = frameForMask(1);
     frame.sourceId = sourceId;
-    frame.onApplied = std::move(onApplied);
+    frame.onAppliedOrSkippedHidden = std::move(onAppliedOrSkippedHidden);
     return frame;
 }
 
@@ -3809,7 +4047,7 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
         std::function<void()> submitFast;
         submitFast = [&]()
         {
-            (void)engine.submitPresentation(
+            (void)submitFrame(engine,
                 sourceFrame(fast, [&]()
                 {
                     ++fastApplied;
@@ -3818,11 +4056,11 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
                         submitFast();
                     }
                 }),
-                GraphicsPresentationPolicy::LatestOnly);
+                Lane::Configured);
         };
-        QVERIFY(engine.submitPresentation(
+        QVERIFY(submitFrame(engine,
             sourceFrame(slow, [&]() { fastAppliedWhenSlowPresented = fastApplied; }),
-            GraphicsPresentationPolicy::LatestOnly));
+            Lane::Configured));
         submitFast();
 
         QTRY_COMPARE(fastApplied, 50);
@@ -3837,9 +4075,9 @@ void GraphicsEngineFrameRoutingTests::sourceCountersTrackLatestReplacement()
 {
     GraphicsViewer viewer(GraphicsFrameContext::local());
     QVERIFY(viewer.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
-    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
-    QVERIFY(viewer.submitPresentation(sourceFrame("b"), GraphicsPresentationPolicy::LatestOnly));
-    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(submitFrame(viewer, sourceFrame("a"), Lane::Configured));
+    QVERIFY(submitFrame(viewer, sourceFrame("b"), Lane::Configured));
+    QVERIFY(submitFrame(viewer, sourceFrame("a"), Lane::Configured));
     const auto stats = viewer.presentationStats();
     QCOMPARE(stats.input, std::uint64_t(3));
     QCOMPARE(stats.coalesced, std::uint64_t(1));
@@ -3868,34 +4106,13 @@ void GraphicsEngineFrameRoutingTests::sourceResetReleasesRetainedCredit()
     GraphicsViewer viewer(GraphicsFrameContext::local());
     viewer.show();
     QVERIFY(viewer.setSources({{0U, "a", "A"}}));
-    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Ordered));
+    QVERIFY(submitFrame(viewer, sourceFrame("a"), Lane::Ordered));
     QTRY_VERIFY(viewer.presentationStats().retainedBytes > 0);
     QVERIFY(viewer.setSources({{0U, "a", "New A"}}));
     QCOMPARE(viewer.presentationStats().retainedBytes, std::uint64_t(0));
 }
 
 // Run 2 closes admission and wakes in-flight producers without a GUI wait (#662).
-void GraphicsEngineFrameRoutingTests::shutdownCancelsQueuedStrict()
-{
-    GraphicsViewer viewer(GraphicsFrameContext::local());
-    std::atomic<bool> result{true};
-    std::thread producer([&] {
-        auto frame = presentationFor(1U);
-        result = viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Strict);
-    });
-    auto join = qScopeGuard([&] { viewer.beginPresentationShutdown(); producer.join(); });
-    QElapsedTimer deadline;
-    deadline.start();
-    while (viewer.presentationStats().queueDepth == 0 && deadline.elapsed() < 5000)
-        std::this_thread::yield();
-    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
-    viewer.beginPresentationShutdown();
-    producer.join();
-    join.dismiss();
-    QVERIFY(!result.load());
-    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(0));
-}
-
 // Run 2 fences a pending source incarnation when topology is replaced (#662).
 void GraphicsEngineFrameRoutingTests::sourceReregistrationCancelsQueuedFrame()
 {
@@ -3904,14 +4121,14 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationCancelsQueuedFrame()
     QVERIFY(viewer.setSources({{0U, "a", "A"}}));
     std::thread producer([&] {
         auto frame = sourceFrame("a");
-        viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered);
+        submitFrame(viewer, std::move(frame), Lane::Ordered);
     });
     producer.join();
     QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
     QVERIFY(viewer.setSources({{0U, "a", "New A"}}));
     QCOMPARE(viewer.presentationStats().cancelled, std::uint64_t(1));
     QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(0));
-    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Ordered));
+    QVERIFY(submitFrame(viewer, sourceFrame("a"), Lane::Ordered));
     QTRY_COMPARE(viewer.presentationStats().presented, std::uint64_t(1));
 }
 
@@ -3925,13 +4142,14 @@ void GraphicsEngineFrameRoutingTests::ungroupedMixedSourcesKeepEmptyGroups()
     builder.content().images.front().descriptor.groupId.clear();
     builder.content().ranges.front().descriptor.groupId.clear();
     const auto frame = std::move(builder).publish().value();
-    QVERIFY(viewer.setSourceFrame("a", "A", frame));
-    QVERIFY(viewer.setSourceFrame("b", "B", frame));
-    QVERIFY(!viewer.currentFrame().images().empty());
-    QEXPECT_FAIL("", "#664: mixed-source assembly prefixes empty group IDs", Continue);
-    QVERIFY(viewer.currentFrame().images().front().descriptor.groupId.empty());
+    QVERIFY(setFrameForSource(viewer, "a", "A", frame));
+    QVERIFY(setFrameForSource(viewer, "b", "B", frame));
+    QVERIFY(!activeRoot(viewer).images().empty());
+    // #664: no combined frame is built, so empty group IDs are never prefixed.
+    QVERIFY(activeRoot(viewer).images().front().descriptor.groupId.empty());
+    QVERIFY(activeRoot(viewer).ranges().front().descriptor.groupId.empty());
 
-    // Registered edges still resolve inside the source after the current prefix rewrite.
+    // Registered edges resolve inside the source root; resource IDs are never rewritten.
     GraphicsFrameBuilder registeredBuilder(GraphicsFrameContext::local());
     registeredBuilder.revise(frame);
     auto& content = registeredBuilder.content();
@@ -3939,10 +4157,10 @@ void GraphicsEngineFrameRoutingTests::ungroupedMixedSourcesKeepEmptyGroups()
     content.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
     content.images.front().descriptor.registeredResourceId = rangeId;
     const auto registered = std::move(registeredBuilder).publish().value();
-    QVERIFY(viewer.setSourceFrame("a", "A", registered));
-    const auto& image = viewer.currentFrame().images().front();
-    QCOMPARE(image.descriptor.registeredResourceId, std::string("source.1:a/") + rangeId);
-    QCOMPARE(viewer.currentFrame().ranges().front().descriptor.id, image.descriptor.registeredResourceId);
+    QVERIFY(setFrameForSource(viewer, "a", "A", registered));
+    const auto& image = activeRoot(viewer).images().front();
+    QCOMPARE(image.descriptor.registeredResourceId, rangeId);
+    QCOMPARE(activeRoot(viewer).ranges().front().descriptor.id, image.descriptor.registeredResourceId);
 }
 
 // Run 2 fences Live results and render observation across mode transitions (#665).
@@ -3974,16 +4192,16 @@ void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransitio
     auto unblock = qScopeGuard([&] { release.release(); blocker.waitForFinished(); });
     QVERIFY(entered.tryAcquire(1, 5000));
     int callbacks = 0;
-    GraphicsPresentationFrame frame;
+    FrameInput frame;
     frame.payload = makeFrame(20);
-    frame.onApplied = [&] { ++callbacks; };
-    QVERIFY(viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::LatestOnly));
-    QTRY_VERIFY(viewer.m_livePresentationWork.has_value());
+    frame.onAppliedOrSkippedHidden = [&] { ++callbacks; };
+    QVERIFY(submitFrame(viewer, std::move(frame), Lane::Configured));
+    QTRY_VERIFY(viewer.m_livePresentationWork != nullptr);
     QVERIFY(viewer.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
     release.release();
     QTRY_COMPARE(callbacks, 1);
     QTRY_VERIFY(!viewer.m_livePresentationWork);
-    QCOMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(20));
+    QCOMPARE(activeRoot(viewer).metadata().frameIndex, std::uint64_t(20));
     QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::Surface3D);
 }
 
@@ -3994,10 +4212,10 @@ void GraphicsEngineFrameRoutingTests::callbackSeesCommittedAccounting()
     viewer.show();
     std::uint64_t observed = 999;
     auto frame = presentationFor(1U, [&] { observed = viewer.presentationStats().presented; });
-    std::thread producer([&] { viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered); });
+    std::thread producer([&] { submitFrame(viewer, std::move(frame), Lane::Ordered); });
     producer.join();
     QTRY_VERIFY(observed != 999);
-    QEXPECT_FAIL("", "#665: onApplied runs before presented accounting commits", Continue);
+    // #665: the terminal event runs after the accounting commit.
     QCOMPARE(observed, std::uint64_t(1));
     QCOMPARE(viewer.presentationStats().presented, std::uint64_t(1));
 }
@@ -4009,15 +4227,15 @@ void GraphicsEngineFrameRoutingTests::callbackSubmitsAnotherFrame()
     viewer.resize(320, 240);
     viewer.show();
     int callbacks = 0;
-    GraphicsPresentationFrame first = presentationFor(1U, [&] {
+    FrameInput first = presentationFor(1U, [&] {
         ++callbacks;
         viewer.setFrame(presentationFor(2U).payload);
     });
-    std::thread producer([&] { viewer.submitPresentation(std::move(first), GraphicsPresentationPolicy::Ordered); });
+    std::thread producer([&] { submitFrame(viewer, std::move(first), Lane::Ordered); });
     producer.join();
     QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
     QTRY_COMPARE(callbacks, 1);
-    QTRY_COMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(2));
+    QTRY_COMPARE(activeRoot(viewer).metadata().frameIndex, std::uint64_t(2));
 }
 
 // Run 2 preserves the viewer and queued payload across host reparenting.
@@ -4031,18 +4249,18 @@ void GraphicsEngineFrameRoutingTests::queuedSubmissionSurvivesReparent()
     viewer.show();
     std::thread producer([&] {
         auto frame = presentationFor(7U);
-        viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered);
+        submitFrame(viewer, std::move(frame), Lane::Ordered);
     });
     producer.join();
     QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
     viewer.setParent(&second);
     viewer.show();
-    QTRY_COMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(7));
+    QTRY_COMPARE(activeRoot(viewer).metadata().frameIndex, std::uint64_t(7));
     viewer.setParent(nullptr);
 }
 
 // Run 2 routes file payloads through setFrame instead of applying them directly.
-void GraphicsEngineFrameRoutingTests::fileLoadBypassesIngressAccounting()
+void GraphicsEngineFrameRoutingTests::fileLoadUsesIngressAccounting()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -4056,8 +4274,10 @@ void GraphicsEngineFrameRoutingTests::fileLoadBypassesIngressAccounting()
     QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
     viewer.loadFile(path);
     QTRY_COMPARE(displayed.size(), 1);
-    QVERIFY(viewer.currentFrame().hasImage());
-    QCOMPARE(viewer.presentationStats().input, std::uint64_t(0));
+    QVERIFY(activeRoot(viewer).hasImage());
+    // Design (P6 run 2, "Ordered/document ingress"): Open is one document admission and one apply.
+    QCOMPARE(viewer.presentationStats().input, std::uint64_t(1));
+    QCOMPARE(viewer.presentationStats().presented, std::uint64_t(1));
 }
 
 // Run 2 must preserve the viewer and its committed root across host reparenting.
@@ -4069,11 +4289,11 @@ void GraphicsEngineFrameRoutingTests::reparentPreservesCurrentFrame()
     QImage pixels(4, 4, QImage::Format_Grayscale8);
     pixels.fill(42);
     viewer.setFrame(singleImageFrame("image", pixels, "Image"));
-    const auto before = viewer.currentFrameSnapshot();
+    const auto before = activeRootShared(viewer);
     QVERIFY(before);
     viewer.setParent(&second);
     QCOMPARE(viewer.parentWidget(), &second);
-    QCOMPARE(viewer.currentFrameSnapshot(), before);
+    QCOMPARE(activeRootShared(viewer), before);
     viewer.setParent(nullptr);
 }
 
@@ -4103,7 +4323,7 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
         const bool isA = std::string(id) == "a";
         (isA ? expectedA : expectedB)++;
         const auto before = engine.presentationStats();
-        QVERIFY(engine.submitPresentation(sourceFrame(id), GraphicsPresentationPolicy::Strict));
+        QVERIFY(submitFrame(engine, sourceFrame(id), Lane::Ordered));
         QTRY_COMPARE(presentedFor("a"), expectedA);
         QTRY_COMPARE(presentedFor("b"), expectedB);
         if (isA)
@@ -4212,9 +4432,9 @@ void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
 {
     GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown: applied frames are skipped.
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
-    QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
-    QVERIFY(engine.submitPresentation(sourceFrame("b"), GraphicsPresentationPolicy::LatestOnly));
-    QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(submitFrame(engine, sourceFrame("a"), Lane::Configured));
+    QVERIFY(submitFrame(engine, sourceFrame("b"), Lane::Configured));
+    QVERIFY(submitFrame(engine, sourceFrame("a"), Lane::Configured));
     GraphicsPresentationStats stats = engine.presentationStats();
     QCOMPARE(stats.input, std::uint64_t(3U));
     QCOMPARE(stats.coalesced, std::uint64_t(1U));
@@ -4227,12 +4447,13 @@ void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
     QCOMPARE(stats.queueDepth, std::uint64_t(0U));
 
     // Clear drops a pending frame the same way.
-    QVERIFY(engine.submitPresentation(sourceFrame("b"), GraphicsPresentationPolicy::LatestOnly));
-    engine.enqueuePresentationClear();
-    QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(3U));
+    QVERIFY(submitFrame(engine, sourceFrame("b"), Lane::Configured));
+    postClear(engine);
+    // Clear is a GUI control intent now (no queued clear API): it takes effect on the next loop pass.
+    QTRY_COMPARE(engine.presentationStats().cancelled, std::uint64_t(3U));
 
     // A frame that reaches the hidden engine is skipped, not presented.
-    QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(submitFrame(engine, sourceFrame("a"), Lane::Configured));
     QTRY_COMPARE(engine.presentationStats().skipped, std::uint64_t(1U));
     QCoreApplication::processEvents();
 
@@ -4245,112 +4466,6 @@ void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
 
 // GE-38: a GUI-thread Ordered submission applies frames that workers queued
 // earlier before its own frame.
-void GraphicsEngineFrameRoutingTests::guiOrderedWaitsForStrictPaint_data()
-{
-    QTest::addColumn<bool>("live");
-    QTest::addColumn<bool>("alreadyRunning");
-    QTest::newRow("static-queued") << false << false;
-    QTest::newRow("static-paint-pending") << false << true;
-    QTest::newRow("live-queued") << true << false;
-    QTest::newRow("live-computing") << true << true;
-}
-
-void GraphicsEngineFrameRoutingTests::guiOrderedWaitsForStrictPaint()
-{
-    QFETCH(bool, live);
-    QFETCH(bool, alreadyRunning);
-    GraphicsViewer engine(GraphicsFrameContext::local());
-    useCapacityOne(engine);
-    engine.resize(700, 500);
-    engine.show();
-    const auto frame = [](std::uint64_t index)
-    {
-        QImage pixels(32, 32, QImage::Format_Grayscale8);
-        pixels.fill(static_cast<int>(index));
-        return singleImageFrame("image", pixels, {}, {}, index);
-    };
-    engine.setFrame(frame(0));
-    QTest::qWait(50);
-    QPointer<PlotViewWidget> plot;
-    QFuture<void> blocker;
-    if (live)
-    {
-        AnalysisRequest request;
-        request.mode = AnalysisMode::Histogram;
-        request.region.shape = AnalysisRegionShape::Rectangle;
-        request.region.width = request.region.height = 32;
-        request.region.center = QPointF(15.5, 15.5);
-        engine.showAnalysisFromRequest(request);
-        QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 1);
-        plot = engine.m_liveAnalysisBindings.front().plot;
-        engine.handleLivePlotModeRequested(plot, true);
-        blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
-    }
-    QVector<std::uint64_t> applied;
-    std::uint64_t strictPaintFrame = 0;
-    std::atomic<bool> done{false}, accepted{false};
-    GraphicsPresentationFrame strict;
-    strict.payload = frame(11);
-    strict.onApplied = [&]()
-    {
-        applied.push_back(engine.currentFrame().metadata().frameIndex);
-        if (plot) QCOMPARE(plot->analysisData().statistics.front().mean, 11.0);
-        engine.whenPresentationFinished([&]()
-        {
-            strictPaintFrame = engine.currentFrame().metadata().frameIndex;
-            QCOMPARE(strictPaintFrame, std::uint64_t(11));
-            QVERIFY(!done.load());
-        });
-    };
-    std::thread producer([&]()
-    {
-        accepted = engine.submitPresentation(std::move(strict), GraphicsPresentationPolicy::Strict);
-        done = true;
-    });
-    auto join = qScopeGuard([&]() { engine.beginPresentationShutdown(); producer.join(); });
-    QElapsedTimer timeout;
-    timeout.start();
-    while (engine.presentationStats().queueDepth == 0 && timeout.elapsed() < 5000)
-        QTest::qSleep(1); // Do not drain the GUI before the Ordered submission.
-    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
-    if (alreadyRunning)
-    {
-        // Deliver the engine wake only, leaving its child paint/worker completion queued.
-        QCoreApplication::sendPostedEvents(&engine);
-        QVERIFY(engine.m_livePresentationWork);
-        QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(0));
-    }
-    GraphicsPresentationFrame ordered;
-    ordered.payload = frame(22);
-    ordered.onApplied = [&]()
-    {
-        QCOMPARE(strictPaintFrame, std::uint64_t(11));
-        applied.push_back(engine.currentFrame().metadata().frameIndex);
-        if (plot) QCOMPARE(plot->analysisData().statistics.front().mean, 22.0);
-    };
-    QVERIFY(engine.submitPresentation(std::move(ordered), GraphicsPresentationPolicy::Ordered));
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, live ? std::uint64_t(0) : std::uint64_t(11));
-    QVERIFY(!done.load());
-    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
-    // Repeated GUI calls cannot grow a queue, discard frame 22 or block this thread.
-    GraphicsPresentationFrame rejected;
-    rejected.payload = frame(33);
-    QVERIFY(!engine.submitPresentation(std::move(rejected), GraphicsPresentationPolicy::Ordered));
-    QVERIFY(rejected.payload.isValid());
-    QCOMPARE(rejected.payload.metadata().frameIndex, std::uint64_t(33));
-    QCOMPARE(engine.presentationStats().input, std::uint64_t(3));
-    QCOMPARE(engine.presentationStats().maxQueueDepth, std::uint64_t(1));
-    QTRY_VERIFY(done.load());
-    QVERIFY(accepted.load());
-    QTRY_COMPARE(applied, QVector<std::uint64_t>({11, 22}));
-    QTRY_COMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(22));
-    QTRY_VERIFY(!engine.m_livePresentationWork);
-    QCOMPARE(strictPaintFrame, std::uint64_t(11));
-    QVERIFY(accountsEveryInput(engine.presentationStats()));
-    qInfo() << "Strict/GUI Ordered: live=" << live << "alreadyRunning=" << alreadyRunning
-            << "strictPaintFrame=" << strictPaintFrame << "applied=" << applied;
-}
-
 void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely_data()
 {
     QTest::addColumn<bool>("live");
@@ -4393,12 +4508,16 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
     bool guiApplied = false;
     std::thread producer([&, target = engine.get()]()
     {
-        GraphicsPresentationFrame strict;
+        FrameInput strict;
         strict.payload = frame(11);
         if (action.endsWith("hook-clear"))
-            strict.onApplied = [target]() { target->clearData(); };
-        accepted = target->submitPresentation(std::move(strict), GraphicsPresentationPolicy::Strict);
-        done = true;
+            strict.onAppliedOrSkippedHidden = [target]() { target->clearData(); };
+        strict.onTerminal = [&](GraphicsFrameOutcome outcome)
+        {
+            accepted = outcome == GraphicsFrameOutcome::Applied;
+            done = true;
+        };
+        (void)submitFrame(*target, std::move(strict), Lane::Ordered);
     });
     auto join = qScopeGuard([&]()
     { if (engine) engine->beginPresentationShutdown(); producer.join(); });
@@ -4407,33 +4526,39 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
     while (engine->presentationStats().queueDepth == 0 && timeout.elapsed() < 5000)
         QTest::qSleep(1);
     QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(1));
-    GraphicsPresentationFrame ordered;
+    // The pause is the deterministic latch that the removed Strict paint barrier used to provide:
+    // a GUI Ordered frame submitted now is admitted behind the queued frame and is not applied.
+    engine->m_presentationScheduler->pause();
+    FrameInput ordered;
     ordered.payload = frame(22);
-    ordered.onApplied = [&]() { guiApplied = true; };
-    QVERIFY(engine->submitPresentation(std::move(ordered), GraphicsPresentationPolicy::Ordered));
-    if (!action.endsWith("hook-clear"))
-        QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(1));
+    ordered.onAppliedOrSkippedHidden = [&]() { guiApplied = true; };
+    QVERIFY(submitFrame(*engine, std::move(ordered), Lane::Ordered));
+    QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(2));
     QVERIFY(!guiApplied);
+    // The hook rows let the queued frame apply; its hook then clears the deferred GUI frame.
+    if (action.endsWith("hook-clear")) engine->m_presentationScheduler->resume();
     if (action == "clear") engine->clearData();
     else if (action == "sources") QVERIFY(engine->setSources({{0, "replacement", "Replacement"}}));
     else if (action == "shutdown") engine->beginPresentationShutdown();
     else if (action == "destroy") engine.reset();
     else if (action == "hide-hook-clear" && live) engine->hide();
     QTRY_VERIFY(done.load());
-    QVERIFY(!accepted.load());
+    // A frame that applied before its hook cleared the scene is Applied; every other row cancels it.
+    if (!action.endsWith("hook-clear")) QVERIFY(!accepted.load());
     if (engine)
     {
         QTRY_VERIFY(!engine->m_livePresentationWork);
         QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(0));
         QVERIFY(accountsEveryInput(engine->presentationStats()));
-        if (action != "shutdown") QVERIFY(!engine->currentFrame().isValid());
+        if (action != "shutdown") QVERIFY(!activeRoot(*engine).isValid());
         if (action == "clear" || action.endsWith("hook-clear"))
         {
+            engine->m_presentationScheduler->resume();
             engine->show();
-            GraphicsPresentationFrame next;
+            FrameInput next;
             next.payload = frame(44);
-            QVERIFY(engine->submitPresentation(std::move(next), GraphicsPresentationPolicy::Ordered));
-            QTRY_COMPARE(engine->currentFrame().metadata().frameIndex, std::uint64_t(44));
+            QVERIFY(submitFrame(*engine, std::move(next), Lane::Ordered));
+            QTRY_COMPARE(activeRoot(*engine).metadata().frameIndex, std::uint64_t(44));
         }
     }
     QTest::qWait(30); // Cancelled paint callbacks cannot resurrect the deferred GUI frame.
@@ -4448,23 +4573,23 @@ void GraphicsEngineFrameRoutingTests::guiOrderedSubmissionKeepsFifoOrder()
     QStringList order;
     const auto frameNamed = [&order](const QString& name)
     {
-        GraphicsPresentationFrame frame;
+        FrameInput frame;
         frame.payload = frameForMask(1);
-        frame.onApplied = [&order, name]() { order.push_back(name); };
+        frame.onAppliedOrSkippedHidden = [&order, name]() { order.push_back(name); };
         return frame;
     };
 
     // Queue one frame from a worker without letting the GUI drain it.
     std::thread producer([&engine, &frameNamed]()
     {
-        (void)engine.submitPresentation(frameNamed(QStringLiteral("worker")),
-                                        GraphicsPresentationPolicy::Ordered);
+        (void)submitFrame(engine, frameNamed(QStringLiteral("worker")),
+                                        Lane::Ordered);
     });
     producer.join();
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
-    QVERIFY(engine.submitPresentation(frameNamed(QStringLiteral("gui")),
-                                      GraphicsPresentationPolicy::Ordered));
+    QVERIFY(submitFrame(engine, frameNamed(QStringLiteral("gui")),
+                                      Lane::Ordered));
     QCOMPARE(order, (QStringList{QStringLiteral("worker"), QStringLiteral("gui")}));
     QCoreApplication::processEvents(); // The stale wake event finds an empty queue.
     QCOMPARE(order.size(), 2);
@@ -4524,8 +4649,8 @@ void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
     {
-        firstAccepted.store(engine.submitPresentation(
-            presentationFor(1U), GraphicsPresentationPolicy::Ordered));
+        firstAccepted.store(submitFrame(engine,
+            presentationFor(1U), Lane::Ordered));
     });
     first.join();
     QVERIFY(firstAccepted.load());
@@ -4535,8 +4660,8 @@ void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
     std::atomic<bool> secondReturned{false};
     std::thread second([&engine, &secondAccepted, &secondReturned]()
     {
-        secondAccepted.store(engine.submitPresentation(
-            presentationFor(2U), GraphicsPresentationPolicy::Ordered));
+        secondAccepted.store(submitFrame(engine,
+            presentationFor(2U), Lane::Ordered));
         secondReturned.store(true);
     });
     auto join = qScopeGuard([&engine, &second]()
@@ -4559,94 +4684,9 @@ void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
 }
 
-// WP-G0: a worker Strict frame uses the same one-slot FIFO as Ordered. While it
-// waits for completion a later Ordered submit stays blocked behind it, and the
-// two are applied in admission order.
-void GraphicsEngineFrameRoutingTests::strictWorkerSharesFifoSlot()
-{
-    GraphicsViewer engine(GraphicsFrameContext::local());
-    useCapacityOne(engine);
-    QStringList applied;
-    std::atomic<bool> strictAccepted{false};
-    std::atomic<bool> orderedAccepted{false};
-
-    std::thread strict;
-    std::thread ordered;
-    auto join = qScopeGuard([&engine, &strict, &ordered]()
-    {
-        engine.beginPresentationShutdown();
-        if (strict.joinable()) strict.join();
-        if (ordered.joinable()) ordered.join();
-    });
-
-    strict = std::thread([&engine, &strictAccepted, &applied]()
-    {
-        strictAccepted.store(engine.submitPresentation(
-            presentationFor(1U, [&applied]() { applied.push_back(QStringLiteral("strict")); }),
-            GraphicsPresentationPolicy::Strict));
-    });
-    QElapsedTimer entered;
-    entered.start();
-    while (engine.presentationStats().input < std::uint64_t(1U) && entered.elapsed() < 2000)
-        QTest::qSleep(1);
-    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
-
-    ordered = std::thread([&engine, &orderedAccepted, &applied]()
-    {
-        orderedAccepted.store(engine.submitPresentation(
-            presentationFor(2U, [&applied]() { applied.push_back(QStringLiteral("ordered")); }),
-            GraphicsPresentationPolicy::Ordered));
-    });
-    entered.restart();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
-        QTest::qSleep(1);
-    QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
-    QVERIFY(!strictAccepted.load());
-    QVERIFY(!orderedAccepted.load());
-    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
-
-    QTRY_VERIFY_WITH_TIMEOUT(strictAccepted.load() && orderedAccepted.load(), 2000);
-    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), qsizetype(2), 2000);
-    strict.join();
-    ordered.join();
-    QVERIFY(strictAccepted.load());
-    QVERIFY(orderedAccepted.load());
-    QCOMPARE(applied, (QStringList{QStringLiteral("strict"), QStringLiteral("ordered")}));
-}
-
-// WP-G0: a hidden target completes a worker Strict frame as accepted, while
-// presentation statistics record it as skipped rather than presented.
-// Run 2 removes Strict and synthetic hidden completion.
-void GraphicsEngineFrameRoutingTests::strictHiddenCompletesTrue()
-{
-    GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown.
-    std::atomic<bool> done{false};
-    std::atomic<bool> accepted{false};
-    std::thread producer([&engine, &done, &accepted]()
-    {
-        accepted.store(engine.submitPresentation(
-            presentationFor(1U), GraphicsPresentationPolicy::Strict));
-        done.store(true);
-    });
-    auto join = qScopeGuard([&engine, &producer]()
-    {
-        engine.beginPresentationShutdown();
-        if (producer.joinable()) producer.join();
-    });
-
-    QTRY_VERIFY_WITH_TIMEOUT(done.load(), 2000);
-    producer.join();
-    QVERIFY(accepted.load());
-    const GraphicsPresentationStats stats = engine.presentationStats();
-    QCOMPARE(stats.input, std::uint64_t(1U));
-    QCOMPARE(stats.skipped, std::uint64_t(1U));
-    QCOMPARE(stats.presented, std::uint64_t(0U));
-}
-
-// WP-G0: a live Strict fence pauses GUI application but not LatestOnly
-// admission. Latest frames coalesce while the fence is active and are applied
-// only after the Strict frame completes.
-void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
+// A claimed Live commit pauses GUI application but not LatestOnly admission. Latest frames
+// coalesce while the paired commit is pending and are applied only after it completes.
+void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdmission()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(640, 480);
@@ -4667,11 +4707,11 @@ void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
     QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), qsizetype(1));
     engine.handleLivePlotModeRequested(engine.m_liveAnalysisBindings.front().plot, true);
     const auto presentation = [&frame](
-        const std::uint64_t index, std::function<void()> onApplied = {})
+        const std::uint64_t index, std::function<void()> onAppliedOrSkippedHidden = {})
     {
-        GraphicsPresentationFrame input;
+        FrameInput input;
         input.payload = frame(index);
-        input.onApplied = std::move(onApplied);
+        input.onAppliedOrSkippedHidden = std::move(onAppliedOrSkippedHidden);
         return input;
     };
 
@@ -4680,13 +4720,16 @@ void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
     std::atomic<bool> accepted{false};
     std::thread strict([&engine, &presentation, &applied, &done, &accepted]()
     {
-        accepted.store(engine.submitPresentation(
-            presentation(11U, [&engine, &applied]()
-            {
-                applied.push_back(engine.currentFrame().metadata().frameIndex);
-            }),
-            GraphicsPresentationPolicy::Strict));
-        done.store(true);
+        auto input = presentation(11U, [&engine, &applied]()
+        {
+            applied.push_back(activeRoot(engine).metadata().frameIndex);
+        });
+        input.onTerminal = [&done, &accepted](GraphicsFrameOutcome outcome)
+        {
+            accepted.store(outcome == GraphicsFrameOutcome::Applied);
+            done.store(true);
+        };
+        (void)submitFrame(engine, std::move(input), Lane::Ordered);
     });
     auto join = qScopeGuard([&engine, &strict]()
     {
@@ -4700,33 +4743,33 @@ void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
-    // Deliver the ingress wake so the live Strict barrier starts, but do not
-    // paint or complete its analysis. The fence must already be active when the
+    // Deliver the ingress wake so the paired Live commit starts, but do not
+    // paint or complete its analysis. The pause must already be active when the
     // LatestOnly inputs are admitted.
     QElapsedTimer fence;
     fence.start();
-    while (!engine.m_livePresentationWork.has_value() && fence.elapsed() < 2000)
+    while (engine.m_livePresentationWork == nullptr && fence.elapsed() < 2000)
     {
         QCoreApplication::sendPostedEvents(&engine);
         QTest::qSleep(1);
     }
-    QVERIFY(engine.m_livePresentationWork.has_value());
+    QVERIFY(engine.m_livePresentationWork != nullptr);
 
-    QVERIFY(engine.submitPresentation(
+    QVERIFY(submitFrame(engine,
         presentation(21U, [&applied]() { applied.push_back(21U); }),
-        GraphicsPresentationPolicy::LatestOnly));
-    QVERIFY(engine.submitPresentation(
+        Lane::Configured));
+    QVERIFY(submitFrame(engine,
         presentation(22U, [&applied]() { applied.push_back(22U); }),
-        GraphicsPresentationPolicy::LatestOnly));
-    QVERIFY(engine.m_livePresentationWork.has_value());
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(1U));
+        Lane::Configured));
+    QVERIFY(engine.m_livePresentationWork != nullptr);
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1U));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
 
     QTRY_VERIFY_WITH_TIMEOUT(done.load() && applied.size() == std::size_t(2U), 2000);
     strict.join();
     QVERIFY(accepted.load());
     QCOMPARE(applied, (std::vector<std::uint64_t>{11U, 22U}));
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(22U));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(22U));
     const GraphicsPresentationStats stats = engine.presentationStats();
     QCOMPARE(stats.input, std::uint64_t(4U));
     QCOMPARE(stats.coalesced, std::uint64_t(1U));
@@ -4745,12 +4788,12 @@ void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
     std::vector<std::pair<std::string, std::uint64_t>> applied;
     const auto submit = [&engine, &applied](const char* sourceId, const std::uint64_t index)
     {
-        return engine.submitPresentation(
+        return submitFrame(engine,
             presentationFor(index, [&applied, sourceId, index]()
             {
                 applied.emplace_back(sourceId, index);
             }, sourceId),
-            GraphicsPresentationPolicy::LatestOnly);
+            Lane::Configured);
     };
 
     QVERIFY(submit("a", 1U));
@@ -4763,8 +4806,8 @@ void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
     QCOMPARE(applied[0].second, std::uint64_t(3U));
     QCOMPARE(applied[1].first, std::string("b"));
     QCOMPARE(applied[1].second, std::uint64_t(2U));
-    const auto sourceA = engine.sourceFrameSnapshot(QStringLiteral("a"));
-    const auto sourceB = engine.sourceFrameSnapshot(QStringLiteral("b"));
+    const auto sourceA = rootOfSource(engine, QStringLiteral("a"));
+    const auto sourceB = rootOfSource(engine, QStringLiteral("b"));
     QVERIFY(sourceA != nullptr && sourceB != nullptr);
     QCOMPARE(sourceA->metadata().frameIndex, std::uint64_t(3U));
     QCOMPARE(sourceB->metadata().frameIndex, std::uint64_t(2U));
@@ -4779,8 +4822,8 @@ void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
     {
-        firstAccepted.store(engine.submitPresentation(
-            presentationFor(1U), GraphicsPresentationPolicy::Ordered));
+        firstAccepted.store(submitFrame(engine,
+            presentationFor(1U), Lane::Ordered));
     });
     first.join();
     QVERIFY(firstAccepted.load());
@@ -4800,8 +4843,8 @@ void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
     {
         auto frame = presentationFor(2U);
         frame.routeToken = token;
-        secondAccepted.store(engine.submitPresentation(
-            std::move(frame), GraphicsPresentationPolicy::Ordered));
+        secondAccepted.store(submitFrame(engine,
+            std::move(frame), Lane::Ordered));
         secondReturned.store(true);
     });
 
@@ -4837,8 +4880,8 @@ void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
     {
-        firstAccepted.store(engine.submitPresentation(
-            presentationFor(1U), GraphicsPresentationPolicy::Ordered));
+        firstAccepted.store(submitFrame(engine,
+            presentationFor(1U), Lane::Ordered));
     });
     first.join();
     QVERIFY(firstAccepted.load());
@@ -4854,8 +4897,8 @@ void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
     });
     second = std::thread([&engine, &secondReturned, &secondAccepted]()
     {
-        secondAccepted.store(engine.submitPresentation(
-            presentationFor(2U), GraphicsPresentationPolicy::Ordered));
+        secondAccepted.store(submitFrame(engine,
+            presentationFor(2U), Lane::Ordered));
         secondReturned.store(true);
     });
 
@@ -4884,7 +4927,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameCountsInStats()
     const GraphicsPresentationStats before = engine.presentationStats();
     const auto result = engine.setFrame(presentationFor(5U).payload);
     QVERIFY(result.admitted());
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(5U));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(5U));
     const GraphicsPresentationStats after = engine.presentationStats();
     QCOMPARE(after.input, before.input + 1U);
     QCOMPARE(after.presented, before.presented + 1U);
@@ -4899,13 +4942,14 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesBeforeReturnWhenNotPause
     GraphicsViewer engine(GraphicsFrameContext::local());
     std::vector<std::uint64_t> observed;
     GraphicsSubmitOptions options;
-    options.onApplied = [&]()
+    options.onOutcome = [&](const GraphicsFrameEvent& event)
     {
-        observed.push_back(engine.currentFrame().metadata().frameIndex);
+        if (event.outcome == GraphicsFrameOutcome::Applied)
+            observed.push_back(activeRoot(engine).metadata().frameIndex);
     };
     const auto result = engine.setFrame(presentationFor(7U).payload, options);
     QVERIFY(result.admitted());
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(7U));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(7U));
     QCOMPARE(observed, (std::vector<std::uint64_t>{7U}));
 }
 
@@ -4950,7 +4994,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
     const auto deferred = engine.setFrame(presentationFor(1U).payload);
     QVERIFY(deferred.admitted());
     QVERIFY(deadline.elapsed() < 1000);
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(0U));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(0U));
 
     deadline.restart();
     const auto rejected = engine.setFrame(presentationFor(2U).payload);
@@ -4960,7 +5004,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
     engine.m_presentationScheduler->resume();
-    QTRY_COMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(1U));
+    QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1U));
 }
 
 // WP-G3: a not-paused GUI call cannot overtake an earlier worker ticket. It
@@ -5009,139 +5053,15 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesPastWaitingWorkerTicket(
     // the worker is admitted right after.
     const auto applied = engine.setFrame(presentationFor(3U).payload);
     QCOMPARE(applied.status, GraphicsSubmitStatus::Accepted);
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(3U));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(3U));
     QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
     QCOMPARE(engine.presentationStats().rejectedCapacity, std::uint64_t(0U));
 }
 
-// WP-G3: a queued Strict frame fences the view like a pause. A GUI setFrame is
-// neither applied past it nor dropped: it is admitted and applied after it.
-void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindQueuedStrict()
-{
-    for (const auto policy : {GraphicsDisplayQueuePolicy::LatestOnly,
-                              GraphicsDisplayQueuePolicy::Ordered})
-    {
-        GraphicsViewer engine(GraphicsFrameContext::local());
-        engine.resize(320, 240);
-        engine.show();
-        auto options = engine.displayOptions();
-        options.presentation.policy = policy;
-        engine.setDisplayOptions(options);
-
-        std::atomic<bool> strictReturned{false};
-        std::atomic<bool> strictPresented{false};
-        std::thread strict([&engine, &strictReturned, &strictPresented]()
-        {
-            strictPresented.store(engine.submitPresentation(
-                presentationFor(1U), GraphicsPresentationPolicy::Strict));
-            strictReturned.store(true);
-        });
-        auto join = qScopeGuard([&engine, &strict]()
-        {
-            engine.beginPresentationShutdown();
-            if (strict.joinable()) strict.join();
-        });
-        // Do not run the event loop: the Strict frame must still be queued.
-        QElapsedTimer queued;
-        queued.start();
-        while (engine.presentationStats().queueDepth < std::uint64_t(1U) && queued.elapsed() < 2000)
-            QTest::qSleep(1);
-        QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
-
-        const auto result = engine.setFrame(presentationFor(2U).payload);
-        QCOMPARE(result.status, GraphicsSubmitStatus::Accepted);
-        QVERIFY(engine.currentFrame().metadata().frameIndex != std::uint64_t(2U));
-
-        QTRY_VERIFY_WITH_TIMEOUT(strictReturned.load(), 5000);
-        QVERIFY(strictPresented.load());
-        QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata().frameIndex, std::uint64_t(2U), 5000);
-        QCOMPARE(engine.presentationStats().rejectedCapacity, std::uint64_t(0U));
-    }
-}
-
-// WP-G3: a Strict frame queued behind an Ordered frame is still a fence. The GUI
-// frame is deferred behind it, and the Strict frame is painted before it.
-void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindNonHeadStrict()
-{
-    GraphicsViewer engine(GraphicsFrameContext::local());
-    engine.resize(320, 240);
-    engine.show();
-    auto options = engine.displayOptions();
-    options.presentation.policy = GraphicsDisplayQueuePolicy::Ordered;
-    options.presentation.maxPendingFrames = 3;
-    engine.setDisplayOptions(options);
-
-    std::vector<std::uint64_t> applied;
-    std::thread ordered([&engine, &applied]()
-    {
-        GraphicsSubmitOptions submit;
-        submit.onApplied = [&applied]() { applied.push_back(1U); };
-        (void)engine.setFrame(presentationFor(1U).payload, submit);
-    });
-    ordered.join();
-    std::atomic<bool> strictReturned{false};
-    std::atomic<bool> strictPresented{false};
-    std::thread strict([&engine, &applied, &strictReturned, &strictPresented]()
-    {
-        strictPresented.store(engine.submitPresentation(
-            presentationFor(2U, [&applied]() { applied.push_back(2U); }),
-            GraphicsPresentationPolicy::Strict));
-        strictReturned.store(true);
-    });
-    auto join = qScopeGuard([&engine, &strict]()
-    {
-        engine.beginPresentationShutdown();
-        if (strict.joinable()) strict.join();
-    });
-    QElapsedTimer queued;
-    queued.start();
-    while (engine.presentationStats().queueDepth < std::uint64_t(2U) && queued.elapsed() < 2000)
-        QTest::qSleep(1);
-    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(2U));
-
-    GraphicsSubmitOptions gui;
-    gui.onApplied = [&applied]() { applied.push_back(3U); };
-    const auto result = engine.setFrame(presentationFor(3U).payload, gui);
-    QCOMPARE(result.status, GraphicsSubmitStatus::Accepted);
-    QVERIFY(applied.empty());
-    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(3U));
-
-    QTRY_VERIFY_WITH_TIMEOUT(strictReturned.load(), 5000);
-    QVERIFY(strictPresented.load());
-    QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata().frameIndex, std::uint64_t(3U), 5000);
-    QCOMPARE(applied, (std::vector<std::uint64_t>{1U, 2U, 3U}));
-}
-
 // WP-G3: a worker setFrame is admission-only under the configured policy; it
 // does not wait for the GUI apply or paint.
-void GraphicsEngineFrameRoutingTests::workerSetFrameIsNotStrict()
-{
-    GraphicsViewer engine(GraphicsFrameContext::local());
-    engine.resize(320, 240);
-    engine.show();
-    engine.setFrame(presentationFor(1U).payload);
-
-    std::atomic<bool> done{false};
-    std::thread producer([&engine, &done]()
-    {
-        engine.setFrame(presentationFor(7U).payload);
-        done.store(true);
-    });
-    auto join = qScopeGuard([&engine, &producer]()
-    {
-        engine.beginPresentationShutdown();
-        if (producer.joinable()) producer.join();
-    });
-
-    producer.join();
-    QVERIFY(done.load());
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(1U));
-    QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata().frameIndex, std::uint64_t(7U), 2000);
-    QVERIFY(engine.presentationStats().input >= std::uint64_t(2U));
-}
-
 // WP-G3: a worker setFrame uses the configured Ordered policy and waits for a
-// FIFO credit instead of legacy Strict paint completion.
+// FIFO credit; it never waits for paint.
 void GraphicsEngineFrameRoutingTests::setFrameWorkerOrderedTicketWait()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5310,8 +5230,12 @@ void GraphicsEngineFrameRoutingTests::hiddenViewAdmitsAndSkips()
     std::thread producer([&engine, &result, &presented, &terminal]()
     {
         GraphicsSubmitOptions options;
-        options.onPresented = [&presented] { presented = true; };
-        options.onApplied = [&terminal] { terminal = true; };
+        options.onOutcome = [&presented, &terminal](const GraphicsFrameEvent& event)
+        {
+            if (event.outcome == GraphicsFrameOutcome::Applied) presented = true;
+            if (event.outcome == GraphicsFrameOutcome::Applied || event.outcome == GraphicsFrameOutcome::SkippedHidden)
+                terminal = true;
+        };
         result = engine.setFrame(presentationFor(9U).payload, std::move(options));
     });
     producer.join();
@@ -5336,7 +5260,7 @@ void GraphicsEngineFrameRoutingTests::setFrameCallFormsCompile()
     GraphicsFrame lvalue = frameForMask(1);
     GraphicsFrame moved = frameForMask(1);
     GraphicsSubmitOptions options;
-    options.sourceId = {};
+    options.source.reset();
     (void)engine.setFrame(lvalue);
     (void)engine.setFrame(std::move(moved));
     (void)engine.setFrame(GraphicsFrame{});
@@ -5358,16 +5282,16 @@ void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
     {
         for (int index = 0; index < 200 && !stop.load(); ++index)
         {
-            GraphicsPresentationFrame ordered = presentationFor(
+            FrameInput ordered = presentationFor(
                 static_cast<std::uint64_t>(index * 2),
                 [&applied]() { applied.push_back('O'); }, "ordered");
-            if (!engine.submitPresentation(std::move(ordered), GraphicsPresentationPolicy::Ordered))
+            if (!submitFrame(engine, std::move(ordered), Lane::Ordered))
                 return;
 
-            GraphicsPresentationFrame latest = presentationFor(
+            FrameInput latest = presentationFor(
                 static_cast<std::uint64_t>(index * 2 + 1),
                 [&applied]() { applied.push_back('L'); }, "latest");
-            if (!engine.submitPresentation(std::move(latest), GraphicsPresentationPolicy::LatestOnly))
+            if (!submitFrame(engine, std::move(latest), Lane::Configured))
                 return;
         }
     });
@@ -5404,8 +5328,8 @@ void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
     QVERIFY2(latestApplied > 0U, "LatestOnly submissions never applied.");
 }
 
-// WP-G0: onApplied runs on the GUI thread after the primary setter has applied
-// and before the Strict producer is released.
+// WP-G0: onAppliedOrSkippedHidden runs on the GUI thread after the primary setter has applied
+// and before the ticket reaches its Applied terminal event.
 void GraphicsEngineFrameRoutingTests::primaryChangesForNamedSourceAndSelection()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5415,92 +5339,51 @@ void GraphicsEngineFrameRoutingTests::primaryChangesForNamedSourceAndSelection()
     auto route = std::make_shared<GraphicsPresentationRouteState>();
     const auto generation = route->advanceGeneration();
     int changes = 0;
-    QObject::connect(&engine, &GraphicsViewer::primaryFrameChanging, &engine,
-        [&](const std::shared_ptr<const GraphicsPresentationRouteState>& observed) {
-            if (observed != route) { ++changes; (void)route->advanceGeneration(); }
+    QObject::connect(&engine, &GraphicsViewer::primaryFrameCommitted, &engine,
+        [&](const GraphicsPrimaryCommit& commit) {
+            if (commit.route != route) { ++changes; (void)route->advanceGeneration(); }
         });
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(1)));
     QVERIFY(route->currentGeneration() > generation);
-    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
-    QVERIFY(engine.setActive2DSource("a"));
+    QVERIFY(setFrameForSource(engine, "b", "B", frameForMask(1)));
+    QVERIFY(engine.setActive2DSource(pageOf(engine, "a")));
     const auto beforeSelection = changes;
-    QVERIFY(engine.setActive2DSource("b"));
+    QVERIFY(engine.setActive2DSource(pageOf(engine, "b")));
     QVERIFY(changes > beforeSelection);
-    QCOMPARE(engine.displayedSourceFrameSnapshot("b").get(), engine.sourceFrameSnapshot("b").get());
-    QVERIFY(!engine.displayedSourceFrameSnapshot("a"));
+    QCOMPARE(activeRootOfSource(engine, "b").get(), rootOfSource(engine, "b").get());
+    QVERIFY(!activeRootOfSource(engine, "a"));
     const auto beforeRaw = changes;
     const GraphicsPresentationRouteToken stale{route, route->currentGeneration()};
-    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
+    QVERIFY(setFrameForSource(engine, "b", "B", frameForMask(1)));
     QVERIFY(changes > beforeRaw);
     GraphicsSubmitOptions staleOptions;
-    staleOptions.sourceId = "b";
+    staleOptions.source = engine.sourceBinding("b");
     staleOptions.routeToken = stale;
     QVERIFY(!engine.setFrame(frameForMask(1), std::move(staleOptions)).admitted());
     const auto beforeReplay = changes;
     GraphicsSubmitOptions options;
-    options.sourceId = "b";
+    options.source = engine.sourceBinding("b");
     options.routeToken = GraphicsPresentationRouteToken{route, route->currentGeneration()};
     QVERIFY(engine.setFrame(frameForMask(1), std::move(options)).admitted());
     QCOMPARE(changes, beforeReplay);
     engine.setFrame(frameForMask(1));
-    QVERIFY(!engine.displayedSourceFrameSnapshot("b"));
-}
-
-void GraphicsEngineFrameRoutingTests::onAppliedRunsAfterPrimaryApply()
-{
-    GraphicsViewer engine(GraphicsFrameContext::local());
-    engine.resize(320, 240);
-    engine.show();
-    engine.setFrame(presentationFor(1U).payload);
-
-    std::vector<std::uint64_t> observed;
-    std::atomic<bool> guiThread{false};
-    std::atomic<bool> beforeCompletion{false};
-    std::atomic<bool> done{false};
-    std::atomic<bool> accepted{false};
-    bool presented = false;
-    std::thread producer([&engine, &observed, &guiThread, &beforeCompletion, &done, &accepted, &presented]()
-    {
-        auto frame = presentationFor(11U, [&engine, &observed, &guiThread, &beforeCompletion, &done]()
-            {
-                observed.push_back(engine.currentFrame().metadata().frameIndex);
-                guiThread.store(QThread::currentThread() == engine.thread());
-                beforeCompletion.store(!done.load());
-            });
-        frame.onPresented = [&presented] { presented = true; };
-        accepted.store(engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Strict));
-        done.store(true);
-    });
-    auto join = qScopeGuard([&engine, &producer]()
-    {
-        engine.beginPresentationShutdown();
-        if (producer.joinable()) producer.join();
-    });
-
-    QTRY_VERIFY_WITH_TIMEOUT(done.load(), 2000);
-    producer.join();
-    QVERIFY(accepted.load());
-    QVERIFY(presented);
-    QCOMPARE(observed, (std::vector<std::uint64_t>{11U}));
-    QVERIFY(guiThread.load());
-    QVERIFY(beforeCompletion.load());
-    QCOMPARE(engine.currentFrame().metadata().frameIndex, std::uint64_t(11U));
+    // #679: the implicit source is a separate source; its commit never takes over the selection.
+    QVERIFY(activeRootOfSource(engine, "b"));
 }
 
 void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers_data()
 {
     QTest::addColumn<int>("policy");
-    QTest::newRow("strict") << static_cast<int>(GraphicsPresentationPolicy::Strict);
-    QTest::newRow("ordered") << static_cast<int>(GraphicsPresentationPolicy::Ordered);
+    QTest::newRow("ordered") << static_cast<int>(Lane::Ordered);
 }
 
 // GE-27: destroying the engine must wait for worker calls that entered its
-// ingress. Before the drain, a released Strict producer re-locked the
+// ingress. Before the drain, a released Ordered producer re-locked the
 // destroyed ingress mutex and terminated with std::system_error.
 void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers()
 {
     QFETCH(int, policy);
-    const auto presentationPolicy = static_cast<GraphicsPresentationPolicy>(policy);
+    const auto presentationPolicy = static_cast<Lane>(policy);
 
     for (int iteration = 0; iteration < 25; ++iteration)
     {
@@ -5511,18 +5394,18 @@ void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers()
         std::atomic<bool> accepted{true};
         std::thread producer([engine, presentationPolicy, &entered, &returned, &accepted]()
         {
-            if (presentationPolicy == GraphicsPresentationPolicy::Ordered)
+            if (presentationPolicy == Lane::Ordered)
             {
                 // Fill the one-slot Ordered queue; the GUI thread does not
                 // drain it, so the next submission applies backpressure.
-                GraphicsPresentationFrame first;
+                FrameInput first;
                 first.payload = frameForMask(1);
-                (void)engine->submitPresentation(std::move(first), presentationPolicy);
+                (void)submitFrame(*engine, std::move(first), presentationPolicy);
             }
             entered.store(true);
-            GraphicsPresentationFrame frame;
+            FrameInput frame;
             frame.payload = frameForMask(1);
-            accepted.store(engine->submitPresentation(std::move(frame), presentationPolicy));
+            accepted.store(submitFrame(*engine, std::move(frame), presentationPolicy));
             returned.store(true);
         });
 
@@ -5571,9 +5454,9 @@ void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfter
         {0U, "first", "First"},
         {1U, "second", "Second"}}));
     const GraphicsFrame namedFrame = singleImageFrame("image", image, "Image");
-    QVERIFY(namedEngine.setPreviewSourceFrame(
+    QVERIFY(setFrameForSource(namedEngine,
         QStringLiteral("first"), QStringLiteral("First"), namedFrame));
-    QVERIFY(namedEngine.m_viewRateSamples.contains(QStringLiteral("first")));
+    QVERIFY(namedEngine.m_viewRateSamples.contains(pageOf(namedEngine, QStringLiteral("first"))));
     QVERIFY(!namedEngine.m_viewRateSamples.contains(QString()));
 }
 
@@ -5608,7 +5491,7 @@ void GraphicsEngineFrameRoutingTests::selectsImageModeForImageOnlyFrame()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(singleImageFrame("image", source, "Image"));
 
-    QVERIFY(engine.currentFrame().hasImage());
+    QVERIFY(activeRoot(engine).hasImage());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 }
 
@@ -5621,8 +5504,8 @@ void GraphicsEngineFrameRoutingTests::acceptsCompleteGraphicsFrame()
     });
     engine.setFrame(frame);
 
-    QVERIFY(engine.currentFrame().hasRangeFrame());
-    QCOMPARE(engine.currentFrame().metadata().sourceName, std::string("test"));
+    QVERIFY(activeRoot(engine).hasRangeFrame());
+    QCOMPARE(activeRoot(engine).metadata().sourceName, std::string("test"));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
 }
 
@@ -5635,7 +5518,7 @@ void GraphicsEngineFrameRoutingTests::selectsPointCloudModeForPointCloudOnlyFram
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
 
-    QVERIFY(engine.currentFrame().hasPointCloud());
+    QVERIFY(activeRoot(engine).hasPointCloud());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
 }
 
@@ -5648,7 +5531,7 @@ void GraphicsEngineFrameRoutingTests::selectsSurfaceModeForSurfaceOnlyFrame()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
 
-    QVERIFY(engine.currentFrame().hasSurfaceMesh());
+    QVERIFY(activeRoot(engine).hasSurfaceMesh());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
 }
 
@@ -5661,14 +5544,14 @@ void GraphicsEngineFrameRoutingTests::frameReplacementClearsMissingPayloads()
             .addSurface("surface", makeSurface(builder), "Surface");
     });
     engine.setFrame(first);
-    QVERIFY(engine.currentFrame().hasPointCloud());
-    QVERIFY(engine.currentFrame().hasSurfaceMesh());
+    QVERIFY(activeRoot(engine).hasPointCloud());
+    QVERIFY(activeRoot(engine).hasSurfaceMesh());
 
     engine.setFrame(rangeFrameWith(makeRange()));
 
-    QVERIFY(engine.currentFrame().hasRangeFrame());
-    QVERIFY(!engine.currentFrame().hasPointCloud());
-    QVERIFY(!engine.currentFrame().hasSurfaceMesh());
+    QVERIFY(activeRoot(engine).hasRangeFrame());
+    QVERIFY(!activeRoot(engine).hasPointCloud());
+    QVERIFY(!activeRoot(engine).hasSurfaceMesh());
 }
 
 void GraphicsEngineFrameRoutingTests::preservesAllFrameAssets()
@@ -5684,13 +5567,13 @@ void GraphicsEngineFrameRoutingTests::preservesAllFrameAssets()
     });
     engine.setFrame(frame);
 
-    QVERIFY(engine.currentFrame().hasImage());
-    QVERIFY(engine.currentFrame().hasRangeFrame());
-    QVERIFY(engine.currentFrame().hasPointCloud());
-    QVERIFY(engine.currentFrame().hasSurfaceMesh());
+    QVERIFY(activeRoot(engine).hasImage());
+    QVERIFY(activeRoot(engine).hasRangeFrame());
+    QVERIFY(activeRoot(engine).hasPointCloud());
+    QVERIFY(activeRoot(engine).hasSurfaceMesh());
 }
 
-void GraphicsEngineFrameRoutingTests::selectsStrictResourceCohorts()
+void GraphicsEngineFrameRoutingTests::selectsExactResourceCohorts()
 {
     QImage imageA(2, 2, QImage::Format_RGB888);
     QImage imageB(2, 2, QImage::Format_RGB888);
@@ -5705,15 +5588,15 @@ void GraphicsEngineFrameRoutingTests::selectsStrictResourceCohorts()
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(std::move(frame));
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("range.b")));
+    QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
-    QCOMPARE(engine.activeFrameResource(), QStringLiteral("range.b"));
+    QCOMPARE(activeResourceId(engine), QStringLiteral("range.b"));
     QCOMPARE(engine.m_activeImageResourceId, QStringLiteral("image.b"));
     QCOMPARE(engine.m_activeRangeResourceId, QStringLiteral("range.b"));
 
     engine.setDisplayMode(GraphicsDisplayMode::Image2D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
-    QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.b"));
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
     QCOMPARE(engine.m_activeRangeResourceId, QStringLiteral("range.b"));
 }
 
@@ -5731,11 +5614,11 @@ void GraphicsEngineFrameRoutingTests::excludesResourcesFromOtherGroups()
     QVERIFY(engine.currentFrameView().nativeImage.has_value());
     QVERIFY(engine.currentFrameView().rangeFrame == nullptr);
 
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("range.b")));
+    QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
     QVERIFY(!engine.currentFrameView().nativeImage.has_value());
     QVERIFY(engine.currentFrameView().rangeFrame != nullptr);
     // GE-37: the scene mirror aliases the frame's resource instead of copying it.
-    QCOMPARE(engine.currentFrameView().rangeFrame.get(), &engine.currentFrame().ranges().front().payload);
+    QCOMPARE(engine.currentFrameView().rangeFrame.get(), &activeRoot(engine).ranges().front().payload);
 }
 
 // GE-37: active resources are shared with the current frame, and a view keeps
@@ -5749,13 +5632,13 @@ void GraphicsEngineFrameRoutingTests::activeResourcesAliasCurrentFrame()
     });
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("cloud")));
-    QCOMPARE(engine.m_pointCloudData.get(), &engine.currentFrame().pointClouds().front().payload);
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("surface")));
-    QCOMPARE(engine.m_surfaceMeshData.get(), &engine.currentFrame().surfaces().front().payload);
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("range")));
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud")));
+    QCOMPARE(engine.m_pointCloudData.get(), &activeRoot(engine).pointClouds().front().payload);
+    QVERIFY(selectResourceById(engine, QStringLiteral("surface")));
+    QCOMPARE(engine.m_surfaceMeshData.get(), &activeRoot(engine).surfaces().front().payload);
+    QVERIFY(selectResourceById(engine, QStringLiteral("range")));
     const std::shared_ptr<const RangeFrame> retained = engine.currentFrameView().rangeFrame;
-    QCOMPARE(retained.get(), &engine.currentFrame().ranges().front().payload);
+    QCOMPARE(retained.get(), &activeRoot(engine).ranges().front().payload);
 
     engine.setFrame(rangeFrameWith(makeRange()));
     QVERIFY(retained.get() != engine.currentFrameView().rangeFrame.get());
@@ -5814,13 +5697,15 @@ void GraphicsEngineFrameRoutingTests::reusesSourceBackendsAcrossFrameRevisions()
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(makeFrame());
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("image.b")));
-    QWidget* const firstPage = sourcePage(engine, QStringLiteral("image.b"));
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    const QString pageB = pageOf(engine, {}, QStringLiteral("image.b"));
+    QWidget* const firstPage = sourcePage(engine, pageB);
     QVERIFY(firstPage != nullptr);
 
     engine.setFrame(makeFrame());
-    QCOMPARE(sourcePage(engine, QStringLiteral("image.b")), firstPage);
-    QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.b"));
+    QCOMPARE(pageOf(engine, {}, QStringLiteral("image.b")), pageB);
+    QCOMPARE(sourcePage(engine, pageB), firstPage);
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
 }
 
 // Run 2 keeps layout control across source commits.
@@ -5867,12 +5752,12 @@ void GraphicsEngineFrameRoutingTests::advancesInactiveSourceGenerations()
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(makeFrame());
-    const std::uint64_t firstGeneration =
-        engine.measurementGeneration(QStringLiteral("image.b"));
+    const QString pageB = pageOf(engine, {}, QStringLiteral("image.b"));
+    const std::uint64_t firstGeneration = engine.measurementGeneration(pageB);
     QVERIFY(firstGeneration > 0U);
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("image.a")));
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.a")));
     engine.setFrame(makeFrame());
-    QVERIFY(engine.measurementGeneration(QStringLiteral("image.b")) > firstGeneration);
+    QVERIFY(engine.measurementGeneration(pageB) > firstGeneration);
 }
 
 void GraphicsEngineFrameRoutingTests::emitsDisplayModeChangesForSourceSelection()
@@ -5887,11 +5772,11 @@ void GraphicsEngineFrameRoutingTests::emitsDisplayModeChangesForSourceSelection(
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(std::move(frame));
     QSignalSpy modeSpy(&engine, &GraphicsViewer::displayModeChanged);
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("range")));
+    QVERIFY(selectResourceById(engine, QStringLiteral("range")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
     QCOMPARE(modeSpy.size(), 1);
 
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("image")));
+    QVERIFY(selectResourceById(engine, QStringLiteral("image")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QCOMPARE(modeSpy.size(), 2);
 }
@@ -5917,7 +5802,7 @@ void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()
     QGraphicsView* view = nullptr;
     for (QWidget* page : engine.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
     {
-        if (page->property("graphicsSourceId").toString() == QStringLiteral("dma.0"))
+        if (page->property("graphicsSourceId").toString() == pageOf(engine, {}, QStringLiteral("dma.0")))
         {
             view = page->findChild<QGraphicsView*>();
             break;
@@ -5958,8 +5843,8 @@ void GraphicsEngineFrameRoutingTests::fallbackUsesFirstAvailableComponent()
     engine.setFrame(singleImageFrame("image", source, "Image"));
 
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
-    QVERIFY(engine.currentFrame().hasImage());
-    QVERIFY(!engine.currentFrame().hasRangeFrame());
+    QVERIFY(activeRoot(engine).hasImage());
+    QVERIFY(!activeRoot(engine).hasRangeFrame());
 }
 
 void GraphicsEngineFrameRoutingTests::selectsFirstAvailableModeForAllCombinations_data()
@@ -5995,48 +5880,50 @@ void GraphicsEngineFrameRoutingTests::logsOperationalPresentationDrops()
     QVERIFY(engine.setSources({{0, "heli", "Heli"}}));
     for (int i = 0; i < 2; ++i) {
         auto unknown = sourceFrame("unknown");
-        unknown.frameSequence = 42 + i;
-        QVERIFY(!engine.submitPresentation(std::move(unknown), GraphicsPresentationPolicy::Strict));
+        QVERIFY(!submitFrame(engine, std::move(unknown), Lane::Ordered));
     }
     QVERIFY(logged("source-not-registered"));
-    QVERIFY(logged("sequence=42"));
-    QVERIFY(logged("sequence=43"));
-    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::Strict));
+    QVERIFY(logged("slot=65535"));
+    // A worker frame reaches a hidden viewer through the wake and is skipped there.
+    std::thread hiddenProducer([&engine] {
+        (void)submitFrame(engine, sourceFrame("heli"), Lane::Configured);
+    });
+    hiddenProducer.join();
+    QTRY_COMPARE(engine.presentationStats().skipped, std::uint64_t{1});
     QVERIFY(!logged("reason=target-hidden"));
-    QCOMPARE(engine.presentationStats().skipped, std::uint64_t{1});
     engine.show();
     auto invalid = sourceFrame("heli");
     invalid.payload = {};
-    QVERIFY(engine.submitPresentation(std::move(invalid), GraphicsPresentationPolicy::Strict));
-    QVERIFY(logged("reason=invalid-graphics-frame"));
+    QVERIFY(!submitFrame(engine, std::move(invalid), Lane::Ordered));
+    QVERIFY(logged("reason=invalid-payload"));
     QVERIFY(logged("frame has no resources"));
     auto route = std::make_shared<GraphicsPresentationRouteState>();
     const auto generation = route->advanceGeneration();
     static_cast<void>(route->advanceGeneration());
-    for (const auto policy : {GraphicsPresentationPolicy::Strict, GraphicsPresentationPolicy::Ordered,
-                              GraphicsPresentationPolicy::LatestOnly}) {
+    for (const auto policy : {Lane::Ordered, Lane::Configured}) {
         auto stale = sourceFrame("heli");
         stale.routeToken = GraphicsPresentationRouteToken{route, generation};
-        QVERIFY(!engine.submitPresentation(std::move(stale), policy));
+        QVERIFY(!submitFrame(engine, std::move(stale), policy));
     }
     QVERIFY(logged("outcome=stale-discarded"));
     // Keep the GUI drain paused while a burst replaces the bounded mailbox.
+    engine.m_presentationScheduler->pause();
     constexpr std::uint64_t burstSize = 4096;
     for (std::uint64_t i = 0; i < burstSize; ++i)
-        QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
+        QVERIFY(submitFrame(engine, sourceFrame("heli"), Lane::Configured));
     QVERIFY(!logged("latest-only-replaced-by-newer-frame"));
     QCOMPARE(engine.presentationStats().coalesced, burstSize - 1);
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t{1});
-    engine.enqueuePresentationClear();
-    QVERIFY(logged("outcome=cancelled reason=clear"));
-    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
+    postClear(engine);
+    QTRY_VERIFY(logged("outcome=cancelled reason=clear"));
+    QVERIFY(submitFrame(engine, sourceFrame("heli"), Lane::Configured));
     QVERIFY(engine.setSources({{0, "heli", "Heli"}}));
     QVERIFY(logged("outcome=cancelled reason=source-reregistration"));
-    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(submitFrame(engine, sourceFrame("heli"), Lane::Configured));
     engine.beginPresentationShutdown();
     QVERIFY(logged("outcome=cancelled reason=shutdown"));
-    QVERIFY(!engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::Strict));
-    QVERIFY(logged("outcome=rejected reason=strict-shutdown"));
+    QVERIFY(!submitFrame(engine, sourceFrame("heli"), Lane::Ordered));
+    QVERIFY(logged("outcome=rejected reason=ordered-shutdown"));
 
     {
         GraphicsFrameBuilder duplicateBuilder;
@@ -6075,25 +5962,25 @@ void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
         content.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
         content.images.front().descriptor.registeredResourceId = "range";
     });
-    GraphicsPresentationFrame input;
+    FrameInput input;
     input.sourceId = "heli";
     input.payload = mixed;
-    QVERIFY(engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::Strict));
+    QVERIFY(submitFrame(engine, std::move(input), Lane::Ordered));
     QCOMPARE(engine.presentationStats().skipped, std::uint64_t{0});
     QCOMPARE(engine.presentationStats().presented, std::uint64_t{1});
-    QCOMPARE(engine.currentFrame().images().size(), std::size_t{3});
-    QCOMPARE(engine.currentFrame().ranges().size(), std::size_t{1});
-    QVERIFY(engine.setActiveFrameResource(QStringLiteral("range")));
+    QCOMPARE(activeRoot(engine).images().size(), std::size_t{3});
+    QCOMPARE(activeRoot(engine).ranges().size(), std::size_t{1});
+    QVERIFY(selectResourceById(engine, QStringLiteral("range")));
     for (const int mask : {2, 4, 8, 15}) {
-        GraphicsPresentationFrame next;
+        FrameInput next;
         next.sourceId = "heli";
         next.payload = frameForMask(mask);
-        QVERIFY(engine.submitPresentation(std::move(next), GraphicsPresentationPolicy::Strict));
+        QVERIFY(submitFrame(engine, std::move(next), Lane::Ordered));
         QCOMPARE(engine.presentationStats().skipped, std::uint64_t{0});
-        QCOMPARE(engine.currentFrame().images().size(), std::size_t{(mask & 1) ? 1U : 0U});
-        QCOMPARE(engine.currentFrame().ranges().size(), std::size_t{(mask & 2) ? 1U : 0U});
-        QCOMPARE(engine.currentFrame().pointClouds().size(), std::size_t{(mask & 4) ? 1U : 0U});
-        QCOMPARE(engine.currentFrame().surfaces().size(), std::size_t{(mask & 8) ? 1U : 0U});
+        QCOMPARE(activeRoot(engine).images().size(), std::size_t{(mask & 1) ? 1U : 0U});
+        QCOMPARE(activeRoot(engine).ranges().size(), std::size_t{(mask & 2) ? 1U : 0U});
+        QCOMPARE(activeRoot(engine).pointClouds().size(), std::size_t{(mask & 4) ? 1U : 0U});
+        QCOMPARE(activeRoot(engine).surfaces().size(), std::size_t{(mask & 8) ? 1U : 0U});
     }
 
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
@@ -6108,37 +5995,44 @@ void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
         content.surfaces.front().descriptor.sourceGridResourceId = "range";
         content.pointClouds.front().descriptor.sourceGridResourceId = "range";
     });
-    QVERIFY(engine.setSourceFrame("a", "A", linked));
-    QVERIFY(engine.setSourceFrame("b", "B", linked));
-    QCOMPARE(engine.currentFrame().images().size(), std::size_t{6});
-    QCOMPARE(engine.currentFrame().ranges().size(), std::size_t{2});
-    QVERIFY(engine.currentFrame().isValid());
-    QCOMPARE(engine.currentFrame().images().front().descriptor.registeredResourceId,
-             engine.currentFrame().ranges().front().descriptor.id);
-    QCOMPARE(engine.currentFrame().surfaces()[0].descriptor.sourceGridResourceId,
-             engine.currentFrame().ranges()[0].descriptor.id);
-    QCOMPARE(engine.currentFrame().pointClouds()[1].descriptor.sourceGridResourceId,
-             engine.currentFrame().ranges()[1].descriptor.id);
-    QVERIFY(engine.currentFrame().ranges()[0].descriptor.id != engine.currentFrame().ranges()[1].descriptor.id);
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
-    QCOMPARE(engine.currentFrame().images().size(), std::size_t{4});
-    QCOMPARE(engine.currentFrame().ranges().size(), std::size_t{1});
-    QVERIFY(!engine.setSourceFrame("unknown", "Unknown", mixed));
-    QVERIFY(!engine.setSourceFrame("a", "A", GraphicsFrame{}));
+    QVERIFY(setFrameForSource(engine, "a", "A", linked));
+    QVERIFY(setFrameForSource(engine, "b", "B", linked));
+    // #664/#679: each source keeps its original root; equal resource IDs in two sources are
+    // independent and every edge resolves inside the owning root, with no rewritten IDs.
+    const auto rootA = rootOfSource(engine, "a");
+    const auto rootB = rootOfSource(engine, "b");
+    QVERIFY(rootA && rootB && rootA != rootB);
+    for (const auto& root : {rootA, rootB})
+    {
+        QCOMPARE(root->images().size(), std::size_t{3});
+        QCOMPARE(root->ranges().size(), std::size_t{1});
+        QVERIFY(root->isValid());
+        QCOMPARE(root->images().front().descriptor.registeredResourceId, root->ranges().front().descriptor.id);
+        QCOMPARE(root->surfaces()[0].descriptor.sourceGridResourceId, root->ranges()[0].descriptor.id);
+        QCOMPARE(root->pointClouds()[0].descriptor.sourceGridResourceId, root->ranges()[0].descriptor.id);
+    }
+    QCOMPARE(rootA->ranges()[0].descriptor.id, rootB->ranges()[0].descriptor.id);
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(1)));
+    QCOMPARE(rootOfSource(engine, "a")->images().size(), std::size_t{1});
+    QVERIFY(rootOfSource(engine, "a")->ranges().empty());
+    QCOMPARE(rootOfSource(engine, "b")->ranges().size(), std::size_t{1});
+    QVERIFY(!setFrameForSource(engine, "unknown", "Unknown", mixed));
+    QVERIFY(!setFrameForSource(engine, "a", "A", GraphicsFrame{}));
     engine.clearData();
-    QVERIFY(engine.setSourceFrame("a", "A", mixed));
-    QCOMPARE(engine.currentFrame().ranges().size(), std::size_t{1});
-    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
-    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
-    QCOMPARE(engine.m_sourceFrames.size(), 2);
-    QVERIFY(engine.m_namedImagePreviewActive);
-    QVERIFY(engine.currentFrame().ranges().empty());
+    QVERIFY(setFrameForSource(engine, "a", "A", mixed));
+    QCOMPARE(activeRoot(engine).ranges().size(), std::size_t{1});
+    QVERIFY(setFrameForSource(engine, "b", "B", frameForMask(1)));
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(1)));
+    QCOMPARE(engine.sceneSnapshot().sources.size(), std::size_t(2));
+    QVERIFY(engine.sources().size() > 1U);
+    QVERIFY(activeRoot(engine).ranges().empty());
     QVERIFY(engine.setSources({{0U, "z", "First"}, {1U, "a", "Second"}}));
-    QVERIFY(engine.setSourceFrame("z", "First", mixed));
-    QVERIFY(engine.setSourceFrame("a", "Second", mixed));
-    QVERIFY(engine.currentFrame().ranges().front().descriptor.id.find("source.1:z/") == 0);
-    QVERIFY(engine.setSourceFrame("z", "First", frameForMask(1)));
-    QVERIFY(engine.setSourceFrame("a", "Second", frameForMask(1)));
+    QVERIFY(setFrameForSource(engine, "z", "First", mixed));
+    QVERIFY(setFrameForSource(engine, "a", "Second", mixed));
+    QCOMPARE(rootOfSource(engine, "z")->ranges().front().descriptor.id, std::string("range"));
+    QCOMPARE(rootOfSource(engine, "a")->ranges().front().descriptor.id, std::string("range"));
+    QVERIFY(setFrameForSource(engine, "z", "First", frameForMask(1)));
+    QVERIFY(setFrameForSource(engine, "a", "Second", frameForMask(1)));
     const auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
     QVERIFY(tabs);
     QCOMPARE(tabs->tabText(0), QStringLiteral("First"));
@@ -6156,15 +6050,17 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
     for (const int index : {2, 0, 1})
     {
         const QString sourceId = QStringLiteral("input-%1").arg(index + 1);
-        const std::uint64_t previousGeneration = engine.measurementGeneration(sourceId);
+        const QString previousPage = pageOf(engine, sourceId);
+        const std::uint64_t previousGeneration =
+            previousPage.isEmpty() ? 0U : engine.measurementGeneration(previousPage);
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(QColor::fromHsv(index * 80, 255, 255));
         const GraphicsFrame frame = singleImageFrame("image", image, "Image");
-        QVERIFY(engine.setPreviewSourceFrame(
+        QVERIFY(setFrameForSource(engine,
             sourceId,
             QStringLiteral("Input %1").arg(index + 1),
             frame));
-        QVERIFY(engine.measurementGeneration(sourceId) > previousGeneration);
+        QVERIFY(engine.measurementGeneration(pageOf(engine, sourceId)) > previousGeneration);
     }
 
     auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
@@ -6207,10 +6103,10 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
         }
         QFAIL("Named preview source page was not found");
     };
-    moveOverSource(QStringLiteral("input-2"));
+    moveOverSource(pageOf(engine, "input-2"));
     const QString input2Hover = pointerStatus->text();
     QVERIFY2(!input2Hover.isEmpty(), "Tab hover must report the second source");
-    moveOverSource(QStringLiteral("input-3"));
+    moveOverSource(pageOf(engine, "input-3"));
     QVERIFY2(!pointerStatus->text().isEmpty(), "Tab hover must report the third source");
     QVERIFY(pointerStatus->text() != input2Hover);
     QVERIFY2(pointerStatus->isVisible(), "Tab hover must remain visible at the default session width");
@@ -6239,10 +6135,10 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
 
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
-    GraphicsPresentationFrame unknown;
+    FrameInput unknown;
     unknown.payload = singleImageFrame("image", image, "Image");
     unknown.sourceId = "dma.1";
-    QVERIFY(!engine.submitPresentation(std::move(unknown), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(!submitFrame(engine, std::move(unknown), Lane::Configured));
 }
 
 // Run 2 preserves LatestOnly semantics and bounds.
@@ -6256,18 +6152,18 @@ void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
     {
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(sequence % 2U == 0U ? Qt::red : Qt::blue);
-        GraphicsPresentationFrame presentation;
+        FrameInput presentation;
         presentation.payload = singleImageFrame("image", image, "Image", {}, sequence);
         presentation.sourceId = sourceId;
-        return engine.submitPresentation(std::move(presentation), GraphicsPresentationPolicy::LatestOnly);
+        return submitFrame(engine, std::move(presentation), Lane::Configured);
     };
 
     QVERIFY(submit("dma.0", 1U));
     QVERIFY(submit("dma.1", 2U));
     QVERIFY(submit("dma.0", 3U));
-    QTRY_COMPARE(engine.m_sourceFrames.size(), 2);
-    QCOMPARE(engine.sourceFrameSnapshot(QStringLiteral("dma.0"))->metadata().frameIndex, 3U);
-    QCOMPARE(engine.sourceFrameSnapshot(QStringLiteral("dma.1"))->metadata().frameIndex, 2U);
+    QTRY_COMPARE(engine.sceneSnapshot().sources.size(), std::size_t(2));
+    QCOMPARE(rootOfSource(engine, QStringLiteral("dma.0"))->metadata().frameIndex, 3U);
+    QCOMPARE(rootOfSource(engine, QStringLiteral("dma.1"))->metadata().frameIndex, 2U);
     QCOMPARE(engine.presentationStats().coalesced, 1U);
 }
 
@@ -6359,16 +6255,16 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
     QVERIFY(engine.setDisplayModeInternal(mode, true));
     QVERIFY(engine.derivedBuildInFlight());
     QTRY_VERIFY(!engine.derivedBuildInFlight());
-    const RangeFrame* const first = &engine.currentFrame().ranges().front().payload;
+    const RangeFrame* const first = &activeRoot(engine).ranges().front().payload;
     QCOMPARE(engine.m_displayedDerivedSource.get(), first);
 
     // Large frames keep the next build running while a newer frame arrives.
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 10.0F)));
-    const RangeFrame* const superseded = &engine.currentFrame().ranges().front().payload;
+    const RangeFrame* const superseded = &activeRoot(engine).ranges().front().payload;
     QCOMPARE(engine.m_displayedDerivedSource.get(), first);
     QVERIFY(engine.m_derivedBuildRunning);
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 20.0F)));
-    const RangeFrame* const latest = &engine.currentFrame().ranges().front().payload;
+    const RangeFrame* const latest = &activeRoot(engine).ranges().front().payload;
     QVERIFY(engine.m_pendingDerivedBuild.has_value());
     QCOMPARE(engine.m_displayedDerivedSource.get(), first);
 
@@ -6397,48 +6293,6 @@ void GraphicsEngineFrameRoutingTests::derivedPointCloudUsesRangeViewHint()
     });
     engine.setFrame(frame);
     QCOMPARE(engine.m_pointCloudInitialView, std::optional<InitialView3D>(view));
-}
-
-// GE-39/D4: a Strict producer returns only after its derived cloud is shown.
-void GraphicsEngineFrameRoutingTests::strictPresentationWaitsForDerivedGeometry_data()
-{
-    QTest::addColumn<bool>("surface");
-    QTest::newRow("PointCloud") << false;
-    QTest::newRow("Surface") << true;
-}
-
-void GraphicsEngineFrameRoutingTests::strictPresentationWaitsForDerivedGeometry()
-{
-    QFETCH(bool, surface);
-    const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
-    GraphicsViewer engine(GraphicsFrameContext::local());
-    engine.resize(640, 480);
-    engine.show();
-    engine.setFrame(rangeFrameWith(makeRangeGrid(64, 48, 0.0F)));
-    QVERIFY(engine.setDisplayModeInternal(mode, true));
-    QTRY_VERIFY(!engine.derivedBuildInFlight());
-
-    std::atomic<bool> done{false};
-    std::atomic<bool> presented{false};
-    std::thread producer([&engine, &done, &presented]()
-    {
-        GraphicsPresentationFrame frame;
-        frame.payload = rangeFrameWith(makeRangeGrid(2000, 1500, 5.0F));
-        presented = engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Strict);
-        done = true;
-    });
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!done.load() && timeout.elapsed() < 10000)
-    {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    }
-    producer.join();
-    QVERIFY(done.load());
-    QVERIFY(presented.load());
-    // The producer was released only after this frame's derived cloud was applied.
-    QCOMPARE(engine.m_displayedDerivedSource.get(), &engine.currentFrame().ranges().front().payload);
-    QVERIFY(!engine.derivedBuildInFlight());
 }
 
 // GE-39/D4: clearing or destroying the engine with a build in flight is safe
@@ -6496,10 +6350,10 @@ void GraphicsEngineFrameRoutingTests::orderedOverloadShutdownCancelsEveryAdmitte
     {
         producers.emplace_back([&]()
         {
-            GraphicsPresentationFrame frame;
+            FrameInput frame;
             frame.payload = frameForMask(1);
             ++entered;
-            (void)engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered);
+            (void)submitFrame(engine, std::move(frame), Lane::Ordered);
         });
     }
     QElapsedTimer timeout;
@@ -6581,7 +6435,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
         geometry.shape = AnalysisRegionShape::Rectangle;
         geometry.center = QPointF(3.5, 3.5);
         geometry.width = geometry.height = 4;
-        const auto roi = engine.createRoi("image", geometry);
+        const auto roi = engine.createRoi(pageOf(engine, {}, QStringLiteral("image")), geometry);
         QCOMPARE(roi.error, RoiError::None);
         QVERIFY(roi.record);
         roiIds.append(roi.record->id);
@@ -6625,11 +6479,11 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
     });
     QVERIFY(workerEntered.tryAcquire(1, 5000));
     bool applied = false;
-    GraphicsPresentationFrame input;
+    FrameInput input;
     input.payload = frame(50);
-    input.onApplied = [&] { applied = true; };
-    QVERIFY(engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly));
-    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    input.onAppliedOrSkippedHidden = [&] { applied = true; };
+    QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
+    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     QVERIFY(!applied);
     if (closeRegion) manager->closeRegion(results[removedResult]->region.key());
     else QVERIFY(engine.closeAnalysisResultViews(results[removedResult]->resultId));
@@ -6801,15 +6655,15 @@ void GraphicsEngineFrameRoutingTests::publicLiveBindingsRejectSourceRoiAndFieldI
     engine.setFrame(singleImageFrame("image", pixels));
     AnalysisRegion geometry; geometry.shape = AnalysisRegionShape::Rectangle;
     geometry.center = QPointF(3.5, 3.5); geometry.width = geometry.height = 4;
-    const auto roi = engine.createRoi("image", geometry); QCOMPARE(roi.error, RoiError::None); QVERIFY(roi.record);
+    const auto roi = engine.createRoi(pageOf(engine, {}, QStringLiteral("image")), geometry); QCOMPARE(roi.error, RoiError::None); QVERIFY(roi.record);
     AnalysisRequest request; request.mode = AnalysisMode::Histogram; request.region = roi.record->region;
     engine.showAnalysisFromRequest(request); QTRY_COMPARE(engine.liveAnalysisBindings().size(), 1);
     const auto roiBinding = QUuid(engine.liveAnalysisBindings().first().toObject().value("bindingId").toString());
     QVERIFY(engine.setLiveAnalysisBinding(roiBinding, true));
-    QCOMPARE(engine.removeRoi("image", roi.record->id).error, RoiError::None);
+    QCOMPARE(engine.removeRoi(pageOf(engine, {}, QStringLiteral("image")), roi.record->id).error, RoiError::None);
     QVERIFY(!engine.setLiveAnalysisBinding(roiBinding, true));
     engine.clearAnalysisResults();
-    request.region = geometry; request.region.sourceId = "image";
+    request.region = geometry; request.region.sourceId = pageOf(engine, {}, QStringLiteral("image"));
     engine.showAnalysisFromRequest(request); QTRY_COMPARE(engine.liveAnalysisBindings().size(), 1);
     const auto sourceBinding = QUuid(engine.liveAnalysisBindings().first().toObject().value("bindingId").toString());
     QVERIFY(engine.setLiveAnalysisBinding(sourceBinding, true));
@@ -6819,7 +6673,7 @@ void GraphicsEngineFrameRoutingTests::publicLiveBindingsRejectSourceRoiAndFieldI
     GraphicsViewer fieldEngine(GraphicsFrameContext::local());
     fieldEngine.setFrame(rangeFrameWith(makeRange()));
     request.sourceKind = AnalysisSourceKind::RangeFrame; request.rangeChannel = RangeFrameChannel::Range;
-    request.region.sourceId = "range"; request.region.center = QPointF(0.5, 0.5); request.region.width = request.region.height = 2;
+    request.region.sourceId = pageOf(fieldEngine, {}, QStringLiteral("range")); request.region.center = QPointF(0.5, 0.5); request.region.width = request.region.height = 2;
     fieldEngine.showAnalysisFromRequest(request); QTRY_COMPARE(fieldEngine.liveAnalysisBindings().size(), 1);
     const auto fieldBinding = QUuid(fieldEngine.liveAnalysisBindings().first().toObject().value("bindingId").toString());
     QVERIFY(fieldEngine.setLiveAnalysisBinding(fieldBinding, true));
@@ -6836,7 +6690,7 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     request.mode = AnalysisMode::Histogram;
     request.sourceKind = AnalysisSourceKind::RangeFrame;
     request.rangeChannel = RangeFrameChannel::Range;
-    request.region.sourceId = QStringLiteral("range");
+    request.region.sourceId = pageOf(engine, {}, QStringLiteral("range"));
     request.region.shape = AnalysisRegionShape::Rectangle;
     request.region.center = QPointF(0.5, 0.5);
     request.region.width = 2.0;
@@ -6859,14 +6713,14 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     QVERIFY(engine.liveAnalysisBindings().first().toObject().value("available").toBool());
     QVERIFY(!engine.setLiveAnalysisBinding(QUuid::createUuid(), true));
 
-    GraphicsPresentationFrame invalidInput;
+    FrameInput invalidInput;
     invalidInput.payload = buildFrame([](GraphicsFrameBuilder& builder) {
         RangeFrame invalid = makeRange(builder);
         invalid.zValues = fillSpan(builder, 4, std::numeric_limits<float>::quiet_NaN());
         builder.addRange("range", std::move(invalid), "Range");
     });
     engine.show();
-    QVERIFY(engine.submitPresentation(std::move(invalidInput), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(submitFrame(engine, std::move(invalidInput), Lane::Configured));
     QVERIFY(engine.m_liveAnalysisBindings.front().live);
     QTRY_VERIFY(plot->analysisData().series.isEmpty());
     QCOMPARE(engine.liveAnalysisBindings().first().toObject().value("bindingId").toString(), bindingId);
@@ -6875,13 +6729,13 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     QCOMPARE(plot->analysisData().statistics.front().count, std::uint64_t(0));
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
 
-    GraphicsPresentationFrame validInput;
+    FrameInput validInput;
     validInput.payload = buildFrame([](GraphicsFrameBuilder& builder) {
         RangeFrame valid = makeRange(builder);
         valid.zValues = copySpan(builder, {8.0F, 9.0F, 10.0F, 11.0F});
         builder.addRange("range", std::move(valid), "Range");
     });
-    QVERIFY(engine.submitPresentation(std::move(validInput), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(submitFrame(engine, std::move(validInput), Lane::Configured));
     QVERIFY(engine.m_liveAnalysisBindings.front().live);
     QTRY_VERIFY(!plot->analysisData().series.isEmpty());
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
@@ -7056,7 +6910,7 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     }
     QCOMPARE(frame.images().size(),std::size_t(2)); QVERIFY(frame.ranges().empty());
     GraphicsViewer engine(GraphicsFrameContext::local()); engine.resize(900,700); engine.show(); engine.setFrame(frame);
-    const auto* retained=&engine.currentFrame();
+    const auto* retained=&activeRoot(engine);
     auto* backend=engine.findChild<MultiSourceImageBackend*>(); QVERIFY(backend);
     auto* tabs=engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar")); QVERIFY(tabs);
     QTRY_COMPARE(tabs->count(),2);
@@ -7064,11 +6918,11 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     const auto originalValue=graphicsImageScalarAt(frame.images()[0].payload,0,0);
     GraphicsDisplayOptions options; options.imageScalarAutoRange=false;
     options.imageScalarMinimum=-200;options.imageScalarMaximum=500;engine.setDisplayOptions(options);
-    QVERIFY(engine.setActiveFrameResource("image.1"));
-    QCOMPARE(backend->activeSource(),QString("image.1"));
+    QVERIFY(selectResourceById(engine, "image.1"));
+    QCOMPARE(backend->activeSource(), pageOf(engine, {}, QStringLiteral("image.1")));
     ImageViewBackend* activeImageBackend=nullptr;
     for(auto* candidate:backend->findChildren<ImageViewBackend*>()) {
-        if(candidate->property("graphicsSourceId").toString()==QStringLiteral("image.1")) activeImageBackend=candidate;
+        if(candidate->property("graphicsSourceId").toString()==pageOf(engine, {}, QStringLiteral("image.1"))) activeImageBackend=candidate;
     }
     QVERIFY(activeImageBackend);
     activeImageBackend->widget()->setFitMode(true);
@@ -7076,19 +6930,19 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     const int expected=std::isfinite(sample) ? std::clamp(static_cast<int>(std::lround((sample+200.0)*255.0/700.0)),0,255) : 0;
     QTRY_VERIFY(!activeImageBackend->widget()->image().isNull());
     QTRY_COMPARE(activeImageBackend->widget()->image().pixelColor(0,0).red(),expected);
-    QCOMPARE(&engine.currentFrame(),retained);
+    QCOMPARE(&activeRoot(engine),retained);
     options.imageScalarAutoRange=true; engine.setDisplayOptions(options);
     const QString output=qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_PREFIX");
     for(int index=0;index<2;++index) {
-        QVERIFY(engine.setActiveFrameResource("image."+QString::number(index)));
+        QVERIFY(selectResourceById(engine, "image."+QString::number(index)));
         QTest::qWait(50);
         if(!output.isEmpty()) QVERIFY(engine.grab().save(output+QString::number(index+1)+".png"));
     }
-    if(std::isfinite(originalValue)) QCOMPARE(graphicsImageScalarAt(engine.currentFrame().images()[0].payload,0,0),originalValue);
-    else QVERIFY(!std::isfinite(graphicsImageScalarAt(engine.currentFrame().images()[0].payload,0,0)));
+    if(std::isfinite(originalValue)) QCOMPARE(graphicsImageScalarAt(activeRoot(engine).images()[0].payload,0,0),originalValue);
+    else QVERIFY(!std::isfinite(graphicsImageScalarAt(activeRoot(engine).images()[0].payload,0,0)));
     backend->setSourceLayout(GraphicsSourceLayout::Grid);
     QCOMPARE(backend->sourceLayout(),GraphicsSourceLayout::Grid);
-    QCOMPARE(&engine.currentFrame(),retained);
+    QCOMPARE(&activeRoot(engine),retained);
 }
 
 
@@ -7125,7 +6979,7 @@ void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildO
     engine.clearData();
     QVERIFY(engine.setSources({{0U, "camera", "Camera"}}));
     inputs.clear();
-    QVERIFY(engine.setSourceFrame("camera", "Camera", makeFrame()));
+    QVERIFY(setFrameForSource(engine, "camera", "Camera", makeFrame()));
     QCOMPARE(inputs.size(), std::size_t(1));
 }
 
@@ -7137,7 +6991,7 @@ void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCade
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(value);
         return singleImageFrame("image", pixels);
     };
-    QVERIFY(engine.setSourceFrame("camera", "Camera", makeFrame(10)));
+    QVERIFY(setFrameForSource(engine, "camera", "Camera", makeFrame(10)));
     bool pending2DCompleted = false;
     engine.m_imageBackend->whenPresented([&] { pending2DCompleted = true; });
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
@@ -7145,14 +6999,15 @@ void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCade
     QSignalSpy presented(engine.m_imageBackend, &MultiSourceImageBackend::activeImagePresented);
     for (int value : {20, 30, 40})
     {
-        QVERIFY(engine.setSourceFrame("camera", "Camera", makeFrame(value)));
+        QVERIFY(setFrameForSource(engine, "camera", "Camera", makeFrame(value)));
         QTest::qWait(20);
     }
     QVERIFY(presented.isEmpty());
     QCOMPARE(graphicsImageScalarAt(*engine.m_imageBackend->analysisSourceNativeImage(), 0, 0), 40.0);
     const auto now = engine.m_frameRateTimer.elapsed();
-    engine.m_viewRateSamples["camera"] = {{now - 1000}, {now - 500}, {now}};
-    engine.m_viewRateStartedMs["camera"] = now - 1000;
+    const QString cameraPage = pageOf(engine, "camera");
+    engine.m_viewRateSamples[cameraPage] = {{now - 1000}, {now - 500}, {now}};
+    engine.m_viewRateStartedMs[cameraPage] = now - 1000;
     engine.m_lastFpsRefreshMs = -1;
     QCOMPARE(engine.fpsText(), QString("FPS 2.0"));
     QCOMPARE(engine.m_imageBackend->renderedSourceImage().pixelColor(0, 0).red(), 40);
@@ -7193,9 +7048,9 @@ void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameR
         pixels.fill(QColor(value, value, value));
         return singleImageFrame("local-image", pixels, "Image");
     };
-    QVERIFY(engine.setSourceFrame("a", "A", imageFrame(10)));
-    QVERIFY(engine.setSourceFrame("b", "B", imageFrame(20)));
-    QVERIFY(engine.setActive2DSource("a"));
+    QVERIFY(setFrameForSource(engine, "a", "A", imageFrame(10)));
+    QVERIFY(setFrameForSource(engine, "b", "B", imageFrame(20)));
+    QVERIFY(engine.setActive2DSource(pageOf(engine, "a")));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     auto* vtk = engine.findChild<VtkViewWidget*>();
     QVERIFY(vtk);
@@ -7210,21 +7065,21 @@ void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameR
     };
     verifySurface(10);
     QSignalSpy modes(&engine, &GraphicsViewer::displayModeChanged);
-    QVERIFY(engine.setSourceFrame("b", "B", imageFrame(30)));
+    QVERIFY(setFrameForSource(engine, "b", "B", imageFrame(30)));
     verifySurface(10); // An inactive producer cannot replace the selected geometry.
-    QVERIFY(engine.setSourceFrame("a", "A", imageFrame(40)));
+    QVERIFY(setFrameForSource(engine, "a", "A", imageFrame(40)));
     verifySurface(40);
     QVERIFY(modes.isEmpty());
-    engine.m_imageBackend->setActiveSource("b");
+    engine.m_imageBackend->setActiveSource(pageOf(engine, "b"));
     verifySurface(30);
-    QCOMPARE(engine.activeFrameResource(), QString("local-image"));
-    QCOMPARE(engine.m_imageBackend->activeSource(), QString("b"));
-    QVERIFY(engine.setSourceFrame("b", "B", imageFrame(50, true)));
+    QCOMPARE(activeResourceId(engine), QString("local-image"));
+    QCOMPARE(engine.m_imageBackend->activeSource(), pageOf(engine, "b"));
+    QVERIFY(setFrameForSource(engine, "b", "B", imageFrame(50, true)));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     const auto available = engine.viewState().availableModes;
     QVERIFY(std::find(available.begin(), available.end(), GraphicsDisplayMode::Surface3D) == available.end());
     QCOMPARE(engine.viewState().preferredMode.value(), GraphicsDisplayMode::Surface3D);
-    QVERIFY(engine.setSourceFrame("b", "B", imageFrame(60)));
+    QVERIFY(setFrameForSource(engine, "b", "B", imageFrame(60)));
     verifySurface(60);
     engine.clearData();
     QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
@@ -7257,9 +7112,9 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
     QCOMPARE(geometry->GetNumberOfCells(), vtkIdType(2) * (width - 1) * (height - 1));
     double point[3]; geometry->GetPoint(vtkIdType(count - 1), point);
     QCOMPARE(point[2], double(UINT32_MAX));
-    QCOMPARE(engine.currentFrame().images().front().payload.pixels.allocation(),
+    QCOMPARE(activeRoot(engine).images().front().payload.pixels.allocation(),
              frame.images().front().payload.pixels.allocation());
-    QVERIFY(engine.currentFrame().ranges().empty());
+    QVERIFY(activeRoot(engine).ranges().empty());
     if (QGuiApplication::platformName() != "offscreen") {
         engine.resize(900, 650);
         engine.show();
@@ -7331,7 +7186,7 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     }
     QCOMPARE(backend->statusSummary(), QStringLiteral("No 3D frame"));
     QCOMPARE(engine.statusSummaryText(), QStringLiteral("No 3D frame"));
-    QCOMPARE(engine.currentFrame().images().front().payload.pixels.allocation(),
+    QCOMPARE(activeRoot(engine).images().front().payload.pixels.allocation(),
              emptyFrame.images().front().payload.pixels.allocation());
     engine.setFrame(finiteFrame);
     QVERIFY(widget->currentPolyData());
@@ -7365,7 +7220,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     QTRY_COMPARE(tabs->count(),2);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Surface3D);
-    const auto* retained = &engine.currentFrame();
+    const auto* retained = &activeRoot(engine);
     const QString output = qEnvironmentVariable("GRAPHICSENGINE_TEST_SURFACE_CAPTURE_PREFIX");
     for (int page = 0; page < 2; ++page) {
         tabs->setCurrentIndex(page);
@@ -7401,7 +7256,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
         engine.setDisplayOptions(options);
         QCOMPARE(vtk->currentPolyData()->GetBounds()[4],zMin);
         QCOMPARE(vtk->currentPolyData()->GetBounds()[5],zMax);
-        QCOMPARE(&engine.currentFrame(),retained); QVERIFY(engine.currentFrame().ranges().empty());
+        QCOMPARE(&activeRoot(engine),retained); QVERIFY(activeRoot(engine).ranges().empty());
         if (!output.isEmpty()) {
             vtk->resetCamera(); vtk->rotateCamera(-25.0,25.0); QTest::qWait(400);
             const QImage rendered = vtk->captureImage(); QVERIFY(!rendered.isNull());
@@ -7456,8 +7311,8 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         viewer.resize(640, 480);
         viewer.show();
         viewer.loadFile(plyPath);
-        QTRY_VERIFY(viewer.currentFrame().hasSurfaceMesh());
-        QCOMPARE(viewer.currentFrame().surfaces().front().payload.xyz.allocation()->domainId(), domainId);
+        QTRY_VERIFY(activeRoot(viewer).hasSurfaceMesh());
+        QCOMPARE(activeRoot(viewer).surfaces().front().payload.xyz.allocation()->domainId(), domainId);
         QVERIFY(backend.stats().publishedBytes > 0U);
 
         GeometryRangeBuilder::ProjectionOptions projOpts;
@@ -7466,8 +7321,8 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         auto projected = viewer.projectRange(projOpts);
         QTRY_VERIFY(projected.isFinished());
         QCOMPARE(projected.result().error, GraphicsRangeProjectionError::None);
-        QVERIFY(viewer.currentFrame().hasRangeFrame());
-        QCOMPARE(viewer.currentFrame().ranges().front().payload.zValues.allocation()->domainId(), domainId);
+        QVERIFY(activeRoot(viewer).hasRangeFrame());
+        QCOMPARE(activeRoot(viewer).ranges().front().payload.zValues.allocation()->domainId(), domainId);
     }
 
     // Derived PointCloud3D build from RangeFrame reserves and publishes in producer.context().
@@ -7507,7 +7362,7 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         tightViewer.show();
         tightViewer.loadFile(plyPath);
         QTest::qWait(200);
-        QVERIFY(!tightViewer.currentFrame().hasSurfaceMesh());
+        QVERIFY(!activeRoot(tightViewer).hasSurfaceMesh());
         QCOMPARE(tightBackend.stats().managedBytes, std::size_t(0));
     }
     {
@@ -7616,14 +7471,12 @@ void GraphicsEngineFrameRoutingTests::exactImageTargetCompletesOnlyItsSerial()
     widget.setImage(solidTestImage(16, 16, 30), QSize(), second);
     std::optional<State> secondResult;
     widget.observeTarget(second, [&](State state) { secondResult = state; });
-    drainTargetReceipts();
     QTRY_VERIFY(secondResult.has_value());
     QVERIFY(firstResult.has_value());
     QCOMPARE(*firstResult, State::Superseded);
     QCOMPARE(*secondResult, State::Painted2D);
     std::optional<State> stale;
     widget.observeTarget(first, [&](State state) { stale = state; });
-    drainTargetReceipts();
     QTRY_VERIFY(stale.has_value());
     QCOMPARE(*stale, State::StaleTarget);
 }
@@ -7650,7 +7503,6 @@ void GraphicsEngineFrameRoutingTests::pageTargetTracksItsOwnSource()
     backend.observeTarget(QStringLiteral("b"), bSerial, [&](State state) { result = state; });
     backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
     QVERIFY(!result.has_value());
-    drainTargetReceipts();
     QTRY_VERIFY(result.has_value());
     QCOMPARE(*result, State::Painted2D);
 }
@@ -7668,7 +7520,6 @@ void GraphicsEngineFrameRoutingTests::switchingBackendCancelsTarget()
     std::optional<State> result;
     viewer.m_vtkBackend->observeTarget(serial, [&](State state) { result = state; });
     viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
-    drainTargetReceipts();
     QTRY_VERIFY(result.has_value());
     QCOMPARE(*result, State::Cancelled);
 }
@@ -7689,7 +7540,6 @@ void GraphicsEngineFrameRoutingTests::targetCallbackMayDestroyViewer()
         delete viewer.data();
     });
     viewer->setDisplayMode(GraphicsDisplayMode::Surface3D);
-    drainTargetReceipts();
     QTRY_VERIFY(called);
     QVERIFY(viewer.isNull());
 }
@@ -7713,7 +7563,6 @@ void GraphicsEngineFrameRoutingTests::imageTargetCallbackMayDestroyViewer()
     viewer->setFrame(singleImageFrame("image", solidTestImage(16, 16, 30)));
     for (auto* view : viewer->findChildren<QGraphicsView*>())
         if (view->isVisible()) view->viewport()->update();
-    drainTargetReceipts();
     QTRY_VERIFY(called);
     QVERIFY(viewer.isNull());
 }
@@ -7730,7 +7579,6 @@ void GraphicsEngineFrameRoutingTests::viewerDestructionCancelsTargetObserver()
     std::optional<State> result;
     viewer->m_vtkBackend->observeTarget(serial, [&](State state) { result = state; });
     delete viewer;
-    drainTargetReceipts();
     QTRY_VERIFY(result.has_value());
     QCOMPARE(*result, State::Cancelled);
 }
@@ -7744,7 +7592,7 @@ void GraphicsEngineFrameRoutingTests::sourcePaintedOncePerRevision()
     QVERIFY(QTest::qWaitForWindowExposed(&engine));
     engine.resetPresentationStats();
 
-    QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Strict));
+    QVERIFY(submitFrame(engine, sourceFrame("a"), Lane::Ordered));
     QTRY_COMPARE(findSourceStats(engine.presentationStats(), "a").painted, std::uint64_t(1U));
     const auto afterFirst = findSourceStats(engine.presentationStats(), "a");
     QCOMPARE(afterFirst.presented, std::uint64_t(1U));
@@ -7784,8 +7632,8 @@ void GraphicsEngineFrameRoutingTests::revisionReplacedBeforePaintCountsSupersede
 
     const GraphicsFrame first = singleImageFrame("img", solidTestImage(32, 32, 20));
     const GraphicsFrame second = singleImageFrame("img", solidTestImage(32, 32, 40));
-    QVERIFY(engine.setSourceFrame("a", "A", first));
-    QVERIFY(engine.setSourceFrame("a", "A", second));
+    QVERIFY(setFrameForSource(engine, "a", "A", first));
+    QVERIFY(setFrameForSource(engine, "a", "A", second));
 
     const auto beforePaint = engine.presentationStats();
     const auto aBefore = findSourceStats(beforePaint, "a");
@@ -7836,25 +7684,33 @@ void GraphicsEngineFrameRoutingTests::twelveSourcesLatestOnlyPaintOnceAfterOnePa
 
     for (int i = 0; i < kSourceCount; ++i)
     {
-        GraphicsPresentationFrame frame;
+        FrameInput frame;
         frame.payload = singleImageFrame("img", solidTestImage(16, 16, 10 + i));
         frame.sourceId = "s" + std::to_string(i);
-        QVERIFY(engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::LatestOnly));
+        QVERIFY(submitFrame(engine, std::move(frame), Lane::Configured));
     }
 
     QTRY_COMPARE(engine.presentationStats().presented, std::uint64_t(kSourceCount));
     QTRY_COMPARE(engine.presentationStats().queueDepth, std::uint64_t(0U));
     bool finished = false;
-    engine.whenPresentationFinished([&]() { finished = true; });
+    whenActivePresented(engine, [&]() { finished = true; });
     QTRY_VERIFY(finished);
-    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+    // Only the active page's paint is awaited above. The other pages receive their payload from the
+    // backend's monitor-paced presentation timer (a page is skipped while its conversion is busy), so
+    // each poll repaints the visible views until every source has painted its one new revision; a
+    // repaint without new content adds nothing, and the exact counts are asserted afterwards.
+    QTRY_VERIFY2(([&]()
     {
-        if (candidate->isVisible())
+        for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
         {
-            candidate->viewport()->repaint();
+            if (candidate->isVisible())
+            {
+                candidate->viewport()->repaint();
+            }
         }
-    }
-    QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        return engine.presentationStats().painted >= std::uint64_t(kSourceCount);
+    })(), "every source paints its latest revision");
 
     const auto stats = engine.presentationStats();
     QCOMPARE(stats.painted, std::uint64_t(kSourceCount));
@@ -7897,8 +7753,8 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
 
     backend->setSourceLayout(GraphicsSourceLayout::Grid);
     engine.resetPresentationStats();
-    QVERIFY(engine.setSourceFrame("a", "A", mixedFor(30)));
-    QVERIFY(engine.setSourceFrame("b", "B", mixedFor(90)));
+    QVERIFY(setFrameForSource(engine, "a", "A", mixedFor(30)));
+    QVERIFY(setFrameForSource(engine, "b", "B", mixedFor(90)));
     for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
     {
         if (candidate->isVisible())
@@ -7918,10 +7774,10 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
 
     // In Tabs mode, painting an update while "b" is active only attributes to "b", not "a".
     backend->setSourceLayout(GraphicsSourceLayout::Tabs);
-    backend->setActiveSource(QStringLiteral("source.1:b/img"));
+    backend->setActiveSource(pageOf(engine, "b", QStringLiteral("img")));
     QCoreApplication::processEvents();
     engine.resetPresentationStats();
-    QVERIFY(engine.setSourceFrame("b", "B", mixedFor(110)));
+    QVERIFY(setFrameForSource(engine, "b", "B", mixedFor(110)));
     for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
     {
         if (candidate->isVisible())
@@ -7937,12 +7793,12 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
 
     // Verify Range2D tiles also map prefixed range resources back to the producer source ("a").
     engine.setDisplayMode(GraphicsDisplayMode::Range2D);
-    backend->setActiveSource(QStringLiteral("source.1:a/rng"));
+    backend->setActiveSource(pageOf(engine, "a", QStringLiteral("rng")));
     QCoreApplication::processEvents();
     engine.resetPresentationStats();
-    QVERIFY(engine.setSourceFrame("a", "A", mixedFor(150)));
+    QVERIFY(setFrameForSource(engine, "a", "A", mixedFor(150)));
     bool rangeFinished = false;
-    engine.whenPresentationFinished([&]() { rangeFinished = true; });
+    whenActivePresented(engine, [&]() { rangeFinished = true; });
     QTRY_VERIFY(rangeFinished);
     for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
     {
@@ -7965,7 +7821,11 @@ void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCo
         GraphicsViewer hiddenViewer(GraphicsFrameContext::local());
         QVERIFY(hiddenViewer.setSources({{0U, "a", "A"}}));
         hiddenViewer.resetPresentationStats();
-        QVERIFY(hiddenViewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+        // A worker frame reaches a hidden viewer through the wake and is skipped there.
+        std::thread hiddenProducer([&hiddenViewer] {
+            (void)submitFrame(hiddenViewer, sourceFrame("a"), Lane::Configured);
+        });
+        hiddenProducer.join();
         QTRY_COMPARE(hiddenViewer.presentationStats().skipped, std::uint64_t(1U));
         const auto stats = hiddenViewer.presentationStats();
         QCOMPARE(stats.skippedHidden, std::uint64_t(1U));
@@ -7991,13 +7851,16 @@ void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCo
 
     // Pause ingress briefly to cancel a queued submission deterministically.
     viewer.m_presentationScheduler->pause();
-    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
-    viewer.enqueuePresentationClear();
+    QVERIFY(submitFrame(viewer, sourceFrame("a"), Lane::Configured));
+    // Design (P6 run 2, clear barrier semantics): the worker-callable enqueuePresentationClear() that
+    // cancelled queued frames synchronously no longer exists; the barrier is the GUI-thread clearData(),
+    // which cancels every queued frame before it returns. A posted clear would run only when events are pumped.
+    viewer.clearData();
     viewer.m_presentationScheduler->resume();
     QCOMPARE(findSourceStats(viewer.presentationStats(), "a").cancelled, std::uint64_t(1U));
 
     // Install content into the view without painting, then clear -> cancels the pending paint.
-    QVERIFY(viewer.setSourceFrame("a", "A", singleImageFrame("img", solidTestImage(24, 24, 55))));
+    QVERIFY(setFrameForSource(viewer, "a", "A", singleImageFrame("img", solidTestImage(24, 24, 55))));
     viewer.clearData();
     const auto afterClear = viewer.presentationStats();
     QCOMPARE(findSourceStats(afterClear, "a").cancelled, std::uint64_t(2U));
@@ -8007,9 +7870,9 @@ void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCo
     auto route = std::make_shared<GraphicsPresentationRouteState>();
     const GraphicsPresentationRouteToken staleToken{route, route->advanceGeneration()};
     (void)route->advanceGeneration();
-    GraphicsPresentationFrame staleFrame = sourceFrame("a");
+    FrameInput staleFrame = sourceFrame("a");
     staleFrame.routeToken = staleToken;
-    QVERIFY(!viewer.submitPresentation(std::move(staleFrame), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(!submitFrame(viewer, std::move(staleFrame), Lane::Configured));
     QCOMPARE(findSourceStats(viewer.presentationStats(), "a").staleDiscarded, std::uint64_t(1U));
     QCOMPARE(viewer.presentationStats().staleDiscarded, std::uint64_t(1U));
 
@@ -8033,7 +7896,7 @@ void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCo
     QCOMPARE(aReset.staleDiscarded, std::uint64_t(0U));
 
     // Reused slot increments cleanly after reset.
-    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Strict));
+    QVERIFY(submitFrame(viewer, sourceFrame("a"), Lane::Ordered));
     QTRY_COMPARE(findSourceStats(viewer.presentationStats(), "a").painted, std::uint64_t(1U));
     QCOMPARE(stablePtr->load(std::memory_order_relaxed), std::uint64_t(1U));
 }

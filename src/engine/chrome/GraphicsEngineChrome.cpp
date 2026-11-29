@@ -368,8 +368,9 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
 
     const int availableCount = int(hasImage) + int(hasRange) + int(hasSurface) + int(hasPointCloud);
     m_statusModeButton->setEnabled(availableCount > 1);
-    m_statusModeButton->setVisible(availableCount > 1);
-    m_statusModeLabel->setVisible(availableCount <= 1);
+    // Mode-widget visibility has one writer, updateStatusVisibility(), so the width sacrifice applies
+    // whichever of the availability and the status texts changed last.
+    updateStatusVisibility();
 }
 
 void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
@@ -801,9 +802,7 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusZoomLabel->setText(zoomText);
     m_statusFpsLabel->setText(fpsText);
 
-    const int availableCount = int(m_hasImageMode) + int(m_hasRangeMode) + int(m_hasSurfaceMode) + int(m_hasPointCloudMode);
-    m_statusModeLabel->setVisible(!modeText.isEmpty() && availableCount <= 1);
-    m_statusModeButton->setVisible(!modeText.isEmpty() && availableCount > 1);
+    // The mode label and button are shown or hidden only by updateStatusVisibility() below.
     m_statusViewButton->setVisible(!viewText.isEmpty());
     m_statusSummaryLabel->setVisible(!summaryText.isEmpty());
     updateStatusVisibility();

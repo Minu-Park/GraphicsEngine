@@ -17,6 +17,7 @@
 
 #include "engine/GraphicsPresentation.h"
 #include "engine/GraphicsPresentationConfig.h"
+#include "engine/GraphicsViewerTypes.h"
 #include "engine/presentation/PresentationByteLedger.h"
 #include "graphics/PresentationPaintCounters.h"
 
@@ -37,38 +38,56 @@
 #include <utility>
 #include <vector>
 
-/** Shared completion state for one Strict worker submission. */
-struct GraphicsPresentationWaiter
+namespace graphics::presentation
 {
-    std::mutex mutex;
-    std::condition_variable condition;
-    bool completed = false;
-    bool presented = false;
 
-    void complete(const bool success)
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (completed)
-            {
-                return;
-            }
-            completed = true;
-            presented = success;
-        }
-        condition.notify_one();
-    }
+/** One root of a full-scene document replacement. */
+struct PresentationDocumentRoot
+{
+    GraphicsSourceBinding source;
+    GraphicsFrame frame;
+};
 
-    bool wait()
+/**
+ * Payload and fences of one admission. Exactly one of `frame` (a single
+ * source revision) or `document` (a full-scene replacement) is populated.
+ */
+struct PresentationRequest
+{
+    GraphicsFrame frame;
+    GraphicsSourceBinding source;
+    std::optional<GraphicsSourceRevision> expectedRevision;
+    std::optional<GraphicsPresentationRouteToken> routeToken;
+    std::function<void(const GraphicsFrameEvent&)> onOutcome;
+    /** Non-empty: one transaction replacing the visible scene with these roots. */
+    std::vector<PresentationDocumentRoot> document;
+    /** Viewer-private document metadata, opaque to the scheduler. */
+    std::shared_ptr<void> documentContext;
+    /**
+     * Non-empty: the document adopts this topology (source IDs in slot order) when it commits.
+     * The roots then name their future slots (`slot = index + 1`, incarnation zero) and only the
+     * request source, which must be the current implicit source, is validated at admission.
+     */
+    std::vector<std::string> adoptTopology;
+
+    [[nodiscard]] bool isDocument() const noexcept { return !document.empty(); }
+    [[nodiscard]] bool isRouteCurrent() const noexcept
     {
-        std::unique_lock<std::mutex> lock(mutex);
-        condition.wait(lock, [this]() { return completed; });
-        return presented;
+        return !routeToken.has_value() || routeToken->isCurrent();
     }
 };
 
-namespace graphics::presentation
+struct PresentationItem
 {
+    PresentationRequest request;
+    std::uint64_t admissionSequence = 0;
+    std::chrono::steady_clock::time_point admittedAt{};
+    std::uint64_t bytes = 0;
+    std::uint64_t configEpoch = 0;
+    GraphicsDisplayQueuePolicy admittedAs = GraphicsDisplayQueuePolicy::LatestOnly;
+    /** Scene barrier at admission; a clear after it makes this item obsolete. */
+    std::uint64_t sceneGeneration = 0;
+};
 
 /**
  * Owns the bounded presentation admission state.
@@ -80,11 +99,15 @@ namespace graphics::presentation
 class PresentationScheduler final
 {
 public:
+    /**
+     * Internal lane selection. Public ingress always uses `Configured`; a
+     * conditional, document or finite stepped-route request is routed to the
+     * Ordered lane by the viewer. The explicit modes also serve scheduler tests.
+     */
     enum class Mode
     {
         ExplicitOrdered,
         ExplicitLatest,
-        ExplicitStrict,
         Configured
     };
 
@@ -97,29 +120,18 @@ public:
     /** Posts one wake for `cls`; always invoked without the scheduler lock. */
     using WakeFn = std::function<void(WakeClass)>;
 
-    struct Item
-    {
-        GraphicsPresentationFrame frame;
-        std::shared_ptr<GraphicsPresentationWaiter> waiter;
-        std::uint64_t admissionSequence = 0;
-        std::chrono::steady_clock::time_point admittedAt{};
-        std::uint64_t bytes = 0;
-        std::uint64_t configEpoch = 0;
-        GraphicsDisplayQueuePolicy admittedAs = GraphicsDisplayQueuePolicy::LatestOnly;
-        std::string sourceId;
-    };
+    using DocumentRoot = PresentationDocumentRoot;
+    using Request = PresentationRequest;
+    using Item = PresentationItem;
 
     struct WorkerResult
     {
         GraphicsSubmitResult submission;
-        std::shared_ptr<GraphicsPresentationWaiter> waiter;
-        /** LatestOnly frame replaced by this input; destroy it after return. */
+        /** LatestOnly frame replaced by this input; deliver its Superseded event after return. */
         std::optional<Item> replaced;
-        /** Log outcome/reason for a rejected input. */
+        /** Log outcome/reason for a refused input. */
         const char* outcome = nullptr;
         const char* reason = nullptr;
-        /** False when an admitted Strict frame was cancelled before paint. */
-        bool completed = true;
     };
 
     struct GuiResult
@@ -127,11 +139,9 @@ public:
         GraphicsSubmitResult submission;
         /** Frames to apply synchronously, in admission order. */
         std::vector<Item> applyNow;
-        /** Older Strict frame claimed by a paused GUI Ordered call. */
-        std::optional<Item> strictClaim;
-        /** The input stayed pending in the FIFO until Strict completes. */
+        /** The input stayed pending in the FIFO. */
         bool deferred = false;
-        /** LatestOnly frame replaced by this input; destroy it after return. */
+        /** LatestOnly frame replaced by this input; deliver its Superseded event after return. */
         std::optional<Item> replaced;
         const char* outcome = nullptr;
         const char* reason = nullptr;
@@ -148,17 +158,44 @@ public:
     PresentationScheduler(PresentationScheduler&&) = delete;
     PresentationScheduler& operator=(PresentationScheduler&&) = delete;
 
-    /** Worker thread; may block for FIFO credit with a 10 ms route recheck. */
-    WorkerResult submitWorker(GraphicsPresentationFrame&& frame, Mode mode);
+    /**
+     * Worker thread; may block for FIFO credit. A waiting worker rechecks
+     * shutdown, its binding incarnation, its route and its expected revision on
+     * every wake and at least every 10 ms.
+     */
+    WorkerResult submitWorker(Request&& request, Mode mode = Mode::Configured);
 
     /** GUI thread; never blocks. */
-    GuiResult submitGui(GraphicsPresentationFrame&& frame, Mode mode);
+    GuiResult submitGui(Request&& request, Mode mode = Mode::Configured);
 
     /** Pops one pending item for the handled wake class. GUI thread. */
     std::optional<Item> take(WakeClass cls);
 
-    /** Replaces the registered source id set and cancels pending frames. */
-    void setRegisteredSources(std::set<std::string> ids, std::vector<Item>& cancelledOut);
+    /**
+     * Replaces the registered topology and cancels pending frames. Registered
+     * source `i` takes slot `i + 1`; slot 0 is the implicit source. Every slot
+     * receives a fresh incarnation, so every older binding becomes stale even
+     * when its source ID is registered again.
+     */
+    void setRegisteredSources(const std::vector<std::string>& ids, std::vector<Item>& cancelledOut);
+    /** Current binding of slot `slot`, or an invalid binding for an unknown slot. */
+    [[nodiscard]] GraphicsSourceBinding bindingForSlot(std::uint32_t slot) const;
+    /** Resolves a registered source ID (empty selects the implicit source) to its current binding. */
+    [[nodiscard]] std::optional<GraphicsSourceBinding> bindingForId(const std::string& id) const;
+    /** Registered topology size, excluding the implicit slot. */
+    [[nodiscard]] std::size_t registeredSourceCount() const;
+    /**
+     * Activates or retires the finite stepped route of `source`. While active, a
+     * request whose route token matches takes the Ordered lane. Scheduler lock.
+     */
+    void setSteppedRoute(GraphicsSourceBinding source,
+                         const GraphicsPresentationRouteToken& token, bool active);
+    /** Records the revision the viewer committed for a source, for admission-time compare-and-set. */
+    void noteCommitted(GraphicsSourceBinding source, std::uint64_t revision);
+    /** Resets every committed revision to zero after a clear or a document replacement. */
+    void resetCommittedRevisions();
+    /** Scene barrier: advanced by clear, observed by the viewer when it claims an item. */
+    [[nodiscard]] std::uint64_t sceneGeneration() const;
 
     /** Validates and applies a new capacity/policy configuration. */
     bool setConfig(const GraphicsPresentationConfig& config);
@@ -171,7 +208,11 @@ public:
     /** Re-posts pending wakes without changing the pause state. */
     void rearm();
 
-    /** Drops pending frames and completes their waiters. */
+    /**
+     * Clear barrier: drops queued and pending frames, advances the scene
+     * generation so claimed work becomes obsolete, and resets committed
+     * revisions. A worker blocked on credit is admitted in the post-clear epoch.
+     */
     void cancelAll(const char* reason, std::vector<Item>& cancelledOut);
     /** Rejects further input, drops pending frames and wakes every waiter. */
     void shutdown(std::vector<Item>& cancelledOut);
@@ -186,16 +227,23 @@ public:
     /** Records one GUI application outcome in the shared statistics. */
     void recordApplied(bool presented);
     /** Records an admission skipped at GUI application because the viewer target is hidden. */
-    void recordSkippedHidden(const std::string& sourceId = {});
-    /** Records a Producer route invalidated before GUI application. */
-    void recordStaleDiscarded(const std::string& sourceId = {});
+    void recordSkippedHidden(std::uint32_t slot = 0);
+    /** Records a binding or route invalidated before GUI application. */
+    void recordStaleDiscarded(std::uint32_t slot = 0);
     /** Records an in-flight (already dequeued) frame invalidated by clear/shutdown. */
-    void recordCancelled(const std::string& sourceId = {});
+    void recordCancelled(std::uint32_t slot = 0);
+    /** Records a conditional frame dropped at the commit point by a revision conflict. */
+    void recordRevisionConflict(std::uint32_t slot = 0);
 
     /** Moves one in-flight item to the current retained frame. */
     void markApplied(const Item& item);
     /** Moves one in-flight sequence to current, recording its source. */
-    void markApplied(std::uint64_t admissionSequence, const std::string& sourceId);
+    void markApplied(std::uint64_t admissionSequence, std::uint32_t slot);
+    /**
+     * Moves one in-flight document to current: every previous current entry is
+     * released and each document root is attributed to its own source.
+     */
+    void markAppliedDocument(std::uint64_t admissionSequence, const Item& item);
     /** Releases one in-flight item without making it current. */
     void releaseInFlight(const Item& item);
     /** Releases one in-flight sequence without making it current. */
@@ -215,6 +263,8 @@ public:
     bool lockHeldByCurrentThread() const;
     /** Test-only count of FIFO waiters holding a ticket. */
     std::size_t waitingTicketCount() const;
+    /** Test-only count of active stepped routes. */
+    std::size_t steppedRouteCount() const;
 #endif
 
 private:
@@ -246,17 +296,44 @@ private:
         bool coalesced = false;
     };
 
-    [[nodiscard]] GraphicsDisplayQueuePolicy policyForLocked(Mode mode) const;
+    /** Registered or implicit source state, indexed by slot. */
+    struct SourceEntry
+    {
+        std::string id;
+        std::uint64_t incarnation = 0;
+        std::size_t counterSlot = graphics::PresentationPaintCounters::kInvalidSlotIndex;
+        std::uint64_t committedRevision = 0;
+        /** Index into `m_perSource`, or -1 before the first counted input. */
+        int statsIndex = -1;
+    };
+
+    struct SteppedRoute
+    {
+        GraphicsSourceBinding source;
+        std::shared_ptr<const GraphicsPresentationRouteState> state;
+        std::uint64_t generation = 0;
+    };
+
+    [[nodiscard]] GraphicsDisplayQueuePolicy policyForLocked(Mode mode, const Request& request) const;
+    /** True for a conditional, document or active stepped-route request. */
+    [[nodiscard]] bool forcesOrderedLocked(const Request& request) const;
+    /** Classifies one binding: Accepted for a current binding. */
+    [[nodiscard]] GraphicsSubmitStatus bindingStatusLocked(const GraphicsSourceBinding& binding) const;
+    /** Classifies the request source and, for a document, every root source. */
+    [[nodiscard]] GraphicsSubmitStatus requestBindingStatusLocked(const Request& request) const;
+    [[nodiscard]] static bool requestPayloadValid(const Request& request);
+    [[nodiscard]] GraphicsSourceBinding bindingForSlotLocked(std::uint32_t slot) const;
+    /** Accepted when the expected revision (if any) matches the committed one. */
+    [[nodiscard]] GraphicsSubmitStatus revisionStatusLocked(const Request& request) const;
     /**
-     * Moves every pending item into admission order for a synchronous GUI
-     * apply. The caller must ensure no item owns a completion waiter.
+     * Moves every pending item into admission order for a synchronous GUI apply.
      */
     std::vector<Item> drainPendingForGuiLocked();
-    [[nodiscard]] bool sourceRegisteredLocked(const GraphicsPresentationFrame& frame) const;
-    [[nodiscard]] Item makeItemLocked(GraphicsPresentationFrame&& frame,
-                                      std::shared_ptr<GraphicsPresentationWaiter> waiter,
+    [[nodiscard]] Item makeItemLocked(Request&& request,
                                       GraphicsDisplayQueuePolicy policy,
                                       std::uint64_t bytes);
+    /** Collects the distinct storage of a single frame or of every document root. */
+    [[nodiscard]] PresentationByteLedger::Storage collectLocked(const Request& request);
     void updateQueueStatsLocked();
     void updateConfigStateLocked();
     [[nodiscard]] bool hasOldEpochLocked() const;
@@ -274,46 +351,48 @@ private:
      */
     [[nodiscard]] Item retireLatestSlotLocked(Item& old, GraphicsSourcePresentationStats& source);
     [[nodiscard]] LatestAdmission admitLatestLocked(
-        GraphicsPresentationFrame& frame,
-        const std::string& sourceId,
+        Request& request,
         GraphicsDisplayQueuePolicy policy,
         PresentationByteLedger::Storage& storage,
         std::uint64_t totalBytes,
         std::uint64_t distinctDelta);
     /**
-     * Records one rejected input: the status counter, the source rejection
-     * and the log outcome/reason on `result`.
+     * Records one refused input: the status counter, the source rejection and the
+     * log outcome/reason on `result`.
      */
     template <class Result>
     void rejectLocked(Result& result, GraphicsSourcePresentationStats& source,
-                      GraphicsSubmitStatus status, const char* reason);
+                      std::uint32_t slot, GraphicsSubmitStatus status, const char* reason);
     /**
      * Applies a LatestOnly admission to `result`. An admitted frame posts its
-     * wake (or re-arms both classes when `rearmAll`); a rejected one is counted.
+     * wake (or re-arms both classes when `rearmAll`); a refused one is counted.
      */
     template <class Result>
     void finishLatestLocked(Result& result, LatestAdmission&& admission,
-                            GraphicsSourcePresentationStats& source,
+                            GraphicsSourcePresentationStats& source, std::uint32_t slot,
                             std::vector<WakeClass>& wakes, bool rearmAll);
-    [[nodiscard]] GraphicsSourcePresentationStats& sourceStatsLocked(
-        const std::string& sourceId);
+    [[nodiscard]] GraphicsSourcePresentationStats& sourceStatsLocked(std::uint32_t slot);
     void noteAdmissionWaitLocked(std::chrono::nanoseconds wait);
     void popTicketLocked(std::uint64_t ticket);
     void cancelLocked(std::vector<Item>& cancelledOut);
     void rearmLocked(std::vector<WakeClass>& wakes);
+    [[nodiscard]] std::size_t counterSlotLocked(std::uint32_t slot);
 
     WakeFn m_wake;
     const std::uint64_t m_managedDomain;
     mutable std::mutex m_mutex;
     mutable std::condition_variable m_queueChanged;
     std::deque<Item> m_ordered;
-    std::unordered_map<std::string, Item> m_latest;
-    std::deque<std::string> m_latestOrder;
-    std::set<std::string> m_registeredSources;
-    std::unordered_set<GraphicsPresentationWaiter*> m_activeWaiters;
+    /** One replaceable pending slot per source slot. */
+    std::unordered_map<std::uint32_t, Item> m_latest;
+    std::deque<std::uint32_t> m_latestOrder;
+    std::vector<SourceEntry> m_sources;
+    std::vector<SteppedRoute> m_steppedRoutes;
+    std::uint64_t m_nextIncarnation = 0;
     std::deque<std::uint64_t> m_tickets;
     std::uint64_t m_nextTicket = 0;
-    std::uint64_t m_sourceGeneration = 0;
+    std::uint64_t m_topologyGeneration = 0;
+    std::atomic<std::uint64_t> m_sceneGeneration{0};
     GraphicsPresentationStats m_stats;
     GraphicsPresentationConfig m_configRequested;
     GraphicsPresentationConfig m_configEffective;

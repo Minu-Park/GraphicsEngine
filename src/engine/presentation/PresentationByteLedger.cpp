@@ -76,6 +76,12 @@ PresentationByteLedger::~PresentationByteLedger()
 PresentationByteLedger::Storage PresentationByteLedger::collect(const GraphicsFrame& frame)
 {
     Storage storage;
+    collectInto(storage, frame);
+    return storage;
+}
+
+void PresentationByteLedger::collectInto(Storage& storage, const GraphicsFrame& frame)
+{
     const auto appendAllocation = [&](const GraphicsAllocationRef& allocation,
                                       const std::uint64_t bytes)
     {
@@ -110,7 +116,6 @@ PresentationByteLedger::Storage PresentationByteLedger::collect(const GraphicsFr
     {
         forEachStorage(resource.payload, appendAllocation);
     }
-    return storage;
 }
 
 bool PresentationByteLedger::belongsToDomain(const Storage& storage, const std::uint64_t domain) const noexcept
@@ -484,6 +489,34 @@ void PresentationByteLedger::markApplied(const std::uint64_t sequence, const std
         }
     }
     setCurrent(sourceId, std::move(storage));
+}
+
+void PresentationByteLedger::markAppliedScene(
+    const std::uint64_t sequence, std::vector<std::pair<std::string, Storage>>&& roots)
+{
+    const auto inFlight = m_inFlightFrames.find(sequence);
+    if (inFlight == m_inFlightFrames.end())
+    {
+        return;
+    }
+    Storage storage = std::move(inFlight->second);
+    m_inFlightFrames.erase(inFlight);
+    // The in-flight document keeps every shared identity alive while the old
+    // current set is released.
+    releaseCurrent();
+    for (const Storage::Ref& ref : storage.refs)
+    {
+        const auto entry = m_entries.find(ref.owner);
+        if (entry != m_entries.end() && entry->second.inFlight > 0U)
+        {
+            --entry->second.inFlight;
+        }
+    }
+    for (auto& root : roots)
+    {
+        setCurrent(root.first, std::move(root.second));
+    }
+    updatePeaks();
 }
 
 void PresentationByteLedger::releaseCurrent()

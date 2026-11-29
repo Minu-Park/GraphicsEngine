@@ -2494,10 +2494,13 @@ private slots:
         engine.setFrame(std::move(builder).publish().value());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 
+        // Page identity is opaque (slot plus serial); the active page is the one the view state names.
+        const QString activePageId = QString::fromStdString(engine.viewState().active2DSourceId);
+        QVERIFY(!activePageId.isEmpty());
         ImageViewWidget* view = nullptr;
         for (QWidget* page : engine.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
         {
-            if (page->property("graphicsSourceId").toString() == QStringLiteral("image"))
+            if (page->property("graphicsSourceId").toString() == activePageId)
             {
                 view = page->findChild<ImageViewWidget*>();
                 break;

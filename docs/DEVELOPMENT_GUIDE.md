@@ -123,8 +123,8 @@ Build `GraphicsEngineLiveHarness` in a Release tree before judging frame rate or
 ### Live measurement scenario
 
 Use **Measurement stream** in GraphicsEngineLiveHarness. It feeds the existing
-engine a native 640x360 Mono8 stream from the harness worker through Strict
-presentation admission. Draw ROIs and request Histogram, Projection, or Measure
+engine a native 640x360 Mono8 stream from the harness worker through `setFrame()`,
+paced on the exact presentation-target observation of each frame. Draw ROIs and request Histogram, Projection, or Measure
 through the normal image context menu. The engine's own ROI controller and
 embedded AnalysisPanelManager create and own the geometry and result views.
 There is no second window, engine, ROI implementation, or result-tab container.
@@ -138,7 +138,7 @@ source kind, range channel, field identity, and native ROI geometry. Static
 views keep their displayed data. The immutable analysis result history remains
 unchanged; live previews do not append one result per frame. This updates the
 presentation cadence while preserving the selected admission semantics: LatestOnly
-coalesces pending inputs; Strict/Ordered retain frames and slow the producer. The
+coalesces pending inputs; Ordered retains frames and slows the producer. The
 optional `setLiveAnalysisMaxHz()` cap defaults to 0 (adaptive only).
 
 `GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame` exercises
@@ -149,14 +149,14 @@ checked against the committed frame in the onApplied callback.
 `liveAdaptivePresentationKeepsUiResponsive` exercises a 4096x4096 Mono8 Histogram
 and Measure, GUI events during worker calculation, increasing/decreasing UI slack,
 and a same-process synchronous calculation baseline.
-`livePresentationCancellationAndStrictCompletion` checks the old paired display
-while calculation is queued, Strict completion after commit/paint/slack, and clear
+`livePresentationCancellationAndExactCompletion` checks the old paired display
+while calculation is queued, the exact-target completion after commit/paint/slack, and clear
 while a calculation is in flight. `livePresentationKeepsNamedSourcesIndependent`
 checks per-source latest slots, source arrival order and exact source-local values.
 It also checks fair resumes when Ordered and LatestOnly sources are mixed.
-`guiOrderedWaitsForStrictPaint` covers queued and already-running Strict frames
-with Live OFF/ON, checks their frame identity at paint completion, and rejects a
-second GUI Ordered admission while the single pending slot is occupied.
+The exact-target pacing tests cover queued and already-running frames with Live
+OFF/ON, check frame identity at paint completion, and reject a second GUI Ordered
+admission while the single pending slot is occupied.
 `deferredGuiOrderedCancelsSafely` covers clear, source re-registration, shutdown
 and destruction while that GUI successor is deferred, including resume after clear.
 The invalid-range Histogram regression also exercises the worker path. These
@@ -315,7 +315,7 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 - Avoid an unconditional full-frame copy or scan on the GUI thread.
 - Range-derived Surface and PointCloud share one worker. Cover exact topology,
   independent auxiliary masks, immutable shared topology, superseded results,
-  cross-mode cancellation, clear/destruction and Strict completion. Keep direct
+  cross-mode cancellation, clear/destruction and exact-target completion. Keep direct
   Surface setters on the same CPU builder and preserve stable backing storage.
   Native measurements must include changing occupancy as well as stable grids;
   report overlap memory from the old visible and new prepared geometry.
@@ -336,7 +336,7 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 
 - `Ordered` preserves admitted frames with one pending slot and backpressure.
 - `LatestOnly` coalesces pending input and is valid only when newest-frame latency is the explicit policy.
-- `Strict` waits for paint/render completion for non-GUI callers. A GUI-thread call applies directly and returns without waiting on its own event loop; use `whenPresentationFinished()` when an explicit GUI-thread completion callback is required.
+- There is no producer policy argument and no wait-for-paint call. A producer observes the tagged terminal event of its ticket and, when it needs an exact paint or render, `presentationTarget()` followed by `observePresentation()` on the GUI thread.
 - Destruction releases and waits for worker ingress calls already in flight. Call `beginPresentationShutdown()` earlier when an owner must stop admission before its own teardown, and stop using the engine pointer before destruction completes.
 - Every admitted input must end in exactly one `GraphicsPresentationStats` outcome; add a counter test for any new drop or skip path.
 
@@ -377,16 +377,13 @@ The unified ingress regressions are `setFrameUsesConfiguredPolicy`,
 `setFrameWorkerOrderedTicketWait`,
 `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `guiSetFrameNeverBlocks`,
 `guiSetFrameRejectedWhilePausedFull`, `guiSetFrameAppliesPastWaitingWorkerTicket`,
-`guiSetFrameWaitsBehindQueuedStrict`, `guiSetFrameWaitsBehindNonHeadStrict`,
-`workerSetFrameIsNotStrict`,
 `setFrameCallFormsCompile`, `guiSetFrameCountsInStats`,
 `displayOptionsCarryPresentationConfig`, `invalidPresentationConfigKeepsPrevious`,
 `configStateReadbackAnyThread` and `hiddenViewAdmitsAndSkips`.
 `GraphicsEnginePresentationSchedulerTests` adds `guiSnapshotDrainIsBounded`,
 `guiNeverJumpsQueuedWorkerItems`, `configuredGuiSyncRejectsOnlyAboveCeiling`,
-`configuredGuiDrainsPastWaitingTicket`, `configuredGuiWaitsBehindStrictFence` and
-`guiOrderedDefersBehindNonHeadStrict` and `fencedGuiOrderedRejectsBehindWaitingTicket`
-for the synchronous GUI snapshot and its Strict fence.
+`configuredGuiDrainsPastWaitingTicket` and `fencedGuiOrderedRejectsBehindWaitingTicket`
+for the synchronous GUI snapshot and the waiting-ticket fence.
 `GraphicsEngineSurfaceRenderPathTests::twelveMegapixelStableTopologyReusesOwnedArrays`
 checks full 4000 x 3000 coverage, stable point/cell storage addresses, unchanged
 VTK payload memory and updated coordinates. It is a storage regression, not a
@@ -467,17 +464,17 @@ Per-source observations use producer identities, not resource or page ids. A rev
 | Constructor and context | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange`, `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown` |
 | Producer admission, inspection and viewer registration | `GraphicsEngineBackendTests::eachTypedError`, `sharedAllocationLifecycleAndReadOnlyViews`, `sharedFramesAcrossTwoViewers` |
 | `setFrame` | `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `setFrameUsesConfiguredPolicy`, `hiddenViewAdmitsAndSkips` |
-| `setSourceFrame` | `presentsMixedSourceFrames` |
-| `setPreviewSourceFrame` | `buildsThreeIndependentPreviewSources` |
-| `submitPresentation` | `guiOrderedSubmissionKeepsFifoOrder`, `coalescesLatestFramesPerSource`, `strictHiddenCompletesTrue` |
-| `loadFile` and Open | `fileLoadBypassesIngressAccounting`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
+| `setFrame` with a source binding | `presentsMixedSourceFrames` |
+| Named single-image sources | `buildsThreeIndependentPreviewSources` |
+| Ordered and LatestOnly admission | `guiOrderedSubmissionKeepsFifoOrder`, `coalescesLatestFramesPerSource` |
+| `loadFile` and Open | `fileLoadUsesIngressAccounting`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
 | `projectRange` | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange` |
 | `setSources` and `sources` | `validatesExplicitSourceRegistry`, `sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity` |
 | Active resource, 2D source and source layout | `publicPageStateAndCommandsFollowModeFilter`, `activeResourcesAliasCurrentFrame` |
-| `clearData` and `enqueuePresentationClear` | `clearRemovesActiveResourceIdentity`, `presentationStatsAccountForEveryOutcome` |
-| Shutdown and destruction | `shutdownCancelsQueuedStrict`, `destroyingEngineReleasesBlockedProducers` |
+| `clearData` | `clearRemovesActiveResourceIdentity`, `presentationStatsAccountForEveryOutcome` |
+| Shutdown and destruction | `destroyingEngineReleasesBlockedProducers`, `shutdownWakesAllWaiters` |
 | Statistics, configuration and display options | `presentationStatsAccountForEveryOutcome`, `paintedFramesCountOncePerPresentedRevision`, `configStateReadbackAnyThread`, `displayOptionsCarryPresentationConfig` |
-| `whenPresentationFinished` | `guiOrderedWaitsForStrictPaint`; exact originating revision across renderer switches is not pinned because it requires a native GL context |
+| `presentationTarget` and `observePresentation` | exact target observation; the originating revision across renderer switches is not pinned because it requires a native GL context |
 | Frame and source readbacks | `sharedCurrentFrameSurvivesReplacementAndDestruction`, `sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity` |
 | Primary, file and projection notifications | `primaryChangesForNamedSourceAndSelection`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
 | Viewport, display, camera and selection controls | `viewportOnlyHidesChromeWhileEngineHidden`, `publicPageStateAndCommandsFollowModeFilter`, `sourceGridTransformCoversUniformExplicitAndDegenerateGrids` |

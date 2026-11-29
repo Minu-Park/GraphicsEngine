@@ -27,6 +27,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace graphics::presentation
@@ -79,6 +80,8 @@ public:
 
     /** Enumerates one frame's distinct storage once. */
     [[nodiscard]] Storage collect(const GraphicsFrame& frame);
+    /** Adds one more frame's distinct storage into `storage`, deduplicating shared allocations. */
+    void collectInto(Storage& storage, const GraphicsFrame& frame);
     [[nodiscard]] bool belongsToDomain(const Storage& storage, std::uint64_t domain) const noexcept;
     [[nodiscard]] std::uint64_t physicalBytes() const noexcept;
     /** Total distinct storage bytes inside one collected frame. */
@@ -107,6 +110,12 @@ public:
     void releaseInFlight(std::uint64_t sequence);
     /** Moves one in-flight frame to current and releases the previous current. */
     void markApplied(std::uint64_t sequence, const std::string& sourceId);
+    /**
+     * Moves one in-flight scene document to current: every previous current
+     * entry is released and each root is attributed to its own source key.
+     */
+    void markAppliedScene(std::uint64_t sequence,
+                          std::vector<std::pair<std::string, Storage>>&& roots);
     /** Releases the current applied frame. */
     void releaseCurrent();
 

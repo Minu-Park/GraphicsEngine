@@ -2,18 +2,17 @@
 
 /**
  * @file GraphicsPresentationConfig.h
- * @brief Public presentation capacity configuration and submission result types.
+ * @brief Public presentation capacity configuration types.
  *
  * These types describe the bounded ingress contract without depending on
- * DeviceSession, processing nodes, or device SDKs.
+ * DeviceSession, processing nodes, or device SDKs. The payload ingress types
+ * (`GraphicsSubmitOptions`, `GraphicsSubmitResult`, tickets and outcome events)
+ * live in `GraphicsViewerTypes.h`.
  */
 
 #include "GraphicsPresentation.h"
 
-#include <chrono>
 #include <cstdint>
-#include <functional>
-#include <optional>
 #include <string>
 
 /** Queue policy selected by a presentation configuration. */
@@ -70,7 +69,7 @@ enum class GraphicsFrameAdmissionBand
     /**
      * Above the pending byte cap: admitted alone when
      * nothing else is pending (LatestOnly may replace its own only slot), and
-     * rejected as oversize while another frame is pending.
+     * refused as oversize while another frame is pending.
      */
     Exclusive,
 };
@@ -125,54 +124,6 @@ enum class GraphicsFrameAdmissionBand
     const std::uint64_t leases = frameBytes > maximum / 2U ? maximum : frameBytes * 2U;
     return pendingBound > maximum - leases ? maximum : pendingBound + leases;
 }
-
-/** Terminal or admission status for one presentation submission. */
-enum class GraphicsSubmitStatus
-{
-    Accepted,
-    ReplacedPending,
-    RejectedCapacity,
-    Oversize,
-    UnregisteredSource,
-    Stale,
-    InvalidPayload,
-    WrongStorageDomain,
-    ShuttingDown
-};
-
-/** Result of one scheduler submission. */
-struct GraphicsSubmitResult
-{
-    GraphicsSubmitStatus status = GraphicsSubmitStatus::ShuttingDown;
-    GraphicsDisplayQueuePolicy admittedAs = GraphicsDisplayQueuePolicy::LatestOnly;
-    std::uint64_t configEpoch = 0;
-    std::uint64_t admissionSequence = 0;
-    std::chrono::nanoseconds admissionWait{0};
-
-    [[nodiscard]] bool admitted() const noexcept
-    {
-        return status == GraphicsSubmitStatus::Accepted
-            || status == GraphicsSubmitStatus::ReplacedPending;
-    }
-};
-
-/**
- * @brief Optional routing and completion fields for the unified setFrame ingress.
- *
- * `sourceId` empty targets the single implicit source. `routeToken` invalidates
- * a producer that has been replaced before admission or GUI application.
- * `onApplied` runs on the GUI thread after the primary apply, including a
- * hidden-view skip.
- */
-struct GraphicsSubmitOptions
-{
-    std::string sourceId;
-    std::optional<GraphicsPresentationRouteToken> routeToken;
-    std::uint64_t frameSequence = 0;
-    std::function<void()> onApplied;
-    /** Runs on the GUI thread only for an applied primary payload. */
-    std::function<void()> onPresented;
-};
 
 /** Readback of the requested and currently effective ingress configuration. */
 struct GraphicsPresentationConfigState

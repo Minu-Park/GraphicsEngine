@@ -76,9 +76,18 @@ bool waitFor(const std::function<bool()>& done, int timeoutMs = 15000)
 bool present(GraphicsViewer& engine, const GraphicsFrame& frame, double& milliseconds)
 {
     QElapsedTimer timer; timer.start();
-    if (!engine.setFrame(frame).admitted()) return false;
     auto complete = std::make_shared<bool>(false);
-    engine.whenPresentationFinished([complete] { *complete = true; });
+    GraphicsSubmitOptions options;
+    // Wait for the exact committed resource to be painted, or for the ticket to end without a paint.
+    options.onOutcome = [&engine, complete](const GraphicsFrameEvent& event) {
+        if (event.outcome != GraphicsFrameOutcome::Applied || !event.committed || !event.root
+            || event.root->images().empty()) { *complete = true; return; }
+        const GraphicsResourceKey key{event.committed->source, event.root->images().front().descriptor.id};
+        const auto target = engine.presentationTarget(*event.committed, key);
+        if (!target || !engine.observePresentation(*event.committed, *target,
+                [complete](GraphicsRenderResult) { *complete = true; })) *complete = true;
+    };
+    if (!engine.setFrame(frame, std::move(options)).admitted()) return false;
     if (!waitFor([&] { return *complete; })) return false;
     milliseconds = timer.nsecsElapsed() / 1e6;
     return true;
@@ -147,8 +156,9 @@ int main(int argc, char** argv)
         while (!stop.load()) {
             const auto submitted = epoch.nsecsElapsed();
             GraphicsSubmitOptions submit;
-            submit.frameSequence = ++sequence;
-            submit.onApplied = [&, kind, submitted] {
+            (void)++sequence;
+            submit.onOutcome = [&, kind, submitted](const GraphicsFrameEvent& event) {
+                if (event.outcome != GraphicsFrameOutcome::Applied) return;
                 if (submitted >= warmupNs) {
                     ++observations.appliedCount[kind];
                     observations.applied[kind].push_back((epoch.nsecsElapsed() - submitted) / 1e6);
@@ -174,9 +184,8 @@ int main(int argc, char** argv)
     if (largeProducer.joinable()) largeProducer.join();
     heartbeat.stop();
     if (!waitFor([&] { return engine.presentationStats().queueDepth == 0; })) errors.append("Ingress did not drain");
-    auto complete = std::make_shared<bool>(false);
-    engine.whenPresentationFinished([complete] { *complete = true; });
-    if (!waitFor([&] { return *complete; })) errors.append("Presentation did not settle");
+    double settleMs = 0;
+    if (!present(engine, normal, settleMs)) errors.append("Presentation did not settle");
     if (unexposedTicks) errors.append("Native measurement window was occluded");
     const auto stats = engine.presentationStats();
     const auto terminal = stats.presented + stats.skipped + stats.coalesced + stats.staleDiscarded
@@ -189,7 +198,8 @@ int main(int argc, char** argv)
     if (mixed && (!observations.admitted[1] || !observations.appliedCount[1])) errors.append("Large input made no progress");
     double recoveryMs = 0;
     if (!present(engine, normal, recoveryMs)
-        || engine.currentFrame().images().front().payload.pixels.allocation()
+        || !engine.activeSourceSnapshot().has_value()
+        || engine.activeSourceSnapshot()->root->images().front().payload.pixels.allocation()
                != normal.images().front().payload.pixels.allocation())
         errors.append("Normal source did not recover exactly");
     QJsonArray sources;

@@ -147,7 +147,7 @@ Prepared prepare(const GraphicsDisplayMode mode,
         return prepared;
     }
 
-    prepared.offer.hasGraphicsFrame = snapshot.hasFrame();
+    prepared.offer.hasGraphicsFrame = snapshot.hasFrame() || snapshot.hasScene();
     const bool hasRange = snapshot.selected.range != nullptr
         && snapshot.selected.range->isValid();
     const bool hasRangeExport = hasRange
@@ -239,6 +239,16 @@ GraphicsFileSaveResult execute(const Request& request)
         {
             result.error = translateFilter("The selected format is not available for the current data.");
             return result;
+        }
+        if (format.completeFrame && QLatin1String(format.extension) == QLatin1String("gfd")
+            && snapshot.hasScene())
+        {
+            // GFD saves the whole scene: every source root with its own metadata and resources.
+            std::vector<GraphicsSceneFileSource> sources;
+            sources.reserve(snapshot.scene.sources.size());
+            for (const GraphicsSourceSnapshot& source : snapshot.scene.sources)
+                sources.push_back({source.descriptor, source.root});
+            return GraphicsSceneFileIO::saveGraphicsScene(sources, destination);
         }
         if (format.completeFrame)
         {
