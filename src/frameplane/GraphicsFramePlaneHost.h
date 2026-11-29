@@ -113,9 +113,22 @@ public:
 
     /**
      * Adds new classes or raises slotCount on existing classes for a live producer session. Never shrinks
-     * existing slot counts. Notifies the peer via ClassUpdate and runs grant top-up for new/grown capacity.
+     * existing slot counts (use setClassTargets() for that). Notifies the peer via ClassUpdate and runs grant top-up
+     * for new/grown capacity.
      */
     [[nodiscard]] bool prepareClasses(Span<const GraphicsBackingClass> classes);
+
+    /**
+     * Sets the slotCount of each class exactly for a live producer session: new classes are added, a higher slotCount
+     * grows like prepareClasses(), and a lower one (at least 1; dropping a class is not supported) shrinks the class to
+     * that target. Credits the producer holds idle above the target are returned through Reclaim and their backing is
+     * freed; a credit in use is retired when its last lease releases instead of being re-granted, and a live allocation
+     * or a credit being written is never revoked. All retirement runs on the session's I/O thread, never on a
+     * frame-release thread. Raising the target later regrows through the normal path, also while retirements are
+     * pending. The peer keeps its larger wallet capacity; it simply receives no grants above the target. Calls for one
+     * session must be serialized by the consumer, as the last call wins. See GraphicsFramePlaneStats::retiredCredits.
+     */
+    [[nodiscard]] bool setClassTargets(Span<const GraphicsBackingClass> classes);
 
     /**
      * Refuses future capacity requests for `(bytes, alignment)` on this producer session and notifies the peer

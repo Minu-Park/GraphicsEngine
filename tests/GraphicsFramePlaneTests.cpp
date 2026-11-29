@@ -513,6 +513,11 @@ private slots:
     void waitForCreditAndTypedErrors();
     void frameSourceSingleCreditSuballocationAndOverflow();
     void installMappingFailureSetsMappingFailed();
+    void loweringTheTargetReturnsIdleCreditsAndFreesTheirBacking();
+    void inUseCreditAtLoweringIsRetiredAfterItsLastReleaseAndNeverRegranted();
+    void producerKeepsTheTargetCreditsInSteadyStateAfterLowering();
+    void raisingTheTargetAfterLoweringRegrowsAlsoWhileRetirementsArePending();
+    void loweringRacingAFairnessReclaimStaysConsistent();
 };
 
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
@@ -3310,6 +3315,250 @@ void GraphicsFramePlaneTests::installMappingFailureSetsMappingFailed()
         std::lock_guard<std::mutex> lock(eventMutex);
         QCOMPARE(readerEnded->reason, GraphicsSessionEndReason::MappingFailed);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 12. Class target lowering (setClassTargets)
+// ---------------------------------------------------------------------------------------------------------------
+
+void GraphicsFramePlaneTests::loweringTheTargetReturnsIdleCreditsAndFreesTheirBacking()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-lower-idle", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 4U}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *prod.acc.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 4U; }));
+    QCOMPARE(hostSession.stats().installs, std::uint64_t{4U});
+    const std::size_t managedBefore = engine.stats().managedBytes;
+    QVERIFY(managedBefore > 0U);
+
+    const GraphicsBackingClass lowered{256U, 64U, 2U};
+    QVERIFY(hostSession.setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U)));
+    QVERIFY(waitUntil([&] {
+        return hostSession.stats().retiredCredits == 2U && session.availableCredits() == 2U
+            && session.stats().mappedBackings == 2U;
+    }));
+
+    const GraphicsFramePlaneStats stats = hostSession.stats();
+    QCOMPARE(stats.retiredBytes, std::uint64_t{2U * 256U});
+    QCOMPARE(stats.retirePending, std::size_t{0U});
+    QVERIFY(stats.reclaims >= 1U);
+    QVERIFY(waitUntil([&] { return session.stats().retires == 2U; }));
+    QCOMPARE(broker.grantedCredits(hostSession.peerId(), hostSession.epoch()), std::size_t{2U});
+    // The two freed backings left the global accounting and were not granted again.
+    QCOMPARE(engine.stats().managedBytes * 2U, managedBefore);
+    QCOMPARE(hostSession.stats().grants, std::uint64_t{4U});
+    QVERIFY(!session.isClosed());
+
+    QVERIFY(publishWhenCredited(session, 0x5AU));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+}
+
+void GraphicsFramePlaneTests::inUseCreditAtLoweringIsRetiredAfterItsLastReleaseAndNeverRegranted()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-lower-inuse", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 2U}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *prod.acc.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 2U; }));
+
+    // The worker publishes and keeps its frame: the writer lease retains that backing, so it is in use.
+    GraphicsFrame held = makeFilledImageFrame(*session.context(), 0x31U);
+    QVERIFY(held.isValid());
+    QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    GraphicsAllocationId inUseId = 0;
+    for (GraphicsAllocationId id = 1U; id <= 2U; ++id) {
+        const auto state = broker.backingState(id);
+        if (state && state.value() == GraphicsBackingState::Shared) inUseId = id;
+    }
+    QVERIFY(inUseId != 0U);
+
+    const GraphicsBackingClass lowered{256U, 64U, 1U};
+    QVERIFY(hostSession.setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U)));
+    QVERIFY(waitUntil([&] { return hostSession.stats().retirePending == 1U; }));
+    // Nothing is revoked while the credit is in use: the backing stays intact and the producer keeps its idle credit.
+    QCOMPARE(hostSession.stats().retiredCredits, std::uint64_t{0U});
+    QCOMPARE(session.availableCredits(), std::size_t{1U});
+    QVERIFY(broker.backingState(inUseId).hasValue());
+    QCOMPARE(held.images()[0].payload.pixels[0], std::uint8_t{0x31U});
+    QCOMPARE(held.images()[0].payload.pixels[255], std::uint8_t{0x31U});
+
+    // Its last release retires it instead of regranting it.
+    held = {};
+    QVERIFY(waitUntil([&] { return hostSession.stats().retiredCredits == 1U && hostSession.stats().retirePending == 0U; }));
+    QVERIFY(waitUntil([&] { return !broker.backingState(inUseId).hasValue(); }));
+    QVERIFY(waitUntil([&] { return session.stats().mappedBackings == 1U; }));
+    QCOMPARE(session.availableCredits(), std::size_t{1U});
+    QCOMPARE(hostSession.stats().grants, std::uint64_t{2U});
+    QCOMPARE(hostSession.stats().retiredBytes, std::uint64_t{256U});
+    QVERIFY(!session.isClosed());
+}
+
+void GraphicsFramePlaneTests::producerKeepsTheTargetCreditsInSteadyStateAfterLowering()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-lower-steady", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    constexpr std::size_t kTarget = 3U;
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 5U}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *prod.acc.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 5U; }));
+
+    // Traffic keeps flowing while the target is lowered.
+    const GraphicsBackingClass lowered{256U, 64U, kTarget};
+    for (int index = 0; index < 20; ++index) {
+        QVERIFY(publishWhenCredited(session, static_cast<std::uint8_t>(index)));
+    }
+    QVERIFY(hostSession.setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U)));
+    for (int index = 20; index < 60; ++index) {
+        QVERIFY(publishWhenCredited(session, static_cast<std::uint8_t>(index)));
+    }
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 60U; }));
+    QVERIFY(waitUntil([&] {
+        return hostSession.stats().retiredCredits == 2U && hostSession.stats().retirePending == 0U;
+    }));
+
+    // Exactly the target's worth of backings remain: nothing was freed below it, nothing is granted above it.
+    QVERIFY(waitUntil([&] { return session.stats().mappedBackings == kTarget; }));
+    QVERIFY(waitUntil([&] { return session.availableCredits() >= kTarget - 1U; }));
+    QVERIFY(session.availableCredits() <= kTarget);
+    for (int index = 0; index < 20; ++index) {
+        QVERIFY(publishWhenCredited(session, static_cast<std::uint8_t>(index)));
+    }
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 80U; }));
+    QVERIFY(waitUntil([&] { return session.availableCredits() >= kTarget - 1U; }));
+    QVERIFY(session.availableCredits() <= kTarget);
+    QCOMPARE(hostSession.stats().retiredCredits, std::uint64_t{2U});
+    QCOMPARE(session.stats().mappedBackings, kTarget);
+    QVERIFY(!session.isClosed());
+}
+
+void GraphicsFramePlaneTests::raisingTheTargetAfterLoweringRegrowsAlsoWhileRetirementsArePending()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-lower-regrow", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 4U}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *prod.acc.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 4U; }));
+
+    const GraphicsBackingClass two{256U, 64U, 2U};
+    const GraphicsBackingClass four{256U, 64U, 4U};
+    QVERIFY(hostSession.setClassTargets(Span<const GraphicsBackingClass>(&two, 1U)));
+    QVERIFY(waitUntil([&] { return hostSession.stats().retiredCredits == 2U && session.availableCredits() == 2U; }));
+
+    // Raising again regrows through the normal prepare path; the retired backings are replaced by new ones.
+    QVERIFY(hostSession.prepareClasses(Span<const GraphicsBackingClass>(&four, 1U)));
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 4U; }));
+    QCOMPARE(hostSession.stats().grants, std::uint64_t{6U});
+    QCOMPARE(hostSession.stats().installs, std::uint64_t{6U});
+
+    // Lower again while a credit is in use, so one retirement stays pending, then raise before it completes.
+    GraphicsFrame held = makeFilledImageFrame(*session.context(), 0x31U);
+    QVERIFY(held.isValid());
+    QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    QVERIFY(hostSession.setClassTargets(Span<const GraphicsBackingClass>(&two, 1U)));
+    QVERIFY(waitUntil([&] {
+        return hostSession.stats().retiredCredits == 3U && hostSession.stats().retirePending == 1U
+            && session.availableCredits() == 2U;
+    }));
+    QVERIFY(hostSession.setClassTargets(Span<const GraphicsBackingClass>(&four, 1U)));
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 3U && hostSession.stats().retirePending == 0U; }));
+
+    // The in-use credit is no longer above the target, so its last release keeps it instead of retiring it.
+    const std::uint64_t releasesBefore = hostSession.stats().releases;
+    held = {};
+    QVERIFY(waitUntil([&] { return hostSession.stats().releases > releasesBefore; }));
+    QVERIFY(publishWhenCredited(session, 0x62U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 2U; }));
+    QVERIFY(waitUntil([&] { return session.availableCredits() >= 3U; }));
+    QCOMPARE(hostSession.stats().retiredCredits, std::uint64_t{3U});
+    QVERIFY(!session.isClosed());
+}
+
+void GraphicsFramePlaneTests::loweringRacingAFairnessReclaimStaysConsistent()
+{
+    GraphicsEngine engine({512U});
+    auto producerA = engine.registerProducer({"fp-lower-race-a", 0U, 512U}).value();
+    auto producerB = engine.registerProducer({"fp-lower-race-b", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    QString err;
+    auto invA = host.createProducerInvitation(100U, producerA, {{256U, 64U, 2U}}, &err);
+    QVERIFY2(invA != nullptr, qPrintable(err));
+    auto a = connectPeer(host, *invA, GraphicsPeerRole::Producer);
+    QVERIFY(a.acc && a.conn);
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() == 2U; }));
+
+    // B demands the whole budget, which makes the broker ask A for a fairness Reclaim, while A's target is lowered.
+    auto invB = host.createProducerInvitation(200U, producerB, {{512U, 64U, 1U}}, &err);
+    QVERIFY2(invB != nullptr, qPrintable(err));
+    const GraphicsBackingClass lowered{256U, 64U, 1U};
+    auto lowerFuture = std::async(std::launch::async, [&] {
+        return a.acc.session->setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U));
+    });
+    auto b = connectPeer(host, *invB, GraphicsPeerRole::Producer);
+    QVERIFY(b.acc && b.conn);
+    QVERIFY(lowerFuture.get());
+
+    // Whatever the order, every backing of A is freed exactly once and the counts stay consistent.
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 1U; }));
+    QVERIFY(waitUntil([&] { return a.conn.session->stats().retires == 2U; }));
+    QVERIFY(waitUntil([&] { return a.conn.session->stats().mappedBackings == 0U; }));
+    QVERIFY(a.acc.session->stats().retiredCredits <= 1U);
+    QCOMPARE(a.conn.session->availableCredits(), std::size_t{0U});
+    QCOMPARE(broker.grantedCredits(a.acc.session->peerId(), a.acc.session->epoch()), std::size_t{0U});
+    QVERIFY(!a.conn.session->isClosed());
+    QVERIFY(!a.acc.session->hasEnded());
+    QVERIFY(!b.conn.session->isClosed());
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)

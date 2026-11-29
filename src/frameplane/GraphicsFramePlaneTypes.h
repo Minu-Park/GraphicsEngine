@@ -263,6 +263,12 @@ struct GraphicsFramePlaneStats
     std::size_t mappedBackings = 0;
     /** Host only: peak number of backings simultaneously awaiting Retire completion. */
     std::size_t retireHighWater = 0;
+    /** Host producer only: credits whose backing was freed because their class target was lowered (never re-granted). */
+    std::uint64_t retiredCredits = 0;
+    /** Host producer only: class bytes of the retired credits; the producer and global budgets got them back. */
+    std::uint64_t retiredBytes = 0;
+    /** Host producer only: credits still above a lowered target that are in use; each retires when its last lease releases. */
+    std::size_t retirePending = 0;
     /**
      * Frames whose content took the counted heap fallback because the session's bounded GraphicsFrameContentPool was
      * exhausted. Host: decoded publishes. Peer producer: frames built on context() or frameSource(). Peer reader:

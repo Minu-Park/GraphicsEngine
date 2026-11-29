@@ -190,6 +190,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 cls->bytes = sortedCls.bytes;
                 cls->alignment = sortedCls.alignment;
                 cls->target = sortedCls.slotCount;
+                cls->poolSlots = sortedCls.slotCount;
                 cls->reclaimLink.bind(&outbox, cls.get(), OutboundKind::HostReclaim);
                 classStates.push_back(std::move(cls));
                 totalSlots += sortedCls.slotCount;
@@ -294,11 +295,22 @@ struct GraphicsFramePlaneHostSession::Impl
         std::size_t bytes = 0;
         std::size_t alignment = 0;
         std::size_t target = 0;
+        // Highest target this class ever had; the grant-record pool and publish scratch are sized for it and never shrink.
+        std::size_t poolSlots = 0;
         std::size_t outstanding = 0;
+        // Credits a shrink already asked the peer to return whose Release has not arrived yet (I/O thread only).
+        std::size_t shrinkReclaimRequested = 0;
         bool starved = false;
         bool publishTopUpPending = false;
         OutboundLink reclaimLink;
         std::uint64_t reclaimCount = 0;
+    };
+
+    /** One queued class request: exact sets the target (raise or lower), otherwise it only raises. */
+    struct ClassOp final
+    {
+        GraphicsBackingClass cls;
+        bool exact = false;
     };
 
     struct GrantRecord final
@@ -339,7 +351,7 @@ struct GraphicsFramePlaneHostSession::Impl
     std::vector<FrameLeaseEntry> readerEntriesScratch;
 
     std::mutex classControlMutex;
-    std::vector<GraphicsBackingClass> pendingClassOps;
+    std::vector<ClassOp> pendingClassOps;
     std::vector<ShapeKey> refusedShapes;
     std::atomic<bool> classUpdatePending{false};
 
@@ -358,6 +370,10 @@ struct GraphicsFramePlaneHostSession::Impl
     std::uint64_t peerGrantsReceived = 0;
     std::atomic<bool> topUpPending{false};
     std::atomic<bool> reclaimPending{false};
+    // I/O thread only: re-evaluate the shrink Reclaim (set when a Reclaim link was busy or just completed).
+    bool shrinkReclaimDirty = false;
+    // A lowered class still holds backings above its target that are in use; any Idle transition wakes the I/O thread.
+    std::atomic<bool> retireDebt{false};
     std::atomic<bool> hasAnyStarved{false};
     std::atomic<bool> hasUnusedGrants{false};
 
@@ -385,6 +401,9 @@ struct GraphicsFramePlaneHostSession::Impl
     std::atomic<std::uint64_t> statGrants{0};
     std::atomic<std::uint64_t> statCreditRequests{0};
     std::atomic<std::uint64_t> statReclaims{0};
+    std::atomic<std::uint64_t> statRetiredCredits{0};
+    std::atomic<std::uint64_t> statRetiredBytes{0};
+    std::atomic<std::size_t> statRetirePending{0};
     std::atomic<std::uint64_t> statFrames{0};
     std::atomic<std::uint64_t> statReleases{0};
 
@@ -613,6 +632,8 @@ struct GraphicsFramePlaneHostSession::Impl
         case OutboundKind::HostReclaim:
             outbox.complete(link);
             statReclaims.fetch_add(1U, std::memory_order_relaxed);
+            // A shrink request that met a busy link is re-evaluated now that the link is free.
+            shrinkReclaimDirty = true;
             break;
         case OutboundKind::HostClassUpdate:
         case OutboundKind::HostClassRefused: {
@@ -668,7 +689,15 @@ struct GraphicsFramePlaneHostSession::Impl
                     running = processReclaimPending();
                     if (!running) break;
                 }
+                if (shrinkReclaimDirty) {
+                    shrinkReclaimDirty = false;
+                    running = reclaimShrinkExcess();
+                    if (!running) break;
+                }
                 if (topUpPending.exchange(false, std::memory_order_acq_rel)) {
+                    if (retireDebt.load(std::memory_order_acquire)) {
+                        retireExcessBackings();
+                    }
                     running = topUpStarvedClasses();
                     if (!running) break;
                 }
@@ -1008,7 +1037,78 @@ struct GraphicsFramePlaneHostSession::Impl
         return true;
     }
 
-    [[nodiscard]] bool prepareClasses(const Span<const GraphicsBackingClass> incoming)
+    /**
+     * Asks the peer to return the idle credits a lowered class holds above its target (outstanding minus target).
+     * The request is derived from current state and clamped by what an earlier shrink already asked for, so repeating
+     * it, or meeting a fairness Reclaim for the same class, never asks for the same credit twice. Credits the peer
+     * cannot return (being written) are published later and retired when their last lease releases.
+     */
+    [[nodiscard]] bool reclaimShrinkExcess()
+    {
+        OutboundBatch batch;
+        Outbox::CommitStatus status = Outbox::CommitStatus::Committed;
+        bool shouldWake = false;
+        {
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            for (const auto& cls : classStates) {
+                const std::size_t excess = cls->outstanding > cls->target ? cls->outstanding - cls->target : 0U;
+                const std::size_t requested = std::min(cls->shrinkReclaimRequested, excess);
+                cls->shrinkReclaimRequested = requested;
+                const std::size_t need = excess - requested;
+                if (need == 0U) continue;
+                if (cls->reclaimLink.isIdle()) {
+                    cls->reclaimCount = need;
+                    batch.push(cls->reclaimLink);
+                } else if (cls->reclaimLink.state == OutboundState::Linked) {
+                    if (need > cls->reclaimCount) {
+                        cls->reclaimCount = need;
+                    }
+                } else {
+                    shrinkReclaimDirty = true; // Started: its completion re-evaluates
+                    continue;
+                }
+                cls->shrinkReclaimRequested = requested + need;
+            }
+            if (!batch.empty()) {
+                status = outbox.commitLocked(batch, &shouldWake);
+            }
+        }
+        outbox.wakeOutsideLock(shouldWake);
+        if (status == Outbox::CommitStatus::StateViolation) {
+            return protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                QStringLiteral("Outbound link state violation on shrink reclaim."));
+        }
+        return true;
+    }
+
+    /**
+     * Frees the idle backings of lowered classes that exceed their target. Runs on this session's I/O thread only,
+     * so the freeing never lands on a frame-release thread; a backing that is still in use is retired by a later call
+     * once its last lease released (any Idle transition wakes the I/O thread while retireDebt is set).
+     */
+    void retireExcessBackings()
+    {
+        // Set before counting: an Idle transition that races the count still finds the debt flag and wakes this thread.
+        retireDebt.store(true, std::memory_order_release);
+        auto result = shared->broker.retireExcessBackings(peerId, epoch);
+        if (!result) {
+            if (result.error() != GraphicsLeaseError::Allocation) {
+                retireDebt.store(false, std::memory_order_release);
+            }
+            return;
+        }
+        const GraphicsClassRetireResult& retired = result.value();
+        retireDebt.store(retired.pendingExcess > 0U, std::memory_order_release);
+        statRetirePending.store(retired.pendingExcess, std::memory_order_relaxed);
+        if (retired.retiredBackings > 0U) {
+            statRetiredCredits.fetch_add(retired.retiredBackings, std::memory_order_relaxed);
+            statRetiredBytes.fetch_add(retired.retiredBytes, std::memory_order_relaxed);
+            // The budget grew: let starved sessions (this one included) top up.
+            shared->onCapacityAvailable();
+        }
+    }
+
+    [[nodiscard]] bool prepareClasses(const Span<const GraphicsBackingClass> incoming, const bool exact)
     {
         if (role != GraphicsPeerRole::Producer || incoming.empty() || ended.load(std::memory_order_acquire)) {
             return false;
@@ -1059,7 +1159,8 @@ struct GraphicsFramePlaneHostSession::Impl
         if (merged.empty()) {
             return false;
         }
-        if (!shared->broker.prepareClasses(peerId, epoch, merged)) {
+        if (exact ? !shared->broker.setClassTargets(peerId, epoch, merged)
+                  : !shared->broker.prepareClasses(peerId, epoch, merged)) {
             return false;
         }
 
@@ -1091,7 +1192,7 @@ struct GraphicsFramePlaneHostSession::Impl
                     if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
                         committed = true;
                         for (const GraphicsBackingClass& c : merged) {
-                            pendingClassOps.push_back(c);
+                            pendingClassOps.push_back(ClassOp{c, exact});
                         }
                         classUpdatePending.store(true, std::memory_order_release);
                     } else {
@@ -1156,7 +1257,7 @@ struct GraphicsFramePlaneHostSession::Impl
 
     [[nodiscard]] bool processPendingClassUpdates()
     {
-        std::vector<GraphicsBackingClass> ops;
+        std::vector<ClassOp> ops;
         {
             std::lock_guard<std::mutex> clsLock(classControlMutex);
             ops.swap(pendingClassOps);
@@ -1166,21 +1267,33 @@ struct GraphicsFramePlaneHostSession::Impl
         std::vector<ClassGrantState*> classesToTopUp;
         classesToTopUp.reserve(ops.size());
         std::size_t addedGrants = 0U;
-        for (const GraphicsBackingClass& op : ops) {
+        bool lowered = false;
+        for (const ClassOp& entry : ops) {
+            const GraphicsBackingClass& op = entry.cls;
             ClassGrantState* clsPtr = findExactClass(op.bytes, op.alignment);
             if (clsPtr != nullptr) {
                 if (op.slotCount > clsPtr->target) {
-                    addedGrants += (op.slotCount - clsPtr->target);
+                    if (op.slotCount > clsPtr->poolSlots) {
+                        addedGrants += (op.slotCount - clsPtr->poolSlots);
+                        clsPtr->poolSlots = op.slotCount;
+                    }
                     clsPtr->target = op.slotCount;
+                    // Raising again supersedes an earlier shrink: nothing is above the target any more.
+                    clsPtr->shrinkReclaimRequested = 0U;
                     if (std::find(classesToTopUp.begin(), classesToTopUp.end(), clsPtr) == classesToTopUp.end()) {
                         classesToTopUp.push_back(clsPtr);
                     }
+                } else if (entry.exact && op.slotCount < clsPtr->target) {
+                    // Never revokes anything here: the target only stops further grants above it.
+                    clsPtr->target = op.slotCount;
+                    lowered = true;
                 }
             } else {
                 auto newCls = std::make_unique<ClassGrantState>();
                 newCls->bytes = op.bytes;
                 newCls->alignment = op.alignment;
                 newCls->target = op.slotCount;
+                newCls->poolSlots = op.slotCount;
                 clsPtr = newCls.get();
                 clsPtr->reclaimLink.bind(&outbox, clsPtr, OutboundKind::HostReclaim);
                 classStates.push_back(std::move(newCls));
@@ -1197,13 +1310,24 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         std::size_t totalSlots = 0U;
         for (const auto& cls : classStates) {
-            totalSlots += cls->target;
+            totalSlots += cls->poolSlots;
         }
         ensurePublishScratchForSlots(totalSlots);
         for (ClassGrantState* const clsPtr : classesToTopUp) {
             if (!topUpClass(*clsPtr, true, false)) {
                 return false;
             }
+        }
+        if (lowered) {
+            // Idle credits the producer holds go back through Reclaim; idle backings above the target are freed now,
+            // the ones in use when their last lease releases. Both run here, on the I/O thread.
+            if (!reclaimShrinkExcess()) {
+                return false;
+            }
+            retireExcessBackings();
+        } else if (retireDebt.load(std::memory_order_acquire)) {
+            // A raise may have absorbed part of the debt; recount so the flag does not outlive it.
+            retireExcessBackings();
         }
         return true;
     }
@@ -1838,6 +1962,9 @@ struct GraphicsFramePlaneHostSession::Impl
                         if (cls.outstanding > 0U) {
                             --cls.outstanding;
                         }
+                        if (cls.shrinkReclaimRequested > 0U) {
+                            --cls.shrinkReclaimRequested;
+                        }
                         syncHasUnusedGrants();
                     }
                     releaseGrantRecord(rec);
@@ -2054,7 +2181,12 @@ bool GraphicsFramePlaneHostSession::hasEnded() const noexcept { return m_impl->e
 bool GraphicsFramePlaneHostSession::isEpochDead() const noexcept { return m_impl->epochDead.load(std::memory_order_acquire); }
 bool GraphicsFramePlaneHostSession::prepareClasses(const Span<const GraphicsBackingClass> classes)
 {
-    return m_impl->prepareClasses(classes);
+    return m_impl->prepareClasses(classes, false);
+}
+
+bool GraphicsFramePlaneHostSession::setClassTargets(const Span<const GraphicsBackingClass> classes)
+{
+    return m_impl->prepareClasses(classes, true);
 }
 
 bool GraphicsFramePlaneHostSession::refuseClass(
@@ -2076,6 +2208,9 @@ GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
     stats.frames = m_impl->statFrames.load(std::memory_order_relaxed);
     stats.releases = m_impl->statReleases.load(std::memory_order_relaxed);
     stats.retireHighWater = m_impl->statRetireHighWater.load(std::memory_order_relaxed);
+    stats.retiredCredits = m_impl->statRetiredCredits.load(std::memory_order_relaxed);
+    stats.retiredBytes = m_impl->statRetiredBytes.load(std::memory_order_relaxed);
+    stats.retirePending = m_impl->statRetirePending.load(std::memory_order_relaxed);
     stats.contentPoolFallbacks = m_impl->framePool->stats().fallbacks;
     return stats;
 }
@@ -2113,7 +2248,8 @@ void HostShared::onCapacityAvailable() const noexcept
     for (const auto& session : *live) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
         if (impl.role == GraphicsPeerRole::Producer && !impl.ended.load(std::memory_order_acquire)
-            && impl.hasAnyStarved.load(std::memory_order_acquire)) {
+            && (impl.hasAnyStarved.load(std::memory_order_acquire)
+                || impl.retireDebt.load(std::memory_order_acquire))) {
             impl.topUpPending.store(true, std::memory_order_release);
             impl.channel->wakeDuplex();
         }

@@ -159,6 +159,17 @@ struct GraphicsFreedBacking
     GraphicsConnectionEpoch epoch = 0;
 };
 
+/** Result of retiring idle backings that exceed a writer class's lowered slotCount. */
+struct GraphicsClassRetireResult
+{
+    /** Idle backings freed by this call; their bytes left the producer and global budget accounting. */
+    std::size_t retiredBackings = 0;
+    /** Sum of the class bytes of the freed backings. */
+    std::size_t retiredBytes = 0;
+    /** Backings still above a lowered slotCount that are in use; each is freed once it goes Idle and the call is repeated. */
+    std::size_t pendingExcess = 0;
+};
+
 /** Notification raised outside broker locks when budget exhaustion blocks a writer grant. */
 struct GraphicsReclaimRequest
 {
@@ -337,6 +348,27 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch,
         std::vector<GraphicsBackingClass> classes);
+
+    /**
+     * Adds new classes or sets the slotCount of existing classes on an active writer peer exactly, raising or
+     * lowering it (a slotCount is at least 1). Lowering only refuses new grants above the target: a backing in use
+     * is never touched. Call retireExcessBackings() afterwards to free the idle backings above the target.
+     */
+    [[nodiscard]] GraphicsBrokerResult<void> setClassTargets(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        std::vector<GraphicsBackingClass> classes);
+
+    /**
+     * Frees idle backings of the peer's writer classes that exceed the class slotCount (live backings of the class
+     * minus slotCount), never one that is granted, published, shared or being regranted. The freed backings leave the
+     * producer and global budget accounting and are reported through the backing-freed callback on the calling
+     * thread, outside every broker and arena lock. Idempotent: the excess is derived from the current state, so
+     * repeated and concurrent calls cannot free a backing twice or below the target. Not for a frame-release thread.
+     */
+    [[nodiscard]] GraphicsBrokerResult<GraphicsClassRetireResult> retireExcessBackings(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch);
 
     /**
      * False when the class can never be backed for this writer peer: its size exceeds the
@@ -524,6 +556,12 @@ public:
     void shutdown() noexcept;
 
 private:
+    [[nodiscard]] GraphicsBrokerResult<void> applyClassTargets(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        std::vector<GraphicsBackingClass> classes,
+        bool allowLower);
+
     [[nodiscard]] GraphicsBrokerResult<void> releaseLeaseImpl(
         GraphicsLeaseId leaseId,
         std::uint32_t expectedGeneration,
