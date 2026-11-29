@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix an intermittent `EncodeFailed` on frame-plane publish: `GraphicsSharedCreditWallet` stopped its reserved-table backward-shift deletion at the first entry that could not move, so a colliding reserved credit became unreachable, `takeSubmittedLeases()` silently skipped its lease and the publish failed with `EncodeFailed`. The deletion now scans the whole probe cluster (`graphics_backend_detail::eraseOpenAddressedSlot`).
+
 - Let a producer session lower a credit class target with `GraphicsFramePlaneHostSession::setClassTargets()` (broker `setClassTargets()` and `retireExcessBackings()`, `GraphicsFramePlaneStats::retiredCredits`, `retiredBytes` and `retirePending`): idle credits return through `Reclaim`, their backing is freed on the session I/O thread and leaves the budget accounting, and a credit in use is retired after its last release instead of being re-granted, never revoking a live allocation; `prepareClasses()` stays growth-only.
 
 - Remove the fixed 1 GiB shared-region cap from `GraphicsSharedAllocation` and `SharedRegion` (a frame class is now bounded by the arena budget, the platform mapping type and the OS mapping), refuse a class that can never be backed or whose backing fails with a prompt per-class `ClassRefused` (new `GraphicsSharedBroker::canEverGrantClass()`), and keep reserve records beyond the four inline ones in the pooled frame content so a steady frame with any number of reserves allocates nothing.

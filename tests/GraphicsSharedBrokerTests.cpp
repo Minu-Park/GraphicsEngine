@@ -1,5 +1,6 @@
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
+#include "backend/GraphicsOpenAddressedTable.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrame.h"
@@ -16,6 +17,9 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -64,6 +68,42 @@ GraphicsBrokerResult<GraphicsWriterGrant> grantIntoWallet(
     return grant;
 }
 
+/** A table entry that only knows its home index, so a test can lay out any probe cluster it needs. */
+struct ProbeEntry final
+{
+    std::size_t home = 0;
+};
+
+template <std::size_t N>
+void insertByLinearProbe(std::array<ProbeEntry*, N>& table, ProbeEntry* const entry)
+{
+    std::size_t index = entry->home;
+    while (table[index] != nullptr) index = (index + 1U) & (N - 1U);
+    table[index] = entry;
+}
+
+/** True when a lookup that starts at the entry's home index and stops at the first empty slot finds it. */
+template <std::size_t N>
+bool reachableFromHome(const std::array<ProbeEntry*, N>& table, const ProbeEntry* const entry)
+{
+    std::size_t index = entry->home;
+    for (std::size_t step = 0U; step < N; ++step, index = (index + 1U) & (N - 1U))
+    {
+        if (table[index] == entry) return true;
+        if (table[index] == nullptr) return false;
+    }
+    return false;
+}
+
+template <std::size_t N>
+void eraseByLinearProbe(std::array<ProbeEntry*, N>& table, const ProbeEntry* const entry)
+{
+    std::size_t index = entry->home;
+    while (table[index] != entry) index = (index + 1U) & (N - 1U);
+    graphics_backend_detail::eraseOpenAddressedSlot(
+        table.data(), N, index, [](const ProbeEntry& candidate) noexcept { return candidate.home; });
+}
+
 } // namespace
 
 class GraphicsEngineSharedBrokerTests final : public QObject
@@ -79,6 +119,8 @@ private slots:
     void quarantinedIdleBackingIsReleasedByDeathProofOrShutdown();
     void quarantinedBackingOutlivesLocalFrameDropUntilDeathProof();
     void reservationDroppedBeforePublishReturnsItsCredit();
+    void reservedTableEraseKeepsDisplacedEntriesReachable();
+    void submittedLeasesCoverEveryReservedCreditOfOneFrame();
     void creditExhaustionReturnsCapacityWithoutCopy();
     void evictionDuringGrantUnderBudgetPressureDoesNotDeadlock();
     void newReaderLeaseOrLocalViewRePinsAfterPriorReaderRelease();
@@ -654,6 +696,115 @@ void GraphicsEngineSharedBrokerTests::reservationDroppedBeforePublishReturnsItsC
     QCOMPARE(submitted[0].leaseId, grant.leaseId);
     QCOMPARE(submitted[0].generation, grant.generation);
     QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
+}
+
+void GraphicsEngineSharedBrokerTests::reservedTableEraseKeepsDisplacedEntriesReachable()
+{
+    // Y sits at its own home index between X and Z, so the scan must continue past Y: Z was displaced across the hole.
+    {
+        std::array<ProbeEntry*, 16> table{};
+        ProbeEntry x{5U};
+        ProbeEntry y{6U};
+        ProbeEntry z{5U};
+        insertByLinearProbe(table, &x);
+        insertByLinearProbe(table, &y);
+        insertByLinearProbe(table, &z);
+        QVERIFY(table[5] == &x && table[6] == &y && table[7] == &z);
+        eraseByLinearProbe(table, &x);
+        QVERIFY(reachableFromHome(table, &y));
+        QVERIFY(reachableFromHome(table, &z));
+        QVERIFY(!reachableFromHome(table, &x));
+    }
+
+    // The same cluster across the wrap-around: the home-0 entry stays, the home-7 entry moves back to slot 7.
+    {
+        std::array<ProbeEntry*, 8> table{};
+        ProbeEntry x{7U};
+        ProbeEntry y{0U};
+        ProbeEntry z{7U};
+        insertByLinearProbe(table, &x);
+        insertByLinearProbe(table, &y);
+        insertByLinearProbe(table, &z);
+        QVERIFY(table[7] == &x && table[0] == &y && table[1] == &z);
+        eraseByLinearProbe(table, &x);
+        QVERIFY(table[7] == &z);
+        QVERIFY(reachableFromHome(table, &y));
+        QVERIFY(reachableFromHome(table, &z));
+    }
+
+    // Dense clusters in every erase order keep each remaining entry reachable.
+    std::mt19937 rng(0x5EEDU);
+    for (int round = 0; round < 500; ++round)
+    {
+        std::array<ProbeEntry*, 16> table{};
+        std::array<ProbeEntry, 10> entries{};
+        for (ProbeEntry& entry : entries)
+        {
+            entry.home = static_cast<std::size_t>(rng() % 16U);
+            insertByLinearProbe(table, &entry);
+        }
+        std::array<std::size_t, 10> order{};
+        std::iota(order.begin(), order.end(), std::size_t{0U});
+        std::shuffle(order.begin(), order.end(), rng);
+        for (std::size_t erased = 0U; erased < order.size(); ++erased)
+        {
+            eraseByLinearProbe(table, &entries[order[erased]]);
+            QVERIFY(!reachableFromHome(table, &entries[order[erased]]));
+            for (std::size_t kept = erased + 1U; kept < order.size(); ++kept)
+            {
+                QVERIFY(reachableFromHome(table, &entries[order[kept]]));
+            }
+        }
+    }
+}
+
+void GraphicsEngineSharedBrokerTests::submittedLeasesCoverEveryReservedCreditOfOneFrame()
+{
+    // The reserved table hashes allocation addresses, so each round lays its probe clusters out differently.
+    constexpr std::size_t kCredits = 6U;
+    constexpr int kRounds = 32;
+    for (int round = 0; round < kRounds; ++round)
+    {
+        GraphicsEngine engine({1024U * 1024U});
+        auto producer = engine.registerProducer({"reserved-table", 0U, 1024U * 1024U}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch writerEpoch = 9601U + static_cast<GraphicsConnectionEpoch>(round);
+        const std::vector<GraphicsBackingClass> classes = {{256U, 64U, kCredits}};
+        QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, classes).hasValue());
+        GraphicsSharedCreditWallet wallet(kWriterPeer, writerEpoch, producer.context().domainId(), classes);
+
+        std::vector<GraphicsAllocationId> granted;
+        for (std::size_t index = 0U; index < kCredits; ++index)
+        {
+            auto grant = grantIntoWallet(broker, kWriterPeer, writerEpoch, 256U, 64U, wallet);
+            QVERIFY(grant.hasValue());
+            granted.push_back(grant.value().allocationId);
+        }
+
+        GraphicsFrameBuilder builder(wallet.context());
+        for (std::size_t index = 0U; index < kCredits; ++index)
+        {
+            auto region = builder.reserve<std::uint8_t>(256U, 64U);
+            QVERIFY(region.hasValue());
+            std::fill(region.value().begin(), region.value().end(), static_cast<std::uint8_t>(index + 1U));
+            builder.addImage(
+                "img" + std::to_string(index),
+                makeMonoImageFromSpan(builder.seal(std::move(region).value()), 256, 1));
+        }
+        GraphicsFrame frame = std::move(builder).publish().value();
+
+        const auto submitted = wallet.takeSubmittedLeases(frame);
+        QCOMPARE(submitted.size(), kCredits);
+        std::vector<GraphicsAllocationId> taken;
+        for (const GraphicsSubmittedLease& lease : submitted) taken.push_back(lease.allocationId);
+        std::sort(granted.begin(), granted.end());
+        std::sort(taken.begin(), taken.end());
+        QVERIFY(granted == taken);
+        for (const GraphicsSubmittedLease& lease : submitted)
+        {
+            QVERIFY(broker.publish(lease.leaseId, lease.generation, kWriterPeer, writerEpoch).hasValue());
+        }
+    }
 }
 
 void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy()

@@ -212,6 +212,7 @@ endif()
 add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE}
     src/backend/GraphicsEngine.cpp
     src/backend/GraphicsEngine.h
+    src/backend/GraphicsOpenAddressedTable.h
     src/backend/GraphicsSharedAllocation.cpp
     src/backend/GraphicsSharedAllocation.h
     src/backend/GraphicsSharedBroker.cpp
@@ -388,6 +389,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         tests/GraphicsEngineBackendZeroAllocTests.cpp
         src/backend/GraphicsEngine.cpp
         src/backend/GraphicsEngine.h
+        src/backend/GraphicsOpenAddressedTable.h
         src/backend/GraphicsSharedAllocation.cpp
         src/backend/GraphicsSharedAllocation.h
         src/backend/GraphicsSharedBroker.cpp

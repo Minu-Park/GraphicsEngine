@@ -1,4 +1,5 @@
 #include "backend/GraphicsFramePlaneTestProbe.h"
+#include "backend/GraphicsOpenAddressedTable.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/ManagedArenaBlock.h"
@@ -212,24 +213,9 @@ struct GraphicsSharedCreditWallet::Impl final
             if (cand == nullptr) return nullptr;
             if (cand->backing.get() == key)
             {
-                std::size_t hole = idx;
-                for (;;)
-                {
-                    const std::size_t next = (hole + 1U) & reservedMask;
-                    CreditSlot* const moveCand = reservedTable[next];
-                    if (moveCand == nullptr) break;
-                    const std::size_t ideal = hashAlloc(moveCand->backing.get());
-                    if (((hole - ideal) & reservedMask) < ((next - ideal) & reservedMask))
-                    {
-                        reservedTable[hole] = moveCand;
-                        hole = next;
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-                reservedTable[hole] = nullptr;
+                graphics_backend_detail::eraseOpenAddressedSlot(
+                    reservedTable.get(), reservedCapacity, idx,
+                    [this](const CreditSlot& slot) noexcept { return hashAlloc(slot.backing.get()); });
                 return cand;
             }
             idx = (idx + 1U) & reservedMask;
