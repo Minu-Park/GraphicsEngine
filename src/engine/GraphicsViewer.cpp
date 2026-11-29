@@ -2011,7 +2011,14 @@ std::optional<GraphicsPresentationTarget> GraphicsViewer::presentationTarget(
     if (!twoDimensional && !threeDimensional) return std::nullopt;
     GraphicsPresentationTarget target;
     target.m_viewGeneration = m_viewGeneration;
-    if (twoDimensional)
+    // In a 3D display mode the active image or range is shown by the VTK surface (derived geometry or a
+    // scalar image surface), so its exact target is the 3D render, not the 2D page that is hidden then.
+    const bool renderedBy3D = (m_displayMode == GraphicsDisplayMode::Surface3D
+                               || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+        && m_hasActiveSource && m_activeSlot == key.source.slot
+        && QStringView(m_activeFrameResourceId).compare(
+               QUtf8StringView(key.resourceId.data(), key.resourceId.size())) == 0;
+    if (twoDimensional && !renderedBy3D)
     {
         target.m_kind = GraphicsPresentationTarget::Kind::Image;
         target.m_pageId = pageIdOf(*slot, key.resourceId);

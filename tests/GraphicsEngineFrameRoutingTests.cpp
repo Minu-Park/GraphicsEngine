@@ -2784,6 +2784,7 @@ private slots:
     void sourcePaintedOncePerRevision();
     void exactImageTargetCompletesOnlyItsSerial();
     void renderObserverNeverCompletesFromDifferentTarget();
+    void derivedRenderTargetWaitsForDerivedGeometry();
     void failedFileOpenPreservesCommittedScene();
     void overlappingOpenAndClearFenceOldDecode();
     void terminalHandlerCanDestroyViewer();
@@ -7462,6 +7463,36 @@ QImage solidTestImage(const int width, const int height, const int value)
     return image;
 }
 } // namespace
+
+void GraphicsEngineFrameRoutingTests::derivedRenderTargetWaitsForDerivedGeometry()
+{
+    // In a 3D display mode the exact target of the active range is the 3D render of its derived geometry,
+    // not the hidden 2D page: the observer must not complete before that geometry is applied and rendered.
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.resize(640, 480);
+    viewer.show();
+    viewer.setFrame(frameForMask(2));
+    for (const GraphicsDisplayMode mode : {GraphicsDisplayMode::Surface3D, GraphicsDisplayMode::PointCloud3D})
+    {
+        viewer.setDisplayMode(mode);
+        QCOMPARE(viewer.displayMode(), mode);
+        viewer.setFrame(frameForMask(2));
+        const auto snapshot = viewer.activeSourceSnapshot();
+        const auto key = viewer.activeFrameResource();
+        QVERIFY(snapshot.has_value() && key.has_value());
+        const auto target = viewer.presentationTarget(snapshot->revision, *key);
+        QVERIFY(target.has_value());
+        std::optional<GraphicsRenderResult> result;
+        QVERIFY(viewer.observePresentation(snapshot->revision, *target,
+                                           [&result](GraphicsRenderResult value) { result = value; }));
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(*result, GraphicsRenderResult::Rendered3D);
+        auto* vtk = viewer.findChild<VtkViewWidget*>();
+        QVERIFY(vtk != nullptr);
+        QVERIFY(vtk->currentPolyData() != nullptr);
+        QVERIFY(vtk->currentPolyData()->GetNumberOfPoints() > 0);
+    }
+}
 
 void GraphicsEngineFrameRoutingTests::renderObserverNeverCompletesFromDifferentTarget()
 {
