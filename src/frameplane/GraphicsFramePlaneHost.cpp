@@ -2178,7 +2178,7 @@ struct GraphicsFramePlaneHostSession::Impl
         for (const auto& other : *shared->roster()) {
             Impl& reader = *other->m_impl;
             // Broadcast is for plain remote consumers only. A session that also holds Write capability receives frames
-            // solely through offerBatch(), never unsolicited, so it can never be handed its own or another peer's output.
+            // solely through targeted offers, never unsolicited, so it can never be handed its own or another peer's output.
             if (reader.receivesBroadcast && !reader.ended.load(std::memory_order_acquire)) {
                 (void)reader.enqueueOffer(
                     leases, leaseCount, routeData, routeSize, frameCount, framesTailData, framesTailBytes, false);

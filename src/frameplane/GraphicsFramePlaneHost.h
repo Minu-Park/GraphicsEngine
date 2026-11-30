@@ -371,7 +371,7 @@ public:
         GraphicsPeerId peerId,
         QString* error = nullptr);
 
-    /** A Reader that is excluded from the automatic broadcast of published batches and receives only offerBatch() offers. */
+    /** A Reader that is excluded from the automatic broadcast of published batches and receives only targeted offers. */
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createOfferedReaderInvitation(
         GraphicsPeerId peerId,
         QString* error = nullptr);
