@@ -61,6 +61,23 @@ enum class GraphicsPublishResult : std::uint8_t
     InvalidBatch
 };
 
+/** Outcome of asking a peer session whether a span of an allocation it received may be reused as it is. */
+enum class GraphicsBorrowCheck : std::uint8_t
+{
+    /** A live authenticated Reader lease of this peer and epoch covers exactly the offered bytes the span lies in. */
+    Authorized = 0,
+    /** Not a read-only view this peer bound for an offer: it carries no peer provenance. */
+    NotOffered,
+    /** The provenance names another peer, epoch or admission domain. */
+    ForeignPeer,
+    /** The lease is not live: the session closed, or the lease was never held or has been released. */
+    LeaseNotLive,
+    /** The allocation's backing or generation differs from what the lease was granted for. */
+    LeaseMismatch,
+    /** The span is not inside the byte ranges the offer carried for that backing. */
+    OutsideOfferedExtents
+};
+
 class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlanePeerSession final
 {
 public:
@@ -123,6 +140,16 @@ public:
 
     [[nodiscard]] bool isClosed() const noexcept;
     [[nodiscard]] GraphicsFramePlaneStats stats() const;
+
+    /**
+     * Reader capability: decides whether bytes [@p data, @p data + @p bytes) of @p allocation, a read-only view this peer
+     * bound for an offered frame, may be used as they are, without a copy, by something that builds a new frame on this
+     * peer. Domain equality is never enough. Only a view bound to a live Reader lease of this peer and epoch is
+     * Authorized, and only for bytes inside the extents the offer's frames actually referenced: the lease names the whole
+     * backing, the offer names which parts of it the host meant to share. Nothing here maps, copies or retains anything.
+     */
+    [[nodiscard]] GraphicsBorrowCheck checkBorrowedSpan(
+        const GraphicsAllocationRef& allocation, const void* data, std::size_t bytes) const noexcept;
 
 private:
     friend class GraphicsFramePlanePeer;

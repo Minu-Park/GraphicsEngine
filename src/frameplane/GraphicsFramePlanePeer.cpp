@@ -186,6 +186,60 @@ void FrameScopePoolState::deleteSlot(FrameScopeAllocator* const slot) noexcept
     delete slot;
 }
 
+/**
+ * The context frames offered to a Reader are decoded in. It owns no storage and has no payload path of its own: every
+ * sample of a decoded frame stays in the read-only mapping of an authorized Reader lease of this peer and epoch, and
+ * anything else is refused. It is admitted by provenance, never by domain alone.
+ */
+class ReaderViewAllocator final : public GraphicsFrameAllocator
+{
+public:
+    ReaderViewAllocator(const std::uint64_t domainIdIn, const GraphicsConnectionEpoch epochIn) noexcept
+        : m_domainId(domainIdIn)
+        , m_epoch(epochIn)
+    {
+    }
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t, std::size_t) noexcept override
+    {
+        return GraphicsFrameError::Allocation; // a reader view has nowhere to write: no Local fallback
+    }
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
+        GraphicsAllocationOrigin, std::size_t, ExternalAllocationFactory, void*) noexcept override
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(const GraphicsAllocationRef& allocation) noexcept override
+    {
+        if (!allocation || classifyImport(*allocation.get()).action != GraphicsImportAction::Admitted) {
+            return GraphicsFrameError::InvalidInput;
+        }
+        return allocation;
+    }
+
+    [[nodiscard]] GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept override
+    {
+        if (allocation.state() != GraphicsAllocationState::Published) return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::None};
+        const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(&allocation);
+        if (shared != nullptr) {
+            const GraphicsSharedProvenance& provenance = shared->provenance();
+            if (provenance.kind == GraphicsSharedProvenance::Kind::PeerReadLease && provenance.issuerId == m_epoch
+                && allocation.domainId() == m_domainId) {
+                return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::None};
+            }
+        }
+        return {GraphicsImportAction::Materialize, GraphicsMaterializeReason::ForeignDomain};
+    }
+
+    [[nodiscard]] std::uint64_t domainId() const noexcept override { return m_domainId; }
+
+private:
+    std::uint64_t m_domainId = 0;
+    GraphicsConnectionEpoch m_epoch = 0;
+};
+
 struct FrameScopeDeleter final
 {
     std::shared_ptr<FrameScopePoolState> pool;
@@ -325,7 +379,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         if (canRead) {
             if (!canWrite) (void)allocPool.warmup(16U);
             framePool = GraphicsFrameContentPool::create(32U);
-            decodeContext = GraphicsFrameContext::local().withContentPool(framePool);
+            // Not the Local heap context: a reader view admits only authorized Reader leases of this peer and epoch.
+            decodeContext = GraphicsFrameContext(std::make_shared<ReaderViewAllocator>(domainId, epoch), framePool);
             readerBackingScratch.reserve(16U);
             readerViewsScratch.reserve(16U);
             readerLeasesScratch.reserve(16U);
@@ -374,6 +429,16 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         std::size_t publishFrameCount = 1;
         bool publishUsed = false;
         bool releaseQueuedOrDone = false;
+        // A Reader lease: the backing it names and the byte ranges of that backing the offered frames referenced
+        // (sorted, disjoint, merged). Guarded by leaseIndexMutex; the vector keeps its capacity across reuse.
+        struct Extent final
+        {
+            std::uint64_t begin = 0;
+            std::uint64_t end = 0;
+        };
+        bool readLease = false;
+        GraphicsAllocationId readAllocationId = 0;
+        std::vector<Extent> extents;
     };
     using LeaseRecordMap = std::unordered_map<GraphicsLeaseId, std::unique_ptr<PeerLeaseRecord>>;
 
@@ -468,7 +533,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     bool localCloseRequested = false;
     std::atomic<bool> goodbyeStarted{false};
 
-    std::mutex leaseIndexMutex;
+    mutable std::mutex leaseIndexMutex;
     LeaseRecordMap leaseRecords;
     std::vector<LeaseRecordMap::node_type> freeLeaseNodes;
     std::vector<std::vector<std::uint8_t>> freePublishBuffers;
@@ -481,7 +546,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::vector<const GraphicsFrame*> publishFramesScratch;
     GraphicsSharedAllocationPool allocPool;
     std::shared_ptr<GraphicsFrameContentPool> framePool; // reader only: decoded frame content
-    GraphicsFrameContext decodeContext{nullptr};          // reader only: Local context over framePool
+    GraphicsFrameContext decodeContext{nullptr};          // reader only: provenance-admitting context over framePool
     std::shared_ptr<GraphicsFrameContentPool> producerContentPool; // producer only: built frame content
     std::vector<Installed> readerBackingScratch;
     std::vector<GraphicsAllocationRef> readerViewsScratch;
@@ -676,6 +741,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         raw->generation = generation;
         raw->publishUsed = false;
         raw->releaseQueuedOrDone = false;
+        raw->readLease = false;
+        raw->readAllocationId = 0;
+        raw->extents.clear();
 
         std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
         const std::size_t nextSize = leaseRecords.size() + 1U;
@@ -699,6 +767,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         rec->generation = 0;
         rec->publishUsed = false;
         rec->releaseQueuedOrDone = false;
+        rec->readLease = false;
+        rec->readAllocationId = 0;
+        rec->extents.clear();
         if (freeLeaseNodes.size() < freeLeaseNodes.capacity()) {
             freeLeaseNodes.push_back(std::move(node));
         }
@@ -1669,6 +1740,93 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         return true;
     }
 
+    /** Adds [begin, end) to a lease's sorted, disjoint extents, merging overlapping and adjacent ranges. leaseIndexMutex held. */
+    static void addExtentLocked(std::vector<PeerLeaseRecord::Extent>& extents, std::uint64_t begin, std::uint64_t end)
+    {
+        auto it = std::lower_bound(extents.begin(), extents.end(), begin,
+            [](const PeerLeaseRecord::Extent& extent, const std::uint64_t value) { return extent.end < value; });
+        while (it != extents.end() && it->begin <= end) {
+            begin = std::min(begin, it->begin);
+            end = std::max(end, it->end);
+            it = extents.erase(it);
+        }
+        extents.insert(it, PeerLeaseRecord::Extent{begin, end});
+    }
+
+    struct ExtentRecorder final
+    {
+        Core* core = nullptr;
+        bool failed = false;
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+        {
+            if (failed || span.empty()) return;
+            const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(span.allocation().get());
+            if (shared == nullptr || shared->provenance().kind != GraphicsSharedProvenance::Kind::PeerReadLease) {
+                failed = true;
+                return;
+            }
+            const auto it = core->leaseRecords.find(shared->provenance().leaseId);
+            const auto* const base = reinterpret_cast<const std::uint8_t*>(shared->base());
+            const auto* const data = reinterpret_cast<const std::uint8_t*>(span.data());
+            if (it == core->leaseRecords.end() || !it->second->readLease || data < base) {
+                failed = true;
+                return;
+            }
+            try {
+                addExtentLocked(
+                    it->second->extents, static_cast<std::uint64_t>(data - base),
+                    static_cast<std::uint64_t>(data - base) + span.sizeBytes());
+            } catch (const std::bad_alloc&) {
+                failed = true;
+            }
+        }
+    };
+
+    /** Records, per Reader lease, the byte ranges the decoded frames of this message reference: the offer's exact extents. */
+    [[nodiscard]] bool recordOfferedExtents()
+    {
+        std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+        ExtentRecorder recorder{this};
+        for (const GraphicsFrame& frame : readerFramesScratch) {
+            graphics_frame_detail::forEachSpan(frame, recorder);
+            if (recorder.failed) return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] GraphicsBorrowCheck checkBorrowed(
+        const GraphicsAllocationRef& allocation, const void* const data, const std::size_t bytes) const noexcept
+    {
+        const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(allocation.get());
+        if (shared == nullptr) return GraphicsBorrowCheck::NotOffered;
+        const GraphicsSharedProvenance& provenance = shared->provenance();
+        if (provenance.kind != GraphicsSharedProvenance::Kind::PeerReadLease) return GraphicsBorrowCheck::NotOffered;
+        if (provenance.issuerId != epoch || shared->domainId() != domainId) return GraphicsBorrowCheck::ForeignPeer;
+        if (closed.load(std::memory_order_acquire)) return GraphicsBorrowCheck::LeaseNotLive;
+        const auto* const base = reinterpret_cast<const std::uint8_t*>(shared->base());
+        const auto* const bytesPtr = static_cast<const std::uint8_t*>(data);
+        std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+        const auto it = leaseRecords.find(provenance.leaseId);
+        if (it == leaseRecords.end() || !it->second->readLease || it->second->releaseQueuedOrDone) {
+            return GraphicsBorrowCheck::LeaseNotLive;
+        }
+        const PeerLeaseRecord& record = *it->second;
+        if (record.readAllocationId != provenance.allocationId || record.generation != provenance.generation
+            || shared->generation() != provenance.generation) {
+            return GraphicsBorrowCheck::LeaseMismatch;
+        }
+        if (bytesPtr == nullptr || bytes == 0U || bytesPtr < base) return GraphicsBorrowCheck::OutsideOfferedExtents;
+        const auto begin = static_cast<std::uint64_t>(bytesPtr - base);
+        const std::uint64_t end = begin + bytes;
+        if (end < begin) return GraphicsBorrowCheck::OutsideOfferedExtents;
+        for (const PeerLeaseRecord::Extent& extent : record.extents) {
+            if (begin >= extent.begin && end <= extent.end) return GraphicsBorrowCheck::Authorized;
+        }
+        return GraphicsBorrowCheck::OutsideOfferedExtents;
+    }
+
     bool handleFrame(const QByteArray& payload)
     {
         const std::uint8_t* routeData = nullptr;
@@ -1711,9 +1869,22 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
                 readerViewsScratch.clear();
                 return failOk;
             }
-            // A read-only view over the existing mapping; its final release sends this lease's Release.
+            {
+                std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                leaseRec->readLease = true;
+                leaseRec->readAllocationId = entry.allocationId;
+            }
+            // A read-only view over the existing mapping, stamped with this peer's domain and the lease it belongs to;
+            // its final release sends this lease's Release.
+            GraphicsSharedProvenance provenance;
+            provenance.kind = GraphicsSharedProvenance::Kind::PeerReadLease;
+            provenance.issuerId = epoch;
+            provenance.allocationId = entry.allocationId;
+            provenance.leaseId = entry.leaseId;
+            provenance.generation = entry.generation;
             auto view = allocPool.bindReadOnly(
-                readerBackingScratch[i].mapping, readerBackingScratch[i].layout, entry.generation, releaseHook(*leaseRec));
+                readerBackingScratch[i].mapping, readerBackingScratch[i].layout, entry.generation, releaseHook(*leaseRec),
+                {}, domainId, provenance);
             if (!view) {
                 const bool failOk = protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("A backing is not sealed at the frame's generation."));
                 readerViewsScratch.clear();
@@ -1751,6 +1922,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         if (trailingBytes) {
             readerFramesScratch.clear();
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
+        }
+        if (!recordOfferedExtents()) {
+            readerFramesScratch.clear();
+            return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("The offered extents could not be recorded."));
         }
         statFrames.fetch_add(readerFrameSlicesScratch.size(), std::memory_order_relaxed);
         if (options.onFrame) {
@@ -1873,6 +2048,12 @@ GraphicsCreditWaitStatus GraphicsFramePlanePeerSession::waitForCredit(
 void GraphicsFramePlanePeerSession::notifyCreditWaiters() noexcept
 {
     m_core->notifyWaiters();
+}
+
+GraphicsBorrowCheck GraphicsFramePlanePeerSession::checkBorrowedSpan(
+    const GraphicsAllocationRef& allocation, const void* const data, const std::size_t bytes) const noexcept
+{
+    return m_core->checkBorrowed(allocation, data, bytes);
 }
 
 GraphicsFramePlaneStats GraphicsFramePlanePeerSession::stats() const
