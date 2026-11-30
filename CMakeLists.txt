@@ -486,6 +486,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsFramePlaneTestPeer
         tests/GraphicsFramePlaneTestPeer.cpp
         tests/FramePlaneTestSupport.h
+        tests/FramePlaneProcessResources.h
     )
     set_target_properties(GraphicsFramePlaneTestPeer PROPERTIES
         AUTOMOC OFF
@@ -564,6 +565,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         tests/GraphicsFramePlaneProcessTests.cpp
         tests/FramePlaneProtocolDriver.h
         tests/FramePlaneTestSupport.h
+        tests/FramePlaneProcessResources.h
     )
     set_target_properties(GraphicsEngineFramePlaneProcessTests PROPERTIES AUTOMOC ON AUTORCC OFF AUTOUIC OFF)
     add_dependencies(GraphicsEngineFramePlaneProcessTests GraphicsFramePlaneTestPeer)

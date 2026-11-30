@@ -19,10 +19,35 @@ inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
 inline constexpr std::size_t kMaxRouteBytes = 4096u;
 
+/**
+ * The immutable capability set a session negotiates at its invitation and Hello: a bit set, never changed for the life
+ * of the session. Write (Producer) receives writer grants and publishes; Read (Reader) receives offered frames.
+ * ReadWrite holds both on one authenticated peer id, epoch and pinned process. Device peers stay Producer-only and
+ * remote consumers stay Reader-only; a capability never decides how a given backing is mapped, the access right of the
+ * Install that delivers it does.
+ */
 enum class GraphicsPeerRole : std::uint8_t
 {
     Producer = 1,
-    Reader = 2
+    Reader = 2,
+    ReadWrite = 3
+};
+
+[[nodiscard]] constexpr bool roleCanWrite(const GraphicsPeerRole role) noexcept
+{
+    return (static_cast<std::uint8_t>(role) & static_cast<std::uint8_t>(GraphicsPeerRole::Producer)) != 0U;
+}
+
+[[nodiscard]] constexpr bool roleCanRead(const GraphicsPeerRole role) noexcept
+{
+    return (static_cast<std::uint8_t>(role) & static_cast<std::uint8_t>(GraphicsPeerRole::Reader)) != 0U;
+}
+
+/** The access right one Install grants to one mapping of one backing; the OS descriptor and mapping carry exactly it. */
+enum class GraphicsBackingAccess : std::uint32_t
+{
+    ReadOnly = 1,
+    Writable = 2
 };
 
 enum class GraphicsPeerRejectReason : std::uint16_t
@@ -90,6 +115,8 @@ struct RejectMessage
 struct InstallMessage
 {
     GraphicsAllocationId allocationId = 0;
+    /** Writable for a backing that a writer Grant names, ReadOnly for one that a Frame names. */
+    GraphicsBackingAccess access = GraphicsBackingAccess::ReadOnly;
     std::uint64_t mappedBytes = 0;
     std::uint64_t payloadOffset = 0;
     std::uint64_t payloadCapacity = 0;
@@ -110,6 +137,8 @@ struct GrantMessage
 struct RetireMessage
 {
     GraphicsAllocationId allocationId = 0;
+    /** Which installed mapping of the backing to drop; a backing mapped both ways is retired once per access right. */
+    GraphicsBackingAccess access = GraphicsBackingAccess::Writable;
 };
 
 struct CreditRequestMessage

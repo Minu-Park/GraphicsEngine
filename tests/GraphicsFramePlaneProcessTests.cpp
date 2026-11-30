@@ -1,15 +1,24 @@
 #include "backend/GraphicsEngine.h"
+#include "FramePlaneProcessResources.h"
 #include "FramePlaneProtocolDriver.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
+#include "frameplane/GraphicsFramePlanePeer.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QtTest>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <functional>
+#include <future>
 #include <mutex>
+#include <thread>
+#include <vector>
 
 using namespace GraphicsFramePlane;
 
@@ -69,6 +78,70 @@ bool readUntilLine(QProcess& process, const QByteArray& prefix, QList<QByteArray
     }
 }
 
+/** A published batch copied out of the host callback, so a test can offer it after the callback returned. */
+struct CapturedBatch
+{
+    std::vector<GraphicsSubmittedLease> leases;
+    std::vector<std::uint8_t> route;
+    std::size_t frameCount = 0;
+    std::vector<char> tail;
+
+    void assign(const GraphicsPublishedBatchView& view)
+    {
+        leases.assign(view.leases.data(), view.leases.data() + view.leases.size());
+        route.assign(view.routeBytes.data(), view.routeBytes.data() + view.routeBytes.size());
+        frameCount = view.frameCount;
+        tail.assign(view.framesTail.data(), view.framesTail.data() + view.framesTail.size());
+    }
+
+    [[nodiscard]] GraphicsPublishedBatchView view() const
+    {
+        GraphicsPublishedBatchView batch;
+        batch.leases = Span<const GraphicsSubmittedLease>(leases.data(), leases.size());
+        batch.routeBytes = Span<const std::uint8_t>(route.data(), route.size());
+        batch.frameCount = frameCount;
+        batch.framesTail = Span<const char>(tail.data(), tail.size());
+        return batch;
+    }
+};
+
+struct InProcessPeer
+{
+    GraphicsPeerAcceptResult accepted;
+    GraphicsPeerConnectResult connected;
+};
+
+/** Connects a peer that lives in the test process itself, on the host side of a real channel. */
+InProcessPeer connectInProcess(GraphicsFramePlaneHost& host, GraphicsPeerInvitation& invitation, const GraphicsPeerRole role)
+{
+    const QString token = invitation.childToken();
+    auto future = std::async(std::launch::async, [token, role] { return GraphicsFramePlanePeer::connect(token, role); });
+    auto accepted = host.accept(invitation, static_cast<std::uint64_t>(QCoreApplication::applicationPid()), 10000);
+    return InProcessPeer{std::move(accepted), future.get()};
+}
+
+double percentile(std::vector<double> values, const double fraction)
+{
+    if (values.empty()) return 0.0;
+    std::sort(values.begin(), values.end());
+    return values[static_cast<std::size_t>(fraction * static_cast<double>(values.size() - 1U))];
+}
+
+std::int64_t steadyNs() noexcept
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+/** What one worker topology cost and how fast it answered. */
+struct WorkerScenarioResult
+{
+    std::vector<double> latencyUs;
+    QStringList childReports;
+    FramePlaneTest::ProcessResources hostBefore;
+    FramePlaneTest::ProcessResources hostAfter;
+    std::uint64_t answered = 0;
+};
+
 } // namespace
 
 class GraphicsFramePlaneProcessTests : public QObject
@@ -84,7 +157,10 @@ private slots:
     void readerDescriptorRefusesWritableMapping();
     void quarantinedBackingNotRegrantedUntilExitProof();
     void fanOutDeliversToHealthyReadersWhenOneReaderStalls();
+    void bidirectionalPeerWriteThroughTheReaderMappingFaults();
+    void bidirectionalPeerVersusPairedSessionsRunTheSameWorkerScenario();
 private:
+    void runWorkerScenario(bool paired, int iterations, WorkerScenarioResult* result);
     void exerciseReaders(bool fault);
 };
 
@@ -135,6 +211,249 @@ void GraphicsFramePlaneProcessTests::killedProducerRetainedFrameSurvives()
         QCOMPARE(pixels[255], std::uint8_t{0x5a});
     }
     QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+}
+
+void GraphicsFramePlaneProcessTests::bidirectionalPeerWriteThroughTheReaderMappingFaults()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"dual-fault", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::mutex mutex;
+    CapturedBatch captured;
+    bool haveBatch = false;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onPublishedBatch = [&](GraphicsPeerId, GraphicsConnectionEpoch, const GraphicsPublishedBatchView& view) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (haveBatch) return;
+        captured.assign(view);
+        haveBatch = true;
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    QString error;
+    auto invitation = host.createReadWriteInvitation(100U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(invitation, qPrintable(error));
+    QProcess process;
+    QVERIFY2(startPeerProcess(process, invitation->childToken(), QStringLiteral("dual-fault"), {},
+                 [&](std::function<void()>* setup, QString* setupError) { return invitation->channel()->childProcessSetup(setup, setupError); },
+                 &error),
+        qPrintable(error));
+    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
+    auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
+    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
+    QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+    QCOMPARE(accepted.session->role(), GraphicsPeerRole::ReadWrite);
+
+    QList<QByteArray> lines;
+    QVERIFY2(readUntilLine(process, "PUBLISHED", &lines, 20000), "the bidirectional peer did not publish");
+    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return haveBatch; })(), 10000);
+    // The host offers that very frame back to the peer that wrote it.
+    CapturedBatch batch;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        batch = captured;
+    }
+    QCOMPARE(accepted.session->offerBatch(batch.view()), GraphicsOfferResult::Enqueued);
+    QVERIFY2(readUntilLine(process, "OWN-WRITE-OK", &lines, 20000), "the peer never reported its writable control store");
+    for (const QByteArray& line : lines) qInfo().noquote() << "[dual-fault child]" << line;
+
+    QByteArray offered;
+    QByteArray control;
+    for (const QByteArray& line : lines) {
+        if (line.startsWith("OFFERED")) offered = line;
+        if (line.startsWith("OWN-WRITE-OK")) control = line;
+    }
+    QVERIFY2(offered.contains("first=90 own=90 distinct=1 generationRead=1 generationOwn=1"), offered.constData());
+#ifdef Q_OS_WIN
+    QVERIFY2(offered.contains("protectionRead=2 protectionOwn=4"), offered.constData()); // PAGE_READONLY, PAGE_READWRITE
+#endif
+    // Both mappings alias the same bytes: the store through the writable one is visible through the read-only one.
+    QVERIFY2(control.contains("readerSees=91"), control.constData());
+
+    // The store through the Reader mapping is refused by the operating system and ends the process abnormally.
+    QVERIFY2(process.waitForFinished(15000), "the write through the read-only mapping did not terminate the peer");
+    QCOMPARE(process.exitStatus(), QProcess::CrashExit);
+    QVERIFY(!process.readAllStandardOutput().contains("FAULT-MISSED"));
+
+    // One epoch held a writer lease and a reader lease; the pinned exit retires both without a leak.
+    QTRY_VERIFY_WITH_TIMEOUT(accepted.session->isEpochDead(), 20000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+}
+
+void GraphicsFramePlaneProcessTests::bidirectionalPeerVersusPairedSessionsRunTheSameWorkerScenario()
+{
+    int iterations = 200;
+    if (const QByteArray env = qgetenv("GE_S4A1_ITERATIONS"); !env.isEmpty()) iterations = std::max(10, env.toInt());
+    WorkerScenarioResult single;
+    WorkerScenarioResult paired;
+    runWorkerScenario(false, iterations, &single);
+    if (QTest::currentTestFailed()) return;
+    runWorkerScenario(true, iterations, &paired);
+    if (QTest::currentTestFailed()) return;
+
+    const auto report = [&](const char* const name, const WorkerScenarioResult& r) {
+        double sum = 0.0;
+        for (const double v : r.latencyUs) sum += v;
+        qInfo().noquote() << QStringLiteral("[%1] iterations=%2 answered=%3 latency_us mean=%4 p50=%5 p95=%6 p99=%7 max=%8")
+                                 .arg(QLatin1String(name)).arg(r.latencyUs.size()).arg(r.answered)
+                                 .arg(sum / static_cast<double>(r.latencyUs.size()), 0, 'f', 1)
+                                 .arg(percentile(r.latencyUs, 0.50), 0, 'f', 1).arg(percentile(r.latencyUs, 0.95), 0, 'f', 1)
+                                 .arg(percentile(r.latencyUs, 0.99), 0, 'f', 1).arg(percentile(r.latencyUs, 1.0), 0, 'f', 1);
+        qInfo().noquote() << QStringLiteral("[%1] host process before: handles=%2 views=%3 threads=%4 after: handles=%5 views=%6 threads=%7")
+                                 .arg(QLatin1String(name)).arg(r.hostBefore.handles).arg(r.hostBefore.views).arg(r.hostBefore.threads)
+                                 .arg(r.hostAfter.handles).arg(r.hostAfter.views).arg(r.hostAfter.threads);
+        for (const QString& line : r.childReports) qInfo().noquote() << QStringLiteral("[%1 child]").arg(QLatin1String(name)) << line;
+    };
+    report("single-session", single);
+    report("paired-sessions", paired);
+}
+
+void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const int iterations, WorkerScenarioResult* const result)
+{
+    constexpr GraphicsPeerId kWorkerId = 100U;
+    constexpr GraphicsPeerId kWorkerProducerId = 101U;
+    constexpr GraphicsPeerId kDeviceId = 200U;
+    const GraphicsPeerId outputPeerId = paired ? kWorkerProducerId : kWorkerId;
+
+    GraphicsEngine engine({4U * 1024U * 1024U});
+    auto producer = engine.registerProducer({paired ? "worker-paired" : "worker-single", 0U, 4U * 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    std::mutex mutex;
+    CapturedBatch deviceBatch;
+    std::size_t deviceBatches = 0;
+    GraphicsFrame deviceHeld;
+    std::atomic<std::uint64_t> outputs{0};
+    std::atomic<std::uint8_t> lastOutput{0};
+    std::atomic<std::int64_t> outputAtNs{0};
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onFrame = [&](GraphicsPeerId peerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
+        if (peerId == outputPeerId) {
+            lastOutput.store(batch[0].images()[0].payload.pixels[0], std::memory_order_relaxed);
+            outputAtNs.store(steadyNs(), std::memory_order_release);
+            outputs.fetch_add(1U, std::memory_order_release);
+        } else if (peerId == kDeviceId) {
+            std::lock_guard<std::mutex> lock(mutex);
+            deviceHeld = batch[0]; // the host retains the device frame for as long as its backing is on offer
+        }
+    };
+    callbacks.onPublishedBatch = [&](GraphicsPeerId peerId, GraphicsConnectionEpoch, const GraphicsPublishedBatchView& view) {
+        if (peerId != kDeviceId) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        deviceBatch.assign(view);
+        ++deviceBatches;
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+
+    result->hostBefore = FramePlaneTest::processResources();
+    QString error;
+    // The worker's reader-capable and writer-capable sessions: one ReadWrite session, or a Reader and a Producer session.
+    auto readInvitation = paired ? host.createOfferedReaderInvitation(kWorkerId, &error)
+                                 : host.createReadWriteInvitation(kWorkerId, producer, {{256U, 64U, 3U}}, &error);
+    QVERIFY2(readInvitation, qPrintable(error));
+    std::unique_ptr<GraphicsPeerInvitation> writeInvitation;
+    if (paired) {
+        writeInvitation = host.createProducerInvitation(kWorkerProducerId, producer, {{256U, 64U, 3U}}, &error);
+        QVERIFY2(writeInvitation, qPrintable(error));
+    }
+    QProcess worker;
+    QStringList extra;
+    if (paired) extra << writeInvitation->childToken();
+    const auto childSetup = [&](std::function<void()>* setup, QString* setupError) {
+#ifndef Q_OS_WIN
+        std::function<void()> first;
+        if (!readInvitation->channel()->childProcessSetup(&first, setupError)) return false;
+        std::function<void()> second;
+        if (paired && !writeInvitation->channel()->childProcessSetup(&second, setupError)) return false;
+        *setup = [first, second] {
+            first();
+            if (second) second();
+        };
+        return true;
+#else
+        Q_UNUSED(setup);
+        Q_UNUSED(setupError);
+        return true;
+#endif
+    };
+    QVERIFY2(startPeerProcess(worker, readInvitation->childToken(),
+                 paired ? QStringLiteral("worker-paired") : QStringLiteral("worker-single"), extra, childSetup, &error),
+        qPrintable(error));
+    auto cleanup = qScopeGuard([&] {
+        if (worker.state() != QProcess::NotRunning) { worker.write("QUIT\n"); worker.closeWriteChannel(); }
+        if (!worker.waitForFinished(5000)) { worker.kill(); worker.waitForFinished(5000); }
+    });
+    auto pinnedRead = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(worker.processId()), &error);
+    QVERIFY2(pinnedRead.hasValue(), qPrintable(error));
+    auto acceptedRead = host.accept(*readInvitation, std::move(pinnedRead).value(), 20000);
+    QVERIFY2(acceptedRead, qPrintable(acceptedRead.errorMessage));
+    GraphicsPeerAcceptResult acceptedWrite;
+    if (paired) {
+        auto pinnedWrite = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(worker.processId()), &error);
+        QVERIFY2(pinnedWrite.hasValue(), qPrintable(error));
+        acceptedWrite = host.accept(*writeInvitation, std::move(pinnedWrite).value(), 20000);
+        QVERIFY2(acceptedWrite, qPrintable(acceptedWrite.errorMessage));
+    }
+    QByteArray line;
+    QVERIFY2(readLineWithin(worker, &line, 30000) && line == "READY", "the worker did not become ready");
+
+    auto deviceInvitation = host.createProducerInvitation(kDeviceId, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(deviceInvitation, qPrintable(error));
+    auto device = connectInProcess(host, *deviceInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(device.accepted && device.connected);
+    GraphicsFramePlanePeerSession& deviceSession = *device.connected.session;
+
+    const auto report = [&](const char* const stage) {
+        worker.write(QByteArray("REPORT ") + stage + "\n");
+        QByteArray reply;
+        for (int i = 0; i < 2; ++i) {
+            if (readLineWithin(worker, &reply, 10000)) result->childReports << QString::fromLatin1(reply);
+        }
+    };
+    report("ready");
+
+    GraphicsFramePlaneHostSession& readerSession = *acceptedRead.session;
+    const int warmup = 20;
+    for (int i = 0; i < iterations + warmup; ++i) {
+        const std::uint8_t fill = static_cast<std::uint8_t>(1 + (i % 100));
+        GraphicsFrame frame;
+        QVERIFY(QTest::qWaitFor([&] {
+            frame = FramePlaneTest::makeFilledImageFrame(*deviceSession.context(), fill);
+            return frame.isValid();
+        }, 10000));
+        QCOMPARE(deviceSession.publish(frame), GraphicsPublishResult::Sent);
+        frame = {};
+        QVERIFY(QTest::qWaitFor([&] {
+            std::lock_guard<std::mutex> lock(mutex);
+            return deviceBatches == static_cast<std::size_t>(i) + 1U && deviceHeld.isValid();
+        }, 10000));
+        CapturedBatch batch;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            batch = deviceBatch;
+        }
+        const std::uint64_t before = outputs.load(std::memory_order_acquire);
+        const std::int64_t startNs = steadyNs();
+        QCOMPARE(readerSession.offerBatch(batch.view()), GraphicsOfferResult::Enqueued);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (outputs.load(std::memory_order_acquire) == before && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        QVERIFY2(outputs.load(std::memory_order_acquire) == before + 1U, "the worker did not answer the offered frame");
+        const std::int64_t endNs = outputAtNs.load(std::memory_order_acquire);
+        QCOMPARE(lastOutput.load(std::memory_order_relaxed), static_cast<std::uint8_t>(fill + 1U));
+        if (i >= warmup) result->latencyUs.push_back(static_cast<double>(endNs - startNs) / 1000.0);
+        std::lock_guard<std::mutex> lock(mutex);
+        deviceHeld = {}; // the next input's credit returns once the worker's reader lease and this retention both end
+    }
+    result->answered = outputs.load();
+    report("end");
+    result->hostAfter = FramePlaneTest::processResources();
+    QCOMPARE(result->latencyUs.size(), static_cast<std::size_t>(iterations));
 }
 
 void GraphicsFramePlaneProcessTests::readersReceiveAndOneDies() { exerciseReaders(false); }

@@ -46,6 +46,16 @@ bool isPowerOfTwo64(std::uint64_t value) noexcept
     return value != 0U && (value & (value - 1U)) == 0U;
 }
 
+bool decodeBackingAccess(const std::uint32_t code, GraphicsBackingAccess* const out) noexcept
+{
+    if (code != static_cast<std::uint32_t>(GraphicsBackingAccess::ReadOnly)
+        && code != static_cast<std::uint32_t>(GraphicsBackingAccess::Writable)) {
+        return false;
+    }
+    *out = static_cast<GraphicsBackingAccess>(code);
+    return true;
+}
+
 } // namespace
 
 const char* rejectReasonName(const GraphicsPeerRejectReason reason) noexcept
@@ -223,7 +233,8 @@ bool decodeHello(const QByteArray& payload, HelloMessage* out)
     if (r.u64(out->osProcessId) != GraphicsFrameWire::WireError::None) return false;
     if (r.remaining() != 0U || r0 != 0U || r1 != 0U || r2 != 0U) return false;
     if (roleByte != static_cast<std::uint8_t>(GraphicsPeerRole::Producer)
-        && roleByte != static_cast<std::uint8_t>(GraphicsPeerRole::Reader)) {
+        && roleByte != static_cast<std::uint8_t>(GraphicsPeerRole::Reader)
+        && roleByte != static_cast<std::uint8_t>(GraphicsPeerRole::ReadWrite)) {
         return false;
     }
     out->role = static_cast<GraphicsPeerRole>(roleByte);
@@ -325,13 +336,14 @@ QByteArray encodeInstall(const InstallMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
-    w.reserve(44U);
+    w.reserve(48U);
     writeHeader(w, MessageType::Install);
     w.u64(msg.allocationId);
     w.u64(msg.mappedBytes);
     w.u64(msg.payloadOffset);
     w.u64(msg.payloadCapacity);
     w.u64(msg.alignment);
+    w.u32(static_cast<std::uint32_t>(msg.access));
     return toQByteArray(buf);
 }
 
@@ -345,6 +357,9 @@ bool decodeInstall(const QByteArray& payload, InstallMessage* out)
     if (r.u64(out->payloadOffset) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->payloadCapacity) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
+    std::uint32_t accessCode = 0;
+    if (r.u32(accessCode) != GraphicsFrameWire::WireError::None) return false;
+    if (!decodeBackingAccess(accessCode, &out->access)) return false;
     if (r.remaining() != 0U) return false;
     if (out->allocationId == 0U || out->mappedBytes == 0U || out->payloadCapacity == 0U
         || !isPowerOfTwo64(out->alignment)
@@ -400,9 +415,10 @@ QByteArray encodeRetire(const RetireMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
-    w.reserve(12U);
+    w.reserve(16U);
     writeHeader(w, MessageType::Retire);
     w.u64(msg.allocationId);
+    w.u32(static_cast<std::uint32_t>(msg.access));
     return toQByteArray(buf);
 }
 
@@ -412,6 +428,9 @@ bool decodeRetire(const QByteArray& payload, RetireMessage* out)
     GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Retire)) return false;
     if (r.u64(out->allocationId) != GraphicsFrameWire::WireError::None) return false;
+    std::uint32_t accessCode = 0;
+    if (r.u32(accessCode) != GraphicsFrameWire::WireError::None) return false;
+    if (!decodeBackingAccess(accessCode, &out->access)) return false;
     return r.remaining() == 0U && out->allocationId != 0U;
 }
 

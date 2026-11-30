@@ -52,6 +52,8 @@ public:
     [[nodiscard]] GraphicsPeerRole role() const noexcept { return m_role; }
     [[nodiscard]] const std::vector<GraphicsBackingClass>& classes() const noexcept { return m_classes; }
     [[nodiscard]] bool isConsumed() const noexcept { return m_consumed; }
+    /** True for a Reader that every published batch is broadcast to; false when it only receives offerBatch() offers. */
+    [[nodiscard]] bool receivesBroadcast() const noexcept { return m_broadcast; }
 
     /** Opaque text passed to the child process (endpoint + 128-bit nonce). */
     [[nodiscard]] QString childToken() const;
@@ -69,7 +71,8 @@ private:
         GraphicsPeerRole role,
         const GraphicsProducer* producer,
         std::vector<GraphicsBackingClass> classes,
-        std::array<std::uint8_t, kNonceBytes> nonce) noexcept;
+        std::array<std::uint8_t, kNonceBytes> nonce,
+        bool broadcast) noexcept;
 
     void consume() noexcept;
 
@@ -79,7 +82,37 @@ private:
     const GraphicsProducer* m_producer = nullptr;
     std::vector<GraphicsBackingClass> m_classes;
     std::array<std::uint8_t, kNonceBytes> m_nonce{};
+    bool m_broadcast = true;
     bool m_consumed = false;
+};
+
+/**
+ * One published batch exactly as the host received it, in wire form. The views are valid only during the callback that
+ * hands them out; a consumer that wants to offer the batch later copies them. Only each lease's allocationId and
+ * generation identify storage for an offer; the lease id names the producer's writer lease, not an offer.
+ */
+struct GraphicsPublishedBatchView
+{
+    Span<const GraphicsSubmittedLease> leases;
+    Span<const std::uint8_t> routeBytes;
+    std::size_t frameCount = 0;
+    /** The frame bodies as received: for each frame a little-endian u32 byte size followed by the body. */
+    Span<const char> framesTail;
+};
+
+/** Outcome of offering a published batch to one session; an Enqueued offer is accepted for sending, not received. */
+enum class GraphicsOfferResult : std::uint8_t
+{
+    Enqueued = 0,
+    /** The session has no Read capability. */
+    NotReader,
+    SessionEnded,
+    /** A backing is unknown, no longer Published/Shared, or the offered generation is stale. */
+    StaleBacking,
+    /** An earlier offer of the same backing to this session is still live; one live offer per backing for now. */
+    Overlapping,
+    /** The batch is malformed or the broker or channel refused it. */
+    Refused
 };
 
 /** Consumer callbacks; all run on the reporting session's I/O thread. */
@@ -87,6 +120,11 @@ struct GraphicsFramePlaneHostCallbacks
 {
     /** A producer published a frame batch. The frames keep their read-only backings alive after shutdown. */
     std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch)> onFrame;
+    /**
+     * A producer published a batch; runs right after onFrame with the wire-level storage references. Unset costs
+     * nothing. The seam a consumer uses to offer a retained batch to one Read-capable session with offerBatch().
+     */
+    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, const GraphicsPublishedBatchView& batch)> onPublishedBatch;
     /** A producer demanded backing capacity for (bytes, alignment); coalesced to at most one in-flight per shape. */
     std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment)> onClassDemand;
     std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
@@ -140,6 +178,14 @@ public:
         const QString& reason = {});
 
     /**
+     * Offers a published batch to this one session, which must hold Read capability: shares every backing with it under a
+     * Reader lease, installs a read-only mapping when it has none yet and sends the Frame. A session that also holds
+     * Write capability gets a mapping of the backing separate from its writable one, never the writable one. Safe from
+     * any thread.
+     */
+    [[nodiscard]] GraphicsOfferResult offerBatch(const GraphicsPublishedBatchView& batch);
+
+    /**
      * Closes the channel. The epoch then ends as uncertain unless the peer already said Goodbye: only the pinned
      * process's exit retires its backings, so the consumer must stop the process.
      */
@@ -185,7 +231,22 @@ public:
         std::vector<GraphicsBackingClass> classes,
         QString* error = nullptr);
 
+    /**
+     * One authenticated peer that holds Write and Read capability together: it is granted writer credits like a
+     * producer and receives offered frames like a reader, all on one peer id, epoch and pinned process.
+     */
+    [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createReadWriteInvitation(
+        GraphicsPeerId peerId,
+        const GraphicsProducer& producer,
+        std::vector<GraphicsBackingClass> classes,
+        QString* error = nullptr);
+
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createReaderInvitation(
+        GraphicsPeerId peerId,
+        QString* error = nullptr);
+
+    /** A Reader that is excluded from the automatic broadcast of published batches and receives only offerBatch() offers. */
+    [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createOfferedReaderInvitation(
         GraphicsPeerId peerId,
         QString* error = nullptr);
 
@@ -220,6 +281,11 @@ private:
         GraphicsSharedBroker::BackingFreedRegistration freedRegistration,
         GraphicsSharedBroker::CapacityAvailableRegistration capacityRegistration,
         GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration) noexcept;
+
+    [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createReaderInvitationImpl(
+        GraphicsPeerId peerId,
+        bool broadcast,
+        QString* error);
 
     [[nodiscard]] GraphicsPeerAcceptResult handshake(
         GraphicsPeerInvitation& invitation,

@@ -288,6 +288,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
          std::unique_ptr<Ipc::IpcChannel> channelIn,
          GraphicsPeerOptions optionsIn)
         : role(roleIn)
+        , canWrite(roleCanWrite(roleIn))
+        , canRead(roleCanRead(roleIn))
         , peerId(peer)
         , epoch(epochIn)
         , domainId(domain)
@@ -306,7 +308,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         readerFrameSlicesScratch.reserve(GraphicsFrameWire::kMaxFrames);
 
         std::size_t initialNodes = 32U;
-        if (role == GraphicsPeerRole::Producer) {
+        if (canWrite) {
             std::size_t totalSlots = 0U;
             for (const GraphicsBackingClass& cls : classes) {
                 if (cls.slotCount > GraphicsFrameWire::kMaxStorageRefs - totalSlots) {
@@ -319,8 +321,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             ensureProducerCapacityLocked(totalSlots);
             initialNodes = std::max<std::size_t>(totalSlots * 2U + 4U, 16U);
             (void)allocPool.warmup(initialNodes);
-        } else {
-            (void)allocPool.warmup(16U);
+        }
+        if (canRead) {
+            if (!canWrite) (void)allocPool.warmup(16U);
             framePool = GraphicsFrameContentPool::create(32U);
             decodeContext = GraphicsFrameContext::local().withContentPool(framePool);
             readerBackingScratch.reserve(16U);
@@ -386,7 +389,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             const std::size_t sampleBytes) noexcept override
         {
             FRAMEPLANE_TEST_PROBE(FrameSourceBegin);
-            if (!m_core || m_core->role != GraphicsPeerRole::Producer || !m_core->wallet
+            if (!m_core || !m_core->canWrite || !m_core->wallet
                 || m_core->closed.load(std::memory_order_acquire)) {
                 return GraphicsFrameError::Disconnected;
             }
@@ -429,6 +432,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     }
 
     const GraphicsPeerRole role;
+    const bool canWrite; // immutable capabilities of the session; they never decide a backing's mapping access
+    const bool canRead;
     const GraphicsPeerId peerId;
     const GraphicsConnectionEpoch epoch;
     const std::uint64_t domainId;
@@ -485,7 +490,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::vector<GraphicsFrame> readerFramesScratch;
 
     mutable std::mutex installMutex; // installs: the I/O thread maps and retires, publish() reads
+    // One mapping per backing and access right: a backing the peer may write is mapped writable in `installs`, and the same
+    // backing offered back for reading is mapped separately, read-only, in `readInstalls`. A Reader never gets the writable one.
     std::unordered_map<GraphicsAllocationId, Installed> installs;
+    std::unordered_map<GraphicsAllocationId, Installed> readInstalls;
 
     // I/O thread only.
     std::array<char, kMaxControlWireBytes> controlTxBuffer{};
@@ -752,7 +760,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
 
     [[nodiscard]] bool demandClass(const std::size_t bytes, const std::size_t alignment)
     {
-        if (role != GraphicsPeerRole::Producer || bytes == 0U || alignment == 0U
+        if (!canWrite || bytes == 0U || alignment == 0U
             || (alignment & (alignment - 1U)) != 0U || closed.load(std::memory_order_acquire)) {
             return false;
         }
@@ -802,7 +810,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     [[nodiscard]] GraphicsClassState classState(
         const std::size_t bytes, const std::size_t alignment) const noexcept
     {
-        if (role != GraphicsPeerRole::Producer || !wallet || bytes == 0U || alignment == 0U
+        if (!canWrite || !wallet || bytes == 0U || alignment == 0U
             || (alignment & (alignment - 1U)) != 0U) {
             return GraphicsClassState::NotPrepared;
         }
@@ -846,7 +854,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         const std::chrono::steady_clock::time_point deadline,
         const std::atomic<bool>* const cancel)
     {
-        if (role != GraphicsPeerRole::Producer || !wallet || bytes == 0U || alignment == 0U
+        if (!canWrite || !wallet || bytes == 0U || alignment == 0U
             || (alignment & (alignment - 1U)) != 0U) {
             return GraphicsCreditWaitStatus::InvalidInput;
         }
@@ -929,7 +937,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         const Span<const std::uint8_t> routeBytes)
     {
         FRAMEPLANE_TEST_PROBE(PeerPublish);
-        if (role != GraphicsPeerRole::Producer || !wallet) return GraphicsPublishResult::NotProducer;
+        if (!canWrite || !wallet) return GraphicsPublishResult::NotProducer;
         if (closed.load(std::memory_order_acquire)) return GraphicsPublishResult::Closed;
         if (routeBytes.size() > kMaxRouteBytes) return GraphicsPublishResult::RouteTooLarge;
         if (frames.empty() || frames.size() > GraphicsFrameWire::kMaxFrames) {
@@ -1380,19 +1388,19 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         case MessageType::Retire:
             return handleRetire(payload);
         case MessageType::Grant:
-            if (role == GraphicsPeerRole::Producer) return handleGrant(payload);
+            if (canWrite) return handleGrant(payload);
             break;
         case MessageType::Frame:
-            if (role == GraphicsPeerRole::Reader) return handleFrame(payload);
+            if (canRead) return handleFrame(payload);
             break;
         case MessageType::Reclaim:
-            if (role == GraphicsPeerRole::Producer) return handleReclaim(payload);
+            if (canWrite) return handleReclaim(payload);
             break;
         case MessageType::ClassUpdate:
-            if (role == GraphicsPeerRole::Producer) return handleClassUpdate(payload);
+            if (canWrite) return handleClassUpdate(payload);
             break;
         case MessageType::ClassRefused:
-            if (role == GraphicsPeerRole::Producer) return handleClassRefused(payload);
+            if (canWrite) return handleClassRefused(payload);
             break;
         default:
             break;
@@ -1416,24 +1424,31 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             rx.descriptor.reset();
             return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("Install layout is out of range."));
         }
+        const bool writable = install.access == GraphicsBackingAccess::Writable;
+        if (writable ? !canWrite : !canRead) {
+            rx.descriptor.reset();
+            return protocolFail(GraphicsProtocolError::InstallRejected,
+                QStringLiteral("Install access is outside the capabilities of this session."));
+        }
+        auto& table = writable ? installs : readInstalls;
         {
             std::lock_guard<std::mutex> lock(installMutex);
-            if (installs.count(install.allocationId) != 0U) {
+            if (table.count(install.allocationId) != 0U) {
                 rx.descriptor.reset();
                 return protocolFail(GraphicsProtocolError::InstallRejected,
                     QStringLiteral("Backing %1 is installed twice.").arg(install.allocationId));
             }
         }
-        // The one map this backing will ever need on this peer.
-        auto mapping = GraphicsSharedAllocation::mapBacking(
-            std::move(*rx.descriptor), layout, role == GraphicsPeerRole::Producer);
+        // The one map this backing will ever need on this peer for this access right. Its writability is the Install's
+        // access right and nothing else; the descriptor the host sent carries the same right, so the OS enforces it.
+        auto mapping = GraphicsSharedAllocation::mapBacking(std::move(*rx.descriptor), layout, writable);
         if (!mapping) {
             return fail(GraphicsSessionEndReason::MappingFailed, GraphicsProtocolError::InstallRejected,
                 QStringLiteral("The region could not be mapped."));
         }
         {
             std::lock_guard<std::mutex> lock(installMutex);
-            installs.emplace(install.allocationId, Installed{std::move(mapping).value(), layout});
+            table.emplace(install.allocationId, Installed{std::move(mapping).value(), layout});
         }
         statInstalls.fetch_add(1U, std::memory_order_relaxed);
         return true;
@@ -1448,13 +1463,14 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         Installed dropped; // unmapped after the lock is released, once no local holder remains
         {
             std::lock_guard<std::mutex> lock(installMutex);
-            const auto it = installs.find(retire.allocationId);
-            if (it == installs.end()) {
+            auto& table = retire.access == GraphicsBackingAccess::Writable ? installs : readInstalls;
+            const auto it = table.find(retire.allocationId);
+            if (it == table.end()) {
                 return protocolFail(GraphicsProtocolError::UnknownBacking,
                     QStringLiteral("Retire names backing %1, which is not installed.").arg(retire.allocationId));
             }
             dropped = std::move(it->second);
-            installs.erase(it);
+            table.erase(it);
         }
         statRetires.fetch_add(1U, std::memory_order_relaxed);
         return true;
@@ -1674,10 +1690,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         {
             std::lock_guard<std::mutex> lock(installMutex);
             for (const FrameLeaseEntry& entry : readerLeasesScratch) {
-                const auto it = installs.find(entry.allocationId);
-                if (it == installs.end()) {
+                const auto it = readInstalls.find(entry.allocationId);
+                if (it == readInstalls.end()) {
                     return protocolFail(GraphicsProtocolError::UnknownBacking,
-                        QStringLiteral("Frame names backing %1, which is not installed.").arg(entry.allocationId));
+                        QStringLiteral("Frame names backing %1, which is not installed read-only.").arg(entry.allocationId));
                 }
                 if (!sameLayout(it->second.layout, entry.mappedBytes, entry.payloadOffset, entry.payloadCapacity, entry.alignment)) {
                     return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("Frame does not match its installed backing."));
@@ -1871,7 +1887,7 @@ GraphicsFramePlaneStats GraphicsFramePlanePeerSession::stats() const
     stats.releases = m_core->statReleases.load(std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(m_core->installMutex);
-        stats.mappedBackings = m_core->installs.size();
+        stats.mappedBackings = m_core->installs.size() + m_core->readInstalls.size();
     }
     for (const auto* const pool : {m_core->producerContentPool.get(), m_core->framePool.get()}) {
         if (pool != nullptr) stats.contentPoolFallbacks += pool->stats().fallbacks;
@@ -1957,7 +1973,7 @@ GraphicsPeerConnectResult GraphicsFramePlanePeer::connect(
         return GraphicsPeerConnectResult{
             nullptr, GraphicsPeerRejectReason::InvalidMessage, QStringLiteral("Malformed Welcome message.")};
     }
-    if (role == GraphicsPeerRole::Reader && !welcome.classes.empty()) {
+    if (!roleCanWrite(role) && !welcome.classes.empty()) {
         channel->close();
         return GraphicsPeerConnectResult{
             nullptr,
@@ -1968,7 +1984,7 @@ GraphicsPeerConnectResult GraphicsFramePlanePeer::connect(
     auto core = std::make_shared<GraphicsFramePlanePeerSession::Core>(
         role, welcome.peerId, welcome.epoch, welcome.domainId, std::move(welcome.classes), std::move(channel),
         std::move(options));
-    if (role == GraphicsPeerRole::Producer) {
+    if (roleCanWrite(role)) {
         core->createWallet();
     }
     core->start();

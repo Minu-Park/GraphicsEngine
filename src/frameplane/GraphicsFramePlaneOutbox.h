@@ -485,7 +485,8 @@ inline constexpr std::size_t kMaxControlWireBytes = 64U;
     const std::uint64_t mappedBytes,
     const std::uint64_t payloadOffset,
     const std::uint64_t payloadCapacity,
-    const std::uint64_t alignment) noexcept
+    const std::uint64_t alignment,
+    const std::uint32_t accessCode) noexcept
 {
     detail::putHeaderLE(out, 4U);
     detail::putU64LE(out, 4U, allocationId);
@@ -493,7 +494,8 @@ inline constexpr std::size_t kMaxControlWireBytes = 64U;
     detail::putU64LE(out, 20U, payloadOffset);
     detail::putU64LE(out, 28U, payloadCapacity);
     detail::putU64LE(out, 36U, alignment);
-    return 44U;
+    detail::putU32LE(out, 44U, accessCode);
+    return 48U;
 }
 
 [[nodiscard]] inline std::size_t encodeGrantInline(
@@ -518,11 +520,13 @@ inline constexpr std::size_t kMaxControlWireBytes = 64U;
     return 60U;
 }
 
-[[nodiscard]] inline std::size_t encodeRetireInline(char* const out, const std::uint64_t allocationId) noexcept
+[[nodiscard]] inline std::size_t encodeRetireInline(
+    char* const out, const std::uint64_t allocationId, const std::uint32_t accessCode) noexcept
 {
     detail::putHeaderLE(out, 6U);
     detail::putU64LE(out, 4U, allocationId);
-    return 12U;
+    detail::putU32LE(out, 12U, accessCode);
+    return 16U;
 }
 
 [[nodiscard]] inline std::size_t encodeCreditRequestInline(

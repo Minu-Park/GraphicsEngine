@@ -97,13 +97,15 @@ GraphicsPeerInvitation::GraphicsPeerInvitation(
     const GraphicsPeerRole role,
     const GraphicsProducer* producer,
     std::vector<GraphicsBackingClass> classes,
-    std::array<std::uint8_t, kNonceBytes> nonce) noexcept
+    std::array<std::uint8_t, kNonceBytes> nonce,
+    const bool broadcast) noexcept
     : m_channel(std::move(channel))
     , m_peerId(peerId)
     , m_role(role)
     , m_producer(producer)
     , m_classes(std::move(classes))
     , m_nonce(nonce)
+    , m_broadcast(broadcast)
 {
 }
 
@@ -119,6 +121,7 @@ GraphicsPeerInvitation::GraphicsPeerInvitation(GraphicsPeerInvitation&& other) n
     , m_producer(other.m_producer)
     , m_classes(std::move(other.m_classes))
     , m_nonce(other.m_nonce)
+    , m_broadcast(other.m_broadcast)
     , m_consumed(other.m_consumed)
 {
     other.consume();
@@ -134,6 +137,7 @@ GraphicsPeerInvitation& GraphicsPeerInvitation::operator=(GraphicsPeerInvitation
         m_producer = other.m_producer;
         m_classes = std::move(other.m_classes);
         m_nonce = other.m_nonce;
+        m_broadcast = other.m_broadcast;
         m_consumed = other.m_consumed;
         other.consume();
     }
@@ -167,17 +171,21 @@ struct GraphicsFramePlaneHostSession::Impl
          const GraphicsPeerRole roleIn,
          std::vector<GraphicsBackingClass> classesIn,
          std::unique_ptr<Ipc::IpcChannel> channelIn,
-         std::unique_ptr<GraphicsPeerProcess> processIn)
+         std::unique_ptr<GraphicsPeerProcess> processIn,
+         const bool broadcastIn)
         : shared(std::move(sharedIn))
         , peerId(peer)
         , epoch(epochIn)
         , role(roleIn)
+        , canWrite(roleCanWrite(roleIn))
+        , canRead(roleCanRead(roleIn))
+        , receivesBroadcast(broadcastIn && roleIn == GraphicsPeerRole::Reader)
         , classes(std::move(classesIn))
         , channel(std::move(channelIn))
         , process(std::move(processIn))
     {
         outbox.setHooks(Outbox::Hooks{&Impl::wakeThunk, this});
-        if (role == GraphicsPeerRole::Producer) {
+        if (canWrite) {
             std::vector<GraphicsBackingClass> sortedClasses = classes;
             std::sort(sortedClasses.begin(), sortedClasses.end(),
                 [](const GraphicsBackingClass& a, const GraphicsBackingClass& b) {
@@ -199,7 +207,8 @@ struct GraphicsFramePlaneHostSession::Impl
             publishFramesScratch.reserve(GraphicsFrameWire::kMaxFrames);
             publishFrameSlicesScratch.reserve(GraphicsFrameWire::kMaxFrames);
             ensurePublishScratchForSlots(totalSlots);
-        } else {
+        }
+        if (canRead) {
             std::lock_guard<std::mutex> bufLock(readerBufferMutex);
             freeReaderFrameBuffers.reserve(16U);
             for (std::size_t i = 0; i < 4U; ++i) {
@@ -221,6 +230,10 @@ struct GraphicsFramePlaneHostSession::Impl
     const GraphicsPeerId peerId;
     const GraphicsConnectionEpoch epoch;
     const GraphicsPeerRole role;
+    const bool canWrite; // immutable capabilities; the access right of each Install, not these, decides a mapping
+    const bool canRead;
+    // Automatic broadcast of published batches reaches only plain Readers that did not ask to be offered frames instead.
+    const bool receivesBroadcast;
     const std::vector<GraphicsBackingClass> classes;
     std::unique_ptr<Ipc::IpcChannel> channel;
     std::unique_ptr<GraphicsPeerProcess> process;
@@ -271,6 +284,9 @@ struct GraphicsFramePlaneHostSession::Impl
     struct InstalledBacking final
     {
         GraphicsAllocationId allocationId = 0;
+        // The access right this install gives the peer's mapping. A backing offered for reading to a peer that also holds
+        // its writer grant is a second InstalledBacking, in installedRead, with its own descriptor, phase and Retire.
+        GraphicsBackingAccess access = GraphicsBackingAccess::Writable;
         InstallPhase phase = InstallPhase::ColdPrepared;
         std::size_t activeDependents = 0;
         std::optional<Ipc::RegionDescriptor> descriptor;
@@ -341,7 +357,10 @@ struct GraphicsFramePlaneHostSession::Impl
     // Never call broker inside locks.
     std::mutex transactionMutex;
     std::mutex installedMutex;
+    // Writable installs, one per backing this session was granted. Read-only installs for offered frames live apart in
+    // installedRead, so one session can hold both a writable and a read-only mapping of the same backing.
     std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> installed;
+    std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> installedRead;
     std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
     ReaderLeaseIndex readerLeases;
     std::mutex readerBufferMutex;
@@ -499,9 +518,11 @@ struct GraphicsFramePlaneHostSession::Impl
             std::uint64_t offset = 0;
             std::uint64_t capacity = 0;
             std::uint64_t align = 0;
+            std::uint32_t accessCode = 0;
             {
                 std::lock_guard<std::mutex> lock(installedMutex);
                 allocId = backing->allocationId;
+                accessCode = static_cast<std::uint32_t>(backing->access);
                 mapped = backing->mappedBytes;
                 offset = backing->payloadOffset;
                 capacity = backing->payloadCapacity;
@@ -513,7 +534,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
             const std::size_t wireBytes = encodeInstallInline(
-                controlTxBuffer.data(), allocId, mapped, offset, capacity, align);
+                controlTxBuffer.data(), allocId, mapped, offset, capacity, align, accessCode);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             if (desc.valid()) {
@@ -541,7 +562,8 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         case OutboundKind::HostRetire: {
             auto* const backing = static_cast<InstalledBacking*>(link.record);
-            const std::size_t wireBytes = encodeRetireInline(controlTxBuffer.data(), backing->allocationId);
+            const std::size_t wireBytes = encodeRetireInline(
+                controlTxBuffer.data(), backing->allocationId, static_cast<std::uint32_t>(backing->access));
             tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
@@ -618,10 +640,11 @@ struct GraphicsFramePlaneHostSession::Impl
                     backing->phase = InstallPhase::Retired;
                 }
                 if (backing->activeDependents == 0U && backing->installLink.isIdle() && backing->retireLink.isIdle()) {
-                    const auto it = installed.find(allocId);
-                    if (it != installed.end() && it->second.get() == backing) {
+                    auto& table = backing->access == GraphicsBackingAccess::Writable ? installed : installedRead;
+                    const auto it = table.find(allocId);
+                    if (it != table.end() && it->second.get() == backing) {
                         droppedBacking = std::move(it->second);
-                        installed.erase(it);
+                        table.erase(it);
                     }
                 }
             }
@@ -677,10 +700,10 @@ struct GraphicsFramePlaneHostSession::Impl
 
         Ipc::IpcChannel::TxCursor activeTx;
         OutboundLink* startedLink = nullptr;
-        bool running = !outbox.hasStateViolation() && ((role != GraphicsPeerRole::Producer) || preGrant());
+        bool running = !outbox.hasStateViolation() && (!canWrite || preGrant());
 
         while (running) {
-            if (role == GraphicsPeerRole::Producer) {
+            if (canWrite) {
                 if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
                     running = processPendingClassUpdates();
                     if (!running) break;
@@ -758,6 +781,7 @@ struct GraphicsFramePlaneHostSession::Impl
             activeTx->reset();
         }
         std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> droppedInstalled;
+        std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> droppedInstalledRead;
         ReaderLeaseIndex droppedReaderLeases;
         std::unordered_map<PendingControlMessage*, std::unique_ptr<PendingControlMessage>> droppedControlMessages;
         {
@@ -773,6 +797,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             activeRetireQueued = 0U;
             droppedInstalled.swap(installed);
+            droppedInstalledRead.swap(installedRead);
             droppedReaderLeases.swap(readerLeases);
             droppedControlMessages.swap(pendingControlMessages);
         }
@@ -783,6 +808,7 @@ struct GraphicsFramePlaneHostSession::Impl
         droppedControlMessages.clear();
         droppedReaderLeases.clear();
         droppedInstalled.clear();
+        droppedInstalledRead.clear();
     }
 
     bool handleMessage(Ipc::IpcChannel::RxFrameView& rx)
@@ -812,7 +838,7 @@ struct GraphicsFramePlaneHostSession::Impl
             return fail(GraphicsSessionEndReason::CleanGoodbye, GraphicsProtocolError::None);
         }
         if (type == MessageType::Release) return handleRelease(payload);
-        if (role == GraphicsPeerRole::Producer) {
+        if (canWrite) {
             if (type == MessageType::CreditRequest) return handleCreditRequest(payload);
             if (type == MessageType::Publish) return handlePublish(payload);
             if (type == MessageType::ClassDemand) return handleClassDemand(payload);
@@ -1110,7 +1136,7 @@ struct GraphicsFramePlaneHostSession::Impl
 
     [[nodiscard]] bool prepareClasses(const Span<const GraphicsBackingClass> incoming, const bool exact)
     {
-        if (role != GraphicsPeerRole::Producer || incoming.empty() || ended.load(std::memory_order_acquire)) {
+        if (!canWrite || incoming.empty() || ended.load(std::memory_order_acquire)) {
             return false;
         }
         std::vector<GraphicsBackingClass> merged;
@@ -1208,7 +1234,7 @@ struct GraphicsFramePlaneHostSession::Impl
     [[nodiscard]] bool refuseClass(
         const std::size_t bytes, const std::size_t alignment, const QString& reason)
     {
-        if (role != GraphicsPeerRole::Producer || bytes == 0U || alignment == 0U
+        if (!canWrite || bytes == 0U || alignment == 0U
             || (alignment & (alignment - 1U)) != 0U || ended.load(std::memory_order_acquire)) {
             return false;
         }
@@ -1683,6 +1709,14 @@ struct GraphicsFramePlaneHostSession::Impl
                 shared->callbacks.onFrame(peerId, epoch, batchView);
             }
         }
+        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onPublishedBatch) {
+            GraphicsPublishedBatchView published;
+            published.leases = Span<const GraphicsSubmittedLease>(publishLeasesScratch.data(), publishLeasesScratch.size());
+            published.routeBytes = Span<const std::uint8_t>(routeData, routeSize);
+            published.frameCount = frameCount;
+            published.framesTail = Span<const char>(framesTailData, framesTailBytes);
+            shared->callbacks.onPublishedBatch(peerId, epoch, published);
+        }
         fanOutToReaders(
             publishLeasesScratch.data(), publishLeasesScratch.size(),
             routeData, routeSize, frameCount, framesTailData, framesTailBytes);
@@ -1709,8 +1743,14 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         for (const auto& other : *shared->roster()) {
             Impl& reader = *other->m_impl;
-            if (reader.role == GraphicsPeerRole::Reader && !reader.ended.load(std::memory_order_acquire)) {
-                reader.enqueueFrame(leases, leaseCount, routeData, routeSize, frameCount, framesTailData, framesTailBytes);
+            // Broadcast is for plain remote consumers only. A session that also holds Write capability receives frames
+            // solely through offerBatch(), never unsolicited, so it can never be handed its own or another peer's output.
+            if (reader.receivesBroadcast && !reader.ended.load(std::memory_order_acquire)) {
+                if (reader.enqueueFrame(leases, leaseCount, routeData, routeSize, frameCount, framesTailData, framesTailBytes)
+                    == GraphicsOfferResult::Overlapping) {
+                    qWarning() << "Frame-plane reader lease slot already occupied for a published backing";
+                    Q_ASSERT_X(false, "GraphicsFramePlaneHostSession::fanOutToReaders", "reader lease slot already occupied");
+                }
             }
         }
     }
@@ -1718,7 +1758,7 @@ struct GraphicsFramePlaneHostSession::Impl
     // -- Reader: frames ----------------------------------------------------------
 
     /** Shares each backing with this reader and commits Install(s)+Frame; any pre-commit failure rolls back exact install marks. */
-    void enqueueFrame(
+    GraphicsOfferResult enqueueFrame(
         const GraphicsSubmittedLease* const leases,
         const std::size_t leaseCount,
         const std::uint8_t* const routeData,
@@ -1727,13 +1767,14 @@ struct GraphicsFramePlaneHostSession::Impl
         const char* const framesTailData,
         const std::size_t framesTailBytes)
     {
+        if (!canRead) return GraphicsOfferResult::NotReader;
         if (leases == nullptr || leaseCount == 0U || frameCount == 0U
-            || framesTailData == nullptr || framesTailBytes == 0U
-            || ended.load(std::memory_order_acquire)) {
-            return;
+            || framesTailData == nullptr || framesTailBytes == 0U) {
+            return GraphicsOfferResult::Refused;
         }
+        if (ended.load(std::memory_order_acquire)) return GraphicsOfferResult::SessionEnded;
         std::lock_guard<std::mutex> txLock(transactionMutex);
-        if (ended.load(std::memory_order_acquire)) return;
+        if (ended.load(std::memory_order_acquire)) return GraphicsOfferResult::SessionEnded;
 
         readerShareLeasesScratch.clear();
         readerColdInstallsScratch.clear();
@@ -1755,7 +1796,11 @@ struct GraphicsFramePlaneHostSession::Impl
             auto shareResult = shared->broker.share(lease.allocationId, lease.generation, peerId, epoch);
             if (!shareResult) {
                 rollbackShares();
-                return;
+                const GraphicsLeaseError shareError = shareResult.error();
+                return shareError == GraphicsLeaseError::StaleGeneration || shareError == GraphicsLeaseError::UnknownBacking
+                        || shareError == GraphicsLeaseError::InvalidState
+                    ? GraphicsOfferResult::StaleBacking
+                    : GraphicsOfferResult::Refused;
             }
             const GraphicsReaderLease readerLease = shareResult.value();
             readerShareLeasesScratch.push_back(readerLease);
@@ -1764,10 +1809,11 @@ struct GraphicsFramePlaneHostSession::Impl
                 auto descriptor = shared->broker.exportReadOnlyDescriptor(readerLease.allocationId, readerLease.generation);
                 if (!descriptor) {
                     rollbackShares();
-                    return;
+                    return GraphicsOfferResult::Refused;
                 }
                 auto backing = std::make_unique<InstalledBacking>();
                 backing->allocationId = readerLease.allocationId;
+                backing->access = GraphicsBackingAccess::ReadOnly;
                 backing->phase = InstallPhase::ColdPrepared;
                 backing->descriptor = std::move(descriptor).value();
                 backing->readOnlyDescriptor = true;
@@ -1797,7 +1843,7 @@ struct GraphicsFramePlaneHostSession::Impl
         if (encodedFrame.empty()) {
             returnReaderFrameBuffer(std::move(encodedFrame));
             rollbackShares();
-            return;
+            return GraphicsOfferResult::Refused;
         }
 
         bool shouldWake = false;
@@ -1815,18 +1861,18 @@ struct GraphicsFramePlaneHostSession::Impl
             std::vector<InstalledBacking*> pinnedBackings;
             pinnedBackings.reserve(readerShareLeasesScratch.size());
             if (!readerColdInstallsScratch.empty()) {
-                readerLeases.reserve(installed.size() + readerColdInstallsScratch.size());
+                readerLeases.reserve(installedRead.size() + readerColdInstallsScratch.size());
             }
             bool missingInstall = false;
 
             for (auto& backing : readerColdInstallsScratch) {
                 const GraphicsAllocationId allocId = backing->allocationId;
-                if (installed.find(allocId) != installed.end()) {
+                if (installedRead.find(allocId) != installedRead.end()) {
                     missingInstall = true;
                     break;
                 }
                 InstalledBacking* const raw = backing.get();
-                installed.emplace(allocId, std::move(backing));
+                installedRead.emplace(allocId, std::move(backing));
                 insertedInstallIds.push_back(allocId);
                 batch.push(raw->installLink);
             }
@@ -1836,8 +1882,8 @@ struct GraphicsFramePlaneHostSession::Impl
             ReaderLease* leaderPtr = nullptr;
             if (!missingInstall) {
                 for (const auto& rec : readerShareLeasesScratch) {
-                    const auto bIt = installed.find(rec.allocationId);
-                    if (bIt == installed.end()) {
+                    const auto bIt = installedRead.find(rec.allocationId);
+                    if (bIt == installedRead.end()) {
                         missingInstall = true;
                         break;
                     }
@@ -1891,18 +1937,18 @@ struct GraphicsFramePlaneHostSession::Impl
                     const auto rIt = readerLeases.find(lid);
                     if (rIt != readerLeases.end()) {
                         ReaderLease* const slot = rIt->second;
-                        const auto bIt = installed.find(slot->allocationId);
-                        if (bIt != installed.end()) {
+                        const auto bIt = installedRead.find(slot->allocationId);
+                        if (bIt != installedRead.end()) {
                             bIt->second->readerNode = readerLeases.extract(rIt);
                             if (slot == leaderPtr) failedFrame = std::move(slot->encodedFrame);
                         }
                     }
                 }
                 for (const GraphicsAllocationId allocId : insertedInstallIds) {
-                    const auto bIt = installed.find(allocId);
-                    if (bIt != installed.end()) {
+                    const auto bIt = installedRead.find(allocId);
+                    if (bIt != installedRead.end()) {
                         failedInstalls.push_back(std::move(bIt->second));
-                        installed.erase(bIt);
+                        installedRead.erase(bIt);
                     }
                 }
             }
@@ -1916,13 +1962,11 @@ struct GraphicsFramePlaneHostSession::Impl
         if (!committed) {
             outbox.wakeOutsideLock(shouldWake);
             rollbackShares();
-            if (duplicateSlotAllocation != 0U) {
-                qWarning() << "Frame-plane reader lease slot already occupied for allocation" << duplicateSlotAllocation;
-                Q_ASSERT_X(false, "GraphicsFramePlaneHostSession::enqueueFrame", "reader lease slot already occupied");
-            }
-            return;
+            // One live offer per backing per session until its lease is released (the S4a-2 overlap contract is not built yet).
+            return duplicateSlotAllocation != 0U ? GraphicsOfferResult::Overlapping : GraphicsOfferResult::Refused;
         }
         outbox.wakeOutsideLock(shouldWake);
+        return GraphicsOfferResult::Enqueued;
     }
 
     // -- Release -------------------------------------------------------------------
@@ -1935,7 +1979,14 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         statReleases.fetch_add(1U, std::memory_order_relaxed);
 
-        if (role == GraphicsPeerRole::Producer) {
+        // A lease id is unique across the broker, so a session holding both kinds tells them apart by what it granted.
+        bool writerLease = canWrite;
+        if (canWrite && canRead) {
+            std::lock_guard<std::mutex> instLock(installedMutex);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            writerLease = findActiveGrant(release.leaseId) != nullptr;
+        }
+        if (writerLease) {
             FRAMEPLANE_TEST_PROBE(HostRelease);
             GraphicsProtocolError err = GraphicsProtocolError::None;
             QString errDetail;
@@ -1996,8 +2047,8 @@ struct GraphicsFramePlaneHostSession::Impl
                     err = GraphicsProtocolError::ReleaseRejected;
                     errDetail = QStringLiteral("Lease %1 was released before its Frame completed.").arg(release.leaseId);
                 } else {
-                    const auto bIt = installed.find(it->second->allocationId);
-                    if (bIt == installed.end() || bIt->second->activeDependents == 0U
+                    const auto bIt = installedRead.find(it->second->allocationId);
+                    if (bIt == installedRead.end() || bIt->second->activeDependents == 0U
                         || !bIt->second->readerNode.empty()) {
                         err = GraphicsProtocolError::ReleaseRejected;
                         errDetail = QStringLiteral("Reader lease slot is inconsistent.");
@@ -2020,7 +2071,16 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // -- Retire ------------------------------------------------------------------------
 
+    /** The backing was freed: drop every mapping this session holds of it, one Retire per access right. */
     void enqueueRetire(const GraphicsAllocationId allocationId) noexcept
+    {
+        enqueueRetireFrom(installed, allocationId);
+        if (canRead) enqueueRetireFrom(installedRead, allocationId);
+    }
+
+    void enqueueRetireFrom(
+        std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>>& table,
+        const GraphicsAllocationId allocationId) noexcept
     {
         FRAMEPLANE_TEST_PROBE(Retire);
         if (ended.load(std::memory_order_acquire)) return;
@@ -2030,8 +2090,8 @@ struct GraphicsFramePlaneHostSession::Impl
         bool externalViolation = false;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
-            const auto it = installed.find(allocationId);
-            if (it == installed.end()) return;
+            const auto it = table.find(allocationId);
+            if (it == table.end()) return;
             InstalledBacking* const backing = it->second.get();
             bool eraseBacking = false;
             {
@@ -2064,7 +2124,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             if (eraseBacking) {
                 droppedBacking = std::move(it->second);
-                installed.erase(it);
+                table.erase(it);
             }
         }
         droppedDesc.reset();
@@ -2086,7 +2146,7 @@ struct GraphicsFramePlaneHostSession::Impl
             setClassStarved(*cls, false);
         }
 
-        if (endReason == GraphicsSessionEndReason::CleanGoodbye && endSet && role == GraphicsPeerRole::Producer) {
+        if (endReason == GraphicsSessionEndReason::CleanGoodbye && endSet && canWrite) {
             for (GrantRecord* const rec : allGrantRecords) {
                 if (rec->active && !rec->published && rec->grantSequence > peerGrantsReceived) {
                     (void)shared->broker.releaseLease(rec->leaseId, rec->generation, peerId, epoch);
@@ -2197,6 +2257,13 @@ bool GraphicsFramePlaneHostSession::refuseClass(
 
 void GraphicsFramePlaneHostSession::close() noexcept { m_impl->requestClose(); }
 
+GraphicsOfferResult GraphicsFramePlaneHostSession::offerBatch(const GraphicsPublishedBatchView& batch)
+{
+    return m_impl->enqueueFrame(
+        batch.leases.data(), batch.leases.size(), batch.routeBytes.data(), batch.routeBytes.size(), batch.frameCount,
+        batch.framesTail.data(), batch.framesTail.size());
+}
+
 GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
 {
     GraphicsFramePlaneStats stats;
@@ -2247,7 +2314,7 @@ void HostShared::onCapacityAvailable() const noexcept
     const auto live = roster();
     for (const auto& session : *live) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
-        if (impl.role == GraphicsPeerRole::Producer && !impl.ended.load(std::memory_order_acquire)
+        if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
             && (impl.hasAnyStarved.load(std::memory_order_acquire)
                 || impl.retireDebt.load(std::memory_order_acquire))) {
             impl.topUpPending.store(true, std::memory_order_release);
@@ -2277,7 +2344,7 @@ void HostShared::onReclaimNeeded(const GraphicsReclaimRequest& request) const no
 
     for (const auto& session : *live) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
-        if (impl.role == GraphicsPeerRole::Producer && !impl.ended.load(std::memory_order_acquire)
+        if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
             && !(impl.peerId == request.peerId && impl.epoch == request.epoch)
             && impl.hasUnusedGrants.load(std::memory_order_acquire)) {
             impl.reclaimPending.store(true, std::memory_order_release);
@@ -2399,11 +2466,48 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createProducerIn
         return nullptr;
     }
     return std::unique_ptr<GraphicsPeerInvitation>(new GraphicsPeerInvitation(
-        std::move(channel), peerId, GraphicsPeerRole::Producer, &producer, std::move(classes), nonce));
+        std::move(channel), peerId, GraphicsPeerRole::Producer, &producer, std::move(classes), nonce, false));
+}
+
+std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReadWriteInvitation(
+    const GraphicsPeerId peerId,
+    const GraphicsProducer& producer,
+    std::vector<GraphicsBackingClass> classes,
+    QString* error)
+{
+    if (peerId == 0U || !producer.isActive()) {
+        if (error) *error = QStringLiteral("Invalid read-write invitation parameters.");
+        return nullptr;
+    }
+    std::array<std::uint8_t, kNonceBytes> nonce{};
+    if (!generateNonce128(nonce, error)) {
+        return nullptr;
+    }
+    auto channel = Ipc::IpcChannel::createHost(error);
+    if (!channel) {
+        return nullptr;
+    }
+    return std::unique_ptr<GraphicsPeerInvitation>(new GraphicsPeerInvitation(
+        std::move(channel), peerId, GraphicsPeerRole::ReadWrite, &producer, std::move(classes), nonce, false));
 }
 
 std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReaderInvitation(
     const GraphicsPeerId peerId,
+    QString* error)
+{
+    return createReaderInvitationImpl(peerId, true, error);
+}
+
+std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createOfferedReaderInvitation(
+    const GraphicsPeerId peerId,
+    QString* error)
+{
+    return createReaderInvitationImpl(peerId, false, error);
+}
+
+std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReaderInvitationImpl(
+    const GraphicsPeerId peerId,
+    const bool broadcast,
     QString* error)
 {
     if (peerId == 0U) {
@@ -2419,7 +2523,7 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReaderInvi
         return nullptr;
     }
     return std::unique_ptr<GraphicsPeerInvitation>(new GraphicsPeerInvitation(
-        std::move(channel), peerId, GraphicsPeerRole::Reader, nullptr, {}, nonce));
+        std::move(channel), peerId, GraphicsPeerRole::Reader, nullptr, {}, nonce, broadcast));
 }
 
 GraphicsPeerAcceptResult GraphicsFramePlaneHost::accept(
@@ -2587,7 +2691,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
     }
     const GraphicsConnectionEpoch epoch = epochRes.value();
     GraphicsBrokerResult<void> registered(GraphicsLeaseError::InvalidInput);
-    if (invitation.m_role == GraphicsPeerRole::Producer) {
+    if (roleCanWrite(invitation.m_role)) {
         if (!invitation.m_producer) {
             return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BrokerRejected, QStringLiteral("Producer handle is null."));
         }
@@ -2604,7 +2708,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
     welcome.peerId = invitation.m_peerId;
     welcome.epoch = epoch;
     welcome.domainId = epoch; // nonzero, and unique per session
-    if (invitation.m_role == GraphicsPeerRole::Producer) {
+    if (roleCanWrite(invitation.m_role)) {
         welcome.classes = invitation.m_classes;
     }
 
@@ -2623,7 +2727,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
 
     auto impl = std::make_unique<GraphicsFramePlaneHostSession::Impl>(
         m_shared, invitation.m_peerId, epoch, invitation.m_role, std::move(welcome.classes),
-        std::move(channel), std::move(pinnedProcess));
+        std::move(channel), std::move(pinnedProcess), invitation.m_broadcast);
     std::shared_ptr<GraphicsFramePlaneHostSession> session(new GraphicsFramePlaneHostSession(std::move(impl)));
     {
         std::lock_guard<std::mutex> lock(m_shared->mutex);

@@ -22,12 +22,24 @@
 //   GraphicsFramePlaneTestPeer <token> reader-stall    as reader-report, but stops reading inside the first frame callback until stdin closes
 //   GraphicsFramePlaneTestPeer <token> reader-fault    writes to the frame it receives; the read-only mapping must terminate it
 //
+// Bidirectional peer (connects once as ReadWrite: writer grants and reader leases on one session):
+//   GraphicsFramePlaneTestPeer <token> dual-fault
+//       publishes one frame, waits for the host to offer that same frame back, prints what both mappings show, writes
+//       through its own writable mapping (must work), then writes through the offered read-only mapping, which the OS
+//       must refuse by terminating the process. Prints FAULT-MISSED and exits with code 7 if the write went through.
+//   GraphicsFramePlaneTestPeer <token> worker-single
+//   GraphicsFramePlaneTestPeer <readerToken> worker-paired <producerToken>
+//       the same worker scenario over one ReadWrite session or over a Reader session plus a Producer session: every frame
+//       offered to it is answered with one output frame (first byte + 1) published on its writer credits, then released.
+//       Prints READY, then reads "REPORT <stage>" lines from stdin (printing one RESOURCES line each) until "QUIT".
+//
 // Raw reader (speaks the protocol itself so it can reach the descriptor a reader peer keeps private):
 //   GraphicsFramePlaneTestPeer <token> reader-write-map
 //       receives its read-only region descriptor and the Frame that names it, maps the descriptor read-only as a control,
 //       then requests a writable mapping of it through the operating system and through SharedRegion. Prints one
 //       key=value line per attempt and DONE, then waits for stdin to close.
 
+#include "FramePlaneProcessResources.h"
 #include "FramePlaneTestSupport.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 
@@ -43,6 +55,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -67,6 +80,143 @@ namespace {
 std::uint64_t selfProcessId() noexcept
 {
     return static_cast<std::uint64_t>(QCoreApplication::applicationPid());
+}
+
+/** Prints this process's open handles, mapped views and threads, so a test can compare topologies by their OS cost. */
+void printResources(const char* const stage)
+{
+    const FramePlaneTest::ProcessResources resources = FramePlaneTest::processResources();
+    if (resources.viewsKnown) {
+        std::printf("RESOURCES stage=%s handles=%zu views=%zu threads=%zu\n", stage, resources.handles, resources.views, resources.threads);
+    } else {
+        std::printf("RESOURCES stage=%s descriptors=%zu\n", stage, resources.handles);
+    }
+    std::fflush(stdout);
+}
+
+/** The page protection the OS reports for the view that contains @p address (Windows), or 0. */
+unsigned long viewProtection(const void* const address)
+{
+#ifdef Q_OS_WIN
+    MEMORY_BASIC_INFORMATION info{};
+    return VirtualQuery(address, &info, sizeof(info)) == 0U ? 0UL : static_cast<unsigned long>(info.Protect);
+#else
+    (void)address;
+    return 0UL;
+#endif
+}
+
+bool waitFor(const std::function<bool()>& predicate, const int timeoutMs)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!predicate()) {
+        if (std::chrono::steady_clock::now() > deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+int runDualFault(const QString& token)
+{
+    std::mutex mutex;
+    GraphicsFrame offered;
+    bool gotOffer = false;
+    GraphicsPeerOptions options;
+    options.onFrame = [&](GraphicsFrameBatchView batch) {
+        std::lock_guard<std::mutex> lock(mutex);
+        offered = batch[0];
+        gotOffer = true;
+    };
+    auto connected = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::ReadWrite, std::move(options));
+    if (!connected) return 3;
+    GraphicsFramePlanePeerSession& session = *connected.session;
+    if (!waitFor([&] { return session.availableCredits() > 0U; }, 20000)) return 4;
+    printResources("connected");
+
+    GraphicsFrame own = FramePlaneTest::makeFilledImageFrame(*session.context(), 0x5AU);
+    if (!own.isValid() || session.publish(own) != GraphicsPublishResult::Sent) return 5;
+    if (!waitFor([&] { return session.stats().frames >= 1U; }, 20000)) return 6;
+    std::puts("PUBLISHED");
+    std::fflush(stdout);
+
+    if (!waitFor([&] { std::lock_guard<std::mutex> lock(mutex); return gotOffer; }, 30000)) return 8;
+    GraphicsFrame readFrame;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        readFrame = offered;
+    }
+    const auto& readPixels = readFrame.images()[0].payload.pixels;
+    const auto& ownPixels = own.images()[0].payload.pixels;
+    std::printf("OFFERED first=%u own=%u distinct=%d generationRead=%u generationOwn=%u protectionRead=%lu protectionOwn=%lu\n",
+        unsigned(readPixels[0]), unsigned(ownPixels[0]), readPixels.data() != ownPixels.data() ? 1 : 0,
+        unsigned(readPixels.allocation()->generation()), unsigned(ownPixels.allocation()->generation()),
+        viewProtection(readPixels.data()), viewProtection(ownPixels.data()));
+    std::printf("MAPPED backings=%zu\n", session.stats().mappedBackings);
+    printResources("after-offer");
+
+    // Control: the writable mapping accepts the store, and the read-only view of the same bytes sees it.
+    volatile auto* writable = const_cast<volatile std::uint8_t*>(ownPixels.data());
+    writable[1] = 0x5BU;
+    std::printf("OWN-WRITE-OK readerSees=%u\n", unsigned(readPixels[1]));
+    std::fflush(stdout);
+
+    // The same store through the offered read-only mapping: the OS must terminate the process.
+    volatile auto* readOnly = const_cast<volatile std::uint8_t*>(readPixels.data());
+    readOnly[2] = 0x12U;
+    std::puts("FAULT-MISSED");
+    std::fflush(stdout);
+    std::_Exit(7);
+}
+
+/** Answers every offered frame with one output frame, over one ReadWrite session or a Reader plus a Producer session. */
+int runWorker(const QString& readToken, const QString* const produceToken)
+{
+    const bool paired = produceToken != nullptr;
+    std::atomic<std::uint64_t> answered{0};
+    std::atomic<std::uint64_t> noCredit{0};
+    std::atomic<GraphicsFramePlanePeerSession*> producing{nullptr};
+    GraphicsPeerOptions options;
+    options.onFrame = [&](GraphicsFrameBatchView batch) {
+        GraphicsFramePlanePeerSession* const writer = producing.load(std::memory_order_acquire);
+        if (writer == nullptr) return;
+        const std::uint8_t next = static_cast<std::uint8_t>(batch[0].images()[0].payload.pixels[0] + 1U);
+        GraphicsFrame output = FramePlaneTest::makeFilledImageFrame(*writer->context(), next);
+        if (!output.isValid() || writer->publish(output) != GraphicsPublishResult::Sent) {
+            noCredit.fetch_add(1U, std::memory_order_relaxed);
+            return;
+        }
+        answered.fetch_add(1U, std::memory_order_relaxed);
+    };
+    auto first = GraphicsFramePlanePeer::connect(
+        readToken, paired ? GraphicsPeerRole::Reader : GraphicsPeerRole::ReadWrite, std::move(options));
+    if (!first) return 3;
+    GraphicsPeerConnectResult second;
+    GraphicsFramePlanePeerSession* writer = first.session.get();
+    if (paired) {
+        second = GraphicsFramePlanePeer::connect(*produceToken, GraphicsPeerRole::Producer);
+        if (!second) return 3;
+        writer = second.session.get();
+    }
+    if (!waitFor([&] { return writer->availableCredits() > 0U; }, 20000)) return 4;
+    producing.store(writer, std::memory_order_release);
+    std::puts("READY");
+    std::fflush(stdout);
+
+    char line[128];
+    while (std::fgets(line, sizeof(line), stdin) != nullptr) {
+        std::size_t length = std::strlen(line);
+        while (length > 0U && (line[length - 1U] == '\n' || line[length - 1U] == '\r')) line[--length] = '\0';
+        if (std::strcmp(line, "QUIT") == 0) break;
+        if (std::strncmp(line, "REPORT ", 7) == 0) {
+            printResources(line + 7);
+            std::printf("COUNTS stage=%s answered=%llu noCredit=%llu mapped=%zu\n", line + 7,
+                static_cast<unsigned long long>(answered.load()), static_cast<unsigned long long>(noCredit.load()),
+                first.session->stats().mappedBackings + (paired ? second.session->stats().mappedBackings : 0U));
+            std::fflush(stdout);
+        }
+    }
+    producing.store(nullptr, std::memory_order_release);
+    return 0;
 }
 
 /** Connects as a raw reader (no GraphicsFramePlanePeer) and returns the channel after the Welcome, or an exit code. */
@@ -204,6 +354,13 @@ int main(int argc, char** argv)
         return 0;
     }
     if (std::strcmp(mode, "reader-write-map") == 0) return runRawReaderWriteMap(token);
+    if (std::strcmp(mode, "dual-fault") == 0) return runDualFault(token);
+    if (std::strcmp(mode, "worker-single") == 0) return runWorker(token, nullptr);
+    if (std::strcmp(mode, "worker-paired") == 0) {
+        if (argc < 4) return 2;
+        const QString produceToken = QString::fromLocal8Bit(argv[3]);
+        return runWorker(token, &produceToken);
+    }
     const bool readerStall = std::strcmp(mode, "reader-stall") == 0;
     const bool readerReport = readerStall || std::strcmp(mode, "reader-report") == 0;
     const bool readerFault = std::strcmp(mode, "reader-fault") == 0;
