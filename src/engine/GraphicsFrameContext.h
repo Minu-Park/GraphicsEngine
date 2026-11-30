@@ -51,10 +51,16 @@ enum class GraphicsMaterializeReason : std::uint8_t
     /** Shareability: the context needs shareable mapping-backed storage and the backing is not. */
     NotShareable,
     /** Ownership: the caller declared that a Borrowed backing must not be retained (GraphicsImportOptions). */
-    DetachRequested
+    DetachRequested,
+    /**
+     * Ownership: a span-only owner borrow. Its capacity is only the borrowed span, so re-binding would charge
+     * each span of one owner separately and never the rest of the owner's buffer; only a canonical
+     * GraphicsExternalBacking, one identity per block, is re-bound.
+     */
+    UnattributedBorrow
 };
 
-inline constexpr std::size_t kGraphicsMaterializeReasonCount = 4U;
+inline constexpr std::size_t kGraphicsMaterializeReasonCount = 5U;
 
 struct GraphicsImportDecision
 {

@@ -116,6 +116,12 @@ public:
     {
         return m_state.load(std::memory_order_acquire);
     }
+    /**
+     * True when capacity() is the whole block this allocation is the single identity of, so charging it once
+     * attributes the block. False for a span-only owner borrow: its capacity is just the borrowed span, other
+     * spans of the same owner are separate allocations, and the rest of the owner's buffer is invisible.
+     */
+    [[nodiscard]] virtual bool attributesWholeBlock() const noexcept { return true; }
     /** Non-zero managed backend domain owning this allocation, or 0 if unadmitted. */
     [[nodiscard]] std::uint64_t domainId() const noexcept
     {
@@ -431,22 +437,28 @@ private:
 class OwnerAllocation final : public GraphicsAllocation
 {
 public:
+    /** @p wholeBlock is true only for a canonical GraphicsExternalBacking, whose capacity is the whole owner block. */
     [[nodiscard]] static GraphicsAllocation* create(std::shared_ptr<const void> owner, const void* data,
-                                                    const std::size_t bytes) noexcept
+                                                    const std::size_t bytes, const bool wholeBlock = false) noexcept
     {
-        return new (std::nothrow) OwnerAllocation(std::move(owner), data, bytes);
+        return new (std::nothrow) OwnerAllocation(std::move(owner), data, bytes, wholeBlock);
     }
 
+    [[nodiscard]] bool attributesWholeBlock() const noexcept override { return m_wholeBlock; }
+
 private:
-    OwnerAllocation(std::shared_ptr<const void> owner, const void* data, const std::size_t bytes) noexcept
+    OwnerAllocation(std::shared_ptr<const void> owner, const void* data, const std::size_t bytes,
+                    const bool wholeBlock) noexcept
         : GraphicsAllocation(const_cast<std::byte*>(static_cast<const std::byte*>(data)), bytes,
                              GraphicsAllocationOrigin::Borrowed, 0, GraphicsAllocationState::Published)
         , m_owner(std::move(owner))
+        , m_wholeBlock(wholeBlock)
     {
     }
     void destroy() noexcept override { delete this; }
 
     std::shared_ptr<const void> m_owner;
+    bool m_wholeBlock;
 };
 
 } // namespace graphics_allocation_detail
@@ -468,7 +480,7 @@ private:
         return GraphicsFrameError::InvalidInput;
     }
     GraphicsAllocation* allocation = graphics_allocation_detail::OwnerAllocation::create(
-        std::move(lifetimeOwner), base, actualCapacityBytes);
+        std::move(lifetimeOwner), base, actualCapacityBytes, true);
     if (allocation == nullptr) return GraphicsFrameError::Allocation;
     return GraphicsExternalBacking(GraphicsAllocationRef::adoptNew(allocation));
 }

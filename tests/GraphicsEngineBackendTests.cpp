@@ -1707,8 +1707,9 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
     assert(report.materializedBackings == 0U && report.copyBytes == 0U);
     assert(engine.stats().managedBytes == 256U && engine.stats().imports.frames == 2U);
 
-    // 2. Adopted vector, an external backing shared by two resources, and an owner borrow: three
-    //    backings re-bound with no byte touched; capacity (including the whole 192-byte block) counted once.
+    // 2. Adopted vector and an external backing shared by two resources are re-bound with no byte touched,
+    //    and capacity (including the whole 192-byte block) is counted once; a span-only owner borrow cannot
+    //    attribute its owner's block, so the same import copies it (UnattributedBorrow).
     std::vector<float> samples(16U, 7.0F);
     const float* const samplesData = samples.data();
     const std::size_t adoptedBytes = samples.capacity() * sizeof(float);
@@ -1753,18 +1754,22 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
     auto mixedImported = producer.importFrame(mixed, {}, &report);
     assert(mixedImported);
     GraphicsFrame mixedFrame = std::move(mixedImported).value();
-    assert(report.sameFrame && report.reboundBackings == 3U && report.reboundBytes == adoptedBytes + 192U + 16U);
-    assert(report.materializedBackings == 0U && report.copyBytes == 0U);
+    assert(!report.sameFrame && report.reboundBackings == 2U && report.reboundBytes == adoptedBytes + 192U);
+    assert(report.materializedBackings == 1U && report.copyBytes == 16U);
+    assert(report.materializedFor(GraphicsMaterializeReason::UnattributedBorrow) == 1U);
     assert(mixedFrame.ranges()[0].payload.zValues.data() == samplesData);
     assert(mixedFrame.ranges()[0].payload.validMask.allocation() == mixedFrame.images()[0].payload.pixels.allocation());
+    assert(mixedFrame.images()[1].payload.pixels.allocation() != mixed.images()[1].payload.pixels.allocation());
+    assert(mixedFrame.images()[1].payload.pixels[0] == 6U && mixedFrame.images()[1].payload.pixels[15] == 6U);
     assert(allBackingsInDomain(mixedFrame, domain));
     {
         const GraphicsEngineStats stats = engine.stats();
         assert(stats.adoptedBytes == 256U + adoptedBytes);
-        assert(stats.borrowedBytes == 192U + 16U);
+        assert(stats.borrowedBytes == 192U && stats.publishedBytes == 16U);
         assert(stats.managedBytes == before + adoptedBytes + 192U + 16U);
-        assert(stats.imports.reboundBackings == 4U && stats.imports.copyBytes == 0U);
-        assert(stats.imports.materializedBackings == 0U);
+        assert(stats.imports.reboundBackings == 3U && stats.imports.copyBytes == 16U);
+        assert(stats.imports.materializedBackings == 1U);
+        assert(stats.imports.materializedByReason[static_cast<std::size_t>(GraphicsMaterializeReason::UnattributedBorrow)] == 1U);
     }
     // The second resource that aliases the same backing never re-charges: importing the frame again is free.
     imported = producer.importFrame(mixedFrame, {}, &report);
@@ -1774,10 +1779,11 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
     mixed = {};
     backing = {};
     imported = GraphicsFrameError::None;
-    assert(!storageWatch.expired() && !borrowWatch.expired());
+    // The copy does not pin the owner: only the original frame referenced it.
+    assert(!storageWatch.expired() && borrowWatch.expired());
     mixedImported = GraphicsFrameError::None;
     mixedFrame = {};
-    assert(storageWatch.expired() && borrowWatch.expired());
+    assert(storageWatch.expired());
     assert(engine.stats().adoptedBytes == 256U && engine.stats().borrowedBytes == 0U);
 }
 
@@ -1859,8 +1865,12 @@ void importFrameMaterializesForOwnershipAndShareability()
         std::vector<float> samples(16U, 4.0F);
         const float* const samplesData = samples.data();
         const std::size_t adoptedBytes = samples.capacity() * sizeof(float);
-        auto owner = std::make_shared<std::vector<std::uint8_t>>(16U, std::uint8_t{21});
-        const std::weak_ptr<std::vector<std::uint8_t>> ownerWatch = owner;
+        auto owner = std::make_shared<ImportExternalStorage>();
+        std::fill(reinterpret_cast<std::uint8_t*>(owner->data), reinterpret_cast<std::uint8_t*>(owner->data) + 192U,
+                  std::uint8_t{21});
+        const std::weak_ptr<ImportExternalStorage> ownerWatch = owner;
+        GraphicsExternalBacking ownerBacking = makeGraphicsExternalBacking(owner, owner->data, 192U, 64U).value();
+        owner.reset();
         GraphicsFrame frame;
         {
             GraphicsFrameBuilder builder;
@@ -1868,12 +1878,11 @@ void importFrameMaterializesForOwnershipAndShareability()
             range.width = 4;
             range.height = 4;
             range.zValues = builder.adopt(std::move(samples)).value();
-            range.validMask =
-                builder.borrow<std::uint8_t>(owner, owner->data(), 16U, GraphicsBorrow::Immutable).value();
+            range.validMask = builder.borrow<std::uint8_t>(ownerBacking, 0U, 16U).value();
             builder.addRange("range", std::move(range));
             frame = std::move(builder).publish().value();
         }
-        owner.reset();
+        ownerBacking = {};
 
         GraphicsImportOptions options;
         options.detachBorrowed = true;
@@ -1896,6 +1905,55 @@ void importFrameMaterializesForOwnershipAndShareability()
         frame = {};
         assert(ownerWatch.expired());
         assert(detached.ranges()[0].payload.validMask[15] == 21U);
+    }
+
+    // 3a. UnattributedBorrow: two span-only borrows of one owner cannot be attributed to the owner's block, so each
+    //     is copied as its own extent: only the borrowed bytes are charged, never the rest of the owner's buffer.
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"unattributed", 0U, 4096U}).value();
+        auto owner = std::make_shared<std::vector<std::uint8_t>>(64U, std::uint8_t{40});
+        const std::weak_ptr<std::vector<std::uint8_t>> ownerWatch = owner;
+        for (std::size_t index = 0; index < owner->size(); ++index) (*owner)[index] = static_cast<std::uint8_t>(index);
+        GraphicsFrame frame;
+        {
+            GraphicsFrameBuilder builder;
+            for (const std::size_t offset : {std::size_t{0}, std::size_t{32}})
+            {
+                GraphicsImage image;
+                image.pixels = builder.borrow<std::uint8_t>(owner, owner->data() + offset, 16U, GraphicsBorrow::Immutable).value();
+                image.width = 4;
+                image.height = 4;
+                image.stride = 4;
+                image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+                builder.addImage(offset == 0U ? "first" : "second", std::move(image));
+            }
+            frame = std::move(builder).publish().value();
+        }
+        owner.reset();
+        for (const bool detach : {false, true})
+        {
+            GraphicsImportOptions options;
+            options.detachBorrowed = detach;
+            GraphicsImportReport report;
+            auto imported = producer.importFrame(frame, options, &report);
+            assert(imported && !report.sameFrame);
+            assert(report.reboundBackings == 0U && report.reboundBytes == 0U);
+            assert(report.materializedBackings == 2U && report.copyBytes == 32U);
+            assert(report.materializedFor(GraphicsMaterializeReason::UnattributedBorrow) == 2U);
+            assert(report.materializedFor(GraphicsMaterializeReason::DetachRequested) == 0U);
+            const GraphicsFrame copy = std::move(imported).value();
+            assert(copy.images()[0].payload.pixels[0] == 0U && copy.images()[1].payload.pixels[0] == 32U);
+            assert(copy.images()[1].payload.pixels[15] == 47U);
+            assert(allBackingsInDomain(copy, producer.context().domainId()));
+            assert(engine.stats().borrowedBytes == 0U && engine.stats().adoptedBytes == 0U);
+            assert(engine.stats().publishedBytes == 32U);
+        }
+        // The Local frame still pins the owner; the copies do not.
+        assert(!ownerWatch.expired());
+        frame = {};
+        assert(ownerWatch.expired());
+        assert(engine.stats().publishedBytes == 0U);
     }
 
     // 3. NotShareable: a Shared context needs mapping-backed storage, so a heap or Local backing is copied.
@@ -2164,11 +2222,13 @@ void importedFrameRetainedOutsideViewerSurvivesProducerAndEngineTeardown()
             retained.push_back(std::move(imported).value());
             total += report;
         }
-        // Local block (256) + Local block aliased by A's foreign frame copied (144) + token and owner borrows.
-        assert(total.reboundBackings == 3U && total.materializedBackings == 1U && total.copyBytes == 144U);
+        // Local block (256) and token backing (192) re-bound; A's foreign block (144) and the span-only owner
+        // borrow (16) copied.
+        assert(total.reboundBackings == 2U && total.materializedBackings == 2U && total.copyBytes == 144U + 16U);
         assert(total.materializedFor(GraphicsMaterializeReason::ForeignDomain) == 1U);
+        assert(total.materializedFor(GraphicsMaterializeReason::UnattributedBorrow) == 1U);
         inputs.clear();
-        assert(!storageWatch.expired() && !ownerWatch.expired());
+        assert(!storageWatch.expired() && ownerWatch.expired());
         const std::size_t retainedBytes = engine->stats().managedBytes;
         assert(retainedBytes == 256U + 144U + 192U + 16U);
 
@@ -2177,7 +2237,7 @@ void importedFrameRetainedOutsideViewerSurvivesProducerAndEngineTeardown()
         producer.reset();
         assert(engine->stats().managedBytes == retainedBytes);
         assert(engine->stats().activeProducers == 0U);
-        assert(before.adoptedBytes == 256U && before.borrowedBytes == 192U + 16U);
+        assert(before.adoptedBytes == 256U && before.borrowedBytes == 192U && before.publishedBytes == 144U + 16U);
 
         if (engineDiesFirst)
         {
@@ -2185,7 +2245,7 @@ void importedFrameRetainedOutsideViewerSurvivesProducerAndEngineTeardown()
             // Retained frames stay readable after the engine is gone; the last release frees the owners.
             assert(retained[0].images()[0].payload.pixels[0] == static_cast<std::uint8_t>(31U + 128U));
             assert(retained[2].images()[0].payload.pixels[0] == 0U && retained[2].images()[1].payload.pixels[0] == 33U);
-            assert(!storageWatch.expired() && !ownerWatch.expired());
+            assert(!storageWatch.expired() && ownerWatch.expired());
             retained.clear();
         }
         else
@@ -2200,7 +2260,7 @@ void importedFrameRetainedOutsideViewerSurvivesProducerAndEngineTeardown()
             assert(after.managedBytes == after.idleBytes);
             assert(after.adoptedBytes == 0U && after.borrowedBytes == 0U && after.publishedBytes == 0U);
             assert(after.writableBytes == 0U && after.producers.empty());
-            assert(after.imports.reboundBackings == 3U && after.imports.materializedBackings == 1U);
+            assert(after.imports.reboundBackings == 2U && after.imports.materializedBackings == 2U);
         }
         assert(storageWatch.expired() && ownerWatch.expired());
     }

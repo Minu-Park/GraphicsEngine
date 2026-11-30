@@ -136,6 +136,9 @@ public:
      * Managed contexts reject span-only Immutable ownership claims with InvalidInput because a span
      * length alone cannot attribute or deduplicate the whole backing block; use
      * makeGraphicsExternalBacking() with borrow(const GraphicsExternalBacking&, ...) instead.
+     * Frame import applies the same rule: a span-only owner borrow is never re-bound into a Managed
+     * domain (GraphicsAllocation::attributesWholeBlock() is false) and is copied instead, see
+     * importGraphicsFrame().
      */
     template <typename T>
     [[nodiscard]] GraphicsResult<GraphicsSpan<T>> borrow(std::shared_ptr<const void> owner, const T* data,

@@ -11,8 +11,9 @@
  *
  * Per unique backing of the frame, the context's allocator classifies it (GraphicsImportAction):
  *  - Admitted: already in the context's domain; the frame is returned as the same handle.
- *  - Rebind: a Published, immutable, reference-counted backing nothing else claims; it is bound into
- *    the domain in place, charged once per block, with its bytes untouched.
+ *  - Rebind: a Published, immutable, reference-counted backing nothing else claims and whose capacity
+ *    is its whole block; it is bound into the domain in place, charged once per block, with its bytes
+ *    untouched. A span-only owner borrow is not such a backing and is copied.
  *  - Materialize: copied into context storage because ownership, shareability or a caller-declared
  *    option requires it; the reason is recorded (GraphicsMaterializeReason).
  * Resources that alias one backing map to one admitted, re-bound or materialized backing, so aliasing
@@ -38,9 +39,10 @@
 struct GraphicsImportOptions
 {
     /**
-     * Copy Borrowed backings instead of binding them, for a caller whose borrowed storage must not be
-     * retained by the context (for example storage recycled by a pool). Adopted and Local heap
-     * backings are unaffected: their ownership already moved into the frame.
+     * Copy canonical external backings instead of binding them, for a caller whose borrowed storage must
+     * not be retained by the context (for example storage recycled by a pool). Adopted and Local heap
+     * backings are unaffected: their ownership already moved into the frame. Span-only owner borrows are
+     * always copied (GraphicsMaterializeReason::UnattributedBorrow) whatever this option says.
      */
     bool detachBorrowed = false;
 };
@@ -75,7 +77,10 @@ struct GraphicsImportCounters
 /** Outcome of one successful import. */
 struct GraphicsImportReport : GraphicsImportCounters
 {
-    /** True when every backing was already admitted and the input handle was returned unchanged. */
+    /**
+     * True when no backing was materialized, so the input handle came back unchanged. Backings may still have
+     * been re-bound by this call and charged; read reboundBackings and reboundBytes for the new charge.
+     */
     bool sameFrame = false;
 
     [[nodiscard]] std::size_t materializedFor(const GraphicsMaterializeReason reason) const noexcept

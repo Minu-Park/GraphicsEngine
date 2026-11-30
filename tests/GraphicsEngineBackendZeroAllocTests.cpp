@@ -765,10 +765,15 @@ void runImportAllocTests()
         assert(counter.count() == 0U);
     }
 
-    // Re-bind: three distinct Local backings (heap block, adopted vector, owner borrow), one admission record each.
+    // Re-bind: three distinct Local backings (heap block, adopted vector, external backing), one admission record each.
     {
         std::vector<float> samples(16U, 1.0F);
-        auto owner = std::make_shared<std::vector<std::uint8_t>>(16U, std::uint8_t{2});
+        struct alignas(64) ExternalBlock
+        {
+            std::byte data[64]{};
+        };
+        auto owner = std::make_shared<ExternalBlock>();
+        const GraphicsExternalBacking backing = makeGraphicsExternalBacking(owner, owner->data, 64U, 64U).value();
         GraphicsFrame input;
         {
             GraphicsFrameBuilder builder;
@@ -787,8 +792,7 @@ void runImportAllocTests()
             range.zValues = builder.adopt(std::move(samples)).value();
             builder.addRange("adopted", std::move(range));
             GraphicsImage ownerImage;
-            ownerImage.pixels =
-                builder.borrow<std::uint8_t>(owner, owner->data(), 16U, GraphicsBorrow::Immutable).value();
+            ownerImage.pixels = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();
             ownerImage.width = 4;
             ownerImage.height = 4;
             ownerImage.stride = 4;
@@ -916,6 +920,62 @@ void runCapacityRefusalReleaseChainTests()
         GraphicsFrameBuilder builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(768U, 64U);
         assert(region);
+    }
+
+    // brokerAllocateShared(): a shared grant refused after it evicted an idle shared backing destroys the block and
+    // tells the broker, which drops its record, exactly once.
+    {
+        GraphicsEngine brokerEngine({1U << 20U});
+        auto brokerProducer = brokerEngine.registerProducer({"broker-refuse", 0U, 1024U}).value();
+        GraphicsSharedBroker broker(brokerEngine);
+        struct FreedLog
+        {
+            std::mutex mutex;
+            std::array<GraphicsFreedBacking, 8> items{};
+            std::size_t count = 0;
+
+            static void notify(void* const context, const GraphicsFreedBacking freed) noexcept
+            {
+                auto* self = static_cast<FreedLog*>(context);
+                std::lock_guard<std::mutex> lock(self->mutex);
+                if (self->count < self->items.size()) self->items[self->count++] = freed;
+            }
+        };
+        auto log = std::make_shared<FreedLog>();
+        auto registration = broker.setBackingFreedCallback(
+            GraphicsSharedBroker::BackingFreedCallback{log, &FreedLog::notify}).value();
+        const GraphicsConnectionEpoch epoch = broker.allocateEpoch().value();
+        assert(broker.registerPeer(301U, epoch, brokerProducer, {{256U, 64U, 2U}, {768U, 64U, 1U}}).hasValue());
+
+        const auto first = broker.grantWriter(301U, epoch, 256U, 64U).value();
+        const auto second = broker.grantWriter(301U, epoch, 256U, 64U).value();
+        for (const auto& grant : {first, second})
+        {
+            assert(broker.publish(grant.leaseId, grant.generation, 301U, epoch).hasValue());
+            assert(broker.releaseLease(grant.leaseId, grant.generation, 301U, epoch).hasValue());
+        }
+        assert(broker.backingState(first.allocationId).value() == GraphicsBackingState::Idle);
+        assert(broker.backingState(second.allocationId).value() == GraphicsBackingState::Idle);
+        assert(brokerEngine.stats().idleBytes == 512U);
+        assert(log->count == 0U);
+
+        {
+            graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
+            assert(broker.grantWriter(301U, epoch, 768U, 64U).error() == GraphicsLeaseError::Capacity);
+        }
+        // One 256-byte idle shared block was evicted and destroyed: the arena accounts one block, and the broker was
+        // told once, which erased its record.
+        assert(brokerEngine.stats().idleBytes == 256U && brokerEngine.stats().mappedRegions == 1U);
+        assert(log->count == 1U);
+        const std::uint64_t evicted = log->items[0].allocationId;
+        assert(evicted == first.allocationId || evicted == second.allocationId);
+        const std::uint64_t kept = evicted == first.allocationId ? second.allocationId : first.allocationId;
+        assert(!broker.backingState(evicted).hasValue());
+        assert(broker.backingState(kept).value() == GraphicsBackingState::Idle);
+
+        // The same grant without the hook succeeds again at these sizes.
+        const auto granted = broker.grantWriter(301U, epoch, 768U, 64U);
+        assert(granted.hasValue());
     }
 }
 

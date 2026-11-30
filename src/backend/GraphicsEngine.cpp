@@ -591,9 +591,10 @@ public:
     /**
      * Import classification. A Published backing already in this domain is Admitted (in a Shared context only
      * a shareable mapping-backed block is). A backing of another domain is Materialized. An unclaimed
-     * LocalHeap, Adopted or Borrowed backing is Rebind: once Published it is immutable (no write region can
-     * be granted again) and its lifetime is its own reference count; a Shared context cannot share such a
-     * block, so it Materializes it. Writable backings and any other origin are Invalid.
+     * LocalHeap, Adopted or canonical external (Borrowed) backing is Rebind: once Published it is immutable (no
+     * write region can be granted again) and its lifetime is its own reference count; a Shared context cannot
+     * share such a block, so it Materializes it. A span-only owner borrow does not attribute its whole block and
+     * is Materialized as UnattributedBorrow. Writable backings and any other origin are Invalid.
      */
     GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept override
     {
@@ -616,6 +617,9 @@ public:
             return {Action::Invalid, Reason::None};
         }
         if (m_kind == ManagedBackingKind::Shared) return {Action::Materialize, Reason::NotShareable};
+        // The builder refuses span-only Immutable owner borrows in a Managed context because a span cannot
+        // attribute or deduplicate its owner's block; import follows the same single rule and copies them.
+        if (!allocation.attributesWholeBlock()) return {Action::Materialize, Reason::UnattributedBorrow};
         return {Action::Rebind, Reason::None};
     }
 
@@ -1475,8 +1479,9 @@ GraphicsResult<std::size_t> ManagedArena::rebindExternal(
                 return GraphicsFrameError::InvalidInput;
             }
             const GraphicsAllocationOrigin origin = allocation->origin();
-            if (origin != GraphicsAllocationOrigin::LocalHeap && origin != GraphicsAllocationOrigin::Adopted
-                && origin != GraphicsAllocationOrigin::Borrowed)
+            if ((origin != GraphicsAllocationOrigin::LocalHeap && origin != GraphicsAllocationOrigin::Adopted
+                 && origin != GraphicsAllocationOrigin::Borrowed)
+                || !allocation->attributesWholeBlock())
             {
                 return GraphicsFrameError::InvalidInput;
             }
@@ -1934,7 +1939,17 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
                 queueBrokerFreeLocked(evicted);
             }
             lock.unlock();
-            dispatchAndDestroyFreeChain(toFreeHead);
+            {
+                // An error carries no event batch back to the broker, so the evicted broker blocks report
+                // their Freed to the observer directly instead of into this call's batch.
+                const std::uint64_t previousBrokerId = gCollectingBrokerId;
+                BrokerArenaEventBatch* const previousEvents = gCollectedBrokerEvents;
+                gCollectingBrokerId = 0U;
+                gCollectedBrokerEvents = nullptr;
+                dispatchAndDestroyFreeChain(toFreeHead);
+                gCollectingBrokerId = previousBrokerId;
+                gCollectedBrokerEvents = previousEvents;
+            }
             return GraphicsFrameError::Capacity;
         }
         for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
