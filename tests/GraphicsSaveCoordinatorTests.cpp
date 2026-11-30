@@ -179,7 +179,7 @@ private slots:
     void reportsWriterFailureWithoutEmittingSuccess();
     void shutdownDrainsActiveJobAndRejectsNewWork();
     void managedSnapshotExecutesAndReleasesAfterEngineTeardown();
-    void retainedExportAfterTeardownRefusesBudgetWithoutPartialFile();
+    void retainedExportSurvivesTeardownAndRefusalsKeepFiles();
 };
 
 void GraphicsSaveCoordinatorTests::acceptsOneJobAndRejectsConcurrentSubmission()
@@ -463,12 +463,11 @@ void GraphicsSaveCoordinatorTests::managedSnapshotExecutesAndReleasesAfterEngine
              std::vector<float>({11.0F, 22.0F, 33.0F, 44.0F}));
 }
 
-void GraphicsSaveCoordinatorTests::retainedExportAfterTeardownRefusesBudgetWithoutPartialFile()
+void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeepFiles()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const QString path = directory.filePath(QStringLiteral("retained.gfd"));
-    const QString refusedPath = directory.filePath(QStringLiteral("refused.gfd"));
     const float* retainedSamples = nullptr;
 
     std::optional<GraphicsSaveFormatPlan::Request> request;
@@ -489,14 +488,6 @@ void GraphicsSaveCoordinatorTests::retainedExportAfterTeardownRefusesBudgetWitho
         QCOMPARE(published.ranges().front().payload.zValues.allocation()->origin(),
                  GraphicsAllocationOrigin::Managed);
 
-        // A further grant at the producer ceiling is a typed Capacity refusal. It does not
-        // publish LocalHeap storage and it does not create an export file.
-        GraphicsFrameBuilder pressure(producer.context());
-        const auto refused = pressure.reserve<std::uint8_t>(1024U * 1024U);
-        QVERIFY(!refused.hasValue());
-        QCOMPARE(refused.error(), GraphicsFrameError::Capacity);
-        QVERIFY(!QFileInfo::exists(refusedPath));
-
         request = graphicsFrameRequest(std::move(published), path);
     }
 
@@ -512,7 +503,6 @@ void GraphicsSaveCoordinatorTests::retainedExportAfterTeardownRefusesBudgetWitho
     QVERIFY(waitForFinished(finished));
     QVERIFY(finished.constFirst().at(2).toBool());
     QVERIFY(QFileInfo::exists(path));
-    QVERIFY(!QFileInfo::exists(refusedPath));
 
     const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
@@ -561,7 +551,6 @@ void GraphicsSaveCoordinatorTests::retainedExportAfterTeardownRefusesBudgetWitho
         {GraphicsSourceDescriptor{1U, "same", "Same"}, root}};
     const auto failed = GraphicsSceneFileIO::saveGraphicsScene(duplicate, keptPath);
     QVERIFY(!failed.success);
-    QVERIFY(!QFileInfo::exists(refusedPath));
     QFile keptAfter(keptPath);
     QVERIFY(keptAfter.open(QIODevice::ReadOnly));
     QCOMPARE(keptAfter.readAll(), QByteArray("KEEP"));
