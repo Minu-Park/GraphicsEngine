@@ -13,11 +13,13 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -706,11 +708,130 @@ void runSharedBrokerZeroAllocTests()
 
 } // namespace
 
+/** One block aliased by a range and an image, so a single backing serves two resources. */
+GraphicsFrame buildImportInput(GraphicsFrameContext& context)
+{
+    GraphicsFrameBuilder builder(context);
+    auto region = builder.reserve<std::uint8_t>(256U, 64U).value();
+    std::fill(region.begin(), region.end(), std::uint8_t{3});
+    const GraphicsSpan<std::uint8_t> block = builder.seal(std::move(region));
+    RangeFrame range;
+    range.width = 4;
+    range.height = 4;
+    range.zValues = GraphicsFrameBuilder::slice<float>(block, 0U, 16U).value();
+    GraphicsImage image;
+    image.pixels = GraphicsFrameBuilder::slice<std::uint8_t>(block, 128U, 16U).value();
+    image.width = 4;
+    image.height = 4;
+    image.stride = 4;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    builder.addRange("range", std::move(range));
+    builder.addImage("image", std::move(image));
+    return std::move(builder).publish().value();
+}
+
+// 7. Frame import: the already-admitted path allocates nothing, a re-bind allocates exactly one admission
+//    record per newly bound block and nothing else, and a materializing import allocates only its storage
+//    (none once the Managed idle pool and the producer's content pool are warm).
+void runImportAllocTests()
+{
+    GraphicsEngine engine({1U << 20U});
+    auto producer = engine.registerProducer({"import.zero-alloc", 0U, 1U << 20U}).value();
+    GraphicsImportReport report;
+
+    // Already admitted: a frame built on the producer's own context.
+    {
+        const GraphicsFrame admitted = buildImportInput(producer.context());
+        for (int i = 0; i < 4; ++i) assert(producer.importFrame(admitted, {}, &report));
+        ScopedAllocationCounter counter;
+        for (int i = 0; i < 64; ++i)
+        {
+            auto result = producer.importFrame(admitted, {}, &report);
+            assert(result && report.sameFrame && report.reboundBackings == 0U && report.materializedBackings == 0U);
+        }
+        assert(counter.count() == 0U);
+    }
+
+    // Re-bind: three distinct Local backings (heap block, adopted vector, owner borrow), one admission record each.
+    {
+        std::vector<float> samples(16U, 1.0F);
+        auto owner = std::make_shared<std::vector<std::uint8_t>>(16U, std::uint8_t{2});
+        GraphicsFrame input;
+        {
+            GraphicsFrameBuilder builder;
+            auto region = builder.reserve<std::uint8_t>(16U).value();
+            std::fill(region.begin(), region.end(), std::uint8_t{1});
+            GraphicsImage heapImage;
+            heapImage.pixels = builder.seal(std::move(region));
+            heapImage.width = 4;
+            heapImage.height = 4;
+            heapImage.stride = 4;
+            heapImage.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            builder.addImage("heap", std::move(heapImage));
+            RangeFrame range;
+            range.width = 4;
+            range.height = 4;
+            range.zValues = builder.adopt(std::move(samples)).value();
+            builder.addRange("adopted", std::move(range));
+            GraphicsImage ownerImage;
+            ownerImage.pixels =
+                builder.borrow<std::uint8_t>(owner, owner->data(), 16U, GraphicsBorrow::Immutable).value();
+            ownerImage.width = 4;
+            ownerImage.height = 4;
+            ownerImage.stride = 4;
+            ownerImage.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            builder.addImage("owner", std::move(ownerImage));
+            input = std::move(builder).publish().value();
+        }
+        GraphicsResult<GraphicsFrame> result(GraphicsFrameError::None);
+        {
+            ScopedAllocationCounter counter;
+            result = producer.importFrame(input, {}, &report);
+            assert(result && report.sameFrame && report.reboundBackings == 3U && report.materializedBackings == 0U);
+            assert(counter.count() == 3U);
+            std::printf("import rebind: backings=%zu allocations=%zu\n", report.reboundBackings, counter.count());
+            counter.reset();
+            result = producer.importFrame(input, {}, &report);
+            assert(result && report.sameFrame && report.reboundBackings == 0U);
+            assert(counter.count() == 0U);
+        }
+    }
+
+    // Materialize: a frame of another engine is copied into this one. Cold, the import allocates its
+    // storage and the first content; warm (idle block and content slot recycled) it allocates nothing.
+    {
+        GraphicsEngine foreignEngine({1U << 20U});
+        auto foreignProducer = foreignEngine.registerProducer({"foreign", 0U, 1U << 20U}).value();
+        const GraphicsFrame foreign = buildImportInput(foreignProducer.context());
+        std::size_t coldAllocations = 0;
+        {
+            ScopedAllocationCounter counter;
+            auto result = producer.importFrame(foreign, {}, &report);
+            assert(result && !report.sameFrame && report.materializedBackings == 1U && report.copyBytes == 144U);
+            coldAllocations = counter.count();
+        }
+        std::printf("import materialize cold: allocations=%zu\n", coldAllocations);
+        assert(coldAllocations == 1U);
+        for (int i = 0; i < 4; ++i) assert(producer.importFrame(foreign));
+        {
+            ScopedAllocationCounter counter;
+            for (int i = 0; i < 32; ++i)
+            {
+                auto result = producer.importFrame(foreign, {}, &report);
+                assert(result && report.materializedBackings == 1U && report.copyBytes == 144U);
+            }
+            assert(counter.count() == 0U);
+        }
+        assert(producer.context().contentPool()->stats().fallbacks == 0U);
+    }
+}
+
 int main()
 {
     runHeapZeroAllocTests();
     runManagedSteadyFrameZeroAllocTests();
     runSharedMappedZeroAllocTests();
     runSharedBrokerZeroAllocTests();
+    runImportAllocTests();
     return 0;
 }

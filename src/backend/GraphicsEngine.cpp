@@ -7,6 +7,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -35,6 +36,8 @@ thread_local bool gForceAllocationFailure = false;
 #endif
 
 std::atomic<std::uint64_t> gNextDomainId{1U};
+/** Claim marker of an in-flight multi-backing admission: domain 0, no release hook, never freed. */
+GraphicsAllocationAdmission gPendingAdmissionMarker{};
 thread_local std::uint64_t gCollectingBrokerId = 0U;
 thread_local graphics_backend_detail::BrokerArenaEventBatch* gCollectedBrokerEvents = nullptr;
 
@@ -184,6 +187,14 @@ public:
         GraphicsFrameAllocator::ExternalAllocationFactory factory, void* state) noexcept;
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
         std::uint64_t producerId, const GraphicsAllocationRef& allocation) noexcept;
+    /**
+     * Binds every allocation of the set into the domain or none: capacity is checked once for the whole
+     * set, admission records are created before any allocation is touched, and the allocations are
+     * claimed before any charge is added. Returns the bytes newly charged.
+     */
+    [[nodiscard]] GraphicsResult<std::size_t> rebindExternal(
+        std::uint64_t producerId, const GraphicsAllocationRef* const* allocations, std::size_t count) noexcept;
+    void recordImport(std::uint64_t producerId, const GraphicsImportCounters& counters) noexcept;
 
     void markPublished(ManagedArenaBlock* allocation) noexcept;
     /** Returns true if the block was retained in the idle pool; false means caller must free it. */
@@ -288,6 +299,7 @@ private:
         std::size_t mappedIdleBytes = 0;
         std::size_t mappedRegions = 0;
         std::size_t grantedCredits = 0;
+        GraphicsImportCounters imports;
 
         // Intrusive doubly-linked idle list kept sorted ascending by capacity().
         ManagedArenaBlock* idleHead = nullptr;
@@ -360,6 +372,7 @@ private:
     std::size_t m_globalMappedIdleBytes = 0;
     std::size_t m_globalMappedRegions = 0;
     std::size_t m_globalGrantedCredits = 0;
+    GraphicsImportCounters m_globalImports;
 
     std::unordered_map<std::uint64_t, ProducerRecord> m_producers;
     std::unordered_map<std::uint64_t, std::string> m_viewers;
@@ -551,6 +564,65 @@ public:
         auto arena = m_arena.lock();
         if (!arena) return GraphicsFrameError::Disconnected;
         return arena->admitExternal(m_producerId, allocation);
+    }
+
+    /**
+     * Import classification. A Published backing already in this domain is Admitted (in a Shared context only
+     * a shareable mapping-backed block is). A backing of another domain is Materialized. An unclaimed
+     * LocalHeap, Adopted or Borrowed backing is Rebind: once Published it is immutable (no write region can
+     * be granted again) and its lifetime is its own reference count; a Shared context cannot share such a
+     * block, so it Materializes it. Writable backings and any other origin are Invalid.
+     */
+    GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept override
+    {
+        using Action = GraphicsImportAction;
+        using Reason = GraphicsMaterializeReason;
+        if (allocation.state() != GraphicsAllocationState::Published) return {Action::Invalid, Reason::None};
+        const bool shareable = dynamic_cast<const GraphicsSharedAllocation*>(&allocation) != nullptr;
+        const std::uint64_t domain = allocation.domainId();
+        if (domain == m_domainId)
+        {
+            if (m_kind == ManagedBackingKind::Shared && !shareable) return {Action::Materialize, Reason::NotShareable};
+            return {Action::Admitted, Reason::None};
+        }
+        if (domain != 0U) return {Action::Materialize, Reason::ForeignDomain};
+        const GraphicsAllocationOrigin origin = allocation.origin();
+        if (allocation.base() == nullptr || allocation.capacity() == 0U
+            || (origin != GraphicsAllocationOrigin::LocalHeap && origin != GraphicsAllocationOrigin::Adopted
+                && origin != GraphicsAllocationOrigin::Borrowed))
+        {
+            return {Action::Invalid, Reason::None};
+        }
+        if (m_kind == ManagedBackingKind::Shared) return {Action::Materialize, Reason::NotShareable};
+        return {Action::Rebind, Reason::None};
+    }
+
+    GraphicsResult<std::size_t> rebindExternal(
+        const GraphicsAllocationRef* const* const allocations, const std::size_t count) noexcept override
+    {
+        auto arena = m_arena.lock();
+        if (!arena) return GraphicsFrameError::Disconnected;
+        return arena->rebindExternal(m_producerId, allocations, count);
+    }
+
+    bool isConnected() const noexcept override
+    {
+        const auto arena = m_arena.lock();
+        return arena && arena->isProducerActive(m_producerId);
+    }
+
+    [[nodiscard]] static bool claimAdmission(const GraphicsAllocationRef& allocation) noexcept
+    {
+        return tryClaimAdmission(allocation, &gPendingAdmissionMarker);
+    }
+    static void completeClaim(const GraphicsAllocationRef& allocation,
+                              ManagedExternalAdmission* const admission) noexcept
+    {
+        completeAdmissionClaim(allocation, &gPendingAdmissionMarker, admission);
+    }
+    static void abandonClaim(const GraphicsAllocationRef& allocation) noexcept
+    {
+        abandonAdmissionClaim(allocation, &gPendingAdmissionMarker);
     }
 
     bool isManaged() const noexcept override { return true; }
@@ -1319,6 +1391,138 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     return result;
 }
 
+GraphicsResult<std::size_t> ManagedArena::rebindExternal(
+    const std::uint64_t producerId, const GraphicsAllocationRef* const* const allocations,
+    const std::size_t count) noexcept
+{
+    if (count > kGraphicsImportMaxBackings || (count != 0U && allocations == nullptr))
+        return GraphicsFrameError::Capacity;
+
+    struct Pending
+    {
+        const GraphicsAllocationRef* allocation = nullptr;
+        ManagedExternalAdmission* admission = nullptr;
+        GraphicsAllocationOrigin chargeOrigin = GraphicsAllocationOrigin::Adopted;
+        std::size_t bytes = 0;
+        std::size_t mappedBytes = 0;
+        std::size_t mappedRegions = 0;
+    };
+    std::array<Pending, kGraphicsImportMaxBackings> pending;
+    std::size_t pendingCount = 0;
+
+    ManagedArenaBlock* toFreeHead = nullptr;
+    GraphicsResult<std::size_t> result(GraphicsFrameError::Disconnected);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_shuttingDown) return GraphicsFrameError::Disconnected;
+        const auto producerIt = m_producers.find(producerId);
+        if (producerIt == m_producers.end() || !producerIt->second.active)
+            return GraphicsFrameError::Disconnected;
+
+        const std::size_t maxValue = (std::numeric_limits<std::size_t>::max)();
+        std::size_t total = 0;
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            const GraphicsAllocationRef& allocation = *allocations[index];
+            if (!allocation || !allocation->base() || allocation->capacity() == 0U
+                || allocation->state() != GraphicsAllocationState::Published)
+            {
+                return GraphicsFrameError::InvalidInput;
+            }
+            const GraphicsAllocationOrigin origin = allocation->origin();
+            if (origin != GraphicsAllocationOrigin::LocalHeap && origin != GraphicsAllocationOrigin::Adopted
+                && origin != GraphicsAllocationOrigin::Borrowed)
+            {
+                return GraphicsFrameError::InvalidInput;
+            }
+            const std::uint64_t existingDomain = allocation->domainId();
+            if (existingDomain == m_domainId) continue;
+            // The caller classified this backing as unclaimed; another domain claiming it since is a
+            // concurrent import of one backing into two engines, which the loser refuses.
+            if (existingDomain != 0U) return GraphicsFrameError::InvalidInput;
+
+            const std::size_t bytes = allocation->capacity();
+            if (bytes > maxValue - total) return GraphicsFrameError::Capacity;
+            total += bytes;
+            const auto* sharedExt = dynamic_cast<const GraphicsSharedAllocation*>(allocation.get());
+            Pending& entry = pending[pendingCount++];
+            entry.allocation = &allocation;
+            // A Local heap block becomes owned by the frames that reference it, like an adopted vector.
+            entry.chargeOrigin = origin == GraphicsAllocationOrigin::Borrowed ? GraphicsAllocationOrigin::Borrowed
+                                                                              : GraphicsAllocationOrigin::Adopted;
+            entry.bytes = bytes;
+            entry.mappedBytes = sharedExt != nullptr ? sharedExt->mappedBytes() : 0U;
+            entry.mappedRegions = sharedExt != nullptr ? 1U : 0U;
+        }
+        if (pendingCount == 0U) return std::size_t{0};
+
+        ProducerRecord& producer = producerIt->second;
+        const bool fits = ensureCapacityLocked(producer, total, toFreeHead);
+        for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
+        {
+            queueBrokerFreeLocked(evicted);
+        }
+        if (!fits)
+        {
+            result = GraphicsFrameError::Capacity;
+        }
+        else
+        {
+            bool created = true;
+            for (std::size_t index = 0; index < pendingCount && created; ++index)
+            {
+                Pending& entry = pending[index];
+                entry.admission = shouldForceAllocationFailure()
+                    ? nullptr
+                    : ManagedExternalAdmission::create(
+                        m_domainId, weak_from_this(), producerId, entry.chargeOrigin, entry.bytes,
+                        entry.mappedBytes, entry.mappedRegions);
+                created = entry.admission != nullptr;
+            }
+            std::size_t claimed = 0;
+            if (created)
+            {
+                while (claimed < pendingCount && ManagedAllocator::claimAdmission(*pending[claimed].allocation))
+                {
+                    ++claimed;
+                }
+            }
+            if (created && claimed == pendingCount)
+            {
+                for (std::size_t index = 0; index < pendingCount; ++index)
+                {
+                    const Pending& entry = pending[index];
+                    ManagedAllocator::completeClaim(*entry.allocation, entry.admission);
+                    addExternalChargeLocked(
+                        producer, entry.chargeOrigin, entry.bytes, entry.mappedBytes, entry.mappedRegions);
+                }
+                result = total;
+            }
+            else
+            {
+                for (std::size_t index = 0; index < claimed; ++index)
+                    ManagedAllocator::abandonClaim(*pending[index].allocation);
+                for (std::size_t index = 0; index < pendingCount; ++index)
+                {
+                    if (pending[index].admission != nullptr) pending[index].admission->destroySelf();
+                }
+                result = created ? GraphicsFrameError::InvalidInput : GraphicsFrameError::Allocation;
+            }
+        }
+    }
+
+    dispatchAndDestroyFreeChain(toFreeHead);
+    return result;
+}
+
+void ManagedArena::recordImport(const std::uint64_t producerId, const GraphicsImportCounters& counters) noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_globalImports += counters;
+    const auto it = m_producers.find(producerId);
+    if (it != m_producers.end()) it->second.imports += counters;
+}
+
 void ManagedArena::markPublished(ManagedArenaBlock* const allocation) noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1528,6 +1732,7 @@ GraphicsEngineStats ManagedArena::stats() const
     out.grantedCredits = m_globalGrantedCredits;
     out.activeProducers = m_activeProducers;
     out.attachedViewers = m_viewers.size();
+    out.imports = m_globalImports;
     out.producers.reserve(m_producers.size());
     for (const auto& [id, producer] : m_producers)
     {
@@ -1547,6 +1752,7 @@ GraphicsEngineStats ManagedArena::stats() const
         pStats.mappedIdleBytes = producer.mappedIdleBytes;
         pStats.mappedRegions = producer.mappedRegions;
         pStats.grantedCredits = producer.grantedCredits;
+        pStats.imports = producer.imports;
         out.producers.push_back(std::move(pStats));
     }
     std::sort(out.producers.begin(), out.producers.end(),
@@ -2271,6 +2477,19 @@ bool GraphicsProducer::isActive() const noexcept
     if (m_id == 0U) return false;
     auto arena = m_arena.lock();
     return arena && arena->isProducerActive(m_id);
+}
+
+GraphicsResult<GraphicsFrame> GraphicsProducer::importFrame(
+    const GraphicsFrame& frame, const GraphicsImportOptions& options, GraphicsImportReport* const report)
+{
+    GraphicsImportReport local;
+    GraphicsImportReport& outcome = report != nullptr ? *report : local;
+    auto result = importGraphicsFrame(m_context, frame, options, &outcome);
+    if (result)
+    {
+        if (const auto arena = m_arena.lock()) arena->recordImport(m_id, outcome);
+    }
+    return result;
 }
 
 void GraphicsProducer::unregister() noexcept

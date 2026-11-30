@@ -10,6 +10,7 @@
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -1593,6 +1595,697 @@ void mixedHeapAndSharedRealizationsInSameArena()
            == GraphicsFrameError::Disconnected);
 }
 
+
+// ---- Frame-level import (GraphicsProducer::importFrame) -------------------------------------------------
+
+struct ImportExternalStorage
+{
+    alignas(64) std::byte data[192]{};
+};
+
+/** One 256-byte block aliased by a range (zValues at 0, validMask at 128) and an image (pixels at 128). */
+GraphicsFrame buildAliasedFrame(GraphicsFrameContext& context, const std::uint8_t seed)
+{
+    GraphicsFrameBuilder builder(context);
+    auto region = builder.reserve<std::uint8_t>(256U, 64U).value();
+    for (std::size_t index = 0; index < 256U; ++index) region[index] = static_cast<std::uint8_t>(seed + index);
+    for (std::size_t index = 0; index < 16U; ++index)
+    {
+        const float value = 1.5F + static_cast<float>(index);
+        std::memcpy(region.data() + index * sizeof(float), &value, sizeof(float));
+    }
+    const GraphicsSpan<std::uint8_t> block = builder.seal(std::move(region));
+    RangeFrame range;
+    range.width = 4;
+    range.height = 4;
+    range.zValues = GraphicsFrameBuilder::slice<float>(block, 0U, 16U).value();
+    range.validMask = GraphicsFrameBuilder::slice<std::uint8_t>(block, 128U, 16U).value();
+    GraphicsImage image;
+    image.pixels = GraphicsFrameBuilder::slice<std::uint8_t>(block, 128U, 16U).value();
+    image.width = 4;
+    image.height = 4;
+    image.stride = 4;
+    image.bitsPerPixel = 8;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    builder.addRange("range", std::move(range));
+    builder.addImage("image", std::move(image));
+    return std::move(builder).publish().value();
+}
+
+struct DomainCheck
+{
+    std::uint64_t domain;
+    bool ok = true;
+    template <typename T>
+    void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+    {
+        if (!span.empty() && span.allocation()->domainId() != domain) ok = false;
+    }
+};
+
+struct DomainPresence
+{
+    std::uint64_t domain;
+    bool found = false;
+    template <typename T>
+    void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+    {
+        if (!span.empty() && span.allocation()->domainId() == domain) found = true;
+    }
+};
+
+[[nodiscard]] bool anyBackingInDomain(const GraphicsFrame& frame, const std::uint64_t domainId)
+{
+    DomainPresence presence{domainId};
+    graphics_frame_detail::forEachSpan(frame, presence);
+    return presence.found;
+}
+
+[[nodiscard]] bool allBackingsInDomain(const GraphicsFrame& frame, const std::uint64_t domainId)
+{
+    DomainCheck check{domainId};
+    graphics_frame_detail::forEachSpan(frame, check);
+    return check.ok;
+}
+
+void importFrameRebindsWithoutCopyAndChargesOnce()
+{
+    GraphicsEngine engine({8192U});
+    auto producer = engine.registerProducer({"import", 0U, 8192U}).value();
+    const std::uint64_t domain = producer.context().domainId();
+
+    // 1. Aliased Local heap block: re-bound in place, same handle, no copy, 256 bytes charged once.
+    const GraphicsFrame heapFrame = buildAliasedFrame(GraphicsFrameContext::local(), 3U);
+    const GraphicsAllocation* const heapAllocation = heapFrame.images()[0].payload.pixels.allocation().get();
+    assert(heapAllocation->origin() == GraphicsAllocationOrigin::LocalHeap && heapAllocation->domainId() == 0U);
+    assert(heapFrame.ranges()[0].payload.zValues.allocation() == heapFrame.images()[0].payload.pixels.allocation());
+
+    GraphicsImportReport report;
+    auto imported = producer.importFrame(heapFrame, {}, &report);
+    assert(imported);
+    const GraphicsFrame heapImported = std::move(imported).value();
+    assert(report.sameFrame && report.frames == 1U);
+    assert(report.reboundBackings == 1U && report.reboundBytes == 256U);
+    assert(report.materializedBackings == 0U && report.copyBytes == 0U);
+    assert(heapImported.images().data() == heapFrame.images().data());
+    assert(heapImported.images()[0].payload.pixels.data() == heapFrame.images()[0].payload.pixels.data());
+    assert(heapImported.ranges()[0].payload.zValues.allocation() == heapImported.images()[0].payload.pixels.allocation());
+    assert(allBackingsInDomain(heapImported, domain));
+    {
+        const GraphicsEngineStats stats = engine.stats();
+        assert(stats.adoptedBytes == 256U && stats.borrowedBytes == 0U && stats.managedBytes == 256U);
+        assert(stats.imports.frames == 1U && stats.imports.reboundBackings == 1U && stats.imports.reboundBytes == 256U);
+        assert(stats.imports.materializedBackings == 0U && stats.imports.copyBytes == 0U);
+        assert(stats.producers[0].imports.reboundBytes == 256U);
+        const auto accounting = GraphicsFrameAccounting::measure(heapImported);
+        assert(accounting.valid && accounting.allocations == 1U && accounting.backingBytes == 256U);
+    }
+
+    // A second import is the already-admitted path: same handle, nothing re-charged.
+    imported = producer.importFrame(heapImported, {}, &report);
+    assert(imported && report.sameFrame && report.reboundBackings == 0U && report.reboundBytes == 0U);
+    assert(report.materializedBackings == 0U && report.copyBytes == 0U);
+    assert(engine.stats().managedBytes == 256U && engine.stats().imports.frames == 2U);
+
+    // 2. Adopted vector, an external backing shared by two resources, and an owner borrow: three
+    //    backings re-bound with no byte touched; capacity (including the whole 192-byte block) counted once.
+    std::vector<float> samples(16U, 7.0F);
+    const float* const samplesData = samples.data();
+    const std::size_t adoptedBytes = samples.capacity() * sizeof(float);
+    auto storage = std::make_shared<ImportExternalStorage>();
+    const std::weak_ptr<ImportExternalStorage> storageWatch = storage;
+    std::fill(reinterpret_cast<std::uint8_t*>(storage->data), reinterpret_cast<std::uint8_t*>(storage->data) + 192U,
+              std::uint8_t{5});
+    GraphicsExternalBacking backing = makeGraphicsExternalBacking(storage, storage->data, 192U, 64U).value();
+    storage.reset();
+    auto borrowOwner = std::make_shared<std::vector<std::uint8_t>>(16U, std::uint8_t{6});
+    const std::weak_ptr<std::vector<std::uint8_t>> borrowWatch = borrowOwner;
+
+    GraphicsFrame mixed;
+    {
+        GraphicsFrameBuilder builder;
+        RangeFrame range;
+        range.width = 4;
+        range.height = 4;
+        range.zValues = builder.adopt(std::move(samples)).value();
+        range.validMask = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();
+        builder.addRange("range", std::move(range));
+        GraphicsImage tokenImage;
+        tokenImage.pixels = builder.borrow<std::uint8_t>(backing, 64U, 16U).value();
+        tokenImage.width = 4;
+        tokenImage.height = 4;
+        tokenImage.stride = 4;
+        tokenImage.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("token-image", std::move(tokenImage));
+        GraphicsImage ownerImage;
+        ownerImage.pixels =
+            builder.borrow<std::uint8_t>(borrowOwner, borrowOwner->data(), 16U, GraphicsBorrow::Immutable).value();
+        ownerImage.width = 4;
+        ownerImage.height = 4;
+        ownerImage.stride = 4;
+        ownerImage.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("owner-image", std::move(ownerImage));
+        mixed = std::move(builder).publish().value();
+    }
+    borrowOwner.reset();
+    assert(!allBackingsInDomain(mixed, domain));
+    const std::size_t before = engine.stats().managedBytes;
+    auto mixedImported = producer.importFrame(mixed, {}, &report);
+    assert(mixedImported);
+    GraphicsFrame mixedFrame = std::move(mixedImported).value();
+    assert(report.sameFrame && report.reboundBackings == 3U && report.reboundBytes == adoptedBytes + 192U + 16U);
+    assert(report.materializedBackings == 0U && report.copyBytes == 0U);
+    assert(mixedFrame.ranges()[0].payload.zValues.data() == samplesData);
+    assert(mixedFrame.ranges()[0].payload.validMask.allocation() == mixedFrame.images()[0].payload.pixels.allocation());
+    assert(allBackingsInDomain(mixedFrame, domain));
+    {
+        const GraphicsEngineStats stats = engine.stats();
+        assert(stats.adoptedBytes == 256U + adoptedBytes);
+        assert(stats.borrowedBytes == 192U + 16U);
+        assert(stats.managedBytes == before + adoptedBytes + 192U + 16U);
+        assert(stats.imports.reboundBackings == 4U && stats.imports.copyBytes == 0U);
+        assert(stats.imports.materializedBackings == 0U);
+    }
+    // The second resource that aliases the same backing never re-charges: importing the frame again is free.
+    imported = producer.importFrame(mixedFrame, {}, &report);
+    assert(imported && report.sameFrame && report.reboundBytes == 0U && engine.stats().managedBytes == before + adoptedBytes + 192U + 16U);
+
+    // Releasing every holder returns the charges and releases the lifetime owners.
+    mixed = {};
+    backing = {};
+    imported = GraphicsFrameError::None;
+    assert(!storageWatch.expired() && !borrowWatch.expired());
+    mixedImported = GraphicsFrameError::None;
+    mixedFrame = {};
+    assert(storageWatch.expired() && borrowWatch.expired());
+    assert(engine.stats().adoptedBytes == 256U && engine.stats().borrowedBytes == 0U);
+}
+
+void importFrameMaterializesForOwnershipAndShareability()
+{
+    // 1. ForeignDomain: a frame admitted by engine A is copied into engine B, once per unique extent.
+    {
+        GraphicsEngine engineA({4096U});
+        GraphicsEngine engineB({4096U});
+        auto producerA = engineA.registerProducer({"a", 0U, 4096U}).value();
+        auto producerB = engineB.registerProducer({"b", 0U, 4096U}).value();
+        GraphicsFrame frameA = buildAliasedFrame(producerA.context(), 9U);
+        assert(engineA.stats().managedBytes == 256U);
+
+        GraphicsImportReport report;
+        auto imported = producerB.importFrame(frameA, {}, &report);
+        assert(imported);
+        const GraphicsFrame frameB = std::move(imported).value();
+        // The referenced extent is [0, 144): zValues at 0..64, mask and pixels at 128..144 (one copy).
+        assert(!report.sameFrame && report.frames == 1U);
+        assert(report.reboundBackings == 0U && report.reboundBytes == 0U);
+        assert(report.materializedBackings == 1U && report.copyBytes == 144U);
+        assert(report.materializedFor(GraphicsMaterializeReason::ForeignDomain) == 1U);
+        assert(report.materializedFor(GraphicsMaterializeReason::NotShareable) == 0U);
+        assert(allBackingsInDomain(frameB, producerB.context().domainId()));
+        assert(frameB.ranges()[0].payload.zValues.allocation() != frameA.ranges()[0].payload.zValues.allocation());
+        assert(frameB.ranges()[0].payload.zValues.allocation() == frameB.images()[0].payload.pixels.allocation());
+        assert(frameB.ranges()[0].payload.validMask.data() == frameB.images()[0].payload.pixels.data());
+        const auto* zA = reinterpret_cast<const std::byte*>(frameA.ranges()[0].payload.zValues.data());
+        const auto* maskA = reinterpret_cast<const std::byte*>(frameA.ranges()[0].payload.validMask.data());
+        const auto* zB = reinterpret_cast<const std::byte*>(frameB.ranges()[0].payload.zValues.data());
+        const auto* maskB = reinterpret_cast<const std::byte*>(frameB.ranges()[0].payload.validMask.data());
+        assert(maskB - zB == maskA - zA && maskB - zB == 128);
+        assert(std::memcmp(zA, zB, 64U) == 0 && std::memcmp(maskA, maskB, 16U) == 0);
+        assert(frameB.ranges()[0].payload.zValues.allocation()->capacity() == 144U);
+        assert(engineA.stats().managedBytes == 256U);
+        const GraphicsEngineStats statsB = engineB.stats();
+        assert(statsB.publishedBytes == 144U && statsB.managedBytes == 144U);
+        assert(statsB.imports.materializedBackings == 1U && statsB.imports.copyBytes == 144U);
+        assert(statsB.imports.materializedByReason[static_cast<std::size_t>(GraphicsMaterializeReason::ForeignDomain)] == 1U);
+
+        // The copy is independent of A: releasing A's frame does not touch B.
+        frameA = {};
+        assert(engineA.stats().publishedBytes == 0U && engineA.stats().managedBytes == engineA.stats().idleBytes);
+        assert(frameB.ranges()[0].payload.zValues[0] == 1.5F && frameB.ranges()[0].payload.zValues[15] == 16.5F);
+        assert(frameB.ranges()[0].payload.validMask[0] == static_cast<std::uint8_t>(9U + 128U));
+        assert(engineB.stats().managedBytes == 144U);
+
+        // An external backing admitted by A is foreign to B as well, and is copied by its referenced extent.
+        auto storage = std::make_shared<ImportExternalStorage>();
+        std::fill(reinterpret_cast<std::uint8_t*>(storage->data), reinterpret_cast<std::uint8_t*>(storage->data) + 192U,
+                  std::uint8_t{11});
+        GraphicsExternalBacking backing = makeGraphicsExternalBacking(storage, storage->data, 192U, 64U).value();
+        storage.reset();
+        GraphicsFrame externalA;
+        {
+            GraphicsFrameBuilder builder(producerA.context());
+            GraphicsImage image;
+            image.pixels = builder.borrow<std::uint8_t>(backing, 64U, 16U).value();
+            image.width = 4;
+            image.height = 4;
+            image.stride = 4;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            builder.addImage("ext", std::move(image));
+            externalA = std::move(builder).publish().value();
+        }
+        assert(engineA.stats().borrowedBytes == 192U);
+        auto externalImported = producerB.importFrame(externalA, {}, &report);
+        assert(externalImported && report.materializedBackings == 1U && report.copyBytes == 16U);
+        assert(report.materializedFor(GraphicsMaterializeReason::ForeignDomain) == 1U);
+        assert(engineB.stats().borrowedBytes == 0U && engineA.stats().borrowedBytes == 192U);
+        assert(externalImported.value().images()[0].payload.pixels[0] == 11U);
+    }
+
+    // 2. DetachRequested: the caller does not accept a retained Borrowed backing; Adopted still re-binds.
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"detach", 0U, 4096U}).value();
+        std::vector<float> samples(16U, 4.0F);
+        const float* const samplesData = samples.data();
+        const std::size_t adoptedBytes = samples.capacity() * sizeof(float);
+        auto owner = std::make_shared<std::vector<std::uint8_t>>(16U, std::uint8_t{21});
+        const std::weak_ptr<std::vector<std::uint8_t>> ownerWatch = owner;
+        GraphicsFrame frame;
+        {
+            GraphicsFrameBuilder builder;
+            RangeFrame range;
+            range.width = 4;
+            range.height = 4;
+            range.zValues = builder.adopt(std::move(samples)).value();
+            range.validMask =
+                builder.borrow<std::uint8_t>(owner, owner->data(), 16U, GraphicsBorrow::Immutable).value();
+            builder.addRange("range", std::move(range));
+            frame = std::move(builder).publish().value();
+        }
+        owner.reset();
+
+        GraphicsImportOptions options;
+        options.detachBorrowed = true;
+        GraphicsImportReport report;
+        auto imported = producer.importFrame(frame, options, &report);
+        assert(imported);
+        const GraphicsFrame detached = std::move(imported).value();
+        assert(!report.sameFrame);
+        assert(report.reboundBackings == 1U && report.reboundBytes == adoptedBytes);
+        assert(report.materializedBackings == 1U && report.copyBytes == 16U);
+        assert(report.materializedFor(GraphicsMaterializeReason::DetachRequested) == 1U);
+        assert(detached.ranges()[0].payload.zValues.data() == samplesData);
+        assert(detached.ranges()[0].payload.validMask.allocation() != frame.ranges()[0].payload.validMask.allocation());
+        assert(detached.ranges()[0].payload.validMask[0] == 21U);
+        assert(allBackingsInDomain(detached, producer.context().domainId()));
+        const GraphicsEngineStats stats = engine.stats();
+        assert(stats.adoptedBytes == adoptedBytes && stats.borrowedBytes == 0U && stats.publishedBytes == 16U);
+        // The detached copy no longer pins the borrowed owner: dropping the original frame releases it.
+        assert(!ownerWatch.expired());
+        frame = {};
+        assert(ownerWatch.expired());
+        assert(detached.ranges()[0].payload.validMask[15] == 21U);
+    }
+
+    // 3. NotShareable: a Shared context needs mapping-backed storage, so a heap or Local backing is copied.
+    {
+        GraphicsEngine engine({1U << 20U});
+        auto producer = engine.registerProducer({"shared", 0U, 1U << 20U}).value();
+        GraphicsFrameContext sharedContext = graphics_backend_detail::SharedArenaAccess::createSharedContext(producer);
+        const GraphicsFrame localFrame = buildAliasedFrame(GraphicsFrameContext::local(), 17U);
+        GraphicsImportReport report;
+        auto imported = importGraphicsFrame(sharedContext, localFrame, {}, &report);
+        assert(imported);
+        const GraphicsFrame sharedFrame = std::move(imported).value();
+        assert(report.reboundBackings == 0U && report.materializedBackings == 1U && report.copyBytes == 144U);
+        assert(report.materializedFor(GraphicsMaterializeReason::NotShareable) == 1U);
+        const auto* sharedAllocation = dynamic_cast<const GraphicsSharedAllocation*>(
+            sharedFrame.images()[0].payload.pixels.allocation().get());
+        assert(sharedAllocation != nullptr);
+        assert(engine.stats().mappedRegions == 1U);
+        // A heap block of the same engine is not shareable either; a shared frame is already admitted.
+        const GraphicsFrame heapFrame = buildAliasedFrame(producer.context(), 23U);
+        imported = importGraphicsFrame(sharedContext, heapFrame, {}, &report);
+        assert(imported && report.materializedFor(GraphicsMaterializeReason::NotShareable) == 1U);
+        imported = importGraphicsFrame(sharedContext, sharedFrame, {}, &report);
+        assert(imported && report.sameFrame && report.materializedBackings == 0U && report.reboundBackings == 0U);
+        // The producer's own heap context re-binds a Local frame but would take the shared frame as admitted.
+        imported = producer.importFrame(sharedFrame, {}, &report);
+        assert(imported && report.sameFrame && report.materializedBackings == 0U);
+    }
+}
+
+void importFrameRefusalsAreTypedAndLeaveNothingCharged()
+{
+    const auto assertNothingAdmitted = [](const GraphicsFrame& frame) { assert(allBackingsInDomain(frame, 0U)); };
+    const auto assertNothingCharged = [](GraphicsEngine& engine) {
+        const GraphicsEngineStats stats = engine.stats();
+        assert(stats.adoptedBytes == 0U && stats.borrowedBytes == 0U && stats.writableBytes == 0U);
+        assert(stats.publishedBytes == 0U && stats.managedBytes == stats.idleBytes);
+        assert(stats.imports.frames == 0U);
+    };
+
+    // Capacity: the second of two backings does not fit, and the first is not left admitted.
+    {
+        GraphicsEngine engine({300U});
+        auto producer = engine.registerProducer({"cap", 0U, 300U}).value();
+        const GraphicsFrame frame = buildAliasedFrame(GraphicsFrameContext::local(), 1U);
+        GraphicsFrame twoBackings;
+        {
+            GraphicsFrameBuilder builder;
+            builder.revise(frame);
+            builder.addImage("second", makeMonoImage(builder, 16, 8, 2U)); // 128 more bytes: 384 > 300
+            twoBackings = std::move(builder).publish().value();
+        }
+        GraphicsImportReport report;
+        report.reboundBytes = 99U;
+        assert(producer.importFrame(twoBackings, {}, &report).error() == GraphicsFrameError::Capacity);
+        assert(report.reboundBytes == 0U && report.frames == 0U);
+        assertNothingAdmitted(twoBackings);
+        assertNothingCharged(engine);
+        // Materialization capacity: a foreign frame larger than the producer budget is refused cleanly.
+        GraphicsEngine foreign({4096U});
+        auto foreignProducer = foreign.registerProducer({"f", 0U, 4096U}).value();
+        const GraphicsFrame foreignFrame = buildAliasedFrame(foreignProducer.context(), 4U);
+        GraphicsEngine tinyEngine({100U});
+        auto tinyProducer = tinyEngine.registerProducer({"s", 0U, 100U}).value();
+        assert(tinyProducer.importFrame(foreignFrame).error() == GraphicsFrameError::Capacity);
+        assertNothingCharged(tinyEngine);
+        assert(foreign.stats().managedBytes == 256U);
+    }
+
+    // Allocation: a refused admission record or storage grant, with every rebind candidate left unadmitted.
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"alloc", 0U, 4096U}).value();
+        const GraphicsFrame localFrame = buildAliasedFrame(GraphicsFrameContext::local(), 5U);
+        {
+            graphics_backend_testing::ScopedAllocationFailure failAlloc;
+            assert(producer.importFrame(localFrame).error() == GraphicsFrameError::Allocation);
+        }
+        assertNothingAdmitted(localFrame);
+        assertNothingCharged(engine);
+
+        GraphicsEngine foreign({4096U});
+        auto foreignProducer = foreign.registerProducer({"f", 0U, 4096U}).value();
+        const GraphicsFrame foreignFrame = buildAliasedFrame(foreignProducer.context(), 6U);
+        // A mixed frame: the Local image would be re-bound, the foreign range copied; the copy fails first
+        // and the re-bind that would have succeeded is never committed.
+        GraphicsFrame mixed;
+        {
+            GraphicsFrameBuilder builder;
+            builder.revise(foreignFrame);
+            builder.addImage("local-img", makeMonoImage(builder, 4, 4, 8U));
+            mixed = std::move(builder).publish().value();
+        }
+        const GraphicsAllocation* const localBacking = mixed.images().back().payload.pixels.allocation().get();
+        assert(localBacking->domainId() == 0U);
+        {
+            graphics_backend_testing::ScopedAllocationFailure failAlloc;
+            assert(producer.importFrame(mixed).error() == GraphicsFrameError::Allocation);
+        }
+        assert(localBacking->domainId() == 0U);
+        assertNothingCharged(engine);
+    }
+
+    // Capacity at the commit: the copy fits, the re-bind does not, and the finished copy is released again.
+    {
+        GraphicsEngine foreign({4096U});
+        auto foreignProducer = foreign.registerProducer({"f", 0U, 4096U}).value();
+        const GraphicsFrame foreignFrame = buildAliasedFrame(foreignProducer.context(), 4U);
+        GraphicsFrame mixed;
+        {
+            GraphicsFrameBuilder builder;
+            builder.revise(foreignFrame);
+            builder.addImage("local-img", makeMonoImage(builder, 16, 8, 8U)); // 128 bytes to re-bind
+            mixed = std::move(builder).publish().value();
+        }
+        const GraphicsAllocation* const localBacking = mixed.images().back().payload.pixels.allocation().get();
+        GraphicsEngine tight({200U});
+        auto tightProducer = tight.registerProducer({"t", 0U, 200U}).value();
+        GraphicsImportReport report;
+        assert(tightProducer.importFrame(mixed, {}, &report).error() == GraphicsFrameError::Capacity);
+        assert(report.frames == 0U && report.materializedBackings == 0U && report.copyBytes == 0U);
+        assert(localBacking->domainId() == 0U);
+        assertNothingCharged(tight);
+        // The same frame imports once the budget holds both: 144 copied bytes plus 128 re-bound bytes.
+        GraphicsEngine roomy({512U});
+        auto roomyProducer = roomy.registerProducer({"r", 0U, 512U}).value();
+        auto imported = roomyProducer.importFrame(mixed, {}, &report);
+        assert(imported && !report.sameFrame && report.reboundBytes == 128U && report.copyBytes == 144U);
+        assert(roomy.stats().managedBytes == 272U && roomy.stats().adoptedBytes == 128U);
+    }
+
+    // Too many distinct backings for the stack table: refused before anything is acquired.
+    {
+        GraphicsEngine engine({1U << 20U});
+        auto producer = engine.registerProducer({"many", 0U, 1U << 20U}).value();
+        GraphicsFrame many;
+        {
+            GraphicsFrameBuilder builder;
+            for (std::size_t index = 0; index <= kGraphicsImportMaxBackings; ++index)
+            {
+                builder.addImage("image-" + std::to_string(index), makeMonoImage(builder, 1, 1, 1U));
+            }
+            many = std::move(builder).publish().value();
+        }
+        assert(producer.importFrame(many).error() == GraphicsFrameError::Capacity);
+        assertNothingAdmitted(many);
+        assertNothingCharged(engine);
+    }
+
+    // InvalidInput: an empty handle, and an all-or-nothing re-bind set that includes a foreign claim.
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"invalid", 0U, 4096U}).value();
+        assert(producer.importFrame(GraphicsFrame{}).error() == GraphicsFrameError::InvalidInput);
+        GraphicsEngine other({4096U});
+        auto otherProducer = other.registerProducer({"other", 0U, 4096U}).value();
+        const GraphicsFrame localFrame = buildAliasedFrame(GraphicsFrameContext::local(), 7U);
+        auto storage = std::make_shared<ImportExternalStorage>();
+        GraphicsExternalBacking backing = makeGraphicsExternalBacking(storage, storage->data, 192U, 64U).value();
+        GraphicsFrame claimedByOther;
+        {
+            GraphicsFrameBuilder builder(otherProducer.context());
+            GraphicsImage image;
+            image.pixels = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();
+            image.width = 4;
+            image.height = 4;
+            image.stride = 4;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            builder.addImage("claimed", std::move(image));
+            claimedByOther = std::move(builder).publish().value();
+        }
+        const GraphicsAllocationRef localRef = localFrame.images()[0].payload.pixels.allocation();
+        const GraphicsAllocationRef foreignRef = claimedByOther.images()[0].payload.pixels.allocation();
+        const std::array<const GraphicsAllocationRef*, 2> set{&localRef, &foreignRef};
+        assert(producer.context().rebindExternal(set.data(), set.size()).error() == GraphicsFrameError::InvalidInput);
+        assert(localRef->domainId() == 0U && foreignRef->domainId() == otherProducer.context().domainId());
+        assertNothingCharged(engine);
+        const std::array<const GraphicsAllocationRef*, 1> one{&localRef};
+        assert(producer.context().rebindExternal(one.data(), one.size()).value() == 256U);
+        assert(localRef->domainId() == producer.context().domainId());
+    }
+
+    // Disconnected: a moved-from producer, a shut-down engine (even for an already-admitted frame), and a
+    // context whose producer was unregistered. None of them falls back to an unmanaged frame.
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"gone", 0U, 4096U}).value();
+        const GraphicsFrame admitted = buildAliasedFrame(producer.context(), 1U);
+        const GraphicsFrame localFrame = buildAliasedFrame(GraphicsFrameContext::local(), 2U);
+        GraphicsFrameContext contextCopy = producer.context();
+        GraphicsProducer movedTo(std::move(producer));
+        assert(producer.importFrame(localFrame).error() == GraphicsFrameError::Disconnected);
+        assertNothingAdmitted(localFrame);
+        movedTo = GraphicsProducer();
+        assert(importGraphicsFrame(contextCopy, localFrame).error() == GraphicsFrameError::Disconnected);
+        assert(importGraphicsFrame(contextCopy, admitted).error() == GraphicsFrameError::Disconnected);
+        assertNothingAdmitted(localFrame);
+    }
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"down", 0U, 4096U}).value();
+        const GraphicsFrame admitted = buildAliasedFrame(producer.context(), 1U);
+        const GraphicsFrame localFrame = buildAliasedFrame(GraphicsFrameContext::local(), 2U);
+        assert(producer.importFrame(admitted));
+        const std::size_t imports = engine.stats().imports.frames;
+        engine.beginShutdown();
+        assert(!producer.isActive());
+        assert(producer.importFrame(admitted).error() == GraphicsFrameError::Disconnected);
+        assert(producer.importFrame(localFrame).error() == GraphicsFrameError::Disconnected);
+        assertNothingAdmitted(localFrame);
+        assert(engine.stats().imports.frames == imports);
+    }
+}
+
+void importedFrameRetainedOutsideViewerSurvivesProducerAndEngineTeardown()
+{
+    const auto buildInputs = [](GraphicsProducer& foreignProducer, std::weak_ptr<ImportExternalStorage>& storageWatch,
+                                std::weak_ptr<std::vector<std::uint8_t>>& ownerWatch) {
+        std::vector<GraphicsFrame> inputs;
+        inputs.push_back(buildAliasedFrame(GraphicsFrameContext::local(), 31U));
+        inputs.push_back(buildAliasedFrame(foreignProducer.context(), 32U));
+        auto storage = std::make_shared<ImportExternalStorage>();
+        storageWatch = storage;
+        GraphicsExternalBacking backing = makeGraphicsExternalBacking(storage, storage->data, 192U, 64U).value();
+        storage.reset();
+        auto owner = std::make_shared<std::vector<std::uint8_t>>(16U, std::uint8_t{33});
+        ownerWatch = owner;
+        GraphicsFrameBuilder builder;
+        GraphicsImage tokenImage;
+        tokenImage.pixels = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();
+        tokenImage.width = 4;
+        tokenImage.height = 4;
+        tokenImage.stride = 4;
+        tokenImage.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("token", std::move(tokenImage));
+        GraphicsImage ownerImage;
+        ownerImage.pixels =
+            builder.borrow<std::uint8_t>(owner, owner->data(), 16U, GraphicsBorrow::Immutable).value();
+        ownerImage.width = 4;
+        ownerImage.height = 4;
+        ownerImage.stride = 4;
+        ownerImage.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("owner", std::move(ownerImage));
+        inputs.push_back(std::move(builder).publish().value());
+        return inputs;
+    };
+
+    for (const bool engineDiesFirst : {false, true})
+    {
+        GraphicsEngine foreignEngine({4096U});
+        auto foreignProducer = foreignEngine.registerProducer({"foreign", 0U, 4096U}).value();
+        std::weak_ptr<ImportExternalStorage> storageWatch;
+        std::weak_ptr<std::vector<std::uint8_t>> ownerWatch;
+        auto inputs = buildInputs(foreignProducer, storageWatch, ownerWatch);
+
+        auto engine = std::make_unique<GraphicsEngine>(GraphicsEngine::Config{4096U});
+        auto producer = std::make_unique<GraphicsProducer>(
+            engine->registerProducer({"retained", 0U, 4096U}).value());
+        GraphicsImportReport total;
+        std::vector<GraphicsFrame> retained;
+        for (const GraphicsFrame& input : inputs)
+        {
+            GraphicsImportReport report;
+            auto imported = producer->importFrame(input, {}, &report);
+            assert(imported);
+            retained.push_back(std::move(imported).value());
+            total += report;
+        }
+        // Local block (256) + Local block aliased by A's foreign frame copied (144) + token and owner borrows.
+        assert(total.reboundBackings == 3U && total.materializedBackings == 1U && total.copyBytes == 144U);
+        assert(total.materializedFor(GraphicsMaterializeReason::ForeignDomain) == 1U);
+        inputs.clear();
+        assert(!storageWatch.expired() && !ownerWatch.expired());
+        const std::size_t retainedBytes = engine->stats().managedBytes;
+        assert(retainedBytes == 256U + 144U + 192U + 16U);
+
+        // No viewer anywhere: the producer goes away and the retained frames keep their charge.
+        const GraphicsEngineStats before = engine->stats();
+        producer.reset();
+        assert(engine->stats().managedBytes == retainedBytes);
+        assert(engine->stats().activeProducers == 0U);
+        assert(before.adoptedBytes == 256U && before.borrowedBytes == 192U + 16U);
+
+        if (engineDiesFirst)
+        {
+            engine.reset();
+            // Retained frames stay readable after the engine is gone; the last release frees the owners.
+            assert(retained[0].images()[0].payload.pixels[0] == static_cast<std::uint8_t>(31U + 128U));
+            assert(retained[2].images()[0].payload.pixels[0] == 0U && retained[2].images()[1].payload.pixels[0] == 33U);
+            assert(!storageWatch.expired() && !ownerWatch.expired());
+            retained.clear();
+        }
+        else
+        {
+            while (retained.size() > 1U)
+            {
+                retained.pop_back();
+            }
+            assert(engine->stats().managedBytes < retainedBytes);
+            retained.clear();
+            const GraphicsEngineStats after = engine->stats();
+            assert(after.managedBytes == after.idleBytes);
+            assert(after.adoptedBytes == 0U && after.borrowedBytes == 0U && after.publishedBytes == 0U);
+            assert(after.writableBytes == 0U && after.producers.empty());
+            assert(after.imports.reboundBackings == 3U && after.imports.materializedBackings == 1U);
+        }
+        assert(storageWatch.expired() && ownerWatch.expired());
+    }
+}
+
+void importFrameConcurrentClaimsStayAllOrNothing()
+{
+    // Two engines import frames that share two Local backings in opposite orders, so claims can interleave.
+    // Whatever each import returns, a failed import leaves nothing admitted in its engine and nothing charged,
+    // and after every holder is gone both engines account zero.
+    GraphicsEngine engineA({8192U});
+    GraphicsEngine engineB({8192U});
+    auto producerA = engineA.registerProducer({"a", 0U, 8192U}).value();
+    auto producerB = engineB.registerProducer({"b", 0U, 8192U}).value();
+    const std::uint64_t domainA = producerA.context().domainId();
+    const std::uint64_t domainB = producerB.context().domainId();
+    std::size_t bothFailed = 0;
+    std::size_t oneWon = 0;
+    for (int round = 0; round < 300; ++round)
+    {
+        GraphicsFrame frameXY;
+        GraphicsFrame frameYX;
+        {
+            GraphicsFrameBuilder builder;
+            GraphicsImage x = makeMonoImage(builder, 8, 8, 1U);
+            GraphicsImage y = makeMonoImage(builder, 8, 8, 2U);
+            GraphicsFrameBuilder first;
+            first.addImage("x", x).addImage("y", y);
+            frameXY = std::move(first).publish().value();
+            GraphicsFrameBuilder second;
+            second.addImage("y", y).addImage("x", x);
+            frameYX = std::move(second).publish().value();
+        }
+        GraphicsResult<GraphicsFrame> resultA(GraphicsFrameError::None);
+        GraphicsResult<GraphicsFrame> resultB(GraphicsFrameError::None);
+        GraphicsImportReport reportA;
+        GraphicsImportReport reportB;
+        std::atomic<int> ready{0};
+        const auto sync = [&ready] {
+            ready.fetch_add(1);
+            while (ready.load() < 2) std::this_thread::yield();
+        };
+        std::thread threadB([&] {
+            sync();
+            resultB = producerB.importFrame(frameYX, {}, &reportB);
+        });
+        sync();
+        resultA = producerA.importFrame(frameXY, {}, &reportA);
+        threadB.join();
+
+        for (const bool isA : {true, false})
+        {
+            const GraphicsResult<GraphicsFrame>& result = isA ? resultA : resultB;
+            const GraphicsImportReport& report = isA ? reportA : reportB;
+            const std::uint64_t domain = isA ? domainA : domainB;
+            const GraphicsEngineStats stats = (isA ? engineA : engineB).stats();
+            if (result)
+            {
+                assert(allBackingsInDomain(result.value(), domain));
+                assert(report.reboundBackings + report.materializedBackings == 2U);
+            }
+            else
+            {
+                assert(result.error() == GraphicsFrameError::InvalidInput);
+                assert(stats.adoptedBytes == 0U && stats.borrowedBytes == 0U && stats.writableBytes == 0U);
+                assert(!anyBackingInDomain(frameXY, domain));
+            }
+        }
+        if (!resultA && !resultB) ++bothFailed;
+        else if (!resultA || !resultB) ++oneWon;
+        resultA = GraphicsFrameError::None;
+        resultB = GraphicsFrameError::None;
+        frameXY = {};
+        frameYX = {};
+        for (GraphicsEngine* engine : {&engineA, &engineB})
+        {
+            const GraphicsEngineStats stats = engine->stats();
+            assert(stats.adoptedBytes == 0U && stats.borrowedBytes == 0U && stats.publishedBytes == 0U);
+            assert(stats.writableBytes == 0U && stats.managedBytes == stats.idleBytes);
+        }
+    }
+    static_cast<void>(bothFailed);
+    static_cast<void>(oneWon);
+}
+
 } // namespace
 
 int main()
@@ -1617,5 +2310,10 @@ int main()
     mappedBudgetAccountingAndTrimming();
     shutdownWithRetainedSharedAndReadOnlyViews();
     mixedHeapAndSharedRealizationsInSameArena();
+    importFrameRebindsWithoutCopyAndChargesOnce();
+    importFrameMaterializesForOwnershipAndShareability();
+    importFrameRefusalsAreTypedAndLeaveNothingCharged();
+    importedFrameRetainedOutsideViewerSurvivesProducerAndEngineTeardown();
+    importFrameConcurrentClaimsStayAllOrNothing();
     return 0;
 }

@@ -11,6 +11,7 @@
 
 #include "GraphicsEngineBackendExport.h"
 #include "engine/GraphicsFrameContext.h"
+#include "engine/GraphicsFrameImport.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +53,8 @@ struct GraphicsProducerStats
     std::size_t mappedIdleBytes = 0;
     std::size_t mappedRegions = 0;
     std::size_t grantedCredits = 0;
+    /** Cumulative GraphicsProducer::importFrame() outcomes of this producer. */
+    GraphicsImportCounters imports;
 };
 
 struct GraphicsEngineStats
@@ -70,6 +73,8 @@ struct GraphicsEngineStats
     std::size_t grantedCredits = 0;
     std::size_t activeProducers = 0;
     std::size_t attachedViewers = 0;
+    /** Cumulative GraphicsProducer::importFrame() outcomes of every producer, including retired ones. */
+    GraphicsImportCounters imports;
     std::vector<GraphicsProducerStats> producers;
 };
 
@@ -99,6 +104,23 @@ public:
     [[nodiscard]] bool isActive() const noexcept;
     [[nodiscard]] GraphicsFrameContext& context() noexcept { return m_context; }
     [[nodiscard]] const GraphicsFrameContext& context() const noexcept { return m_context; }
+
+    /**
+     * The single frame-level import boundary: makes @p frame usable by this producer's engine domain and
+     * returns it. Every backing already admitted in the domain returns the same handle with no copy and no
+     * new charge. A Published, immutable Local or external backing is bound into the domain in place and
+     * charged once per block. A backing is copied into Managed storage only when ownership or shareability
+     * requires it, and each copy records its GraphicsMaterializeReason in @p report and in stats().
+     * Backings shared by several resources map to one result backing. All or nothing: on failure nothing
+     * stays admitted or charged, and there is no unmanaged fallback. Fails with Disconnected for an inactive
+     * or unregistered producer or a shut-down engine, Capacity, Allocation, or InvalidInput. The algorithm
+     * is importGraphicsFrame() in engine/GraphicsFrameImport.h, which runs on the context so that callers
+     * holding only a context share it; this method adds the connection check against the engine and the
+     * stats accounting. @p report is reset and filled on success.
+     */
+    [[nodiscard]] GraphicsResult<GraphicsFrame> importFrame(const GraphicsFrame& frame,
+                                                            const GraphicsImportOptions& options = {},
+                                                            GraphicsImportReport* report = nullptr);
 
 private:
     friend class GraphicsEngine;

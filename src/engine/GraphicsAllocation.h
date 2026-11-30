@@ -209,6 +209,38 @@ private:
             expected, admission, std::memory_order_acq_rel, std::memory_order_acquire);
     }
 
+    /**
+     * Claims the admission slot with @p pending, a caller-owned marker that is never freed while
+     * claims exist and has domainId 0 and no release hook, so readers keep seeing an unadmitted
+     * allocation. Fails when the allocation has a fixed domain or an admission or claim is present.
+     */
+    bool tryClaimAdmission(GraphicsAllocationAdmission* const pending) noexcept
+    {
+        if (m_fixedDomainId != 0U || pending == nullptr) return false;
+        GraphicsAllocationAdmission* expected = nullptr;
+        return m_admission.compare_exchange_strong(
+            expected, pending, std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+
+    /** Replaces this thread's claim by the real admission; the claim makes the swap exclusive. */
+    void completeAdmissionClaim(GraphicsAllocationAdmission* const pending,
+                                GraphicsAllocationAdmission* const admission) noexcept
+    {
+        GraphicsAllocationAdmission* expected = pending;
+        const bool swapped = m_admission.compare_exchange_strong(
+            expected, admission, std::memory_order_acq_rel, std::memory_order_acquire);
+        static_cast<void>(swapped);
+    }
+
+    /** Gives a claim back so the allocation is unadmitted again. */
+    void abandonAdmissionClaim(GraphicsAllocationAdmission* const pending) noexcept
+    {
+        GraphicsAllocationAdmission* expected = pending;
+        const bool swapped = m_admission.compare_exchange_strong(
+            expected, nullptr, std::memory_order_acq_rel, std::memory_order_acquire);
+        static_cast<void>(swapped);
+    }
+
     void retain() noexcept { m_references.fetch_add(1, std::memory_order_relaxed); }
     void release() noexcept
     {

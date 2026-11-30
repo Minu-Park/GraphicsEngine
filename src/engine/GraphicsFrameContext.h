@@ -29,6 +29,46 @@ struct GraphicsAllocationSlice
     std::size_t size = 0;
 };
 
+/** What frame import does with one existing backing; see importGraphicsFrame(). */
+enum class GraphicsImportAction : std::uint8_t
+{
+    /** Already usable by the context as it is: no copy and no new charge. */
+    Admitted,
+    /** Safe to bind into the context's domain in place: charged once, bytes untouched. */
+    Rebind,
+    /** Must be copied into context storage for the recorded GraphicsMaterializeReason. */
+    Materialize,
+    /** Not importable at all (for example still Writable): the import fails with InvalidInput. */
+    Invalid
+};
+
+/** Why a backing is copied instead of bound or reused; always recorded with the copy. */
+enum class GraphicsMaterializeReason : std::uint8_t
+{
+    None,
+    /** Ownership: the backing is already bound to another engine domain and cannot be shared. */
+    ForeignDomain,
+    /** Shareability: the context needs shareable mapping-backed storage and the backing is not. */
+    NotShareable,
+    /** Ownership: the caller declared that a Borrowed backing must not be retained (GraphicsImportOptions). */
+    DetachRequested
+};
+
+inline constexpr std::size_t kGraphicsMaterializeReasonCount = 4U;
+
+struct GraphicsImportDecision
+{
+    GraphicsImportAction action = GraphicsImportAction::Invalid;
+    GraphicsMaterializeReason reason = GraphicsMaterializeReason::None;
+};
+
+/**
+ * Bound on distinct backings one frame import handles, so its bookkeeping lives on the stack and the
+ * already-admitted and re-bind paths allocate nothing for it. A frame with more distinct backings is
+ * refused with GraphicsFrameError::Capacity before anything is acquired.
+ */
+inline constexpr std::size_t kGraphicsImportMaxBackings = 256U;
+
 /** Allocation source behind a context. Implementations must be thread-safe. */
 class GraphicsFrameAllocator
 {
@@ -74,6 +114,33 @@ public:
         return allocation;
     }
 
+    /**
+     * Classifies one existing Published backing for frame import (lock-free, allocation-free).
+     * A context without an admission domain accepts every Published backing as it is.
+     */
+    [[nodiscard]] virtual GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept
+    {
+        return {allocation.state() == GraphicsAllocationState::Published ? GraphicsImportAction::Admitted
+                                                                       : GraphicsImportAction::Invalid,
+                GraphicsMaterializeReason::None};
+    }
+
+    /**
+     * Binds every backing of @p allocations (all classified GraphicsImportAction::Rebind) into this
+     * context's domain, or none of them: capacity for the whole set is checked once and a failure leaves
+     * nothing admitted and nothing charged. Returns the bytes newly charged. Contexts without an
+     * admission domain classify nothing as Rebind and accept only an empty set.
+     */
+    [[nodiscard]] virtual GraphicsResult<std::size_t> rebindExternal(
+        const GraphicsAllocationRef* const* /*allocations*/, const std::size_t count) noexcept
+    {
+        if (count != 0U) return GraphicsFrameError::InvalidInput;
+        return std::size_t{0};
+    }
+
+    /** False once the context's producer or backend is gone; Local contexts are always connected. */
+    [[nodiscard]] virtual bool isConnected() const noexcept { return true; }
+
     [[nodiscard]] virtual bool isManaged() const noexcept { return false; }
     [[nodiscard]] virtual std::uint64_t domainId() const noexcept { return 0U; }
 
@@ -82,6 +149,24 @@ protected:
                                                   GraphicsAllocationAdmission* const admission) noexcept
     {
         return allocation && allocation.mutableGet()->tryInstallAdmission(admission);
+    }
+
+    /** Atomic multi-allocation admission steps; see GraphicsAllocation::tryClaimAdmission(). */
+    [[nodiscard]] static bool tryClaimAdmission(const GraphicsAllocationRef& allocation,
+                                                GraphicsAllocationAdmission* const pending) noexcept
+    {
+        return allocation && allocation.mutableGet()->tryClaimAdmission(pending);
+    }
+    static void completeAdmissionClaim(const GraphicsAllocationRef& allocation,
+                                       GraphicsAllocationAdmission* const pending,
+                                       GraphicsAllocationAdmission* const admission) noexcept
+    {
+        if (allocation) allocation.mutableGet()->completeAdmissionClaim(pending, admission);
+    }
+    static void abandonAdmissionClaim(const GraphicsAllocationRef& allocation,
+                                      GraphicsAllocationAdmission* const pending) noexcept
+    {
+        if (allocation) allocation.mutableGet()->abandonAdmissionClaim(pending);
     }
 };
 
@@ -139,6 +224,24 @@ public:
     {
         if (!m_allocator) return GraphicsFrameError::Disconnected;
         return m_allocator->admitExternal(allocation);
+    }
+
+    [[nodiscard]] GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept
+    {
+        return m_allocator ? m_allocator->classifyImport(allocation) : GraphicsImportDecision{};
+    }
+
+    [[nodiscard]] GraphicsResult<std::size_t> rebindExternal(
+        const GraphicsAllocationRef* const* allocations, const std::size_t count) const noexcept
+    {
+        if (!m_allocator) return GraphicsFrameError::Disconnected;
+        return m_allocator->rebindExternal(allocations, count);
+    }
+
+    /** False for a context without an allocator and for one whose producer or backend is gone. */
+    [[nodiscard]] bool isConnected() const noexcept
+    {
+        return m_allocator && m_allocator->isConnected();
     }
 
     [[nodiscard]] bool isManaged() const noexcept

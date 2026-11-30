@@ -744,14 +744,15 @@ private:
 
 namespace graphics_frame_detail
 {
-template <typename T, typename Visitor>
-void visitSpan(const GraphicsSpan<T>& span, Visitor& visit) noexcept
+template <typename Span, typename Visitor>
+void visitSpan(Span& span, Visitor& visit) noexcept
 {
-    visit(span, alignof(T), span.byteOffset());
+    visit(span, alignof(typename std::remove_const_t<Span>::value_type), span.byteOffset());
 }
 
-template <typename Visitor>
-void forEachSpan(const RangeFrame& range, Visitor& visit) noexcept
+/** One traversal shared by the const and the mutable overloads, so a new span field is listed once. */
+template <typename Range, typename Visitor>
+void forEachRangeSpan(Range& range, Visitor& visit) noexcept
 {
     visitSpan(range.zValues, visit);
     visitSpan(range.xValues, visit);
@@ -767,28 +768,46 @@ void forEachSpan(const RangeFrame& range, Visitor& visit) noexcept
     visitSpan(range.rgb, visit);
 }
 
-template <typename Visitor>
-void forEachSpan(const PointCloudData& cloud, Visitor& visit) noexcept
+template <typename Cloud, typename Visitor>
+void forEachCloudSpan(Cloud& cloud, Visitor& visit) noexcept
 {
     visitSpan(cloud.xyz, visit);
     visitSpan(cloud.rgb, visit);
-    for (const ScalarField& field : cloud.scalarFields)
+    for (auto& field : cloud.scalarFields)
+    {
+        visitSpan(field.values, visit);
+    }
+}
+
+template <typename Surface, typename Visitor>
+void forEachSurfaceSpan(Surface& surface, Visitor& visit) noexcept
+{
+    visitSpan(surface.xyz, visit);
+    visitSpan(surface.triangles, visit);
+    visitSpan(surface.scalars, visit);
+    visitSpan(surface.rgb, visit);
+    for (auto& field : surface.scalarFields)
     {
         visitSpan(field.values, visit);
     }
 }
 
 template <typename Visitor>
+void forEachSpan(const RangeFrame& range, Visitor& visit) noexcept
+{
+    forEachRangeSpan(range, visit);
+}
+
+template <typename Visitor>
+void forEachSpan(const PointCloudData& cloud, Visitor& visit) noexcept
+{
+    forEachCloudSpan(cloud, visit);
+}
+
+template <typename Visitor>
 void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
 {
-    visitSpan(surface.xyz, visit);
-    visitSpan(surface.triangles, visit);
-    visitSpan(surface.scalars, visit);
-    visitSpan(surface.rgb, visit);
-    for (const ScalarField& field : surface.scalarFields)
-    {
-        visitSpan(field.values, visit);
-    }
+    forEachSurfaceSpan(surface, visit);
 }
 
 template <typename Visitor>
@@ -820,6 +839,28 @@ template <typename Visitor>
 void forEachSpan(const GraphicsFrameContent& content, Visitor& visit) noexcept
 {
     forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces, visit);
+}
+
+/** Visits every span of an in-progress content mutably; the visitor may replace a span in place. */
+template <typename Visitor>
+void forEachSpanMutable(GraphicsFrameContent& content, Visitor& visit) noexcept
+{
+    for (GraphicsImageResource& image : content.images)
+    {
+        visitSpan(image.payload.pixels, visit);
+    }
+    for (GraphicsRangeResource& range : content.ranges)
+    {
+        forEachRangeSpan(range.payload, visit);
+    }
+    for (GraphicsPointCloudResource& cloud : content.pointClouds)
+    {
+        forEachCloudSpan(cloud.payload, visit);
+    }
+    for (GraphicsSurfaceResource& surface : content.surfaces)
+    {
+        forEachSurfaceSpan(surface.payload, visit);
+    }
 }
 
 template <typename Visitor>
