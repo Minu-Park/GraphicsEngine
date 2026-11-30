@@ -1,5 +1,6 @@
 #include "engine/GraphicsImagePreview.h"
 #include "engine/GraphicsFrameBuilder.h"
+#include "engine/io/GraphicsSaveScratchAccounting.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -143,6 +144,7 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
         result.failure = GraphicsGeometryPreviewError::NoCoverage;
         error = "No projected cell is covered by the geometry (degenerate or empty projection)."; return result;
     }
+    noteGraphicsSaveScratchPreview(range.value());
     const RangeFrame& projected = range.value();
     projection.width = projected.width;
     projection.height = projected.height;

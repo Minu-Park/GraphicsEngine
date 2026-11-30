@@ -2,6 +2,7 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
+#include "engine/io/GraphicsSaveScratchAccounting.h"
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -1062,6 +1063,7 @@ std::optional<PointCloudData> pointCloudForExport(
         auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, resource->payload);
         if (cloud && cloud.value().isValid())
         {
+            noteGraphicsSaveScratchPointCloud(cloud.value());
             return std::move(cloud).value();
         }
     }
@@ -1097,6 +1099,7 @@ std::optional<SurfaceMeshData> surfaceForExport(
         auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, resource->payload);
         if (mesh)
         {
+            noteGraphicsSaveScratchSurface(mesh.value());
             return std::move(mesh).value();
         }
     }
