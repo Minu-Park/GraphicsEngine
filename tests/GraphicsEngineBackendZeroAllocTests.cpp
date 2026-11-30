@@ -4,6 +4,7 @@
 #endif
 
 #include "backend/GraphicsEngine.h"
+#include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrameBuilder.h"
@@ -25,6 +26,12 @@ namespace {
 
 std::atomic<bool> gCountNew{false};
 std::atomic<std::size_t> gNewCount{0};
+std::atomic<std::size_t> gFreeCount{0};
+
+void noteFree() noexcept
+{
+    if (gCountNew.load(std::memory_order_relaxed)) gFreeCount.fetch_add(1U, std::memory_order_relaxed);
+}
 
 void* allocUnaligned(const std::size_t size) noexcept
 {
@@ -107,18 +114,18 @@ void* operator new[](const std::size_t size, const std::align_val_t alignment, c
     return allocAligned(size, alignment);
 }
 
-void operator delete(void* ptr) noexcept { std::free(ptr); }
-void operator delete[](void* ptr) noexcept { std::free(ptr); }
-void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
-void operator delete[](void* ptr, std::size_t) noexcept { std::free(ptr); }
-void operator delete(void* ptr, const std::nothrow_t&) noexcept { std::free(ptr); }
-void operator delete[](void* ptr, const std::nothrow_t&) noexcept { std::free(ptr); }
-void operator delete(void* ptr, std::align_val_t) noexcept { freeAligned(ptr); }
-void operator delete[](void* ptr, std::align_val_t) noexcept { freeAligned(ptr); }
-void operator delete(void* ptr, std::size_t, std::align_val_t) noexcept { freeAligned(ptr); }
-void operator delete[](void* ptr, std::size_t, std::align_val_t) noexcept { freeAligned(ptr); }
-void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { freeAligned(ptr); }
-void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { freeAligned(ptr); }
+void operator delete(void* ptr) noexcept { noteFree(); std::free(ptr); }
+void operator delete[](void* ptr) noexcept { noteFree(); std::free(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { noteFree(); std::free(ptr); }
+void operator delete[](void* ptr, std::size_t) noexcept { noteFree(); std::free(ptr); }
+void operator delete(void* ptr, const std::nothrow_t&) noexcept { noteFree(); std::free(ptr); }
+void operator delete[](void* ptr, const std::nothrow_t&) noexcept { noteFree(); std::free(ptr); }
+void operator delete(void* ptr, std::align_val_t) noexcept { noteFree(); freeAligned(ptr); }
+void operator delete[](void* ptr, std::align_val_t) noexcept { noteFree(); freeAligned(ptr); }
+void operator delete(void* ptr, std::size_t, std::align_val_t) noexcept { noteFree(); freeAligned(ptr); }
+void operator delete[](void* ptr, std::size_t, std::align_val_t) noexcept { noteFree(); freeAligned(ptr); }
+void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { noteFree(); freeAligned(ptr); }
+void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { noteFree(); freeAligned(ptr); }
 
 namespace {
 
@@ -128,6 +135,7 @@ public:
     ScopedAllocationCounter() noexcept
     {
         gNewCount.store(0U, std::memory_order_relaxed);
+        gFreeCount.store(0U, std::memory_order_relaxed);
         gCountNew.store(true, std::memory_order_release);
     }
     ~ScopedAllocationCounter()
@@ -138,9 +146,14 @@ public:
     {
         return gNewCount.load(std::memory_order_acquire);
     }
+    [[nodiscard]] std::size_t freeCount() const noexcept
+    {
+        return gFreeCount.load(std::memory_order_acquire);
+    }
     void reset() noexcept
     {
         gNewCount.store(0U, std::memory_order_relaxed);
+        gFreeCount.store(0U, std::memory_order_relaxed);
     }
 };
 
@@ -826,6 +839,86 @@ void runImportAllocTests()
     }
 }
 
+// 8. A grant refused with Capacity after the arena evicted idle blocks still destroys those blocks: the evicted
+//    blocks are already out of the idle lists, so a refusal that skipped the release chain leaked them. The arena's
+//    accounting prechecks keep this state from arising by sizing alone, so the refusal is forced after the evictions.
+void runCapacityRefusalReleaseChainTests()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"refuse", 0U, 1024U}).value();
+
+    // Two live 256-byte blocks released together leave 512 idle bytes in two blocks.
+    const auto parkTwoIdleBlocks = [&] {
+        GraphicsFrameBuilder first(producer.context());
+        GraphicsFrameBuilder second(producer.context());
+        auto a = first.reserve<std::uint8_t>(256U, 64U).value();
+        auto b = second.reserve<std::uint8_t>(256U, 64U).value();
+        static_cast<void>(a);
+        static_cast<void>(b);
+    };
+
+    struct AlignedExternal
+    {
+        alignas(64) std::byte data[768]{};
+    };
+    auto external = std::make_shared<AlignedExternal>();
+    const GraphicsExternalBacking backing =
+        makeGraphicsExternalBacking(external, external->data, sizeof(AlignedExternal), 64U).value();
+    external.reset();
+
+    // reserve(): 512 idle + 768 > 1024 makes the arena evict one 256-byte block before the forced refusal.
+    parkTwoIdleBlocks();
+    assert(engine.stats().idleBytes == 512U);
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        ScopedAllocationCounter counter;
+        {
+            graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
+            assert(builder.reserve<std::uint8_t>(768U, 64U).error() == GraphicsFrameError::Capacity);
+        }
+        assert(counter.freeCount() == 1U);
+        std::printf("capacity refusal reserve: evicted blocks destroyed=%zu\n", counter.freeCount());
+    }
+    assert(engine.stats().idleBytes == 256U && engine.stats().managedBytes == 256U);
+
+    // adopt(): the factory path refuses the same way and also destroys the evicted block.
+    parkTwoIdleBlocks();
+    assert(engine.stats().idleBytes == 512U);
+    {
+        std::vector<std::uint8_t> values(768U);
+        GraphicsFrameBuilder builder(producer.context());
+        ScopedAllocationCounter counter;
+        {
+            graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
+            assert(builder.adopt(std::move(values)).error() == GraphicsFrameError::Capacity);
+        }
+        assert(counter.freeCount() == 1U);
+    }
+    assert(engine.stats().idleBytes == 256U && engine.stats().adoptedBytes == 0U);
+
+    // borrow(backing): the already-published external path.
+    parkTwoIdleBlocks();
+    assert(engine.stats().idleBytes == 512U);
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        ScopedAllocationCounter counter;
+        {
+            graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
+            assert(builder.borrow<std::uint8_t>(backing, 0U, 16U).error() == GraphicsFrameError::Capacity);
+        }
+        assert(counter.freeCount() == 1U);
+    }
+    assert(engine.stats().idleBytes == 256U && engine.stats().borrowedBytes == 0U);
+
+    // Without the forced refusal the same sizes succeed, so the hook is the only difference.
+    parkTwoIdleBlocks();
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto region = builder.reserve<std::uint8_t>(768U, 64U);
+        assert(region);
+    }
+}
+
 int main()
 {
     runHeapZeroAllocTests();
@@ -833,5 +926,6 @@ int main()
     runSharedMappedZeroAllocTests();
     runSharedBrokerZeroAllocTests();
     runImportAllocTests();
+    runCapacityRefusalReleaseChainTests();
     return 0;
 }

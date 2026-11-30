@@ -24,6 +24,23 @@ private:
 };
 
 /**
+ * Makes the arena refuse a grant with Capacity after its evictions ran, on the calling thread. The arena's
+ * own accounting prechecks make that state unreachable by sizing alone, so tests use it to prove that blocks
+ * evicted before a refusal are still destroyed.
+ */
+class GRAPHICSENGINEBACKEND_EXPORT ScopedCapacityRefusalAfterEviction final
+{
+public:
+    explicit ScopedCapacityRefusalAfterEviction(bool enabled = true) noexcept;
+    ~ScopedCapacityRefusalAfterEviction();
+    ScopedCapacityRefusalAfterEviction(const ScopedCapacityRefusalAfterEviction&) = delete;
+    ScopedCapacityRefusalAfterEviction& operator=(const ScopedCapacityRefusalAfterEviction&) = delete;
+
+private:
+    bool m_previous = false;
+};
+
+/**
  * Makes shared backing creation fail for one payload size on every thread (the Host grants on its
  * own I/O thread, so the thread-local ScopedAllocationFailure cannot reach it). Other sizes are unaffected.
  */

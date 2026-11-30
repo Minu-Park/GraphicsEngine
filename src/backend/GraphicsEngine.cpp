@@ -23,13 +23,24 @@ namespace {
 
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 thread_local bool gForceAllocationFailure = false;
+thread_local bool gForceCapacityRefusal = false;
 
 [[nodiscard]] bool shouldForceAllocationFailure() noexcept
 {
     return gForceAllocationFailure;
 }
+
+[[nodiscard]] bool shouldForceCapacityRefusal() noexcept
+{
+    return gForceCapacityRefusal;
+}
 #else
 [[nodiscard]] constexpr bool shouldForceAllocationFailure() noexcept
+{
+    return false;
+}
+
+[[nodiscard]] constexpr bool shouldForceCapacityRefusal() noexcept
 {
     return false;
 }
@@ -94,6 +105,17 @@ ScopedAllocationFailure::ScopedAllocationFailure(const bool enabled) noexcept
 ScopedAllocationFailure::~ScopedAllocationFailure()
 {
     gForceAllocationFailure = m_previous;
+}
+
+ScopedCapacityRefusalAfterEviction::ScopedCapacityRefusalAfterEviction(const bool enabled) noexcept
+    : m_previous(gForceCapacityRefusal)
+{
+    gForceCapacityRefusal = enabled;
+}
+
+ScopedCapacityRefusalAfterEviction::~ScopedCapacityRefusalAfterEviction()
+{
+    gForceCapacityRefusal = m_previous;
 }
 
 } // namespace graphics_backend_testing
@@ -1068,6 +1090,8 @@ bool ManagedArena::ensureCapacityLocked(
             pushToFreeChain(toFreeHead, block);
         }
     }
+    // Test hook: refuse after the evictions above, the state a refusal leaves behind once blocks were queued.
+    if (shouldForceCapacityRefusal()) return false;
     return true;
 }
 
@@ -1122,7 +1146,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
     InFlightCreate inFlight{callerThread};
 
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::unique_lock<std::mutex> lock(m_mutex);
         if (m_shuttingDown) return GraphicsFrameError::Disconnected;
         const auto producerIt = m_producers.find(producerId);
         if (producerIt == m_producers.end() || !producerIt->second.active)
@@ -1150,6 +1174,13 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
 
         if (!ensureCapacityLocked(producer, bytes, toFreeHead))
         {
+            // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
+            for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
+            {
+                queueBrokerFreeLocked(evicted);
+            }
+            lock.unlock();
+            dispatchAndDestroyFreeChain(toFreeHead);
             return GraphicsFrameError::Capacity;
         }
 
@@ -1264,7 +1295,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     ManagedArenaBlock* toFreeHead = nullptr;
     GraphicsResult<GraphicsAllocationRef> result(GraphicsFrameError::Disconnected);
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::unique_lock<std::mutex> lock(m_mutex);
         if (m_shuttingDown) return GraphicsFrameError::Disconnected;
         const auto producerIt = m_producers.find(producerId);
         if (producerIt == m_producers.end() || !producerIt->second.active)
@@ -1273,6 +1304,13 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         ProducerRecord& producer = producerIt->second;
         if (!ensureCapacityLocked(producer, bytes, toFreeHead))
         {
+            // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
+            for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
+            {
+                queueBrokerFreeLocked(evicted);
+            }
+            lock.unlock();
+            dispatchAndDestroyFreeChain(toFreeHead);
             return GraphicsFrameError::Capacity;
         }
         for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
@@ -1332,7 +1370,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     ManagedArenaBlock* toFreeHead = nullptr;
     GraphicsResult<GraphicsAllocationRef> result(GraphicsFrameError::Disconnected);
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::unique_lock<std::mutex> lock(m_mutex);
         if (m_shuttingDown) return GraphicsFrameError::Disconnected;
         const auto producerIt = m_producers.find(producerId);
         if (producerIt == m_producers.end() || !producerIt->second.active)
@@ -1357,6 +1395,13 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         ProducerRecord& producer = producerIt->second;
         if (!ensureCapacityLocked(producer, bytes, toFreeHead))
         {
+            // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
+            for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
+            {
+                queueBrokerFreeLocked(evicted);
+            }
+            lock.unlock();
+            dispatchAndDestroyFreeChain(toFreeHead);
             return GraphicsFrameError::Capacity;
         }
         for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
@@ -1874,7 +1919,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     InFlightCreate inFlight{callerThread};
 
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::unique_lock<std::mutex> lock(m_mutex);
         if (m_shuttingDown) return GraphicsFrameError::Disconnected;
         const auto producerIt = m_producers.find(producerId);
         if (producerIt == m_producers.end() || !producerIt->second.active)
@@ -1883,6 +1928,13 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
         ProducerRecord& producer = producerIt->second;
         if (!ensureCapacityLocked(producer, bytes, toFreeHead))
         {
+            // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
+            for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
+            {
+                queueBrokerFreeLocked(evicted);
+            }
+            lock.unlock();
+            dispatchAndDestroyFreeChain(toFreeHead);
             return GraphicsFrameError::Capacity;
         }
         for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
