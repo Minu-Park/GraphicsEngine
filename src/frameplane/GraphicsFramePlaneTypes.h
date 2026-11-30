@@ -259,6 +259,9 @@ struct GraphicsFramePlaneStats
     std::uint64_t frames = 0;
     /** Host: Release received. Peer: Release sent. */
     std::uint64_t releases = 0;
+    /** Host only: targeted offers accepted for sending, and how many of them the peer has fully released. */
+    std::uint64_t offers = 0;
+    std::uint64_t offersReleased = 0;
     /** Peer only: backings currently mapped. */
     std::size_t mappedBackings = 0;
     /** Host only: peak number of backings simultaneously awaiting Retire completion. */

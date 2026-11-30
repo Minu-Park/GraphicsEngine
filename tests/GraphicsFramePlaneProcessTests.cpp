@@ -78,33 +78,6 @@ bool readUntilLine(QProcess& process, const QByteArray& prefix, QList<QByteArray
     }
 }
 
-/** A published batch copied out of the host callback, so a test can offer it after the callback returned. */
-struct CapturedBatch
-{
-    std::vector<GraphicsSubmittedLease> leases;
-    std::vector<std::uint8_t> route;
-    std::size_t frameCount = 0;
-    std::vector<char> tail;
-
-    void assign(const GraphicsPublishedBatchView& view)
-    {
-        leases.assign(view.leases.data(), view.leases.data() + view.leases.size());
-        route.assign(view.routeBytes.data(), view.routeBytes.data() + view.routeBytes.size());
-        frameCount = view.frameCount;
-        tail.assign(view.framesTail.data(), view.framesTail.data() + view.framesTail.size());
-    }
-
-    [[nodiscard]] GraphicsPublishedBatchView view() const
-    {
-        GraphicsPublishedBatchView batch;
-        batch.leases = Span<const GraphicsSubmittedLease>(leases.data(), leases.size());
-        batch.routeBytes = Span<const std::uint8_t>(route.data(), route.size());
-        batch.frameCount = frameCount;
-        batch.framesTail = Span<const char>(tail.data(), tail.size());
-        return batch;
-    }
-};
-
 struct InProcessPeer
 {
     GraphicsPeerAcceptResult accepted;
@@ -219,14 +192,11 @@ void GraphicsFramePlaneProcessTests::bidirectionalPeerWriteThroughTheReaderMappi
     auto producer = engine.registerProducer({"dual-fault", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
     std::mutex mutex;
-    CapturedBatch captured;
-    bool haveBatch = false;
+    GraphicsFrame captured;
     GraphicsFramePlaneHostCallbacks callbacks;
-    callbacks.onPublishedBatch = [&](GraphicsPeerId, GraphicsConnectionEpoch, const GraphicsPublishedBatchView& view) {
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
         std::lock_guard<std::mutex> lock(mutex);
-        if (haveBatch) return;
-        captured.assign(view);
-        haveBatch = true;
+        if (!captured.isValid()) captured = batch[0];
     };
     auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
@@ -248,14 +218,14 @@ void GraphicsFramePlaneProcessTests::bidirectionalPeerWriteThroughTheReaderMappi
 
     QList<QByteArray> lines;
     QVERIFY2(readUntilLine(process, "PUBLISHED", &lines, 20000), "the bidirectional peer did not publish");
-    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return haveBatch; })(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return captured.isValid(); })(), 10000);
     // The host offers that very frame back to the peer that wrote it.
-    CapturedBatch batch;
+    GraphicsFrame frame;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        batch = captured;
+        frame = captured;
     }
-    QCOMPARE(accepted.session->offerBatch(batch.view()), GraphicsOfferResult::Enqueued);
+    QCOMPARE(accepted.session->offerFrame(frame, {}).status, GraphicsOfferStatus::Enqueued);
     QVERIFY2(readUntilLine(process, "OWN-WRITE-OK", &lines, 20000), "the peer never reported its writable control store");
     for (const QByteArray& line : lines) qInfo().noquote() << "[dual-fault child]" << line;
 
@@ -322,8 +292,7 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
     GraphicsSharedBroker broker(engine);
 
     std::mutex mutex;
-    CapturedBatch deviceBatch;
-    std::size_t deviceBatches = 0;
+    std::size_t deviceFrames = 0;
     GraphicsFrame deviceHeld;
     std::atomic<std::uint64_t> outputs{0};
     std::atomic<std::uint8_t> lastOutput{0};
@@ -337,13 +306,8 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
         } else if (peerId == kDeviceId) {
             std::lock_guard<std::mutex> lock(mutex);
             deviceHeld = batch[0]; // the host retains the device frame for as long as its backing is on offer
+            ++deviceFrames;
         }
-    };
-    callbacks.onPublishedBatch = [&](GraphicsPeerId peerId, GraphicsConnectionEpoch, const GraphicsPublishedBatchView& view) {
-        if (peerId != kDeviceId) return;
-        std::lock_guard<std::mutex> lock(mutex);
-        deviceBatch.assign(view);
-        ++deviceBatches;
     };
     auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
@@ -429,16 +393,17 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
         frame = {};
         QVERIFY(QTest::qWaitFor([&] {
             std::lock_guard<std::mutex> lock(mutex);
-            return deviceBatches == static_cast<std::size_t>(i) + 1U && deviceHeld.isValid();
+            return deviceFrames == static_cast<std::size_t>(i) + 1U && deviceHeld.isValid();
         }, 10000));
-        CapturedBatch batch;
+        GraphicsFrame offered;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            batch = deviceBatch;
+            offered = deviceHeld;
         }
         const std::uint64_t before = outputs.load(std::memory_order_acquire);
         const std::int64_t startNs = steadyNs();
-        QCOMPARE(readerSession.offerBatch(batch.view()), GraphicsOfferResult::Enqueued);
+        QCOMPARE(readerSession.offerFrame(offered, {}).status, GraphicsOfferStatus::Enqueued);
+        offered = {};
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (outputs.load(std::memory_order_acquire) == before && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::yield();

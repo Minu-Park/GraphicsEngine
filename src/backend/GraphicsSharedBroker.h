@@ -425,11 +425,13 @@ public:
 
     /**
      * Identifies @p allocation as a host-local read-only view this broker created (see createLocalReaderView()) of a
-     * backing that is still Published or Shared at the view's generation. An allocation of another broker, of a peer or
-     * of any other storage has no identity here. This is how a retained frame's storage is recognized as already
-     * broker-visible, by the broker's own record and never by address.
+     * backing that is still Published or Shared at the view's generation, so a retained frame's storage is recognized
+     * as already broker-visible by the broker's own record and never by address. InvalidInput means the allocation is
+     * not a view this broker created (another broker's, a peer's or plain storage): it has no identity here. Any other
+     * error means it is this broker's view but the backing is no longer current (StaleGeneration, InvalidState,
+     * UnknownBacking, or Disconnected after shutdown), which a caller must refuse and never copy.
      */
-    [[nodiscard]] std::optional<GraphicsBrokerBackingIdentity> identifyLocalView(
+    [[nodiscard]] GraphicsBrokerResult<GraphicsBrokerBackingIdentity> identifyLocalView(
         const GraphicsAllocation& allocation) const;
 
     /**

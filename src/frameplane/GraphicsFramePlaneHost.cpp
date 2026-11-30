@@ -3,6 +3,7 @@
 #include "frameplane/GraphicsFramePlaneOutbox.h"
 #include "frameplane/GraphicsFramePlaneStorage.h"
 #include "backend/GraphicsFramePlaneTestProbe.h"
+#include "backend/GraphicsSharedAllocation.h"
 #include "frameplane/GraphicsFrameWire.h"
 
 #include <QDebug>
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -86,6 +88,391 @@ struct HostShared
     const std::shared_ptr<const SessionList> emptyRoster = std::make_shared<const SessionList>();
     std::shared_ptr<const SessionList> m_roster = emptyRoster;
 };
+
+// ---------------------------------------------------------------------------
+// Targeted offer: the unique storage of the offered frames
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/** One distinct backing the offered frames reference, with the byte range its spans cover. */
+struct OfferEntry final
+{
+    const GraphicsAllocationRef* ref = nullptr;
+    /** Referenced address range [first, last) over every span of this backing, and the largest element alignment. */
+    std::uintptr_t first = 0;
+    std::uintptr_t last = 0;
+    std::size_t alignment = 1U;
+    /** True when the backing is already broker-visible Shared and is offered as it is. */
+    bool direct = false;
+    GraphicsAllocationId allocationId = 0;
+    std::uint32_t generation = 0;
+    /** Materialized only: the source address that maps to destination offset zero (first rounded down to the alignment). */
+    std::uintptr_t origin = 0;
+};
+
+struct OfferTable final
+{
+    std::array<OfferEntry, kGraphicsImportMaxBackings> entries;
+    std::size_t count = 0;
+
+    [[nodiscard]] OfferEntry* find(const GraphicsAllocation* const allocation) noexcept
+    {
+        for (std::size_t index = 0; index < count; ++index) {
+            if (entries[index].ref->get() == allocation) return &entries[index];
+        }
+        return nullptr;
+    }
+};
+
+/** Builds the table of unique backings of the frames; Enqueued in `error` means no error. */
+struct OfferCollect final
+{
+    OfferTable* table = nullptr;
+    GraphicsOfferStatus error = GraphicsOfferStatus::Enqueued;
+
+    template <typename T>
+    void operator()(const GraphicsSpan<T>& span, const std::size_t alignment, std::size_t) noexcept
+    {
+        if (span.empty() || error != GraphicsOfferStatus::Enqueued) return;
+        const GraphicsAllocationRef& allocation = span.allocation();
+        if (!allocation || allocation->base() == nullptr) {
+            error = GraphicsOfferStatus::InvalidFrame;
+            return;
+        }
+        const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(span.data());
+        const std::uintptr_t end = begin + span.sizeBytes();
+        const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(allocation->base());
+        if (begin < base || end < begin || end - base > allocation->capacity()) {
+            error = GraphicsOfferStatus::InvalidFrame;
+            return;
+        }
+        OfferEntry* entry = table->find(allocation.get());
+        if (entry == nullptr) {
+            if (table->count == table->entries.size()) {
+                error = GraphicsOfferStatus::InvalidFrame;
+                return;
+            }
+            entry = &table->entries[table->count++];
+            entry->ref = &allocation;
+            entry->first = begin;
+            entry->last = end;
+        }
+        if (begin < entry->first) entry->first = begin;
+        if (end > entry->last) entry->last = end;
+        if (alignment > entry->alignment) entry->alignment = alignment;
+    }
+};
+
+/** Maps a span of an offered frame to its storage index (the entry's position, which is its lease's position) and offset. */
+class OfferResolver final : public GraphicsWireStorageResolver
+{
+public:
+    explicit OfferResolver(const OfferTable* const table) noexcept
+        : m_table(table)
+    {
+    }
+
+    GraphicsResult<GraphicsWireStorageRef> resolve(
+        const void* const data, const std::size_t bytes, const std::size_t alignment) const noexcept override
+    {
+        const auto address = reinterpret_cast<std::uintptr_t>(data);
+        if (alignment == 0U || (address % alignment) != 0U || address + bytes < address) return GraphicsFrameError::InvalidInput;
+        for (std::size_t index = 0; index < m_table->count; ++index) {
+            const OfferEntry& entry = m_table->entries[index];
+            if (address < entry.first || address + bytes > entry.last) continue;
+            // A direct backing is addressed from its payload base, a materialized one from its destination origin.
+            const std::uintptr_t base = entry.direct ? reinterpret_cast<std::uintptr_t>(entry.ref->get()->base()) : entry.origin;
+            return GraphicsWireStorageRef{static_cast<std::uint32_t>(index), static_cast<std::uint64_t>(address - base)};
+        }
+        return GraphicsFrameError::InvalidInput;
+    }
+
+private:
+    const OfferTable* m_table = nullptr;
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Host materializer
+// ---------------------------------------------------------------------------
+
+struct GraphicsHostMaterializer::Impl
+{
+    Impl(GraphicsSharedBroker& brokerIn, const GraphicsPeerId peer, const GraphicsConnectionEpoch epochIn,
+         const std::uint64_t producer)
+        : broker(brokerIn)
+        , peerId(peer)
+        , epoch(epochIn)
+        , producerId(producer)
+    {
+    }
+
+    /** One representation: the broker-visible copy of one extent of one source backing. */
+    struct Entry final
+    {
+        // Keeps the source identity from being reused while the entry lives, so the pointer in the key is never a bare address.
+        GraphicsAllocationRef source;
+        std::uint32_t sourceGeneration = 0;
+        std::size_t sourceCapacity = 0;
+        std::size_t extentOffset = 0;
+        std::size_t extentBytes = 0;
+        std::size_t alignment = 0;
+        GraphicsAllocationId destId = 0;
+        std::uint32_t destGeneration = 0;
+        // The Published writer lease is the representation's retaining holder until the entry is released.
+        GraphicsLeaseId writerLease = 0;
+        std::size_t chargedBytes = 0;
+        std::uint64_t lastUse = 0;
+    };
+
+    struct Placed final
+    {
+        GraphicsAllocationId allocationId = 0;
+        std::uint32_t generation = 0;
+        bool created = false;
+    };
+
+    GraphicsSharedBroker& broker;
+    const GraphicsPeerId peerId;
+    const GraphicsConnectionEpoch epoch;
+    const std::uint64_t producerId;
+
+    mutable std::mutex mutex;
+    std::vector<Entry> entries;
+    std::uint64_t clock = 0;
+    GraphicsMaterializeStats counters;
+
+    void releaseEntryLocked(const std::size_t index) noexcept
+    {
+        Entry released = std::move(entries[index]);
+        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+        (void)broker.releaseLease(released.writerLease, released.destGeneration, peerId, epoch);
+        ++counters.evictions;
+        // `released` leaves scope here: the source reference may be the last one and frees heap memory.
+    }
+
+    bool releaseByDestinationLocked(const GraphicsAllocationId allocationId) noexcept
+    {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].destId == allocationId) {
+                releaseEntryLocked(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Releases the representations whose source nobody else uses (or all of them) and returns how many. */
+    std::size_t sweepLocked(const bool all) noexcept
+    {
+        std::size_t released = 0;
+        for (std::size_t i = 0; i < entries.size();) {
+            if (all || entries[i].source->referenceCount() == 1U) {
+                releaseEntryLocked(i);
+                ++released;
+            } else {
+                ++i;
+            }
+        }
+        return released;
+    }
+
+    /** Releases the least recently used representation nothing remote holds, so the arena can take its bytes back. */
+    bool evictLeastRecentlyUsedIdleLocked() noexcept
+    {
+        std::size_t victim = entries.size();
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (broker.activeLeaseCount(entries[i].destId) != 1U) continue; // only our own writer lease holds it
+            if (victim == entries.size() || entries[i].lastUse < entries[victim].lastUse) victim = i;
+        }
+        if (victim == entries.size()) return false;
+        releaseEntryLocked(victim);
+        return true;
+    }
+
+    [[nodiscard]] static GraphicsOfferStatus statusOfGrantError(const GraphicsLeaseError error) noexcept
+    {
+        switch (error) {
+        case GraphicsLeaseError::Capacity: return GraphicsOfferStatus::MaterializationCapacity;
+        case GraphicsLeaseError::Allocation: return GraphicsOfferStatus::MaterializationAllocation;
+        default: return GraphicsOfferStatus::MaterializationRegistration;
+        }
+    }
+
+    void countRefusal(const GraphicsOfferStatus status) noexcept
+    {
+        switch (status) {
+        case GraphicsOfferStatus::MaterializationCapacity: ++counters.capacityRefusals; break;
+        case GraphicsOfferStatus::MaterializationAllocation: ++counters.allocationRefusals; break;
+        case GraphicsOfferStatus::MaterializationRegistration: ++counters.registrationRefusals; break;
+        default: ++counters.copyRefusals; break;
+        }
+    }
+
+    /**
+     * Places the extent [first, last) of @p source into broker-visible storage and returns Enqueued (meaning ok) or the
+     * typed refusal. Mutex held. The caller keeps @p source alive for the whole call.
+     */
+    [[nodiscard]] GraphicsOfferStatus materializeLocked(
+        const GraphicsAllocationRef& source,
+        const std::uintptr_t first,
+        const std::uintptr_t last,
+        const std::size_t alignment,
+        Placed* const placed)
+    {
+        const GraphicsAllocation* const allocation = source.get();
+        const std::size_t extentOffset = static_cast<std::size_t>(first - reinterpret_cast<std::uintptr_t>(allocation->base()));
+        const std::size_t extentBytes = static_cast<std::size_t>(last - first);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            Entry& entry = entries[i];
+            if (entry.source.get() != allocation || entry.sourceGeneration != allocation->generation()
+                || entry.sourceCapacity != allocation->capacity() || entry.extentOffset != extentOffset
+                || entry.extentBytes != extentBytes || entry.alignment != alignment) {
+                continue;
+            }
+            const auto state = broker.backingState(entry.destId);
+            const auto generation = broker.backingGeneration(entry.destId);
+            if (state && generation && generation.value() == entry.destGeneration
+                && (state.value() == GraphicsBackingState::Published || state.value() == GraphicsBackingState::Shared)) {
+                entry.lastUse = ++clock;
+                ++counters.reuseHits;
+                *placed = Placed{entry.destId, entry.destGeneration, false};
+                return GraphicsOfferStatus::Enqueued;
+            }
+            // The destination is gone (its epoch ended or was quarantined): forget it and copy again.
+            ++counters.rematerialized;
+            releaseEntryLocked(i);
+            break;
+        }
+
+        const std::uintptr_t origin = first - first % alignment;
+        const std::size_t pad = static_cast<std::size_t>(first - origin);
+        if (extentBytes > (std::numeric_limits<std::size_t>::max)() - pad) {
+            countRefusal(GraphicsOfferStatus::MaterializationCapacity);
+            return GraphicsOfferStatus::MaterializationCapacity;
+        }
+        const std::size_t total = pad + extentBytes;
+
+        auto grant = broker.grantWriterExact(peerId, epoch, total, alignment);
+        // Our own idle representations must not starve the budget: give them back before refusing.
+        while (!grant && grant.error() == GraphicsLeaseError::Capacity) {
+            if (sweepLocked(false) == 0U && !evictLeastRecentlyUsedIdleLocked()) break;
+            grant = broker.grantWriterExact(peerId, epoch, total, alignment);
+        }
+        if (!grant) {
+            const GraphicsOfferStatus status = statusOfGrantError(grant.error());
+            countRefusal(status);
+            return status;
+        }
+        const GraphicsWriterGrant lease = grant.value();
+        const auto failAfterGrant = [&](const GraphicsOfferStatus status) {
+            (void)broker.releaseLease(lease.leaseId, lease.generation, peerId, epoch);
+            countRefusal(status);
+            return status;
+        };
+        {
+            auto view = broker.writableView(lease.leaseId, lease.generation, peerId, epoch);
+            if (!view || view.value().data == nullptr || view.value().size < total) {
+                return failAfterGrant(GraphicsOfferStatus::MaterializationCopy);
+            }
+            auto* const destination = reinterpret_cast<unsigned char*>(view.value().data);
+            if (pad != 0U) std::memset(destination, 0, pad);
+            std::memcpy(destination + pad, reinterpret_cast<const void*>(first), extentBytes);
+        } // the writable view's reference ends before the backing is sealed
+        if (!broker.publish(lease.leaseId, lease.generation, peerId, epoch)) {
+            return failAfterGrant(GraphicsOfferStatus::MaterializationCopy);
+        }
+
+        Entry entry;
+        entry.source = source;
+        entry.sourceGeneration = allocation->generation();
+        entry.sourceCapacity = allocation->capacity();
+        entry.extentOffset = extentOffset;
+        entry.extentBytes = extentBytes;
+        entry.alignment = alignment;
+        entry.destId = lease.allocationId;
+        entry.destGeneration = lease.generation;
+        entry.writerLease = lease.leaseId;
+        entry.chargedBytes = total;
+        entry.lastUse = ++clock;
+        try {
+            entries.push_back(std::move(entry));
+        } catch (const std::bad_alloc&) {
+            return failAfterGrant(GraphicsOfferStatus::MaterializationAllocation);
+        }
+        ++counters.materializedBackings;
+        counters.copiedBytes += extentBytes;
+        *placed = Placed{lease.allocationId, lease.generation, true};
+        return GraphicsOfferStatus::Enqueued;
+    }
+};
+
+GraphicsHostMaterializer::GraphicsHostMaterializer(std::unique_ptr<Impl> impl) noexcept
+    : m_impl(std::move(impl))
+{
+}
+
+GraphicsHostMaterializer::~GraphicsHostMaterializer()
+{
+    if (!m_impl) return;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        (void)m_impl->sweepLocked(true);
+    }
+    (void)m_impl->broker.closeEpoch(m_impl->peerId, m_impl->epoch);
+}
+
+GraphicsBrokerResult<std::unique_ptr<GraphicsHostMaterializer>> GraphicsHostMaterializer::create(
+    GraphicsFramePlaneHost& host, const GraphicsProducer& hostProducer, const GraphicsPeerId peerId)
+{
+    if (peerId == 0U) return GraphicsLeaseError::InvalidInput;
+    GraphicsSharedBroker& broker = host.broker();
+    const std::uint64_t producerId = graphics_backend_detail::SharedArenaAccess::producerIdOf(hostProducer);
+    if (producerId == 0U) return GraphicsLeaseError::Disconnected;
+    const auto epoch = broker.allocateEpoch();
+    if (!epoch) return epoch.error();
+    // A writer peer with no class at all: it only ever takes exact grants, bounded by the budgets.
+    const auto registered = broker.registerPeer(peerId, epoch.value(), hostProducer, {});
+    if (!registered) return registered.error();
+    try {
+        return std::unique_ptr<GraphicsHostMaterializer>(new GraphicsHostMaterializer(
+            std::make_unique<Impl>(broker, peerId, epoch.value(), producerId)));
+    } catch (const std::bad_alloc&) {
+        (void)broker.closeEpoch(peerId, epoch.value());
+        return GraphicsLeaseError::Allocation;
+    }
+}
+
+GraphicsPeerId GraphicsHostMaterializer::peerId() const noexcept { return m_impl->peerId; }
+GraphicsConnectionEpoch GraphicsHostMaterializer::epoch() const noexcept { return m_impl->epoch; }
+std::uint64_t GraphicsHostMaterializer::producerId() const noexcept { return m_impl->producerId; }
+
+GraphicsMaterializeStats GraphicsHostMaterializer::stats() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    GraphicsMaterializeStats stats = m_impl->counters;
+    stats.peerId = m_impl->peerId;
+    stats.epoch = m_impl->epoch;
+    stats.producerId = m_impl->producerId;
+    stats.liveRepresentations = m_impl->entries.size();
+    stats.liveChargedBytes = 0;
+    for (const auto& entry : m_impl->entries) stats.liveChargedBytes += entry.chargedBytes;
+    return stats;
+}
+
+std::size_t GraphicsHostMaterializer::trim()
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->sweepLocked(false);
+}
+
+void GraphicsHostMaterializer::evictAll()
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    (void)m_impl->sweepLocked(true);
+}
 
 // ---------------------------------------------------------------------------
 // GraphicsPeerInvitation
@@ -217,6 +604,10 @@ struct GraphicsFramePlaneHostSession::Impl
                 freeReaderFrameBuffers.push_back(std::move(buf));
             }
         }
+        if (canRead) {
+            std::lock_guard<std::mutex> readerLock(readerMutex);
+            ensureReaderNodesLocked(16U);
+        }
     }
 
     enum class InstallPhase : std::uint8_t { ColdPrepared = 0, Installed = 1, RetireQueued = 2, Retired = 3 };
@@ -251,14 +642,34 @@ struct GraphicsFramePlaneHostSession::Impl
     GraphicsProtocolError protocolError = GraphicsProtocolError::None;
     QString endDetail;
 
+    struct InstalledBacking;
+    struct OfferRecord;
+
+    /** One broker Reader lease this session holds for one backing of one offered frame message. */
     struct ReaderLease final
     {
         GraphicsAllocationId allocationId = 0;
         GraphicsLeaseId leaseId = 0;
         std::uint32_t generation = 0;
-        bool active = false;
+        InstalledBacking* backing = nullptr;
+        OfferRecord* offer = nullptr;
+    };
+
+    /**
+     * One offered Frame message and the leases it created, one per backing. Several offers of the same backing and
+     * generation may be live at once, each with its own record and leases, over the one read-only mapping the backing has.
+     * Records are pooled with their buffers, so a steady stream of offers allocates nothing, and address-stable
+     * (offerRecords owns them) because the outbox links to the frame link.
+     */
+    struct OfferRecord final
+    {
+        GraphicsOfferId offerId = 0;
+        bool targeted = false;
         std::vector<std::uint8_t> encodedFrame;
         OutboundLink frameLink;
+        std::vector<GraphicsLeaseId> leaseIds;
+        std::size_t liveLeases = 0;
+        OfferRecord* nextFree = nullptr;
     };
 
     struct PendingControlMessage final
@@ -279,7 +690,7 @@ struct GraphicsFramePlaneHostSession::Impl
     };
 
 
-    using ReaderLeaseIndex = std::unordered_map<GraphicsLeaseId, ReaderLease*>;
+    using ReaderLeaseIndex = std::unordered_map<GraphicsLeaseId, ReaderLease>;
 
     struct InstalledBacking final
     {
@@ -297,13 +708,6 @@ struct GraphicsFramePlaneHostSession::Impl
         std::uint64_t alignment = 0;
         OutboundLink installLink;
         OutboundLink retireLink;
-        // One live reader lease per backing in the frame-plane path: the broker's
-        // findIdleReusableBackingLocked requires Idle, reached when the arena's
-        // retireOrFree emits BecameIdle and applyArenaEventLocked handles it after
-        // holders drop. handlePublish rejects re-publication of a grant and
-        // fanOutToReaders shares each submitted lease once per reader.
-        ReaderLease readerSlot;
-        ReaderLeaseIndex::node_type readerNode;
     };
 
     struct ClassGrantState final
@@ -363,11 +767,24 @@ struct GraphicsFramePlaneHostSession::Impl
     std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> installedRead;
     std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
     ReaderLeaseIndex readerLeases;
+    // Spare index nodes and offer records (readerMutex): the steady state recycles them and allocates nothing.
+    std::vector<ReaderLeaseIndex::node_type> freeReaderNodes;
+    std::size_t readerNodesCreated = 0;
+    std::vector<std::unique_ptr<OfferRecord>> offerRecords;
+    OfferRecord* offerFreeHead = nullptr;
+    GraphicsOfferId nextOfferId = 1; // transactionMutex
+    // Serializes targeted offers per session and owns their encode scratch (capacity is reused).
+    std::mutex offerMutex;
+    std::vector<std::uint8_t> offerTailScratch;
+    std::vector<GraphicsSubmittedLease> offerLeasesScratch;
     std::mutex readerBufferMutex;
     std::vector<std::vector<std::uint8_t>> freeReaderFrameBuffers;
     std::vector<GraphicsReaderLease> readerShareLeasesScratch;
     std::vector<std::unique_ptr<InstalledBacking>> readerColdInstallsScratch;
     std::vector<FrameLeaseEntry> readerEntriesScratch;
+    std::vector<InstalledBacking*> readerPinnedScratch;
+    std::vector<GraphicsLeaseId> readerInsertedLeaseScratch;
+    std::vector<GraphicsAllocationId> readerInsertedInstallScratch;
 
     std::mutex classControlMutex;
     std::vector<ClassOp> pendingClassOps;
@@ -425,6 +842,8 @@ struct GraphicsFramePlaneHostSession::Impl
     std::atomic<std::size_t> statRetirePending{0};
     std::atomic<std::uint64_t> statFrames{0};
     std::atomic<std::uint64_t> statReleases{0};
+    std::atomic<std::uint64_t> statOffers{0};
+    std::atomic<std::uint64_t> statOffersReleased{0};
 
     ~Impl()
     {
@@ -553,10 +972,10 @@ struct GraphicsFramePlaneHostSession::Impl
             break;
         }
         case OutboundKind::HostFrame: {
-            auto* const lease = static_cast<ReaderLease*>(link.record);
+            auto* const offer = static_cast<OfferRecord*>(link.record);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{
-                reinterpret_cast<const char*>(lease->encodedFrame.data()),
-                lease->encodedFrame.size()};
+                reinterpret_cast<const char*>(offer->encodedFrame.data()),
+                offer->encodedFrame.size()};
             tx.sliceCount = 1U;
             break;
         }
@@ -614,12 +1033,12 @@ struct GraphicsFramePlaneHostSession::Impl
             statGrants.fetch_add(1U, std::memory_order_relaxed);
             break;
         case OutboundKind::HostFrame: {
-            auto* const lease = static_cast<ReaderLease*>(link.record);
+            auto* const offer = static_cast<OfferRecord*>(link.record);
             std::vector<std::uint8_t> recycled;
             {
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
                 outbox.completeLocked(link);
-                recycled = std::move(lease->encodedFrame);
+                recycled = std::move(offer->encodedFrame);
             }
             returnReaderFrameBuffer(std::move(recycled));
             statFrames.fetch_add(1U, std::memory_order_relaxed);
@@ -783,6 +1202,8 @@ struct GraphicsFramePlaneHostSession::Impl
         std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> droppedInstalled;
         std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> droppedInstalledRead;
         ReaderLeaseIndex droppedReaderLeases;
+        std::vector<ReaderLeaseIndex::node_type> droppedReaderNodes;
+        std::vector<std::unique_ptr<OfferRecord>> droppedOfferRecords;
         std::unordered_map<PendingControlMessage*, std::unique_ptr<PendingControlMessage>> droppedControlMessages;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
@@ -799,6 +1220,10 @@ struct GraphicsFramePlaneHostSession::Impl
             droppedInstalled.swap(installed);
             droppedInstalledRead.swap(installedRead);
             droppedReaderLeases.swap(readerLeases);
+            droppedReaderNodes.swap(freeReaderNodes);
+            droppedOfferRecords.swap(offerRecords);
+            offerFreeHead = nullptr;
+            readerNodesCreated = 0;
             droppedControlMessages.swap(pendingControlMessages);
         }
         {
@@ -807,6 +1232,8 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         droppedControlMessages.clear();
         droppedReaderLeases.clear();
+        droppedReaderNodes.clear();
+        droppedOfferRecords.clear();
         droppedInstalled.clear();
         droppedInstalledRead.clear();
     }
@@ -1709,14 +2136,6 @@ struct GraphicsFramePlaneHostSession::Impl
                 shared->callbacks.onFrame(peerId, epoch, batchView);
             }
         }
-        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onPublishedBatch) {
-            GraphicsPublishedBatchView published;
-            published.leases = Span<const GraphicsSubmittedLease>(publishLeasesScratch.data(), publishLeasesScratch.size());
-            published.routeBytes = Span<const std::uint8_t>(routeData, routeSize);
-            published.frameCount = frameCount;
-            published.framesTail = Span<const char>(framesTailData, framesTailBytes);
-            shared->callbacks.onPublishedBatch(peerId, epoch, published);
-        }
         fanOutToReaders(
             publishLeasesScratch.data(), publishLeasesScratch.size(),
             routeData, routeSize, frameCount, framesTailData, framesTailBytes);
@@ -1746,43 +2165,99 @@ struct GraphicsFramePlaneHostSession::Impl
             // Broadcast is for plain remote consumers only. A session that also holds Write capability receives frames
             // solely through offerBatch(), never unsolicited, so it can never be handed its own or another peer's output.
             if (reader.receivesBroadcast && !reader.ended.load(std::memory_order_acquire)) {
-                if (reader.enqueueFrame(leases, leaseCount, routeData, routeSize, frameCount, framesTailData, framesTailBytes)
-                    == GraphicsOfferResult::Overlapping) {
-                    qWarning() << "Frame-plane reader lease slot already occupied for a published backing";
-                    Q_ASSERT_X(false, "GraphicsFramePlaneHostSession::fanOutToReaders", "reader lease slot already occupied");
-                }
+                (void)reader.enqueueOffer(
+                    leases, leaseCount, routeData, routeSize, frameCount, framesTailData, framesTailBytes, false);
             }
         }
     }
 
     // -- Reader: frames ----------------------------------------------------------
 
-    /** Shares each backing with this reader and commits Install(s)+Frame; any pre-commit failure rolls back exact install marks. */
-    GraphicsOfferResult enqueueFrame(
+    // -- Reader: offers ------------------------------------------------------------
+
+    /** Grows the pool of spare reader-lease index nodes to @p wanted and makes room in the index for that many leases. readerMutex held; cold path. */
+    void ensureReaderNodesLocked(const std::size_t wanted)
+    {
+        while (freeReaderNodes.size() < wanted) {
+            if (freeReaderNodes.capacity() < readerNodesCreated + 1U) {
+                freeReaderNodes.reserve(std::max<std::size_t>(16U, freeReaderNodes.capacity() * 2U));
+            }
+            ReaderLeaseIndex spare;
+            spare.emplace(0U, ReaderLease{});
+            freeReaderNodes.push_back(spare.extract(0U));
+            ++readerNodesCreated;
+        }
+        readerLeases.reserve(readerLeases.size() + wanted);
+    }
+
+    /** A recycled or new offer record whose lease list can hold @p leaseCount ids. readerMutex held; allocates only when the pool is empty. */
+    [[nodiscard]] OfferRecord* acquireOfferRecordLocked(const std::size_t leaseCount)
+    {
+        OfferRecord* record = offerFreeHead;
+        if (record != nullptr) {
+            offerFreeHead = record->nextFree;
+        } else {
+            offerRecords.reserve(offerRecords.size() + 1U);
+            auto fresh = std::make_unique<OfferRecord>();
+            record = fresh.get();
+            record->frameLink.bind(&outbox, record, OutboundKind::HostFrame);
+            offerRecords.push_back(std::move(fresh));
+        }
+        record->nextFree = nullptr;
+        record->offerId = 0;
+        record->targeted = false;
+        record->leaseIds.clear();
+        if (record->leaseIds.capacity() < leaseCount) record->leaseIds.reserve(leaseCount);
+        record->liveLeases = 0;
+        return record;
+    }
+
+    void releaseOfferRecordLocked(OfferRecord* const record) noexcept
+    {
+        record->leaseIds.clear();
+        record->liveLeases = 0;
+        record->nextFree = offerFreeHead;
+        offerFreeHead = record;
+    }
+
+    /**
+     * Shares each backing with this reader under its own new Reader lease and commits Install(s) + Frame as one offer
+     * record; any pre-commit failure rolls back exact install marks, leases and the record. A backing offered again
+     * while an earlier offer of it is live gets another lease and record over the one read-only mapping it already has.
+     */
+    GraphicsOfferResult enqueueOffer(
         const GraphicsSubmittedLease* const leases,
         const std::size_t leaseCount,
         const std::uint8_t* const routeData,
         const std::size_t routeSize,
         const std::size_t frameCount,
         const char* const framesTailData,
-        const std::size_t framesTailBytes)
+        const std::size_t framesTailBytes,
+        const bool targeted)
     {
-        if (!canRead) return GraphicsOfferResult::NotReader;
+        using Status = GraphicsOfferStatus;
+        if (!canRead) return {Status::NotReader, 0U};
         if (leases == nullptr || leaseCount == 0U || frameCount == 0U
             || framesTailData == nullptr || framesTailBytes == 0U) {
-            return GraphicsOfferResult::Refused;
+            return {Status::InvalidFrame, 0U};
         }
-        if (ended.load(std::memory_order_acquire)) return GraphicsOfferResult::SessionEnded;
+        if (ended.load(std::memory_order_acquire)) return {Status::SessionEnded, 0U};
         std::lock_guard<std::mutex> txLock(transactionMutex);
-        if (ended.load(std::memory_order_acquire)) return GraphicsOfferResult::SessionEnded;
+        if (ended.load(std::memory_order_acquire)) return {Status::SessionEnded, 0U};
 
         readerShareLeasesScratch.clear();
         readerColdInstallsScratch.clear();
         readerEntriesScratch.clear();
+        readerPinnedScratch.clear();
+        readerInsertedLeaseScratch.clear();
+        readerInsertedInstallScratch.clear();
         const auto clearReaderScratch = qScopeGuard([&] {
             readerShareLeasesScratch.clear();
             readerColdInstallsScratch.clear();
             readerEntriesScratch.clear();
+            readerPinnedScratch.clear();
+            readerInsertedLeaseScratch.clear();
+            readerInsertedInstallScratch.clear();
         });
 
         const auto rollbackShares = [&] {
@@ -1797,10 +2272,11 @@ struct GraphicsFramePlaneHostSession::Impl
             if (!shareResult) {
                 rollbackShares();
                 const GraphicsLeaseError shareError = shareResult.error();
-                return shareError == GraphicsLeaseError::StaleGeneration || shareError == GraphicsLeaseError::UnknownBacking
-                        || shareError == GraphicsLeaseError::InvalidState
-                    ? GraphicsOfferResult::StaleBacking
-                    : GraphicsOfferResult::Refused;
+                return {shareError == GraphicsLeaseError::StaleGeneration || shareError == GraphicsLeaseError::UnknownBacking
+                                || shareError == GraphicsLeaseError::InvalidState
+                            ? Status::StaleBacking
+                            : Status::Refused,
+                    0U};
             }
             const GraphicsReaderLease readerLease = shareResult.value();
             readerShareLeasesScratch.push_back(readerLease);
@@ -1809,7 +2285,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 auto descriptor = shared->broker.exportReadOnlyDescriptor(readerLease.allocationId, readerLease.generation);
                 if (!descriptor) {
                     rollbackShares();
-                    return GraphicsOfferResult::Refused;
+                    return {Status::Refused, 0U};
                 }
                 auto backing = std::make_unique<InstalledBacking>();
                 backing->allocationId = readerLease.allocationId;
@@ -1823,11 +2299,6 @@ struct GraphicsFramePlaneHostSession::Impl
                 backing->alignment = readerLease.alignment;
                 backing->installLink.bind(&outbox, backing.get(), OutboundKind::HostInstall);
                 backing->retireLink.bind(&outbox, backing.get(), OutboundKind::HostRetire);
-                backing->readerSlot.allocationId = readerLease.allocationId;
-                backing->readerSlot.frameLink.bind(&outbox, &backing->readerSlot, OutboundKind::HostFrame);
-                ReaderLeaseIndex preparedNode;
-                preparedNode.emplace(0U, &backing->readerSlot);
-                backing->readerNode = preparedNode.extract(0U);
                 readerColdInstallsScratch.push_back(std::move(backing));
             }
 
@@ -1843,108 +2314,103 @@ struct GraphicsFramePlaneHostSession::Impl
         if (encodedFrame.empty()) {
             returnReaderFrameBuffer(std::move(encodedFrame));
             rollbackShares();
-            return GraphicsOfferResult::Refused;
+            return {Status::Refused, 0U};
         }
 
         bool shouldWake = false;
         bool committed = false;
         std::vector<std::unique_ptr<InstalledBacking>> failedInstalls;
         std::vector<std::uint8_t> failedFrame;
-        GraphicsAllocationId duplicateSlotAllocation = 0;
+        const GraphicsOfferId offerId = targeted ? nextOfferId : 0U;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
             std::lock_guard<std::mutex> readerLock(readerMutex);
 
             OutboundBatch batch;
-            std::vector<GraphicsAllocationId> insertedInstallIds;
-            insertedInstallIds.reserve(readerColdInstallsScratch.size());
-            std::vector<InstalledBacking*> pinnedBackings;
-            pinnedBackings.reserve(readerShareLeasesScratch.size());
-            if (!readerColdInstallsScratch.empty()) {
-                readerLeases.reserve(installedRead.size() + readerColdInstallsScratch.size());
+            bool failed = false;
+            OfferRecord* offer = nullptr;
+            try {
+                readerInsertedInstallScratch.reserve(readerColdInstallsScratch.size());
+                readerPinnedScratch.reserve(readerShareLeasesScratch.size());
+                readerInsertedLeaseScratch.reserve(readerShareLeasesScratch.size());
+                ensureReaderNodesLocked(readerShareLeasesScratch.size());
+                offer = acquireOfferRecordLocked(readerShareLeasesScratch.size());
+            } catch (const std::bad_alloc&) {
+                failed = true;
             }
-            bool missingInstall = false;
 
-            for (auto& backing : readerColdInstallsScratch) {
-                const GraphicsAllocationId allocId = backing->allocationId;
-                if (installedRead.find(allocId) != installedRead.end()) {
-                    missingInstall = true;
-                    break;
+            if (!failed) {
+                for (auto& backing : readerColdInstallsScratch) {
+                    const GraphicsAllocationId allocId = backing->allocationId;
+                    if (installedRead.find(allocId) != installedRead.end()) {
+                        failed = true;
+                        break;
+                    }
+                    InstalledBacking* const raw = backing.get();
+                    installedRead.emplace(allocId, std::move(backing));
+                    readerInsertedInstallScratch.push_back(allocId);
+                    batch.push(raw->installLink);
                 }
-                InstalledBacking* const raw = backing.get();
-                installedRead.emplace(allocId, std::move(backing));
-                insertedInstallIds.push_back(allocId);
-                batch.push(raw->installLink);
             }
 
-            std::vector<GraphicsLeaseId> insertedLeaseIds;
-            insertedLeaseIds.reserve(readerShareLeasesScratch.size());
-            ReaderLease* leaderPtr = nullptr;
-            if (!missingInstall) {
+            if (!failed) {
                 for (const auto& rec : readerShareLeasesScratch) {
                     const auto bIt = installedRead.find(rec.allocationId);
                     if (bIt == installedRead.end()) {
-                        missingInstall = true;
-                        break;
-                    }
-                    if (bIt->second->readerNode.empty()) {
-                        duplicateSlotAllocation = rec.allocationId;
-                        missingInstall = true;
+                        failed = true;
                         break;
                     }
                     InstalledBacking* const backing = bIt->second.get();
-                    ReaderLease* const slot = &backing->readerSlot;
-                    slot->leaseId = rec.leaseId;
-                    slot->generation = rec.generation;
-                    backing->readerNode.key() = rec.leaseId;
+                    ReaderLeaseIndex::node_type node = std::move(freeReaderNodes.back());
+                    freeReaderNodes.pop_back();
+                    node.key() = rec.leaseId;
+                    node.mapped() = ReaderLease{rec.allocationId, rec.leaseId, rec.generation, backing, offer};
                     auto inserted = [&] {
                         FRAMEPLANE_TEST_PROBE(ReaderSlot);
-                        return readerLeases.insert(std::move(backing->readerNode));
+                        return readerLeases.insert(std::move(node));
                     }();
                     if (!inserted.inserted) {
-                        backing->readerNode = std::move(inserted.node);
-                        missingInstall = true;
+                        freeReaderNodes.push_back(std::move(inserted.node));
+                        failed = true;
                         break;
                     }
-                    if (leaderPtr == nullptr) {
-                        leaderPtr = slot;
-                        slot->encodedFrame = std::move(encodedFrame);
-                    }
                     ++backing->activeDependents;
-                    pinnedBackings.push_back(backing);
-                    insertedLeaseIds.push_back(rec.leaseId);
+                    readerPinnedScratch.push_back(backing);
+                    readerInsertedLeaseScratch.push_back(rec.leaseId);
+                    offer->leaseIds.push_back(rec.leaseId);
+                    ++offer->liveLeases;
                 }
             }
-            if (!missingInstall) {
-                batch.push(leaderPtr->frameLink);
+            if (!failed) {
+                offer->offerId = offerId;
+                offer->targeted = targeted;
+                offer->encodedFrame = std::move(encodedFrame);
+                batch.push(offer->frameLink);
                 Outbox::CommitStatus status = Outbox::CommitStatus::Closed;
                 {
                     std::lock_guard<std::mutex> outLock(outbox.mutex());
                     status = outbox.commitLocked(batch, &shouldWake);
                 }
                 committed = (status == Outbox::CommitStatus::Committed);
+                if (!committed) encodedFrame = std::move(offer->encodedFrame);
             } else {
                 batch.clearUncommitted();
             }
 
             if (!committed) {
-                for (InstalledBacking* const b : pinnedBackings) {
+                for (InstalledBacking* const b : readerPinnedScratch) {
                     if (b->activeDependents > 0U) {
                         --b->activeDependents;
                     }
                 }
-                for (const GraphicsLeaseId lid : insertedLeaseIds) {
+                for (const GraphicsLeaseId lid : readerInsertedLeaseScratch) {
                     const auto rIt = readerLeases.find(lid);
                     if (rIt != readerLeases.end()) {
-                        ReaderLease* const slot = rIt->second;
-                        const auto bIt = installedRead.find(slot->allocationId);
-                        if (bIt != installedRead.end()) {
-                            bIt->second->readerNode = readerLeases.extract(rIt);
-                            if (slot == leaderPtr) failedFrame = std::move(slot->encodedFrame);
-                        }
+                        freeReaderNodes.push_back(readerLeases.extract(rIt));
                     }
                 }
-                for (const GraphicsAllocationId allocId : insertedInstallIds) {
+                if (offer != nullptr) releaseOfferRecordLocked(offer);
+                for (const GraphicsAllocationId allocId : readerInsertedInstallScratch) {
                     const auto bIt = installedRead.find(allocId);
                     if (bIt != installedRead.end()) {
                         failedInstalls.push_back(std::move(bIt->second));
@@ -1953,20 +2419,117 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
         }
-        if (!failedFrame.empty()) {
-            returnReaderFrameBuffer(std::move(failedFrame));
-        } else if (!encodedFrame.empty()) {
+        if (!encodedFrame.empty()) {
             returnReaderFrameBuffer(std::move(encodedFrame));
         }
         failedInstalls.clear();
         if (!committed) {
             outbox.wakeOutsideLock(shouldWake);
             rollbackShares();
-            // One live offer per backing per session until its lease is released (the S4a-2 overlap contract is not built yet).
-            return duplicateSlotAllocation != 0U ? GraphicsOfferResult::Overlapping : GraphicsOfferResult::Refused;
+            return {Status::Refused, 0U};
+        }
+        if (targeted) {
+            ++nextOfferId;
+            statOffers.fetch_add(1U, std::memory_order_acq_rel);
         }
         outbox.wakeOutsideLock(shouldWake);
-        return GraphicsOfferResult::Enqueued;
+        return {Status::Enqueued, offerId};
+    }
+
+    /** Offers retained frames to this session: validate everything, materialize what is not broker-visible, then enqueue one offer. */
+    GraphicsOfferResult offerFrames(
+        const Span<const GraphicsFrame> frames,
+        const Span<const std::uint8_t> correlation,
+        GraphicsHostMaterializer* const materializer)
+    {
+        using Status = GraphicsOfferStatus;
+        if (!canRead) return {Status::NotReader, 0U};
+        if (ended.load(std::memory_order_acquire)) return {Status::SessionEnded, 0U};
+        if (correlation.size() > kMaxRouteBytes) return {Status::CorrelationTooLarge, 0U};
+        if (frames.empty() || frames.size() > GraphicsFrameWire::kMaxFrames) return {Status::InvalidFrame, 0U};
+
+        // Order: this session's offer mutex, then the materializer's mutex (held through the enqueue so no one evicts a
+        // representation between its placement and its Reader lease), then the transaction mutex inside enqueueOffer.
+        std::lock_guard<std::mutex> offerLock(offerMutex);
+        std::unique_lock<std::mutex> materializeLock;
+        if (materializer != nullptr) {
+            materializeLock = std::unique_lock<std::mutex>(materializer->m_impl->mutex);
+        }
+
+        OfferTable table;
+        OfferCollect collect{&table};
+        for (const GraphicsFrame& frame : frames) {
+            if (!frame.hasImage() && !frame.hasRangeFrame() && !frame.hasPointCloud() && !frame.hasSurfaceMesh()) {
+                return {Status::InvalidFrame, 0U};
+            }
+            graphics_frame_detail::forEachSpan(frame, collect);
+            if (collect.error != Status::Enqueued) return {collect.error, 0U};
+        }
+        if (table.count == 0U) return {Status::InvalidFrame, 0U};
+
+        bool needsMaterialization = false;
+        for (std::size_t i = 0; i < table.count; ++i) {
+            OfferEntry& entry = table.entries[i];
+            const GraphicsAllocation& allocation = *entry.ref->get();
+            if (allocation.state() != GraphicsAllocationState::Published) return {Status::NotPublished, 0U};
+            const auto identity = shared->broker.identifyLocalView(allocation);
+            if (identity) {
+                entry.direct = true;
+                entry.allocationId = identity.value().allocationId;
+                entry.generation = identity.value().generation;
+                continue;
+            }
+            // This broker's own view that is no longer current is refused, never copied.
+            if (identity.error() != GraphicsLeaseError::InvalidInput) return {Status::StaleBacking, 0U};
+            const auto* const sharedStorage = dynamic_cast<const GraphicsSharedAllocation*>(&allocation);
+            if (sharedStorage != nullptr && sharedStorage->loadPublishedGeneration() != allocation.generation()) {
+                return {Status::StaleBacking, 0U};
+            }
+            needsMaterialization = true;
+        }
+        if (needsMaterialization && materializer == nullptr) return {Status::NeedsMaterialization, 0U};
+
+        std::array<GraphicsAllocationId, kGraphicsImportMaxBackings> createdIds{};
+        std::size_t createdCount = 0;
+        if (needsMaterialization) {
+            GraphicsHostMaterializer::Impl& materialized = *materializer->m_impl;
+            // Representations whose source nobody else uses any more go first; the frames of this call are held by the caller.
+            (void)materialized.sweepLocked(false);
+            for (std::size_t i = 0; i < table.count; ++i) {
+                OfferEntry& entry = table.entries[i];
+                if (entry.direct) continue;
+                GraphicsHostMaterializer::Impl::Placed placed;
+                const Status status = materialized.materializeLocked(*entry.ref, entry.first, entry.last, entry.alignment, &placed);
+                if (status != Status::Enqueued) {
+                    // Only what this call created is provisional; representations that were already cached stay valid.
+                    for (std::size_t k = 0; k < createdCount; ++k) {
+                        (void)materialized.releaseByDestinationLocked(createdIds[k]);
+                    }
+                    return {status, 0U};
+                }
+                entry.allocationId = placed.allocationId;
+                entry.generation = placed.generation;
+                entry.origin = entry.first - entry.first % entry.alignment;
+                if (placed.created) createdIds[createdCount++] = placed.allocationId;
+            }
+        }
+
+        offerLeasesScratch.clear();
+        for (std::size_t i = 0; i < table.count; ++i) {
+            offerLeasesScratch.push_back(GraphicsSubmittedLease{table.entries[i].allocationId, 0U, table.entries[i].generation});
+        }
+        offerTailScratch.clear();
+        const OfferResolver resolver{&table};
+        GraphicsFrameWire::WireWriter writer(offerTailScratch);
+        for (const GraphicsFrame& frame : frames) {
+            const std::size_t sizeOffset = beginPublishFrame(offerTailScratch);
+            const auto body = encodeGraphicsFrameBody(frame, resolver, writer);
+            if (!body || body.value() == 0U) return {Status::InvalidFrame, 0U};
+            finishPublishFrame(offerTailScratch, sizeOffset, body.value());
+        }
+        return enqueueOffer(
+            offerLeasesScratch.data(), offerLeasesScratch.size(), correlation.data(), correlation.size(), frames.size(),
+            reinterpret_cast<const char*>(offerTailScratch.data()), offerTailScratch.size(), true);
     }
 
     // -- Release -------------------------------------------------------------------
@@ -2032,6 +2595,7 @@ struct GraphicsFramePlaneHostSession::Impl
         } else {
             GraphicsProtocolError err = GraphicsProtocolError::None;
             QString errDetail;
+            GraphicsOfferId finishedOffer = 0;
             {
                 std::lock_guard<std::mutex> instLock(installedMutex);
                 std::lock_guard<std::mutex> readerLock(readerMutex);
@@ -2040,33 +2604,46 @@ struct GraphicsFramePlaneHostSession::Impl
                 if (it == readerLeases.end()) {
                     err = GraphicsProtocolError::UnknownLease;
                     errDetail = QStringLiteral("Lease %1 is not held.").arg(release.leaseId);
-                } else if (it->second->generation != release.generation) {
+                } else if (it->second.generation != release.generation) {
                     err = GraphicsProtocolError::LeaseMismatch;
                     errDetail = QStringLiteral("Lease %1 has another generation.").arg(release.leaseId);
-                } else if (!it->second->frameLink.isIdle()) {
+                } else if (!it->second.offer->frameLink.isIdle()) {
                     err = GraphicsProtocolError::ReleaseRejected;
                     errDetail = QStringLiteral("Lease %1 was released before its Frame completed.").arg(release.leaseId);
                 } else {
-                    const auto bIt = installedRead.find(it->second->allocationId);
-                    if (bIt == installedRead.end() || bIt->second->activeDependents == 0U
-                        || !bIt->second->readerNode.empty()) {
+                    const auto bIt = installedRead.find(it->second.allocationId);
+                    if (bIt == installedRead.end() || bIt->second.get() != it->second.backing
+                        || bIt->second->activeDependents == 0U) {
                         err = GraphicsProtocolError::ReleaseRejected;
-                        errDetail = QStringLiteral("Reader lease slot is inconsistent.");
+                        errDetail = QStringLiteral("Reader lease is inconsistent.");
                     } else {
                         --bIt->second->activeDependents;
-                        bIt->second->readerNode = readerLeases.extract(it);
+                        OfferRecord* const offer = it->second.offer;
+                        // The index node goes back to the pool (its capacity covers every node ever made); the offer
+                        // ends with its last lease, whatever order the peer released them in.
+                        freeReaderNodes.push_back(readerLeases.extract(it));
+                        if (--offer->liveLeases == 0U) {
+                            if (offer->targeted) finishedOffer = offer->offerId;
+                            releaseOfferRecordLocked(offer);
+                        }
                     }
                 }
             }
             if (err != GraphicsProtocolError::None) {
                 return protocolFail(err, std::move(errDetail));
             }
+            const auto result = shared->broker.releaseLease(release.leaseId, release.generation, peerId, epoch);
+            if (!result) {
+                return protocolFail(GraphicsProtocolError::ReleaseRejected, leaseErrorText(result.error()));
+            }
+            if (finishedOffer != 0U) {
+                statOffersReleased.fetch_add(1U, std::memory_order_acq_rel);
+                if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onOfferReleased) {
+                    shared->callbacks.onOfferReleased(peerId, epoch, finishedOffer);
+                }
+            }
+            return true;
         }
-        const auto result = shared->broker.releaseLease(release.leaseId, release.generation, peerId, epoch);
-        if (!result) {
-            return protocolFail(GraphicsProtocolError::ReleaseRejected, leaseErrorText(result.error()));
-        }
-        return true;
     }
 
     // -- Retire ------------------------------------------------------------------------
@@ -2257,11 +2834,26 @@ bool GraphicsFramePlaneHostSession::refuseClass(
 
 void GraphicsFramePlaneHostSession::close() noexcept { m_impl->requestClose(); }
 
-GraphicsOfferResult GraphicsFramePlaneHostSession::offerBatch(const GraphicsPublishedBatchView& batch)
+GraphicsOfferResult GraphicsFramePlaneHostSession::offerFrames(
+    const Span<const GraphicsFrame> frames,
+    const Span<const std::uint8_t> correlation,
+    GraphicsHostMaterializer* const materializer)
 {
-    return m_impl->enqueueFrame(
-        batch.leases.data(), batch.leases.size(), batch.routeBytes.data(), batch.routeBytes.size(), batch.frameCount,
-        batch.framesTail.data(), batch.framesTail.size());
+    return m_impl->offerFrames(frames, correlation, materializer);
+}
+
+GraphicsOfferResult GraphicsFramePlaneHostSession::offerFrame(
+    const GraphicsFrame& frame,
+    const Span<const std::uint8_t> correlation,
+    GraphicsHostMaterializer* const materializer)
+{
+    return m_impl->offerFrames(Span<const GraphicsFrame>(&frame, 1U), correlation, materializer);
+}
+
+std::size_t GraphicsFramePlaneHostSession::liveOffers() const noexcept
+{
+    return static_cast<std::size_t>(
+        m_impl->statOffers.load(std::memory_order_acquire) - m_impl->statOffersReleased.load(std::memory_order_acquire));
 }
 
 GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
@@ -2274,6 +2866,8 @@ GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
     stats.reclaims = m_impl->statReclaims.load(std::memory_order_relaxed);
     stats.frames = m_impl->statFrames.load(std::memory_order_relaxed);
     stats.releases = m_impl->statReleases.load(std::memory_order_relaxed);
+    stats.offers = m_impl->statOffers.load(std::memory_order_relaxed);
+    stats.offersReleased = m_impl->statOffersReleased.load(std::memory_order_relaxed);
     stats.retireHighWater = m_impl->statRetireHighWater.load(std::memory_order_relaxed);
     stats.retiredCredits = m_impl->statRetiredCredits.load(std::memory_order_relaxed);
     stats.retiredBytes = m_impl->statRetiredBytes.load(std::memory_order_relaxed);

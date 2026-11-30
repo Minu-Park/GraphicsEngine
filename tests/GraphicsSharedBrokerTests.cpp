@@ -2555,11 +2555,11 @@ void GraphicsEngineSharedBrokerTests::localViewIdentityIsRecognizedOnlyByTheBrok
     auto view = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
     QVERIFY(view.get() != nullptr);
     const auto identity = broker.identifyLocalView(*view.get());
-    QVERIFY(identity.has_value());
-    QCOMPARE(identity->allocationId, grant.allocationId);
-    QCOMPARE(identity->generation, grant.generation);
+    QVERIFY(identity.hasValue());
+    QCOMPARE(identity.value().allocationId, grant.allocationId);
+    QCOMPARE(identity.value().generation, grant.generation);
     // Another broker never recognizes it, whatever the allocation ids are.
-    QVERIFY(!otherBroker.identifyLocalView(*view.get()).has_value());
+    QCOMPARE(otherBroker.identifyLocalView(*view.get()).error(), GraphicsLeaseError::InvalidInput);
 
     // Plain storage has no identity at all: a Local heap frame is not broker-visible.
     GraphicsFrameBuilder builder;
@@ -2568,13 +2568,25 @@ void GraphicsEngineSharedBrokerTests::localViewIdentityIsRecognizedOnlyByTheBrok
     const auto sealed = builder.seal(std::move(region).value());
     builder.addImage("heap", makeMonoImageFromSpan(sealed, 64, 1));
     const GraphicsFrame heapFrame = std::move(builder).publish().value();
-    QVERIFY(!broker.identifyLocalView(*heapFrame.images()[0].payload.pixels.allocation().get()).has_value());
+    QCOMPARE(broker.identifyLocalView(*heapFrame.images()[0].payload.pixels.allocation().get()).error(),
+             GraphicsLeaseError::InvalidInput);
 
     // The view pins its generation: it stays recognized while the broker still records the backing there.
     QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
-    QVERIFY(broker.identifyLocalView(*view.get()).has_value());
+    QVERIFY(broker.identifyLocalView(*view.get()).hasValue());
     view = {};
     QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
+
+    // A view of an epoch that was marked uncertain is this broker's but no longer current: a typed refusal, not "unknown".
+    const GraphicsConnectionEpoch epoch2 = 9602U;
+    QVERIFY(broker.registerPeer(kWriterPeer, epoch2, host, {}).hasValue());
+    const GraphicsWriterGrant grant2 = broker.grantWriterExact(kWriterPeer, epoch2, 512U, 64U).value();
+    QVERIFY(broker.publish(grant2.leaseId, grant2.generation, kWriterPeer, epoch2).hasValue());
+    auto view2 = broker.createLocalReaderView(grant2.allocationId, grant2.generation).value();
+    QVERIFY(broker.identifyLocalView(*view2.get()).hasValue());
+    QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, epoch2).hasValue());
+    QCOMPARE(broker.backingState(grant2.allocationId).value(), GraphicsBackingState::Retiring);
+    QCOMPARE(broker.identifyLocalView(*view2.get()).error(), GraphicsLeaseError::InvalidState);
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

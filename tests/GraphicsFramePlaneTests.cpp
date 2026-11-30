@@ -225,6 +225,7 @@ struct HostObserver
     std::vector<FrameObservation> frames;
     std::vector<GraphicsSessionEvent> events;
     std::vector<GraphicsFrame> retained;
+    std::vector<GraphicsOfferId> releasedOffers;
     std::atomic<std::uint64_t> callbackCount{0};
     bool retainFrames = false;
     std::size_t retainLimit = (std::numeric_limits<std::size_t>::max)();
@@ -232,6 +233,10 @@ struct HostObserver
     GraphicsFramePlaneHostCallbacks callbacks()
     {
         GraphicsFramePlaneHostCallbacks callbacks;
+        callbacks.onOfferReleased = [this](GraphicsPeerId, GraphicsConnectionEpoch, const GraphicsOfferId offerId) {
+            std::lock_guard<std::mutex> lock(mutex);
+            releasedOffers.push_back(offerId);
+        };
         callbacks.onFrame = [this](const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch) {
             callbackCount.fetch_add(1U);
             for (const GraphicsFrame& frame : batch) {
@@ -253,6 +258,25 @@ struct HostObserver
     {
         std::lock_guard<std::mutex> lock(mutex);
         return frames.size();
+    }
+
+    std::size_t releasedOfferCount()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return releasedOffers.size();
+    }
+
+    /** A copy of the index-th frame the host received and retained (retainFrames must be set). */
+    GraphicsFrame retainedFrame(const std::size_t index)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return index < retained.size() ? retained[index] : GraphicsFrame{};
+    }
+
+    void dropRetainedFrames()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        retained.clear();
     }
 
     std::optional<GraphicsSessionEvent> findEvent(const GraphicsSessionEvent::Kind kind, const GraphicsPeerId peerId)
@@ -282,6 +306,7 @@ struct ReaderObserver
     std::mutex mutex;
     std::vector<FrameObservation> frames;
     std::vector<GraphicsFrame> retained;
+    std::vector<std::vector<std::uint8_t>> routes;
     bool retainFrames = false;
     std::size_t retainLimit = (std::numeric_limits<std::size_t>::max)();
 
@@ -289,6 +314,11 @@ struct ReaderObserver
     {
         GraphicsPeerOptions options;
         options.onFrame = [this](GraphicsFrameBatchView batch) {
+            {
+                const auto route = batch.routeBytes();
+                std::lock_guard<std::mutex> lock(mutex);
+                routes.emplace_back(route.data(), route.data() + route.size());
+            }
             for (const GraphicsFrame& frame : batch) {
                 const FrameObservation observation = observe(frame);
                 std::lock_guard<std::mutex> lock(mutex);
@@ -526,6 +556,7 @@ private slots:
     void staleGenerationAndNonReaderOffersAreRefused();
     void deviceFrameOfferedToTheBidirectionalPeerIsReadOnlyAndNotBroadcast();
     void retireDropsBothMappingsOfABackingMappedWritableAndReadOnly();
+    void offerRefusalsAreTypedAndLeaveNothingBehind();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -3578,57 +3609,6 @@ void GraphicsFramePlaneTests::loweringRacingAFairnessReclaimStaysConsistent()
 
 namespace {
 
-/** A published batch copied out of the host callback, so a test can offer it later. */
-struct CapturedBatch
-{
-    std::vector<GraphicsSubmittedLease> leases;
-    std::vector<std::uint8_t> route;
-    std::size_t frameCount = 0;
-    std::vector<char> tail;
-
-    [[nodiscard]] GraphicsPublishedBatchView view() const
-    {
-        GraphicsPublishedBatchView batch;
-        batch.leases = Span<const GraphicsSubmittedLease>(leases.data(), leases.size());
-        batch.routeBytes = Span<const std::uint8_t>(route.data(), route.size());
-        batch.frameCount = frameCount;
-        batch.framesTail = Span<const char>(tail.data(), tail.size());
-        return batch;
-    }
-};
-
-/** Collects every batch the host receives through onPublishedBatch. */
-struct BatchTap
-{
-    std::mutex mutex;
-    std::vector<CapturedBatch> batches;
-
-    std::function<void(GraphicsPeerId, GraphicsConnectionEpoch, const GraphicsPublishedBatchView&)> hook()
-    {
-        return [this](GraphicsPeerId, GraphicsConnectionEpoch, const GraphicsPublishedBatchView& view) {
-            CapturedBatch copy;
-            copy.leases.assign(view.leases.data(), view.leases.data() + view.leases.size());
-            copy.route.assign(view.routeBytes.data(), view.routeBytes.data() + view.routeBytes.size());
-            copy.frameCount = view.frameCount;
-            copy.tail.assign(view.framesTail.data(), view.framesTail.data() + view.framesTail.size());
-            std::lock_guard<std::mutex> lock(mutex);
-            batches.push_back(std::move(copy));
-        };
-    }
-
-    std::size_t count()
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        return batches.size();
-    }
-
-    CapturedBatch at(const std::size_t index)
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        return batches.at(index);
-    }
-};
-
 #ifdef Q_OS_WIN
 /** The page protection the OS reports for the view that contains @p address (0 when the query fails). */
 unsigned long pageProtection(const void* const address)
@@ -3649,9 +3629,8 @@ struct DualRig
         , slotCount(creditCount)
     {
         readerObserver.retainFrames = true;
-        auto callbacks = hostObserver.callbacks();
-        callbacks.onPublishedBatch = tap.hook();
-        auto created = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+        hostObserver.retainFrames = true;
+        auto created = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
         if (!created.hasValue()) return;
         host = std::move(created).value();
     }
@@ -3676,11 +3655,17 @@ struct DualRig
     GraphicsSharedBroker broker;
     std::size_t slotCount = 1U;
     HostObserver hostObserver;
-    BatchTap tap;
     ReaderObserver readerObserver;
     std::unique_ptr<GraphicsFramePlaneHost> host;
     Connected dual;
 };
+
+/** The broker identity of the storage a host-retained frame references (the frame's first image). */
+GraphicsBrokerBackingIdentity brokerIdentityOf(GraphicsSharedBroker& broker, const GraphicsFrame& frame)
+{
+    const auto identity = broker.identifyLocalView(*frame.images()[0].payload.pixels.allocation().get());
+    return identity.hasValue() ? identity.value() : GraphicsBrokerBackingIdentity{};
+}
 
 } // namespace
 
@@ -3812,17 +3797,18 @@ void GraphicsFramePlaneTests::exerciseBidirectionalHolders(const bool releaseWri
     GraphicsFrame held = makeFilledImageFrame(*session.context(), 0x61U);
     QVERIFY(held.isValid());
     QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
-    QVERIFY(waitUntil([&] { return rig.tap.count() == 1U; }));
-    const CapturedBatch batch = rig.tap.at(0);
-    QCOMPARE(batch.leases.size(), std::size_t{1U});
-    const GraphicsAllocationId allocationId = batch.leases[0].allocationId;
-    const std::uint32_t generation = batch.leases[0].generation;
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    GraphicsFrame hostFrame = rig.hostObserver.retainedFrame(0U); // the host retains the published frame it offers back
+    const GraphicsBrokerBackingIdentity identity = brokerIdentityOf(rig.broker, hostFrame);
+    const GraphicsAllocationId allocationId = identity.allocationId;
+    const std::uint32_t generation = identity.generation;
+    QVERIFY(allocationId != 0U);
     QCOMPARE(generation, std::uint32_t{1U});
     QVERIFY(waitUntil([&] { return rig.broker.activeLeaseCount(allocationId) == 1U; }));
     QCOMPARE(hostSession.stats().installs, std::uint64_t{1U}); // the writable install only
 
     // Offer the same backing back to the same session: a reader lease joins the writer lease.
-    QCOMPARE(hostSession.offerBatch(batch.view()), GraphicsOfferResult::Enqueued);
+    QCOMPARE(hostSession.offerFrame(hostFrame, {}).status, GraphicsOfferStatus::Enqueued);
     QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
     QCOMPARE(rig.broker.activeLeaseCount(allocationId), std::size_t{2U});
     QCOMPARE(hostSession.stats().installs, std::uint64_t{2U}); // plus one read-only install of the same backing
@@ -3877,7 +3863,9 @@ void GraphicsFramePlaneTests::exerciseBidirectionalHolders(const bool releaseWri
         QCOMPARE(held.images()[0].payload.pixels[0], std::uint8_t{0x61U});
         held = {};
     }
-    // The last holder ending is what regrants the backing, as generation 2.
+    // The host's own retained frame is a holder too; the last holder ending is what regrants the backing, as generation 2.
+    hostFrame = {};
+    rig.hostObserver.dropRetainedFrames();
     GraphicsFrame next;
     QVERIFY(waitUntil([&] {
         next = makeFilledImageFrame(*session.context(), 0x77U);
@@ -3901,44 +3889,87 @@ void GraphicsFramePlaneTests::repeatedOffersOfTheSameBackingReuseTheReadOnlyMapp
     GraphicsFrame held = makeFilledImageFrame(*session.context(), 0x62U);
     QVERIFY(held.isValid());
     QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
-    QVERIFY(waitUntil([&] { return rig.tap.count() == 1U; }));
-    const CapturedBatch batch = rig.tap.at(0);
-    const GraphicsAllocationId allocationId = batch.leases[0].allocationId;
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    const GraphicsFrame hostFrame = rig.hostObserver.retainedFrame(0U);
+    const GraphicsAllocationId allocationId = brokerIdentityOf(rig.broker, hostFrame).allocationId;
+    QVERIFY(allocationId != 0U);
     QVERIFY(waitUntil([&] { return rig.broker.activeLeaseCount(allocationId) == 1U; }));
 
-    QCOMPARE(hostSession.offerBatch(batch.view()), GraphicsOfferResult::Enqueued);
-    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+    // Three offers of one backing and generation overlap: each has its own offer id, record and Reader lease, all of them
+    // over the one read-only mapping the peer got with the first.
+    GraphicsOfferId ids[3] = {};
+    for (GraphicsOfferId& id : ids) {
+        const GraphicsOfferResult result = hostSession.offerFrame(hostFrame, {});
+        QCOMPARE(result.status, GraphicsOfferStatus::Enqueued);
+        QVERIFY(result.offerId != 0U);
+        id = result.offerId;
+    }
+    QVERIFY(ids[1] != ids[0] && ids[2] != ids[1] && ids[2] != ids[0]);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 3U; }));
+    QCOMPARE(rig.broker.activeLeaseCount(allocationId), std::size_t{4U}); // the writer lease and three reader leases
+    QCOMPARE(hostSession.stats().installs, std::uint64_t{2U});            // the writable install and ONE read-only install
+    QCOMPARE(session.stats().mappedBackings, std::size_t{2U});
+    QCOMPARE(hostSession.liveOffers(), std::size_t{3U});
     const void* firstReadMapping = nullptr;
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        QCOMPARE(rig.readerObserver.retained.size(), std::size_t{3U});
         firstReadMapping = rig.readerObserver.retained[0].images()[0].payload.pixels.data();
+        for (const GraphicsFrame& frame : rig.readerObserver.retained) {
+            QCOMPARE(static_cast<const void*>(frame.images()[0].payload.pixels.data()), firstReadMapping);
+            QCOMPARE(frame.images()[0].payload.pixels[0], std::uint8_t{0x62U});
+        }
     }
 
-    // A second offer while the first is live is refused with a typed result, leaves no lease behind and disturbs nothing.
-    QCOMPARE(hostSession.offerBatch(batch.view()), GraphicsOfferResult::Overlapping);
-    QCOMPARE(rig.broker.activeLeaseCount(allocationId), std::size_t{2U});
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    QCOMPARE(rig.readerObserver.frameCount(), std::size_t{1U});
+    // Release the middle offer first: only its lease ends, the others keep the backing, and the host hears about that offer only.
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        rig.readerObserver.retained.erase(rig.readerObserver.retained.begin() + 1);
+    }
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 1U; }));
+    {
+        std::lock_guard<std::mutex> lock(rig.hostObserver.mutex);
+        QCOMPARE(rig.hostObserver.releasedOffers[0], ids[1]);
+    }
+    QCOMPARE(rig.broker.activeLeaseCount(allocationId), std::size_t{3U});
+    QCOMPARE(hostSession.liveOffers(), std::size_t{2U});
+
+    // Re-offer while the other two are still live and one more release is in flight: the mapping is still the same one.
+    const GraphicsOfferResult again = hostSession.offerFrame(hostFrame, {});
+    QCOMPARE(again.status, GraphicsOfferStatus::Enqueued);
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        rig.readerObserver.retained.erase(rig.readerObserver.retained.begin()); // the first offer, released after the re-offer
+    }
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 4U; }));
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 2U; }));
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        for (const GraphicsFrame& frame : rig.readerObserver.retained) {
+            QCOMPARE(static_cast<const void*>(frame.images()[0].payload.pixels.data()), firstReadMapping);
+        }
+    }
     QCOMPARE(hostSession.stats().installs, std::uint64_t{2U});
 
-    // After each release the same backing is offered again over the same read-only mapping, with no new Install.
-    for (int round = 0; round < 3; ++round) {
-        {
-            std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-            rig.readerObserver.retained.clear();
-        }
-        QVERIFY(waitUntil([&] { return rig.broker.activeLeaseCount(allocationId) == 1U; }));
-        QCOMPARE(hostSession.offerBatch(batch.view()), GraphicsOfferResult::Enqueued);
-        QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == static_cast<std::size_t>(round) + 2U; }));
+    // After every offer was released the backing is still held only by the writer, and the next offer reuses the mapping.
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        rig.readerObserver.retained.clear();
+    }
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 4U; }));
+    QVERIFY(waitUntil([&] { return rig.broker.activeLeaseCount(allocationId) == 1U; }));
+    QCOMPARE(hostSession.liveOffers(), std::size_t{0U});
+    QCOMPARE(hostSession.stats().offers, std::uint64_t{4U});
+    QCOMPARE(hostSession.stats().offersReleased, std::uint64_t{4U});
+    QCOMPARE(hostSession.offerFrame(hostFrame, {}).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 5U; }));
+    {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
         QCOMPARE(rig.readerObserver.retained.size(), std::size_t{1U});
-        const auto& pixels = rig.readerObserver.retained[0].images()[0].payload.pixels;
-        QCOMPARE(static_cast<const void*>(pixels.data()), firstReadMapping);
-        QCOMPARE(pixels[0], std::uint8_t{0x62U});
+        QCOMPARE(static_cast<const void*>(rig.readerObserver.retained[0].images()[0].payload.pixels.data()), firstReadMapping);
     }
     QCOMPARE(hostSession.stats().installs, std::uint64_t{2U});
     QCOMPARE(session.stats().mappedBackings, std::size_t{2U});
-    QCOMPARE(rig.broker.activeLeaseCount(allocationId), std::size_t{2U});
 }
 
 void GraphicsFramePlaneTests::staleGenerationAndNonReaderOffersAreRefused()
@@ -3952,38 +3983,22 @@ void GraphicsFramePlaneTests::staleGenerationAndNonReaderOffersAreRefused()
     GraphicsFrame first = makeFilledImageFrame(*session.context(), 0x63U);
     QVERIFY(first.isValid());
     QCOMPARE(session.publish(first), GraphicsPublishResult::Sent);
-    QVERIFY(waitUntil([&] { return rig.tap.count() == 1U; }));
-    const CapturedBatch staleBatch = rig.tap.at(0);
-    const GraphicsAllocationId allocationId = staleBatch.leases[0].allocationId;
-    QCOMPARE(staleBatch.leases[0].generation, std::uint32_t{1U});
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    const GraphicsFrame ownFrame = rig.hostObserver.retainedFrame(0U);
+    const GraphicsBrokerBackingIdentity ownIdentity = brokerIdentityOf(rig.broker, ownFrame);
+    QCOMPARE(ownIdentity.generation, std::uint32_t{1U});
 
-    // Nothing holds generation 1 any more: the backing is regranted as generation 2.
+    // The current generation of a retained frame is offered fine, and the retained frame is what keeps that generation
+    // from ever being regranted: a backing can only be stale for a frame whose epoch lost it, never by reuse.
     first = {};
-    QVERIFY(waitUntil([&] { return rig.broker.activeLeaseCount(allocationId) == 0U; }));
-    GraphicsFrame second;
-    QVERIFY(waitUntil([&] {
-        second = makeFilledImageFrame(*session.context(), 0x64U);
-        return second.isValid();
-    }));
-    QCOMPARE(second.images()[0].payload.pixels.allocation()->generation(), std::uint32_t{2U});
-
-    // An offer of the old generation is refused whether the backing is writable again or republished.
-    QCOMPARE(hostSession.offerBatch(staleBatch.view()), GraphicsOfferResult::StaleBacking);
-    QCOMPARE(session.publish(second), GraphicsPublishResult::Sent);
-    QVERIFY(waitUntil([&] { return rig.tap.count() == 2U; }));
-    QCOMPARE(hostSession.offerBatch(staleBatch.view()), GraphicsOfferResult::StaleBacking);
-    QCOMPARE(rig.broker.activeLeaseCount(allocationId), std::size_t{1U}); // only the writer lease of generation 2
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    QCOMPARE(rig.readerObserver.frameCount(), std::size_t{0U});
-
-    // The current generation is offered fine.
-    QCOMPARE(hostSession.offerBatch(rig.tap.at(1).view()), GraphicsOfferResult::Enqueued);
+    QCOMPARE(hostSession.offerFrame(ownFrame, {}).status, GraphicsOfferStatus::Enqueued);
     QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels[0], std::uint8_t{0x64U});
-        QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels.allocation()->generation(), std::uint32_t{2U});
+        QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels[0], std::uint8_t{0x63U});
+        QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels.allocation()->generation(), std::uint32_t{1U});
     }
+    QCOMPARE(rig.broker.backingGeneration(ownIdentity.allocationId).value(), std::uint32_t{1U});
 
     // A producer-only session has no Read capability and is never offered a frame.
     QString err;
@@ -3992,8 +4007,73 @@ void GraphicsFramePlaneTests::staleGenerationAndNonReaderOffersAreRefused()
     auto deviceLike = connectPeer(*rig.host, *producerInvitation, GraphicsPeerRole::Producer);
     QVERIFY(deviceLike.acc && deviceLike.conn);
     QVERIFY(waitUntil([&] { return deviceLike.conn.session->availableCredits() == 1U; }));
-    QCOMPARE(deviceLike.acc.session->offerBatch(rig.tap.at(1).view()), GraphicsOfferResult::NotReader);
+    QCOMPARE(deviceLike.acc.session->offerFrame(ownFrame, {}).status, GraphicsOfferStatus::NotReader);
     QCOMPARE(deviceLike.acc.session->stats().installs, std::uint64_t{1U}); // its own writable install only
+
+    // A frame of a device whose epoch ended uncertain is this broker's but no longer current: refused as stale, never
+    // copied, and it leaves no lease, install or frame behind.
+    QVERIFY(publishWhenCredited(*deviceLike.conn.session, 0x64U));
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 2U; }));
+    const GraphicsFrame deviceFrame = rig.hostObserver.retainedFrame(1U);
+    const GraphicsAllocationId deviceBacking = brokerIdentityOf(rig.broker, deviceFrame).allocationId;
+    QVERIFY(deviceBacking != 0U);
+    deviceLike.acc.session->close();
+    QVERIFY(waitUntil([&] { return deviceLike.acc.session->hasEnded(); }));
+    QVERIFY(waitUntil([&] { return rig.broker.backingState(deviceBacking).hasValue()
+                                   && rig.broker.backingState(deviceBacking).value() == GraphicsBackingState::Retiring; }));
+    const std::uint64_t installsBefore = hostSession.stats().installs;
+    const std::size_t leasesBefore = rig.broker.activeLeaseCount(deviceBacking);
+    QCOMPARE(hostSession.offerFrame(deviceFrame, {}).status, GraphicsOfferStatus::StaleBacking);
+    QCOMPARE(rig.broker.activeLeaseCount(deviceBacking), leasesBefore);
+    QCOMPARE(hostSession.stats().installs, installsBefore);
+    QCOMPARE(hostSession.liveOffers(), std::size_t{1U}); // only the earlier good offer
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    QCOMPARE(rig.readerObserver.frameCount(), std::size_t{1U});
+}
+
+void GraphicsFramePlaneTests::offerRefusalsAreTypedAndLeaveNothingBehind()
+{
+    DualRig rig("fp-dual-refusals", 1U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connectDual());
+    GraphicsFramePlanePeerSession& session = rig.session();
+    GraphicsFramePlaneHostSession& hostSession = rig.hostSession();
+
+    GraphicsFrame held = makeFilledImageFrame(*session.context(), 0x65U);
+    QVERIFY(held.isValid());
+    QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    const GraphicsFrame goodFrame = rig.hostObserver.retainedFrame(0U);
+    const GraphicsAllocationId allocationId = brokerIdentityOf(rig.broker, goodFrame).allocationId;
+    QVERIFY(waitUntil([&] { return rig.broker.activeLeaseCount(allocationId) == 1U; }));
+    const std::uint64_t installs = hostSession.stats().installs;
+
+    // Malformed requests are refused before any broker lease exists.
+    QCOMPARE(hostSession.offerFrame(GraphicsFrame{}, {}).status, GraphicsOfferStatus::InvalidFrame);
+    QCOMPARE(hostSession.offerFrames(Span<const GraphicsFrame>{}, {}).status, GraphicsOfferStatus::InvalidFrame);
+    const std::vector<std::uint8_t> tooLong(kMaxRouteBytes + 1U, 0x7U);
+    QCOMPARE(hostSession.offerFrame(goodFrame, Span<const std::uint8_t>(tooLong)).status, GraphicsOfferStatus::CorrelationTooLarge);
+    const std::vector<GraphicsFrame> tooMany(GraphicsFrameWire::kMaxFrames + 1U, goodFrame);
+    QCOMPARE(hostSession.offerFrames(Span<const GraphicsFrame>(tooMany), {}).status, GraphicsOfferStatus::InvalidFrame);
+
+    // Storage the broker does not know (a Local heap frame) is refused when the caller gave no materializer.
+    GraphicsFrame heapFrame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x66U);
+    QVERIFY(heapFrame.isValid());
+    QCOMPARE(hostSession.offerFrame(heapFrame, {}).status, GraphicsOfferStatus::NeedsMaterialization);
+
+    QCOMPARE(rig.broker.activeLeaseCount(allocationId), std::size_t{1U});
+    QCOMPARE(hostSession.stats().installs, installs);
+    QCOMPARE(hostSession.liveOffers(), std::size_t{0U});
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    QCOMPARE(rig.readerObserver.frameCount(), std::size_t{0U});
+
+    // The exact bound of the correlation is accepted and arrives untouched.
+    const std::vector<std::uint8_t> correlation(kMaxRouteBytes, 0xA5U);
+    QCOMPARE(hostSession.offerFrame(goodFrame, Span<const std::uint8_t>(correlation)).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+    std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+    QCOMPARE(rig.readerObserver.routes.back().size(), correlation.size());
+    QVERIFY(rig.readerObserver.routes.back() == correlation);
 }
 
 void GraphicsFramePlaneTests::deviceFrameOfferedToTheBidirectionalPeerIsReadOnlyAndNotBroadcast()
@@ -4020,14 +4100,14 @@ void GraphicsFramePlaneTests::deviceFrameOfferedToTheBidirectionalPeerIsReadOnly
 
     QVERIFY(publishWhenCredited(*device.conn.session, 0x65U));
     QVERIFY(waitUntil([&] { return consumerObserver.frameCount() == 1U; })); // legacy fan-out still reaches the consumer
-    QVERIFY(waitUntil([&] { return rig.tap.count() == 1U; }));
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     QCOMPARE(rig.readerObserver.frameCount(), std::size_t{0U}); // the worker is never broadcast to
     QCOMPARE(rig.hostSession().stats().frames, std::uint64_t{0U});
 
     // The host offers the device frame to exactly the worker: a read-only mapping beside the worker's writable ones.
-    const CapturedBatch deviceBatch = rig.tap.at(0);
-    QCOMPARE(rig.hostSession().offerBatch(deviceBatch.view()), GraphicsOfferResult::Enqueued);
+    const GraphicsFrame deviceFrame = rig.hostObserver.retainedFrame(0U);
+    QCOMPARE(rig.hostSession().offerFrame(deviceFrame, {}).status, GraphicsOfferStatus::Enqueued);
     QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
     QCOMPARE(worker.stats().mappedBackings, std::size_t{2U}); // its own writable credit + the device backing read-only
     GraphicsFrame ownOutput = makeFilledImageFrame(*worker.context(), 0x66U);
@@ -4055,10 +4135,8 @@ void GraphicsFramePlaneTests::retireDropsBothMappingsOfABackingMappedWritableAnd
     auto producerB = engine.registerProducer({"fp-dual-retire-b", 0U, 512U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    BatchTap tap;
-    auto callbacks = observer.callbacks();
-    callbacks.onPublishedBatch = tap.hook();
-    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    observer.retainFrames = true;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
     QVERIFY(hostHolder.hasValue());
     GraphicsFramePlaneHost& host = *hostHolder.value();
 
@@ -4077,10 +4155,11 @@ void GraphicsFramePlaneTests::retireDropsBothMappingsOfABackingMappedWritableAnd
         GraphicsFrame frame = makeFilledImageFrame(*session.context(), 0x71U);
         QVERIFY(frame.isValid());
         QCOMPARE(session.publish(frame), GraphicsPublishResult::Sent);
-        QVERIFY(waitUntil([&] { return tap.count() == 1U; }));
-        QCOMPARE(dual.acc.session->offerBatch(tap.at(0).view()), GraphicsOfferResult::Enqueued);
+        QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+        QCOMPARE(dual.acc.session->offerFrame(observer.retainedFrame(0U), {}).status, GraphicsOfferStatus::Enqueued);
         QVERIFY(waitUntil([&] { return readerObserver.frameCount() == 1U; }));
     }
+    observer.dropRetainedFrames(); // the host's retained frame is a holder; the arena frees the backing only after it ended
     QCOMPARE(session.stats().mappedBackings, std::size_t{3U});
     {
         std::lock_guard<std::mutex> lock(readerObserver.mutex);

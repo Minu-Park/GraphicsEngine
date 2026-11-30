@@ -33,6 +33,7 @@
 namespace GraphicsFramePlane {
 
 class GraphicsFramePlaneHost;
+class GraphicsHostMaterializer;
 struct HostShared;
 
 /**
@@ -52,7 +53,7 @@ public:
     [[nodiscard]] GraphicsPeerRole role() const noexcept { return m_role; }
     [[nodiscard]] const std::vector<GraphicsBackingClass>& classes() const noexcept { return m_classes; }
     [[nodiscard]] bool isConsumed() const noexcept { return m_consumed; }
-    /** True for a Reader that every published batch is broadcast to; false when it only receives offerBatch() offers. */
+    /** True for a Reader that every published batch is broadcast to; false when it only receives targeted offers. */
     [[nodiscard]] bool receivesBroadcast() const noexcept { return m_broadcast; }
 
     /** Opaque text passed to the child process (endpoint + 128-bit nonce). */
@@ -86,33 +87,72 @@ private:
     bool m_consumed = false;
 };
 
-/**
- * One published batch exactly as the host received it, in wire form. The views are valid only during the callback that
- * hands them out; a consumer that wants to offer the batch later copies them. Only each lease's allocationId and
- * generation identify storage for an offer; the lease id names the producer's writer lease, not an offer.
- */
-struct GraphicsPublishedBatchView
-{
-    Span<const GraphicsSubmittedLease> leases;
-    Span<const std::uint8_t> routeBytes;
-    std::size_t frameCount = 0;
-    /** The frame bodies as received: for each frame a little-endian u32 byte size followed by the body. */
-    Span<const char> framesTail;
-};
+/** Names one targeted offer of a session; ids are never reused within the session. */
+using GraphicsOfferId = std::uint64_t;
 
-/** Outcome of offering a published batch to one session; an Enqueued offer is accepted for sending, not received. */
-enum class GraphicsOfferResult : std::uint8_t
+/** Typed outcome of a targeted offer; an Enqueued offer is accepted for sending, not received. */
+enum class GraphicsOfferStatus : std::uint8_t
 {
     Enqueued = 0,
     /** The session has no Read capability. */
     NotReader,
     SessionEnded,
-    /** A backing is unknown, no longer Published/Shared, or the offered generation is stale. */
+    /** No frames, more frames than a message carries, an empty or malformed frame, a span outside its backing, no storage at all, or more distinct backings than one import handles. */
+    InvalidFrame,
+    /** The correlation bytes exceed kMaxRouteBytes. */
+    CorrelationTooLarge,
+    /** A backing of a frame is still Writable. */
+    NotPublished,
+    /** A broker-visible backing is no longer Published or Shared at the frame's generation. */
     StaleBacking,
-    /** An earlier offer of the same backing to this session is still live; one live offer per backing for now. */
-    Overlapping,
-    /** The batch is malformed or the broker or channel refused it. */
+    /** A backing is not broker-visible and the caller gave no materializer. */
+    NeedsMaterialization,
+    /** Materialization needs more than the producer or global budget can give. */
+    MaterializationCapacity,
+    /** The materializer's host peer is not registered, active or is the wrong epoch. */
+    MaterializationRegistration,
+    /** The destination storage could not be allocated or mapped. */
+    MaterializationAllocation,
+    /** The destination could not be written or sealed. */
+    MaterializationCopy,
+    /** The broker or channel refused the offer. */
     Refused
+};
+
+struct GraphicsOfferResult
+{
+    GraphicsOfferStatus status = GraphicsOfferStatus::Refused;
+    /** Nonzero only for an Enqueued offer. */
+    GraphicsOfferId offerId = 0;
+
+    [[nodiscard]] bool enqueued() const noexcept { return status == GraphicsOfferStatus::Enqueued; }
+};
+
+/**
+ * Counters of one host materializer. Every number is cumulative except the live* ones, which describe what the
+ * materializer holds right now.
+ */
+struct GraphicsMaterializeStats
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    std::uint64_t producerId = 0;
+    /** Unique extents copied into broker-visible storage, one copy each, and the source bytes they copied. */
+    std::uint64_t materializedBackings = 0;
+    std::uint64_t copiedBytes = 0;
+    /** Offers that found a valid representation of their source extent and copied nothing. */
+    std::uint64_t reuseHits = 0;
+    /** Cached representations dropped because their destination was no longer valid; the next offer copies again. */
+    std::uint64_t rematerialized = 0;
+    /** Representations released: source no longer used by anyone else, trim(), evictAll(), capacity retry or rollback. */
+    std::uint64_t evictions = 0;
+    std::uint64_t capacityRefusals = 0;
+    std::uint64_t registrationRefusals = 0;
+    std::uint64_t allocationRefusals = 0;
+    std::uint64_t copyRefusals = 0;
+    /** Representations the cache currently holds and the bytes charged to the host producer for them. */
+    std::size_t liveRepresentations = 0;
+    std::size_t liveChargedBytes = 0;
 };
 
 /** Consumer callbacks; all run on the reporting session's I/O thread. */
@@ -121,10 +161,10 @@ struct GraphicsFramePlaneHostCallbacks
     /** A producer published a frame batch. The frames keep their read-only backings alive after shutdown. */
     std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch)> onFrame;
     /**
-     * A producer published a batch; runs right after onFrame with the wire-level storage references. Unset costs
-     * nothing. The seam a consumer uses to offer a retained batch to one Read-capable session with offerBatch().
+     * The peer released the last lease of a targeted offer, so it no longer holds any storage of it. Never runs for a
+     * broadcast frame. Unset costs nothing.
      */
-    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, const GraphicsPublishedBatchView& batch)> onPublishedBatch;
+    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, GraphicsOfferId offerId)> onOfferReleased;
     /** A producer demanded backing capacity for (bytes, alignment); coalesced to at most one in-flight per shape. */
     std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment)> onClassDemand;
     std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
@@ -178,12 +218,35 @@ public:
         const QString& reason = {});
 
     /**
-     * Offers a published batch to this one session, which must hold Read capability: shares every backing with it under a
-     * Reader lease, installs a read-only mapping when it has none yet and sends the Frame. A session that also holds
-     * Write capability gets a mapping of the backing separate from its writable one, never the writable one. Safe from
-     * any thread.
+     * Offers retained, Published frames to exactly this one session, which must hold Read capability, with opaque
+     * correlation bytes (at most kMaxRouteBytes) that arrive with the frames. Everything is validated before anything
+     * is sent: the session is live, every backing is Published, a broker-visible backing is still current at its
+     * generation, and every span lies inside its backing. A backing that is already broker-visible Shared is offered
+     * directly under a Reader lease, with no copy. Any other backing (heap, Local, external, or a Host-owned Shared
+     * block the broker does not know) is materialized once per unique extent into broker-visible Shared storage by
+     * @p materializer, which charges it to its registered host producer and the global budget, never to a peer's writer
+     * wallet; without a materializer such a frame is refused with NeedsMaterialization. The caller keeps its frames
+     * alive for the call. Aliases, offsets and metadata survive: the frame body that arrives is the same frame.
+     *
+     * Each call is its own offer with its own Reader lease per backing, so offers of the same backing and generation
+     * may overlap, release in any order and be repeated; the peer's read-only mapping of a backing is installed once
+     * and shared by every offer. A backing is regranted only after every holder of its generation ended. An Enqueued
+     * offer is not a receipt; onOfferReleased reports when the peer let go of it. A session that also holds Write
+     * capability gets a mapping separate from its writable one. Targeted sessions are never broadcast to. Safe from any
+     * thread; serialized per session.
      */
-    [[nodiscard]] GraphicsOfferResult offerBatch(const GraphicsPublishedBatchView& batch);
+    [[nodiscard]] GraphicsOfferResult offerFrames(
+        Span<const GraphicsFrame> frames,
+        Span<const std::uint8_t> correlation,
+        GraphicsHostMaterializer* materializer = nullptr);
+
+    [[nodiscard]] GraphicsOfferResult offerFrame(
+        const GraphicsFrame& frame,
+        Span<const std::uint8_t> correlation,
+        GraphicsHostMaterializer* materializer = nullptr);
+
+    /** Offers sent and not yet fully released by the peer. */
+    [[nodiscard]] std::size_t liveOffers() const noexcept;
 
     /**
      * Closes the channel. The epoch then ends as uncertain unless the peer already said Goodbye: only the pinned
@@ -196,6 +259,56 @@ private:
     friend struct HostShared;
     struct Impl;
     explicit GraphicsFramePlaneHostSession(std::unique_ptr<Impl> impl) noexcept;
+    std::unique_ptr<Impl> m_impl;
+};
+
+/**
+ * The Host's route from a retained frame to broker-visible Shared storage. It owns one in-process writer peer registered
+ * with the common broker for an explicit host producer, so a materialized backing is a real broker backing (state,
+ * generation, leases, quarantine and eviction all by the broker), charged to that producer and the global budget through
+ * the arena. A Host-owned Shared context alone would not be.
+ *
+ * Per unique extent of a source backing it allocates one exactly-sized backing (grantWriterExact), copies the extent with
+ * its source retained for the whole copy, seals it and keeps the writer lease as the representation's retaining
+ * holder. A later offer of the same source backing (identity, generation, extent and layout; the representation holds a
+ * reference to the source so the identity cannot be reused) finds that representation and copies nothing. A
+ * representation is released, and then evicted by the arena under budget pressure like any idle backing, when its
+ * source is no longer used by anyone else (checked at every offer, by trim() and on a capacity refusal), by evictAll()
+ * and on destruction. Its bytes stay charged until every remote holder released the backing as well. Calls are
+ * serialized by one mutex; the copy runs under it but under no arena or broker lock.
+ */
+class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsHostMaterializer final
+{
+public:
+    /**
+     * Registers @p hostProducer (which must belong to the broker's engine) as a writer peer @p peerId on a fresh epoch of
+     * the host's broker. Fails with the broker's error when the producer is not active, belongs to another engine or the
+     * epoch cannot be registered.
+     */
+    [[nodiscard]] static GraphicsBrokerResult<std::unique_ptr<GraphicsHostMaterializer>> create(
+        GraphicsFramePlaneHost& host,
+        const GraphicsProducer& hostProducer,
+        GraphicsPeerId peerId);
+
+    ~GraphicsHostMaterializer();
+    GraphicsHostMaterializer(const GraphicsHostMaterializer&) = delete;
+    GraphicsHostMaterializer& operator=(const GraphicsHostMaterializer&) = delete;
+
+    [[nodiscard]] GraphicsPeerId peerId() const noexcept;
+    [[nodiscard]] GraphicsConnectionEpoch epoch() const noexcept;
+    [[nodiscard]] std::uint64_t producerId() const noexcept;
+    [[nodiscard]] GraphicsMaterializeStats stats() const;
+
+    /** Releases every representation whose source nobody else uses any more; returns how many. */
+    std::size_t trim();
+    /** Releases every representation; remote holders keep the backings alive until they release them. */
+    void evictAll();
+
+private:
+    friend class GraphicsFramePlaneHostSession;
+    friend struct HostShared;
+    struct Impl;
+    explicit GraphicsHostMaterializer(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> m_impl;
 };
 

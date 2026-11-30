@@ -3274,26 +3274,31 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
     return std::move(viewRes).value();
 }
 
-std::optional<GraphicsBrokerBackingIdentity> GraphicsSharedBroker::identifyLocalView(
+GraphicsBrokerResult<GraphicsBrokerBackingIdentity> GraphicsSharedBroker::identifyLocalView(
     const GraphicsAllocation& allocation) const
 {
     const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(&allocation);
-    if (shared == nullptr || !shared->isReadOnlyView() || shared->state() != GraphicsAllocationState::Published) return std::nullopt;
+    if (shared == nullptr || !shared->isReadOnlyView()) return GraphicsLeaseError::InvalidInput;
     const GraphicsSharedProvenance& provenance = shared->provenance();
     if (provenance.kind != GraphicsSharedProvenance::Kind::BrokerLocalView || provenance.issuerId != m_impl->brokerId
-        || provenance.allocationId == 0U || provenance.generation == 0U || provenance.generation != shared->generation())
+        || provenance.allocationId == 0U || provenance.generation == 0U)
     {
-        return std::nullopt;
+        return GraphicsLeaseError::InvalidInput;
+    }
+    // It is this broker's view from here on: every failure below means "no longer current".
+    if (shared->state() != GraphicsAllocationState::Published || provenance.generation != shared->generation())
+    {
+        return GraphicsLeaseError::StaleGeneration;
     }
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    if (m_impl->shuttingDown) return std::nullopt;
+    if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
     const auto it = m_impl->backings.find(provenance.allocationId);
-    if (it == m_impl->backings.end()) return std::nullopt;
+    if (it == m_impl->backings.end()) return GraphicsLeaseError::UnknownBacking;
     const Impl::BackingRecord& backing = *it->second;
-    if (backing.generation != provenance.generation
-        || (backing.state != GraphicsBackingState::Published && backing.state != GraphicsBackingState::Shared))
+    if (backing.generation != provenance.generation) return GraphicsLeaseError::StaleGeneration;
+    if (backing.state != GraphicsBackingState::Published && backing.state != GraphicsBackingState::Shared)
     {
-        return std::nullopt;
+        return GraphicsLeaseError::InvalidState;
     }
     return GraphicsBrokerBackingIdentity{provenance.allocationId, provenance.generation};
 }

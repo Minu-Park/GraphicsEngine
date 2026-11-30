@@ -117,6 +117,11 @@ public:
         return m_state.load(std::memory_order_acquire);
     }
     /**
+     * Live references to this allocation right now. A snapshot for ownership decisions such as "nobody but my cache
+     * still uses this": it can only go down for a holder that is the sole owner of a reference it is looking at.
+     */
+    [[nodiscard]] std::uint32_t referenceCount() const noexcept { return m_references.load(std::memory_order_acquire); }
+    /**
      * True when capacity() is the whole block this allocation is the single identity of, so charging it once
      * attributes the block. False for a span-only owner borrow: its capacity is just the borrowed span, other
      * spans of the same owner are separate allocations, and the rest of the owner's buffer is invisible.
