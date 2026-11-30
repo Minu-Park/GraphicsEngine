@@ -4238,32 +4238,7 @@ std::size_t uniqueBackingsOf(const GraphicsFrame& frame)
     return counter.seen.size();
 }
 
-/** Two Mono8 images that are different byte ranges of ONE backing: [0, 256) filled 0x11 and [512, 768) filled 0x22. */
-GraphicsFrame makeAliasedFrame(GraphicsFrameContext& context)
-{
-    GraphicsFrameBuilder builder(context);
-    auto region = builder.reserve<std::uint8_t>(1024U, 64U);
-    if (!region) return {};
-    std::fill(region.value().begin(), region.value().end(), std::uint8_t{0xEEU});
-    std::fill(region.value().begin(), region.value().begin() + 256, std::uint8_t{0x11U});
-    std::fill(region.value().begin() + 512, region.value().begin() + 768, std::uint8_t{0x22U});
-    const GraphicsSpan<std::uint8_t> whole = builder.seal(std::move(region).value());
-    const struct { const char* name; std::size_t offset; } parts[] = {{"low", 0U}, {"high", 512U}};
-    for (const auto& part : parts) {
-        auto sliced = GraphicsFrameBuilder::slice<std::uint8_t>(whole, part.offset, 256U);
-        if (!sliced) return {};
-        GraphicsImage image;
-        image.pixels = std::move(sliced).value();
-        image.width = 256;
-        image.height = 1;
-        image.stride = 256;
-        image.bitsPerPixel = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage(part.name, image);
-    }
-    auto frame = std::move(builder).publish();
-    return frame ? std::move(frame).value() : GraphicsFrame{};
-}
+using FramePlaneTest::makeAliasedImageFrame;
 
 /** Two images with two distinct backings of different sizes. */
 GraphicsFrame makeTwoBackingFrame(GraphicsFrameContext& context, const std::size_t firstBytes, const std::size_t secondBytes)
@@ -4322,13 +4297,11 @@ struct MaterializeRig
         readerObserver.retained.clear();
     }
 
-    /** The one backing the materializer placed (the first allocation of this broker), or 0. */
+    /** The backing the materializer's most recently used representation lives in, or 0. */
     GraphicsAllocationId placedBacking() const
     {
-        for (GraphicsAllocationId id = 1; id <= 16U; ++id) {
-            if (broker.backingState(id).hasValue()) return id;
-        }
-        return 0;
+        const auto representations = materializer->representations();
+        return representations.empty() ? 0U : representations.back().allocationId;
     }
 
     GraphicsEngine engine;
@@ -4477,7 +4450,7 @@ void GraphicsFramePlaneTests::materializationKeepsAliasesOffsetsAndMetadataAndCo
     QVERIFY(rig.connectReader());
     GraphicsFramePlaneHostSession& session = rig.session();
 
-    GraphicsFrame frame = makeAliasedFrame(rig.hostProducer.context());
+    GraphicsFrame frame = makeAliasedImageFrame(rig.hostProducer.context());
     QVERIFY(frame.isValid());
     QCOMPARE(frame.images().size(), std::size_t{2U});
     QCOMPARE(uniqueBackingsOf(frame), std::size_t{1U});
@@ -4788,7 +4761,7 @@ void GraphicsFramePlaneTests::readerViewsCarryVerifiedDomainAndLeaseProvenanceAn
     GraphicsFramePlanePeerSession& peer = *rig.reader.conn.session;
 
     // Two images that are ranges [0, 256) and [512, 768) of one backing: the offer's extents are exactly those two.
-    GraphicsFrame frame = makeAliasedFrame(rig.hostProducer.context());
+    GraphicsFrame frame = makeAliasedImageFrame(rig.hostProducer.context());
     QVERIFY(frame.isValid());
     QCOMPARE(rig.session().offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
     QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));

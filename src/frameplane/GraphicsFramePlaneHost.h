@@ -155,6 +155,17 @@ struct GraphicsMaterializeStats
     std::size_t liveChargedBytes = 0;
 };
 
+/** One representation a materializer holds: the broker backing that carries a copy of one source extent. */
+struct GraphicsMaterializedBacking
+{
+    GraphicsAllocationId allocationId = 0;
+    std::uint32_t generation = 0;
+    /** Bytes of the backing charged to the host producer and the global budget. */
+    std::size_t chargedBytes = 0;
+    /** Source bytes the copy holds (the charged bytes minus the alignment pad). */
+    std::size_t copiedBytes = 0;
+};
+
 /** Consumer callbacks; all run on the reporting session's I/O thread. */
 struct GraphicsFramePlaneHostCallbacks
 {
@@ -298,6 +309,8 @@ public:
     [[nodiscard]] GraphicsConnectionEpoch epoch() const noexcept;
     [[nodiscard]] std::uint64_t producerId() const noexcept;
     [[nodiscard]] GraphicsMaterializeStats stats() const;
+    /** The representations held right now, most recently used last: backing id, generation and the bytes charged for each. */
+    [[nodiscard]] std::vector<GraphicsMaterializedBacking> representations() const;
 
     /** Releases every representation whose source nobody else uses any more; returns how many. */
     std::size_t trim();

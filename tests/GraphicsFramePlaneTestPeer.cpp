@@ -33,6 +33,15 @@
 //       offered to it is answered with one output frame (first byte + 1) published on its writer credits, then released.
 //       Prints READY, then reads "REPORT <stage>" lines from stdin (printing one RESOURCES line each) until "QUIT".
 //
+// Offer probe (a ReadWrite peer that holds every frame the host offers it and reports how its views were bound):
+//   GraphicsFramePlaneTestPeer <token> offer-probe
+//       prints READY, then for each offered frame one line
+//         OFFER <n> corr=<size>:<first up to 8 route bytes in hex> images=<k> p=<first byte of each image, hex, comma separated>
+//               map=<address of the first image> domain=<1 when the view carries this session's domain> prov=<kind>:<lease>:<generation>
+//               auth=<GraphicsBorrowCheck of each image span, comma separated> gap=<check of 8 bytes right after the first image>
+//               across=<check of the span from the first image's start to the last image's end>
+//       and reads "RELEASE <n>" (drops frame n, prints RELEASED <n>), "STATS" (prints STATS mapped=<n>) and "QUIT" from stdin.
+//
 // Raw reader (speaks the protocol itself so it can reach the descriptor a reader peer keeps private):
 //   GraphicsFramePlaneTestPeer <token> reader-write-map
 //       receives its read-only region descriptor and the Frame that names it, maps the descriptor read-only as a control,
@@ -41,6 +50,7 @@
 
 #include "FramePlaneProcessResources.h"
 #include "FramePlaneTestSupport.h"
+#include "backend/GraphicsSharedAllocation.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 
 #include <QString>
@@ -59,7 +69,9 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -240,6 +252,82 @@ int connectRawReader(const QString& token, std::unique_ptr<Ipc::IpcChannel>* cha
     return 0;
 }
 
+int runOfferProbe(const QString& token)
+{
+    std::mutex mutex;
+    std::vector<GraphicsFrame> held;
+    std::atomic<GraphicsFramePlanePeerSession*> sessionPtr{nullptr};
+    GraphicsPeerOptions options;
+    options.onFrame = [&](GraphicsFrameBatchView batch) {
+        waitFor([&] { return sessionPtr.load() != nullptr; }, 20000);
+        GraphicsFramePlanePeerSession* const session = sessionPtr.load();
+        if (session == nullptr) return;
+        const auto route = batch.routeBytes();
+        for (const GraphicsFrame& frame : batch) {
+            std::lock_guard<std::mutex> lock(mutex);
+            const std::size_t index = held.size();
+            held.push_back(frame);
+            std::string routeHex;
+            for (std::size_t i = 0; i < route.size() && i < 8U; ++i) {
+                char hex[4];
+                std::snprintf(hex, sizeof(hex), "%02x", static_cast<unsigned>(route[i]));
+                routeHex += hex;
+            }
+            const auto images = frame.images();
+            std::string firstBytes;
+            std::string checks;
+            for (std::size_t i = 0; i < images.size(); ++i) {
+                const auto& pixels = images[i].payload.pixels;
+                char buffer[16];
+                std::snprintf(buffer, sizeof(buffer), "%s%02x", i == 0U ? "" : ",", static_cast<unsigned>(pixels[0]));
+                firstBytes += buffer;
+                std::snprintf(buffer, sizeof(buffer), "%s%d", i == 0U ? "" : ",",
+                    static_cast<int>(session->checkBorrowedSpan(pixels.allocation(), pixels.data(), pixels.size())));
+                checks += buffer;
+            }
+            const auto& first = images[0].payload.pixels;
+            const auto& last = images[images.size() - 1U].payload.pixels;
+            const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(first.allocation().get());
+            const GraphicsSharedProvenance provenance = shared != nullptr ? shared->provenance() : GraphicsSharedProvenance{};
+            const int gap = static_cast<int>(session->checkBorrowedSpan(first.allocation(), first.data() + first.size(), 8U));
+            const std::size_t spanBytes = static_cast<std::size_t>((last.data() + last.size()) - first.data());
+            const int across = static_cast<int>(session->checkBorrowedSpan(first.allocation(), first.data(), spanBytes));
+            std::printf("OFFER %zu corr=%zu:%s images=%zu p=%s map=%p domain=%d prov=%d:%llu:%u auth=%s gap=%d across=%d\n",
+                index, route.size(), routeHex.c_str(), images.size(), firstBytes.c_str(),
+                static_cast<const void*>(first.data()), first.allocation()->domainId() == session->domainId() ? 1 : 0,
+                static_cast<int>(provenance.kind), static_cast<unsigned long long>(provenance.leaseId),
+                static_cast<unsigned>(provenance.generation), checks.c_str(), gap, across);
+            std::fflush(stdout);
+        }
+    };
+    auto connected = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::ReadWrite, std::move(options));
+    if (!connected) return 3;
+    sessionPtr.store(connected.session.get());
+    std::puts("READY");
+    std::fflush(stdout);
+    char line[256];
+    while (std::fgets(line, sizeof(line), stdin) != nullptr) {
+        unsigned index = 0;
+        if (std::strncmp(line, "QUIT", 4) == 0) break;
+        if (std::sscanf(line, "RELEASE %u", &index) == 1) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (index < held.size()) held[index] = {};
+            }
+            std::printf("RELEASED %u\n", index);
+            std::fflush(stdout);
+        } else if (std::strncmp(line, "STATS", 5) == 0) {
+            std::printf("STATS mapped=%zu\n", connected.session->stats().mappedBackings);
+            std::fflush(stdout);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        held.clear();
+    }
+    return 0;
+}
+
 int runRawReaderWriteMap(const QString& token)
 {
     std::unique_ptr<Ipc::IpcChannel> channel;
@@ -355,6 +443,7 @@ int main(int argc, char** argv)
     }
     if (std::strcmp(mode, "reader-write-map") == 0) return runRawReaderWriteMap(token);
     if (std::strcmp(mode, "dual-fault") == 0) return runDualFault(token);
+    if (std::strcmp(mode, "offer-probe") == 0) return runOfferProbe(token);
     if (std::strcmp(mode, "worker-single") == 0) return runWorker(token, nullptr);
     if (std::strcmp(mode, "worker-paired") == 0) {
         if (argc < 4) return 2;

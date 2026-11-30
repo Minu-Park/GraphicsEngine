@@ -462,6 +462,21 @@ GraphicsMaterializeStats GraphicsHostMaterializer::stats() const
     return stats;
 }
 
+std::vector<GraphicsMaterializedBacking> GraphicsHostMaterializer::representations() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    std::vector<const GraphicsHostMaterializer::Impl::Entry*> ordered;
+    ordered.reserve(m_impl->entries.size());
+    for (const auto& entry : m_impl->entries) ordered.push_back(&entry);
+    std::sort(ordered.begin(), ordered.end(), [](const auto* a, const auto* b) { return a->lastUse < b->lastUse; });
+    std::vector<GraphicsMaterializedBacking> result;
+    result.reserve(ordered.size());
+    for (const auto* entry : ordered) {
+        result.push_back(GraphicsMaterializedBacking{entry->destId, entry->destGeneration, entry->chargedBytes, entry->extentBytes});
+    }
+    return result;
+}
+
 std::size_t GraphicsHostMaterializer::trim()
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
