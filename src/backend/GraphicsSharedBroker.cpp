@@ -128,6 +128,10 @@ struct GraphicsSharedCreditWallet::Impl final
         bool everGranted = false;
     };
 
+    // Set once by setBorrowAuthority() before the context is used; read by the allocation-free import classification.
+    std::weak_ptr<GraphicsBorrowAuthority> borrowAuthority;
+    bool hasBorrowAuthority = false;
+
     struct RefusedShape final
     {
         std::size_t bytes = 0;
@@ -294,7 +298,11 @@ struct GraphicsSharedCreditWallet::Impl final
         }
     }
 
-    /** Returns reserved credits of @p bucketIndex that were never published and are no longer referenced elsewhere. */
+    /**
+     * Returns the reserved credits of @p bucketIndex that were never submitted and that nothing but the wallet references
+     * any more: a builder dropped before it published, or frames built on the credit and dropped without being submitted
+     * (a failed invocation's provisional results). Their bytes were never handed to the host, so the credit is whole again.
+     */
     void reclaimAbandonedLocked(const std::size_t bucketIndex) noexcept
     {
         CreditSlot* cur = reservedHead;
@@ -302,14 +310,24 @@ struct GraphicsSharedCreditWallet::Impl final
         {
             CreditSlot* next = cur->nextReserved;
             const auto* shared = static_cast<const GraphicsSharedAllocation*>(cur->backing.get());
-            if (cur->bucketIndex == bucketIndex
-                && shared != nullptr
-                && shared->state() == GraphicsAllocationState::Writable
-                && shared->hasSoleReference())
+            if (cur->bucketIndex == bucketIndex && shared != nullptr && shared->hasSoleReference())
             {
-                unlinkReservedLocked(cur);
-                (void)findAndEraseReservedLocked(cur->backing.get());
-                buckets[bucketIndex].freeCredits.push_back(cur);
+                GraphicsAllocationRef renewed;
+                bool usable = true;
+                if (shared->state() != GraphicsAllocationState::Writable)
+                {
+                    // A frame was built on it: the alias is Published for good, so the credit continues behind a fresh one.
+                    auto fresh = aliasPool.renewWritableAlias(cur->backing);
+                    if (fresh) renewed = std::move(fresh).value();
+                    else usable = false;
+                }
+                if (usable)
+                {
+                    unlinkReservedLocked(cur);
+                    (void)findAndEraseReservedLocked(cur->backing.get());
+                    if (renewed) cur->backing = std::move(renewed);
+                    buckets[bucketIndex].freeCredits.push_back(cur);
+                }
             }
             cur = next;
         }
@@ -429,13 +447,19 @@ struct GraphicsSharedCreditWallet::Impl final
     {
         const Impl& impl;
         std::size_t matched = 0;
+        std::size_t foreign = 0;
 
         template <typename T>
         void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
         {
-            if (!span.empty() && impl.findReservedLocked(span.allocation().get()) != nullptr)
+            if (span.empty()) return;
+            if (impl.findReservedLocked(span.allocation().get()) != nullptr)
             {
                 ++matched;
+            }
+            else
+            {
+                ++foreign;
             }
         }
     };
@@ -616,6 +640,21 @@ public:
     GraphicsResult<GraphicsAllocationRef> admitExternal(const GraphicsAllocationRef&) noexcept override
     {
         return GraphicsFrameError::InvalidInput;
+    }
+
+    /**
+     * With a borrow authority only a backing it authorizes (a live Reader lease of this peer and epoch, or a writer backing
+     * this peer holds) is used as it is; everything else, including a Published backing of this very domain that carries no
+     * live lease, is copied by the builder into a credit. Without one the default (every Published backing as it is) stands.
+     */
+    [[nodiscard]] GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept override
+    {
+        if (allocation.state() != GraphicsAllocationState::Published) return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::None};
+        if (!m_impl || !m_impl->hasBorrowAuthority) return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::None};
+        if (const auto authority = m_impl->borrowAuthority.lock()) {
+            if (authority->authorizes(allocation)) return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::None};
+        }
+        return {GraphicsImportAction::Materialize, GraphicsMaterializeReason::NotShareable};
     }
 
     bool isManaged() const noexcept override { return true; }
@@ -806,6 +845,14 @@ bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* cons
     return true;
 }
 
+void GraphicsSharedCreditWallet::setBorrowAuthority(std::weak_ptr<GraphicsBorrowAuthority> authority)
+{
+    if (!m_impl) return;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->borrowAuthority = std::move(authority);
+    m_impl->hasBorrowAuthority = true;
+}
+
 void GraphicsSharedCreditWallet::markClassRefused(const std::size_t bytes, const std::size_t alignment)
 {
     if (!m_impl || bytes == 0U || !isPowerOfTwo(alignment)) return;
@@ -842,6 +889,8 @@ GraphicsWalletClassProbe GraphicsSharedCreditWallet::probeClass(
         probe.prepared = true;
         probe.everGranted = bucket.everGranted;
         probe.freeCredits = bucket.freeCredits.size();
+        probe.reservedCredits = bucket.reservedCount;
+        probe.slotCount = bucket.spec.slotCount;
         probe.classBytes = bucket.spec.bytes;
         probe.classAlignment = bucket.spec.alignment;
         return probe;
@@ -1027,7 +1076,8 @@ std::size_t GraphicsSharedCreditWallet::takeSubmittedLeasesBatch(
     const GraphicsFrame* const* const frames,
     const std::size_t frameCount,
     GraphicsSubmittedLease* const outLeases,
-    const std::size_t maxLeases) noexcept
+    const std::size_t maxLeases,
+    bool* const needsTransaction) noexcept
 {
     if (!m_impl || frames == nullptr || frameCount == 0U || (maxLeases > 0U && outLeases == nullptr))
     {
@@ -1043,8 +1093,13 @@ std::size_t GraphicsSharedCreditWallet::takeSubmittedLeasesBatch(
             for (std::size_t i = 0; i < frameCount; ++i)
             {
                 if (frames[i] == nullptr) return 0U;
-                Impl::BatchCheckVisitor check{*m_impl, 0U};
+                Impl::BatchCheckVisitor check{*m_impl, 0U, 0U};
                 graphics_frame_detail::forEachSpan(*frames[i], check);
+                if (needsTransaction != nullptr && (check.foreign != 0U || check.matched == 0U))
+                {
+                    *needsTransaction = true;
+                    return 0U;
+                }
                 if (check.matched == 0U) return 0U;
             }
             Impl::SubmittedLeaseSpanVisitor visitor{*m_impl, outLeases, maxLeases, count, dropHead};
@@ -1052,6 +1107,46 @@ std::size_t GraphicsSharedCreditWallet::takeSubmittedLeasesBatch(
             {
                 graphics_frame_detail::forEachSpan(*frames[i], visitor);
             }
+        }
+    }
+    m_impl->returnDropListOutsideAndRecycle(dropHead);
+    return count;
+}
+
+std::size_t GraphicsSharedCreditWallet::takeSubmittedLeasesExact(
+    const GraphicsAllocation* const* const allocations,
+    const std::size_t allocationCount,
+    GraphicsSubmittedLease* const outLeases,
+    const std::size_t maxLeases) noexcept
+{
+    if (!m_impl || allocations == nullptr || allocationCount == 0U || allocationCount > maxLeases
+        || outLeases == nullptr)
+    {
+        return 0U;
+    }
+
+    std::size_t count = 0U;
+    Impl::CreditSlot* dropHead = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->shuttingDown) return 0U;
+        // Verify first, consume second: a credit that is not (or no longer) reserved refuses the whole seal.
+        for (std::size_t i = 0; i < allocationCount; ++i)
+        {
+            if (allocations[i] == nullptr || m_impl->findReservedLocked(allocations[i]) == nullptr) return 0U;
+            for (std::size_t j = 0; j < i; ++j)
+            {
+                if (allocations[j] == allocations[i]) return 0U;
+            }
+        }
+        for (std::size_t i = 0; i < allocationCount; ++i)
+        {
+            Impl::CreditSlot* const slot = m_impl->findAndEraseReservedLocked(allocations[i]);
+            if (slot == nullptr) continue; // unreachable after the verification above
+            outLeases[count++] = GraphicsSubmittedLease{slot->allocationId, slot->leaseId, slot->generation};
+            m_impl->unlinkReservedLocked(slot);
+            slot->nextDrop = dropHead;
+            dropHead = slot;
         }
     }
     m_impl->returnDropListOutsideAndRecycle(dropHead);

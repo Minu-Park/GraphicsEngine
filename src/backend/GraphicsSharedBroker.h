@@ -230,12 +230,28 @@ struct GraphicsWritableView
     [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(backing) && data != nullptr; }
 };
 
+/**
+ * Decides whether an existing Published backing may be referenced as it is, without a copy, by a frame a wallet builds.
+ * A peer session implements it from its live lease records: domain equality alone is never an authorization. Called from
+ * the allocation-free import classification, so it must not block or allocate.
+ */
+class GraphicsBorrowAuthority
+{
+public:
+    virtual ~GraphicsBorrowAuthority() = default;
+    [[nodiscard]] virtual bool authorizes(const GraphicsAllocation& allocation) const noexcept = 0;
+};
+
 struct GraphicsWalletClassProbe
 {
     bool prepared = false;
     bool everGranted = false;
     bool refused = false;
     std::size_t freeCredits = 0;
+    /** Credits of this class a caller holds reserved (taken from the wallet, not yet submitted or dropped). */
+    std::size_t reservedCredits = 0;
+    /** The most credits the class can hold at once (its slot count). */
+    std::size_t slotCount = 0;
     std::size_t classBytes = 0;
     std::size_t classAlignment = 0;
 };
@@ -276,6 +292,14 @@ public:
     /** Inserts new backing classes or raises existing slotCounts on a live session (cold path). */
     [[nodiscard]] bool prepareClasses(const GraphicsBackingClass* classes, std::size_t count);
 
+    /**
+     * Installs the authority that classifies existing Published backings for import into frames built on context().
+     * Set once, before the context is handed out. Without one a Published backing is accepted as it is (backend tests);
+     * with one only an authorized backing is, and any other is copied into a credit by the builder (never admitted
+     * merely because it shares the wallet's domain).
+     */
+    void setBorrowAuthority(std::weak_ptr<GraphicsBorrowAuthority> authority);
+
     /** Records a sticky host refusal for (@p bytes, @p alignment). */
     void markClassRefused(std::size_t bytes, std::size_t alignment);
     [[nodiscard]] bool isClassRefused(std::size_t bytes, std::size_t alignment) const noexcept;
@@ -306,11 +330,26 @@ public:
 
     /**
      * Atomically verifies every frame in @p frames has at least one granted span in this wallet
-     * and extracts their deduplicated lease metadata without allocating.
+     * and extracts their deduplicated lease metadata without allocating. When @p needsTransaction is given, a batch
+     * that holds a span of storage this wallet did not grant, or a frame without any granted span, consumes nothing,
+     * returns 0 and sets it: such a batch is a publication transaction, sealed by takeSubmittedLeasesExact().
      */
     [[nodiscard]] std::size_t takeSubmittedLeasesBatch(
         const GraphicsFrame* const* frames,
         std::size_t frameCount,
+        GraphicsSubmittedLease* outLeases,
+        std::size_t maxLeases,
+        bool* needsTransaction = nullptr) noexcept;
+
+    /**
+     * Seals exactly the reserved credits whose allocation is in @p allocations: all of them or none. Every allocation
+     * must be a credit this wallet still holds reserved (never one already submitted); otherwise nothing is consumed and 0
+     * is returned. On success returns the allocation count and writes one lease per allocation, in order, into @p outLeases.
+     * This is the submit-once seal of the new writer backings of a transaction; it never touches any other storage.
+     */
+    [[nodiscard]] std::size_t takeSubmittedLeasesExact(
+        const GraphicsAllocation* const* allocations,
+        std::size_t allocationCount,
         GraphicsSubmittedLease* outLeases,
         std::size_t maxLeases) noexcept;
 

@@ -330,9 +330,74 @@ public:
     std::shared_ptr<FrameScopePoolState> pool;
 };
 
+/** One byte range [begin, end) of a backing a Reader lease was offered, in payload offsets. */
+struct TxnExtent final
+{
+    std::uint64_t begin = 0;
+    std::uint64_t end = 0;
+};
+
+/** One distinct storage a publication transaction names: its role, lease identity and addressable range. */
+struct TxnEntry final
+{
+    StorageRole role = StorageRole::Writer;
+    GraphicsAllocationId allocationId = 0;
+    GraphicsLeaseId leaseId = 0;
+    std::uint32_t generation = 0;
+    /** The span allocation that stands for the entry: the credit a Writer entry seals. */
+    const GraphicsAllocation* allocation = nullptr;
+    const std::uint8_t* base = nullptr;
+    std::size_t capacity = 0;
+    /** Reader entries only: the offered extents of the lease, a slice of the transaction's extent scratch. */
+    std::size_t extentBegin = 0;
+    std::size_t extentCount = 0;
+};
+
+/** Maps a span to the table entry whose range holds it; a Reader entry holds only spans inside its offered extents. */
+class TransactionResolver final : public GraphicsWireStorageResolver
+{
+public:
+    TransactionResolver(const TxnEntry* const entries, const std::size_t count, const TxnExtent* const extents) noexcept
+        : m_entries(entries)
+        , m_count(count)
+        , m_extents(extents)
+    {
+    }
+
+    GraphicsResult<GraphicsWireStorageRef> resolve(
+        const void* const data, const std::size_t bytes, const std::size_t alignment) const noexcept override
+    {
+        const auto* const target = static_cast<const std::uint8_t*>(data);
+        if (m_entries == nullptr || alignment == 0U || (reinterpret_cast<std::uintptr_t>(target) % alignment) != 0U) {
+            return GraphicsFrameError::InvalidInput;
+        }
+        for (std::size_t index = 0; index < m_count; ++index) {
+            const TxnEntry& entry = m_entries[index];
+            if (entry.base == nullptr || target < entry.base) continue;
+            const auto offset = static_cast<std::size_t>(target - entry.base);
+            if (offset > entry.capacity || bytes > entry.capacity - offset) continue;
+            if (entry.role == StorageRole::Reader) {
+                bool inside = false;
+                for (std::size_t k = 0; k < entry.extentCount && !inside; ++k) {
+                    const TxnExtent& extent = m_extents[entry.extentBegin + k];
+                    inside = offset >= extent.begin && offset + bytes <= extent.end;
+                }
+                if (!inside) continue;
+            }
+            return GraphicsWireStorageRef{static_cast<std::uint32_t>(index), static_cast<std::uint64_t>(offset)};
+        }
+        return GraphicsFrameError::InvalidInput;
+    }
+
+private:
+    const TxnEntry* m_entries = nullptr;
+    std::size_t m_count = 0;
+    const TxnExtent* m_extents = nullptr;
+};
+
 } // namespace
 
-struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
+struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>, GraphicsBorrowAuthority
 {
     Core(const GraphicsPeerRole roleIn,
          const GraphicsPeerId peer,
@@ -357,6 +422,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         goodbyeLink.bind(&outbox, this, OutboundKind::PeerGoodbye);
         outbox.setHooks(Outbox::Hooks{&Core::wakeThunk, this});
 
+        if (canWrite) {
+            txnRecords.reserve(options.maxTransactionRecords);
+            txnFree.reserve(options.maxTransactionRecords);
+        }
         publishFramesScratch.reserve(GraphicsFrameWire::kMaxFrames);
         readerFramesScratch.reserve(GraphicsFrameWire::kMaxFrames);
         readerFrameSlicesScratch.reserve(GraphicsFrameWire::kMaxFrames);
@@ -438,9 +507,23 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         };
         bool readLease = false;
         GraphicsAllocationId readAllocationId = 0;
+        // A writer lease: the backing it was granted on (the wire names a backing, a lease alone does not).
+        GraphicsAllocationId writeAllocationId = 0;
         std::vector<Extent> extents;
     };
     using LeaseRecordMap = std::unordered_map<GraphicsLeaseId, std::unique_ptr<PeerLeaseRecord>>;
+
+    /**
+     * One bounded, reusable outbox record of a publication transaction. It owns the encoded message and is independent
+     * of every writer lease the transaction names, so a reference-only batch needs no credit and a mixed batch is not
+     * anchored to its first writer. The set of records is bounded by options.maxTransactionRecords.
+     */
+    struct TxnRecord final
+    {
+        OutboundLink link;
+        std::vector<std::uint8_t> buffer;
+        std::size_t frameCount = 0;
+    };
 
     class PeerFrameContextSource final : public GraphicsFrameContextSource
     {
@@ -539,7 +622,19 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::vector<std::vector<std::uint8_t>> freePublishBuffers;
     std::size_t maxPublishWireBytes = 0;
 
+    // Transaction outbox records (leaseIndexMutex): every record the session owns, and the ones not in flight.
+    std::vector<std::unique_ptr<TxnRecord>> txnRecords;
+    std::vector<TxnRecord*> txnFree;
+    std::size_t txnInFlight = 0;
+    std::size_t txnInFlightPeak = 0;
+
     std::mutex publishMutex;
+    // Transaction scratch (publishMutex): reused across transactions, so a steady stream allocates only on growth.
+    std::vector<TxnEntry> txnEntries;
+    std::vector<TxnExtent> txnExtents;
+    std::vector<PublishStorageRef> txnRefs;
+    std::vector<const GraphicsAllocation*> txnWriterAllocations;
+    std::vector<GraphicsSubmittedLease> txnLeases;
     std::size_t publishScratchCap = 0;
     std::vector<GraphicsSubmittedLease> publishLeasesScratch;
     std::vector<LeaseStorageResolver::Range> publishRangesScratch;
@@ -577,6 +672,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::atomic<std::uint64_t> statReclaims{0};
     std::atomic<std::uint64_t> statFrames{0};
     std::atomic<std::uint64_t> statReleases{0};
+    std::atomic<std::uint64_t> statTransactionsSent{0};
+    std::atomic<std::uint64_t> statTransactionsAborted{0};
 
     void warmupFrameScopePool(const std::size_t slotCount)
     {
@@ -705,6 +802,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             [weak = weak_from_this()](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
                 if (const auto core = weak.lock()) core->requestCredit(bytes, alignment);
             });
+        // A frame built on this wallet reuses an existing backing as it is only when this session's live leases authorize it.
+        wallet->setBorrowAuthority(weak_from_this());
         // context() and frameSource() frames are both bounded by the granted credits, so they share one content pool.
         wallet->context() = wallet->context().withContentPool(producerContentPool);
         frameScopePool->onSlotReturned = [weak = weak_from_this()]() noexcept {
@@ -743,6 +842,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         raw->releaseQueuedOrDone = false;
         raw->readLease = false;
         raw->readAllocationId = 0;
+        raw->writeAllocationId = 0;
         raw->extents.clear();
 
         std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
@@ -769,6 +869,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         rec->releaseQueuedOrDone = false;
         rec->readLease = false;
         rec->readAllocationId = 0;
+        rec->writeAllocationId = 0;
         rec->extents.clear();
         if (freeLeaseNodes.size() < freeLeaseNodes.capacity()) {
             freeLeaseNodes.push_back(std::move(node));
@@ -919,11 +1020,37 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         return {};
     }
 
+    [[nodiscard]] GraphicsCreditProgress creditProgress(
+        const std::size_t bytes, const std::size_t alignment, const std::size_t provisionalHeld) const noexcept
+    {
+        if (!canWrite || !wallet || bytes == 0U || alignment == 0U || (alignment & (alignment - 1U)) != 0U) {
+            return GraphicsCreditProgress::InvalidInput;
+        }
+        if (closed.load(std::memory_order_acquire)) return GraphicsCreditProgress::Closed;
+        {
+            std::lock_guard<std::mutex> clsLock(classStateMutex);
+            for (const auto& ref : refusedClasses) {
+                if (ref.bytes == bytes && ref.alignment == alignment) return GraphicsCreditProgress::Refused;
+            }
+        }
+        const GraphicsWalletClassProbe probe = wallet->probeClass(bytes, alignment);
+        if (probe.refused) return GraphicsCreditProgress::Refused;
+        if (!probe.prepared) return GraphicsCreditProgress::ColdClass;
+        if (probe.freeCredits > 0U) return GraphicsCreditProgress::Ready;
+        // Every credit the class can hold is reserved and every one of them is the caller's own unsubmitted output:
+        // nothing but the caller finishing could ever return one, so a wait is a deadlock, not a delay.
+        if (probe.reservedCredits >= probe.slotCount && provisionalHeld >= probe.reservedCredits) {
+            return GraphicsCreditProgress::SelfDependent;
+        }
+        return GraphicsCreditProgress::WaitIndependent;
+    }
+
     [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
         const std::size_t bytes,
         const std::size_t alignment,
         const std::chrono::steady_clock::time_point deadline,
-        const std::atomic<bool>* const cancel)
+        const std::atomic<bool>* const cancel,
+        const std::size_t provisionalHeld)
     {
         if (!canWrite || !wallet || bytes == 0U || alignment == 0U
             || (alignment & (alignment - 1U)) != 0U) {
@@ -943,6 +1070,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             }
             if (wallet->availableCreditsFor(bytes, alignment) > 0U) {
                 return GraphicsCreditWaitStatus::Ready;
+            }
+            if (provisionalHeld != 0U
+                && creditProgress(bytes, alignment, provisionalHeld) == GraphicsCreditProgress::SelfDependent) {
+                return GraphicsCreditWaitStatus::SelfDependent;
             }
             const auto now = std::chrono::steady_clock::now();
             if (now >= deadline) {
@@ -1131,6 +1262,270 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         return publishImpl(frames, routeBytes);
     }
 
+    // -- Publication transaction ---------------------------------------------------------------
+
+    /** Finds or adds the entry of the lease @p leaseId; null when the table is full. publishMutex held. */
+    [[nodiscard]] TxnEntry* findOrAddTxnEntry(const GraphicsLeaseId leaseId)
+    {
+        for (TxnEntry& entry : txnEntries) {
+            if (entry.leaseId == leaseId) return &entry;
+        }
+        if (txnEntries.size() >= GraphicsFrameWire::kMaxStorageRefs) return nullptr;
+        txnEntries.emplace_back();
+        txnEntries.back().leaseId = leaseId;
+        return &txnEntries.back();
+    }
+
+    /** Classifies one span of the transaction and records its storage; Sent means accepted. publishMutex held. */
+    [[nodiscard]] GraphicsPublishResult classifySpan(
+        const GraphicsAllocationRef& allocation, const void* const data, const std::size_t bytes)
+    {
+        const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(allocation.get());
+        if (shared == nullptr) return GraphicsPublishResult::NotShareable;
+        if (shared->isReadOnlyView()) {
+            const GraphicsSharedProvenance& provenance = shared->provenance();
+            if (provenance.kind != GraphicsSharedProvenance::Kind::PeerReadLease) return GraphicsPublishResult::NotShareable;
+            if (checkBorrowed(allocation, data, bytes) != GraphicsBorrowCheck::Authorized) {
+                return GraphicsPublishResult::ReferenceNotAuthorized;
+            }
+            TxnEntry* const existing = findOrAddTxnEntry(provenance.leaseId);
+            if (existing == nullptr) return GraphicsPublishResult::InvalidBatch;
+            if (existing->allocation == nullptr) {
+                existing->role = StorageRole::Reader;
+                existing->allocationId = provenance.allocationId;
+                existing->generation = provenance.generation;
+                existing->allocation = allocation.get();
+                existing->base = reinterpret_cast<const std::uint8_t*>(shared->base());
+                existing->capacity = shared->capacity();
+                existing->extentBegin = txnExtents.size();
+                std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                const auto it = leaseRecords.find(provenance.leaseId);
+                if (it == leaseRecords.end() || !it->second->readLease) return GraphicsPublishResult::ReferenceNotAuthorized;
+                for (const PeerLeaseRecord::Extent& extent : it->second->extents) {
+                    txnExtents.push_back(TxnExtent{extent.begin, extent.end});
+                }
+                existing->extentCount = txnExtents.size() - existing->extentBegin;
+            } else if (existing->role != StorageRole::Reader) {
+                return GraphicsPublishResult::InvalidBatch;
+            }
+            return GraphicsPublishResult::Sent;
+        }
+
+        std::uint64_t leaseId = 0;
+        std::uint32_t generation = 0;
+        if (!shared->peerWriterLease(&leaseId, &generation)) return GraphicsPublishResult::NotShareable;
+        TxnEntry* const existing = findOrAddTxnEntry(leaseId);
+        if (existing == nullptr) return GraphicsPublishResult::InvalidBatch;
+        if (existing->allocation == nullptr) {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            const auto it = leaseRecords.find(leaseId);
+            if (it == leaseRecords.end() || it->second->generation != generation || it->second->writeAllocationId == 0U
+                || it->second->releaseQueuedOrDone) {
+                return GraphicsPublishResult::NoGrantedStorage;
+            }
+            existing->role = it->second->publishUsed ? StorageRole::Published : StorageRole::Writer;
+            existing->allocationId = it->second->writeAllocationId;
+            existing->generation = generation;
+            existing->allocation = allocation.get();
+            existing->base = reinterpret_cast<const std::uint8_t*>(shared->base());
+            existing->capacity = shared->capacity();
+        } else if (existing->role == StorageRole::Reader) {
+            return GraphicsPublishResult::InvalidBatch;
+        }
+        return GraphicsPublishResult::Sent;
+    }
+
+    struct TxnCollect final
+    {
+        Core* core = nullptr;
+        GraphicsPublishResult error = GraphicsPublishResult::Sent;
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, const std::size_t, const std::size_t) noexcept
+        {
+            if (span.empty() || error != GraphicsPublishResult::Sent) return;
+            if (!span.allocation()) {
+                error = GraphicsPublishResult::NotShareable;
+                return;
+            }
+            try {
+                error = core->classifySpan(span.allocation(), span.data(), span.sizeBytes());
+            } catch (const std::bad_alloc&) {
+                error = GraphicsPublishResult::InvalidBatch;
+            }
+        }
+    };
+
+    [[nodiscard]] TxnRecord* acquireTxnRecord()
+    {
+        std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+        TxnRecord* record = nullptr;
+        if (!txnFree.empty()) {
+            record = txnFree.back();
+            txnFree.pop_back();
+        } else if (txnRecords.size() < options.maxTransactionRecords) {
+            auto fresh = std::make_unique<TxnRecord>();
+            fresh->link.bind(&outbox, fresh.get(), OutboundKind::PeerTransaction);
+            record = fresh.get();
+            txnRecords.push_back(std::move(fresh));
+        } else {
+            return nullptr;
+        }
+        ++txnInFlight;
+        if (txnInFlight > txnInFlightPeak) txnInFlightPeak = txnInFlight;
+        return record;
+    }
+
+    /** Gives back a record whose message was never committed. */
+    void releaseUncommittedTxnRecord(TxnRecord* const record) noexcept
+    {
+        std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+        record->buffer.clear();
+        record->frameCount = 0;
+        if (txnInFlight > 0U) --txnInFlight;
+        if (txnFree.size() < txnFree.capacity()) txnFree.push_back(record);
+    }
+
+    [[nodiscard]] GraphicsPublishResult publishTransaction(
+        const Span<const GraphicsFrame* const> frames,
+        const Span<const std::uint8_t> routeBytes)
+    {
+        if (!canWrite || !wallet) return GraphicsPublishResult::NotProducer;
+        if (closed.load(std::memory_order_acquire)) return GraphicsPublishResult::Closed;
+        if (routeBytes.size() > kMaxRouteBytes) return GraphicsPublishResult::RouteTooLarge;
+        if (frames.empty() || frames.size() > GraphicsFrameWire::kMaxFrames) return GraphicsPublishResult::InvalidBatch;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            if (frames[i] == nullptr) return GraphicsPublishResult::InvalidBatch;
+        }
+
+        std::lock_guard<std::mutex> pubLock(publishMutex);
+        const auto aborted = [this](const GraphicsPublishResult result) noexcept {
+            statTransactionsAborted.fetch_add(1U, std::memory_order_relaxed);
+            return result;
+        };
+
+        // 1. Classify every span and check every reference. Nothing is consumed, sealed or sent yet.
+        txnEntries.clear();
+        txnExtents.clear();
+        try {
+            TxnCollect collect{this};
+            for (std::size_t i = 0; i < frames.size(); ++i) {
+                graphics_frame_detail::forEachSpan(*frames[i], collect);
+                if (collect.error != GraphicsPublishResult::Sent) return aborted(collect.error);
+            }
+        } catch (const std::bad_alloc&) {
+            return aborted(GraphicsPublishResult::InvalidBatch);
+        }
+        if (txnEntries.empty()) return aborted(GraphicsPublishResult::InvalidBatch);
+
+        // 2. A bounded outbox record of the transaction's own; it never borrows a writer lease.
+        TxnRecord* const record = acquireTxnRecord();
+        if (record == nullptr) return aborted(GraphicsPublishResult::OutboxFull);
+
+        // 3. Encode the whole message against the table. Any structural failure still leaves everything untouched.
+        txnWriterAllocations.clear();
+        try {
+            txnRefs.clear();
+            for (const TxnEntry& entry : txnEntries) {
+                txnRefs.push_back(PublishStorageRef{
+                    GraphicsSubmittedLease{entry.allocationId, entry.leaseId, entry.generation}, entry.role});
+                if (entry.role == StorageRole::Writer) txnWriterAllocations.push_back(entry.allocation);
+            }
+            beginPublishMessage(
+                record->buffer, txnRefs.data(), txnRefs.size(), routeBytes.data(), routeBytes.size(), frames.size());
+            const TransactionResolver resolver(txnEntries.data(), txnEntries.size(), txnExtents.data());
+            GraphicsFrameWire::WireWriter writer(record->buffer);
+            for (std::size_t i = 0; i < frames.size(); ++i) {
+                const std::size_t sizeOffset = beginPublishFrame(record->buffer);
+                const auto bodyResult = encodeGraphicsFrameBody(*frames[i], resolver, writer);
+                if (!bodyResult || bodyResult.value() == 0U) {
+                    releaseUncommittedTxnRecord(record);
+                    return aborted(GraphicsPublishResult::EncodeFailed);
+                }
+                finishPublishFrame(record->buffer, sizeOffset, bodyResult.value());
+            }
+        } catch (const std::bad_alloc&) {
+            releaseUncommittedTxnRecord(record);
+            return aborted(GraphicsPublishResult::EncodeFailed);
+        }
+        if (FRAMEPLANE_TEST_FAULT(PeerBeforeSeal)) {
+            releaseUncommittedTxnRecord(record);
+            return aborted(GraphicsPublishResult::Aborted);
+        }
+
+        // 4. The seal: all of this transaction's new writer credits or none, submit-once.
+        const std::size_t writerCount = txnWriterAllocations.size();
+        if (writerCount > 0U) {
+            try {
+                if (txnLeases.size() < writerCount) txnLeases.resize(writerCount);
+            } catch (const std::bad_alloc&) {
+                releaseUncommittedTxnRecord(record);
+                return aborted(GraphicsPublishResult::EncodeFailed);
+            }
+            if (FRAMEPLANE_TEST_FAULT(PeerSeal)
+                || wallet->takeSubmittedLeasesExact(
+                       txnWriterAllocations.data(), writerCount, txnLeases.data(), txnLeases.size()) != writerCount) {
+                releaseUncommittedTxnRecord(record);
+                return aborted(GraphicsPublishResult::NoGrantedStorage);
+            }
+        }
+
+        // 5. Commit the one record to the outbox. From here the credits are sealed: a refusal is SealedNotSent.
+        bool shouldWake = false;
+        Outbox::CommitStatus commitStatus = Outbox::CommitStatus::Closed;
+        const bool injectedRefusal = FRAMEPLANE_TEST_FAULT(PeerEnqueue);
+        {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            if (!injectedRefusal) {
+                record->frameCount = frames.size();
+                OutboundBatch batch;
+                batch.push(record->link);
+                commitStatus = outbox.commitLocked(batch, &shouldWake);
+            }
+            if (commitStatus == Outbox::CommitStatus::Committed) {
+                for (const TxnEntry& entry : txnEntries) {
+                    if (entry.role != StorageRole::Writer) continue;
+                    const auto it = leaseRecords.find(entry.leaseId);
+                    if (it != leaseRecords.end()) it->second->publishUsed = true;
+                }
+            }
+        }
+        outbox.wakeOutsideLock(shouldWake);
+        if (commitStatus != Outbox::CommitStatus::Committed) {
+            releaseUncommittedTxnRecord(record);
+            statTransactionsAborted.fetch_add(1U, std::memory_order_relaxed);
+            if (commitStatus == Outbox::CommitStatus::StateViolation) return GraphicsPublishResult::SendFailed;
+            return writerCount > 0U ? GraphicsPublishResult::SealedNotSent
+                                    : (injectedRefusal ? GraphicsPublishResult::Aborted : GraphicsPublishResult::Closed);
+        }
+        statTransactionsSent.fetch_add(1U, std::memory_order_relaxed);
+        return GraphicsPublishResult::Sent;
+    }
+
+    /** Authority for a wallet-built frame to reuse an existing backing as it is; see GraphicsBorrowAuthority. */
+    [[nodiscard]] bool authorizes(const GraphicsAllocation& allocation) const noexcept override
+    {
+        if (closed.load(std::memory_order_acquire)) return false;
+        const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(&allocation);
+        if (shared == nullptr || shared->domainId() != domainId) return false;
+        std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+        if (shared->isReadOnlyView()) {
+            const GraphicsSharedProvenance& provenance = shared->provenance();
+            if (provenance.kind != GraphicsSharedProvenance::Kind::PeerReadLease || provenance.issuerId != epoch) return false;
+            const auto it = leaseRecords.find(provenance.leaseId);
+            return it != leaseRecords.end() && it->second->readLease && !it->second->releaseQueuedOrDone
+                && it->second->readAllocationId == provenance.allocationId
+                && it->second->generation == provenance.generation;
+        }
+        std::uint64_t leaseId = 0;
+        std::uint32_t generation = 0;
+        if (!shared->peerWriterLease(&leaseId, &generation)) return false;
+        const auto it = leaseRecords.find(leaseId);
+        return it != leaseRecords.end() && it->second->generation == generation && it->second->writeAllocationId != 0U
+            && !it->second->releaseQueuedOrDone;
+    }
+
     void goodbye() noexcept
     {
         {
@@ -1227,6 +1622,14 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             tx.sliceCount = 1U;
             break;
         }
+        case OutboundKind::PeerTransaction: {
+            const auto* const rec = static_cast<const TxnRecord*>(link.record);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{
+                reinterpret_cast<const char*>(rec->buffer.data()),
+                rec->buffer.size()};
+            tx.sliceCount = 1U;
+            break;
+        }
         case OutboundKind::PeerRelease: {
             const auto* const rec = static_cast<const PeerLeaseRecord*>(link.record);
             const std::size_t wireBytes = encodeReleaseInline(
@@ -1292,6 +1695,23 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
                 if (rec->releaseQueuedOrDone) {
                     recycleLeaseRecordLocked(lid);
                 }
+            }
+            statFrames.fetch_add(frameCount, std::memory_order_relaxed);
+            break;
+        }
+        case OutboundKind::PeerTransaction: {
+            auto* const rec = static_cast<TxnRecord*>(link.record);
+            const std::size_t frameCount = rec->frameCount;
+            {
+                std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    outbox.completeLocked(link);
+                }
+                rec->buffer.clear();
+                rec->frameCount = 0;
+                if (txnInFlight > 0U) --txnInFlight;
+                if (txnFree.size() < txnFree.capacity()) txnFree.push_back(rec);
             }
             statFrames.fetch_add(frameCount, std::memory_order_relaxed);
             break;
@@ -1573,6 +1993,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(grant.leaseId, grant.generation);
         if (leaseRec == nullptr) {
             return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Duplicate grant lease id."));
+        }
+        {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            leaseRec->writeAllocationId = grant.allocationId;
         }
         // A new allocation object over the existing mapping: no map, unmap or protection call per grant.
         auto bound = allocPool.bindWritable(
@@ -1991,6 +2415,18 @@ GraphicsPublishResult GraphicsFramePlanePeerSession::publish(
     return m_core->publish(frame, routeBytes);
 }
 
+GraphicsPublishResult GraphicsFramePlanePeerSession::publishTransaction(
+    const Span<const GraphicsFrame* const> frames, const Span<const std::uint8_t> routeBytes)
+{
+    return m_core->publishTransaction(frames, routeBytes);
+}
+
+GraphicsCreditProgress GraphicsFramePlanePeerSession::creditProgress(
+    const std::size_t bytes, const std::size_t alignment, const std::size_t provisionalHeld) const noexcept
+{
+    return m_core->creditProgress(bytes, alignment, provisionalHeld);
+}
+
 GraphicsPublishResult GraphicsFramePlanePeerSession::publishBatch(
     const Span<const GraphicsFrame* const> frames,
     const Span<const std::uint8_t> routeBytes)
@@ -2040,9 +2476,10 @@ GraphicsCreditWaitStatus GraphicsFramePlanePeerSession::waitForCredit(
     const std::size_t bytes,
     const std::size_t alignment,
     const std::chrono::steady_clock::time_point deadline,
-    const std::atomic<bool>* const cancel)
+    const std::atomic<bool>* const cancel,
+    const std::size_t provisionalHeld)
 {
-    return m_core->waitForCredit(bytes, alignment, deadline, cancel);
+    return m_core->waitForCredit(bytes, alignment, deadline, cancel, provisionalHeld);
 }
 
 void GraphicsFramePlanePeerSession::notifyCreditWaiters() noexcept
@@ -2066,6 +2503,13 @@ GraphicsFramePlaneStats GraphicsFramePlanePeerSession::stats() const
     stats.reclaims = m_core->statReclaims.load(std::memory_order_relaxed);
     stats.frames = m_core->statFrames.load(std::memory_order_relaxed);
     stats.releases = m_core->statReleases.load(std::memory_order_relaxed);
+    stats.transactionsSent = m_core->statTransactionsSent.load(std::memory_order_relaxed);
+    stats.transactionsAborted = m_core->statTransactionsAborted.load(std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(m_core->leaseIndexMutex);
+        stats.transactionRecordsPeak = m_core->txnInFlightPeak;
+        stats.transactionRecordsCreated = m_core->txnRecords.size();
+    }
     {
         std::lock_guard<std::mutex> lock(m_core->installMutex);
         stats.mappedBackings = m_core->installs.size() + m_core->readInstalls.size();

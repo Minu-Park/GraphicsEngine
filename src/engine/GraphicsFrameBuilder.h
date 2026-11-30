@@ -42,6 +42,9 @@
 #include <vector>
 
 class GraphicsSharedAllocation;
+namespace GraphicsFramePlane {
+class PrevalidationImporter;
+}
 
 /** Whether borrowed producer storage may change after it is handed over. */
 enum class GraphicsBorrow : std::uint8_t
@@ -361,6 +364,8 @@ public:
 
 private:
     friend class GraphicsSharedAllocation;
+    // Builds the spans of the host's structural validation of a publication transaction over probe storage.
+    friend class GraphicsFramePlane::PrevalidationImporter;
 
     [[nodiscard]] GraphicsFrameContent& ensureContent()
     {

@@ -58,6 +58,7 @@ std::mutex peerGateMutex;
 std::condition_variable peerGateCondition;
 bool peerGateClosed = false;
 bool peerGateEntered = false;
+std::atomic<int> armedFramePlaneFault{-1};
 std::atomic<unsigned> smallRequests{0};
 std::atomic<unsigned> largeRequests{0};
 std::atomic<unsigned> otherRequests{0};
@@ -94,6 +95,11 @@ void observeHostWrite(std::uint64_t peerId, bool frame, bool prepared, std::size
     const auto previousTotal = partialTotal.exchange(total);
     const auto previousSent = partialSent.exchange(sent);
     if (previousTotal == total && previousSent == sent) ++stablePartialObservations;
+}
+bool injectFault(Fault fault) noexcept
+{
+    int expected = static_cast<int>(fault);
+    return armedFramePlaneFault.compare_exchange_strong(expected, -1);
 }
 void recordCreditRequest(std::uint64_t bytes, std::uint64_t alignment) noexcept
 {
@@ -226,6 +232,7 @@ struct HostObserver
     std::vector<FrameObservation> frames;
     std::vector<GraphicsSessionEvent> events;
     std::vector<GraphicsFrame> retained;
+    std::vector<std::vector<std::uint8_t>> routes;
     std::vector<GraphicsOfferId> releasedOffers;
     std::atomic<std::uint64_t> callbackCount{0};
     bool retainFrames = false;
@@ -240,6 +247,11 @@ struct HostObserver
         };
         callbacks.onFrame = [this](const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch) {
             callbackCount.fetch_add(1U);
+            {
+                const auto route = batch.routeBytes();
+                std::lock_guard<std::mutex> lock(mutex);
+                routes.emplace_back(route.data(), route.data() + route.size());
+            }
             for (const GraphicsFrame& frame : batch) {
                 const FrameObservation observation = observe(frame, peerId, epoch);
                 std::lock_guard<std::mutex> lock(mutex);
@@ -566,6 +578,19 @@ private slots:
     void sessionEndingDuringMaterializationAndOfferLeavesConsistentAccounting();
     void readerViewsCarryVerifiedDomainAndLeaseProvenanceAndAuthorizeOnlyOfferedExtents();
     void selfOutputReplayViewIsReadOnlyAuthorizedAndTheWritableMappingIsNot();
+    void zeroWriterTransactionForwardsAnOfferedBackingWithoutCredit();
+    void mixedTransactionSealsOneWriterAndKeepsReferencesAndAliasesAcrossFrames();
+    void alreadyPublishedReferencesNeedNoSecondSealAndOldFramesStillRefuseRepublication();
+    void transactionRefusalsAreTypedAndLeaveFramesAndCreditsUntouched();
+    void transactionFaultsAtEveryBoundaryNeverShowAPartialTransactionOrLeak();
+    void hostRefusesHostileTransactionsBeforeSealingAnything();
+    void previousProtocolVersionIsRefusedWithATypedRejectAndNoLegacyPath();
+    void creditProgressRefusesSelfDependentWaitsAndNeverBlocksTheWarmReserve();
+    void materializationCacheDoesNotKeepItsHeapSourceAliveAndNeverMatchesAReusedAddress();
+    void transactionOutboxIsBoundedAndRefusesWhenEveryRecordIsInFlight();
+    void concurrentTransactionsStayWithinTheBoundedRecordsAndAllArrive();
+    void measureCreditWaitAndLiveOfferBoundsForTheProposals();
+    void transactionLimitsAreTheWireLimitsAndRefuseTypedNeverClamp();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -4239,6 +4264,9 @@ std::size_t uniqueBackingsOf(const GraphicsFrame& frame)
 }
 
 using FramePlaneTest::makeAliasedImageFrame;
+using FramePlaneTest::makeReferencingFrame;
+using FramePlaneTest::monoImage;
+inline GraphicsImage monoImageOf(const GraphicsSpan<std::uint8_t>& pixels) { return monoImage(pixels); }
 
 /** Two images with two distinct backings of different sizes. */
 GraphicsFrame makeTwoBackingFrame(GraphicsFrameContext& context, const std::size_t firstBytes, const std::size_t secondBytes)
@@ -4892,6 +4920,941 @@ void GraphicsFramePlaneTests::selfOutputReplayViewIsReadOnlyAuthorizedAndTheWrit
     QCOMPARE(view.allocation()->generation(), writable.allocation()->generation());
 }
 
+
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+namespace {
+void armFault(const GraphicsFramePlaneTestProbe::Fault fault)
+{
+    armedFramePlaneFault.store(static_cast<int>(fault));
+}
+} // namespace
+#endif
+
+// ---------------------------------------------------------------------------------------------------------------
+// 15. Publication transactions (#672 P5 S4a-3)
+// ---------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr GraphicsPeerId kTxnWorkerPeer = 100U;
+
+/** One engine, broker and host with a materializer and one ReadWrite worker peer that the host offers frames to. */
+struct TxnRig
+{
+    explicit TxnRig(const std::size_t creditCount, const std::size_t transactionRecords = kProposedMaxTransactionRecords)
+        : engine({4U * 1024U * 1024U})
+        , hostProducer(engine.registerProducer({kHostProducerName, 0U, 2U * 1024U * 1024U}).value())
+        , workerProducer(engine.registerProducer({"fp-txn-worker", 0U, 1024U * 1024U}).value())
+        , broker(engine)
+        , slotCount(creditCount)
+        , maxTransactionRecords(transactionRecords)
+    {
+        hostObserver.retainFrames = true;
+        readerObserver.retainFrames = true;
+        auto created = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+        if (!created.hasValue()) return;
+        host = std::move(created).value();
+        auto registered = GraphicsHostMaterializer::create(*host, hostProducer, kMaterializerPeer);
+        if (registered.hasValue()) materializer = std::move(registered).value();
+    }
+
+    bool connect(const GraphicsPeerId peerId = kTxnWorkerPeer)
+    {
+        if (!host || !materializer) return false;
+        QString err;
+        auto invitation = host->createReadWriteInvitation(peerId, workerProducer, {{256U, 64U, slotCount}}, &err);
+        if (!invitation) return false;
+        GraphicsPeerOptions options = readerObserver.options();
+        options.maxTransactionRecords = maxTransactionRecords;
+        dual = connectPeer(*host, *invitation, GraphicsPeerRole::ReadWrite, std::move(options));
+        if (!dual.acc || !dual.conn) return false;
+        return waitUntil([&] { return dual.conn.session->availableCredits() == slotCount; });
+    }
+
+    GraphicsFramePlanePeerSession& session() { return *dual.conn.session; }
+    GraphicsFramePlaneHostSession& hostSession() { return *dual.acc.session; }
+
+    /** Offers a heap frame of the host producer (materialized once) and returns what the worker received for it. */
+    bool offerHeapFrame(GraphicsFrame* const source, const std::size_t bytes, const std::uint8_t fill, GraphicsFrame* const received)
+    {
+        const std::size_t before = readerObserver.frameCount();
+        *source = makeFilledImageFrame(hostProducer.context(), fill, bytes);
+        if (!source->isValid()) return false;
+        if (hostSession().offerFrame(*source, {}, materializer.get()).status != GraphicsOfferStatus::Enqueued) return false;
+        if (!waitUntil([&] { return readerObserver.frameCount() == before + 1U; })) return false;
+        std::lock_guard<std::mutex> lock(readerObserver.mutex);
+        *received = readerObserver.retained.back();
+        return true;
+    }
+
+    GraphicsFrame hostFrame(const std::size_t index) { return hostObserver.retainedFrame(index); }
+
+    GraphicsAllocationId placedBacking() const
+    {
+        const auto representations = materializer->representations();
+        return representations.empty() ? 0U : representations.back().allocationId;
+    }
+
+    GraphicsEngine engine;
+    GraphicsProducer hostProducer;
+    GraphicsProducer workerProducer;
+    GraphicsSharedBroker broker;
+    std::size_t slotCount = 1U;
+    std::size_t maxTransactionRecords = kProposedMaxTransactionRecords;
+    HostObserver hostObserver;
+    ReaderObserver readerObserver;
+    std::unique_ptr<GraphicsFramePlaneHost> host;
+    std::unique_ptr<GraphicsHostMaterializer> materializer;
+    Connected dual;
+};
+
+/**
+ * Asks the host for a credit the way a producer does: a reserve that finds the class empty requests one. (waitForCredit()
+ * alone never asks, which is why a bounded wait is only meaningful while an independent holder can still return a credit.)
+ */
+void kickCredit(GraphicsFramePlanePeerSession& session)
+{
+    if (session.availableCreditsFor(256U, 64U) != 0U) return;
+    auto reserved = session.frameSource().beginFrame(256U); // fails on an empty class, which is what requests a credit
+    (void)reserved;
+}
+
+GraphicsPublishResult publishTxn(
+    GraphicsFramePlanePeerSession& session,
+    std::initializer_list<const GraphicsFrame*> frames,
+    const std::vector<std::uint8_t>& route = {})
+{
+    const std::vector<const GraphicsFrame*> list(frames);
+    return session.publishTransaction(
+        Span<const GraphicsFrame* const>(list.data(), list.size()), Span<const std::uint8_t>(route.data(), route.size()));
+}
+
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+void armFault(GraphicsFramePlaneTestProbe::Fault fault);
+#endif
+
+} // namespace
+
+void GraphicsFramePlaneTests::zeroWriterTransactionForwardsAnOfferedBackingWithoutCredit()
+{
+    TxnRig rig(2U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+
+    GraphicsFrame source;
+    GraphicsFrame received;
+    QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+    const GraphicsAllocationId backing = rig.placedBacking();
+    QVERIFY(backing != 0U);
+    const std::size_t creditsBefore = session.availableCredits();
+    QCOMPARE(creditsBefore, std::size_t{2U});
+
+    // show(get()): the received frame is the whole result. No writer credit, no copy, one bounded outbox record.
+    const std::vector<std::uint8_t> route = {0x10U, 0x20U, 0x30U, 0x40U};
+    QCOMPARE(publishTxn(session, {&received}, route), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    QCOMPARE(session.availableCredits(), creditsBefore);
+
+    GraphicsFrame result = rig.hostFrame(0U);
+    QVERIFY(result.isValid());
+    const auto& pixels = result.images()[0].payload.pixels;
+    QCOMPARE(pixels.size(), std::size_t{4096U});
+    QCOMPARE(pixels[0], std::uint8_t{0x5AU});
+    QCOMPARE(pixels[4095], std::uint8_t{0x5AU});
+    const GraphicsBrokerBackingIdentity identity = brokerIdentityOf(rig.broker, result);
+    QCOMPARE(identity.allocationId, backing); // the host holds the original materialized backing, not a new allocation
+    QCOMPARE(identity.generation, std::uint32_t{1U});
+    {
+        std::lock_guard<std::mutex> lock(rig.hostObserver.mutex);
+        QCOMPARE(rig.hostObserver.routes.size(), std::size_t{1U});
+        QCOMPARE(rig.hostObserver.routes[0], route); // the manifest bytes travel with the batch, opaque to the plane
+    }
+
+    const GraphicsFramePlaneStats hostStats = rig.hostSession().stats();
+    QCOMPARE(hostStats.transactions, std::uint64_t{1U});
+    QCOMPARE(hostStats.transactionReaderRefs, std::uint64_t{1U});
+    QCOMPARE(hostStats.transactionPublishedRefs, std::uint64_t{0U});
+    QCOMPARE(session.stats().transactionsSent, std::uint64_t{1U});
+    QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{1U});
+    QCOMPARE(rig.materializer->stats().copiedBytes, std::uint64_t{4096U});
+    qInfo().noquote() << QStringLiteral("[S4a-3 evidence] reference-only: credits %1 -> %2, host backing %3 == materialized backing %4, "
+                                       "route bytes %5, transactions %6")
+                            .arg(creditsBefore).arg(session.availableCredits()).arg(identity.allocationId).arg(backing)
+                            .arg(route.size()).arg(hostStats.transactions);
+
+    // Everything released: the worker's lease, the offer and the host's retained result each end exactly once.
+    result = {};
+    received = {};
+    rig.readerObserver.retained.clear();
+    rig.hostObserver.dropRetainedFrames();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 1U; }));
+    source = {};
+    QCOMPARE(rig.materializer->trim(), std::size_t{1U});
+    QVERIFY(waitUntil([&] { return rig.broker.backingState(backing).hasValue()
+                                   && rig.broker.backingState(backing).value() == GraphicsBackingState::Idle; }));
+    QCOMPARE(rig.engine.stats().publishedBytes, std::size_t{0U});
+}
+
+void GraphicsFramePlaneTests::mixedTransactionSealsOneWriterAndKeepsReferencesAndAliasesAcrossFrames()
+{
+    TxnRig rig(3U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+
+    GraphicsFrame source;
+    GraphicsFrame received;
+    QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+    const GraphicsAllocationId inputBacking = rig.placedBacking();
+    GraphicsSpan<std::uint8_t> input = received.images()[0].payload.pixels;
+
+    // Frame A: the offered input as it is plus one new image written on a granted credit. Frame B: only the same input
+    // again. The batch seals exactly one writer backing and names the input once per frame, over one storage entry.
+    GraphicsFrame frameA = makeReferencingFrame(*session.context(), {input}, 0x77);
+    GraphicsFrame frameB = makeReferencingFrame(*session.context(), {input}, -1);
+    QVERIFY(frameA.isValid());
+    QVERIFY(frameB.isValid());
+    QCOMPARE(frameA.images()[0].payload.pixels.allocation().get(), input.allocation().get()); // admitted by provenance, not copied
+    QCOMPARE(session.availableCredits(), std::size_t{2U}); // frame A holds one reserved credit
+    QCOMPARE(publishTxn(session, {&frameA, &frameB}, {0x01U}), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 2U; }));
+
+    GraphicsFrame hostA = rig.hostFrame(0U);
+    GraphicsFrame hostB = rig.hostFrame(1U);
+    QCOMPARE(hostA.images().size(), std::size_t{2U});
+    const auto& referenceA = hostA.images()[0].payload.pixels;
+    const auto& writtenA = hostA.images()[1].payload.pixels;
+    const auto& referenceB = hostB.images()[0].payload.pixels;
+    QCOMPARE(referenceA[0], std::uint8_t{0x5AU});
+    QCOMPARE(writtenA[0], std::uint8_t{0x77U});
+    // Aliasing is preserved across frames of one transaction: both reference the very same host reference of the input.
+    QCOMPARE(referenceA.data(), referenceB.data());
+    QCOMPARE(referenceA.allocation().get(), referenceB.allocation().get());
+    QCOMPARE(brokerIdentityOf(rig.broker, hostA).allocationId, inputBacking);
+    QVERIFY(brokerIdentityOf(rig.broker, hostA).allocationId != 0U);
+    const auto writerIdentity = rig.broker.identifyLocalView(*writtenA.allocation().get());
+    QVERIFY(writerIdentity.hasValue());
+    QVERIFY(writerIdentity.value().allocationId != inputBacking); // the new image is a new backing
+    const GraphicsFramePlaneStats hostStats = rig.hostSession().stats();
+    QCOMPARE(hostStats.transactions, std::uint64_t{1U});
+    QCOMPARE(hostStats.transactionReaderRefs, std::uint64_t{1U}); // one entry, however many frames name it
+
+    QCOMPARE(session.availableCredits(), std::size_t{2U});
+
+    // Dropping every holder returns the writer credit and the input's leases, each exactly once.
+    hostA = {};
+    hostB = {};
+    input = {};
+    frameA = {};
+    frameB = {};
+    received = {};
+    rig.readerObserver.retained.clear();
+    rig.hostObserver.dropRetainedFrames();
+    // (The host refills a session's wallet on demand, so the proof of the canonical release is the backing going idle below.)
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 1U; }));
+    source = {};
+    (void)rig.materializer->trim();
+    QVERIFY(waitUntil([&] { return rig.engine.stats().publishedBytes == 0U; }));
+}
+
+void GraphicsFramePlaneTests::alreadyPublishedReferencesNeedNoSecondSealAndOldFramesStillRefuseRepublication()
+{
+    TxnRig rig(2U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+
+    GraphicsFrame first = makeFilledImageFrame(*session.context(), 0x33U);
+    QVERIFY(first.isValid());
+    QCOMPARE(session.publish(first), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    // The device path is unchanged: the same frame cannot be published again as a writer batch.
+    QCOMPARE(session.publish(first), GraphicsPublishResult::NoGrantedStorage);
+    const GraphicsBrokerBackingIdentity firstIdentity = brokerIdentityOf(rig.broker, rig.hostFrame(0U));
+    QVERIFY(firstIdentity.allocationId != 0U);
+    QCOMPARE(session.availableCredits(), std::size_t{1U});
+
+    // A new frame that references the published backing consumes no credit and seals nothing.
+    GraphicsSpan<std::uint8_t> published = first.images()[0].payload.pixels;
+    GraphicsFrame reference = makeReferencingFrame(*session.context(), {published}, -1);
+    QVERIFY(reference.isValid());
+    QCOMPARE(reference.images()[0].payload.pixels.allocation().get(), published.allocation().get());
+    QCOMPARE(publishTxn(session, {&reference}), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 2U; }));
+    QCOMPARE(session.availableCredits(), std::size_t{1U});
+    {
+        const GraphicsFrame hostReference = rig.hostFrame(1U);
+        QCOMPARE(brokerIdentityOf(rig.broker, hostReference).allocationId, firstIdentity.allocationId);
+        QCOMPARE(hostReference.images()[0].payload.pixels[0], std::uint8_t{0x33U});
+    }
+    QCOMPARE(rig.hostSession().stats().transactionPublishedRefs, std::uint64_t{1U});
+
+    // Mixed: the published backing again plus one new writer.
+    GraphicsFrame mixed = makeReferencingFrame(*session.context(), {published}, 0x44);
+    QVERIFY(mixed.isValid());
+    QCOMPARE(publishTxn(session, {&mixed}), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 3U; }));
+    QCOMPARE(rig.hostFrame(2U).images()[1].payload.pixels[0], std::uint8_t{0x44U});
+    QCOMPARE(rig.hostSession().stats().transactionPublishedRefs, std::uint64_t{2U});
+
+    // The lease stays held by the worker until its last frame drops: release happens once, after the last reference.
+    published = {};
+    first = {};
+    reference = {};
+    mixed = {};
+    rig.hostObserver.dropRetainedFrames();
+    QVERIFY(waitUntil([&] { kickCredit(session); return session.availableCreditsFor(256U, 64U) == 2U; }));
+    QVERIFY(!rig.hostSession().hasEnded());
+}
+
+void GraphicsFramePlaneTests::transactionRefusalsAreTypedAndLeaveFramesAndCreditsUntouched()
+{
+    TxnRig rig(2U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+
+    // The aliased offer: the worker may reference bytes [0, 256) and [512, 768) of the backing and nothing else.
+    GraphicsFrame aliased = makeAliasedImageFrame(rig.hostProducer.context());
+    QVERIFY(aliased.isValid());
+    QCOMPARE(rig.hostSession().offerFrame(aliased, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+    GraphicsFrame received;
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        received = rig.readerObserver.retained[0];
+    }
+    const GraphicsAllocationRef view = received.images()[0].payload.pixels.allocation();
+    const std::size_t transactionsBefore = rig.hostSession().stats().transactions;
+
+    // Bytes inside the backing but outside the offered extents: a typed refusal, nothing consumed or sent.
+    auto outside = GraphicsSharedAllocation::importReadOnlyBytes(view, 300U, 16U, 1U);
+    QVERIFY(outside.hasValue());
+    GraphicsFrame outsideFrame = makeReferencingFrame(*session.context(), {outside.value()}, -1);
+    QVERIFY(outsideFrame.isValid());
+    QCOMPARE(publishTxn(session, {&outsideFrame}), GraphicsPublishResult::ReferenceNotAuthorized);
+
+    // Local heap storage is not shareable and is never published as it is.
+    GraphicsFrame localFrame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x01U, 256U);
+    QVERIFY(localFrame.isValid());
+    QCOMPARE(publishTxn(session, {&localFrame}), GraphicsPublishResult::NotShareable);
+
+    // One bad frame refuses the whole batch and the writer credit of the good one is still unsealed and publishable.
+    GraphicsFrame good = makeFilledImageFrame(*session.context(), 0x55U);
+    QVERIFY(good.isValid());
+    QCOMPARE(session.availableCredits(), std::size_t{1U});
+    QCOMPARE(publishTxn(session, {&good, &localFrame}), GraphicsPublishResult::NotShareable);
+    QCOMPARE(session.availableCredits(), std::size_t{1U});
+    QCOMPARE(rig.hostObserver.frameCount(), std::size_t{0U});
+
+    // Structural refusals.
+    QCOMPARE(session.publishTransaction(Span<const GraphicsFrame* const>(), Span<const std::uint8_t>()), GraphicsPublishResult::InvalidBatch);
+    const std::vector<std::uint8_t> hugeRoute(kMaxRouteBytes + 1U, 0x07U);
+    QCOMPARE(publishTxn(session, {&good}, hugeRoute), GraphicsPublishResult::RouteTooLarge);
+    QCOMPARE(session.stats().transactionsAborted >= 3U, true); // the early structural refusals are not counted
+
+    // The untouched frame still publishes, once, and the refused attempts left no host trace.
+    QCOMPARE(publishTxn(session, {&good}), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    QCOMPARE(rig.hostSession().stats().transactions, transactionsBefore); // a pure writer transaction is not a reference transaction
+    // A backing that is published is a legitimate reference now: the same frame names it again as a Published entry.
+    QCOMPARE(publishTxn(session, {&good}), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 2U; }));
+    QCOMPARE(rig.hostSession().stats().transactionPublishedRefs, std::uint64_t{1U});
+}
+
+void GraphicsFramePlaneTests::transactionFaultsAtEveryBoundaryNeverShowAPartialTransactionOrLeak()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Fault injection points exist only in the probe build (GraphicsEngineFramePlaneZeroAllocTests).");
+#else
+    using Fault = GraphicsFramePlaneTestProbe::Fault;
+
+    // Peer-side faults: the sender sees a typed result and every frame, credit and lease is as it was or releases canonically.
+    {
+        TxnRig rig(2U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.connect());
+        GraphicsFramePlanePeerSession& session = rig.session();
+        GraphicsFrame source;
+        GraphicsFrame received;
+        QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+        const GraphicsSpan<std::uint8_t> input = received.images()[0].payload.pixels;
+
+        GraphicsFrame mixed = makeReferencingFrame(*session.context(), {input}, 0x77);
+        QVERIFY(mixed.isValid());
+        QCOMPARE(session.availableCredits(), std::size_t{1U});
+
+        armFault(Fault::PeerBeforeSeal);
+        QCOMPARE(publishTxn(session, {&mixed}), GraphicsPublishResult::Aborted);
+        QCOMPARE(session.availableCredits(), std::size_t{1U});
+        armFault(Fault::PeerSeal);
+        QCOMPARE(publishTxn(session, {&mixed}), GraphicsPublishResult::NoGrantedStorage);
+        QCOMPARE(session.availableCredits(), std::size_t{1U});
+        QCOMPARE(rig.hostObserver.frameCount(), std::size_t{0U});
+        QCOMPARE(session.stats().transactionsAborted, std::uint64_t{2U});
+
+        // Nothing was sealed by either refusal: the same frame still publishes.
+        QCOMPARE(publishTxn(session, {&mixed}), GraphicsPublishResult::Sent);
+        QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+
+        // The outbox refuses after the seal: the credits are sealed, nothing is sent, and dropping the frame releases them.
+        GraphicsFrame second = makeReferencingFrame(*session.context(), {input}, 0x78);
+        QVERIFY(second.isValid());
+        armFault(Fault::PeerEnqueue);
+        QCOMPARE(publishTxn(session, {&second}), GraphicsPublishResult::SealedNotSent);
+        QCOMPARE(rig.hostObserver.frameCount(), std::size_t{1U});
+        QCOMPARE(publishTxn(session, {&second}), GraphicsPublishResult::NoGrantedStorage); // submit-once: the seal is spent
+        second = {};
+        mixed = {};
+        rig.hostObserver.dropRetainedFrames();
+        QVERIFY(waitUntil([&] { return session.availableCredits() == 2U; })); // canonical release, no rollback of sealed bytes
+        QVERIFY(!rig.hostSession().hasEnded());
+        QVERIFY(!session.isClosed());
+        received = {};
+        rig.readerObserver.retained.clear();
+        QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 1U; }));
+    }
+
+    // Host-side faults: the batch never reaches the product, the session ends as an uncertain disconnect, and the
+    // input's accounting is intact and releasable afterwards.
+    const struct { Fault fault; GraphicsProtocolError error; const char* name; } hostFaults[] = {
+        {Fault::HostReceive, GraphicsProtocolError::MalformedMessage, "receive"},
+        {Fault::HostDecode, GraphicsProtocolError::FrameDecodeFailed, "decode"},
+        {Fault::HostRetain, GraphicsProtocolError::FrameDecodeFailed, "host-retain"},
+        {Fault::HostCommit, GraphicsProtocolError::FrameDecodeFailed, "commit"}};
+    for (const auto& entry : hostFaults) {
+        TxnRig rig(2U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.connect());
+        GraphicsFramePlanePeerSession& session = rig.session();
+        GraphicsFrame source;
+        GraphicsFrame received;
+        QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+        const GraphicsAllocationId inputBacking = rig.placedBacking();
+        GraphicsFrame mixed = makeReferencingFrame(*session.context(), {received.images()[0].payload.pixels}, 0x77);
+        QVERIFY(mixed.isValid());
+
+        armFault(entry.fault);
+        QCOMPARE(publishTxn(session, {&mixed}), GraphicsPublishResult::Sent); // the sender cannot know
+        const auto ended = rig.hostObserver.waitEvent(GraphicsSessionEvent::Kind::Ended, kTxnWorkerPeer);
+        QVERIFY2(ended.has_value(), entry.name);
+        QCOMPARE(ended->reason, GraphicsSessionEndReason::ProtocolError);
+        QCOMPARE(QString::fromLatin1(protocolErrorName(ended->protocolError)), QString::fromLatin1(protocolErrorName(entry.error)));
+        QCOMPARE(rig.hostObserver.frameCount(), std::size_t{0U}); // no partial visibility at any boundary
+        QCOMPARE(rig.hostSession().stats().transactions, std::uint64_t{0U});
+        QVERIFY(waitUntil([&] { return rig.broker.quarantinedBackingCount() >= 1U; })); // uncertain: held until verified exit
+
+        // The offered input is accounted exactly and goes back through the canonical path.
+        mixed = {};
+        received = {};
+        rig.readerObserver.retained.clear();
+        source = {};
+        QVERIFY(rig.broker.backingState(inputBacking).hasValue());
+        rig.materializer->evictAll();
+        QVERIFY2(waitUntil([&] { return rig.broker.backingState(inputBacking).hasValue()
+                                        && rig.broker.backingState(inputBacking).value() == GraphicsBackingState::Idle; }),
+                 entry.name);
+    }
+#endif
+}
+
+void GraphicsFramePlaneTests::hostRefusesHostileTransactionsBeforeSealingAnything()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-hostile-txn", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    const auto expectEnded = [&](const GraphicsPeerId peerId, const GraphicsProtocolError expected) {
+        const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, peerId);
+        QVERIFY(ended.has_value());
+        QCOMPARE(ended->reason, GraphicsSessionEndReason::ProtocolError);
+        QCOMPARE(QString::fromLatin1(protocolErrorName(ended->protocolError)), QString::fromLatin1(protocolErrorName(expected)));
+    };
+    const auto connectProducerRaw = [&](const GraphicsPeerId peerId, const std::size_t slotCount) {
+        QString err;
+        auto invitation = host.createProducerInvitation(peerId, producer, {{256U, 64U, slotCount}}, &err);
+        RawConnected raw;
+        if (invitation) raw = connectRaw(host, *invitation, GraphicsPeerRole::Producer);
+        if (raw.ok && !raw.peer.pumpGrants(slotCount)) raw.ok = false;
+        return raw;
+    };
+    const auto ref = [](const GrantMessage& grant, const StorageRole role) {
+        return PublishStorageRef{GraphicsSubmittedLease{grant.allocationId, grant.leaseId, grant.generation}, role};
+    };
+    const auto publish = [](std::vector<PublishStorageRef> refs, const QByteArray& body) {
+        PublishMessage message;
+        message.leases = std::move(refs);
+        message.frameBodies = {body};
+        return encodePublish(message);
+    };
+
+    // Writer + a Published reference to a lease this session never held: refused before the writer is sealed.
+    {
+        auto raw = connectProducerRaw(1101U, 2U);
+        QVERIFY(raw.ok);
+        const GrantMessage writer = raw.peer.grants[0];
+        GrantMessage bogus = raw.peer.grants[1];
+        bogus.leaseId += 7777U;
+        QVERIFY(raw.peer.send(publish({ref(writer, StorageRole::Writer), ref(bogus, StorageRole::Published)}, encodeBodyWithIndex(0U))));
+        expectEnded(1101U, GraphicsProtocolError::PublishedReferenceRejected);
+        QCOMPARE(raw.acc.session->stats().writersSealed, std::uint64_t{0U}); // never sealed
+    }
+    // A Published reference to a grant that is not published yet: the role contradicts the host's record.
+    {
+        auto raw = connectProducerRaw(1102U, 2U);
+        QVERIFY(raw.ok);
+        const GrantMessage writer = raw.peer.grants[0];
+        const GrantMessage unpublished = raw.peer.grants[1];
+        QVERIFY(raw.peer.send(publish({ref(writer, StorageRole::Writer), ref(unpublished, StorageRole::Published)}, encodeBodyWithIndex(0U))));
+        expectEnded(1102U, GraphicsProtocolError::StorageRoleMismatch);
+        QCOMPARE(raw.acc.session->stats().writersSealed, std::uint64_t{0U});
+    }
+    // A Reader reference on a session that holds no Reader lease at all.
+    {
+        auto raw = connectProducerRaw(1103U, 2U);
+        QVERIFY(raw.ok);
+        const GrantMessage writer = raw.peer.grants[0];
+        GrantMessage invented = raw.peer.grants[1];
+        invented.leaseId += 31337U;
+        QVERIFY(raw.peer.send(publish({ref(writer, StorageRole::Writer), ref(invented, StorageRole::Reader)}, encodeBodyWithIndex(0U))));
+        expectEnded(1103U, GraphicsProtocolError::ReaderReferenceRejected);
+        QCOMPARE(raw.acc.session->stats().writersSealed, std::uint64_t{0U});
+    }
+    // A valid published reference, but a frame body that names storage outside the table: caught by the structural
+    // prevalidation, so the writer of the same message is never sealed (a pure writer batch is the device path and is not).
+    {
+        auto raw = connectProducerRaw(1104U, 2U);
+        QVERIFY(raw.ok);
+        const GrantMessage published = raw.peer.grants[0];
+        const GrantMessage writer = raw.peer.grants[1];
+        QVERIFY(raw.peer.send(publish({ref(published, StorageRole::Writer)}, encodeBodyWithIndex(0U))));
+        QVERIFY(waitUntil([&] { return raw.acc.session->stats().writersSealed == 1U; }));
+        QVERIFY(raw.peer.send(publish({ref(writer, StorageRole::Writer), ref(published, StorageRole::Published)}, encodeBodyWithIndex(5U))));
+        expectEnded(1104U, GraphicsProtocolError::StorageIndexOutOfRange);
+        QCOMPARE(raw.acc.session->stats().writersSealed, std::uint64_t{1U}); // only the earlier plain publish: this batch sealed nothing
+    }
+    // The same lease named as Writer and Published in one message.
+    {
+        auto raw = connectProducerRaw(1105U, 1U);
+        QVERIFY(raw.ok);
+        const GrantMessage grant = raw.peer.grants[0];
+        QVERIFY(raw.peer.send(publish({ref(grant, StorageRole::Writer), ref(grant, StorageRole::Published)}, encodeBodyWithIndex(0U))));
+        expectEnded(1105U, GraphicsProtocolError::DuplicateLease);
+        QCOMPARE(raw.acc.session->stats().writersSealed, std::uint64_t{0U});
+    }
+    // An unknown role code is a malformed message, never a default role.
+    {
+        auto raw = connectProducerRaw(1106U, 1U);
+        QVERIFY(raw.ok);
+        const GrantMessage grant = raw.peer.grants[0];
+        QByteArray message = publish({ref(grant, StorageRole::Writer)}, encodeBodyWithIndex(0U));
+        // The role is the last u32 of the 24-byte storage entry that follows the 16-byte header.
+        message[16 + 20] = char(9);
+        QVERIFY(raw.peer.send(message));
+        expectEnded(1106U, GraphicsProtocolError::MalformedMessage);
+        QCOMPARE(raw.acc.session->stats().writersSealed, std::uint64_t{0U});
+    }
+    QCOMPARE(observer.frameCount(), std::size_t{1U}); // only the one plain publish of the control case reached the product callback
+}
+
+void GraphicsFramePlaneTests::previousProtocolVersionIsRefusedWithATypedRejectAndNoLegacyPath()
+{
+    QCOMPARE(kProtocolVersion, std::uint32_t{4U});
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-version", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    for (const std::uint32_t version : {3U, 2U, 5U}) {
+        QString err;
+        auto invitation = host.createProducerInvitation(1200U + version, producer, {{256U, 64U, 1U}}, &err);
+        QVERIFY2(invitation != nullptr, qPrintable(err));
+        QString endpoint;
+        std::array<std::uint8_t, kNonceBytes> nonce{};
+        QVERIFY(decodeInvitationToken(invitation->childToken(), &endpoint, &nonce, &err));
+        auto future = std::async(std::launch::async, [endpoint, nonce, version]() -> std::optional<RejectMessage> {
+            QString peerError;
+            auto channel = Ipc::IpcChannel::connectChild(endpoint, &peerError);
+            if (!channel) return std::nullopt;
+            HelloMessage hello;
+            hello.role = GraphicsPeerRole::Producer;
+            hello.nonce = nonce;
+            hello.osProcessId = selfOsPid();
+            hello.protocolVersion = version;
+            if (!channel->send(encodeHello(hello), &peerError)) return std::nullopt;
+            Ipc::IpcChannel::Message reply;
+            if (channel->receive(&reply, 10000, &peerError) != Ipc::IpcChannel::ReceiveStatus::Message) return std::nullopt;
+            RejectMessage reject;
+            if (!decodeReject(reply.payload, &reject)) return std::nullopt;
+            return reject;
+        });
+        const auto accepted = host.accept(*invitation, selfOsPid(), 10000);
+        const auto reject = future.get();
+        QVERIFY(!accepted);
+        QCOMPARE(accepted.rejectReason, GraphicsPeerRejectReason::VersionMismatch);
+        QVERIFY(reject.has_value());
+        QCOMPARE(reject->reason, GraphicsPeerRejectReason::VersionMismatch);
+    }
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U}); // a refused version registered nothing
+}
+
+void GraphicsFramePlaneTests::creditProgressRefusesSelfDependentWaitsAndNeverBlocksTheWarmReserve()
+{
+    TxnRig rig(2U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+    using Clock = std::chrono::steady_clock;
+
+    // Warm reserve never waits: with free credits the answer is Ready and building a frame is immediate.
+    QCOMPARE(session.creditProgress(256U, 64U, 0U), GraphicsCreditProgress::Ready);
+    const auto warmStart = Clock::now();
+    GraphicsFrame one = makeFilledImageFrame(*session.context(), 0x11U);
+    QVERIFY(one.isValid());
+    const auto warmElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - warmStart);
+    QVERIFY2(warmElapsed.count() < 1000, "a warm reserve took a second");
+
+    // Hold every credit of the class as this invocation's own unsubmitted outputs.
+    GraphicsFrame two = makeFilledImageFrame(*session.context(), 0x22U);
+    QVERIFY(two.isValid());
+    QCOMPARE(session.availableCredits(), std::size_t{0U});
+    // A third output cannot wait on a credit that only this invocation's own outputs can free.
+    GraphicsFrame third = makeFilledImageFrame(*session.context(), 0x33U);
+    QVERIFY(!third.isValid());
+    QCOMPARE(session.creditProgress(256U, 64U, 2U), GraphicsCreditProgress::SelfDependent);
+    const auto selfStart = Clock::now();
+    QCOMPARE(session.waitForCredit(256U, 64U, Clock::now() + std::chrono::seconds(30), nullptr, 2U),
+             GraphicsCreditWaitStatus::SelfDependent);
+    QVERIFY2(Clock::now() - selfStart < std::chrono::seconds(5), "a self-dependent wait did not fail at once");
+    // Without the caller's own count the class cannot tell its holders apart: it may be another thread's work, so it waits
+    // (and, here, nobody ever returns a credit: the bounded deadline ends it).
+    QCOMPARE(session.creditProgress(256U, 64U, 0U), GraphicsCreditProgress::WaitIndependent);
+    QCOMPARE(session.waitForCredit(256U, 64U, Clock::now() + std::chrono::milliseconds(50), nullptr, 0U), GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(session.creditProgress(256U, 64U, 1U), GraphicsCreditProgress::WaitIndependent); // one credit is someone else's
+
+    // Publishing one output hands its credit to the host: an independent holder now exists, and waiting is meaningful.
+    QCOMPARE(publishTxn(session, {&one}), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    QCOMPARE(session.creditProgress(256U, 64U, 1U), GraphicsCreditProgress::WaitIndependent);
+    one = {};
+    rig.hostObserver.dropRetainedFrames();
+    // A bounded wait returns once an independent holder (the host, after the release) hands the credit back; the failed
+    // reserve inside the wait loop is what asks for it, as a producer's own retry does.
+    GraphicsCreditWaitStatus waited = GraphicsCreditWaitStatus::Timeout;
+    for (int attempt = 0; attempt < 200 && waited != GraphicsCreditWaitStatus::Ready; ++attempt) {
+        kickCredit(session);
+        waited = session.waitForCredit(256U, 64U, Clock::now() + std::chrono::milliseconds(50), nullptr, 1U);
+    }
+    QCOMPARE(waited, GraphicsCreditWaitStatus::Ready);
+
+    // A typed failure drops every provisional output and returns all their credits through the canonical release.
+    two = {};
+    // Both credits are usable again at once: the provisional one was never submitted and comes back with its frame, and the
+    // published one was released through the canonical path and regranted on demand.
+    GraphicsFrame recovered = makeFilledImageFrame(*session.context(), 0x43U);
+    QVERIFY(recovered.isValid());
+    GraphicsFrame recoveredToo;
+    QVERIFY(waitUntil([&] { recoveredToo = makeFilledImageFrame(*session.context(), 0x45U); return recoveredToo.isValid(); }));
+    recovered = {};
+    recoveredToo = {};
+    QVERIFY(waitUntil([&] { return session.availableCreditsFor(256U, 64U) >= 1U; }));
+    GraphicsFrame again = makeFilledImageFrame(*session.context(), 0x44U); // the next invocation recovers
+    QVERIFY(again.isValid());
+    QCOMPARE(session.creditProgress(1U << 20U, 64U, 0U), GraphicsCreditProgress::ColdClass);
+    QCOMPARE(session.creditProgress(0U, 64U, 0U), GraphicsCreditProgress::InvalidInput);
+}
+
+void GraphicsFramePlaneTests::materializationCacheDoesNotKeepItsHeapSourceAliveAndNeverMatchesAReusedAddress()
+{
+    TxnRig rig(1U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+
+    GraphicsFrame source;
+    GraphicsFrame received;
+    QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
+    const GraphicsAllocationLifeRef sourceLife = source.images()[0].payload.pixels.allocation()->life();
+    QVERIFY(sourceLife.alive());
+
+    // The owner releases the heap source: its life ends at once, with no sweep, because the cache holds it only weakly (the
+    // arena may keep the idle block for regrant, but nothing the cache does keeps the source referenced).
+    source = {};
+    QVERIFY2(!sourceLife.alive(), "the cache kept the heap source referenced");
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U}); // the Shared copy stays until a sweep or lookup
+
+    // A new allocation, possibly at the same address and of the same shape, never matches the expired entry.
+    GraphicsFrame next;
+    GraphicsFrame nextReceived;
+    const std::uint64_t hitsBefore = rig.materializer->stats().reuseHits;
+    received = {};
+    rig.readerObserver.retained.clear();
+    QVERIFY(rig.offerHeapFrame(&next, 4096U, 0x6BU, &nextReceived));
+    QCOMPARE(rig.materializer->stats().reuseHits, hitsBefore); // a copy, never a stale reuse
+    QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{2U});
+    QCOMPARE(nextReceived.images()[0].payload.pixels[0], std::uint8_t{0x6BU});
+    QCOMPARE(nextReceived.images()[0].payload.pixels[4095], std::uint8_t{0x6BU});
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U}); // the expired entry was dropped at the lookup
+}
+
+void GraphicsFramePlaneTests::transactionOutboxIsBoundedAndRefusesWhenEveryRecordIsInFlight()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Stalling the peer pump needs the probe build (GraphicsEngineFramePlaneZeroAllocTests).");
+#else
+    TxnRig rig(1U, 1U); // one record: the smallest bound
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+    GraphicsFrame source;
+    GraphicsFrame received;
+    QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+
+    {
+        std::lock_guard<std::mutex> lock(peerGateMutex);
+        peerGateEntered = false;
+        peerGateClosed = true;
+    }
+    const auto openGate = qScopeGuard([] {
+        { std::lock_guard<std::mutex> lock(peerGateMutex); peerGateClosed = false; }
+        peerGateCondition.notify_all();
+    });
+    QCOMPARE(publishTxn(session, {&received}), GraphicsPublishResult::Sent);
+    {
+        std::unique_lock<std::mutex> lock(peerGateMutex);
+        QVERIFY(peerGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return peerGateEntered; }));
+    }
+    // The one record is in flight (committed, not yet written): the next transaction is refused, nothing grew, nothing leaked.
+    QCOMPARE(publishTxn(session, {&received}), GraphicsPublishResult::OutboxFull);
+    QCOMPARE(session.stats().transactionRecordsCreated, std::size_t{1U});
+    QCOMPARE(session.stats().transactionRecordsPeak, std::size_t{1U});
+    QCOMPARE(session.stats().transactionsAborted, std::uint64_t{1U});
+    QCOMPARE(rig.hostObserver.frameCount(), std::size_t{0U});
+    { std::lock_guard<std::mutex> lock(peerGateMutex); peerGateClosed = false; }
+    peerGateCondition.notify_all();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    // The completed record is reused, never replaced: the same bounded storage serves the next transaction.
+    QCOMPARE(publishTxn(session, {&received}), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 2U; }));
+    QCOMPARE(session.stats().transactionRecordsCreated, std::size_t{1U});
+#endif
+}
+
+void GraphicsFramePlaneTests::concurrentTransactionsStayWithinTheBoundedRecordsAndAllArrive()
+{
+    TxnRig rig(1U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+    GraphicsFrame source;
+    GraphicsFrame received;
+    QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+
+    constexpr int kThreads = 4;
+    constexpr int kPerThread = 100;
+    std::atomic<int> sent{0};
+    std::atomic<int> refused{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&] {
+            for (int i = 0; i < kPerThread; ++i) {
+                for (;;) {
+                    const GraphicsPublishResult result = publishTxn(session, {&received}, {static_cast<std::uint8_t>(i)});
+                    if (result == GraphicsPublishResult::Sent) {
+                        ++sent;
+                        break;
+                    }
+                    if (result != GraphicsPublishResult::OutboxFull) return;
+                    ++refused;
+                    std::this_thread::yield();
+                }
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    QCOMPARE(sent.load(), kThreads * kPerThread);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == static_cast<std::size_t>(kThreads * kPerThread); }, 30000));
+    const GraphicsFramePlaneStats stats = session.stats();
+    QVERIFY(stats.transactionRecordsCreated <= kProposedMaxTransactionRecords);
+    QVERIFY(stats.transactionRecordsPeak <= kProposedMaxTransactionRecords);
+    QCOMPARE(rig.hostSession().stats().transactions, static_cast<std::uint64_t>(kThreads * kPerThread));
+    qInfo().noquote() << QStringLiteral("[S4a-3 evidence] transaction outbox: %1 threads x %2 reference-only transactions, records created %3, "
+                                        "peak in flight %4, outbox-full refusals %5 (bound %6)")
+                             .arg(kThreads).arg(kPerThread).arg(stats.transactionRecordsCreated).arg(stats.transactionRecordsPeak)
+                             .arg(refused.load()).arg(kProposedMaxTransactionRecords);
+    received = {};
+    rig.readerObserver.retained.clear();
+    rig.hostObserver.dropRetainedFrames();
+}
+
+void GraphicsFramePlaneTests::measureCreditWaitAndLiveOfferBoundsForTheProposals()
+{
+    using Clock = std::chrono::steady_clock;
+    const auto percentile = [](std::vector<double> values, const double p) {
+        std::sort(values.begin(), values.end());
+        return values[static_cast<std::size_t>(p * static_cast<double>(values.size() - 1U))];
+    };
+
+    // (1) Credit wait: how long a release-to-regrant and a cold first grant take, in process, to size the wait deadline.
+    {
+        TxnRig rig(1U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.connect());
+        GraphicsFramePlanePeerSession& session = rig.session();
+        std::vector<double> regrantMs;
+        for (int i = 0; i < 300; ++i) {
+            GraphicsFrame frame = makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(i), 256U);
+            QVERIFY(frame.isValid());
+            QCOMPARE(session.publish(frame), GraphicsPublishResult::Sent);
+            QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == static_cast<std::size_t>(i + 1); }));
+            rig.hostObserver.dropRetainedFrames();
+            const auto start = Clock::now();
+            frame = {};
+            GraphicsCreditWaitStatus waited = GraphicsCreditWaitStatus::Timeout;
+            while (waited != GraphicsCreditWaitStatus::Ready && Clock::now() - start < std::chrono::seconds(10)) {
+                kickCredit(session);
+                waited = session.waitForCredit(256U, 64U, Clock::now() + std::chrono::milliseconds(20));
+            }
+            QCOMPARE(waited, GraphicsCreditWaitStatus::Ready);
+            regrantMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+        }
+        std::vector<double> coldMs;
+        for (int i = 0; i < 3; ++i) {
+            const std::size_t shape = 512U + static_cast<std::size_t>(i) * 256U;
+            const auto start = Clock::now();
+            (void)session.demandClass(shape, 64U);
+            GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Timeout;
+            while (status == GraphicsCreditWaitStatus::Timeout && Clock::now() - start < std::chrono::seconds(2)) {
+                { auto asked = session.frameSource().beginFrame(shape); (void)asked; } // the failed reserve asks for the first credit
+                status = session.waitForCredit(shape, 64U, Clock::now() + std::chrono::milliseconds(20));
+            }
+            if (status == GraphicsCreditWaitStatus::Ready) {
+                coldMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+            }
+        }
+        qInfo().noquote() << QStringLiteral("[S4a-3 evidence] release->regrant (in process, %1 samples): p50 %2 ms, p95 %3 ms, p99 %4 ms, max %5 ms")
+                                 .arg(regrantMs.size()).arg(percentile(regrantMs, 0.50), 0, 'f', 3).arg(percentile(regrantMs, 0.95), 0, 'f', 3)
+                                 .arg(percentile(regrantMs, 0.99), 0, 'f', 3).arg(percentile(regrantMs, 1.0), 0, 'f', 3);
+        if (!coldMs.empty()) {
+            qInfo().noquote() << QStringLiteral("[S4a-3 evidence] cold class first grant (in process, %1 samples): p50 %2 ms, p95 %3 ms, max %4 ms")
+                                     .arg(coldMs.size()).arg(percentile(coldMs, 0.50), 0, 'f', 3).arg(percentile(coldMs, 0.95), 0, 'f', 3)
+                                     .arg(percentile(coldMs, 1.0), 0, 'f', 3);
+        }
+    }
+
+    // (2) Live offers: what one live offer costs, so the per-session bound can be tied to the in-flight work of a worker.
+    {
+        TxnRig rig(1U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.connect());
+        GraphicsFrame source = makeFilledImageFrame(rig.hostProducer.context(), 0x5AU, 4096U);
+        QVERIFY(source.isValid());
+        QCOMPARE(rig.hostSession().offerFrame(source, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+        QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+        constexpr int kOffers = 1000;
+        countFramePlaneNew = true;
+        framePlaneNewCount = 0;
+        const auto start = Clock::now();
+        for (int i = 0; i < kOffers; ++i) {
+            QCOMPARE(rig.hostSession().offerFrame(source, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+        }
+        const double offerMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        countFramePlaneNew = false;
+        const std::size_t allocationsOnOfferThread = framePlaneNewCount;
+        QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == static_cast<std::size_t>(kOffers + 1); }, 30000));
+        QCOMPARE(rig.hostSession().liveOffers(), static_cast<std::size_t>(kOffers + 1));
+        qInfo().noquote() << QStringLiteral("[S4a-3 evidence] live offers: %1 live offers of one materialized backing took %2 ms to enqueue "
+                                            "(%3 us each) with %4 allocations on the offering thread (%5 per offer); %6 live offers held")
+                                 .arg(kOffers).arg(offerMs, 0, 'f', 2).arg(offerMs * 1000.0 / kOffers, 0, 'f', 1)
+                                 .arg(allocationsOnOfferThread).arg(static_cast<double>(allocationsOnOfferThread) / kOffers, 0, 'f', 2)
+                                 .arg(rig.hostSession().liveOffers());
+        rig.readerObserver.retained.clear();
+        QVERIFY(waitUntil([&] { return rig.hostSession().liveOffers() == 0U; }, 30000));
+    }
+}
+
+void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNeverClamp()
+{
+    TxnRig rig(1U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+    GraphicsFrame source;
+    GraphicsFrame received;
+    QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+    const GraphicsSpan<std::uint8_t> input = received.images()[0].payload.pixels;
+
+    // Frames per batch: exactly kMaxFrames fit, one more is a typed refusal and sends nothing.
+    GraphicsFrame reference = makeReferencingFrame(*session.context(), {input}, -1);
+    QVERIFY(reference.isValid());
+    std::vector<const GraphicsFrame*> frames(GraphicsFrameWire::kMaxFrames, &reference);
+    QCOMPARE(session.publishTransaction(Span<const GraphicsFrame* const>(frames.data(), frames.size()), Span<const std::uint8_t>()),
+             GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == GraphicsFrameWire::kMaxFrames; }));
+    frames.push_back(&reference);
+    QCOMPARE(session.publishTransaction(Span<const GraphicsFrame* const>(frames.data(), frames.size()), Span<const std::uint8_t>()),
+             GraphicsPublishResult::InvalidBatch);
+    QCOMPARE(rig.hostObserver.frameCount(), GraphicsFrameWire::kMaxFrames);
+    rig.hostObserver.dropRetainedFrames();
+
+    // Route bytes (the manifest carrier): exactly kMaxRouteBytes fit, one more is a typed refusal.
+    std::vector<std::uint8_t> route(kMaxRouteBytes, 0x5CU);
+    QCOMPARE(publishTxn(session, {&reference}, route), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == GraphicsFrameWire::kMaxFrames + 1U; }));
+    {
+        std::lock_guard<std::mutex> lock(rig.hostObserver.mutex);
+        QCOMPARE(rig.hostObserver.routes.back(), route);
+    }
+    route.push_back(0x5CU);
+    QCOMPARE(publishTxn(session, {&reference}, route), GraphicsPublishResult::RouteTooLarge);
+
+    // Images per frame: the old Script view allowed 1024 images in one view; all of them, aliasing one backing, fit.
+    std::vector<GraphicsSpan<std::uint8_t>> many(1024U, input);
+    GraphicsFrame manyImages = makeReferencingFrame(*session.context(), many, -1);
+    QVERIFY(manyImages.isValid());
+    QCOMPARE(manyImages.images().size(), std::size_t{1024U});
+    QCOMPARE(publishTxn(session, {&manyImages}, std::vector<std::uint8_t>(kMaxRouteBytes, 0x01U)), GraphicsPublishResult::Sent);
+    const std::size_t before = rig.hostObserver.frameCount();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == before + 1U; }));
+    GraphicsFrame hostMany = rig.hostFrame(rig.hostObserver.retained.size() - 1U);
+    QCOMPARE(hostMany.images().size(), std::size_t{1024U});
+    QCOMPARE(hostMany.images()[1023].payload.pixels.data(), hostMany.images()[0].payload.pixels.data()); // one entry, 1024 aliases
+
+    // Strings: one id of kMaxStringBytes fits, one byte more is refused as an encode failure and consumes nothing.
+    const std::size_t creditsBefore = session.availableCredits();
+    GraphicsFrame longId;
+    {
+        GraphicsFrameBuilder builder(*session.context());
+        builder.addImage(std::string(GraphicsFrameWire::kMaxStringBytes, 'n'), monoImageOf(input));
+        auto built = std::move(builder).publish();
+        QVERIFY(built.hasValue());
+        longId = std::move(built).value();
+    }
+    QCOMPARE(publishTxn(session, {&longId}), GraphicsPublishResult::Sent);
+    GraphicsFrame tooLong;
+    {
+        GraphicsFrameBuilder builder(*session.context());
+        builder.addImage(std::string(GraphicsFrameWire::kMaxStringBytes + 1U, 'n'), monoImageOf(input));
+        auto built = std::move(builder).publish();
+        QVERIFY(built.hasValue());
+        tooLong = std::move(built).value();
+    }
+    QCOMPARE(publishTxn(session, {&tooLong}), GraphicsPublishResult::EncodeFailed);
+    QCOMPARE(session.availableCredits(), creditsBefore);
+    qInfo().noquote() << QStringLiteral("[S4a-3 evidence] wire limits at the transaction boundary: %1 frames/batch, %2 route bytes, "
+                                        "1024 images/frame (aliasing one entry), %3-byte string, %4 storage entries/message")
+                             .arg(GraphicsFrameWire::kMaxFrames).arg(kMaxRouteBytes).arg(GraphicsFrameWire::kMaxStringBytes)
+                             .arg(GraphicsFrameWire::kMaxStorageRefs);
+}
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)
 #include "GraphicsFramePlaneTests.moc"

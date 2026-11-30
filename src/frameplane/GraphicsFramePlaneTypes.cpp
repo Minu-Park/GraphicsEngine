@@ -39,6 +39,10 @@ const char* protocolErrorName(const GraphicsProtocolError error) noexcept
     case GraphicsProtocolError::OutboundStateViolation: return "OutboundStateViolation";
     case GraphicsProtocolError::RouteTooLarge: return "RouteTooLarge";
     case GraphicsProtocolError::InvalidBatch: return "InvalidBatch";
+    case GraphicsProtocolError::StorageRoleMismatch: return "StorageRoleMismatch";
+    case GraphicsProtocolError::ReaderReferenceRejected: return "ReaderReferenceRejected";
+    case GraphicsProtocolError::ReferenceOutsideOffer: return "ReferenceOutsideOffer";
+    case GraphicsProtocolError::PublishedReferenceRejected: return "PublishedReferenceRejected";
     }
     return "Unknown";
 }

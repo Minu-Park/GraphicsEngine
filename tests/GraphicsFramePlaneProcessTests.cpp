@@ -134,6 +134,8 @@ private slots:
     void bidirectionalPeerVersusPairedSessionsRunTheSameWorkerScenario();
     void offeredFramesReachARealProcessWithProvenanceOverlapAndInterleavedReleases();
     void workerKilledDuringOffersLeavesTheHostAccountingClean();
+    void workerTransactionsReachTheHostFromARealProcess();
+    void workerKilledDuringATransactionStormLeavesNoPartialResultAndCleanAccounting();
 private:
     void runWorkerScenario(bool paired, int iterations, WorkerScenarioResult* result);
     void exerciseReaders(bool fault);
@@ -268,12 +270,18 @@ struct OfferProbeRig
     }
 
     /** Starts the worker, accepts it and waits for READY. */
-    bool start(QString* error)
+    bool start(QString* error, const QString& mode = QStringLiteral("offer-probe"))
     {
         GraphicsFramePlaneHostCallbacks callbacks;
         callbacks.onOfferReleased = [this](GraphicsPeerId, GraphicsConnectionEpoch, const GraphicsOfferId id) {
             std::lock_guard<std::mutex> lock(mutex);
             released.push_back(id);
+        };
+        callbacks.onFrame = [this](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto route = batch.routeBytes();
+            routes.emplace_back(route.data(), route.data() + route.size());
+            for (const GraphicsFrame& frame : batch) frames.push_back(frame);
         };
         auto created = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
         if (!created.hasValue()) return false;
@@ -283,7 +291,7 @@ struct OfferProbeRig
         materializer = std::move(registered).value();
         invitation = host->createReadWriteInvitation(100U, workerProducer, {{256U, 64U, 1U}}, error);
         if (!invitation) return false;
-        if (!startPeerProcess(process, invitation->childToken(), QStringLiteral("offer-probe"), {},
+        if (!startPeerProcess(process, invitation->childToken(), mode, {},
                 [&](std::function<void()>* setup, QString* setupError) { return invitation->channel()->childProcessSetup(setup, setupError); },
                 error)) {
             return false;
@@ -319,6 +327,30 @@ struct OfferProbeRig
         return released.size();
     }
 
+    std::size_t receivedFrameCount()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return frames.size();
+    }
+
+    GraphicsFrame receivedFrame(const std::size_t index)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return index < frames.size() ? frames[index] : GraphicsFrame{};
+    }
+
+    std::vector<std::uint8_t> receivedRoute(const std::size_t index)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return index < routes.size() ? routes[index] : std::vector<std::uint8_t>{};
+    }
+
+    void dropReceivedFrames()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        frames.clear();
+    }
+
     /** The backing of the materializer's most recently used representation, or 0. */
     GraphicsAllocationId placedBacking() const
     {
@@ -349,6 +381,8 @@ struct OfferProbeRig
     QProcess process;
     std::mutex mutex;
     std::vector<GraphicsOfferId> released;
+    std::vector<GraphicsFrame> frames;
+    std::vector<std::vector<std::uint8_t>> routes;
 };
 
 QString fieldOf(const QByteArray& line, const char* const key)
@@ -500,6 +534,146 @@ void GraphicsFramePlaneProcessTests::workerKilledDuringOffersLeavesTheHostAccoun
     QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{0U});
     QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
     QCOMPARE(rig.engine.stats().publishedBytes, std::size_t{0U});
+}
+
+void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProcess()
+{
+    OfferProbeRig rig;
+    QString error;
+    QVERIFY2(rig.start(&error, QStringLiteral("txn-worker")), qPrintable(error));
+    GraphicsFramePlaneHostSession& session = *rig.accepted.session;
+    QCOMPARE(session.role(), GraphicsPeerRole::ReadWrite);
+
+    // The worker is offered a Managed heap frame (materialized once) and answers with transactions of every shape.
+    GraphicsFrame frame = FramePlaneTest::makeAliasedImageFrame(rig.hostProducer.context());
+    QVERIFY(frame.isValid());
+    QCOMPARE(session.offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QList<QByteArray> lines;
+    QVERIFY(readUntilLine(rig.process, "HELD 0", &lines, 20000));
+    const GraphicsAllocationId backing = rig.placedBacking();
+    QVERIFY(backing != 0U);
+
+    const auto expectReport = [&](const QByteArray& expected) {
+        QList<QByteArray> reportLines;
+        QVERIFY2(readUntilLine(rig.process, "TXN ", &reportLines, 20000), expected.constData());
+        QCOMPARE(reportLines.back(), expected);
+    };
+    const auto identityOf = [&](const GraphicsFrame& result) {
+        const auto identity = rig.broker.identifyLocalView(*result.images()[0].payload.pixels.allocation().get());
+        return identity.hasValue() ? identity.value() : GraphicsBrokerBackingIdentity{};
+    };
+
+    // Reference-only: the offered frame is the whole result. The host holds the original backing; the worker used no credit.
+    rig.send("PASS 0 aa");
+    expectReport("TXN PASS 0");
+    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{1U}, 10000);
+    GraphicsFrame passed = rig.receivedFrame(0U);
+    QCOMPARE(passed.images().size(), std::size_t{2U});
+    QCOMPARE(passed.images()[0].payload.pixels[0], std::uint8_t{0x11U});
+    QCOMPARE(passed.images()[1].payload.pixels[0], std::uint8_t{0x22U});
+    QCOMPARE(identityOf(passed).allocationId, backing);
+    QCOMPARE(rig.receivedRoute(0U), std::vector<std::uint8_t>{0xAAU});
+    // Both images are ranges of one backing: the alias survives the transaction.
+    QCOMPARE(passed.images()[0].payload.pixels.allocation().get(), passed.images()[1].payload.pixels.allocation().get());
+
+    // Mixed: the offered image as it is plus one new image the worker wrote on a granted credit.
+    rig.send("MIX 0 77");
+    expectReport("TXN MIX 0");
+    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{2U}, 10000);
+    GraphicsFrame mixed = rig.receivedFrame(1U);
+    QCOMPARE(mixed.images().size(), std::size_t{2U});
+    QCOMPARE(mixed.images()[0].payload.pixels[0], std::uint8_t{0x11U});
+    QCOMPARE(mixed.images()[1].payload.pixels[0], std::uint8_t{77U});
+    QCOMPARE(identityOf(mixed).allocationId, backing);
+    const auto writerIdentity = rig.broker.identifyLocalView(*mixed.images()[1].payload.pixels.allocation().get());
+    QVERIFY(writerIdentity.hasValue());
+    QVERIFY(writerIdentity.value().allocationId != backing);
+
+    // Already published: a plain writer batch, then a transaction that names that backing again without a second seal.
+    rig.send("PUBLISH 51");
+    expectReport("TXN PUBLISH 0");
+    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{3U}, 10000);
+    rig.send("PUBREF 0");
+    expectReport("TXN PUBREF 0");
+    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{4U}, 10000);
+    GraphicsFrame published = rig.receivedFrame(2U);
+    GraphicsFrame republished = rig.receivedFrame(3U);
+    QCOMPARE(republished.images()[0].payload.pixels[0], std::uint8_t{51U});
+    QCOMPARE(identityOf(republished).allocationId, identityOf(published).allocationId);
+
+    const GraphicsFramePlaneStats stats = session.stats();
+    QCOMPARE(stats.transactions, std::uint64_t{3U});
+    QCOMPARE(stats.transactionReaderRefs, std::uint64_t{2U});
+    QCOMPARE(stats.transactionPublishedRefs, std::uint64_t{1U});
+    qInfo().noquote() << QStringLiteral("[S4a-3 evidence] process: transactions %1 (reader refs %2, published refs %3), host held the "
+                                        "materialized backing %4 for both reference results, worker credits used for mixed: 1")
+                             .arg(stats.transactions).arg(stats.transactionReaderRefs).arg(stats.transactionPublishedRefs).arg(backing);
+
+    // The worker leaves; the pinned exit proves it. The host's retained results survive until released, then everything ends.
+    rig.send("QUIT");
+    QVERIFY(rig.process.waitForFinished(15000));
+    QTRY_VERIFY_WITH_TIMEOUT(session.isEpochDead(), 20000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    QCOMPARE(passed.images()[0].payload.pixels[0], std::uint8_t{0x11U}); // still readable after the worker is gone
+    passed = {};
+    mixed = {};
+    published = {};
+    republished = {};
+    rig.dropReceivedFrames();
+    frame = {};
+    rig.materializer->evictAll();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{0U}, 10000);
+    QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{0U});
+    QTRY_COMPARE_WITH_TIMEOUT(rig.engine.stats().publishedBytes, std::size_t{0U}, 10000);
+    QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+}
+
+void GraphicsFramePlaneProcessTests::workerKilledDuringATransactionStormLeavesNoPartialResultAndCleanAccounting()
+{
+    OfferProbeRig rig;
+    QString error;
+    QVERIFY2(rig.start(&error, QStringLiteral("txn-worker")), qPrintable(error));
+    GraphicsFramePlaneHostSession& session = *rig.accepted.session;
+
+    GraphicsFrame frame = FramePlaneTest::makeAliasedImageFrame(rig.hostProducer.context());
+    QVERIFY(frame.isValid());
+    QCOMPARE(session.offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QList<QByteArray> lines;
+    QVERIFY(readUntilLine(rig.process, "HELD 0", &lines, 20000));
+    const GraphicsAllocationId backing = rig.placedBacking();
+
+    // The worker publishes mixed transactions back to back and is killed in the middle of the stream.
+    rig.send("STORM 0 5000");
+    QTRY_VERIFY_WITH_TIMEOUT(rig.receivedFrameCount() >= 25U, 20000);
+    rig.process.kill();
+    QVERIFY2(rig.process.waitForFinished(10000), "the worker did not exit after kill");
+    QTRY_VERIFY_WITH_TIMEOUT(session.isEpochDead(), 20000);
+
+    // Every frame the host holds is a complete transaction result: both images valid, one route byte, the input referenced
+    // as the original backing. A transaction cut off by the kill left nothing visible.
+    const std::size_t received = rig.receivedFrameCount();
+    std::size_t complete = 0;
+    for (std::size_t i = 0; i < received; ++i) {
+        const GraphicsFrame result = rig.receivedFrame(i);
+        if (result.images().size() != 2U) continue;
+        const auto identity = rig.broker.identifyLocalView(*result.images()[0].payload.pixels.allocation().get());
+        if (result.images()[0].payload.pixels[0] == 0x11U && result.images()[1].payload.pixels.size() == 256U
+            && identity.hasValue() && identity.value().allocationId == backing && rig.receivedRoute(i).size() == 1U) {
+            ++complete;
+        }
+    }
+    QCOMPARE(complete, received);
+    QCOMPARE(session.stats().transactions, static_cast<std::uint64_t>(received));
+    qInfo().noquote() << QStringLiteral("[S4a-3 evidence] storm kill: %1 complete transaction results held by the host, none partial").arg(received);
+
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    rig.dropReceivedFrames();
+    frame = {};
+    rig.materializer->evictAll();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{0U}, 10000);
+    QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{0U});
+    QTRY_COMPARE_WITH_TIMEOUT(rig.engine.stats().publishedBytes, std::size_t{0U}, 10000);
+    QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
 }
 
 void GraphicsFramePlaneProcessTests::bidirectionalPeerVersusPairedSessionsRunTheSameWorkerScenario()

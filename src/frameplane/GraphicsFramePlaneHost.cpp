@@ -95,6 +95,38 @@ struct HostShared
 
 namespace {
 
+/** The byte range [begin, end) of one backing, in payload offsets, that an offer carried for one Reader lease. */
+struct OfferExtent final
+{
+    std::uint64_t begin = 0;
+    std::uint64_t end = (std::numeric_limits<std::uint64_t>::max)();
+};
+
+/**
+ * A Published allocation that exists only to validate a frame body's structure: it has an address range and a capacity but no
+ * bytes, and nothing ever reads through it. It lets the host check a whole transaction (indices, extents, alignment,
+ * layout) before it seals a single writer backing.
+ */
+class ProbeAllocation final : public GraphicsAllocation
+{
+public:
+    [[nodiscard]] static GraphicsAllocationRef create(const std::uintptr_t baseAddress, const std::size_t capacity) noexcept
+    {
+        auto* const probe = new (std::nothrow) ProbeAllocation(reinterpret_cast<std::byte*>(baseAddress), capacity);
+        return GraphicsAllocationRef::adoptNew(probe);
+    }
+
+protected:
+    void destroy() noexcept override { delete this; }
+
+private:
+    ProbeAllocation(std::byte* const base, const std::size_t capacity) noexcept
+        : GraphicsAllocation(base, capacity, GraphicsAllocationOrigin::Managed, 1U, GraphicsAllocationState::Published)
+    {
+    }
+    ~ProbeAllocation() override = default;
+};
+
 /** One distinct backing the offered frames reference, with the byte range its spans cover. */
 struct OfferEntry final
 {
@@ -194,6 +226,61 @@ private:
 
 } // namespace
 
+/** Structural import over probe allocations: the same bounds, extent and alignment rules the real import applies. */
+class PrevalidationImporter final : public GraphicsWireSpanImporter
+{
+public:
+    struct Entry final
+    {
+        GraphicsAllocationRef probe;
+        std::uintptr_t base = 0;
+        std::size_t capacity = 0;
+        bool reader = false;
+        OfferExtent extent;
+    };
+
+    PrevalidationImporter(const Entry* const entries, const std::size_t count) noexcept
+        : m_entries(entries)
+        , m_count(count)
+    {
+    }
+
+    [[nodiscard]] bool sawIndexOutOfRange() const noexcept { return m_outOfRange; }
+    [[nodiscard]] bool sawOutsideOffer() const noexcept { return m_outsideOffer; }
+
+    GraphicsResult<GraphicsSpan<std::uint8_t>> import(
+        const std::uint32_t storageIndex,
+        const std::uint64_t byteOffset,
+        const std::uint64_t bytes,
+        const std::size_t alignment) const noexcept override
+    {
+        if (m_entries == nullptr || storageIndex >= m_count) {
+            m_outOfRange = true;
+            return GraphicsFrameError::InvalidInput;
+        }
+        const Entry& entry = m_entries[storageIndex];
+        constexpr auto kMax = static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
+        if (byteOffset >= kMax || bytes >= kMax || alignment == 0U || (alignment & (alignment - 1U)) != 0U) {
+            return GraphicsFrameError::InvalidInput;
+        }
+        if (byteOffset > entry.capacity || bytes > entry.capacity - byteOffset) return GraphicsFrameError::InvalidInput;
+        if (entry.reader && (byteOffset < entry.extent.begin || byteOffset + bytes > entry.extent.end)) {
+            m_outsideOffer = true;
+            return GraphicsFrameError::InvalidInput;
+        }
+        const std::uintptr_t address = entry.base + static_cast<std::uintptr_t>(byteOffset);
+        if (address % alignment != 0U) return GraphicsFrameError::InvalidInput;
+        return GraphicsFrameBuilder::importPublishedBytes(
+            entry.probe, reinterpret_cast<const std::uint8_t*>(address), static_cast<std::size_t>(bytes));
+    }
+
+private:
+    const Entry* m_entries = nullptr;
+    std::size_t m_count = 0;
+    mutable bool m_outOfRange = false;
+    mutable bool m_outsideOffer = false;
+};
+
 // ---------------------------------------------------------------------------
 // Host materializer
 // ---------------------------------------------------------------------------
@@ -212,8 +299,11 @@ struct GraphicsHostMaterializer::Impl
     /** One representation: the broker-visible copy of one extent of one source backing. */
     struct Entry final
     {
-        // Keeps the source identity from being reused while the entry lives, so the pointer in the key is never a bare address.
-        GraphicsAllocationRef source;
+        // The source's identity, never dereferenced and never owning it: the cache must not keep a heap source alive after its
+        // owner released it. `life` says whether the address still names that allocation; once it expired the entry is
+        // gone, so a new allocation that reuses the address can never match it.
+        const GraphicsAllocation* source = nullptr;
+        GraphicsAllocationLifeRef life;
         std::uint32_t sourceGeneration = 0;
         std::size_t sourceCapacity = 0;
         std::size_t extentOffset = 0;
@@ -250,7 +340,6 @@ struct GraphicsHostMaterializer::Impl
         entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
         (void)broker.releaseLease(released.writerLease, released.destGeneration, peerId, epoch);
         ++counters.evictions;
-        // `released` leaves scope here: the source reference may be the last one and frees heap memory.
     }
 
     bool releaseByDestinationLocked(const GraphicsAllocationId allocationId) noexcept
@@ -264,12 +353,12 @@ struct GraphicsHostMaterializer::Impl
         return false;
     }
 
-    /** Releases the representations whose source nobody else uses (or all of them) and returns how many. */
+    /** Releases the representations whose source no longer exists (or all of them) and returns how many. */
     std::size_t sweepLocked(const bool all) noexcept
     {
         std::size_t released = 0;
         for (std::size_t i = 0; i < entries.size();) {
-            if (all || entries[i].source->referenceCount() == 1U) {
+            if (all || !entries[i].life.alive()) {
                 releaseEntryLocked(i);
                 ++released;
             } else {
@@ -327,7 +416,13 @@ struct GraphicsHostMaterializer::Impl
         const std::size_t extentBytes = static_cast<std::size_t>(last - first);
         for (std::size_t i = 0; i < entries.size(); ++i) {
             Entry& entry = entries[i];
-            if (entry.source.get() != allocation || entry.sourceGeneration != allocation->generation()
+            if (!entry.life.alive()) {
+                // Its source is gone and the address may belong to another allocation now: forget the entry, never match it.
+                releaseEntryLocked(i);
+                --i;
+                continue;
+            }
+            if (entry.source != allocation || entry.sourceGeneration != allocation->generation()
                 || entry.sourceCapacity != allocation->capacity() || entry.extentOffset != extentOffset
                 || entry.extentBytes != extentBytes || entry.alignment != alignment) {
                 continue;
@@ -386,7 +481,9 @@ struct GraphicsHostMaterializer::Impl
         }
 
         Entry entry;
-        entry.source = source;
+        entry.life = allocation->life();
+        if (!entry.life) return failAfterGrant(GraphicsOfferStatus::MaterializationAllocation);
+        entry.source = allocation;
         entry.sourceGeneration = allocation->generation();
         entry.sourceCapacity = allocation->capacity();
         entry.extentOffset = extentOffset;
@@ -668,6 +765,8 @@ struct GraphicsFramePlaneHostSession::Impl
         std::uint32_t generation = 0;
         InstalledBacking* backing = nullptr;
         OfferRecord* offer = nullptr;
+        /** The part of the backing this offer carried: the only bytes a Reader reference of this lease may reach. */
+        OfferExtent extent;
     };
 
     /**
@@ -791,7 +890,8 @@ struct GraphicsFramePlaneHostSession::Impl
     // Serializes targeted offers per session and owns their encode scratch (capacity is reused).
     std::mutex offerMutex;
     std::vector<std::uint8_t> offerTailScratch;
-    std::vector<GraphicsSubmittedLease> offerLeasesScratch;
+    std::vector<PublishStorageRef> offerLeasesScratch;
+    std::vector<OfferExtent> offerExtentsScratch;
     std::mutex readerBufferMutex;
     std::vector<std::vector<std::uint8_t>> freeReaderFrameBuffers;
     std::vector<GraphicsReaderLease> readerShareLeasesScratch;
@@ -830,7 +930,8 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // Producer I/O thread publish scratch (grown only at setup or prepareClasses).
     std::size_t publishScratchCap = 0;
-    std::vector<GraphicsSubmittedLease> publishLeasesScratch;
+    std::vector<PublishStorageRef> publishLeasesScratch;
+    std::vector<OfferExtent> publishReaderExtentsScratch;
     std::vector<GraphicsAllocationRef> publishViewsScratch;
     std::vector<GrantRecord*> publishMatchedGrantsScratch;
     std::vector<FrameBodySlice> publishFrameSlicesScratch;
@@ -859,6 +960,10 @@ struct GraphicsFramePlaneHostSession::Impl
     std::atomic<std::uint64_t> statReleases{0};
     std::atomic<std::uint64_t> statOffers{0};
     std::atomic<std::uint64_t> statOffersReleased{0};
+    std::atomic<std::uint64_t> statWritersSealed{0};
+    std::atomic<std::uint64_t> statTransactions{0};
+    std::atomic<std::uint64_t> statTransactionReaderRefs{0};
+    std::atomic<std::uint64_t> statTransactionPublishedRefs{0};
 
     ~Impl()
     {
@@ -1342,6 +1447,7 @@ struct GraphicsFramePlaneHostSession::Impl
             publishLeasesScratch.reserve(publishScratchCap);
             publishViewsScratch.reserve(publishScratchCap);
             publishMatchedGrantsScratch.reserve(publishScratchCap);
+            publishReaderExtentsScratch.reserve(publishScratchCap);
             if (publishScratchCap > 3U) {
                 std::size_t tableCap = 16U;
                 while (tableCap < publishScratchCap * 2U) {
@@ -2025,6 +2131,9 @@ struct GraphicsFramePlaneHostSession::Impl
         std::size_t routeSize = 0U;
         {
             FRAMEPLANE_TEST_PROBE(HostPublishDecode);
+            if (FRAMEPLANE_TEST_FAULT(HostReceive)) {
+                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Injected receive fault."));
+            }
             const DecodePayloadStatus status = decodePublishView(
                 payload.constData(), static_cast<std::size_t>(payload.size()),
                 publishLeasesScratch, &routeData, &routeSize, publishFrameSlicesScratch);
@@ -2040,10 +2149,18 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         statFrames.fetch_add(publishFrameSlicesScratch.size(), std::memory_order_relaxed);
 
-        // Every lease must be one this session was granted, unpublished, with the granted allocation and
-        // generation. Nothing is published until all of them check out.
+        // Phase 1, validation, changes nothing. Every storage entry must be what its role claims: a Writer is a granted,
+        // unpublished lease of this session; a Published is a writer lease this session already published and still holds;
+        // a Reader is a live Reader lease of this session. Nothing is sealed until the whole batch checks out.
         publishMatchedGrantsScratch.clear();
-        const auto clearMatched = qScopeGuard([&] { publishMatchedGrantsScratch.clear(); });
+        publishReaderExtentsScratch.clear();
+        const auto clearMatched = qScopeGuard([&] {
+            publishMatchedGrantsScratch.clear();
+            publishReaderExtentsScratch.clear();
+        });
+        bool transaction = false;
+        std::size_t readerRefs = 0U;
+        std::size_t publishedRefs = 0U;
         {
         FRAMEPLANE_TEST_PROBE(Duplicate);
         if (++publishStamp == 0U) {
@@ -2051,7 +2168,7 @@ struct GraphicsFramePlaneHostSession::Impl
             ++publishStamp;
         }
         for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
-            const GraphicsSubmittedLease& lease = publishLeasesScratch[i];
+            const PublishStorageRef& lease = publishLeasesScratch[i];
             bool duplicate = false;
             if (publishLeasesScratch.size() <= 3U || publishLeasesScratch.size() > publishScratchCap) {
                 for (std::size_t j = 0; j < i; ++j) {
@@ -2070,7 +2187,44 @@ struct GraphicsFramePlaneHostSession::Impl
             if (duplicate) {
                 return protocolFail(GraphicsProtocolError::DuplicateLease, QStringLiteral("Lease %1 appears twice.").arg(lease.leaseId));
             }
+            if (lease.role == StorageRole::Reader) {
+                transaction = true;
+                ++readerRefs;
+                OfferExtent extent;
+                bool live = false;
+                {
+                    std::lock_guard<std::mutex> readerLock(readerMutex);
+                    const auto it = readerLeases.find(lease.leaseId);
+                    if (canRead && it != readerLeases.end() && it->second.allocationId == lease.allocationId
+                        && it->second.generation == lease.generation) {
+                        live = true;
+                        extent = it->second.extent;
+                    }
+                }
+                if (!live) {
+                    return protocolFail(GraphicsProtocolError::ReaderReferenceRejected,
+                        QStringLiteral("Reader lease %1 is not a live offer of this session.").arg(lease.leaseId));
+                }
+                publishMatchedGrantsScratch.push_back(nullptr);
+                publishReaderExtentsScratch.push_back(extent);
+                continue;
+            }
             GrantRecord* const rec = findActiveGrant(lease.leaseId);
+            if (lease.role == StorageRole::Published) {
+                transaction = true;
+                ++publishedRefs;
+                if (rec == nullptr || rec->allocationId != lease.allocationId || rec->generation != lease.generation) {
+                    return protocolFail(GraphicsProtocolError::PublishedReferenceRejected,
+                        QStringLiteral("Lease %1 is not a writer lease this session holds.").arg(lease.leaseId));
+                }
+                if (!rec->published) {
+                    return protocolFail(GraphicsProtocolError::StorageRoleMismatch,
+                        QStringLiteral("Lease %1 is not published yet.").arg(lease.leaseId));
+                }
+                publishMatchedGrantsScratch.push_back(rec);
+                publishReaderExtentsScratch.push_back(OfferExtent{});
+                continue;
+            }
             if (rec == nullptr) {
                 return protocolFail(GraphicsProtocolError::UnknownLease,
                     QStringLiteral("Lease %1 was not granted to this session.").arg(lease.leaseId));
@@ -2081,17 +2235,28 @@ struct GraphicsFramePlaneHostSession::Impl
                     QStringLiteral("Lease %1 does not match its grant.").arg(lease.leaseId));
             }
             publishMatchedGrantsScratch.push_back(rec);
+            publishReaderExtentsScratch.push_back(OfferExtent{});
         }
         }
+
+        // A transaction (anything but a pure writer batch) also has its frame structure checked in full against probe
+        // storage before the first seal, so a malformed body never leaves a sealed backing behind. A pure writer batch is the
+        // device fast path and decodes once, after its seal, as it always did.
+        if (transaction) {
+            if (!prevalidateTransaction()) return false;
+        }
+
         for (const auto& cls : classStates) {
             cls->publishTopUpPending = false;
         }
         for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
-            const GraphicsSubmittedLease& lease = publishLeasesScratch[i];
+            const PublishStorageRef& lease = publishLeasesScratch[i];
+            if (lease.role != StorageRole::Writer) continue;
             const auto result = shared->broker.publish(lease.leaseId, lease.generation, peerId, epoch);
             if (!result) {
                 return protocolFail(GraphicsProtocolError::PublishRejected, leaseErrorText(result.error()));
             }
+            statWritersSealed.fetch_add(1U, std::memory_order_relaxed);
             GrantRecord* const rec = publishMatchedGrantsScratch[i];
             rec->published = true;
             if (rec->classState != nullptr) {
@@ -2113,7 +2278,13 @@ struct GraphicsFramePlaneHostSession::Impl
             FRAMEPLANE_TEST_PROBE(LocalReaderView);
             auto& views = publishViewsScratch;
             const auto clearViews = qScopeGuard([&views] { views.clear(); });
-            for (const GraphicsSubmittedLease& lease : publishLeasesScratch) {
+            // Phase 3: secure the host's own reference to every backing the batch names. These views, not the peer's
+            // leases, keep the storage alive for the product after the peer releases its leases.
+            for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
+                const PublishStorageRef& lease = publishLeasesScratch[i];
+                if (i + 1U == publishLeasesScratch.size() && FRAMEPLANE_TEST_FAULT(HostRetain)) {
+                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Injected retain fault."));
+                }
                 auto view = shared->broker.createLocalReaderView(lease.allocationId, lease.generation);
                 if (!view) {
                     return protocolFail(GraphicsProtocolError::FrameDecodeFailed,
@@ -2145,6 +2316,15 @@ struct GraphicsFramePlaneHostSession::Impl
                 publishFramesScratch.push_back(std::move(decoded).value());
             }
 
+            // The commit point: everything is validated and retained. Only now can the product see the batch.
+            if (FRAMEPLANE_TEST_FAULT(HostCommit)) {
+                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Injected commit fault."));
+            }
+            if (transaction) {
+                statTransactions.fetch_add(1U, std::memory_order_relaxed);
+                statTransactionReaderRefs.fetch_add(readerRefs, std::memory_order_relaxed);
+                statTransactionPublishedRefs.fetch_add(publishedRefs, std::memory_order_relaxed);
+            }
             if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onFrame) {
                 const GraphicsFrameBatchView batchView(
                     publishFramesScratch.data(), publishFramesScratch.size(), routeData, routeSize);
@@ -2166,8 +2346,79 @@ struct GraphicsFramePlaneHostSession::Impl
         return true;
     }
 
+    /**
+     * Decodes every frame body of the current Publish against probe storage that has each entry's real capacity, offered
+     * extent and alignment. A failure ends the session with the same named error the real decode would give, with no
+     * writer sealed and nothing visible. The scratch tables of handlePublish describe the batch.
+     */
+    [[nodiscard]] bool prevalidateTransaction()
+    {
+        constexpr std::uintptr_t kProbeBase = std::uintptr_t{1} << 46U;
+        std::vector<PrevalidationImporter::Entry> entries;
+        try {
+            entries.reserve(publishLeasesScratch.size());
+            for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
+                const PublishStorageRef& ref = publishLeasesScratch[i];
+                PrevalidationImporter::Entry entry;
+                std::uint64_t capacity = 0U;
+                std::uint64_t alignment = 1U;
+                if (ref.role == StorageRole::Reader) {
+                    std::lock_guard<std::mutex> readerLock(readerMutex);
+                    const auto it = readerLeases.find(ref.leaseId);
+                    if (it == readerLeases.end() || it->second.backing == nullptr) {
+                        return protocolFail(GraphicsProtocolError::ReaderReferenceRejected,
+                            QStringLiteral("Reader lease %1 is not a live offer of this session.").arg(ref.leaseId));
+                    }
+                    capacity = it->second.backing->payloadCapacity;
+                    alignment = it->second.backing->alignment;
+                    entry.reader = true;
+                    entry.extent = publishReaderExtentsScratch[i];
+                } else {
+                    const GrantRecord* const rec = publishMatchedGrantsScratch[i];
+                    capacity = rec->classBytes;
+                    alignment = rec->alignment;
+                }
+                if (capacity == 0U || alignment == 0U || (alignment & (alignment - 1U)) != 0U
+                    || capacity > static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)() / 2U)) {
+                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("A storage entry has no usable layout."));
+                }
+                entry.capacity = static_cast<std::size_t>(capacity);
+                entry.base = kProbeBase + static_cast<std::uintptr_t>(alignment);
+                entry.probe = ProbeAllocation::create(entry.base, entry.capacity);
+                if (!entry.probe) {
+                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Validation storage is unavailable."));
+                }
+                entries.push_back(std::move(entry));
+            }
+        } catch (const std::bad_alloc&) {
+            return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Validation storage is unavailable."));
+        }
+
+        PrevalidationImporter importer(entries.data(), entries.size());
+        for (const FrameBodySlice& slice : publishFrameSlicesScratch) {
+            GraphicsFrameWire::WireReader reader(slice.data, slice.size);
+            auto decoded = decodeGraphicsFrameBody(reader, importer, decodeContext);
+            if (FRAMEPLANE_TEST_FAULT(HostDecode)) {
+                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Injected decode fault."));
+            }
+            if (!decoded) {
+                if (importer.sawIndexOutOfRange()) {
+                    return protocolFail(GraphicsProtocolError::StorageIndexOutOfRange, QStringLiteral("The frame body names a storage entry outside the table."));
+                }
+                if (importer.sawOutsideOffer()) {
+                    return protocolFail(GraphicsProtocolError::ReferenceOutsideOffer, QStringLiteral("A frame body reaches bytes the host did not offer."));
+                }
+                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("The frame body was refused."));
+            }
+            if (reader.remaining() != 0U) {
+                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
+            }
+        }
+        return true;
+    }
+
     void fanOutToReaders(
-        const GraphicsSubmittedLease* const leases,
+        const PublishStorageRef* const leases,
         const std::size_t leaseCount,
         const std::uint8_t* const routeData,
         const std::size_t routeSize,
@@ -2181,7 +2432,7 @@ struct GraphicsFramePlaneHostSession::Impl
             // solely through targeted offers, never unsolicited, so it can never be handed its own or another peer's output.
             if (reader.receivesBroadcast && !reader.ended.load(std::memory_order_acquire)) {
                 (void)reader.enqueueOffer(
-                    leases, leaseCount, routeData, routeSize, frameCount, framesTailData, framesTailBytes, false);
+                    leases, leaseCount, routeData, routeSize, frameCount, framesTailData, framesTailBytes, false, nullptr);
             }
         }
     }
@@ -2241,14 +2492,15 @@ struct GraphicsFramePlaneHostSession::Impl
      * while an earlier offer of it is live gets another lease and record over the one read-only mapping it already has.
      */
     GraphicsOfferResult enqueueOffer(
-        const GraphicsSubmittedLease* const leases,
+        const PublishStorageRef* const leases,
         const std::size_t leaseCount,
         const std::uint8_t* const routeData,
         const std::size_t routeSize,
         const std::size_t frameCount,
         const char* const framesTailData,
         const std::size_t framesTailBytes,
-        const bool targeted)
+        const bool targeted,
+        const OfferExtent* const extents)
     {
         using Status = GraphicsOfferStatus;
         if (!canRead) return {Status::NotReader, 0U};
@@ -2282,7 +2534,7 @@ struct GraphicsFramePlaneHostSession::Impl
         };
 
         for (std::size_t i = 0; i < leaseCount; ++i) {
-            const GraphicsSubmittedLease& lease = leases[i];
+            const PublishStorageRef& lease = leases[i];
             auto shareResult = shared->broker.share(lease.allocationId, lease.generation, peerId, epoch);
             if (!shareResult) {
                 rollbackShares();
@@ -2369,7 +2621,8 @@ struct GraphicsFramePlaneHostSession::Impl
             }
 
             if (!failed) {
-                for (const auto& rec : readerShareLeasesScratch) {
+                for (std::size_t leaseIndex = 0; leaseIndex < readerShareLeasesScratch.size(); ++leaseIndex) {
+                    const auto& rec = readerShareLeasesScratch[leaseIndex];
                     const auto bIt = installedRead.find(rec.allocationId);
                     if (bIt == installedRead.end()) {
                         failed = true;
@@ -2379,7 +2632,9 @@ struct GraphicsFramePlaneHostSession::Impl
                     ReaderLeaseIndex::node_type node = std::move(freeReaderNodes.back());
                     freeReaderNodes.pop_back();
                     node.key() = rec.leaseId;
-                    node.mapped() = ReaderLease{rec.allocationId, rec.leaseId, rec.generation, backing, offer};
+                    node.mapped() = ReaderLease{
+                        rec.allocationId, rec.leaseId, rec.generation, backing, offer,
+                        extents != nullptr ? extents[leaseIndex] : OfferExtent{}};
                     auto inserted = [&] {
                         FRAMEPLANE_TEST_PROBE(ReaderSlot);
                         return readerLeases.insert(std::move(node));
@@ -2530,8 +2785,15 @@ struct GraphicsFramePlaneHostSession::Impl
         }
 
         offerLeasesScratch.clear();
+        offerExtentsScratch.clear();
         for (std::size_t i = 0; i < table.count; ++i) {
-            offerLeasesScratch.push_back(GraphicsSubmittedLease{table.entries[i].allocationId, 0U, table.entries[i].generation});
+            const OfferEntry& entry = table.entries[i];
+            offerLeasesScratch.push_back(PublishStorageRef{GraphicsSubmittedLease{entry.allocationId, 0U, entry.generation}});
+            // The extent this offer carries, in the payload offsets the frame bodies use (see OfferResolver).
+            const std::uintptr_t extentBase =
+                entry.direct ? reinterpret_cast<std::uintptr_t>(entry.ref->get()->base()) : entry.origin;
+            offerExtentsScratch.push_back(OfferExtent{
+                static_cast<std::uint64_t>(entry.first - extentBase), static_cast<std::uint64_t>(entry.last - extentBase)});
         }
         offerTailScratch.clear();
         const OfferResolver resolver{&table};
@@ -2544,7 +2806,8 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         return enqueueOffer(
             offerLeasesScratch.data(), offerLeasesScratch.size(), correlation.data(), correlation.size(), frames.size(),
-            reinterpret_cast<const char*>(offerTailScratch.data()), offerTailScratch.size(), true);
+            reinterpret_cast<const char*>(offerTailScratch.data()), offerTailScratch.size(), true,
+            offerExtentsScratch.data());
     }
 
     // -- Release -------------------------------------------------------------------
@@ -2883,6 +3146,10 @@ GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
     stats.releases = m_impl->statReleases.load(std::memory_order_relaxed);
     stats.offers = m_impl->statOffers.load(std::memory_order_relaxed);
     stats.offersReleased = m_impl->statOffersReleased.load(std::memory_order_relaxed);
+    stats.writersSealed = m_impl->statWritersSealed.load(std::memory_order_relaxed);
+    stats.transactions = m_impl->statTransactions.load(std::memory_order_relaxed);
+    stats.transactionReaderRefs = m_impl->statTransactionReaderRefs.load(std::memory_order_relaxed);
+    stats.transactionPublishedRefs = m_impl->statTransactionPublishedRefs.load(std::memory_order_relaxed);
     stats.retireHighWater = m_impl->statRetireHighWater.load(std::memory_order_relaxed);
     stats.retiredCredits = m_impl->statRetiredCredits.load(std::memory_order_relaxed);
     stats.retiredBytes = m_impl->statRetiredBytes.load(std::memory_order_relaxed);

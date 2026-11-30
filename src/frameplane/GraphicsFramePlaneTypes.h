@@ -151,6 +151,28 @@ enum class GraphicsCreditWaitStatus : std::uint8_t
     Cancelled,
     Closed,
     Timeout,
+    InvalidInput,
+    /** Every credit the class can hold is held by the caller's own unsubmitted outputs: waiting could never end. */
+    SelfDependent
+};
+
+/**
+ * Whether a credit for one shape can still arrive without the caller finishing its own work. The caller passes how many
+ * credits of the shape it holds provisionally (reserved, not yet submitted or dropped); the session reports what the
+ * class itself can prove.
+ */
+enum class GraphicsCreditProgress : std::uint8_t
+{
+    /** A fitting credit is in the wallet: reserving it does not wait. */
+    Ready = 0,
+    /** None is free, but a credit of the class is held by something other than the caller's provisional outputs, or is in flight. */
+    WaitIndependent,
+    /** None is free and every credit the class can hold is a provisional output of the caller: refuse instead of waiting. */
+    SelfDependent,
+    /** The class has no prepared credits yet; only a first grant from the broker's unused budget can make progress. */
+    ColdClass,
+    Refused,
+    Closed,
     InvalidInput
 };
 
@@ -213,7 +235,15 @@ enum class GraphicsProtocolError : std::uint8_t
     /** Route bytes exceeded kMaxRouteBytes. */
     RouteTooLarge,
     /** Batch count or frame payload structure was invalid. */
-    InvalidBatch
+    InvalidBatch,
+    /** A Publish storage entry claims a role the host's own records contradict (for example a Writer that is already published). */
+    StorageRoleMismatch,
+    /** A Reader reference names a lease this session does not hold live, or one whose backing or generation differs. */
+    ReaderReferenceRejected,
+    /** A Reader reference reaches bytes outside the extents the host offered under that lease. */
+    ReferenceOutsideOffer,
+    /** A Published reference names a writer lease that is not published, not held, or whose backing or generation differs. */
+    PublishedReferenceRejected
 };
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT const char* endReasonName(GraphicsSessionEndReason reason) noexcept;
@@ -266,6 +296,18 @@ struct GraphicsFramePlaneStats
     std::size_t mappedBackings = 0;
     /** Host only: peak number of backings simultaneously awaiting Retire completion. */
     std::size_t retireHighWater = 0;
+    /** Host producer only: publication transactions that reached the product callback, and the Reader and Published references they held. */
+    /** Host producer only: writer backings the host sealed (broker publish) on a Publish. A rejected transaction seals none. */
+    std::uint64_t writersSealed = 0;
+    std::uint64_t transactions = 0;
+    std::uint64_t transactionReaderRefs = 0;
+    std::uint64_t transactionPublishedRefs = 0;
+    /** Peer only: transactions sent, and transactions refused before anything was sealed or sent. */
+    std::uint64_t transactionsSent = 0;
+    std::uint64_t transactionsAborted = 0;
+    /** Peer only: the most transaction outbox records in flight at once, and the records the session has ever created. */
+    std::size_t transactionRecordsPeak = 0;
+    std::size_t transactionRecordsCreated = 0;
     /** Host producer only: credits whose backing was freed because their class target was lowered (never re-granted). */
     std::uint64_t retiredCredits = 0;
     /** Host producer only: class bytes of the retired credits; the producer and global budgets got them back. */

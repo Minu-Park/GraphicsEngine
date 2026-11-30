@@ -42,6 +42,18 @@
 //               across=<check of the span from the first image's start to the last image's end>
 //       and reads "RELEASE <n>" (drops frame n, prints RELEASED <n>), "STATS" (prints STATS mapped=<n>) and "QUIT" from stdin.
 //
+// Transaction worker (a ReadWrite peer that publishes publication transactions on command):
+//   GraphicsFramePlaneTestPeer <token> txn-worker
+//       prints READY, then HELD <n> for every frame the host offers it, and reads from stdin
+//         PASS <n> <hex byte>   publishes held frame n as a reference-only transaction with that one route byte
+//         MIX <n> <fill>        publishes a new frame: the first image of held frame n as it is plus one new image of <fill>
+//         PUBLISH <fill>        publishes one new frame as a plain writer batch and keeps it as published frame k
+//         PUBREF <k>            publishes a transaction that references the first image of published frame k again
+//         STORM <n> <count>     publishes <count> MIX transactions of held frame n back to back, waiting for credit between them
+//         DROP <n>              drops held frame n
+//         QUIT
+//       Every publication prints TXN <kind> <GraphicsPublishResult as an integer> (0 is Sent); STORM prints STORM-DONE <sent> <failed>.
+//
 // Raw reader (speaks the protocol itself so it can reach the descriptor a reader peer keeps private):
 //   GraphicsFramePlaneTestPeer <token> reader-write-map
 //       receives its read-only region descriptor and the Frame that names it, maps the descriptor read-only as a control,
@@ -328,6 +340,118 @@ int runOfferProbe(const QString& token)
     return 0;
 }
 
+int runTxnWorker(const QString& token)
+{
+    std::mutex mutex;
+    std::vector<GraphicsFrame> held;
+    std::vector<GraphicsFrame> published;
+    GraphicsPeerOptions options;
+    options.onFrame = [&](GraphicsFrameBatchView batch) {
+        for (const GraphicsFrame& frame : batch) {
+            std::lock_guard<std::mutex> lock(mutex);
+            held.push_back(frame);
+            std::printf("HELD %zu\n", held.size() - 1U);
+            std::fflush(stdout);
+        }
+    };
+    auto connected = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::ReadWrite, std::move(options));
+    if (!connected) return 3;
+    GraphicsFramePlanePeerSession& session = *connected.session;
+    std::puts("READY");
+    std::fflush(stdout);
+
+    const auto publishOne = [&](const char* const kind, const GraphicsFrame& frame, const std::uint8_t route) {
+        const GraphicsFrame* const frames[] = {&frame};
+        const std::uint8_t routeBytes[] = {route};
+        const GraphicsPublishResult result = session.publishTransaction(
+            Span<const GraphicsFrame* const>(frames, 1U), Span<const std::uint8_t>(routeBytes, 1U));
+        std::printf("TXN %s %d\n", kind, static_cast<int>(result));
+        std::fflush(stdout);
+        return result;
+    };
+    const auto mixFrame = [&](const unsigned index, const int fill) {
+        GraphicsSpan<std::uint8_t> input;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (index >= held.size()) return GraphicsFrame{};
+            input = held[index].images()[0].payload.pixels;
+        }
+        return FramePlaneTest::makeReferencingFrame(*session.context(), {input}, fill);
+    };
+
+    char line[256];
+    while (std::fgets(line, sizeof(line), stdin) != nullptr) {
+        unsigned index = 0;
+        unsigned value = 0;
+        unsigned count = 0;
+        if (std::strncmp(line, "QUIT", 4) == 0) break;
+        if (std::sscanf(line, "PASS %u %x", &index, &value) == 2) {
+            GraphicsFrame frame;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (index < held.size()) frame = held[index];
+            }
+            (void)publishOne("PASS", frame, static_cast<std::uint8_t>(value));
+        } else if (std::sscanf(line, "MIX %u %u", &index, &value) == 2) {
+            GraphicsFrame frame;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!(frame = mixFrame(index, static_cast<int>(value))).isValid() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            (void)publishOne("MIX", frame, static_cast<std::uint8_t>(value));
+        } else if (std::sscanf(line, "PUBLISH %u", &value) == 1) {
+            GraphicsFrame frame;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!(frame = FramePlaneTest::makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(value))).isValid()
+                   && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            const GraphicsPublishResult result = session.publish(frame);
+            std::printf("TXN PUBLISH %d\n", static_cast<int>(result));
+            std::fflush(stdout);
+            published.push_back(std::move(frame));
+        } else if (std::sscanf(line, "PUBREF %u", &index) == 1) {
+            if (index < published.size()) {
+                const GraphicsFrame frame = FramePlaneTest::makeReferencingFrame(
+                    *session.context(), {published[index].images()[0].payload.pixels}, -1);
+                (void)publishOne("PUBREF", frame, 0x77U);
+            }
+        } else if (std::sscanf(line, "STORM %u %u", &index, &count) == 2) {
+            unsigned sent = 0;
+            unsigned failed = 0;
+            for (unsigned i = 0; i < count; ++i) {
+                GraphicsFrame frame;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (!(frame = mixFrame(index, static_cast<int>(i & 0xFFU))).isValid()
+                       && std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (!frame.isValid()) {
+                    ++failed;
+                    continue;
+                }
+                const GraphicsFrame* const frames[] = {&frame};
+                const std::uint8_t routeBytes[] = {static_cast<std::uint8_t>(i & 0xFFU)};
+                const GraphicsPublishResult result = session.publishTransaction(
+                    Span<const GraphicsFrame* const>(frames, 1U), Span<const std::uint8_t>(routeBytes, 1U));
+                if (result == GraphicsPublishResult::Sent) ++sent;
+                else ++failed;
+            }
+            std::printf("STORM-DONE %u %u\n", sent, failed);
+            std::fflush(stdout);
+        } else if (std::sscanf(line, "DROP %u", &index) == 1) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (index < held.size()) held[index] = {};
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        held.clear();
+        published.clear();
+    }
+    return 0;
+}
+
 int runRawReaderWriteMap(const QString& token)
 {
     std::unique_ptr<Ipc::IpcChannel> channel;
@@ -444,6 +568,7 @@ int main(int argc, char** argv)
     if (std::strcmp(mode, "reader-write-map") == 0) return runRawReaderWriteMap(token);
     if (std::strcmp(mode, "dual-fault") == 0) return runDualFault(token);
     if (std::strcmp(mode, "offer-probe") == 0) return runOfferProbe(token);
+    if (std::strcmp(mode, "txn-worker") == 0) return runTxnWorker(token);
     if (std::strcmp(mode, "worker-single") == 0) return runWorker(token, nullptr);
     if (std::strcmp(mode, "worker-paired") == 0) {
         if (argc < 4) return 2;

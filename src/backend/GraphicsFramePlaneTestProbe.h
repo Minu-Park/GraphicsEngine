@@ -19,6 +19,29 @@ enum class Path {
     LocalReaderView,
     FrameSourceBegin
 };
+
+/**
+ * Deterministic failure points of a publication transaction. A test arms one; the code at that point then behaves as if the
+ * step had failed. The Peer points leave the sender able to observe a typed result; the Host points end the session as
+ * an uncertain disconnect. No point ever lets a partial transaction reach a Host callback.
+ */
+enum class Fault {
+    /** Peer: after classification and encoding, before any writer credit is sealed. */
+    PeerBeforeSeal,
+    /** Peer: the atomic seal of the writer credits is refused (nothing is consumed). */
+    PeerSeal,
+    /** Peer: the outbox refuses the committed record after the credits were sealed. */
+    PeerEnqueue,
+    /** Host: a Publish was received. */
+    HostReceive,
+    /** Host: the structural decode of the frame bodies. */
+    HostDecode,
+    /** Host: securing a local reference to one referenced backing. */
+    HostRetain,
+    /** Host: the commit point, just before the transaction would become visible to the product callback. */
+    HostCommit
+};
+bool injectFault(Fault) noexcept;
 void begin(Path) noexcept;
 void end(Path) noexcept;
 void waitPeerPumpGate() noexcept;
@@ -28,6 +51,8 @@ void recordCreditRequest(std::uint64_t bytes, std::uint64_t alignment) noexcept;
 struct Scope { explicit Scope(Path p) noexcept : path(p) { begin(p); } ~Scope() { end(path); } Path path; };
 }
 #define FRAMEPLANE_TEST_PROBE(path) GraphicsFramePlaneTestProbe::Scope framePlaneTestScope(GraphicsFramePlaneTestProbe::Path::path)
+#define FRAMEPLANE_TEST_FAULT(point) GraphicsFramePlaneTestProbe::injectFault(GraphicsFramePlaneTestProbe::Fault::point)
 #else
 #define FRAMEPLANE_TEST_PROBE(path) ((void)0)
+#define FRAMEPLANE_TEST_FAULT(point) false
 #endif

@@ -2,6 +2,7 @@
 #include "frameplane/GraphicsFrameWire.h"
 
 #include <cstring>
+#include <type_traits>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -456,6 +457,45 @@ bool decodeCreditRequest(const QByteArray& payload, CreditRequestMessage* out)
     return true;
 }
 
+namespace {
+
+template <typename Ref>
+void writePublishHeader(
+    std::vector<std::uint8_t>& out,
+    const Ref* const refs,
+    const std::size_t refCount,
+    const std::uint8_t* const routeBytes,
+    const std::size_t routeSize,
+    const std::size_t frameCount)
+{
+    out.clear();
+    GraphicsFrameWire::WireWriter w(out);
+    const std::size_t headerBytes = 16U + refCount * 24U + routeSize;
+    if (out.capacity() < headerBytes) {
+        w.reserve(headerBytes);
+    }
+    writeHeader(w, MessageType::Publish);
+    w.u32(static_cast<std::uint32_t>(refCount));
+    w.u32(static_cast<std::uint32_t>(routeSize));
+    w.u32(static_cast<std::uint32_t>(frameCount));
+    for (std::size_t i = 0; i < refCount; ++i) {
+        const auto& ref = refs[i];
+        w.u64(ref.allocationId);
+        w.u64(ref.leaseId);
+        w.u32(ref.generation);
+        if constexpr (std::is_same_v<Ref, PublishStorageRef>) {
+            w.u32(static_cast<std::uint32_t>(ref.role));
+        } else {
+            w.u32(static_cast<std::uint32_t>(StorageRole::Writer));
+        }
+    }
+    if (routeSize > 0U && routeBytes != nullptr) {
+        w.bytes(routeBytes, routeSize);
+    }
+}
+
+} // namespace
+
 void beginPublishMessage(
     std::vector<std::uint8_t>& out,
     const GraphicsSubmittedLease* const leases,
@@ -464,26 +504,18 @@ void beginPublishMessage(
     const std::size_t routeSize,
     const std::size_t frameCount)
 {
-    out.clear();
-    GraphicsFrameWire::WireWriter w(out);
-    const std::size_t headerBytes = 16U + leaseCount * 24U + routeSize;
-    if (out.capacity() < headerBytes) {
-        w.reserve(headerBytes);
-    }
-    writeHeader(w, MessageType::Publish);
-    w.u32(static_cast<std::uint32_t>(leaseCount));
-    w.u32(static_cast<std::uint32_t>(routeSize));
-    w.u32(static_cast<std::uint32_t>(frameCount));
-    for (std::size_t i = 0; i < leaseCount; ++i) {
-        const auto& lease = leases[i];
-        w.u64(lease.allocationId);
-        w.u64(lease.leaseId);
-        w.u32(lease.generation);
-        w.u32(0U);
-    }
-    if (routeSize > 0U && routeBytes != nullptr) {
-        w.bytes(routeBytes, routeSize);
-    }
+    writePublishHeader(out, leases, leaseCount, routeBytes, routeSize, frameCount);
+}
+
+void beginPublishMessage(
+    std::vector<std::uint8_t>& out,
+    const PublishStorageRef* const refs,
+    const std::size_t refCount,
+    const std::uint8_t* const routeBytes,
+    const std::size_t routeSize,
+    const std::size_t frameCount)
+{
+    writePublishHeader(out, refs, refCount, routeBytes, routeSize, frameCount);
 }
 
 std::size_t beginPublishFrame(std::vector<std::uint8_t>& out)
@@ -510,7 +542,7 @@ void finishPublishFrame(
 DecodePayloadStatus decodePublishView(
     const char* const data,
     const std::size_t size,
-    std::vector<GraphicsSubmittedLease>& leasesOut,
+    std::vector<PublishStorageRef>& leasesOut,
     const std::uint8_t** const routeDataOut,
     std::size_t* const routeSizeOut,
     std::vector<FrameBodySlice>& framesOut) noexcept
@@ -539,15 +571,16 @@ DecodePayloadStatus decodePublishView(
         }
     }
     for (std::uint32_t i = 0; i < leaseCount; ++i) {
-        GraphicsSubmittedLease lease;
-        std::uint32_t reserved = 0;
+        PublishStorageRef lease;
+        std::uint32_t roleCode = 0;
         if (r.u64(lease.allocationId) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
         if (r.u64(lease.leaseId) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
         if (r.u32(lease.generation) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
-        if (r.u32(reserved) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
-        if (reserved != 0U || lease.allocationId == 0U || lease.leaseId == 0U || lease.generation == 0U) {
+        if (r.u32(roleCode) != GraphicsFrameWire::WireError::None) return DecodePayloadStatus::Malformed;
+        if (!isValidStorageRole(roleCode) || lease.allocationId == 0U || lease.leaseId == 0U || lease.generation == 0U) {
             return DecodePayloadStatus::Malformed;
         }
+        lease.role = static_cast<StorageRole>(roleCode);
         leasesOut.push_back(lease);
     }
 

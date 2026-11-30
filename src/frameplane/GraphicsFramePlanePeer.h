@@ -32,9 +32,18 @@
 
 namespace GraphicsFramePlane {
 
+/**
+ * PROPOSAL (D3, not a decided value): the most transaction outbox records a session keeps. A record lives from the moment a
+ * publication transaction is accepted until its message has been written to the channel. Evidence for this value is in the
+ * S4a-3 report; the bound is a typed refusal (GraphicsPublishResult::OutboxFull), never a growing queue.
+ */
+inline constexpr std::size_t kProposedMaxTransactionRecords = 16U;
+
 struct GraphicsPeerOptions
 {
     int handshakeTimeoutMs = 10000;
+    /** Producer capability: the bound of the reusable transaction outbox records (see kProposedMaxTransactionRecords). */
+    std::size_t maxTransactionRecords = kProposedMaxTransactionRecords;
     /** Reader only: a frame batch arrived. Runs on the I/O thread; frames keep their read-only backings alive. */
     std::function<void(GraphicsFrameBatchView batch)> onFrame;
     /** The session ended. Runs on the I/O thread. */
@@ -58,7 +67,17 @@ enum class GraphicsPublishResult : std::uint8_t
     /** routeBytes exceeded kMaxRouteBytes. */
     RouteTooLarge,
     /** Batch is empty, exceeded kMaxFrames, or could not be published atomically. */
-    InvalidBatch
+    InvalidBatch,
+    /** Transaction: a frame references storage this session may not name (heap, Local, external, or a view without a Reader lease). */
+    NotShareable,
+    /** Transaction: a reader reference is not an authorized borrow of a live Reader lease (stale, released, or outside the offered extents). */
+    ReferenceNotAuthorized,
+    /** Transaction: every bounded outbox record is in flight; nothing was sealed or sent. */
+    OutboxFull,
+    /** Transaction: refused before any credit was sealed or anything was sent; the frames and credits are untouched. */
+    Aborted,
+    /** Transaction: the writer credits were sealed but the message was never committed; dropping the frames releases them canonically. */
+    SealedNotSent
 };
 
 /** Outcome of asking a peer session whether a span of an allocation it received may be reused as it is. */
@@ -113,7 +132,15 @@ public:
         std::size_t bytes,
         std::size_t alignment,
         std::chrono::steady_clock::time_point deadline,
-        const std::atomic<bool>* cancel = nullptr);
+        const std::atomic<bool>* cancel = nullptr,
+        std::size_t provisionalHeld = 0);
+
+    /**
+     * What the class of (bytes, alignment) can prove about future credits given @p provisionalHeld credits of that shape the
+     * caller holds unsubmitted. Never waits. SelfDependent means a wait could not end before the caller finishes: refuse.
+     */
+    [[nodiscard]] GraphicsCreditProgress creditProgress(
+        std::size_t bytes, std::size_t alignment, std::size_t provisionalHeld = 0) const noexcept;
 
     /** Wakes any threads currently waiting in waitForCredit(). */
     void notifyCreditWaiters() noexcept;
@@ -125,6 +152,20 @@ public:
 
     /** Sends one atomic Publish batch for multiple frames with shared route metadata. */
     [[nodiscard]] GraphicsPublishResult publishBatch(
+        Span<const GraphicsFrame* const> frames,
+        Span<const std::uint8_t> routeBytes = {});
+
+    /**
+     * Publication transaction: one atomic batch of frames whose storage may be new writer backings sealed by this call,
+     * authorized immutable reader references (storage the host offered, validated against its live Reader lease and
+     * offered extents) and writer backings this session already published and still holds. Every frame is valid with or
+     * without a new writer; a reference-only batch consumes no credit. The batch is classified, checked and encoded in full
+     * before any credit is sealed; the seal is all-or-nothing and submit-once. The message rides a bounded reusable outbox
+     * record of its own, not the first writer lease. A typed refusal before Sent leaves every frame, credit and lease as it
+     * was; SealedNotSent is the one case where credits are sealed but nothing was sent (they release canonically when the
+     * frames drop). After Sent, an uncertain delivery is the host's quarantine of the epoch, never a rollback.
+     */
+    [[nodiscard]] GraphicsPublishResult publishTransaction(
         Span<const GraphicsFrame* const> frames,
         Span<const std::uint8_t> routeBytes = {});
 

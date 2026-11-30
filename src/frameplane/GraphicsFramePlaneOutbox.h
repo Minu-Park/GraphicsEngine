@@ -32,7 +32,8 @@ enum class OutboundKind : std::uint8_t
     HostReclaim = 9,
     HostClassUpdate = 10,
     HostClassRefused = 11,
-    PeerClassDemand = 12
+    PeerClassDemand = 12,
+    PeerTransaction = 13
 };
 
 class Outbox;
@@ -423,6 +424,7 @@ private:
         switch (kind) {
         case OutboundKind::PeerCreditRequest:
         case OutboundKind::PeerPublish:
+        case OutboundKind::PeerTransaction:
         case OutboundKind::PeerClassDemand:
             return m_publishRequestClosed || m_releaseClosed;
         case OutboundKind::PeerRelease:

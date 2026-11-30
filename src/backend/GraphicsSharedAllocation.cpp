@@ -480,6 +480,19 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAl
     return createWritableAliasImpl({}, source);
 }
 
+bool GraphicsSharedAllocation::peerWriterLease(std::uint64_t* const leaseId, std::uint32_t* const generation) const noexcept
+{
+    if (m_readOnlyView || leaseId == nullptr || generation == nullptr) return false;
+    if (m_finalRelease)
+    {
+        *leaseId = m_finalRelease.leaseId;
+        *generation = m_finalRelease.generation;
+        return true;
+    }
+    const auto* const source = dynamic_cast<const GraphicsSharedAllocation*>(m_retainedSource.get());
+    return source != nullptr && source != this && source->peerWriterLease(leaseId, generation);
+}
+
 GraphicsResult<GraphicsSpan<std::uint8_t>> GraphicsSharedAllocation::importReadOnlyBytes(
     const GraphicsAllocationRef& allocation,
     const std::size_t byteOffset,
@@ -688,6 +701,13 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocationPool::bindWritable
 {
     return GraphicsSharedAllocation::bindWritableImpl(
         m_state, mapping, layout, generation, domainId, std::move(onFinalRelease));
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocationPool::renewWritableAlias(const GraphicsAllocationRef& alias)
+{
+    const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(alias.get());
+    if (shared == nullptr || shared->m_readOnlyView || !shared->m_retainedSource) return GraphicsFrameError::InvalidInput;
+    return GraphicsSharedAllocation::createWritableAliasImpl(m_state, shared->m_retainedSource);
 }
 
 GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocationPool::createWritableAlias(

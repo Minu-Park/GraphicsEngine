@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace FramePlaneTest {
 
@@ -63,6 +64,41 @@ inline GraphicsFrame makeAliasedImageFrame(GraphicsFrameContext& context)
         image.bitsPerPixel = 8;
         image.pixelFormat = GraphicsImagePixelFormat::Mono8;
         builder.addImage(part.name, image);
+    }
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
+}
+
+/** A one-row Mono8 image over an existing span, sharing its allocation. */
+inline GraphicsImage monoImage(const GraphicsSpan<std::uint8_t>& pixels)
+{
+    GraphicsImage image;
+    image.pixels = pixels;
+    image.width = static_cast<int>(pixels.size());
+    image.height = 1;
+    image.stride = static_cast<int>(pixels.size());
+    image.bitsPerPixel = 8;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    return image;
+}
+
+/**
+ * A frame whose images reference existing spans as they are and, with @p newFill >= 0, one new 256-byte image written in
+ * @p context. Built on a wallet context it admits an authorized backing without a copy.
+ */
+inline GraphicsFrame makeReferencingFrame(
+    GraphicsFrameContext& context, const std::vector<GraphicsSpan<std::uint8_t>>& referenced, const int newFill)
+{
+    GraphicsFrameBuilder builder(context);
+    std::size_t index = 0;
+    for (const GraphicsSpan<std::uint8_t>& span : referenced) {
+        builder.addImage("ref" + std::to_string(index++), monoImage(span));
+    }
+    if (newFill >= 0) {
+        auto region = builder.reserve<std::uint8_t>(256U, 64U);
+        if (!region) return {};
+        std::fill(region.value().begin(), region.value().end(), static_cast<std::uint8_t>(newFill));
+        builder.addImage("new", monoImage(builder.seal(std::move(region).value())));
     }
     auto frame = std::move(builder).publish();
     return frame ? std::move(frame).value() : GraphicsFrame{};

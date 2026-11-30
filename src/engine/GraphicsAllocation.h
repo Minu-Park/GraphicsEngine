@@ -98,6 +98,67 @@ enum class GraphicsAllocationState : std::uint8_t
 };
 
 class GraphicsAllocationRef;
+class GraphicsAllocationLifeRef;
+
+/**
+ * Reports whether one allocation object, in one life, is still alive, without keeping it alive. It exists for owners of a
+ * cache keyed by allocation identity: the address of a destroyed allocation (or of a pooled wrapper that was reused) is no
+ * identity, so such a cache holds a life and treats an expired life as an absent entry. The allocation never reads the life
+ * except to expire it from its destructor. It is freed by the module that created it.
+ */
+class GraphicsAllocationLife final
+{
+public:
+    [[nodiscard]] bool alive() const noexcept { return m_alive.load(std::memory_order_acquire); }
+
+private:
+    friend class GraphicsAllocation;
+    friend class GraphicsAllocationLifeRef;
+
+    GraphicsAllocationLife() noexcept = default;
+
+    static void destroyThunk(GraphicsAllocationLife* const life) noexcept { delete life; }
+
+    void release() noexcept
+    {
+        if (m_references.fetch_sub(1, std::memory_order_acq_rel) == 1) m_destroy(this);
+    }
+
+    std::atomic<std::uint32_t> m_references{1};
+    std::atomic<bool> m_alive{true};
+    void (*m_destroy)(GraphicsAllocationLife*) noexcept = &GraphicsAllocationLife::destroyThunk;
+};
+
+/** Counted handle of a GraphicsAllocationLife; copying costs one increment and never touches the allocation. */
+class GraphicsAllocationLifeRef final
+{
+public:
+    GraphicsAllocationLifeRef() noexcept = default;
+    GraphicsAllocationLifeRef(const GraphicsAllocationLifeRef& other) noexcept : m_life(other.m_life)
+    {
+        if (m_life) m_life->m_references.fetch_add(1, std::memory_order_relaxed);
+    }
+    GraphicsAllocationLifeRef(GraphicsAllocationLifeRef&& other) noexcept : m_life(std::exchange(other.m_life, nullptr)) {}
+    GraphicsAllocationLifeRef& operator=(GraphicsAllocationLifeRef other) noexcept
+    {
+        std::swap(m_life, other.m_life);
+        return *this;
+    }
+    ~GraphicsAllocationLifeRef()
+    {
+        if (m_life) m_life->release();
+    }
+
+    /** False for an empty handle: nothing is known to be alive. */
+    [[nodiscard]] bool alive() const noexcept { return m_life != nullptr && m_life->alive(); }
+    explicit operator bool() const noexcept { return m_life != nullptr; }
+
+private:
+    friend class GraphicsAllocation;
+    explicit GraphicsAllocationLifeRef(GraphicsAllocationLife* const life) noexcept : m_life(life) {}
+
+    GraphicsAllocationLife* m_life = nullptr;
+};
 
 class GraphicsAllocation
 {
@@ -127,6 +188,31 @@ public:
      * spans of the same owner are separate allocations, and the rest of the owner's buffer is invisible.
      */
     [[nodiscard]] virtual bool attributesWholeBlock() const noexcept { return true; }
+    /**
+     * A handle that reports when this allocation object has been destroyed, without keeping it alive. Created on first use
+     * (one small heap allocation, so not for a per-frame path). Call it only while holding a reference to the allocation.
+     * An empty handle means the life could not be created.
+     */
+    [[nodiscard]] GraphicsAllocationLifeRef life() const noexcept
+    {
+        GraphicsAllocationLife* current = m_life.load(std::memory_order_acquire);
+        if (current == nullptr)
+        {
+            auto* const fresh = new (std::nothrow) GraphicsAllocationLife();
+            if (fresh == nullptr) return {};
+            if (m_life.compare_exchange_strong(current, fresh, std::memory_order_acq_rel, std::memory_order_acquire))
+            {
+                current = fresh;
+            }
+            else
+            {
+                fresh->release(); // another thread installed one first
+            }
+        }
+        current->m_references.fetch_add(1, std::memory_order_relaxed);
+        return GraphicsAllocationLifeRef(current);
+    }
+
     /** Non-zero managed backend domain owning this allocation, or 0 if unadmitted. */
     [[nodiscard]] std::uint64_t domainId() const noexcept
     {
@@ -149,6 +235,7 @@ protected:
     }
     virtual ~GraphicsAllocation()
     {
+        expireLife();
         if (GraphicsAllocationAdmission* admission = m_admission.load(std::memory_order_acquire))
         {
             if (admission->release != nullptr) admission->release(admission);
@@ -255,7 +342,21 @@ private:
     void retain() noexcept { m_references.fetch_add(1, std::memory_order_relaxed); }
     void release() noexcept
     {
-        if (m_references.fetch_sub(1, std::memory_order_acq_rel) == 1) destroy();
+        if (m_references.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        {
+            // The last holder is gone: this life ended even if the block is kept idle and regranted instead of freed.
+            expireLife();
+            destroy();
+        }
+    }
+    void expireLife() noexcept
+    {
+        if (m_life.load(std::memory_order_acquire) == nullptr) return;
+        if (GraphicsAllocationLife* const life = m_life.exchange(nullptr, std::memory_order_acq_rel))
+        {
+            life->m_alive.store(false, std::memory_order_release);
+            life->release();
+        }
     }
     void publish() noexcept
     {
@@ -274,6 +375,7 @@ private:
     std::atomic<std::uint32_t> m_references{1};
     std::atomic<GraphicsAllocationState> m_state{GraphicsAllocationState::Writable};
     std::atomic<GraphicsAllocationAdmission*> m_admission{nullptr};
+    mutable std::atomic<GraphicsAllocationLife*> m_life{nullptr};
 };
 
 /** Intrusive shared handle; copying costs one relaxed increment and never touches samples. */

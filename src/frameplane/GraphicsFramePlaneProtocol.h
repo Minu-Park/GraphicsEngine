@@ -14,7 +14,12 @@
 namespace GraphicsFramePlane {
 
 inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
-inline constexpr std::uint32_t kProtocolVersion = 3u;
+/**
+ * Version 4 (one bump for the S4a wire changes): Install and Retire carry an access right, Hello may name the
+ * ReadWrite role (3), and a Publish names its storage as a role-tagged reference table so a batch may hold new writer
+ * backings, authorized reader references and already published backings. A peer on any other version is rejected at Hello.
+ */
+inline constexpr std::uint32_t kProtocolVersion = 4u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
 inline constexpr std::size_t kMaxRouteBytes = 4096u;
@@ -161,9 +166,40 @@ enum class DecodePayloadStatus : std::uint8_t
     InvalidBatch
 };
 
+/**
+ * What one entry of a Publish storage table names. The role decides how the host checks the entry before anything is
+ * visible: a Writer is a granted, unpublished lease that the batch seals; a Reader is a live Reader lease of this session
+ * (the entry names the lease the host offered, and only its offered extents may be referenced); a Published is a writer
+ * lease this session already published, still held by it, that the batch references again without a second seal.
+ */
+enum class StorageRole : std::uint32_t
+{
+    Writer = 1,
+    Reader = 2,
+    Published = 3
+};
+
+[[nodiscard]] constexpr bool isValidStorageRole(const std::uint32_t code) noexcept
+{
+    return code >= static_cast<std::uint32_t>(StorageRole::Writer) && code <= static_cast<std::uint32_t>(StorageRole::Published);
+}
+
+/** One storage table entry of a Publish: a lease identity plus the role the sender claims for it. */
+struct PublishStorageRef : GraphicsSubmittedLease
+{
+    StorageRole role = StorageRole::Writer;
+
+    PublishStorageRef() noexcept = default;
+    PublishStorageRef(const GraphicsSubmittedLease& lease, const StorageRole roleIn = StorageRole::Writer) noexcept
+        : GraphicsSubmittedLease(lease)
+        , role(roleIn)
+    {
+    }
+};
+
 struct PublishMessage
 {
-    std::vector<GraphicsSubmittedLease> leases;
+    std::vector<PublishStorageRef> leases;
     QByteArray routeBytes;
     std::vector<QByteArray> frameBodies;
 };
@@ -296,6 +332,15 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void beginPublishMessage(
     std::size_t routeSize,
     std::size_t frameCount);
 
+/** As above for a role-tagged storage table (a transaction that holds reader or already published references). */
+GRAPHICSENGINEFRAMEPLANE_EXPORT void beginPublishMessage(
+    std::vector<std::uint8_t>& out,
+    const PublishStorageRef* refs,
+    std::size_t refCount,
+    const std::uint8_t* routeBytes,
+    std::size_t routeSize,
+    std::size_t frameCount);
+
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT std::size_t beginPublishFrame(std::vector<std::uint8_t>& out);
 
 GRAPHICSENGINEFRAMEPLANE_EXPORT void finishPublishFrame(
@@ -310,7 +355,7 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void finishPublishFrame(
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT DecodePayloadStatus decodePublishView(
     const char* data,
     std::size_t size,
-    std::vector<GraphicsSubmittedLease>& leasesOut,
+    std::vector<PublishStorageRef>& leasesOut,
     const std::uint8_t** routeDataOut,
     std::size_t* routeSizeOut,
     std::vector<FrameBodySlice>& framesOut) noexcept;

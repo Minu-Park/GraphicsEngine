@@ -272,6 +272,11 @@ public:
     using GraphicsAllocation::hasSoleReference;
 
     [[nodiscard]] bool isReadOnlyView() const noexcept { return m_readOnlyView; }
+    /**
+     * The writer lease a peer-side writable allocation, or a writable alias of one, was granted under. False for a
+     * read-only view and for any block that carries no peer lease. Identity only: it confers no authority.
+     */
+    [[nodiscard]] bool peerWriterLease(std::uint64_t* leaseId, std::uint32_t* generation) const noexcept;
     [[nodiscard]] const GraphicsSharedProvenance& provenance() const noexcept { return m_provenance; }
     [[nodiscard]] std::size_t payloadOffset() const noexcept { return m_payloadOffset; }
     [[nodiscard]] std::size_t payloadAlignment() const noexcept { return m_alignment; }
@@ -408,6 +413,13 @@ public:
 
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> createWritableAlias(
         const GraphicsAllocationRef& source);
+
+    /**
+     * A new Writable alias over the same writable source as @p alias, which a builder already published as part of a frame
+     * that has since been dropped. The one-way Published state belongs to the old alias; the credit's bytes were never handed
+     * to anyone, so the credit is whole again behind a fresh alias.
+     */
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> renewWritableAlias(const GraphicsAllocationRef& alias);
 
 private:
     std::shared_ptr<GraphicsSharedAllocation::PoolState> m_state;
