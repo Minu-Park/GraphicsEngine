@@ -1,6 +1,7 @@
 #include "FramePlaneTestSupport.h"
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
+#include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include "frameplane/GraphicsFramePlaneOutbox.h"
@@ -563,6 +564,8 @@ private slots:
     void materializationRefusalsAreTypedAndCleanUpProvisionalStorage();
     void materializedRepresentationsAreEvictedUnderTheSameBudgetsAndReusedOnlyWhileValid();
     void sessionEndingDuringMaterializationAndOfferLeavesConsistentAccounting();
+    void readerViewsCarryVerifiedDomainAndLeaseProvenanceAndAuthorizeOnlyOfferedExtents();
+    void selfOutputReplayViewIsReadOnlyAuthorizedAndTheWritableMappingIsNot();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -4769,6 +4772,151 @@ void GraphicsFramePlaneTests::sessionEndingDuringMaterializationAndOfferLeavesCo
     rig.materializer->evictAll();
     QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{0U});
     QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// 15. Reader views: verified domain and lease provenance (#672 P5 S4a-2)
+// ---------------------------------------------------------------------------------------------------------------
+
+void GraphicsFramePlaneTests::readerViewsCarryVerifiedDomainAndLeaseProvenanceAndAuthorizeOnlyOfferedExtents()
+{
+    MaterializeRig rig(1024U * 1024U, 1024U * 1024U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.materializer != nullptr);
+    QVERIFY(rig.connectReader());
+    GraphicsFramePlanePeerSession& peer = *rig.reader.conn.session;
+
+    // Two images that are ranges [0, 256) and [512, 768) of one backing: the offer's extents are exactly those two.
+    GraphicsFrame frame = makeAliasedFrame(rig.hostProducer.context());
+    QVERIFY(frame.isValid());
+    QCOMPARE(rig.session().offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+    GraphicsFrame received;
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        received = rig.readerObserver.retained[0];
+    }
+    const GraphicsSpan<std::uint8_t> low = received.images()[0].payload.pixels;
+    const GraphicsSpan<std::uint8_t> high = received.images()[1].payload.pixels;
+    const GraphicsAllocationRef allocation = low.allocation();
+    QVERIFY(allocation.get() == high.allocation().get());
+
+    // The view carries this peer's admission domain, never 0, and the lease it belongs to.
+    QVERIFY(peer.domainId() != 0U);
+    QCOMPARE(allocation->domainId(), peer.domainId());
+    const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(allocation.get());
+    QVERIFY(shared != nullptr);
+    QVERIFY(shared->isReadOnlyView());
+    const GraphicsSharedProvenance provenance = shared->provenance();
+    QCOMPARE(static_cast<int>(provenance.kind), static_cast<int>(GraphicsSharedProvenance::Kind::PeerReadLease));
+    QCOMPARE(provenance.issuerId, peer.epoch());
+    QCOMPARE(provenance.allocationId, rig.placedBacking());
+    QCOMPARE(provenance.generation, std::uint32_t{1U});
+    QVERIFY(provenance.leaseId != 0U);
+
+    // Only bytes inside the offered extents are authorized, down to the byte.
+    QCOMPARE(peer.checkBorrowedSpan(allocation, low.data(), 256U), GraphicsBorrowCheck::Authorized);
+    QCOMPARE(peer.checkBorrowedSpan(allocation, high.data(), 256U), GraphicsBorrowCheck::Authorized);
+    QCOMPARE(peer.checkBorrowedSpan(allocation, low.data() + 10, 20U), GraphicsBorrowCheck::Authorized);
+    QCOMPARE(peer.checkBorrowedSpan(allocation, high.data() + 255, 1U), GraphicsBorrowCheck::Authorized);
+    QCOMPARE(peer.checkBorrowedSpan(allocation, low.data(), 768U), GraphicsBorrowCheck::OutsideOfferedExtents);  // spans the gap
+    QCOMPARE(peer.checkBorrowedSpan(allocation, low.data() + 256, 8U), GraphicsBorrowCheck::OutsideOfferedExtents); // in the gap
+    QCOMPARE(peer.checkBorrowedSpan(allocation, high.data() + 250, 10U), GraphicsBorrowCheck::OutsideOfferedExtents);
+    QCOMPARE(peer.checkBorrowedSpan(allocation, low.data(), 0U), GraphicsBorrowCheck::OutsideOfferedExtents);
+    QCOMPARE(peer.checkBorrowedSpan(allocation, nullptr, 16U), GraphicsBorrowCheck::OutsideOfferedExtents);
+
+    // The lease names the whole backing but the offer only part of it: a second offer of the same backing with a different
+    // extent has its own lease and its own authorization.
+    GraphicsFrame lowOnly;
+    {
+        GraphicsFrameBuilder builder(rig.hostProducer.context());
+        auto region = builder.reserve<std::uint8_t>(256U, 64U);
+        QVERIFY(region.hasValue());
+        std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x44U});
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(region).value());
+        image.width = 256;
+        image.height = 1;
+        image.stride = 256;
+        image.bitsPerPixel = 8;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("other", image);
+        lowOnly = std::move(builder).publish().value();
+    }
+    QCOMPARE(rig.session().offerFrame(lowOnly, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 2U; }));
+    GraphicsSpan<std::uint8_t> otherPixels;
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        otherPixels = rig.readerObserver.retained[1].images()[0].payload.pixels;
+    }
+    QCOMPARE(peer.checkBorrowedSpan(otherPixels.allocation(), otherPixels.data(), 256U), GraphicsBorrowCheck::Authorized);
+    // A span of the first backing is not authorized through the second view and vice versa: the check follows the view's lease.
+    QVERIFY(otherPixels.allocation().get() != allocation.get());
+    QCOMPARE(peer.checkBorrowedSpan(otherPixels.allocation(), low.data(), 16U), GraphicsBorrowCheck::OutsideOfferedExtents);
+
+    // Another peer and epoch never authorizes it, even with the same domain-less appearance.
+    GraphicsFramePlanePeerSession* otherPeer = nullptr;
+    ReaderObserver otherObserver;
+    QString err;
+    auto otherInvitation = rig.host->createOfferedReaderInvitation(301U, &err);
+    QVERIFY2(otherInvitation != nullptr, qPrintable(err));
+    auto other = connectPeer(*rig.host, *otherInvitation, GraphicsPeerRole::Reader, otherObserver.options());
+    QVERIFY(other.acc && other.conn);
+    otherPeer = other.conn.session.get();
+    QVERIFY(otherPeer->domainId() != peer.domainId());
+    QCOMPARE(otherPeer->checkBorrowedSpan(allocation, low.data(), 256U), GraphicsBorrowCheck::ForeignPeer);
+
+    // Storage this peer never bound for an offer carries no provenance at all: a Local heap frame, the host's own view.
+    GraphicsFrame localFrame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x01U, 256U);
+    QVERIFY(localFrame.isValid());
+    const GraphicsSpan<std::uint8_t> localPixels = localFrame.images()[0].payload.pixels;
+    QCOMPARE(peer.checkBorrowedSpan(localPixels.allocation(), localPixels.data(), 256U), GraphicsBorrowCheck::NotOffered);
+    QCOMPARE(peer.checkBorrowedSpan(GraphicsAllocationRef{}, localPixels.data(), 256U), GraphicsBorrowCheck::NotOffered);
+
+    // Importing the received frame into a Managed context is an import of a foreign domain, copied and not re-bound: the
+    // view's bytes belong to a lease, not to the engine that happens to hold the frame.
+    GraphicsImportReport report;
+    auto imported = rig.hostProducer.importFrame(received, {}, &report);
+    QVERIFY(imported.hasValue());
+    QCOMPARE(report.materializedFor(GraphicsMaterializeReason::ForeignDomain), std::size_t{1U});
+    QCOMPARE(report.reboundBackings, std::size_t{0U});
+
+    // A session that ended authorizes nothing, though its views are still alive.
+    peer.close();
+    QVERIFY(waitUntil([&] { return peer.isClosed(); }));
+    QCOMPARE(peer.checkBorrowedSpan(allocation, low.data(), 256U), GraphicsBorrowCheck::LeaseNotLive);
+}
+
+void GraphicsFramePlaneTests::selfOutputReplayViewIsReadOnlyAuthorizedAndTheWritableMappingIsNot()
+{
+    DualRig rig("fp-dual-provenance", 1U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connectDual());
+    GraphicsFramePlanePeerSession& session = rig.session();
+
+    GraphicsFrame held = makeFilledImageFrame(*session.context(), 0x67U);
+    QVERIFY(held.isValid());
+    const GraphicsSpan<std::uint8_t> writable = held.images()[0].payload.pixels;
+    QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    QCOMPARE(rig.hostSession().offerFrame(rig.hostObserver.retainedFrame(0U), {}).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+    GraphicsSpan<std::uint8_t> view;
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        view = rig.readerObserver.retained[0].images()[0].payload.pixels;
+    }
+
+    // The replay is a separate read-only view bound to the Reader lease; the writable output keeps its own mapping and has
+    // no provenance, so replaying one's own output grants nothing for the writable allocation.
+    QVERIFY(view.data() != writable.data());
+    QCOMPARE(view.allocation()->domainId(), session.domainId());
+    QCOMPARE(session.checkBorrowedSpan(view.allocation(), view.data(), 256U), GraphicsBorrowCheck::Authorized);
+    QCOMPARE(session.checkBorrowedSpan(writable.allocation(), writable.data(), 256U), GraphicsBorrowCheck::NotOffered);
+    QCOMPARE(view[0], std::uint8_t{0x67U});
+    QCOMPARE(view.allocation()->generation(), writable.allocation()->generation());
 }
 
 
