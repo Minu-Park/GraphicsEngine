@@ -525,6 +525,7 @@ private slots:
     void repeatedOffersOfTheSameBackingReuseTheReadOnlyMapping();
     void staleGenerationAndNonReaderOffersAreRefused();
     void deviceFrameOfferedToTheBidirectionalPeerIsReadOnlyAndNotBroadcast();
+    void retireDropsBothMappingsOfABackingMappedWritableAndReadOnly();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -4045,6 +4046,70 @@ void GraphicsFramePlaneTests::deviceFrameOfferedToTheBidirectionalPeerIsReadOnly
     QCOMPARE(device.conn.session->stats().mappedBackings, std::size_t{1U});
     QCOMPARE(consumer.conn.session->stats().mappedBackings, std::size_t{1U});
     QCOMPARE(consumer.acc.session->role(), GraphicsPeerRole::Reader);
+}
+
+void GraphicsFramePlaneTests::retireDropsBothMappingsOfABackingMappedWritableAndReadOnly()
+{
+    GraphicsEngine engine({512U});
+    auto producerA = engine.registerProducer({"fp-dual-retire-a", 0U, 512U}).value();
+    auto producerB = engine.registerProducer({"fp-dual-retire-b", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    BatchTap tap;
+    auto callbacks = observer.callbacks();
+    callbacks.onPublishedBatch = tap.hook();
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    ReaderObserver readerObserver;
+    readerObserver.retainFrames = true;
+    QString err;
+    auto invitation = host.createReadWriteInvitation(100U, producerA, {{256U, 64U, 2U}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto dual = connectPeer(host, *invitation, GraphicsPeerRole::ReadWrite, readerObserver.options());
+    QVERIFY(dual.acc && dual.conn);
+    GraphicsFramePlanePeerSession& session = *dual.conn.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 2U; }));
+
+    // One backing ends up mapped twice, writable and read-only, beside a second backing mapped writable only.
+    {
+        GraphicsFrame frame = makeFilledImageFrame(*session.context(), 0x71U);
+        QVERIFY(frame.isValid());
+        QCOMPARE(session.publish(frame), GraphicsPublishResult::Sent);
+        QVERIFY(waitUntil([&] { return tap.count() == 1U; }));
+        QCOMPARE(dual.acc.session->offerBatch(tap.at(0).view()), GraphicsOfferResult::Enqueued);
+        QVERIFY(waitUntil([&] { return readerObserver.frameCount() == 1U; }));
+    }
+    QCOMPARE(session.stats().mappedBackings, std::size_t{3U});
+    {
+        std::lock_guard<std::mutex> lock(readerObserver.mutex);
+        readerObserver.retained.clear();
+    }
+    // Every holder is gone; both backings are idle or granted and still installed.
+    QVERIFY(waitUntil([&] {
+        for (GraphicsAllocationId id = 1; id <= 2U; ++id) {
+            const auto state = broker.backingState(id);
+            if (!state || (state.value() != GraphicsBackingState::Idle && state.value() != GraphicsBackingState::Granted)) {
+                return false;
+            }
+        }
+        return true;
+    }));
+    QCOMPARE(session.stats().retires, std::uint64_t{0U});
+
+    // A second producer needs the whole budget: the arena frees both backings and the peer drops all three mappings,
+    // the doubly mapped backing once per access right.
+    auto invitationB = host.createProducerInvitation(200U, producerB, {{512U, 64U, 1U}}, &err);
+    QVERIFY2(invitationB != nullptr, qPrintable(err));
+    auto b = connectPeer(host, *invitationB, GraphicsPeerRole::Producer);
+    QVERIFY(b.acc && b.conn);
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 1U; }));
+    QVERIFY(waitUntil([&] { return session.stats().retires == 3U; }));
+    QCOMPARE(session.stats().mappedBackings, std::size_t{0U});
+    QCOMPARE(dual.acc.session->stats().retires, std::uint64_t{3U});
+    QVERIFY(!session.isClosed());
+    QVERIFY(!dual.acc.session->hasEnded());
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)
