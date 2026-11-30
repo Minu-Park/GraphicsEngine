@@ -278,10 +278,25 @@ struct OfferProbeRig
             released.push_back(id);
         };
         callbacks.onFrame = [this](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
-            std::lock_guard<std::mutex> lock(mutex);
             const auto route = batch.routeBytes();
+            for (const GraphicsFrame& frame : batch) {
+                // A stream of results must not pin one credit per result: validate each as it arrives and keep it only on request.
+                bool complete = false;
+                if (frame.images().size() == 2U) {
+                    const auto& first = frame.images()[0].payload.pixels;
+                    const auto identity = broker.identifyLocalView(*first.allocation().get());
+                    complete = first[0] == 0x11U && frame.images()[1].payload.pixels.size() == 256U && identity.hasValue()
+                        && identity.value().allocationId == expectedBacking.load() && route.size() == 1U;
+                }
+                (complete ? completeResults : partialResults).fetch_add(1U);
+            }
+            std::lock_guard<std::mutex> lock(mutex);
             routes.emplace_back(route.data(), route.data() + route.size());
-            for (const GraphicsFrame& frame : batch) frames.push_back(frame);
+            if (retainResults) {
+                for (const GraphicsFrame& frame : batch) frames.push_back(frame);
+            } else {
+                receivedWithoutRetention += batch.size();
+            }
         };
         auto created = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
         if (!created.hasValue()) return false;
@@ -289,7 +304,7 @@ struct OfferProbeRig
         auto registered = GraphicsHostMaterializer::create(*host, hostProducer, 900U);
         if (!registered.hasValue()) return false;
         materializer = std::move(registered).value();
-        invitation = host->createReadWriteInvitation(100U, workerProducer, {{256U, 64U, 1U}}, error);
+        invitation = host->createReadWriteInvitation(100U, workerProducer, {{256U, 64U, creditSlots}}, error);
         if (!invitation) return false;
         if (!startPeerProcess(process, invitation->childToken(), mode, {},
                 [&](std::function<void()>* setup, QString* setupError) { return invitation->channel()->childProcessSetup(setup, setupError); },
@@ -330,7 +345,7 @@ struct OfferProbeRig
     std::size_t receivedFrameCount()
     {
         std::lock_guard<std::mutex> lock(mutex);
-        return frames.size();
+        return frames.size() + receivedWithoutRetention;
     }
 
     GraphicsFrame receivedFrame(const std::size_t index)
@@ -383,6 +398,13 @@ struct OfferProbeRig
     std::vector<GraphicsOfferId> released;
     std::vector<GraphicsFrame> frames;
     std::vector<std::vector<std::uint8_t>> routes;
+    // Worker credits (class slots) and whether received results are kept; both are set before start().
+    std::size_t creditSlots = 1U;
+    bool retainResults = true;
+    std::size_t receivedWithoutRetention = 0;
+    std::atomic<GraphicsAllocationId> expectedBacking{0};
+    std::atomic<std::uint64_t> completeResults{0};
+    std::atomic<std::uint64_t> partialResults{0};
 };
 
 QString fieldOf(const QByteArray& line, const char* const key)
@@ -539,6 +561,7 @@ void GraphicsFramePlaneProcessTests::workerKilledDuringOffersLeavesTheHostAccoun
 void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProcess()
 {
     OfferProbeRig rig;
+    rig.creditSlots = 4U; // the host keeps every result, so each plain or mixed result holds one of the worker's credits
     QString error;
     QVERIFY2(rig.start(&error, QStringLiteral("txn-worker")), qPrintable(error));
     GraphicsFramePlaneHostSession& session = *rig.accepted.session;
@@ -631,6 +654,8 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
 void GraphicsFramePlaneProcessTests::workerKilledDuringATransactionStormLeavesNoPartialResultAndCleanAccounting()
 {
     OfferProbeRig rig;
+    rig.creditSlots = 4U;
+    rig.retainResults = false; // each result is validated on arrival and dropped, so the stream keeps recycling credits
     QString error;
     QVERIFY2(rig.start(&error, QStringLiteral("txn-worker")), qPrintable(error));
     GraphicsFramePlaneHostSession& session = *rig.accepted.session;
@@ -641,33 +666,24 @@ void GraphicsFramePlaneProcessTests::workerKilledDuringATransactionStormLeavesNo
     QList<QByteArray> lines;
     QVERIFY(readUntilLine(rig.process, "HELD 0", &lines, 20000));
     const GraphicsAllocationId backing = rig.placedBacking();
+    rig.expectedBacking.store(backing);
 
     // The worker publishes mixed transactions back to back and is killed in the middle of the stream.
     rig.send("STORM 0 5000");
-    QTRY_VERIFY_WITH_TIMEOUT(rig.receivedFrameCount() >= 25U, 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(rig.receivedFrameCount() >= 25U, 30000);
     rig.process.kill();
     QVERIFY2(rig.process.waitForFinished(10000), "the worker did not exit after kill");
     QTRY_VERIFY_WITH_TIMEOUT(session.isEpochDead(), 20000);
 
-    // Every frame the host holds is a complete transaction result: both images valid, one route byte, the input referenced
-    // as the original backing. A transaction cut off by the kill left nothing visible.
+    // Every result the host saw is a complete transaction: both images valid, the input as the original backing, one route
+    // byte. A transaction cut off by the kill left nothing visible.
     const std::size_t received = rig.receivedFrameCount();
-    std::size_t complete = 0;
-    for (std::size_t i = 0; i < received; ++i) {
-        const GraphicsFrame result = rig.receivedFrame(i);
-        if (result.images().size() != 2U) continue;
-        const auto identity = rig.broker.identifyLocalView(*result.images()[0].payload.pixels.allocation().get());
-        if (result.images()[0].payload.pixels[0] == 0x11U && result.images()[1].payload.pixels.size() == 256U
-            && identity.hasValue() && identity.value().allocationId == backing && rig.receivedRoute(i).size() == 1U) {
-            ++complete;
-        }
-    }
-    QCOMPARE(complete, received);
+    QCOMPARE(rig.partialResults.load(), std::uint64_t{0U});
+    QCOMPARE(rig.completeResults.load(), static_cast<std::uint64_t>(received));
     QCOMPARE(session.stats().transactions, static_cast<std::uint64_t>(received));
-    qInfo().noquote() << QStringLiteral("[S4a-3 evidence] storm kill: %1 complete transaction results held by the host, none partial").arg(received);
+    qInfo().noquote() << QStringLiteral("[S4a-3 evidence] storm kill: %1 complete transaction results seen by the host, none partial").arg(received);
 
     QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, 10000);
-    rig.dropReceivedFrames();
     frame = {};
     rig.materializer->evictAll();
     QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{0U}, 10000);

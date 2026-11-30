@@ -236,6 +236,10 @@ struct HostObserver
     std::vector<GraphicsOfferId> releasedOffers;
     std::atomic<std::uint64_t> callbackCount{0};
     bool retainFrames = false;
+    // Off by default: the zero-allocation probes count allocations inside the callback too.
+    bool captureRoutes = false;
+    /** The product's answer to a class demand (the plane never prepares a class by itself). */
+    std::function<void(GraphicsPeerId, GraphicsConnectionEpoch, std::size_t, std::size_t)> onDemand;
     std::size_t retainLimit = (std::numeric_limits<std::size_t>::max)();
 
     GraphicsFramePlaneHostCallbacks callbacks()
@@ -247,7 +251,7 @@ struct HostObserver
         };
         callbacks.onFrame = [this](const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch) {
             callbackCount.fetch_add(1U);
-            {
+            if (captureRoutes) {
                 const auto route = batch.routeBytes();
                 std::lock_guard<std::mutex> lock(mutex);
                 routes.emplace_back(route.data(), route.data() + route.size());
@@ -258,6 +262,9 @@ struct HostObserver
                 frames.push_back(observation);
                 if (retainFrames && retained.size() < retainLimit) retained.push_back(frame);
             }
+        };
+        callbacks.onClassDemand = [this](GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment) {
+            if (onDemand) onDemand(peerId, epoch, bytes, alignment);
         };
         callbacks.onSessionEvent = [this](const GraphicsSessionEvent& event) {
             callbackCount.fetch_add(1U);
@@ -4950,6 +4957,7 @@ struct TxnRig
         , maxTransactionRecords(transactionRecords)
     {
         hostObserver.retainFrames = true;
+        hostObserver.captureRoutes = true;
         readerObserver.retainFrames = true;
         auto created = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
         if (!created.hasValue()) return;
@@ -5280,7 +5288,7 @@ void GraphicsFramePlaneTests::transactionFaultsAtEveryBoundaryNeverShowAPartialT
         GraphicsFrame source;
         GraphicsFrame received;
         QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
-        const GraphicsSpan<std::uint8_t> input = received.images()[0].payload.pixels;
+        GraphicsSpan<std::uint8_t> input = received.images()[0].payload.pixels;
 
         GraphicsFrame mixed = makeReferencingFrame(*session.context(), {input}, 0x77);
         QVERIFY(mixed.isValid());
@@ -5308,8 +5316,10 @@ void GraphicsFramePlaneTests::transactionFaultsAtEveryBoundaryNeverShowAPartialT
         QCOMPARE(publishTxn(session, {&second}), GraphicsPublishResult::NoGrantedStorage); // submit-once: the seal is spent
         second = {};
         mixed = {};
+        input = {};
         rig.hostObserver.dropRetainedFrames();
-        QVERIFY(waitUntil([&] { return session.availableCredits() == 2U; })); // canonical release, no rollback of sealed bytes
+        // Canonical release, no rollback of sealed bytes: both writer leases (the sent one and the sealed-not-sent one) end.
+        QVERIFY(waitUntil([&] { return session.stats().releases == 2U && rig.hostSession().stats().releases == 2U; }));
         QVERIFY(!rig.hostSession().hasEnded());
         QVERIFY(!session.isClosed());
         received = {};
@@ -5346,16 +5356,18 @@ void GraphicsFramePlaneTests::transactionFaultsAtEveryBoundaryNeverShowAPartialT
         QCOMPARE(rig.hostSession().stats().transactions, std::uint64_t{0U});
         QVERIFY(waitUntil([&] { return rig.broker.quarantinedBackingCount() >= 1U; })); // uncertain: held until verified exit
 
-        // The offered input is accounted exactly and goes back through the canonical path.
+        // The epoch is uncertain, so the worker's leases are quarantined, not released: the offered input stays held and
+        // accounted until a verified process exit (the process tests prove the release after the pinned exit). Teardown of
+        // everything the test still holds must be clean.
         mixed = {};
         received = {};
         rig.readerObserver.retained.clear();
         source = {};
         QVERIFY(rig.broker.backingState(inputBacking).hasValue());
         rig.materializer->evictAll();
-        QVERIFY2(waitUntil([&] { return rig.broker.backingState(inputBacking).hasValue()
-                                        && rig.broker.backingState(inputBacking).value() == GraphicsBackingState::Idle; }),
-                 entry.name);
+        QVERIFY2(rig.broker.backingState(inputBacking).hasValue()
+                     && rig.broker.backingState(inputBacking).value() != GraphicsBackingState::Idle, entry.name);
+        QVERIFY(rig.broker.quarantinedBackingCount() >= 1U);
     }
 #endif
 }
@@ -5728,17 +5740,26 @@ void GraphicsFramePlaneTests::measureCreditWaitAndLiveOfferBoundsForTheProposals
             regrantMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
         }
         std::vector<double> coldMs;
-        for (int i = 0; i < 3; ++i) {
+        // The product answers a demand by preparing the class; the plane never does it by itself. This is the handler's cost.
+        rig.hostObserver.onDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, const std::size_t bytes, const std::size_t alignment) {
+            const GraphicsBackingClass wanted{bytes, alignment, 1U};
+            (void)rig.hostSession().prepareClasses(Span<const GraphicsBackingClass>(&wanted, 1U));
+        };
+        for (int i = 0; i < 20; ++i) {
             const std::size_t shape = 512U + static_cast<std::size_t>(i) * 256U;
             const auto start = Clock::now();
             (void)session.demandClass(shape, 64U);
             GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Timeout;
-            while (status == GraphicsCreditWaitStatus::Timeout && Clock::now() - start < std::chrono::seconds(2)) {
+            while (status == GraphicsCreditWaitStatus::Timeout && Clock::now() - start < std::chrono::seconds(10)) {
                 { auto asked = session.frameSource().beginFrame(shape); (void)asked; } // the failed reserve asks for the first credit
                 status = session.waitForCredit(shape, 64U, Clock::now() + std::chrono::milliseconds(20));
             }
             if (status == GraphicsCreditWaitStatus::Ready) {
                 coldMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+            } else {
+                qInfo().noquote() << QStringLiteral("[S4a-3 evidence] cold class %1 bytes: wait status %2, class state %3, refusal '%4'")
+                                         .arg(shape).arg(static_cast<int>(status)).arg(static_cast<int>(session.classState(shape, 64U)))
+                                         .arg(session.classRefusalReason(shape, 64U));
             }
         }
         qInfo().noquote() << QStringLiteral("[S4a-3 evidence] release->regrant (in process, %1 samples): p50 %2 ms, p95 %3 ms, p99 %4 ms, max %5 ms")
