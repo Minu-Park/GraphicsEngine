@@ -14,6 +14,7 @@
 #include <QPointer>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 
 class QTabWidget;
@@ -31,6 +32,12 @@ public:
     [[nodiscard]] QWidget* widget() const noexcept;
     /** @brief Returns whether any analysis result tab is retained. */
     [[nodiscard]] bool hasAnalysis() const noexcept;
+    /**
+     * @brief Sets how a page ID is shown to the user in Measure rows.
+     * @param resolver Returns the display name of the page, or an empty string for the implicit source.
+     *        Without a resolver Measure rows show the region's source ID.
+     */
+    void setSourceLabelResolver(std::function<QString(const QString&)> resolver);
 
     /**
      * @brief Shows an analysis result in a result tab.
@@ -158,6 +165,7 @@ private:
     QPointer<StatisticsTableWidget> m_statisticsWidget;
     struct MeasureEntry { AnalysisDataset data; QUuid resultId; QUuid entryId = QUuid::createUuid(); };
     QVector<MeasureEntry> m_statisticsEntries;
+    std::function<QString(const QString&)> m_sourceLabelResolver;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;
     bool m_visibilitySuppressed = false;

@@ -124,6 +124,8 @@ bool AnalysisPanelManager::updateStatisticsEntryAt(
         return false;
     }
     entry.data = data;
+    // The row keeps the name its page had when it was presented, even after the page is gone.
+    if (m_sourceLabelResolver) entry.data.sourceLabel = m_sourceLabelResolver(data.region.sourceId);
     refreshStatisticsWidget(entry.data.region.key());
     return true;
 }
@@ -660,9 +662,18 @@ void AnalysisPanelManager::appendStatisticsEntry(const AnalysisDataset& data, co
 
     const QDateTime resultTime = QDateTime::currentDateTime();
     for (auto& row : measurementRows(data, resultTime))
+    {
+        // The row keeps the name its page had when it was presented, even after the page is gone.
+        if (m_sourceLabelResolver) row.sourceLabel = m_sourceLabelResolver(row.region.sourceId);
         m_statisticsEntries.push_back({std::move(row), resultId});
+    }
     ensureStatisticsTab();
     refreshStatisticsWidget(data.region.key());
+}
+
+void AnalysisPanelManager::setSourceLabelResolver(std::function<QString(const QString&)> resolver)
+{
+    m_sourceLabelResolver = std::move(resolver);
 }
 
 void AnalysisPanelManager::refreshStatisticsWidget(const AnalysisRegionKey& preferredRegionKey)

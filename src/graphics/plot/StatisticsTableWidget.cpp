@@ -43,7 +43,8 @@ constexpr int kStandardDeviationColumn = 7;
             .arg(static_cast<qulonglong>(data.region.id));
     }
 
-    QString sourceId = data.region.sourceId.trimmed();
+    // A viewer's region source ID is an opaque page ID: its owner supplies the name to show instead.
+    QString sourceId = (data.sourceLabel.has_value() ? *data.sourceLabel : data.region.sourceId).trimmed();
     if (compactSource) {
         // Normalize both path separators so saved source identities render on every platform.
         const QString normalized = QString(sourceId).replace(QLatin1Char('\\'), QLatin1Char('/'));

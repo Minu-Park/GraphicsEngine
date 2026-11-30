@@ -473,6 +473,15 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                     }
                 }, Qt::QueuedConnection);
             });
+    // Measure rows name the page's source, never its opaque page ID.
+    m_analysisPanelManager->setSourceLabelResolver([this](const QString& pageId) -> QString
+    {
+        const auto key = pageKey(pageId);
+        if (!key.has_value() || key->first == 0U || key->first >= m_slots.size()) return {};
+        for (const PageEntry& page : m_slots[key->first].pages)
+            if (page.pageId == pageId) return page.title;
+        return {};
+    });
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::lineProfileLineEdited,
             this,

@@ -1537,6 +1537,42 @@ private slots:
         return viewer.pageIdOf(slot, QStringView(resourceId));
     }
 
+    // Measure rows name the page's source: the region carries an opaque page ID that is never shown.
+    void measureRowNamesTheSourceNotThePageId()
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(900, 600);
+        engine.show();
+        QVERIFY(engine.setSources({{0U, "cam", "Camera A"}}));
+        QImage image(8, 8, QImage::Format_RGB888);
+        image.fill(Qt::red);
+        QVERIFY(setFrameForSource(engine, "cam", "Camera A", singleImageFrame("image", image, "Image")));
+        const QString page = pageOf(engine, "cam", "image");
+        QVERIFY(page.startsWith(QStringLiteral("page.")));
+        AnalysisRegion geometry;
+        geometry.shape = AnalysisRegionShape::Rectangle;
+        geometry.center = QPointF(3.5, 3.5);
+        geometry.width = geometry.height = 4;
+        const auto roi = engine.createRoi(page, geometry);
+        QCOMPARE(roi.error, RoiError::None);
+        QVERIFY(roi.record);
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        request.region = roi.record->region;
+        request.colorView.model = ColorLayerModel::RGB;
+        request.colorView.mask = 7;
+        const auto result = engine.requestAnalysis(request, true);
+        QVERIFY(result && result->isReady());
+        // The Measure tab is created when the result is presented, which may be a posted event.
+        StatisticsTableWidget* statistics = nullptr;
+        QTRY_VERIFY((statistics = engine.m_analysisPanelManager->widget()->findChild<StatisticsTableWidget*>()) != nullptr);
+        auto* table = statistics->findChild<QTableWidget*>("AnalysisStatisticsTable");
+        QVERIFY(table && table->rowCount() > 0);
+        QVERIFY(table->item(0, 1)->toolTip().startsWith(QStringLiteral("Camera A / R")));
+        QVERIFY(!table->item(0, 1)->toolTip().contains(QStringLiteral("page.")));
+        QVERIFY(table->item(0, 1)->text().startsWith(QStringLiteral("Camera A / R")));
+    }
+
     void generalFileLoadPreservesImageAndDepthRouting()
     {
         QTemporaryDir directory;
