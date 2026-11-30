@@ -56,4 +56,27 @@ private:
     std::size_t m_previous = 0;
 };
 
+/**
+ * Makes the broker refuse writableView() (View) or publish() (Publish) with Allocation on every thread until it goes out
+ * of scope, so the failure handling of a host copy into a granted backing is reachable. Other stages are unaffected.
+ */
+class GRAPHICSENGINEBACKEND_EXPORT ScopedWriteStageFailure final
+{
+public:
+    enum class Stage : int
+    {
+        None = 0,
+        View = 1,
+        Publish = 2
+    };
+
+    explicit ScopedWriteStageFailure(Stage stage) noexcept;
+    ~ScopedWriteStageFailure();
+    ScopedWriteStageFailure(const ScopedWriteStageFailure&) = delete;
+    ScopedWriteStageFailure& operator=(const ScopedWriteStageFailure&) = delete;
+
+private:
+    int m_previous = 0;
+};
+
 } // namespace graphics_backend_testing

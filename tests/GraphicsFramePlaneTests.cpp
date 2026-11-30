@@ -557,6 +557,12 @@ private slots:
     void deviceFrameOfferedToTheBidirectionalPeerIsReadOnlyAndNotBroadcast();
     void retireDropsBothMappingsOfABackingMappedWritableAndReadOnly();
     void offerRefusalsAreTypedAndLeaveNothingBehind();
+    void heapFrameIsMaterializedOnceIntoBrokerVisibleStorageChargedToTheHostProducer();
+    void materializationKeepsAliasesOffsetsAndMetadataAndCopiesOnlyTheReferencedExtent();
+    void sharedBackingsAreOfferedDirectlyWithoutCopyOrCharge();
+    void materializationRefusalsAreTypedAndCleanUpProvisionalStorage();
+    void materializedRepresentationsAreEvictedUnderTheSameBudgetsAndReusedOnlyWhileValid();
+    void sessionEndingDuringMaterializationAndOfferLeavesConsistentAccounting();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -4190,6 +4196,581 @@ void GraphicsFramePlaneTests::retireDropsBothMappingsOfABackingMappedWritableAnd
     QVERIFY(!session.isClosed());
     QVERIFY(!dual.acc.session->hasEnded());
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14. Targeted offer with Host materialization (#672 P5 S4a-2)
+// ---------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr GraphicsPeerId kMaterializerPeer = 900U;
+constexpr const char* kHostProducerName = "fp-mat-host";
+
+GraphicsProducerStats producerStatsOf(GraphicsEngine& engine, const char* const name)
+{
+    for (const GraphicsProducerStats& stats : engine.stats().producers) {
+        if (stats.name == name) return stats;
+    }
+    return {};
+}
+
+/** The distinct backings a frame references. */
+struct BackingCounter final
+{
+    std::vector<const GraphicsAllocation*> seen;
+
+    template <typename T>
+    void operator()(const GraphicsSpan<T>& span, const std::size_t, const std::size_t) noexcept
+    {
+        if (span.empty()) return;
+        const GraphicsAllocation* const allocation = span.allocation().get();
+        if (std::find(seen.begin(), seen.end(), allocation) == seen.end()) seen.push_back(allocation);
+    }
+};
+
+std::size_t uniqueBackingsOf(const GraphicsFrame& frame)
+{
+    BackingCounter counter;
+    graphics_frame_detail::forEachSpan(frame, counter);
+    return counter.seen.size();
+}
+
+/** Two Mono8 images that are different byte ranges of ONE backing: [0, 256) filled 0x11 and [512, 768) filled 0x22. */
+GraphicsFrame makeAliasedFrame(GraphicsFrameContext& context)
+{
+    GraphicsFrameBuilder builder(context);
+    auto region = builder.reserve<std::uint8_t>(1024U, 64U);
+    if (!region) return {};
+    std::fill(region.value().begin(), region.value().end(), std::uint8_t{0xEEU});
+    std::fill(region.value().begin(), region.value().begin() + 256, std::uint8_t{0x11U});
+    std::fill(region.value().begin() + 512, region.value().begin() + 768, std::uint8_t{0x22U});
+    const GraphicsSpan<std::uint8_t> whole = builder.seal(std::move(region).value());
+    const struct { const char* name; std::size_t offset; } parts[] = {{"low", 0U}, {"high", 512U}};
+    for (const auto& part : parts) {
+        auto sliced = GraphicsFrameBuilder::slice<std::uint8_t>(whole, part.offset, 256U);
+        if (!sliced) return {};
+        GraphicsImage image;
+        image.pixels = std::move(sliced).value();
+        image.width = 256;
+        image.height = 1;
+        image.stride = 256;
+        image.bitsPerPixel = 8;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage(part.name, image);
+    }
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
+}
+
+/** Two images with two distinct backings of different sizes. */
+GraphicsFrame makeTwoBackingFrame(GraphicsFrameContext& context, const std::size_t firstBytes, const std::size_t secondBytes)
+{
+    GraphicsFrameBuilder builder(context);
+    const std::size_t sizes[] = {firstBytes, secondBytes};
+    for (std::size_t index = 0; index < 2U; ++index) {
+        auto region = builder.reserve<std::uint8_t>(sizes[index], 64U);
+        if (!region) return {};
+        std::fill(region.value().begin(), region.value().end(), static_cast<std::uint8_t>(0x30U + index));
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(region).value());
+        image.width = static_cast<int>(sizes[index]);
+        image.height = 1;
+        image.stride = static_cast<int>(sizes[index]);
+        image.bitsPerPixel = 8;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage(index == 0U ? "first" : "second", image);
+    }
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
+}
+
+/** One engine, broker and host with an explicit host producer, its materializer and a targeted-only remote reader. */
+struct MaterializeRig
+{
+    explicit MaterializeRig(const std::size_t budget, const std::size_t hostBudget)
+        : engine({budget})
+        , hostProducer(engine.registerProducer({kHostProducerName, 0U, hostBudget}).value())
+        , broker(engine)
+    {
+        hostObserver.retainFrames = true;
+        readerObserver.retainFrames = true;
+        auto created = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+        if (!created.hasValue()) return;
+        host = std::move(created).value();
+        auto registered = GraphicsHostMaterializer::create(*host, hostProducer, kMaterializerPeer);
+        if (registered.hasValue()) materializer = std::move(registered).value();
+    }
+
+    bool connectReader(const GraphicsPeerId peerId = 300U)
+    {
+        if (!host) return false;
+        QString err;
+        auto invitation = host->createOfferedReaderInvitation(peerId, &err);
+        if (!invitation) return false;
+        reader = connectPeer(*host, *invitation, GraphicsPeerRole::Reader, readerObserver.options());
+        return reader.acc && reader.conn;
+    }
+
+    GraphicsFramePlaneHostSession& session() { return *reader.acc.session; }
+
+    void dropReaderFrames()
+    {
+        std::lock_guard<std::mutex> lock(readerObserver.mutex);
+        readerObserver.retained.clear();
+    }
+
+    /** The one backing the materializer placed (the first allocation of this broker), or 0. */
+    GraphicsAllocationId placedBacking() const
+    {
+        for (GraphicsAllocationId id = 1; id <= 16U; ++id) {
+            if (broker.backingState(id).hasValue()) return id;
+        }
+        return 0;
+    }
+
+    GraphicsEngine engine;
+    GraphicsProducer hostProducer;
+    GraphicsSharedBroker broker;
+    HostObserver hostObserver;
+    ReaderObserver readerObserver;
+    std::unique_ptr<GraphicsFramePlaneHost> host;
+    std::unique_ptr<GraphicsHostMaterializer> materializer;
+    Connected reader;
+};
+
+} // namespace
+
+void GraphicsFramePlaneTests::heapFrameIsMaterializedOnceIntoBrokerVisibleStorageChargedToTheHostProducer()
+{
+    MaterializeRig rig(1024U * 1024U, 1024U * 1024U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.materializer != nullptr);
+    QVERIFY(rig.connectReader());
+    GraphicsFramePlaneHostSession& session = rig.session();
+
+    // The source is Managed heap storage of the host producer, charged to it as managed bytes: not broker-visible.
+    GraphicsFrame frame = makeFilledImageFrame(rig.hostProducer.context(), 0x5AU, 4096U);
+    QVERIFY(frame.isValid());
+    QCOMPARE(uniqueBackingsOf(frame), std::size_t{1U});
+    const GraphicsProducerStats hostBefore = producerStatsOf(rig.engine, kHostProducerName);
+    const GraphicsEngineStats engineBefore = rig.engine.stats();
+    QVERIFY(hostBefore.managedBytes >= 4096U);
+    QCOMPARE(hostBefore.mappedRegions, std::size_t{0U});
+    QCOMPARE(rig.materializer->producerId(), hostBefore.id);
+    QCOMPARE(rig.materializer->peerId(), kMaterializerPeer);
+
+    const GraphicsOfferResult first = session.offerFrame(frame, {}, rig.materializer.get());
+    QCOMPARE(first.status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+
+    // One copy of the one unique extent, charged to the host producer and the global budget, exactly once.
+    const GraphicsMaterializeStats afterFirst = rig.materializer->stats();
+    QCOMPARE(afterFirst.materializedBackings, std::uint64_t{1U});
+    QCOMPARE(afterFirst.copiedBytes, std::uint64_t{4096U});
+    QCOMPARE(afterFirst.reuseHits, std::uint64_t{0U});
+    QCOMPARE(afterFirst.liveRepresentations, std::size_t{1U});
+    QCOMPARE(afterFirst.liveChargedBytes, std::size_t{4096U});
+    QCOMPARE(afterFirst.producerId, hostBefore.id);
+    const GraphicsProducerStats hostAfter = producerStatsOf(rig.engine, kHostProducerName);
+    const GraphicsEngineStats engineAfter = rig.engine.stats();
+    QCOMPARE(hostAfter.managedBytes - hostBefore.managedBytes, std::size_t{4096U});
+    QCOMPARE(engineAfter.managedBytes - engineBefore.managedBytes, std::size_t{4096U});
+    QCOMPARE(hostAfter.mappedRegions, std::size_t{1U}); // the one broker-visible Shared backing
+    QCOMPARE(hostAfter.grantedCredits, std::size_t{0U}); // no class credit, no writer wallet of any peer is charged
+
+    // The destination is a real broker backing: registered, sealed at generation 1, held by the representation and the reader.
+    const GraphicsAllocationId backing = rig.placedBacking();
+    QVERIFY(backing != 0U);
+    QCOMPARE(rig.broker.backingState(backing).value(), GraphicsBackingState::Shared);
+    QCOMPARE(rig.broker.backingGeneration(backing).value(), std::uint32_t{1U});
+    QCOMPARE(rig.broker.activeLeaseCount(backing), std::size_t{2U}); // the representation's writer lease + the offer's reader lease
+    QCOMPARE(session.stats().installs, std::uint64_t{1U});
+
+    const void* remoteMapping = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        const auto& pixels = rig.readerObserver.retained[0].images()[0].payload.pixels;
+        QCOMPARE(pixels.size(), std::size_t{4096U});
+        QCOMPARE(pixels[0], std::uint8_t{0x5AU});
+        QCOMPARE(pixels[4095], std::uint8_t{0x5AU});
+        remoteMapping = pixels.data();
+        qInfo().noquote() << QStringLiteral("[S4a-2 evidence] materialized: host producer id %1, backing %2 generation %3, "
+                                            "charged %4 bytes (producer managed +%5, global managed +%6), copies %7, copied bytes %8")
+                                 .arg(afterFirst.producerId).arg(backing).arg(rig.broker.backingGeneration(backing).value())
+                                 .arg(afterFirst.liveChargedBytes)
+                                 .arg(hostAfter.managedBytes - hostBefore.managedBytes)
+                                 .arg(engineAfter.managedBytes - engineBefore.managedBytes)
+                                 .arg(afterFirst.materializedBackings).arg(afterFirst.copiedBytes);
+    }
+
+    // The same frame offered again, while the first offer is still held: no copy, no new charge, another lease.
+    const GraphicsOfferResult second = session.offerFrame(frame, {}, rig.materializer.get());
+    QCOMPARE(second.status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(second.offerId != first.offerId);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 2U; }));
+    const GraphicsMaterializeStats afterSecond = rig.materializer->stats();
+    QCOMPARE(afterSecond.materializedBackings, std::uint64_t{1U});
+    QCOMPARE(afterSecond.copiedBytes, std::uint64_t{4096U});
+    QCOMPARE(afterSecond.reuseHits, std::uint64_t{1U});
+    QCOMPARE(producerStatsOf(rig.engine, kHostProducerName).managedBytes, hostAfter.managedBytes);
+    QCOMPARE(rig.broker.activeLeaseCount(backing), std::size_t{3U});
+    QCOMPARE(session.stats().installs, std::uint64_t{1U});
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        QCOMPARE(static_cast<const void*>(rig.readerObserver.retained[1].images()[0].payload.pixels.data()), remoteMapping);
+    }
+
+    // Both offers released: the representation still holds the backing, so the next offer needs no copy either.
+    rig.dropReaderFrames();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 2U; }));
+    QCOMPARE(rig.broker.activeLeaseCount(backing), std::size_t{1U});
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
+    QCOMPARE(session.offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 3U; }));
+    QCOMPARE(rig.materializer->stats().reuseHits, std::uint64_t{2U});
+    QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{1U});
+    rig.dropReaderFrames();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 3U; }));
+
+    // The source is released by its owner: the representation goes at the next sweep, and with no remote holder left the
+    // backing is idle, so the next frame of that size regrants it instead of allocating or mapping again.
+    frame = {};
+    QCOMPARE(rig.materializer->trim(), std::size_t{1U});
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{0U});
+    QCOMPARE(rig.materializer->stats().evictions, std::uint64_t{1U});
+    QVERIFY(waitUntil([&] { return rig.broker.backingState(backing).hasValue()
+                                   && rig.broker.backingState(backing).value() == GraphicsBackingState::Idle; }));
+    GraphicsFrame next = makeFilledImageFrame(GraphicsFrameContext::local(), 0x6BU, 4096U);
+    QVERIFY(next.isValid());
+    const std::size_t mappedBefore = rig.engine.stats().mappedRegions;
+    QCOMPARE(session.offerFrame(next, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 4U; }));
+    QCOMPARE(rig.engine.stats().mappedRegions, mappedBefore);
+    QCOMPARE(rig.broker.backingGeneration(backing).value(), std::uint32_t{2U});
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        QCOMPARE(rig.readerObserver.retained.back().images()[0].payload.pixels[0], std::uint8_t{0x6BU});
+        QCOMPARE(static_cast<const void*>(rig.readerObserver.retained.back().images()[0].payload.pixels.data()), remoteMapping);
+    }
+    QCOMPARE(session.stats().installs, std::uint64_t{1U}); // the regranted backing kept its read-only mapping
+
+    // Everything released: nothing stays writable or published, no credit is outstanding.
+    rig.dropReaderFrames();
+    next = {};
+    rig.materializer->evictAll();
+    QVERIFY(waitUntil([&] { return rig.broker.backingState(backing).hasValue()
+                                   && rig.broker.backingState(backing).value() == GraphicsBackingState::Idle; }));
+    QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+    QCOMPARE(rig.engine.stats().publishedBytes, std::size_t{0U});
+    QCOMPARE(rig.engine.stats().grantedCredits, std::size_t{0U});
+    QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{0U});
+}
+
+void GraphicsFramePlaneTests::materializationKeepsAliasesOffsetsAndMetadataAndCopiesOnlyTheReferencedExtent()
+{
+    MaterializeRig rig(1024U * 1024U, 1024U * 1024U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.materializer != nullptr);
+    QVERIFY(rig.connectReader());
+    GraphicsFramePlaneHostSession& session = rig.session();
+
+    GraphicsFrame frame = makeAliasedFrame(rig.hostProducer.context());
+    QVERIFY(frame.isValid());
+    QCOMPARE(frame.images().size(), std::size_t{2U});
+    QCOMPARE(uniqueBackingsOf(frame), std::size_t{1U});
+
+    // One unique extent: only the hull of the two images is copied (768 of the 1024 source bytes), once.
+    QCOMPARE(session.offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+    const GraphicsMaterializeStats stats = rig.materializer->stats();
+    QCOMPARE(stats.materializedBackings, std::uint64_t{1U});
+    QCOMPARE(stats.copiedBytes, std::uint64_t{768U});
+    QCOMPARE(stats.liveChargedBytes, std::size_t{768U});
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        const GraphicsFrame& received = rig.readerObserver.retained[0];
+        QCOMPARE(received.images().size(), std::size_t{2U});
+        const auto& low = received.images()[0];
+        const auto& high = received.images()[1];
+        QCOMPARE(QString::fromStdString(low.descriptor.id), QStringLiteral("low"));
+        QCOMPARE(QString::fromStdString(high.descriptor.id), QStringLiteral("high"));
+        QCOMPARE(low.payload.width, 256);
+        QCOMPARE(high.payload.width, 256);
+        QCOMPARE(low.payload.pixelFormat, GraphicsImagePixelFormat::Mono8);
+        // The alias survived: both views are ranges of one remote backing, 512 bytes apart as in the source.
+        QVERIFY(low.payload.pixels.allocation() == high.payload.pixels.allocation());
+        QCOMPARE(static_cast<std::ptrdiff_t>(high.payload.pixels.data() - low.payload.pixels.data()), std::ptrdiff_t{512});
+        QCOMPARE(low.payload.pixels[0], std::uint8_t{0x11U});
+        QCOMPARE(low.payload.pixels[255], std::uint8_t{0x11U});
+        QCOMPARE(high.payload.pixels[0], std::uint8_t{0x22U});
+        QCOMPARE(high.payload.pixels[255], std::uint8_t{0x22U});
+    }
+
+    // Two frames of one offer that share a backing share one lease and one copy.
+    rig.dropReaderFrames();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 1U; }));
+    const GraphicsFrame frames[] = {frame, frame};
+    QCOMPARE(session.offerFrames(Span<const GraphicsFrame>(frames), {}, rig.materializer.get()).status,
+             GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 3U; })); // one batch, two frames
+    QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{1U});
+    QCOMPARE(rig.materializer->stats().reuseHits, std::uint64_t{1U});
+    QCOMPARE(rig.broker.activeLeaseCount(rig.placedBacking()), std::size_t{2U}); // writer + ONE reader lease for both frames
+}
+
+void GraphicsFramePlaneTests::sharedBackingsAreOfferedDirectlyWithoutCopyOrCharge()
+{
+    MaterializeRig rig(1024U * 1024U, 1024U * 1024U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.materializer != nullptr);
+    QVERIFY(rig.connectReader());
+    GraphicsFramePlaneHostSession& session = rig.session();
+
+    // A device-like producer peer publishes a frame whose backing is broker-visible Shared already.
+    QString err;
+    auto deviceInvitation = rig.host->createProducerInvitation(200U, rig.hostProducer, {{256U, 64U, 1U}}, &err);
+    QVERIFY2(deviceInvitation != nullptr, qPrintable(err));
+    auto device = connectPeer(*rig.host, *deviceInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(device.acc && device.conn);
+    QVERIFY(waitUntil([&] { return device.conn.session->availableCredits() == 1U; }));
+    QVERIFY(publishWhenCredited(*device.conn.session, 0xABU));
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    const GraphicsFrame deviceFrame = rig.hostObserver.retainedFrame(0U);
+    const GraphicsBrokerBackingIdentity identity = brokerIdentityOf(rig.broker, deviceFrame);
+    QVERIFY(identity.allocationId != 0U);
+    const GraphicsProducerStats hostBefore = producerStatsOf(rig.engine, kHostProducerName);
+
+    // Offered with a materializer at hand: still no copy, no charge, one Reader lease on the device's own backing.
+    QCOMPARE(session.offerFrame(deviceFrame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+    const GraphicsMaterializeStats stats = rig.materializer->stats();
+    QCOMPARE(stats.materializedBackings, std::uint64_t{0U});
+    QCOMPARE(stats.copiedBytes, std::uint64_t{0U});
+    QCOMPARE(stats.reuseHits, std::uint64_t{0U});
+    QCOMPARE(stats.liveChargedBytes, std::size_t{0U});
+    const GraphicsProducerStats hostAfter = producerStatsOf(rig.engine, kHostProducerName);
+    QCOMPARE(hostAfter.managedBytes, hostBefore.managedBytes);
+    QCOMPARE(hostAfter.mappedRegions, hostBefore.mappedRegions);
+    // The device let go of its writer lease when it dropped its frame; the host's own local view pins the backing, and the
+    // offer added exactly one Reader lease of this session.
+    QCOMPARE(rig.broker.activeLeaseCount(identity.allocationId), std::size_t{1U});
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels[0], std::uint8_t{0xABU});
+    }
+    // The same offer again, overlapping, is a second lease and still no copy.
+    QCOMPARE(session.offerFrame(deviceFrame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 2U; }));
+    QCOMPARE(rig.broker.activeLeaseCount(identity.allocationId), std::size_t{2U});
+    QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{0U});
+}
+
+void GraphicsFramePlaneTests::materializationRefusalsAreTypedAndCleanUpProvisionalStorage()
+{
+    // Capacity: a frame that can never fit the host producer's budget is refused and nothing stays allocated.
+    {
+        MaterializeRig rig(64U * 1024U, 2048U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.materializer != nullptr);
+        QVERIFY(rig.connectReader());
+        GraphicsFrame big = makeFilledImageFrame(GraphicsFrameContext::local(), 0x01U, 4096U);
+        QVERIFY(big.isValid());
+        QCOMPARE(rig.session().offerFrame(big, {}, rig.materializer.get()).status, GraphicsOfferStatus::MaterializationCapacity);
+        const GraphicsMaterializeStats stats = rig.materializer->stats();
+        QCOMPARE(stats.capacityRefusals, std::uint64_t{1U});
+        QCOMPARE(stats.materializedBackings, std::uint64_t{0U});
+        QCOMPARE(stats.liveRepresentations, std::size_t{0U});
+        QCOMPARE(producerStatsOf(rig.engine, kHostProducerName).managedBytes, std::size_t{0U});
+        QCOMPARE(rig.session().liveOffers(), std::size_t{0U});
+        QCOMPARE(rig.session().stats().installs, std::uint64_t{0U});
+    }
+
+    // A frame with two backings where only the first fits: the first is rolled back, the representation count and the bytes
+    // go back, and the budget is usable at once by the next frame.
+    {
+        MaterializeRig rig(64U * 1024U, 2048U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.materializer != nullptr);
+        QVERIFY(rig.connectReader());
+        GraphicsFrame twoBackings = makeTwoBackingFrame(GraphicsFrameContext::local(), 1024U, 4096U);
+        QVERIFY(twoBackings.isValid());
+        QCOMPARE(uniqueBackingsOf(twoBackings), std::size_t{2U});
+        QCOMPARE(rig.session().offerFrame(twoBackings, {}, rig.materializer.get()).status,
+                 GraphicsOfferStatus::MaterializationCapacity);
+        const GraphicsMaterializeStats stats = rig.materializer->stats();
+        QCOMPARE(stats.materializedBackings, std::uint64_t{1U}); // the first extent was copied before the second refused
+        QCOMPARE(stats.liveRepresentations, std::size_t{0U});    // and rolled back
+        QCOMPARE(stats.evictions, std::uint64_t{1U});
+        QCOMPARE(stats.capacityRefusals, std::uint64_t{1U});
+        QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+        QCOMPARE(rig.engine.stats().publishedBytes, std::size_t{0U});
+        QCOMPARE(rig.session().stats().installs, std::uint64_t{0U});
+        GraphicsFrame fits = makeFilledImageFrame(GraphicsFrameContext::local(), 0x02U, 2048U);
+        QVERIFY(fits.isValid());
+        QCOMPARE(rig.session().offerFrame(fits, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    }
+
+    // Allocation: the destination mapping cannot be created.
+    {
+        MaterializeRig rig(64U * 1024U, 64U * 1024U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.materializer != nullptr);
+        QVERIFY(rig.connectReader());
+        GraphicsFrame frame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x03U, 1000U);
+        QVERIFY(frame.isValid());
+        {
+            graphics_backend_testing::ScopedSharedClassFailure failure(1000U);
+            QCOMPARE(rig.session().offerFrame(frame, {}, rig.materializer.get()).status,
+                     GraphicsOfferStatus::MaterializationAllocation);
+        }
+        QCOMPARE(rig.materializer->stats().allocationRefusals, std::uint64_t{1U});
+        QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{0U});
+        QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+        // The failure is not sticky: the same frame is materialized once the fault is gone.
+        QCOMPARE(rig.session().offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+        QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{1U});
+    }
+
+    // Copy: the destination cannot be written, or cannot be sealed. Each leaves no lease and no charge behind.
+    for (const auto stage : {graphics_backend_testing::ScopedWriteStageFailure::Stage::View,
+                             graphics_backend_testing::ScopedWriteStageFailure::Stage::Publish}) {
+        MaterializeRig rig(64U * 1024U, 64U * 1024U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.materializer != nullptr);
+        QVERIFY(rig.connectReader());
+        GraphicsFrame frame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x04U, 1000U);
+        QVERIFY(frame.isValid());
+        {
+            graphics_backend_testing::ScopedWriteStageFailure failure(stage);
+            QCOMPARE(rig.session().offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::MaterializationCopy);
+        }
+        QCOMPARE(rig.materializer->stats().copyRefusals, std::uint64_t{1U});
+        QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{0U});
+        QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+        QCOMPARE(rig.engine.stats().publishedBytes, std::size_t{0U});
+        QCOMPARE(rig.session().stats().installs, std::uint64_t{0U});
+        QCOMPARE(rig.session().offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    }
+
+    // Registration: the materializer's host peer is no longer an active writer of the broker.
+    {
+        MaterializeRig rig(64U * 1024U, 64U * 1024U);
+        QVERIFY(rig.host != nullptr);
+        QVERIFY(rig.materializer != nullptr);
+        QVERIFY(rig.connectReader());
+        QVERIFY(rig.broker.markEpochDisconnectedUncertain(rig.materializer->peerId(), rig.materializer->epoch()).hasValue());
+        GraphicsFrame frame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x05U, 1000U);
+        QVERIFY(frame.isValid());
+        QCOMPARE(rig.session().offerFrame(frame, {}, rig.materializer.get()).status,
+                 GraphicsOfferStatus::MaterializationRegistration);
+        QCOMPARE(rig.materializer->stats().registrationRefusals, std::uint64_t{1U});
+        QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{0U});
+        QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+    }
+}
+
+void GraphicsFramePlaneTests::materializedRepresentationsAreEvictedUnderTheSameBudgetsAndReusedOnlyWhileValid()
+{
+    // The host producer's budget holds exactly two 4 KiB destinations.
+    MaterializeRig rig(64U * 1024U, 8192U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.materializer != nullptr);
+    QVERIFY(rig.connectReader());
+    GraphicsFramePlaneHostSession& session = rig.session();
+    GraphicsFrame a = makeFilledImageFrame(GraphicsFrameContext::local(), 0xA1U, 4096U);
+    GraphicsFrame b = makeFilledImageFrame(GraphicsFrameContext::local(), 0xB2U, 4096U);
+    GraphicsFrame c = makeFilledImageFrame(GraphicsFrameContext::local(), 0xC3U, 4096U);
+    QVERIFY(a.isValid() && b.isValid() && c.isValid());
+
+    QCOMPARE(session.offerFrame(a, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QCOMPARE(session.offerFrame(b, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 2U; }));
+    QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{2U});
+    QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{8192U});
+
+    // Both destinations are held by the reader: a third one has no room and evicts nothing it must not.
+    QCOMPARE(session.offerFrame(c, {}, rig.materializer.get()).status, GraphicsOfferStatus::MaterializationCapacity);
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{2U});
+    QCOMPARE(rig.materializer->stats().evictions, std::uint64_t{0U});
+    QCOMPARE(rig.materializer->stats().capacityRefusals, std::uint64_t{1U});
+
+    // Once the reader let go of a, a is the least recently used idle representation: it is released to make room for c.
+    rig.dropReaderFrames();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 2U; }));
+    QCOMPARE(session.offerFrame(c, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 3U; }));
+    QCOMPARE(rig.materializer->stats().evictions, std::uint64_t{1U});
+    QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{3U});
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{2U});
+    QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{8192U});
+    QVERIFY(rig.engine.stats().managedBytes <= 8192U);
+
+    // a was evicted, so offering it again is a new copy (not a reuse), whose content is right.
+    rig.dropReaderFrames();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 3U; }));
+    const std::uint64_t reuseBefore = rig.materializer->stats().reuseHits;
+    QCOMPARE(session.offerFrame(a, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 4U; }));
+    QCOMPARE(rig.materializer->stats().reuseHits, reuseBefore);
+    QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{4U});
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        QCOMPARE(rig.readerObserver.retained.back().images()[0].payload.pixels[0], std::uint8_t{0xA1U});
+    }
+
+    // A representation whose destination was lost (its epoch ended) is dropped and copied again, and counted as such.
+    rig.dropReaderFrames();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 4U; }));
+    QVERIFY(rig.broker.markEpochDisconnectedUncertain(rig.materializer->peerId(), rig.materializer->epoch()).hasValue());
+    QCOMPARE(session.offerFrame(a, {}, rig.materializer.get()).status, GraphicsOfferStatus::MaterializationRegistration);
+    QVERIFY(rig.materializer->stats().rematerialized >= 1U);
+}
+
+void GraphicsFramePlaneTests::sessionEndingDuringMaterializationAndOfferLeavesConsistentAccounting()
+{
+    MaterializeRig rig(1024U * 1024U, 1024U * 1024U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.materializer != nullptr);
+    QVERIFY(rig.connectReader());
+    GraphicsFramePlaneHostSession& session = rig.session();
+    GraphicsFrame frame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x77U, 4096U);
+    QVERIFY(frame.isValid());
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> unexpected{0};
+    std::atomic<int> enqueued{0};
+    auto offers = std::async(std::launch::async, [&] {
+        while (!stop.load()) {
+            const GraphicsOfferStatus status = session.offerFrame(frame, {}, rig.materializer.get()).status;
+            if (status == GraphicsOfferStatus::Enqueued) {
+                enqueued.fetch_add(1);
+            } else if (status != GraphicsOfferStatus::SessionEnded && status != GraphicsOfferStatus::Refused) {
+                unexpected.fetch_add(1);
+            }
+            if (session.hasEnded()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    QVERIFY(waitUntil([&] { return enqueued.load() >= 3; }));
+    session.close();
+    offers.wait();
+    stop.store(true);
+    QCOMPARE(unexpected.load(), 0);
+    QVERIFY(waitUntil([&] { return session.hasEnded(); }));
+
+    // Once ended, an offer is refused typed and does not even materialize.
+    const std::uint64_t materializedBefore = rig.materializer->stats().materializedBackings;
+    GraphicsFrame other = makeFilledImageFrame(GraphicsFrameContext::local(), 0x78U, 8192U);
+    QCOMPARE(session.offerFrame(other, {}, rig.materializer.get()).status, GraphicsOfferStatus::SessionEnded);
+    QCOMPARE(rig.materializer->stats().materializedBackings, materializedBefore);
+
+    // The representation placed for the dead session is not a leak: the host still owns it and gives it back on demand.
+    QVERIFY(rig.materializer->stats().liveRepresentations <= 1U);
+    rig.materializer->evictAll();
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{0U});
+    QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+}
+
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)
 #include "GraphicsFramePlaneTests.moc"

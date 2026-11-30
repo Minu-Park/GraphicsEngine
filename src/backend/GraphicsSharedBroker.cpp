@@ -1,5 +1,8 @@
 #include "backend/GraphicsFramePlaneTestProbe.h"
 #include "backend/GraphicsOpenAddressedTable.h"
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+#include "backend/GraphicsEngineTestHooks.h"
+#endif
 #include "backend/GraphicsSharedBroker.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/ManagedArenaBlock.h"
@@ -16,7 +19,33 @@
 #include <unordered_set>
 #include <utility>
 
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 namespace {
+std::atomic<int> gFailWriteStage{0};
+}
+namespace graphics_backend_testing {
+ScopedWriteStageFailure::ScopedWriteStageFailure(const Stage stage) noexcept
+    : m_previous(gFailWriteStage.exchange(static_cast<int>(stage)))
+{
+}
+ScopedWriteStageFailure::~ScopedWriteStageFailure()
+{
+    gFailWriteStage.store(m_previous);
+}
+} // namespace graphics_backend_testing
+#endif
+
+namespace {
+
+[[nodiscard]] bool writeStageFailureInjected(const int stage) noexcept
+{
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+    return gFailWriteStage.load(std::memory_order_acquire) == stage;
+#else
+    (void)stage;
+    return false;
+#endif
+}
 
 [[nodiscard]] constexpr bool isPowerOfTwo(const std::size_t value) noexcept
 {
@@ -2644,6 +2673,7 @@ GraphicsBrokerResult<GraphicsWritableView> GraphicsSharedBroker::writableView(
     {
         return GraphicsLeaseError::InvalidInput;
     }
+    if (writeStageFailureInjected(1)) return GraphicsLeaseError::Allocation;
     auto lockedArena = m_impl->arena.lock();
     if (!lockedArena) return GraphicsLeaseError::Disconnected;
 
@@ -2701,6 +2731,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::publish(
     {
         return GraphicsLeaseError::InvalidInput;
     }
+    if (writeStageFailureInjected(2)) return GraphicsLeaseError::Allocation;
     auto lockedArena = m_impl->arena.lock();
     if (!lockedArena) return GraphicsLeaseError::Disconnected;
 
