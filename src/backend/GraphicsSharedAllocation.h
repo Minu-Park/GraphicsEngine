@@ -158,6 +158,29 @@ struct GraphicsSharedAllocationFinalReleaseAction final
     }
 };
 
+/**
+ * Where a read-only shared allocation came from and what authorizes it, set once at bind time and never changed.
+ * `issuerId` is a never-reused identity: the broker id of the broker that created a local view, or the connection
+ * epoch of the peer session that mapped a remote one. A view with no provenance (kind None) carries no authority.
+ */
+struct GraphicsSharedProvenance final
+{
+    enum class Kind : std::uint8_t
+    {
+        None = 0,
+        /** A host-local read-only view of a broker backing; allocationId and generation name that backing. */
+        BrokerLocalView = 1,
+        /** A peer-side read-only view bound to one authenticated Reader lease of one offer. */
+        PeerReadLease = 2
+    };
+
+    Kind kind = Kind::None;
+    std::uint64_t issuerId = 0;
+    std::uint64_t allocationId = 0;
+    std::uint64_t leaseId = 0;
+    std::uint32_t generation = 0;
+};
+
 class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final : public graphics_backend_detail::ManagedArenaBlock
 {
 public:
@@ -206,7 +229,9 @@ public:
         const std::shared_ptr<Ipc::SharedRegion>& mapping,
         const SharedLayout& layout,
         std::uint32_t expectedGeneration,
-        FinalReleaseAction onFinalRelease = {});
+        FinalReleaseAction onFinalRelease = {},
+        std::uint64_t domainId = 0U,
+        const GraphicsSharedProvenance& provenance = {});
 
     /**
      * Binds a Writable allocation of @p generation to a writable @p mapping granted to this peer.
@@ -247,6 +272,7 @@ public:
     using GraphicsAllocation::hasSoleReference;
 
     [[nodiscard]] bool isReadOnlyView() const noexcept { return m_readOnlyView; }
+    [[nodiscard]] const GraphicsSharedProvenance& provenance() const noexcept { return m_provenance; }
     [[nodiscard]] std::size_t payloadOffset() const noexcept { return m_payloadOffset; }
     [[nodiscard]] std::size_t payloadAlignment() const noexcept { return m_alignment; }
     [[nodiscard]] std::size_t mappedBytes() const noexcept;
@@ -281,7 +307,9 @@ private:
         const SharedLayout& layout,
         std::uint32_t expectedGeneration,
         FinalReleaseAction onFinalRelease,
-        FinalReleaseAction onAfterRegionRelease);
+        FinalReleaseAction onAfterRegionRelease,
+        std::uint64_t domainId,
+        const GraphicsSharedProvenance& provenance);
 
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> bindWritableImpl(
         const std::shared_ptr<PoolState>& pool,
@@ -342,6 +370,7 @@ private:
     GraphicsAllocationRef m_retainedSource;
     std::shared_ptr<Ipc::SharedRegion> m_region;
     bool m_readOnlyView = false;
+    GraphicsSharedProvenance m_provenance;
     // Runs once from destroy(); set only on peer-side allocations, which have no arena.
     FinalReleaseAction m_finalRelease;
     std::shared_ptr<PoolState> m_pool;
@@ -366,7 +395,9 @@ public:
         const GraphicsSharedAllocation::SharedLayout& layout,
         std::uint32_t expectedGeneration,
         GraphicsSharedAllocation::FinalReleaseAction onFinalRelease = {},
-        GraphicsSharedAllocation::FinalReleaseAction onAfterRegionRelease = {});
+        GraphicsSharedAllocation::FinalReleaseAction onAfterRegionRelease = {},
+        std::uint64_t domainId = 0U,
+        const GraphicsSharedProvenance& provenance = {});
 
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> bindWritable(
         const std::shared_ptr<Ipc::SharedRegion>& mapping,

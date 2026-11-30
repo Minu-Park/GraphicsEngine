@@ -143,6 +143,8 @@ private slots:
     void duplicateRegistrationRefusedOwnerOnlyUnregisterAndColdOom();
     void rollbackUnsentShareClearsOnlyOwnInstallMarks();
     void classAboveOneGiBIsNotRefusedForSizeUnderBudget();
+    void exactGrantIsChargedOutsideAnyClassRefusedOverBudgetAndRegrantedWhenIdle();
+    void localViewIdentityIsRecognizedOnlyByTheBrokerThatCreatedIt();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -2464,6 +2466,115 @@ void GraphicsEngineSharedBrokerTests::classAboveOneGiBIsNotRefusedForSizeUnderBu
     QVERIFY(grant.hasValue());
     QVERIFY(grant.value().mappedBytes > kLargeClass);
     QVERIFY(broker.releaseLease(grant.value().leaseId, grant.value().generation, kWriterPeer, writerEpoch).hasValue());
+}
+
+void GraphicsEngineSharedBrokerTests::exactGrantIsChargedOutsideAnyClassRefusedOverBudgetAndRegrantedWhenIdle()
+{
+    GraphicsEngine engine({4096U});
+    auto host = engine.registerProducer({"exact-host", 0U, 4096U}).value();
+    auto other = engine.registerProducer({"exact-other", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    const GraphicsConnectionEpoch epoch = 9501U;
+    // A host-owned materialization peer registers with no class at all.
+    QVERIFY(broker.registerPeer(kWriterPeer, epoch, host, {}).hasValue());
+    QCOMPARE(broker.grantWriter(kWriterPeer, epoch, 1000U, 64U).error(), GraphicsLeaseError::Capacity); // no class, no slot
+    QCOMPARE(broker.grantWriterExact(kWriterPeer, epoch, 0U, 64U).error(), GraphicsLeaseError::InvalidInput);
+    QCOMPARE(broker.grantWriterExact(kWriterPeer, epoch, 1000U, 48U).error(), GraphicsLeaseError::InvalidInput);
+
+    const auto grantRes = broker.grantWriterExact(kWriterPeer, epoch, 1000U, 64U);
+    QVERIFY(grantRes.hasValue());
+    const GraphicsWriterGrant grant = grantRes.value();
+    QCOMPARE(grant.classBytes, std::size_t{1000U});
+    QCOMPARE(grant.alignment, std::size_t{64U});
+    QCOMPARE(grant.generation, std::uint32_t{1U});
+    QVERIFY(grant.needsInstall);
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Granted);
+    // No class credit is counted, but the bytes are charged to the host producer and the global budget.
+    QCOMPARE(broker.totalGrantedCredits(), std::size_t{0U});
+    QCOMPARE(broker.grantedCredits(kWriterPeer, epoch), std::size_t{0U});
+    QCOMPARE(engine.stats().writableBytes, std::size_t{1000U});
+    std::size_t hostWritable = 0U;
+    for (const GraphicsProducerStats& stats : engine.stats().producers) {
+        if (stats.name == "exact-host") hostWritable = stats.writableBytes;
+    }
+    QCOMPARE(hostWritable, std::size_t{1000U});
+
+    // The budgets alone bound it: a second exact grant beyond the producer budget is refused typed.
+    QCOMPARE(broker.grantWriterExact(kWriterPeer, epoch, 4000U, 64U).error(), GraphicsLeaseError::Capacity);
+    QCOMPARE(engine.stats().writableBytes, std::size_t{1000U});
+
+    // The writer view is writable; publishing seals it and a reader can then be shared in.
+    {
+        const auto view = broker.writableView(grant.leaseId, grant.generation, kWriterPeer, epoch);
+        QVERIFY(view.hasValue());
+        std::memset(view.value().data, 0x3C, 1000U);
+    }
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Published);
+    const GraphicsConnectionEpoch readerEpoch = 9502U;
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, readerEpoch).hasValue());
+    const auto shared = broker.share(grant.allocationId, grant.generation, kReaderPeer1, readerEpoch);
+    QVERIFY(shared.hasValue());
+    QCOMPARE(shared.value().payloadCapacity, std::size_t{1000U});
+    QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Shared); // the reader still holds it
+    QVERIFY(broker.releaseLease(shared.value().leaseId, shared.value().generation, kReaderPeer1, readerEpoch).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
+    QCOMPARE(engine.stats().idleBytes, std::size_t{1000U});
+
+    // An idle exact backing of the same size is regranted instead of allocating, as a new generation.
+    const auto regrant = broker.grantWriterExact(kWriterPeer, epoch, 1000U, 64U);
+    QVERIFY(regrant.hasValue());
+    QCOMPARE(regrant.value().allocationId, grant.allocationId);
+    QCOMPARE(regrant.value().generation, std::uint32_t{2U});
+    QVERIFY(!regrant.value().needsInstall);
+    QCOMPARE(engine.stats().writableBytes, std::size_t{1000U});
+    QCOMPARE(engine.stats().idleBytes, std::size_t{0U});
+    QVERIFY(broker.releaseLease(regrant.value().leaseId, regrant.value().generation, kWriterPeer, epoch).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
+
+    // Under budget pressure the arena evicts the idle exact backing like any idle backing.
+    const GraphicsConnectionEpoch otherEpoch = 9503U;
+    QVERIFY(broker.registerPeer(kReaderPeer2, otherEpoch, other, {{4096U, 64U, 1U}}).hasValue());
+    QVERIFY(broker.grantWriter(kReaderPeer2, otherEpoch, 4096U, 64U).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+    QCOMPARE(engine.stats().idleBytes, std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::localViewIdentityIsRecognizedOnlyByTheBrokerThatCreatedIt()
+{
+    GraphicsEngine engine({4096U});
+    auto host = engine.registerProducer({"identity-host", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    GraphicsSharedBroker otherBroker(engine);
+    const GraphicsConnectionEpoch epoch = 9601U;
+    QVERIFY(broker.registerPeer(kWriterPeer, epoch, host, {}).hasValue());
+    const GraphicsWriterGrant grant = broker.grantWriterExact(kWriterPeer, epoch, 512U, 64U).value();
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
+
+    auto view = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+    QVERIFY(view.get() != nullptr);
+    const auto identity = broker.identifyLocalView(*view.get());
+    QVERIFY(identity.has_value());
+    QCOMPARE(identity->allocationId, grant.allocationId);
+    QCOMPARE(identity->generation, grant.generation);
+    // Another broker never recognizes it, whatever the allocation ids are.
+    QVERIFY(!otherBroker.identifyLocalView(*view.get()).has_value());
+
+    // Plain storage has no identity at all: a Local heap frame is not broker-visible.
+    GraphicsFrameBuilder builder;
+    auto region = builder.reserve<std::uint8_t>(64U, 64U);
+    QVERIFY(region.hasValue());
+    const auto sealed = builder.seal(std::move(region).value());
+    builder.addImage("heap", makeMonoImageFromSpan(sealed, 64, 1));
+    const GraphicsFrame heapFrame = std::move(builder).publish().value();
+    QVERIFY(!broker.identifyLocalView(*heapFrame.images()[0].payload.pixels.allocation().get()).has_value());
+
+    // The view pins its generation: it stays recognized while the broker still records the backing there.
+    QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
+    QVERIFY(broker.identifyLocalView(*view.get()).has_value());
+    view = {};
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

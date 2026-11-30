@@ -279,7 +279,9 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnlyImpl
     const SharedLayout& layout,
     const std::uint32_t expectedGeneration,
     FinalReleaseAction onFinalRelease,
-    FinalReleaseAction onAfterRegionRelease)
+    FinalReleaseAction onAfterRegionRelease,
+    const std::uint64_t domainId,
+    const GraphicsSharedProvenance& provenance)
 {
     if (!mapping || mapping->isWritable() || mapping->constData() == nullptr || expectedGeneration == 0U
         || !layoutIsValid(layout) || static_cast<std::size_t>(mapping->size()) != layout.mappedBytes)
@@ -298,18 +300,20 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnlyImpl
         void* const mem = pool->acquireStorage();
         if (mem == nullptr) return GraphicsFrameError::Allocation;
         auto* const allocation = ::new (mem) GraphicsSharedAllocation(
-            {}, 0U, 0U, mapping, const_cast<std::byte*>(payloadConst), layout.payloadCapacity, layout.payloadOffset,
+            {}, domainId, 0U, mapping, const_cast<std::byte*>(payloadConst), layout.payloadCapacity, layout.payloadOffset,
             layout.alignment, expectedGeneration, GraphicsAllocationOrigin::Borrowed,
             GraphicsAllocationState::Published, std::thread::id{}, {}, true,
             std::move(onFinalRelease), std::move(onAfterRegionRelease), pool);
+        allocation->m_provenance = provenance;
         return GraphicsAllocationRef::adoptNew(allocation);
     }
     auto* allocation = new (std::nothrow) GraphicsSharedAllocation(
-        {}, 0U, 0U, mapping, const_cast<std::byte*>(payloadConst), layout.payloadCapacity, layout.payloadOffset,
+        {}, domainId, 0U, mapping, const_cast<std::byte*>(payloadConst), layout.payloadCapacity, layout.payloadOffset,
         layout.alignment, expectedGeneration, GraphicsAllocationOrigin::Borrowed,
         GraphicsAllocationState::Published, std::thread::id{}, {}, true,
         std::move(onFinalRelease), std::move(onAfterRegionRelease));
     if (allocation == nullptr) return GraphicsFrameError::Allocation;
+    allocation->m_provenance = provenance;
     return GraphicsAllocationRef::adoptNew(allocation);
 }
 
@@ -317,9 +321,11 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnly(
     const std::shared_ptr<Ipc::SharedRegion>& mapping,
     const SharedLayout& layout,
     const std::uint32_t expectedGeneration,
-    FinalReleaseAction onFinalRelease)
+    FinalReleaseAction onFinalRelease,
+    const std::uint64_t domainId,
+    const GraphicsSharedProvenance& provenance)
 {
-    return bindReadOnlyImpl({}, mapping, layout, expectedGeneration, std::move(onFinalRelease), {});
+    return bindReadOnlyImpl({}, mapping, layout, expectedGeneration, std::move(onFinalRelease), {}, domainId, provenance);
 }
 
 GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindWritableImpl(
@@ -664,10 +670,13 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocationPool::bindReadOnly
     const GraphicsSharedAllocation::SharedLayout& layout,
     const std::uint32_t expectedGeneration,
     GraphicsSharedAllocation::FinalReleaseAction onFinalRelease,
-    GraphicsSharedAllocation::FinalReleaseAction onAfterRegionRelease)
+    GraphicsSharedAllocation::FinalReleaseAction onAfterRegionRelease,
+    const std::uint64_t domainId,
+    const GraphicsSharedProvenance& provenance)
 {
     return GraphicsSharedAllocation::bindReadOnlyImpl(
-        m_state, mapping, layout, expectedGeneration, std::move(onFinalRelease), std::move(onAfterRegionRelease));
+        m_state, mapping, layout, expectedGeneration, std::move(onFinalRelease), std::move(onAfterRegionRelease),
+        domainId, provenance);
 }
 
 GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocationPool::bindWritable(

@@ -214,6 +214,13 @@ struct GraphicsSubmittedLease
     std::uint32_t generation = 0;
 };
 
+/** Names one backing of a broker at one generation; see GraphicsSharedBroker::identifyLocalView(). */
+struct GraphicsBrokerBackingIdentity
+{
+    GraphicsAllocationId allocationId = 0;
+    std::uint32_t generation = 0;
+};
+
 struct GraphicsWritableView
 {
     GraphicsAllocationRef backing;
@@ -402,6 +409,30 @@ public:
         GraphicsConnectionEpoch epoch);
 
     /**
+     * Grants one writer backing of exactly @p bytes and @p alignment, outside every class: a host-owned producer registered
+     * with registerPeer() (any class list, usually empty) materializes content into broker-visible storage this way. The
+     * backing is charged to the peer's producer and the global budget by the arena like any grant and refused with
+     * Capacity when either cannot hold it; an Idle backing of the same producer and exact size is regranted instead of
+     * allocating. No class slot or granted-credit count is involved, so the bound is the budgets alone, and once every
+     * holder released it the arena may evict it under budget pressure like any idle backing. The writer lease is used
+     * exactly like a class grant: writableView(), publish(), releaseLease().
+     */
+    [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> grantWriterExact(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        std::size_t bytes,
+        std::size_t alignment);
+
+    /**
+     * Identifies @p allocation as a host-local read-only view this broker created (see createLocalReaderView()) of a
+     * backing that is still Published or Shared at the view's generation. An allocation of another broker, of a peer or
+     * of any other storage has no identity here. This is how a retained frame's storage is recognized as already
+     * broker-visible, by the broker's own record and never by address.
+     */
+    [[nodiscard]] std::optional<GraphicsBrokerBackingIdentity> identifyLocalView(
+        const GraphicsAllocation& allocation) const;
+
+    /**
      * Seals the writer's backing. The writer lease stays alive as a retaining holder (a pinned backing that is
      * never regranted) until releaseLease() with the same proof ends it.
      */
@@ -560,6 +591,13 @@ public:
     void shutdown() noexcept;
 
 private:
+    [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> grantWriterImpl(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        std::size_t requestedBytes,
+        std::size_t alignment,
+        bool exact);
+
     [[nodiscard]] GraphicsBrokerResult<void> applyClassTargets(
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch,

@@ -1173,6 +1173,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         std::size_t localViewPins = 0;
         bool countsAsInFlightSlot = false;
         bool countsAsGrantedCredit = false;
+        // Granted by grantWriterExact(): outside every class, never regranted to a class grant.
+        bool exactGrant = false;
         GraphicsPeerId slotOwnerPeerId = 0;
         GraphicsConnectionEpoch slotOwnerEpoch = 0;
 
@@ -1861,7 +1863,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
 
     [[nodiscard]] GraphicsAllocationId findIdleReusableBackingLocked(
         const PeerEpochSession& session,
-        const GraphicsBackingClass& cls) const noexcept
+        const GraphicsBackingClass& cls,
+        const bool exact = false) const noexcept
     {
         const PeerEpochKey key{session.peerId, session.epoch};
         // Prefer an Idle backing already installed for this peer/epoch, then any Idle backing
@@ -1870,6 +1873,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         {
             const BackingRecord& backing = *backingPtr;
             if (backing.producerId == session.producerId
+                && backing.exactGrant == exact
                 && backing.classBytes == cls.bytes
                 && backing.classAlignment == cls.alignment
                 && backing.state == GraphicsBackingState::Idle
@@ -1883,6 +1887,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         {
             const BackingRecord& backing = *backingPtr;
             if (backing.producerId == session.producerId
+                && backing.exactGrant == exact
                 && backing.classBytes == cls.bytes
                 && backing.classAlignment == cls.alignment
                 && backing.state == GraphicsBackingState::Idle
@@ -2247,6 +2252,25 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
     const std::size_t requestedBytes,
     const std::size_t alignment)
 {
+    return grantWriterImpl(peerId, epoch, requestedBytes, alignment, false);
+}
+
+GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterExact(
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    const std::size_t bytes,
+    const std::size_t alignment)
+{
+    return grantWriterImpl(peerId, epoch, bytes, alignment, true);
+}
+
+GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    const std::size_t requestedBytes,
+    const std::size_t alignment,
+    const bool exact)
+{
     if (peerId == 0U || epoch == 0U || requestedBytes == 0U || !isPowerOfTwo(alignment))
     {
         return GraphicsLeaseError::InvalidInput;
@@ -2273,21 +2297,32 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
         if (!session.isWriter) return GraphicsLeaseError::InvalidInput;
         if (session.status != Impl::EpochStatus::Active) return GraphicsLeaseError::Disconnected;
 
-        const std::size_t classIdx = m_impl->findClassIndexLocked(session, requestedBytes, alignment);
-        if (classIdx >= session.classes.size()) return GraphicsLeaseError::Capacity;
-        Impl::ClassSlotState& clsState = session.classes[classIdx];
-        if (clsState.inFlightSlots >= clsState.spec.slotCount)
+        producerId = session.producerId;
+        GraphicsBackingClass reuseClass{requestedBytes, alignment, 0U};
+        if (exact)
         {
-            return GraphicsLeaseError::Capacity;
+            // Outside every class: no slot is reserved, the budgets alone bound it.
+            classBytes = requestedBytes;
+            classAlignment = alignment;
+        }
+        else
+        {
+            const std::size_t classIdx = m_impl->findClassIndexLocked(session, requestedBytes, alignment);
+            if (classIdx >= session.classes.size()) return GraphicsLeaseError::Capacity;
+            Impl::ClassSlotState& clsState = session.classes[classIdx];
+            if (clsState.inFlightSlots >= clsState.spec.slotCount)
+            {
+                return GraphicsLeaseError::Capacity;
+            }
+
+            // Reserve the slot before unlocking so concurrent grants cannot exceed slotCount.
+            ++clsState.inFlightSlots;
+            classBytes = clsState.spec.bytes;
+            classAlignment = clsState.spec.alignment;
+            reuseClass = clsState.spec;
         }
 
-        // Reserve the slot before unlocking so concurrent grants cannot exceed slotCount.
-        ++clsState.inFlightSlots;
-        producerId = session.producerId;
-        classBytes = clsState.spec.bytes;
-        classAlignment = clsState.spec.alignment;
-
-        regrantCandidateId = m_impl->findIdleReusableBackingLocked(session, clsState.spec);
+        regrantCandidateId = m_impl->findIdleReusableBackingLocked(session, reuseClass, exact);
         if (regrantCandidateId != 0U)
         {
             auto& candidate = *m_impl->backings.at(regrantCandidateId);
@@ -2354,7 +2389,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
             && epIt->second.status == Impl::EpochStatus::Active;
 
         auto rollbackUnusedAllocationLocked = [&](const GraphicsLeaseError reason) {
-            if (epIt != m_impl->epochs.end())
+            if (!exact && epIt != m_impl->epochs.end())
             {
                 const std::size_t idx = m_impl->findClassIndexLocked(epIt->second, classBytes, classAlignment);
                 if (idx < epIt->second.classes.size() && epIt->second.classes[idx].inFlightSlots > 0U)
@@ -2420,8 +2455,12 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
         {
             auto& allocVal = allocRes.value();
             const auto* shared = static_cast<const GraphicsSharedAllocation*>(allocVal.allocationRef.get());
-            const std::size_t idx = m_impl->findClassIndexLocked(epIt->second, classBytes, classAlignment);
-            Impl::ClassSlotState& clsState = epIt->second.classes[idx];
+            Impl::ClassSlotState* clsStatePtr = nullptr;
+            if (!exact)
+            {
+                const std::size_t idx = m_impl->findClassIndexLocked(epIt->second, classBytes, classAlignment);
+                clsStatePtr = &epIt->second.classes[idx];
+            }
 
             if (usedRegrant)
             {
@@ -2441,9 +2480,12 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
                 if (failError == GraphicsLeaseError::None)
                 {
                     const GraphicsLeaseId leaseId = m_impl->nextLeaseId++;
-                    ++clsState.heldCredits;
                     backing.creditCell = epIt->second.creditCell;
-                    m_impl->recordCreditDeltaLocked(backing.creditCell, 1);
+                    if (clsStatePtr != nullptr)
+                    {
+                        ++clsStatePtr->heldCredits;
+                        m_impl->recordCreditDeltaLocked(backing.creditCell, 1);
+                    }
                     if (!alreadyInstalled) addUniquePeerKey(backing.installedWriterPeers, key);
 
                     backing.state = GraphicsBackingState::Granted;
@@ -2453,8 +2495,9 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
                     backing.arenaPinned = true;
                     backing.arenaQuarantined = false;
                     backing.arenaRetired = false;
-                    backing.countsAsInFlightSlot = true;
-                    backing.countsAsGrantedCredit = true;
+                    backing.countsAsInFlightSlot = !exact;
+                    backing.countsAsGrantedCredit = !exact;
+                    backing.exactGrant = exact;
                     backing.slotOwnerPeerId = peerId;
                     backing.slotOwnerEpoch = epoch;
                     backing.activeWriterLeaseId = leaseId;
@@ -2503,9 +2546,12 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
                 else
                 {
                     const GraphicsLeaseId leaseId = m_impl->nextLeaseId++;
-                    ++clsState.heldCredits;
                     record->creditCell = epIt->second.creditCell;
-                    m_impl->recordCreditDeltaLocked(record->creditCell, 1);
+                    if (clsStatePtr != nullptr)
+                    {
+                        ++clsStatePtr->heldCredits;
+                        m_impl->recordCreditDeltaLocked(record->creditCell, 1);
+                    }
 
                     record->allocationId = newAllocId;
                     record->producerId = producerId;
@@ -2520,8 +2566,9 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
                     record->lastArenaSeq = allocVal.arenaSeq;
                     record->pinEpoch = 1U;
                     record->arenaPinned = true;
-                    record->countsAsInFlightSlot = true;
-                    record->countsAsGrantedCredit = true;
+                    record->countsAsInFlightSlot = !exact;
+                    record->countsAsGrantedCredit = !exact;
+                    record->exactGrant = exact;
                     record->slotOwnerPeerId = peerId;
                     record->slotOwnerEpoch = epoch;
                     record->activeWriterLeaseId = leaseId;
@@ -3204,13 +3251,20 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
         if (failError != GraphicsLeaseError::None) return failError;
     }
 
+    GraphicsSharedProvenance provenance;
+    provenance.kind = GraphicsSharedProvenance::Kind::BrokerLocalView;
+    provenance.issuerId = m_impl->brokerId;
+    provenance.allocationId = allocationId;
+    provenance.generation = expectedGeneration;
     auto viewRes = m_impl->localViewPool.bindReadOnly(
         readOnlyMap,
         GraphicsSharedAllocation::SharedLayout{mappedBytes, payloadOffset, payloadCapacity, alignment},
         expectedGeneration,
         {},
         GraphicsSharedAllocation::FinalReleaseAction{
-            m_impl, allocationId, expectedGeneration, &Impl::releaseLocalViewPinThunk});
+            m_impl, allocationId, expectedGeneration, &Impl::releaseLocalViewPinThunk},
+        0U,
+        provenance);
     if (!viewRes)
     {
         m_impl->releaseLocalViewPin(allocationId, expectedGeneration);
@@ -3218,6 +3272,30 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
     }
 
     return std::move(viewRes).value();
+}
+
+std::optional<GraphicsBrokerBackingIdentity> GraphicsSharedBroker::identifyLocalView(
+    const GraphicsAllocation& allocation) const
+{
+    const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(&allocation);
+    if (shared == nullptr || !shared->isReadOnlyView() || shared->state() != GraphicsAllocationState::Published) return std::nullopt;
+    const GraphicsSharedProvenance& provenance = shared->provenance();
+    if (provenance.kind != GraphicsSharedProvenance::Kind::BrokerLocalView || provenance.issuerId != m_impl->brokerId
+        || provenance.allocationId == 0U || provenance.generation == 0U || provenance.generation != shared->generation())
+    {
+        return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return std::nullopt;
+    const auto it = m_impl->backings.find(provenance.allocationId);
+    if (it == m_impl->backings.end()) return std::nullopt;
+    const Impl::BackingRecord& backing = *it->second;
+    if (backing.generation != provenance.generation
+        || (backing.state != GraphicsBackingState::Published && backing.state != GraphicsBackingState::Shared))
+    {
+        return std::nullopt;
+    }
+    return GraphicsBrokerBackingIdentity{provenance.allocationId, provenance.generation};
 }
 
 GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLease(
