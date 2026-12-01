@@ -2681,41 +2681,45 @@ void GraphicsEngineSharedBrokerTests::localReaderViewCarriesEngineDomainAndImpor
     }
     QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
 
-    auto view = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
-    QVERIFY(view.get() != nullptr);
-    QVERIFY(view->domainId() != 0U);
-    QCOMPARE(view->domainId(), host.context().domainId());
-
-    auto imported = GraphicsSharedAllocation::importReadOnlyBytes(view, 0U, 256U, 64U);
-    QVERIFY(imported.hasValue());
-    GraphicsFrameBuilder fb(host.context());
-    fb.addImage("local-view", makeMonoImageFromSpan(std::move(imported).value(), 256, 1));
-    auto published = std::move(fb).publish();
-    QVERIFY(published.hasValue());
-
-    GraphicsImportReport sameReport{};
-    auto same = host.importFrame(published.value(), {}, &sameReport);
-    QVERIFY(same.hasValue());
-    QCOMPARE(sameReport.sameFrame, true);
-    QCOMPARE(sameReport.reboundBackings, std::size_t{0U});
-    QCOMPARE(sameReport.materializedBackings, std::size_t{0U});
-    QCOMPARE(sameReport.copyBytes, std::size_t{0U});
-
     GraphicsEngine otherEngine({4096U});
     auto otherProducer = otherEngine.registerProducer({"foreign-domain-consumer", 0U, 4096U}).value();
-    GraphicsImportReport foreignReport{};
-    auto foreign = otherProducer.importFrame(published.value(), {}, &foreignReport);
-    QVERIFY(foreign.hasValue());
-    QCOMPARE(foreignReport.sameFrame, false);
-    QCOMPARE(foreignReport.materializedFor(GraphicsMaterializeReason::ForeignDomain), std::size_t{1U});
-    QCOMPARE(foreign.value().images()[0].payload.pixels.allocation()->domainId(), otherProducer.context().domainId());
+    GraphicsFrame foreignFrame;
+    {
+        auto view = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+        QVERIFY(view.get() != nullptr);
+        QVERIFY(view->domainId() != 0U);
+        QCOMPARE(view->domainId(), host.context().domainId());
 
-    QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
-    same = {};
-    published = {};
-    view = {};
+        auto imported = GraphicsSharedAllocation::importReadOnlyBytes(view, 0U, 256U, 64U);
+        QVERIFY(imported.hasValue());
+        GraphicsFrameBuilder fb(host.context());
+        fb.addImage("local-view", makeMonoImageFromSpan(std::move(imported).value(), 256, 1));
+        auto publishedRes = std::move(fb).publish();
+        QVERIFY(publishedRes.hasValue());
+        GraphicsFrame published = std::move(publishedRes).value();
+
+        GraphicsImportReport sameReport{};
+        auto sameRes = host.importFrame(published, {}, &sameReport);
+        QVERIFY(sameRes.hasValue());
+        GraphicsFrame same = std::move(sameRes).value();
+        QCOMPARE(sameReport.sameFrame, true);
+        QCOMPARE(sameReport.reboundBackings, std::size_t{0U});
+        QCOMPARE(sameReport.materializedBackings, std::size_t{0U});
+        QCOMPARE(sameReport.copyBytes, std::size_t{0U});
+        QVERIFY(same.isValid());
+
+        GraphicsImportReport foreignReport{};
+        auto foreignRes = otherProducer.importFrame(published, {}, &foreignReport);
+        QVERIFY(foreignRes.hasValue());
+        foreignFrame = std::move(foreignRes).value();
+        QCOMPARE(foreignReport.sameFrame, false);
+        QCOMPARE(foreignReport.materializedFor(GraphicsMaterializeReason::ForeignDomain), std::size_t{1U});
+        QCOMPARE(foreignFrame.images()[0].payload.pixels.allocation()->domainId(), otherProducer.context().domainId());
+
+        QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
+    }
     QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
-    QCOMPARE(foreign.value().images()[0].payload.pixels.data()[0], std::uint8_t{0x3C});
+    QCOMPARE(foreignFrame.images()[0].payload.pixels.data()[0], std::uint8_t{0x3C});
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)
