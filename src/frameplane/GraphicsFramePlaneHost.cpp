@@ -2763,6 +2763,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             needsMaterialization = true;
         }
+        if (ended.load(std::memory_order_acquire)) return {Status::SessionEnded, 0U};
         if (needsMaterialization && materializer == nullptr) return {Status::NeedsMaterialization, 0U};
 
         std::array<GraphicsAllocationId, kGraphicsImportMaxBackings> createdIds{};
