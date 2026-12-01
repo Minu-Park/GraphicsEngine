@@ -1,3 +1,5 @@
+#include <QEventLoop>
+#include <QTimer>
 #include <QApplication>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QSurfaceFormat>
@@ -32,6 +34,13 @@
 
 namespace
 {
+void drainTargetReceipts()
+{
+    QEventLoop loop;
+    QTimer::singleShot(500, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
 template <typename T>
 GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
@@ -1294,6 +1303,44 @@ private slots:
         }
     }
 
+    void hiddenTargetObserverDoesNotReportRender()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        VtkViewWidget widget;
+        const auto serial = widget.allocateConversionRevision();
+        widget.submitConversion(serial, 0U);
+        std::optional<State> result;
+        widget.observeTarget(serial, [&](State state) { result = state; });
+        drainTargetReceipts();
+        QVERIFY(result.has_value());
+        QCOMPARE(*result, State::SkippedHidden);
+    }
+
+    void targetObserversFollowExactConversion()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        VtkViewWidget widget;
+        widget.show();
+        QVERIFY(widget.isVisible());
+        const auto first = widget.allocateConversionRevision();
+        widget.submitConversion(first, 0U);
+        std::optional<State> firstResult;
+        widget.observeTarget(first, [&](State state) { firstResult = state; });
+        widget.setPointCloud(makePointCloud(), first);
+        const auto second = widget.allocateConversionRevision();
+        widget.submitConversion(second, 0U);
+        widget.setPointCloud(makePointCloud(), second);
+        widget.flushTargetObservations();
+        std::optional<State> secondResult;
+        widget.observeTarget(second, [&](State state) { secondResult = state; });
+        widget.cancelTargetObservations();
+        drainTargetReceipts();
+        QTRY_VERIFY(firstResult.has_value());
+        QCOMPARE(*firstResult, State::Superseded);
+        QTRY_VERIFY(secondResult.has_value());
+        QCOMPARE(*secondResult, State::Cancelled);
+    }
+
     void vtkRenderIncrementsRenderedSupersededCancelledAndResets()
     {
         auto counters = std::make_shared<graphics::PresentationPaintCounters>();
@@ -1315,10 +1362,15 @@ private slots:
 
         const std::uint64_t rev1 = widget.allocateConversionRevision();
         widget.submitConversion(rev1, slotA);
+        std::optional<graphics::SourceContributionTracker::TargetState> targetResult;
+        widget.observeTarget(rev1, [&](auto state) { targetResult = state; });
         widget.setPointCloud(makePointCloud(), rev1);
         bool done = false;
         widget.whenRendered([&]() { done = true; });
         QTRY_VERIFY(done);
+        drainTargetReceipts();
+        QTRY_VERIFY(targetResult.has_value());
+        QCOMPARE(*targetResult, graphics::SourceContributionTracker::TargetState::Rendered3D);
         QCOMPARE(counters->renderedFrames(), std::uint64_t(1U));
         QCOMPARE(counters->paintedFrames(), std::uint64_t(1U));
         QCOMPARE(snapshotA().rendered, std::uint64_t(1U));

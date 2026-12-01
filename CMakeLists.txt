@@ -693,6 +693,7 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsPresentationConfig.h
+    src/engine/GraphicsViewerTypes.h
     src/graphics/PresentationPaintCounters.h
     src/engine/presentation/PresentationScheduler.cpp
     src/engine/presentation/PresentationScheduler.h
@@ -819,6 +820,9 @@ if(NOT TARGET TIFF::TIFF)
     set(tiff-tests OFF CACHE BOOL "Build libtiff tests." FORCE)
     set(tiff-contrib OFF CACHE BOOL "Build libtiff contributed utilities." FORCE)
     set(tiff-docs OFF CACHE BOOL "Build libtiff documentation." FORCE)
+    # GraphicsEngine links only the C library (TIFF::TIFF); the C++ stream wrapper (tiffxx) is unused,
+    # and its Windows resource compile fails without the TIFFLIB_*_VERSION macros.
+    set(tiff-cxx OFF CACHE BOOL "Build the libtiff C++ stream wrapper." FORCE)
     FetchContent_Declare(libtiff
         GIT_REPOSITORY https://gitlab.com/libtiff/libtiff.git
         GIT_TAG v4.7.1

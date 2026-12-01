@@ -2,6 +2,7 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
+#include "engine/io/GraphicsSaveScratchAccounting.h"
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -52,7 +53,8 @@ namespace
 constexpr char kMagic[] = "GFRM\0";
 // Version 6 adds the direct-geometry source-grid relationship. Sample arrays
 // remain aligned for borrowed typed spans. Older versions are not read.
-constexpr quint16 kVersion = 6;
+constexpr quint16 kVersion = 7;
+constexpr quint32 kMaxSceneSources = 1024U;
 constexpr std::size_t kMaxElements = 50U * 1000U * 1000U;
 constexpr quint64 kMaxBlobBytes = 1024ULL * 1024ULL * 1024ULL;
 constexpr quint64 kMaxStringBytes = 1024ULL * 1024ULL;
@@ -1061,6 +1063,7 @@ std::optional<PointCloudData> pointCloudForExport(
         auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, resource->payload);
         if (cloud && cloud.value().isValid())
         {
+            noteGraphicsSaveScratchPointCloud(cloud.value());
             return std::move(cloud).value();
         }
     }
@@ -1096,6 +1099,7 @@ std::optional<SurfaceMeshData> surfaceForExport(
         auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, resource->payload);
         if (mesh)
         {
+            noteGraphicsSaveScratchSurface(mesh.value());
             return std::move(mesh).value();
         }
     }
@@ -1504,36 +1508,14 @@ GraphicsFileSaveResult saveSurfacePly(const SurfaceMeshData& mesh, const QString
     }
     return writePly(mesh.xyz, mesh.rgb, mesh.triangles, filePath);
 }
-GraphicsFrameFileLoadResult readGraphicsFrameImpl(
-    QIODevice& device,
+/** Reads one aligned frame record from the current stream position. */
+GraphicsFrameFileLoadResult readFrameRecord(
+    QDataStream& stream,
     GraphicsFrameContext& context,
     const bool loadedFromFile,
-    std::shared_ptr<const void> storageOwner,
-    GraphicsSceneFileIO::StorageResolver storageResolver)
+    const std::shared_ptr<const void>& storageOwner,
+    const GraphicsSceneFileIO::StorageResolver& storageResolver)
 {
-    if (!device.isReadable() || device.isSequential()
-        || device.openMode().testFlag(QIODevice::Text)
-        || ((storageOwner || storageResolver) && !qobject_cast<QBuffer*>(&device)))
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed,
-                           QStringLiteral("An open binary non-sequential readable device is required."));
-    QDataStream stream(&device);
-    stream.setVersion(QDataStream::Qt_6_4);
-    stream.setByteOrder(QDataStream::LittleEndian);
-    char magic[sizeof(kMagic) - 1U]{};
-    if (stream.readRawData(magic, static_cast<int>(sizeof(magic))) != static_cast<int>(sizeof(magic))
-        || std::equal(std::begin(magic), std::end(magic), std::begin(kMagic)) == false)
-    {
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
-                           QStringLiteral("The file is not a GraphicsFrame file."));
-    }
-    quint16 version = 0;
-    stream >> version;
-    if (stream.status() != QDataStream::Ok || version != kVersion)
-    {
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
-                           QStringLiteral("The GraphicsFrame version or flags are unsupported."));
-    }
-
     GraphicsFrameBuilder builder(context);
     if (!readFrameMetadata(stream, builder.content().metadata))
     {
@@ -1604,57 +1586,135 @@ GraphicsFrameFileLoadResult readGraphicsFrameImpl(
     result.frame = std::move(published).value();
     return result;
 }
-} // namespace
 
-namespace GraphicsSceneFileIO
+GraphicsSceneFileLoadResult sceneFailure(
+    const GraphicsSceneFileError error, const QString& diagnostic,
+    const GraphicsFrameError frameError = GraphicsFrameError::None)
 {
-GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requestedFilePath)
-{
-    GraphicsSaveProfiler::StageTimer totalStage("writer.gfd.total");
-    if (requestedFilePath.trimmed().isEmpty())
-    {
-        return failure(QStringLiteral("The destination path is empty."));
-    }
-    if (!frame.isValid())
-    {
-        return failure(QStringLiteral("The scene contains no valid data to save."));
-    }
-
-    const QString filePath = GraphicsFileIO::withDefaultExtension(requestedFilePath, QStringLiteral("gfd"));
-    QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly))
-    {
-        return failure(file.errorString());
-    }
-    GraphicsFileSaveResult result;
-    {
-        GraphicsSaveProfiler::StageTimer stage("writer.gfd.encode");
-        result = writeGraphicsFrame(frame, file);
-    }
-    if (!result.success) return result;
-    {
-        GraphicsSaveProfiler::StageTimer stage("writer.gfd.commit");
-        if (!file.commit()) return failure(file.errorString());
-    }
-    result.filePath = filePath;
-    totalStage.setBytes(QFileInfo(filePath).size());
+    GraphicsSceneFileLoadResult result;
+    result.kind = GraphicsSceneFileKind::GraphicsFrameFile;
+    result.error = error;
+    result.frameError = frameError;
+    result.diagnostic = diagnostic;
     return result;
 }
 
-GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device)
+/** Reads the whole-scene container: header, source count and one descriptor plus record per source. */
+GraphicsSceneFileLoadResult readSceneImpl(
+    QIODevice& device,
+    GraphicsFrameContext& context,
+    const bool loadedFromFile,
+    std::shared_ptr<const void> storageOwner,
+    GraphicsSceneFileIO::StorageResolver storageResolver)
 {
-    if (!device.isWritable() || device.openMode().testFlag(QIODevice::Text))
-        return failure(QStringLiteral("An open binary writable device is required."));
-    if (!frame.isValid())
-        return failure(QStringLiteral("The scene contains no valid data to save."));
+    if (!device.isReadable() || device.isSequential()
+        || device.openMode().testFlag(QIODevice::Text)
+        || ((storageOwner || storageResolver) && !qobject_cast<QBuffer*>(&device)))
+        return sceneFailure(GraphicsSceneFileError::OpenFailed,
+                            QStringLiteral("An open binary non-sequential readable device is required."));
     QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
     stream.setByteOrder(QDataStream::LittleEndian);
-    if (stream.writeRawData(kMagic, static_cast<int>(sizeof(kMagic) - 1U)) != static_cast<int>(sizeof(kMagic) - 1U))
+    char magic[sizeof(kMagic) - 1U]{};
+    if (stream.readRawData(magic, static_cast<int>(sizeof(magic))) != static_cast<int>(sizeof(magic))
+        || std::equal(std::begin(magic), std::end(magic), std::begin(kMagic)) == false)
     {
-        return failure(QStringLiteral("Could not write the GraphicsFrame header."));
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                            QStringLiteral("The file is not a GraphicsFrame file."));
     }
-    stream << kVersion;
+    quint16 version = 0;
+    stream >> version;
+    if (stream.status() != QDataStream::Ok || version != kVersion)
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                            QStringLiteral("The GraphicsFrame version or flags are unsupported."));
+    }
+    quint32 count = 0;
+    stream >> count;
+    if (stream.status() != QDataStream::Ok || count == 0U || count > kMaxSceneSources)
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                            QStringLiteral("The GraphicsFrame scene source count is invalid."));
+    }
+
+    GraphicsSceneFileLoadResult scene;
+    scene.kind = GraphicsSceneFileKind::GraphicsFrameFile;
+    scene.sources.reserve(count);
+    std::vector<std::string> seenIds;
+    seenIds.reserve(count);
+    for (quint32 index = 0; index < count; ++index)
+    {
+        GraphicsSourceDescriptor descriptor;
+        quint32 descriptorIndex = 0;
+        quint64 length = 0;
+        if (!readString(stream, descriptor.id) || !readString(stream, descriptor.displayName))
+        {
+            return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                                QStringLiteral("The GraphicsFrame source descriptor is invalid."));
+        }
+        stream >> descriptorIndex >> length;
+        const qint64 start = device.pos();
+        if (stream.status() != QDataStream::Ok || start < 0 || device.size() < start
+            || length > static_cast<quint64>(device.size() - start))
+        {
+            return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                                QStringLiteral("The GraphicsFrame source record length is invalid."));
+        }
+        descriptor.index = descriptorIndex;
+        if (std::find(seenIds.begin(), seenIds.end(), descriptor.id) != seenIds.end())
+        {
+            return sceneFailure(GraphicsSceneFileError::InvalidData,
+                                QStringLiteral("The GraphicsFrame scene repeats a source ID."));
+        }
+        seenIds.push_back(descriptor.id);
+        GraphicsFrameFileLoadResult record =
+            readFrameRecord(stream, context, loadedFromFile, storageOwner, storageResolver);
+        if (!record.succeeded())
+        {
+            GraphicsSceneFileLoadResult failed = sceneFailure(record.error, record.diagnostic, record.frameError);
+            failed.kind = record.kind;
+            return failed;
+        }
+        if (device.pos() - start != static_cast<qint64>(length))
+        {
+            return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                                QStringLiteral("The GraphicsFrame source record length does not match its content."));
+        }
+        scene.sources.push_back({descriptor, std::make_shared<const GraphicsFrame>(std::move(record.frame))});
+    }
+    return scene;
+}
+
+/** Frame-level reader: a neutral one-source caller of the same container. */
+GraphicsFrameFileLoadResult readGraphicsFrameImpl(
+    QIODevice& device,
+    GraphicsFrameContext& context,
+    const bool loadedFromFile,
+    std::shared_ptr<const void> storageOwner,
+    GraphicsSceneFileIO::StorageResolver storageResolver)
+{
+    GraphicsSceneFileLoadResult scene = readSceneImpl(
+        device, context, loadedFromFile, std::move(storageOwner), std::move(storageResolver));
+    if (!scene.succeeded())
+    {
+        return GraphicsFrameFileLoadResult::failure(
+            scene.error, scene.diagnostic, scene.kind, scene.frameError);
+    }
+    if (scene.sources.size() != 1U)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedScope,
+            QStringLiteral("The file holds several sources; open it as a scene."),
+            GraphicsSceneFileKind::GraphicsFrameFile);
+    }
+    GraphicsFrameFileLoadResult result;
+    result.kind = GraphicsSceneFileKind::GraphicsFrameFile;
+    result.frame = *scene.sources.front().root;
+    return result;
+}
+
+/** Writes one aligned frame record at the stream's absolute device offset. */
+GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame& frame)
+{
     const auto writeResources = [&stream](const auto& resources, const auto& writePayload)
     {
         if (resources.size() > kMaxResourcesPerType) return false;
@@ -1681,6 +1741,147 @@ GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice&
     GraphicsFileSaveResult result;
     result.success = true;
     return result;
+}
+
+
+/** Writes the whole-scene container after the header: count, then descriptor, length and record per source. */
+GraphicsFileSaveResult writeSceneRecords(
+    QDataStream& stream, QIODevice& device, const std::vector<GraphicsSceneFileSource>& sources)
+{
+    if (sources.empty() || sources.size() > kMaxSceneSources)
+        return failure(QStringLiteral("The scene source count is outside the supported range."));
+    std::vector<const std::string*> seenIds;
+    seenIds.reserve(sources.size());
+    for (const GraphicsSceneFileSource& source : sources)
+    {
+        if (source.root == nullptr || !source.root->isValid())
+            return failure(QStringLiteral("The scene contains no valid data to save."));
+        for (const std::string* id : seenIds)
+            if (*id == source.descriptor.id)
+                return failure(QStringLiteral("The scene repeats a source ID."));
+        seenIds.push_back(&source.descriptor.id);
+    }
+    stream << static_cast<quint32>(sources.size());
+    for (const GraphicsSceneFileSource& source : sources)
+    {
+        if (!writeString(stream, source.descriptor.id) || !writeString(stream, source.descriptor.displayName))
+            return failure(QStringLiteral("Could not write the GraphicsFrame source descriptor."));
+        stream << static_cast<quint32>(source.descriptor.index);
+        const qint64 lengthPosition = device.pos();
+        stream << static_cast<quint64>(0);
+        const qint64 start = device.pos();
+        const GraphicsFileSaveResult record = writeFrameRecord(stream, *source.root);
+        if (!record.success) return record;
+        const qint64 end = device.pos();
+        if (lengthPosition < 0 || start < 0 || end < start || !device.seek(lengthPosition))
+            return failure(QStringLiteral("Could not finalize the GraphicsFrame source record."));
+        stream << static_cast<quint64>(end - start);
+        if (stream.status() != QDataStream::Ok || !device.seek(end))
+            return failure(QStringLiteral("Could not finalize the GraphicsFrame source record."));
+    }
+    GraphicsFileSaveResult result;
+    result.success = true;
+    return result;
+}
+
+GraphicsFileSaveResult writeSceneImpl(const std::vector<GraphicsSceneFileSource>& sources, QIODevice& device)
+{
+    if (!device.isWritable() || device.isSequential() || device.openMode().testFlag(QIODevice::Text))
+        return failure(QStringLiteral("An open binary random-access writable device is required."));
+    QDataStream stream(&device);
+    stream.setVersion(QDataStream::Qt_6_4);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    if (stream.writeRawData(kMagic, static_cast<int>(sizeof(kMagic) - 1U)) != static_cast<int>(sizeof(kMagic) - 1U))
+        return failure(QStringLiteral("Could not write the GraphicsFrame header."));
+    stream << kVersion;
+    return writeSceneRecords(stream, device, sources);
+}
+
+/** Borrows one frame as an unnamed single-source scene without copying its payload. */
+std::vector<GraphicsSceneFileSource> singleSourceScene(const GraphicsFrame& frame)
+{
+    GraphicsSceneFileSource source;
+    source.root = std::shared_ptr<const GraphicsFrame>(std::shared_ptr<const GraphicsFrame>{}, &frame);
+    return {std::move(source)};
+}
+
+} // namespace
+
+namespace GraphicsSceneFileIO
+{
+GraphicsFileSaveResult saveGraphicsScene(
+    const std::vector<GraphicsSceneFileSource>& sources, const QString& requestedFilePath)
+{
+    GraphicsSaveProfiler::StageTimer totalStage("writer.gfd.total");
+    if (requestedFilePath.trimmed().isEmpty())
+    {
+        return failure(QStringLiteral("The destination path is empty."));
+    }
+
+    const QString filePath = GraphicsFileIO::withDefaultExtension(requestedFilePath, QStringLiteral("gfd"));
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        return failure(file.errorString());
+    }
+    GraphicsFileSaveResult result;
+    {
+        GraphicsSaveProfiler::StageTimer stage("writer.gfd.encode");
+        result = writeSceneImpl(sources, file);
+    }
+    if (!result.success) return result;
+    {
+        GraphicsSaveProfiler::StageTimer stage("writer.gfd.commit");
+        if (!file.commit()) return failure(file.errorString());
+    }
+    result.filePath = filePath;
+    totalStage.setBytes(QFileInfo(filePath).size());
+    return result;
+}
+
+GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requestedFilePath)
+{
+    if (!frame.isValid())
+    {
+        return failure(QStringLiteral("The scene contains no valid data to save."));
+    }
+    return saveGraphicsScene(singleSourceScene(frame), requestedFilePath);
+}
+
+GraphicsFileSaveResult writeGraphicsScene(
+    const std::vector<GraphicsSceneFileSource>& sources, QIODevice& device)
+{
+    return writeSceneImpl(sources, device);
+}
+
+GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device)
+{
+    if (!frame.isValid())
+        return failure(QStringLiteral("The scene contains no valid data to save."));
+    return writeSceneImpl(singleSourceScene(frame), device);
+}
+
+GraphicsSceneFileLoadResult readGraphicsScene(QIODevice& device, GraphicsFrameContext& context,
+                                              std::shared_ptr<const void> storageOwner,
+                                              StorageResolver storageResolver)
+{
+    return readSceneImpl(device, context, false, std::move(storageOwner), std::move(storageResolver));
+}
+
+GraphicsSceneFileLoadResult loadGraphicsScene(const QString& filePath, GraphicsFrameContext& context)
+{
+    const QFileInfo info(filePath);
+    if (!info.exists() || !info.isFile())
+    {
+        return sceneFailure(GraphicsSceneFileError::FileNotFound,
+                            QStringLiteral("The selected GraphicsFrame file does not exist."));
+    }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return sceneFailure(GraphicsSceneFileError::OpenFailed, file.errorString());
+    }
+    return readSceneImpl(file, context, true, {}, {});
 }
 
 GraphicsFileSaveResult savePly(const GraphicsFrame& frame,

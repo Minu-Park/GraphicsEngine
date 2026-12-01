@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare GraphicsEnginePerfTests JSON reports.
+"""Compare GraphicsEnginePerfTests, GraphicsEnginePresentationPerfTests and GraphicsEngineIngressPerfTests JSON reports.
 
 Pass at least three reports per side, each from a separate process
 invocation; process-to-process variance dominates on desktop CPUs, so a
@@ -20,6 +20,13 @@ The per-stage metric pools every run from every report on one side.
 - noise: the centers differ beyond the threshold, but the ranges overlap.
 - HASH: output hashes differ. This fails unless --allow-hash-change is given.
 
+Report shapes: the perf and presentation tools write a "stages" array whose entries carry per-run
+percentiles ("allocationsPerIteration", "maxMs" and "outputHash" are optional). The ingress tool writes
+one record per process; each source's "submit" and "enqueueToApplied" distributions and the
+"heartbeatInterval" distribution are compared as one run per report under "ingress.normal" or
+"ingress.mixed" (from "meta.mixed"), and its counts, seed/recovery times and statistics are printed
+unjudged. A report with a non-empty "errors" array only draws a warning.
+
 Exit status: 1 for a REGRESSION or a disallowed HASH, 2 for usage errors, 0 otherwise.
 """
 
@@ -29,9 +36,31 @@ import statistics
 import sys
 
 METRIC_FIELDS = {"p95": "p95Ms", "p99": "p99Ms", "max": "maxMs"}
-META_FIELDS = ("os", "cpuArchitecture", "buildType", "qpaPlatform", "ompMaxThreads")
+META_FIELDS = ("os", "cpuArchitecture", "buildType", "qpaPlatform", "ompMaxThreads", "openmpThreads")
 PLATFORM_FIELDS = ("compiler", "openmpLibrary", "openmpSpec", "cpuModel", "coreClasses",
                    "threadQos", "acPower", "openmpEnvironment")
+
+
+def ingress_stages(report):
+    """Maps one ingress report to comparable one-run stages; counts are returned separately."""
+    label = "mixed" if report.get("meta", {}).get("mixed") else "normal"
+    workload = f"ingress.{label}"
+    stages = []
+    counts = {}
+    for source in report.get("sources", []):
+        kind = source.get("kind", "source")
+        for name in ("submit", "enqueueToApplied"):
+            distribution = source.get(name)
+            if distribution and distribution.get("samples"):
+                stages.append({"workload": workload, "stage": f"{kind}.{name}", "runs": [distribution]})
+        counts[kind] = {k: source[k] for k in ("admitted", "rejected", "applied") if k in source}
+    heartbeat = report.get("heartbeatInterval")
+    if heartbeat and heartbeat.get("samples"):
+        stages.append({"workload": workload, "stage": "heartbeatInterval", "runs": [heartbeat]})
+    unjudged = {k: report[k] for k in ("seedNormalPresentMs", "seedLargePresentMs", "normalRecoveryPresentMs", "stats")
+                if k in report}
+    unjudged["sources"] = counts
+    return workload, stages, unjudged
 
 
 def load(paths, field):
@@ -42,7 +71,13 @@ def load(paths, field):
         with open(path, encoding="utf-8") as handle:
             report = json.load(handle)
         metas.append(report.get("meta", {}))
-        for stage in report.get("stages", []):
+        if report.get("errors"):
+            print(f"warning: {path} reports errors: {report['errors']}")
+        stages = report.get("stages", [])
+        if "stages" not in report and "sources" in report:
+            workload, stages, unjudged = ingress_stages(report)
+            rates.append((path, workload, unjudged))
+        for stage in stages:
             key = f"{stage['workload']}/{stage['stage']}"
             runs = stage.get("runs")
             if not runs:
@@ -55,7 +90,8 @@ def load(paths, field):
                     entry["values"].append(run[field])
                 else:
                     entry["missing"] += 1
-            entry["allocs"].extend(run["allocationsPerIteration"] for run in runs)
+            entry["allocs"].extend(run["allocationsPerIteration"] for run in runs
+                                   if "allocationsPerIteration" in run)
             entry["hashes"].add(stage.get("outputHash", "0" * 16))
     return metas, pooled, rates
 
@@ -125,7 +161,8 @@ def main():
         if len(hashes) > 1:
             verdicts.append("HASH")
             failed = failed or not args.allow_hash_change
-        allocs = f"{statistics.median(b['allocs']):.0f}->{statistics.median(c['allocs']):.0f}"
+        allocs = (f"{statistics.median(b['allocs']):.0f}->{statistics.median(c['allocs']):.0f}"
+                  if b["allocs"] and c["allocs"] else "-")
         print(f"{key:62} {bc:9.3f} {cc:9.3f} {delta:7.1f}% {allocs:>12}  {' '.join(verdicts)}")
 
     for label, rates in (("baseline", base_rates), ("candidate", cand_rates)):

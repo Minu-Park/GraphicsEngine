@@ -76,9 +76,18 @@ bool waitFor(const std::function<bool()>& done, int timeoutMs = 15000)
 bool present(GraphicsViewer& engine, const GraphicsFrame& frame, double& milliseconds)
 {
     QElapsedTimer timer; timer.start();
-    if (!engine.setFrame(frame).admitted()) return false;
     auto complete = std::make_shared<bool>(false);
-    engine.whenPresentationFinished([complete] { *complete = true; });
+    GraphicsSubmitOptions options;
+    // Wait for the exact committed resource to be painted, or for the ticket to end without a paint.
+    options.onOutcome = [&engine, complete](const GraphicsFrameEvent& event) {
+        if (event.outcome != GraphicsFrameOutcome::Applied || !event.committed || !event.root
+            || event.root->images().empty()) { *complete = true; return; }
+        const GraphicsResourceKey key{event.committed->source, event.root->images().front().descriptor.id};
+        const auto target = engine.presentationTarget(*event.committed, key);
+        if (!target || !engine.observePresentation(*event.committed, *target,
+                [complete](GraphicsRenderResult) { *complete = true; })) *complete = true;
+    };
+    if (!engine.setFrame(frame, std::move(options)).admitted()) return false;
     if (!waitFor([&] { return *complete; })) return false;
     milliseconds = timer.nsecsElapsed() / 1e6;
     return true;
@@ -94,10 +103,8 @@ int main(int argc, char** argv)
     parser.addOption({"mixed", "Interleave a real 2 GiB + 64 KiB Mono8 frame at 1 Hz."});
     parser.addOption({"seconds", "Measured continuous input duration.", "n", "8"});
     parser.addOption({"warmup", "Continuous input warmup duration.", "n", "2"});
-    parser.addOption({"ceiling-gib", "Explicit ceiling; zero means Unlimited.", "n", "0"});
     parser.process(app);
     const int seconds = parser.value("seconds").toInt(), warmup = parser.value("warmup").toInt();
-    const auto ceiling = parser.value("ceiling-gib").toULongLong() << 30;
     const bool mixed = parser.isSet("mixed");
     if (seconds < 1 || warmup < 0 || QGuiApplication::platformName() == "offscreen"
         || QGuiApplication::platformName() == "minimal") return 2;
@@ -107,7 +114,6 @@ int main(int argc, char** argv)
     GraphicsViewer engine(GraphicsFrameContext::local()); engine.setWindowFlag(Qt::WindowStaysOnTopHint);
     engine.resize(1280, 800); engine.show(); engine.raise(); engine.activateWindow();
     auto options = engine.displayOptions();
-    options.presentation.hardFrameCeiling = ceiling;
     options.presentation.maxPendingBytes = 64ull << 20;
     if (!options.presentation.isValid()) return 2;
     engine.setDisplayOptions(options);
@@ -150,8 +156,9 @@ int main(int argc, char** argv)
         while (!stop.load()) {
             const auto submitted = epoch.nsecsElapsed();
             GraphicsSubmitOptions submit;
-            submit.frameSequence = ++sequence;
-            submit.onApplied = [&, kind, submitted] {
+            (void)++sequence;
+            submit.onOutcome = [&, kind, submitted](const GraphicsFrameEvent& event) {
+                if (event.outcome != GraphicsFrameOutcome::Applied) return;
                 if (submitted >= warmupNs) {
                     ++observations.appliedCount[kind];
                     observations.applied[kind].push_back((epoch.nsecsElapsed() - submitted) / 1e6);
@@ -177,9 +184,8 @@ int main(int argc, char** argv)
     if (largeProducer.joinable()) largeProducer.join();
     heartbeat.stop();
     if (!waitFor([&] { return engine.presentationStats().queueDepth == 0; })) errors.append("Ingress did not drain");
-    auto complete = std::make_shared<bool>(false);
-    engine.whenPresentationFinished([complete] { *complete = true; });
-    if (!waitFor([&] { return *complete; })) errors.append("Presentation did not settle");
+    double settleMs = 0;
+    if (!present(engine, normal, settleMs)) errors.append("Presentation did not settle");
     if (unexposedTicks) errors.append("Native measurement window was occluded");
     const auto stats = engine.presentationStats();
     const auto terminal = stats.presented + stats.skipped + stats.coalesced + stats.staleDiscarded
@@ -192,7 +198,8 @@ int main(int argc, char** argv)
     if (mixed && (!observations.admitted[1] || !observations.appliedCount[1])) errors.append("Large input made no progress");
     double recoveryMs = 0;
     if (!present(engine, normal, recoveryMs)
-        || engine.currentFrame().images().front().payload.pixels.allocation()
+        || !engine.activeSourceSnapshot().has_value()
+        || engine.activeSourceSnapshot()->root->images().front().payload.pixels.allocation()
                != normal.images().front().payload.pixels.allocation())
         errors.append("Normal source did not recover exactly");
     QJsonArray sources;
@@ -205,7 +212,7 @@ int main(int argc, char** argv)
             {"buildType", GRAPHICSENGINE_PERF_BUILD_TYPE}, {"os", QSysInfo::prettyProductName()},
             {"qpaPlatform", QGuiApplication::platformName()}, {"openmpThreads", omp_get_max_threads()},
             {"dpr", engine.devicePixelRatioF()}, {"mixed", mixed}, {"seconds", seconds}, {"warmupSeconds", warmup},
-            {"ceilingBytes", double(ceiling)}, {"pendingCapBytes", double(options.presentation.maxPendingBytes)},
+            {"pendingCapBytes", double(options.presentation.maxPendingBytes)},
             {"normalBytes", double(normal.images().front().payload.pixels.size())}, {"largeBytes", double(largeBytes)},
             {"largeNativeRasterAliasesSource", largeRasterValid}, {"unexposedHeartbeatTicks", double(unexposedTicks)}}},
         {"heartbeatInterval", distribution(observations.heartbeat)},

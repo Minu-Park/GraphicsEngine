@@ -123,8 +123,8 @@ Build `GraphicsEngineLiveHarness` in a Release tree before judging frame rate or
 ### Live measurement scenario
 
 Use **Measurement stream** in GraphicsEngineLiveHarness. It feeds the existing
-engine a native 640x360 Mono8 stream from the harness worker through Strict
-presentation admission. Draw ROIs and request Histogram, Projection, or Measure
+engine a native 640x360 Mono8 stream from the harness worker through `setFrame()`,
+paced on the exact presentation-target observation of each frame. Draw ROIs and request Histogram, Projection, or Measure
 through the normal image context menu. The engine's own ROI controller and
 embedded AnalysisPanelManager create and own the geometry and result views.
 There is no second window, engine, ROI implementation, or result-tab container.
@@ -138,25 +138,25 @@ source kind, range channel, field identity, and native ROI geometry. Static
 views keep their displayed data. The immutable analysis result history remains
 unchanged; live previews do not append one result per frame. This updates the
 presentation cadence while preserving the selected admission semantics: LatestOnly
-coalesces pending inputs; Strict/Ordered retain frames and slow the producer. The
+coalesces pending inputs; Ordered retains frames and slows the producer. The
 optional `setLiveAnalysisMaxHz()` cap defaults to 0 (adaptive only).
 
 `GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame` exercises
 monitor cap ON/OFF, three Live bindings plus a Static output, a nominal 1 kHz
 synthetic stream, calculation bounds, trailing final values, immutable history,
 pending cancellation and a 5 ms GUI heartbeat. All committed Live plots are
-checked against the committed frame in the onApplied callback.
+checked against the committed frame in the terminal `Applied` event.
 `liveAdaptivePresentationKeepsUiResponsive` exercises a 4096x4096 Mono8 Histogram
 and Measure, GUI events during worker calculation, increasing/decreasing UI slack,
 and a same-process synchronous calculation baseline.
-`livePresentationCancellationAndStrictCompletion` checks the old paired display
-while calculation is queued, Strict completion after commit/paint/slack, and clear
+`livePresentationCancellationAndExactCompletion` checks the old paired display
+while calculation is queued, the exact-target completion after commit/paint/slack, and clear
 while a calculation is in flight. `livePresentationKeepsNamedSourcesIndependent`
 checks per-source latest slots, source arrival order and exact source-local values.
 It also checks fair resumes when Ordered and LatestOnly sources are mixed.
-`guiOrderedWaitsForStrictPaint` covers queued and already-running Strict frames
-with Live OFF/ON, checks their frame identity at paint completion, and rejects a
-second GUI Ordered admission while the single pending slot is occupied.
+The exact-target pacing tests cover queued and already-running frames with Live
+OFF/ON, check frame identity at paint completion, and reject a second GUI Ordered
+admission while the single pending slot is occupied.
 `deferredGuiOrderedCancelsSafely` covers clear, source re-registration, shutdown
 and destruction while that GUI successor is deferred, including resume after clear.
 The invalid-range Histogram regression also exercises the worker path. These
@@ -211,7 +211,7 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 | W3 image (3840×2160) | Mono8, Mono12Packed, RGB24, YCbCr422, BayerRG12, RGB48 at Fit, 100%, and 200% until presented; full-frame display transforms at 100% (Mono16 window, RGB24 and BGR24 red-only) |
 | W4 concurrent | BayerRG12 200% tiles while background threads build 12 MP clouds and Range2D images |
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
-| W6 source cache | Three registered 2 MP sources: image-only preview and mixed image/range replacement on the GUI thread; input allocation and deferred paint excluded |
+| W6 source cache | Three registered 2 MP sources: named single-image sources and mixed image/range replacement through `setFrame` with source bindings on the GUI thread; input allocation and deferred paint excluded |
 | W8 image (127 MP) | 13376×9528 BayerRG8 at Fit (1280×720, 1920×1080, 3840×2160, 7680×4320) and 100% native tiles (1280×720, 3840×2160); Mono8 Fit control at 3840×2160 |
 | W9 save stages | `GraphicsEngine::saveCurrentData()` and `GraphicsEngine::saveCurrentImage()` request/coordinator-worker stages on PNG/TIFF/GFD paths for 640×480, 4096×4096, 127 MP BayerRG8, Mono16, Range2D and wide scalar inputs; stage timings, GUI heartbeat, peak RSS, Unicode and overwrite destinations, and a synthetic live-frame pump during the 127 MP save |
 
@@ -315,7 +315,7 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 - Avoid an unconditional full-frame copy or scan on the GUI thread.
 - Range-derived Surface and PointCloud share one worker. Cover exact topology,
   independent auxiliary masks, immutable shared topology, superseded results,
-  cross-mode cancellation, clear/destruction and Strict completion. Keep direct
+  cross-mode cancellation, clear/destruction and exact-target completion. Keep direct
   Surface setters on the same CPU builder and preserve stable backing storage.
   Native measurements must include changing occupancy as well as stable grids;
   report overlap memory from the old visible and new prepared geometry.
@@ -334,9 +334,9 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 
 ### Live Presentation
 
-- `Ordered` preserves admitted frames with one pending slot and backpressure.
+- `Ordered` preserves admitted frames in a bounded FIFO (`maxPendingFrames`, four by default) with backpressure on workers; a conditional request, a document transaction (file Open, range projection) and a request on an active stepped route (`setSteppedRoute()`) always take the Ordered lane, whatever the configured policy.
 - `LatestOnly` coalesces pending input and is valid only when newest-frame latency is the explicit policy.
-- `Strict` waits for paint/render completion for non-GUI callers. A GUI-thread call applies directly and returns without waiting on its own event loop; use `whenPresentationFinished()` when an explicit GUI-thread completion callback is required.
+- There is no producer policy argument and no wait-for-paint call. A producer observes the tagged terminal event of its ticket and, when it needs an exact paint or render, `presentationTarget()` followed by `observePresentation()` on the GUI thread.
 - Destruction releases and waits for worker ingress calls already in flight. Call `beginPresentationShutdown()` earlier when an owner must stop admission before its own teardown, and stop using the engine pointer before destruction completes.
 - Every admitted input must end in exactly one `GraphicsPresentationStats` outcome; add a counter test for any new drop or skip path.
 
@@ -377,22 +377,19 @@ The unified ingress regressions are `setFrameUsesConfiguredPolicy`,
 `setFrameWorkerOrderedTicketWait`,
 `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `guiSetFrameNeverBlocks`,
 `guiSetFrameRejectedWhilePausedFull`, `guiSetFrameAppliesPastWaitingWorkerTicket`,
-`guiSetFrameWaitsBehindQueuedStrict`, `guiSetFrameWaitsBehindNonHeadStrict`,
-`workerSetFrameIsNotStrict`,
 `setFrameCallFormsCompile`, `guiSetFrameCountsInStats`,
 `displayOptionsCarryPresentationConfig`, `invalidPresentationConfigKeepsPrevious`,
 `configStateReadbackAnyThread` and `hiddenViewAdmitsAndSkips`.
 `GraphicsEnginePresentationSchedulerTests` adds `guiSnapshotDrainIsBounded`,
 `guiNeverJumpsQueuedWorkerItems`, `configuredGuiSyncRejectsOnlyAboveCeiling`,
-`configuredGuiDrainsPastWaitingTicket`, `configuredGuiWaitsBehindStrictFence` and
-`guiOrderedDefersBehindNonHeadStrict` and `fencedGuiOrderedRejectsBehindWaitingTicket`
-for the synchronous GUI snapshot and its Strict fence.
+`configuredGuiDrainsPastWaitingTicket` and `fencedGuiOrderedRejectsBehindWaitingTicket`
+for the synchronous GUI snapshot and the waiting-ticket fence.
 `GraphicsEngineSurfaceRenderPathTests::twelveMegapixelStableTopologyReusesOwnedArrays`
 checks full 4000 x 3000 coverage, stable point/cell storage addresses, unchanged
 VTK payload memory and updated coordinates. It is a storage regression, not a
 process-RSS or GPU-throughput benchmark.
 
-`GraphicsEnginePlotViewWidgetTests::histogramXAxisHoverPaintsPanelAndLeavesOtherPlotsUnchanged`
+`GraphicsEnginePlotViewWidgetTests::histogramXAxisHoverColorsTextAndLeavesOtherPlotsUnchanged`
 checks the rendered hover panel, cursor, bin popup, leave/reset, and non-Histogram
 behavior. Set `GRAPHICSENGINE_TEST_CAPTURE_DIR` to retain native widget captures
 from this test and `modeChromeReflectsScalarCapabilityAndClearsStaleChoices`.
@@ -438,11 +435,26 @@ is added, and no blanket one-percent gate is imposed.
 
 ### P6 same-machine baseline manifest
 
-Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Record the commit, machine, Qt and VTK versions, display visibility and environment with every report. Run the ingress normal, mixed and ceiling commands and the presentation offscreen and native commands below in three independent sequential processes per condition. Use the same inputs, warmup and platform for both revisions; retain the JSON and external peak RSS. The ingress apply hook is not a paint measurement, and Grid paints can exceed submitted frames. Record unavailable per-source paint and device workload metrics as missing rather than inferring them from applied counts. Device and Script workloads require their own consumer harness and hardware.
+Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Record the commit, machine, Qt and VTK versions, display visibility and environment with every report. Run the ingress normal and mixed commands and the presentation offscreen and native commands below in three independent sequential processes per condition. Use the same inputs, warmup and platform for both revisions; retain the JSON and external peak RSS. The ingress apply hook is not a paint measurement, and Grid paints can exceed submitted frames. Record unavailable per-source paint and device workload metrics as missing rather than inferring them from applied counts. Device and Script workloads require their own consumer harness and hardware.
+
+Run 2 compares the candidate against `c3d3c54` (the matched Run 1 baseline) and, for the integration comparison, against `83e4b7f`, with one reading per condition from three separate processes. The compared metrics are applied and rendered frames per second (accepted, applied and rendered kept separate), p50, p95 and p99 apply and paint latency, GUI heartbeat p95 and maximum, retained, pending and peak pending bytes, C++ allocation counts, process peak RSS, drop reasons, per-source order and fairness, and output hashes. The commands are:
+
+```text
+GraphicsEngineIngressPerfTests --seconds 8 --warmup 2 --out ingress-normal-N.json
+GraphicsEngineIngressPerfTests --mixed --seconds 8 --warmup 2 --out ingress-mixed-N.json
+GraphicsEnginePresentationPerfTests --out presentation-offscreen-N.json
+GraphicsEnginePresentationPerfTests --native --out presentation-native-N.json
+GraphicsEnginePerfTests --filter W5 --out perf-w5-N.json
+GraphicsEnginePerfTests --filter W6 --out perf-w6-N.json
+GraphicsEnginePerfTests --filter W7.sceneMemory --scene-diagnostics on --out perf-w7-on-N.json
+GraphicsEnginePerfTests --filter W9.save --out perf-w9-N.json
+```
+
+Run the ingress commands on a native Qt platform and the presentation offscreen and `--native` commands as described below, for N = 1 to 3 per revision on the same machine. Compare the pooled JSON with `compare_perf.py` (regression above 5 percent with every candidate run slower, improvement from 10 percent, any unintended output-hash change fails). The per-frame ceiling row of the earlier plan does not exist: there is no per-frame ceiling, and `GraphicsEngineIngressPerfTests` has no ceiling option. A one-, two- and four-source supplement with a hot and a cold source is not provided by the current tools and is recorded as missing until a tool provides it.
 
 ### Viewer entry-point characterization
 
-The following tests characterize the current surface before the single-ingress cut. Names without a suite prefix are `GraphicsEngineFrameRoutingTests`; these tests do not assert the future API shape. Native exact-revision render completion remains unpinned by the offscreen suite.
+The following tests pin the entry points of the single-ingress viewer: `setFrame` with a source binding is the only frame-data ingress and Open, projection, clear, Save and observation go through the entry points below. Names without a suite prefix are `GraphicsEngineFrameRoutingTests`. Native exact-revision render completion remains unpinned by the offscreen suite and needs a real Qt/VTK viewport on Windows and macOS.
 
 Per-source observations use producer identities, not resource or page ids. A revision replaced before paint contributes superseded rather than painted. Observations do not extend the ingress conservation identity; multiple drawing surfaces may count one source separately. Global cancelled and staleDiscarded remain ingress outcomes, while the per-source observations below also cover conversion and pending paint outcomes. Snapshots are independently loaded relaxed atomics, not an atomic cross-counter snapshot.
 
@@ -460,29 +472,31 @@ Per-source observations use producer identities, not resource or page ids. A rev
 | Per-source cancelled | Submissions or queued/in-flight conversions dropped by clear, re-registration or shutdown; pending paint contributions cleared also count. | `hiddenSkipCancelStaleAndResetObservationCounters` and `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` pin clear; other paths unpinned. |
 | Per-source staleDiscarded | Submissions or conversions discarded due to stale route, revision, mode, viewport or display options. | `hiddenSkipCancelStaleAndResetObservationCounters` pins route; other paths unpinned. |
 
-`warmedContributionPathDoesNotAllocate` counts C++ allocations in the warmed contribution tracker submit, install and paint-completion sequence for 12 registered sources; it does not measure Qt painting, conversion or allocations inside shared libraries. `unboundedObservationSlotsNeverCapOrMove` checks stable source slots through 320 registrations. `resetPresentationStats` resets the observation counters and preserves slot identity; `hiddenSkipCancelStaleAndResetObservationCounters` checks the zero values.
+`warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent` compares the C++ allocations of repeated warmed GUI admit-and-apply cycles through the scheduler (implicit source, bound source, and a pointer-sized terminal observer must allocate the same); `targetReceiptEnqueueDoesNotAllocate` pins the receipt enqueue. `warmedContributionPathDoesNotAllocate` counts C++ allocations in the warmed contribution tracker submit, install and paint-completion sequence for 12 registered sources; it does not measure Qt painting, conversion or allocations inside shared libraries. `unboundedObservationSlotsNeverCapOrMove` checks stable source slots through 320 registrations. `resetPresentationStats` resets the observation counters and preserves slot identity; `hiddenSkipCancelStaleAndResetObservationCounters` checks the zero values.
 
 | Current public entry point | Characterization evidence |
 |---|---|
 | Constructor and context | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange`, `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown` |
 | Producer admission, inspection and viewer registration | `GraphicsEngineBackendTests::eachTypedError`, `sharedAllocationLifecycleAndReadOnlyViews`, `sharedFramesAcrossTwoViewers` |
 | `setFrame` | `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `setFrameUsesConfiguredPolicy`, `hiddenViewAdmitsAndSkips` |
-| `setSourceFrame` | `presentsMixedSourceFrames` |
-| `setPreviewSourceFrame` | `buildsThreeIndependentPreviewSources` |
-| `submitPresentation` | `guiOrderedSubmissionKeepsFifoOrder`, `coalescesLatestFramesPerSource`, `strictHiddenCompletesTrue` |
-| `loadFile` and Open | `fileLoadBypassesIngressAccounting`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
+| `setFrame` with a source binding | `presentsMixedSourceFrames`, `clearBarrierCancelsClaimedOldWorkOnly`, `terminalHandlerCanDestroyViewer`, `GraphicsEnginePresentationSchedulerTests::warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent` |
+| Named single-image sources | `buildsThreeIndependentPreviewSources` |
+| Ordered and LatestOnly admission | `guiOrderedSubmissionKeepsFifoOrder`, `coalescesLatestFramesPerSource` |
+| `loadFile` and Open | `fileLoadUsesIngressAccounting`, `failedFileOpenPreservesCommittedScene`, `overlappingOpenAndClearFenceOldDecode`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
 | `projectRange` | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange` |
 | `setSources` and `sources` | `validatesExplicitSourceRegistry`, `sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity` |
 | Active resource, 2D source and source layout | `publicPageStateAndCommandsFollowModeFilter`, `activeResourcesAliasCurrentFrame` |
-| `clearData` and `enqueuePresentationClear` | `clearRemovesActiveResourceIdentity`, `presentationStatsAccountForEveryOutcome` |
-| Shutdown and destruction | `shutdownCancelsQueuedStrict`, `destroyingEngineReleasesBlockedProducers` |
+| `clearData` | `clearRemovesActiveResourceIdentity`, `presentationStatsAccountForEveryOutcome` |
+| Shutdown and destruction | `destroyingEngineReleasesBlockedProducers`, `orderedShutdownDeliversTypedCancelledTerminal`, `shutdownWakesAllWaiters` |
 | Statistics, configuration and display options | `presentationStatsAccountForEveryOutcome`, `paintedFramesCountOncePerPresentedRevision`, `configStateReadbackAnyThread`, `displayOptionsCarryPresentationConfig` |
-| `whenPresentationFinished` | `guiOrderedWaitsForStrictPaint`; exact originating revision across renderer switches is not pinned because it requires a native GL context |
+| `presentationTarget` and `observePresentation` | `exactImageTargetCompletesOnlyItsSerial`, `pageTargetTracksItsOwnSource`, `renderObserverNeverCompletesFromDifferentTarget`, `GraphicsEnginePresentationSchedulerTests::targetReceiptEnqueueDoesNotAllocate`; the originating revision across renderer switches is not pinned because it requires a native GL context |
 | Frame and source readbacks | `sharedCurrentFrameSurvivesReplacementAndDestruction`, `sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity` |
 | Primary, file and projection notifications | `primaryChangesForNamedSourceAndSelection`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
 | Viewport, display, camera and selection controls | `viewportOnlyHidesChromeWhileEngineHidden`, `publicPageStateAndCommandsFollowModeFilter`, `sourceGridTransformCoversUniformExplicitAndDegenerateGrids` |
 | Analysis and Live controls | `analysisResultRetainsSnapshotAfterReplacementAndClear`, `livePresentationCallbackRunsOnceAfterPairedCommit` |
-| Save and export | `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown`, `activeSaveKeepsRequestedFrameAcrossSceneChanges`, `saveDispatchesToWorkerAndRejectsConcurrentRequest` |
+| Save and export | `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown`, `activeSaveKeepsRequestedFrameAcrossSceneChanges`, `saveDispatchesToWorkerAndIgnoresConcurrentRequest`, `singleResourceSavePinsSelectionAtClick`, `dataSaveDoesNotCaptureViewport`, `GraphicsEngineSaveFormatPlanTests::gfdSaveWritesEverySourceOfTheScene` |
+| GFD scene file | `GraphicsEngineSceneFileLoaderTests::multiSourceGfdRoundTripsOriginalIdentities`, `previousGfdSchemaVersionIsRefusedWithReason` |
+| Status bar mode widgets | `modeChromeReflectsScalarCapabilityAndClearsStaleChoices`, `GraphicsEngineChromeStatusTests::modeWidgetVisibilityIgnoresUpdateOrder` |
 
 ### Continuous native ingress comparison
 
@@ -497,15 +511,13 @@ aliasing source storage. A final normal frame must recover through presentation.
 ```text
 GraphicsEngineIngressPerfTests --seconds 8 --warmup 2 --out normal-1.json
 GraphicsEngineIngressPerfTests --mixed --seconds 8 --warmup 2 --out mixed-1.json
-GraphicsEngineIngressPerfTests --ceiling-gib 2 --out explicit-normal-1.json
 ```
 
 Collect at least three independent processes per condition/revision, sequentially
-without concurrent builds or workloads, and external peak RSS. `--ceiling-gib 0`
-is Unlimited; an explicit 4 GiB ceiling can control mixed-input comparisons.
-Apply latency ends at the GUI payload hook, not a per-frame paint/swap. The
+without concurrent builds or workloads, and external peak RSS.
+Apply latency ends at the `Applied` terminal event of the frame's ticket, not a per-frame paint/swap. The
 5 ms precise heartbeat measures GUI event-dispatch intervals, including stalls.
-Only seed, drain and recovery use a presentation-completion boundary; LatestOnly
+Only seed, drain and recovery wait for the exact target receipt (`presentationTarget()` and `observePresentation()`); LatestOnly
 may replace a large frame before it paints. Check normal/large progress, exact
 terminal accounting, zero pending bytes after drain and one pending source slot.
 The pending peak may be one exclusive large frame; retained producer fixtures

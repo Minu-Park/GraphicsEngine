@@ -7,6 +7,7 @@
 
 #include "engine/GraphicsFrame.h"
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/GraphicsViewerTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
 
 #include <QImage>
@@ -22,8 +23,7 @@ enum class GraphicsSaveImageKind
     None,
     NativeImage,
     QImageSource,
-    RangeFrameSource,
-    CapturedImage
+    RangeFrameSource
 };
 
 /**
@@ -46,7 +46,7 @@ struct GraphicsSaveImageSource
     [[nodiscard]] bool isWideScalar() const noexcept;
     [[nodiscard]] bool isGrayscale() const;
     [[nodiscard]] QSize size() const;
-    /** Renders the full-resolution export image; CapturedImage returns its pixels unchanged. */
+    /** Renders the full-resolution export image. */
     [[nodiscard]] QImage render() const;
 };
 
@@ -73,10 +73,13 @@ struct GraphicsSaveSelection
 struct GraphicsSaveSnapshot
 {
     std::shared_ptr<const GraphicsFrame> frame;
+    /** Every populated source root in descriptor order, captured at click time for whole-scene GFD. */
+    GraphicsSceneSnapshot scene;
     GraphicsSaveSelection selected;
     GraphicsSaveImageSource image;
 
     [[nodiscard]] bool hasFrame() const noexcept;
+    [[nodiscard]] bool hasScene() const noexcept { return !scene.sources.empty(); }
     [[nodiscard]] bool hasFrameOverrides() const;
     /** Returns the complete frame with active payload/view overrides, sharing immutable samples without copying. */
     [[nodiscard]] GraphicsFrame materializeFrame() const;

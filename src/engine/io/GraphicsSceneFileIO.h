@@ -12,6 +12,7 @@
 #include <QString>
 #include <memory>
 #include <functional>
+#include <vector>
 
 class QIODevice;
 
@@ -46,7 +47,7 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
  * that owner: aligned image storage aliases encoded pixels without copying, and
  * aligned range, point-cloud and surface sample arrays alias their encoded spans
  * without allocating. A sample array whose encoded address is not aligned to
- * alignof(T) fails the read; the version 5 writer guarantees alignment. The
+ * alignof(T) fails the read; the version 7 writer guarantees alignment. The
  * caller must not recycle or modify published bytes while views are retained.
  * storageResolver may replace an encoded image span or sample-array span with
  * independently owned storage covering the declared byte count; it also
@@ -59,8 +60,38 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
     std::shared_ptr<const void> storageOwner = {},
     StorageResolver storageResolver = {});
 
-/** Writes the GraphicsFrame components to a .gfd file. Display mode is not stored. */
+/** Writes the GraphicsFrame components to a .gfd file as a one-source scene. Display mode is not stored. */
 [[nodiscard]] GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& filePath);
+
+/**
+ * Writes a whole scene (every source, in order, with its descriptor and its own
+ * GraphicsFrame record) at the current position of an open binary, random-access
+ * device. Source IDs must be unique; at most 1024 sources are stored. Payload
+ * alignment is relative to the device start. The caller owns flushing and publication.
+ */
+[[nodiscard]] GraphicsFileSaveResult writeGraphicsScene(
+    const std::vector<GraphicsSceneFileSource>& sources, QIODevice& device);
+
+/** Writes a whole scene to a .gfd file through an atomic save file. */
+[[nodiscard]] GraphicsFileSaveResult saveGraphicsScene(
+    const std::vector<GraphicsSceneFileSource>& sources, const QString& filePath);
+
+/**
+ * Reads a whole GFD scene from an open binary, non-sequential device. Every
+ * record length is checked against the remaining bytes before decoding, and
+ * nothing is published when any source is corrupt, refused or unsupported. The
+ * storage owner and resolver have the meaning documented for `readGraphicsFrame`.
+ */
+[[nodiscard]] GraphicsSceneFileLoadResult readGraphicsScene(
+    QIODevice& device,
+    GraphicsFrameContext& context,
+    std::shared_ptr<const void> storageOwner = {},
+    StorageResolver storageResolver = {});
+
+/** Loads a whole .gfd scene; the roots carry `loadedFromFile` and fresh identity. */
+[[nodiscard]] GraphicsSceneFileLoadResult loadGraphicsScene(
+    const QString& filePath,
+    GraphicsFrameContext& context);
 
 /**
  * @brief Writes ASCII PLY, using points for range-only 2D/default exports.
@@ -88,7 +119,10 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
 [[nodiscard]] GraphicsFileSaveResult saveVts(const GraphicsFrame& frame,
                                  const QString& filePath);
 
-/** Loads a .gfd file into an owned GraphicsFrame in @p context. */
+/**
+ * Loads a one-source .gfd file into an owned GraphicsFrame in @p context. A file
+ * holding several sources returns `GraphicsSceneFileError::UnsupportedScope`.
+ */
 [[nodiscard]] GraphicsFrameFileLoadResult loadGraphicsFrame(
     const QString& filePath,
     GraphicsFrameContext& context);

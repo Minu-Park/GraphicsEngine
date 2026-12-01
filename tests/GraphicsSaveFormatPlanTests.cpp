@@ -1,11 +1,15 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "backend/GraphicsEngine.h"
 #include "engine/GraphicsFrameBuilder.h"
+#include "engine/GraphicsImagePreview.h"
 #include "engine/io/GraphicsImageFileWriter.h"
+#include "engine/io/GraphicsSaveScratchAccounting.h"
+#include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -79,17 +83,20 @@ private slots:
     void twoDDefaultsToPngAndKeepsGfdLater();
     void threeDDefaultsToGfdThenInterchange();
     void twoDWithoutImageFallsBackToGfd();
+    void threeDRejectsTypedImage();
     void resolvesSelectedFilterExtension();
     void imageDestinationFollowsSelection_data();
     void imageDestinationFollowsSelection();
     void sceneWritersPreserveFrameScope_data();
     void sceneWritersPreserveFrameScope();
     void saveSnapshotMaterializesOnlyActiveOverrides();
+    void gfdSaveWritesEverySourceOfTheScene();
     void sceneWriterFailurePreservesExistingFile_data();
     void sceneWriterFailurePreservesExistingFile();
     void diskFullFailurePreservesExistingFile();
     void rejectsUnofferedFormatsWithoutReplacingFiles();
     void saveSnapshotRetainsManagedFrameWithoutCopiesAcrossEngineTeardown();
+    void saveScratchCopyCountsPerFormat();
 };
 
 void GraphicsSaveFormatPlanTests::twoDDefaultsToPngAndKeepsGfdLater()
@@ -138,7 +145,29 @@ void GraphicsSaveFormatPlanTests::threeDDefaultsToGfdThenInterchange()
     QCOMPARE(filters.indexOf(QStringLiteral("VTP (VTK XML PolyData) (*.vtp)")), 2);
     QCOMPARE(filters.indexOf(QStringLiteral("VTS (VTK XML StructuredGrid) (*.vts)")), 3);
     QCOMPARE(filters.indexOf(QStringLiteral("VTI (VTK XML ImageData) (*.vti)")), 4);
-    QCOMPARE(filters.indexOf(QStringLiteral("PNG (lossless) (*.png)")), 5);
+    QVERIFY(!filters.contains(QStringLiteral("PNG (lossless) (*.png)")));
+}
+
+void GraphicsSaveFormatPlanTests::threeDRejectsTypedImage()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    GraphicsSaveSnapshot snapshot;
+    snapshot.image.kind = GraphicsSaveImageKind::QImageSource;
+    snapshot.image.sourceImage = QImage(2, 2, QImage::Format_RGB32);
+    for (const auto mode : {GraphicsDisplayMode::Surface3D, GraphicsDisplayMode::PointCloud3D})
+    {
+        GraphicsSaveFormatPlan::Request request;
+        request.snapshot = snapshot;
+        request.plan = GraphicsSaveFormatPlan::prepare(
+            mode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+        QVERIFY(!request.plan.offer.hasImage);
+        request.destination = directory.filePath(QStringLiteral("rejected.png"));
+        const auto result = GraphicsSaveFormatPlan::execute(request);
+        QVERIFY(!result.success);
+        QCOMPARE(result.error, QStringLiteral("Image export is unavailable in 3D mode."));
+        QVERIFY(!QFile::exists(request.destination));
+    }
 }
 
 void GraphicsSaveFormatPlanTests::twoDWithoutImageFallsBackToGfd()
@@ -256,6 +285,60 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
         QCOMPARE(loaded.frame.pointClouds().front().payload.xyz.size(), std::size_t(12));
         QCOMPARE(loaded.frame.pointClouds().front().payload.xyz[2], 10.F);
     }
+}
+
+void GraphicsSaveFormatPlanTests::gfdSaveWritesEverySourceOfTheScene()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    // Two sources with equal resource IDs and different samples.
+    const auto makeRoot = [](const std::vector<float>& values, const char* frameId)
+    {
+        GraphicsFrameBuilder builder;
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.zValues = makeSpan<float>(values);
+        builder.content().ranges.push_back({{"range"}, range, {}});
+        builder.content().metadata.frameId = frameId;
+        return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
+    };
+    GraphicsSaveSnapshot snapshot;
+    GraphicsSourceSnapshot first;
+    first.descriptor = GraphicsSourceDescriptor{0U, "first", "First"};
+    first.root = makeRoot({1.F, 2.F, 3.F, 4.F}, "frame-first");
+    GraphicsSourceSnapshot second;
+    second.descriptor = GraphicsSourceDescriptor{1U, "second", "Second"};
+    second.root = makeRoot({10.F, 20.F, 30.F, 40.F}, "frame-second");
+    snapshot.scene.sources = {first, second};
+    // The active selection belongs to the second source; Save still writes the whole scene.
+    snapshot.frame = second.root;
+
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::PointCloud3D, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+    request.snapshot = snapshot;
+    request.destination = directory.filePath(QStringLiteral("scene"));
+    const auto filter = std::find_if(request.plan.filters.begin(), request.plan.filters.end(),
+        [](const QString& item)
+        {
+            return GraphicsSaveFormatPlan::extensionForFilter(item) == QStringLiteral("gfd");
+        });
+    QVERIFY(filter != request.plan.filters.end());
+    request.selectedFilter = *filter;
+    const auto result = GraphicsSaveFormatPlan::execute(request);
+    QVERIFY2(result.success, qPrintable(result.error));
+
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsScene(result.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.sources.size(), std::size_t(2));
+    QCOMPARE(loaded.sources[0].descriptor.id, std::string("first"));
+    QCOMPARE(loaded.sources[1].descriptor.id, std::string("second"));
+    QCOMPARE(loaded.sources[0].root->metadata().frameId, std::string("frame-first"));
+    QCOMPARE(loaded.sources[1].root->metadata().frameId, std::string("frame-second"));
+    QCOMPARE(loaded.sources[0].root->ranges().front().descriptor.id, std::string("range"));
+    QCOMPARE(loaded.sources[1].root->ranges().front().descriptor.id, std::string("range"));
+    QCOMPARE(loaded.sources[0].root->ranges().front().payload.zValues.front(), 1.F);
+    QCOMPARE(loaded.sources[1].root->ranges().front().payload.zValues.front(), 10.F);
 }
 
 void GraphicsSaveFormatPlanTests::saveSnapshotMaterializesOnlyActiveOverrides()
@@ -539,6 +622,128 @@ void GraphicsSaveFormatPlanTests::saveSnapshotRetainsManagedFrameWithoutCopiesAc
         const auto reloaded = GraphicsSceneFileLoader::load(res.filePath, GraphicsFrameContext::local());
         QVERIFY2(reloaded.succeeded(), qPrintable(reloaded.diagnostic));
     }
+}
+
+void GraphicsSaveFormatPlanTests::saveScratchCopyCountsPerFormat()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    GraphicsFrameBuilder builder;
+    RangeFrame range;
+    range.width = 2;
+    range.height = 2;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.xScale = 1.0;
+    range.yScale = 1.0;
+    range.xOffset = 0.0;
+    range.yOffset = 0.0;
+    range.zScale = 1.0;
+    range.zOffset = 0.0;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
+    builder.addRange("range", std::move(range), "Range");
+    const GraphicsFrame frame = std::move(builder).publish().value();
+    GraphicsSaveSnapshot snapshot = frameSnapshot(frame, "range");
+
+    const auto run = [&](const QString& extension, const GraphicsDisplayMode mode, GraphicsSaveScratchTotals* totals) {
+        resetGraphicsSaveScratchTotals();
+        GraphicsSaveFormatPlan::Request request;
+        request.plan = GraphicsSaveFormatPlan::prepare(
+            mode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+        request.snapshot = snapshot;
+        request.destination = directory.filePath(QStringLiteral("scratch.") + extension);
+        const auto saved = GraphicsSaveFormatPlan::execute(request);
+        if (!saved.success)
+        {
+            qWarning("%s", qPrintable(extension + QStringLiteral(": ") + saved.error));
+            return false;
+        }
+        *totals = graphicsSaveScratchTotals();
+        qInfo("scratch format=%s fileBytes=%lld materializeFrame=%llu/%llu/%llu "
+              "materializeSelection=%llu/%llu/%llu pointCloud=%llu/%llu/%llu surface=%llu/%llu/%llu",
+              qPrintable(extension), QFileInfo(saved.filePath).size(),
+              totals->materializeFrame.calls, totals->materializeFrame.copies, totals->materializeFrame.bytes,
+              totals->materializeSelection.calls, totals->materializeSelection.copies, totals->materializeSelection.bytes,
+              totals->pointCloudExport.calls, totals->pointCloudExport.copies, totals->pointCloudExport.bytes,
+              totals->surfaceExport.calls, totals->surfaceExport.copies, totals->surfaceExport.bytes);
+        return true;
+    };
+
+    GraphicsSaveScratchTotals gfd;
+    QVERIFY(run(QStringLiteral("gfd"), GraphicsDisplayMode::Range2D, &gfd));
+    QCOMPARE(gfd.materializeFrame.calls, std::uint64_t(0));
+    QCOMPARE(gfd.materializeSelection.calls, std::uint64_t(0));
+    QCOMPARE(gfd.pointCloudExport.calls, std::uint64_t(0));
+    QCOMPARE(gfd.surfaceExport.calls, std::uint64_t(0));
+
+    snapshot.selected.rangeView = InitialView3D{};
+    GraphicsSaveScratchTotals overridden;
+    QVERIFY(run(QStringLiteral("gfd"), GraphicsDisplayMode::Range2D, &overridden));
+    QCOMPARE(overridden.materializeFrame.calls, std::uint64_t(1));
+    QCOMPARE(overridden.materializeFrame.copies, std::uint64_t(0));
+    QCOMPARE(overridden.materializeFrame.bytes, std::uint64_t(0));
+    snapshot.selected.rangeView.reset();
+
+    GraphicsSaveScratchTotals ply;
+    QVERIFY(run(QStringLiteral("ply"), GraphicsDisplayMode::Range2D, &ply));
+    QCOMPARE(ply.materializeSelection.calls, std::uint64_t(1));
+    QCOMPARE(ply.materializeSelection.copies, std::uint64_t(0));
+    QCOMPARE(ply.materializeSelection.bytes, std::uint64_t(0));
+    QCOMPARE(ply.pointCloudExport.calls, std::uint64_t(1));
+    QCOMPARE(ply.pointCloudExport.copies, std::uint64_t(1));
+    QCOMPARE(ply.pointCloudExport.bytes, std::uint64_t(48));
+    QCOMPARE(ply.surfaceExport.calls, std::uint64_t(0));
+
+    GraphicsSaveScratchTotals vtp;
+    QVERIFY(run(QStringLiteral("vtp"), GraphicsDisplayMode::Range2D, &vtp));
+    QCOMPARE(vtp.materializeSelection.calls, std::uint64_t(1));
+    QCOMPARE(vtp.materializeSelection.copies, std::uint64_t(0));
+    QCOMPARE(vtp.surfaceExport.calls, std::uint64_t(1));
+    QCOMPARE(vtp.surfaceExport.copies, std::uint64_t(3));
+    QCOMPARE(vtp.surfaceExport.bytes, std::uint64_t(88));
+    QCOMPARE(vtp.pointCloudExport.calls, std::uint64_t(0));
+
+    for (const QString extension : {QStringLiteral("vti"), QStringLiteral("vts")})
+    {
+        GraphicsSaveScratchTotals raster;
+        QVERIFY(run(extension, GraphicsDisplayMode::Range2D, &raster));
+        QCOMPARE(raster.materializeSelection.calls, std::uint64_t(1));
+        QCOMPARE(raster.materializeSelection.copies, std::uint64_t(0));
+        QCOMPARE(raster.materializeSelection.bytes, std::uint64_t(0));
+        QCOMPARE(raster.pointCloudExport.calls, std::uint64_t(0));
+        QCOMPARE(raster.surfaceExport.calls, std::uint64_t(0));
+    }
+
+    resetGraphicsSaveScratchTotals();
+    QImage image(2, 2, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    const auto png = GraphicsSaveFormatPlan::execute(imageRequest(
+        image, directory.filePath(QStringLiteral("scratch.png")),
+        QStringLiteral("PNG (lossless) (*.png)")));
+    QVERIFY2(png.success, qPrintable(png.error));
+    const GraphicsSaveScratchTotals pngTotals = graphicsSaveScratchTotals();
+    qInfo("scratch format=png fileBytes=%lld", QFileInfo(png.filePath).size());
+    QCOMPARE(pngTotals.materializeFrame.calls, std::uint64_t(0));
+    QCOMPARE(pngTotals.materializeSelection.calls, std::uint64_t(0));
+    QCOMPARE(pngTotals.pointCloudExport.calls, std::uint64_t(0));
+    QCOMPARE(pngTotals.surfaceExport.calls, std::uint64_t(0));
+    QCOMPARE(pngTotals.geometryPreview.calls, std::uint64_t(0));
+
+    resetGraphicsSaveScratchTotals();
+    GraphicsFrameBuilder cloudBuilder;
+    PointCloudData cloud;
+    cloud.xyz = cloudBuilder.adopt(std::vector<float>{0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F, 1.F, 1.F, 1.F}).value();
+    GraphicsGeometryPreviewOptions options;
+    options.spacing = 1.0;
+    const GraphicsGeometryPreview preview = makeGraphicsGeometryPreview(cloud, options);
+    QVERIFY2(preview.failure == GraphicsGeometryPreviewError::None, qPrintable(preview.preview.error));
+    const GraphicsSaveScratchTotals previewTotals = graphicsSaveScratchTotals();
+    qInfo("scratch format=geometry-preview copies=%llu bytes=%llu",
+          previewTotals.geometryPreview.copies, previewTotals.geometryPreview.bytes);
+    QCOMPARE(previewTotals.geometryPreview.calls, std::uint64_t(1));
+    QCOMPARE(previewTotals.geometryPreview.copies, std::uint64_t(2));
+    QCOMPARE(previewTotals.geometryPreview.bytes, std::uint64_t(20));
 }
 
 QTEST_GUILESS_MAIN(GraphicsSaveFormatPlanTests)

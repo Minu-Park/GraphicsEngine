@@ -105,7 +105,6 @@ QStringList filters(const GraphicsDisplayMode mode,
     {
         appendSceneFilters(result, offer, true);
         appendSceneFilters(result, offer, false);
-        appendImageFilters(result, offer, imageFilters);
     }
     else
     {
@@ -124,7 +123,8 @@ Prepared prepare(const GraphicsDisplayMode mode,
     Prepared prepared;
     prepared.mode = mode;
     prepared.action = action;
-    const bool hasImage = snapshot.image.isValid();
+    const bool hasImage = snapshot.image.isValid()
+        && !prefersGraphicsFrameDefault(mode);
     if (action == Action::CurrentImage)
     {
         prepared.offer.hasImage = hasImage;
@@ -147,7 +147,7 @@ Prepared prepare(const GraphicsDisplayMode mode,
         return prepared;
     }
 
-    prepared.offer.hasGraphicsFrame = snapshot.hasFrame();
+    prepared.offer.hasGraphicsFrame = snapshot.hasFrame() || snapshot.hasScene();
     const bool hasRange = snapshot.selected.range != nullptr
         && snapshot.selected.range->isValid();
     const bool hasRangeExport = hasRange
@@ -240,6 +240,16 @@ GraphicsFileSaveResult execute(const Request& request)
             result.error = translateFilter("The selected format is not available for the current data.");
             return result;
         }
+        if (format.completeFrame && QLatin1String(format.extension) == QLatin1String("gfd")
+            && snapshot.hasScene())
+        {
+            // GFD saves the whole scene: every source root with its own metadata and resources.
+            std::vector<GraphicsSceneFileSource> sources;
+            sources.reserve(snapshot.scene.sources.size());
+            for (const GraphicsSourceSnapshot& source : snapshot.scene.sources)
+                sources.push_back({source.descriptor, source.root});
+            return GraphicsSceneFileIO::saveGraphicsScene(sources, destination);
+        }
         if (format.completeFrame)
         {
             if (!snapshot.hasFrame())
@@ -258,6 +268,12 @@ GraphicsFileSaveResult execute(const Request& request)
         GraphicsSaveProfiler::StageTimer stage("frame.materialize");
         const GraphicsFrame selected = snapshot.materializeSelection();
         return format.write(selected, destination, plan.mode);
+    }
+    if (prefersGraphicsFrameDefault(plan.mode)
+        && GraphicsImageFileWriter::isSupportedExtension(extension))
+    {
+        result.error = translateFilter("Image export is unavailable in 3D mode.");
+        return result;
     }
     if (plan.offer.hasImage && GraphicsImageFileWriter::isSupportedExtension(extension))
     {

@@ -16,7 +16,7 @@ cap remains a GUI-thread command over adaptive pacing, not a new ingress policy.
 
 ## Purpose
 
-GraphicsEngine owns visualization and analysis of one accepted `GraphicsFrame`. Display modes are views of that frame, not separate data. Analysis tools measure the frame's components and fields. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.
+GraphicsEngine owns visualization and analysis of the scene of accepted `GraphicsFrame` roots, one immutable root per registered source (the implicit source included). Display modes are views of the active source's root, not separate data. Analysis tools measure the root's components and fields. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.
 
 Display transitions commit through `commitDisplayMode`; accepted frame changes and
 image-source selection reconcile mode fallback and backend payload through
@@ -30,7 +30,7 @@ admission remain unchanged.
 
 Nested GUI-thread updates merge payload, mode-resolution and chrome requests;
 the outermost synchronous boundary applies them before emitting mode changes.
-This does not add an ingress queue or defer Strict admission. Render completion
+This does not add an ingress queue or defer admission. Render completion
 continues through the selected backend's existing completion path. Hidden 2D
 sources retain native/range payloads without running display conversion; return
 to 2D applies the latest snapshot, and explicit image export materializes it on
@@ -104,7 +104,7 @@ IDs retain quadratic comparisons over normally small resource collections.
 - Frame content ownership: `GraphicsFrameContentPool` (`src/engine/GraphicsFrameContentPool.h`, header-only Core with no FrameWire or IPC dependency) is a bounded, thread-safe slot pool of `GraphicsFrameContent`. Each content it hands out is owned by a `std::allocate_shared` control block placed inside its slot; the control block's allocator holds the pool, so the pool outlives every outstanding frame, and the slot returns to the free list only when the control block is deallocated. The last frame reference, on any thread, calls `GraphicsFrameContent::reset()`, which drops every span, view, relationship and metadata value while keeping constructed elements and string capacity. A `GraphicsFrameContext` carries an optional pool owned by its source: the Local context and each `GraphicsLocalFrameContextSource` own pools of `kLocalContentPoolCapacity` (8) slots, a frame-plane producer session owns one pool of its granted credit count plus two slots shared by `context()` and `frameSource()`, and the host and reader sessions decode into bounded session pools. `GraphicsFrameBuilder` takes its content from the context's pool on first use and `publish()` hands it to the frame without allocating. A context without a pool, or with an exhausted pool, takes a heap content instead; that fallback is never a failure and is counted in `Stats::fallbacks`, `GraphicsFrameContentPool::unpooledAllocations()` (per binary module on Windows), `GraphicsLocalFrameContextSource::contentPoolStats()`, and `GraphicsFramePlaneStats::contentPoolFallbacks`. The builder keeps up to four reserved allocations inline and records any further ones in `GraphicsFrameContent::reservedRecords`, a reusable list that rides in the pooled slot (cleared at publish, abort and reset, never copied by `revise()`), so a steady frame with any number of reserves, such as a Camera Stereo frame, allocates nothing once the slot is warm. Each `GraphicsProducer::context()` owns a pool of `kLocalContentPoolCapacity` (8) slots, the Local rule, because a Managed producer is bounded by bytes rather than slots or credits; the pool moves with the producer and outlives it while frames are outstanding.
 - Resource recycling: `GraphicsFrameContent` holds each resource kind in a `GraphicsResourceList`, which recycles by count. Only the first `size()` elements belong to the frame; elements past it stay constructed in their default state, `clear()` resets used elements without destroying them, and storage grows only past the high-water mark. `GraphicsFrame::images()`, `ranges()`, `pointClouds()` and `surfaces()` return a `GraphicsResourceView` over the used prefix. The builder and content `add*()` calls take `std::string_view` names and a const or rvalue payload and copy-assign both into the next recycled element; an rvalue payload hands over its span references and is left in its default state, a const payload is copied and the caller keeps its references. `setMetadata()` copy-assigns. A producer that keeps its names, metadata and payload descriptors for the run therefore allocates nothing per frame once its pool slot is warm; descriptors can also be assigned on `content().ranges.back()` after adding a fresh payload such as `GraphicsRangeFrameWriter::takeFrame()`.
 - Single-kind file imports carry their original component in runtime frame metadata. Display reconciliation prefers an available explicit viewer preference, then the original file component while it is present. Generic scenes use the current compatible mode and normal fallback order. Successful fallbacks log at debug level. A scene with no displayable payload still warns. File-import provenance stays outside the GFD encoding.
-- `GraphicsEngine::currentFrameSnapshot()`: GUI-thread sharing of the existing immutable presentation root. A consumer-held root survives replacement, clear and engine destruction without copying geometry. This observes accepted current scene data, not every producer frame or the complete inactive-source cache; caller retention remains explicit and outside presentation admission.
+- `GraphicsViewer::activeSourceSnapshot()`, `sourceSnapshot(binding)` and `sceneSnapshot()`: GUI-thread sharing of the immutable source roots without copying payloads. A snapshot names the source binding, its committed revision, its descriptor and the original root; the scene snapshot lists every populated source in descriptor order plus the active qualified key. No combined frame is ever built, and a consumer-held root survives replacement, clear and engine destruction.
 - `GraphicsEngine::viewState()` copies selection and availability from the actual scene aliases on the GUI thread. Range channel availability belongs to the selected RangeFrame, rather than all resources in the root. The active 2D source is separate from the selected 3D resource; 2D zoom is absent outside a populated 2D mode. This query does not retain payloads or represent 3D camera state.
 - View state copies the complete shared `GraphicsDisplayOptions` value, independently of payload lifetime. The existing settings path owns synchronization into Range2D, Surface3D and PointCloud3D color/range mirrors; height Rainbow bounds use canonical millimetres, while scalar/intensity/confidence bounds retain producer numeric units.
 - View state also copies `SurfaceRenderOptions` and `PointCloudRenderOptions`. Existing setters apply their render modifiers while keeping inherited color/range fields synchronized with the shared display policy. Explicit point-cloud recentering affects render coordinates and preserves the original frame storage.
@@ -112,17 +112,17 @@ IDs retain quadratic comparisons over normally small resource collections.
 - `GraphicsViewportState.h` defines Qt-free copied 2D fit/zoom/visible source-pixel rectangles and render-camera values. View state reports only the active populated backend. Camera coordinates describe rendered scenes, which may include explicit recentering or display transforms; they are not raw source coordinates. Existing manual zoom, fit restoration, camera rotation/dolly and Reset behavior remain authoritative; observation does not share VTK objects or retain source storage.
 - Viewport observations include logical source dimensions and the applied scene center. Manual centering uses the existing pan path within source bounds; Fit remains an explicit separate choice. Complete camera assignment validates finite vectors, nondegenerate view/up, clipping, projection values and a conservative numeric envelope. Component magnitudes and view distance are at most 1e100; positive scale, near clipping and view distance are at least 1e-100. Direction/position and clipping separation retain 64 machine-epsilon margins; normalized view/up cross magnitude exceeds 1e-8, and view angle is 0.01–179.99 degrees. Rotation/dolly preflight checks the prospective distance before modifying the camera. Assignment does not replace source data or the initial Reset camera.
 - 2D viewport state copies the actual QGraphicsView viewport transform and inverse as row-major homogeneous 3x3 matrices, mapping logical source-pixel positions to viewport-local logical Qt pixels. The matrices incorporate Fit/manual zoom, scrolling and physical pixel aspect ratio. Viewport width/height and device pixel ratio are separate values; consumers multiply viewport logical coordinates by DPR only when they need physical pixels. `transformValid` requires a finite invertible transform; unusable inverse data must not be interpreted as an identity mapping. Nonfinite aspect ratios leave the view unchanged.
-- View state includes populated 2D pages in the owning backend's current mode filter and order, plus the existing multiple-source layout availability. Page ids are backend identities: producer ids in independent image preview, resource ids in mixed-frame pages, and an empty id for a populated default page. `setActive2DSource()` and `setSourceLayout()` use existing activation/layout paths, reject unavailable targets/modes and stay on the GUI thread. They do not enable additional reception or retain new frame histories.
+- View state includes populated 2D pages in the owning backend's current mode filter and order, plus the existing multiple-source layout availability. Page ids are the opaque `page.<slot>.<serial>` identities of the page identity rule below, taken from the view state and never derived from a resource or source name. `setActive2DSource()` and `setSourceLayout()` use existing activation/layout paths, reject unavailable targets/modes and stay on the GUI thread. They do not enable additional reception or retain new frame histories.
 - `GraphicsFrameStorage::declaredRetainedBytes()`: Qt-free overflow-safe accounting of declared readable image storage and buffer/string capacities for explicit consumer admission. Shared storage counts per call; allocator/control-block overhead and allocations beyond readable image size are unknown. It is not a resident-memory bound and is not called by streaming ingress.
 - `GraphicsImage`: shared storage plus validated dimensions, stride, bit depth, and pixel format for native 2D input.
 - `GraphicsRangeFrameWriter`: fills one organized range in caller-provided or ordinary storage. Its failed-rule code distinguishes invalid dimensions and unsupported block size from refused destination storage. When a destination request was possible, `blockBytes()` gives the required allocation size even if the request failed.
 - `GraphicsImageWriter.h`/`writeGraphicsImage()`: the one-copy path from a device buffer into a `GraphicsImage`. Plain copy, row-wise 16/32-bit byte-order swap, 16-bit mono shift, and 16-to-8-bit clamp write caller-provided storage or ordinary memory once. `writeGraphicsImageWithFailure()` validates the output layout before requesting destination storage and reports either the failed rule or an empty storage callback result. Consumers with borrowed storage can call `GraphicsImageValidation::layoutFailure()` for the layout part of `isValid()` and check their storage pointer separately. The validation reports fixed codes without formatting or copying diagnostic data.
 - `RangeFrame`: organized range values, optional auxiliary channels, invalid semantics, and physical calibration metadata.
 - `PointCloudData` and `SurfaceMeshData`: owned 3D geometry.
-- `GraphicsPresentationFrame`: a `GraphicsFrame`, source identity, optional route-generation token, sequence, and GUI-thread completion hook. `submitPresentation()` accepts it directly; `setFrame(frame, options)` adapts `GraphicsSubmitOptions` into the same representation.
-- Source-aware ingress accepts complete mixed resource frames through `setSourceFrame()`. It retains each source's latest replacement revision. Single-source mixed frames preserve frame-local IDs; multiple mixed sources use source-qualified resource/group IDs in the visible frame. Independent single-image sources retain the preview tabs/grid path. Clear and source re-registration discard retained revisions.
-- `sources()` copies registered topology and `sourceFrameSnapshot(id)` shares that source's immutable last-accepted cache root on the GUI thread, or returns null before reception/after clear. Source cache entries are shared roots; consumers preserve original source-local IDs even when the visible combined frame qualifies them. Preview selection shares its cache root. Replacement moves exclusively cache-owned vector capacities into a fresh root before assigning data, preserving weak observation identity without repeated large allocations. Any externally shared root is copied instead and remains immutable; aliased self-input is also copied. Retaining a root does not enable hidden-view reception or change ingress; external roots survive replacement and consumers remain responsible for owner-library lifetime.
-- `GraphicsPresentationPolicy`: explicit bounded Ordered, coalescing LatestOnly, or Strict admission for host-internal special cases. Strict waits for the corresponding analysis/2D paint/3D render and adaptive Live UI slack for non-GUI callers; GUI-thread callers apply directly and must use `whenPresentationFinished()` when they need a separate render-completion callback. The general `setFrame()` path uses `GraphicsDisplayOptions::presentation` instead.
+- `GraphicsSubmitOptions` (`GraphicsViewerTypes.h`): an optional `GraphicsSourceBinding` (null selects the implicit source), an optional expected `GraphicsSourceRevision`, an optional route token and an optional `onOutcome` observer. `setFrame()` returns a `GraphicsSubmitResult` with a typed status and, for an admitted request, a `GraphicsFrameTicket`; every admitted ticket receives exactly one `GraphicsFrameEvent` (`Applied`, `Superseded`, `SkippedHidden`, `Cancelled`, `StaleBinding`, `StaleRoute` or `RevisionConflict`), and only `Applied` carries the committed revision and root.
+- Source-aware ingress is `setFrame(frame, {binding})`. Each registered source owns one GUI slot (binding, descriptor, committed revision, immutable root, stable counter slot and installed pages); a commit replaces only the changed source, retains the qualified selection when its resource is still present and otherwise selects the first compatible resource of that source. Resource IDs are never rewritten: resources are qualified by their source, and the opaque page IDs of the image backend are separate from resource identity.
+- `sourceBinding(id)` resolves a registered source ID on the GUI thread; `sources()` copies the registered topology. `setSources()` replaces the topology and gives every slot a fresh incarnation, so every older binding becomes stale even for an identical ID.
+- Admission lanes: the configured policy (`GraphicsDisplayOptions::presentation`) selects LatestOnly or Ordered for live input. A conditional request (`expectedRevision`), a file or projection document transaction and a request on an active stepped route (`setSteppedRoute()`) take the non-coalescing Ordered lane. There is no producer policy argument and no wait-for-paint call; a producer observes `onOutcome` and, for an exact paint or render, `presentationTarget()` plus `observePresentation()`.
 
 The `GraphicsEngine` widget is the façade for presentation, file loading, settings, and analysis.
 
@@ -158,16 +158,28 @@ and explicit GUI replacement discard obsolete work. Closing a result removes
 its binding, and failed calculations disable that Live output while preserving
 its last data. No per-frame history is appended.
 
-Named image updates use the preview route only when every retained source is
-image-only. Mixed-source assembly keeps unchanged resource generations and
-pending analysis state; asynchronous commit clears pending state only for its jobs.
+A commit replaces one source's root and installs only that source's pages; the other
+sources keep their roots, generations and pending analysis state. Asynchronous commit
+clears pending state only for its jobs.
+
+Page identity rule: every image or range page of every source, including the implicit
+source, has an opaque page ID made of the source's numeric slot and a viewer-global
+serial (`page.<slot>.<serial>`). It is created once, when the page first appears, and
+never encodes the resource ID, the source ID or the shape of the source, so one source
+changing shape (for example from one image to an image plus a range) never changes the
+identity of another source's pages or of its own surviving pages. Titles are labels
+only: a registered source that holds exactly one image shows the source title, otherwise
+the resource display name, prefixed by the source title when several sources are registered.
+Page entries are slot-indexed state reused by every warmed revision; strings are built
+only when a page appears, disappears, is renamed or the topology changes.
 
 There is one running batch. While it computes, paints or waits for UI slack,
 LatestOnly retains its existing latest slot per source and preserves source arrival
-order. Worker Strict and Ordered share the bounded non-coalescing FIFO (two frames by default);
+order. Worker Ordered requests share the bounded non-coalescing FIFO (four frames by default);
 when both that FIFO and LatestOnly have pending input, their resumes alternate
 so neither admission class continuously takes the next Live cycle.
-Strict additionally waits for its paired commit, paint/render and UI slack.
+Live pacing waits for the exact committed resource's paint or render
+(`presentationTarget()` and `observePresentation()`) and for UI slack.
 The actual presentation rate follows the complete measured processing wall time.
 UI slack is 25% of that time (rounded up), with a minimum of 2 ms. This is scheduling
 headroom, not an input-latency guarantee. Turning off all Live outputs resumes the
@@ -175,7 +187,7 @@ ordinary presentation path. `setLiveAnalysisMaxHz()` optionally caps this comple
 cycle: 0 (the default) uses adaptive pacing only; 1..1000 Hz adds a minimum cycle
 period. It does not impose a default 30 Hz analysis limit or change monitor pacing.
 
-Explicit GUI setters and GUI Strict submissions retain synchronous,
+Explicit GUI setters and GUI `setFrame()` calls retain synchronous,
 immediate behavior and supersede any obsolete worker batch. Explicit Refresh,
 Live activation, Histogram bin edits and ROI edits use the current accepted frame.
 These one-shot actions can still block the GUI for large analyses. Stream producers
@@ -183,17 +195,14 @@ use presentation admission. Numeric algorithms, Static results and immutable
 history are unchanged. GUI conversion, view updates and painting remain on the GUI
 thread and still need representative hardware/renderer responsiveness measurement.
 
-GUI Ordered submissions preserve an older Strict frame until its own paint/render
-completion. They reserve the existing pending FIFO slot and return after admission;
-they do not block the GUI or grow another queue. If that slot is already occupied
-while presentation is paused, submission returns false without counting an admitted
-input, leaving the payload available for retry. Pure Ordered backlog draining still
-applies synchronously when no Strict/presentation barrier exists. The configured
-GUI `setFrame()` uses that same synchronous snapshot drain; its worker path returns
-after admission without waiting for paint. Worker Strict uses the same paint barrier
-with Live OFF, without dispatching an empty worker job or applying adaptive Live
-slack. Clear and source re-registration release committed paint barriers as
-cancelled; late callbacks cannot apply a deferred successor.
+A GUI Ordered call reserves the existing pending FIFO slot and returns after
+admission; it does not block the GUI or grow another queue. While presentation is
+paused, a full slot refuses the call with `RejectedCapacity` without counting an admitted
+input, leaving the payload available for retry. Ordered backlog draining applies
+synchronously when presentation is not paused. The configured GUI `setFrame()` uses that
+same synchronous snapshot drain; its worker path returns after admission without waiting
+for paint. Clear and source re-registration cancel queued work and report a `Cancelled`
+terminal event for every admitted ticket; late callbacks cannot apply a deferred successor.
 
 ```text
 producer-owned SDK buffer
@@ -212,43 +221,30 @@ No SDK buffer may survive its vendor callback unless the decoder creates an expl
 
 The ingress is the concurrency authority for live data. Queue state, wake
 flags, the pause state and `GraphicsPresentationStats` live in the internal,
-Qt-free `engine/presentation/PresentationScheduler`; `GraphicsEngine` is the Qt
+Qt-free `engine/presentation/PresentationScheduler`; `GraphicsViewer` is the Qt
 adapter that posts wake events, applies accepted frames on the GUI thread and
 enforces thread affinity. The scheduler returns cancelled or coalesced items to
 its caller so frame destruction never runs while its mutex is held.
 
-`GraphicsPresentationConfig.h` exposes the capacity/policy types. The default
-config keeps two FIFO frames and a 1 GiB soft pending-byte cap, with no default
-per-frame ceiling. `hardFrameCeiling == 0` means unlimited; a nonzero ceiling
-must be at least the pending cap. This is not a total-process memory bound. An internal byte ledger counts distinct shared storage,
-per-source bytes are never evicted by a newcomer, FIFO waiters hold ordered
-tickets, and config epochs gate application so an older policy drains before a
-newer one applies. A LatestOnly replacement is a new admission with a fresh
-sequence that keeps the slot's round-robin position, so within one epoch a
-source's latest slot waits for that source's older FIFO frames. Every mode,
-explicit LatestOnly included, counts its frames in the byte ledger and obeys the
-configured byte cap, exclusive above-cap admission and any explicitly configured hard ceiling; explicit
-FIFO modes also use the configured frame limit.
+`GraphicsPresentationConfig.h` exposes the capacity and policy types. The defaults are four pending FIFO frames and a 4 GiB soft pending-byte cap. These limits govern waiting frames, not total process memory; no per-frame ceiling applies. The ledger counts distinct shared storage, sources cannot evict one another, FIFO waiters hold ordered tickets, and config epochs gate application until older policy work drains. A LatestOnly replacement has a fresh sequence and retains its slot's round-robin position. Explicit LatestOnly also obeys the pending byte cap and exclusive above-cap admission; FIFO modes use the pending frame limit.
 
-`setFrame(frame, options)` is the sole general ingress. It always uses
-`GraphicsDisplayOptions::presentation`; `submitPresentation(frame, policy)` is
-the explicit ingress reserved for host-internal Stepped/offline Ordered and
-Strict presentation.
+Image pages and the VTK surface track their own conversion serials and source-counter slots. In a 3D display mode the exact target of the active image or range is the VTK render of its derived geometry or scalar image surface, never the 2D page that is hidden then, so a producer that paces on it waits for the derived build and its render. Exact-target observers receive the matching paint or render outcome, or a superseded, cancelled, hidden or stale result. The application-owned dispatcher delivers completed observers at the next event-loop pass, never inside a paint or render callback, so callbacks may destroy the viewer without re-entering the paint stack. Native render completion still requires a real Qt/VTK viewport for validation.
+
+Target receipts (`PresentationTargetDispatcher`) are delivered on the GUI thread at the next event-loop pass in every pumping mode: `exec()`, nested loops, `processEvents()` and `QTest::qWait`/`QTRY_*`. Enqueueing a completed observer arms one coalesced wake, a posted event, when none is pending; the wake is never delivered inside a paint or render callback, so a receipt waits at most for the events already queued ahead of it and a loop that never blocks cannot delay it. A receipt enqueued while a batch is delivered arms the next wake. Arming allocates nothing: the wake event lives in static storage (two slots, rebuilt with placement new, with a no-op `operator delete`), observer nodes are intrusive (`SourceContributionTracker::ObserverBatch`, whose moves and empty construction allocate nothing, unlike `std::list` on MSVC) and recycled, and Qt's post-event list gets its capacity once at construction. Cancelled receipts of a destroyed viewer are still delivered afterwards, so a callback that refers to its viewer must guard it (`QPointer`), as Live pacing does.
+
+`setFrame(frame, options)` is the only external frame-data ingress. It always uses
+`GraphicsDisplayOptions::presentation`; file Open and range projection use the same scheduler
+through a private GUI document or conditional request and never a second public path.
+
+Open is one document transaction. `loadFile()` decodes on a worker (at most one decode runs and one replaceable Open waits; a newer Open or a clear obsoletes an older decode) and submits the decoded scene as one Ordered document request. The committed scene is replaced only by the successful commit of that request: a failed, unsupported, corrupt, previous-schema, refused or obsolete Open keeps the previous topology, roots, revisions, selection and camera unchanged, and a standalone viewer adopts the stored source topology inside the document commit, after admission. `fileFrameDisplayed(GraphicsSceneSnapshot)` follows the committed scene only.
 
 | Ingress | Caller | Policy | Return means |
 | --- | --- | --- | --- |
-| `setFrame` | general producers, any thread | configured (`GraphicsDisplayOptions::presentation`) | admission only; a GUI call that is neither paused nor behind a queued Strict frame has applied before return |
-| `submitPresentation` | host-internal special cases | explicit Ordered/LatestOnly/Strict | admission; worker Strict also completes after paint/render |
+| `setFrame` | general producers, any thread | configured (`GraphicsDisplayOptions::presentation`); conditional, document and stepped-route requests are Ordered | admission only; a GUI call that is not paused has applied before return |
 
 - Ordered keeps up to `maxPendingFrames` pending frames, preserves FIFO order, and blocks a worker while full. LatestOnly keeps one pending frame per source and replaces it with that source's newest frame, presenting sources in the order they became pending.
-- Configured GUI admission never blocks. When the view is not paused and no Strict frame is queued, it admits, drains the pending snapshot in admission order (including this frame), and applies before return. The snapshot is bounded to frames pending at admission; frames that arrive during the drain wait for the next wake. The snapshot leaves the pending set, so the call takes no FIFO credit from a worker that is still waiting for one; that worker is admitted after the GUI frame and is applied after it, in admission order, even when it was produced earlier. A LatestOnly frame supersedes its own source's pending slot and is reported `Accepted` because it has applied; only the hard frame ceiling can reject the frame. A paused view or a Strict frame anywhere in the FIFO is a fence: the call applies nothing synchronously. Behind a fence LatestOnly admits to its slot and follows normal wake order, and Ordered defers behind the Strict frame with a free FIFO credit (claiming it when it is the head) or returns `RejectedCapacity` when the FIFO or byte cap is full. Behind a Strict frame in a view that is not paused, it also returns `RejectedCapacity` (`earlier-worker-ticket`) while a worker is waiting for a FIFO credit, so the GUI frame never takes a credit ahead of that worker. The Strict frame is painted before the deferred frame. The explicit GUI Ordered path uses the same Strict fence.
-- Configured worker admission follows the same policy and FIFO tickets but never waits for paint. Its result reports admission, not apply or paint. Worker `setFrame` may wait for an Ordered FIFO credit; shutdown releases it. A waiting worker re-evaluates on every config change: new caps can admit it or turn it oversize, and a switch to LatestOnly returns its ticket and admits it to its source slot (`admittedAs` LatestOnly, the new `configEpoch`) without waiting for the FIFO to drain; the epoch barrier still applies the older FIFO frames first.
-- Explicit Strict preserves per-producer order. Worker callers use the bounded FIFO shared with Ordered and wait for the corresponding paint/render; with Live enabled they also wait for analysis and adaptive UI slack. GUI-thread Strict callers apply directly without waiting for their own event loop.
-- The apply barrier serves only the oldest pending config epoch, skips a source's LatestOnly slot while its older FIFO frame is pending, and re-arms a blocked class when the barrier clears. Effective capacity equals requested capacity only after no older-epoch item remains.
-- `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown). Configured GUI calls count `input` and `presented`; a hidden not-paused GUI `setFrame` still stores the authoritative frame.
-- Every non-presented ingress outcome logs its reason, source, sequence, frame ID and resource counts. Derived point-cloud losses log their generation separately. `GraphicsFrame::validationFailureReason()` describes invalid resource/ID/registration contracts without coupling the payload to Qt logging; consuming boundaries emit the reason. These diagnostics do not change admission or completion policy.
-- Worker-thread `clearData()` schedules `enqueuePresentationClear()`; destruction waits for worker ingress calls already in flight.
-- Range-derived Surface3D and PointCloud3D share one engine-owned CPU worker: one running build, one pending slot (latest wins), and a generation that drops superseded or cancelled results. The previous geometry stays until the current result is applied. This is a derived display cache, not a second frame ingress: the authoritative frame and analysis still apply through the existing scheduler. Presentation completion in either 3D mode is parked while a build is in flight, so Strict waits for the derived render. Clear, a mode or payload change, and destruction invalidate the build and request cooperative cancellation. A mode switch cannot run Surface and PointCloud OpenMP teams simultaneously in this pool. Destruction joins the running job. Ordinary frame replacement retains running-plus-latest-pending behavior; it does not cancel running work.
+- Configured GUI admission never blocks. When the view is not paused, it admits, drains the pending snapshot in admission order (including this frame), and applies before return. The snapshot is bounded to frames pending at admission; frames that arrive during the drain wait for the next wake. The snapshot leaves the pending set, so the call takes no FIFO credit from a worker that is still waiting for one; that worker is admitted after the GUI frame and is applied after it, in admission order, even when it was produced earlier. A LatestOnly frame supersedes its own source's pending slot (the displaced ticket reports `Superseded`) and is reported `Accepted` because it has applied. A paused view is a fence: the call applies nothing synchronously. While paused LatestOnly admits to its slot and follows normal wake order, and Ordered defers with a free FIFO credit or returns `RejectedCapacity` when the FIFO or byte cap is full. The explicit GUI Ordered path (conditional, document and stepped-route requests when unpaused) returns `RejectedCapacity` (`earlier-worker-ticket`) while a worker is waiting for a FIFO credit, so a GUI frame never takes a credit ahead of that worker.
+- Range-derived Surface3D and PointCloud3D share one engine-owned CPU worker: one running build, one pending slot (latest wins), and a generation that drops superseded or cancelled results. The previous geometry stays until the current result is applied. This is a derived display cache, not a second frame ingress: the authoritative frame and analysis still apply through the existing scheduler. Presentation completion in either 3D mode is parked while a build is in flight, so Live pacing waits for the exact derived render. Clear, a mode or payload change, and destruction invalidate the build and request cooperative cancellation. A mode switch cannot run Surface and PointCloud OpenMP teams simultaneously in this pool. Destruction joins the running job. Ordinary frame replacement retains running-plus-latest-pending behavior; it does not cancel running work.
 - A route token invalidates stale producer generations before admission or GUI application.
 - Shutdown rejects new frames and releases blocked waiters.
 
@@ -260,9 +256,11 @@ Input FPS remains hidden until a source has accumulated one second of input.
 A pause longer than one second restarts this warm-up. The displayed rate measures
 accepted view inputs, rather than the camera's hardware frame clock.
 
-Each accepted `GraphicsFrame` replaces the complete resource collection. One active resource defines the presentation cohort: the exact resource is retained, an explicit image/range registration edge is honored, and other kinds resolve only from the same non-empty group. Image and range resources share the multi-source tab/grid backend; selecting either switches to its 2D mode and cohort. An unrelated group is never used as a missing-kind fallback.
+Each commit replaces the committing source's root, which is that source's complete resource collection; the other sources keep theirs. One active resource defines the presentation cohort: the exact resource is retained, an explicit image/range registration edge is honored, and other kinds resolve only from the same non-empty group. Image and range resources share the multi-source tab/grid backend; selecting either switches to its 2D mode and cohort. An unrelated group is never used as a missing-kind fallback.
 
 When a replacement frame retains the active resource ID, that resource and cohort remain selected. Otherwise the engine selects the first image, range, point cloud, or surface in that order. The statusbar mode menu lists only modes backed by the active cohort; selecting another 2D source activates its cohort. Retained backend images and prior-frame render caches do not make a mode available.
+
+The status bar mode label and mode button have one visibility writer, `GraphicsEngineChrome::updateStatusVisibility()`. `updateModeAvailability()` records the availability (keeping its early return when nothing changed) and `setStatusTexts()` records the texts; both then run that function, which applies the width sacrifice (pointer, fps and zoom first, then the mode widget, then the view button). A bar too narrow for the summary, the mode and the view therefore hides the mode widget whichever of the availability and the texts changed last. A viewer that was never shown has the 100 px default status bar width and sacrifices the mode widgets by design.
 
 ## Backends
 
@@ -321,8 +319,8 @@ scan/output regions cover the same samples and keep their runtime thread budget
 on the single active conversion; no new OpenMP region or frame queue is added. Invalidation
 and destruction request cooperative cancellation of Range scans, including
 very wide rows. Raster and raw-label snapshots commit together. Completion waits
-for conversion and the current view's paint, so Strict cannot complete on an
-unconverted tile. Explicit full-resolution image export still materializes the
+for conversion and the current view's paint, so an exact-target observation cannot
+complete on an unconverted tile. Explicit full-resolution image export still materializes the
 whole Range2D image on request, using an observed FirstFrame range when one
 exists. Source measurements, ROI/hover values and analysis never use that raster.
 
@@ -352,7 +350,7 @@ The visible vertical Y-axis title is the producer-defined field label, with a de
 image/range payload application to the current monitor refresh rate. Disabling
 it flushes a pending pacing timer and applies subsequently arriving payloads
 immediately on the GUI thread. It does not change source acquisition, ingress
-slot bounds, Ordered/LatestOnly/Strict semantics, vsync, or 3D scheduling.
+slot bounds, Ordered/LatestOnly semantics, vsync, or 3D scheduling.
 Consumers use `setDisplayOptions()` and GUI-thread `displayOptions()` readback;
 the settings panel uses the same authority. Persistence remains consumer-owned.
 
@@ -364,32 +362,12 @@ local tooltip. Synchronous accepted-settings echoes preserve an invalid draft
 when the accepted scalar window is unchanged; an external scalar-window change
 replaces it. Corrected bounds apply once. Reversed Rainbow ranges remain valid.
 
-Every settings panel opening starts on the General tab; the display mode never
-selects a tab. The General tab's Display frame queue section edits
-`GraphicsDisplayOptions::presentation` through the same `setDisplayOptions()`
-authority: policy (`Latest only (live)` or `Ordered`; Strict is a per-call
-submit option and is not offered), Max pending frames (1-10, enabled only for
-Ordered), Max pending bytes (64-16384 MiB in 64 MiB steps) and Hard frame
-ceiling (Unlimited by default, or from the committed pending cap up to 64 GiB).
-Unlimited disables the numeric editor; raising the pending cap does not enable
-a ceiling. The frame and pending-byte
-ranges come from the `GraphicsPresentationConfig::kMinimum*`/`kMaximum*`
-constants that `isValid()` uses; consumers that validate or describe these
-fields reuse the same constants. Spin boxes apply on
-commit, not per keystroke. An unedited field keeps the host value exactly,
-including a value outside the spin range or not a whole MiB, so an invalid host
-config is still rejected by the engine rather than repaired by the panel;
-raising the pending cap raises an enabled ceiling with it. The section bounds only
-frames waiting for display; it does not change how a producer or another
-consumer selects input frames. The effective line reads
-`presentationConfigState()` and follows the scheduler admission bands for the
-last submitted frame (admitted or not):
+Every settings panel opening starts on the General tab. Its Display frame queue section edits policy, pending frame count (1–10, enabled for Ordered) and pending bytes (64 MiB–16 GiB). Spin boxes apply on commit; unedited values are preserved exactly. These limits govern waiting frames. The effective line previews the last frame's admission band:
 
 | Last frame | Admission | Depth shown | Warning / status |
 | --- | --- | --- | --- |
 | `<= cap` | Normal, within frame and byte caps | `min(Ordered ? maxPendingFrames : 1, cap / last)` | none / `Effective` |
-| `last > cap`, within any enabled ceiling | Admitted alone when nothing else is pending. LatestOnly replaces its source's slot while that slot is the only pending frame; otherwise rejected as oversize while another frame is pending | `1 (exclusive)` | policy-specific notice / `Effective` |
-| Above an enabled ceiling | Always rejected as oversize | `0` | oversize warning / `Rejected: oversize` |
+| `last > cap` | Admitted alone; LatestOnly can replace its own sole pending slot | `1 (exclusive)` | policy-specific notice / `Effective` |
 
 Typing a byte cap previews the band before commit. Worst-case retained is
 `graphicsWorstCaseRetainedBytes()`: the pending bound plus in-flight and
@@ -426,12 +404,7 @@ share that publication path. Decoded and native TIFF writers use the same
 platform-aware opener, preserving Unicode paths on Windows. Point-cloud and
 surface PLY exports validate their own inputs before one shared serializer.
 
-`GraphicsSaveFormatPlan` owns scene-format definitions, offer gates, dialog order,
-default suffixes and writer dispatch. Scene container writes receive the complete
-frame; geometry writers receive the active resource cohort. A missing path suffix
-uses the selected filter, then the mode default; an explicit suffix wins. Image
-aliases, filter patterns and concrete writer selection share the image writer's
-catalog. Image-aware filters resolve PNM availability from the source color model.
+`GraphicsSaveFormatPlan` owns scene-format definitions, offer gates, dialog order, default suffixes and writer dispatch. The `.gfd` writer receives the whole scene from the click-time snapshot (every source root in descriptor order) and the geometry writers receive the active resource cohort. A missing path suffix uses the selected filter, then the mode default; an explicit suffix wins. Image aliases, filter patterns and concrete writer selection share the image writer's catalog. Image-aware filters resolve PNM availability from the source color model.
 
 `GraphicsLoadFormatPlan` owns extension-to-decoder policy and dialog patterns for
 two explicit contexts. General file input reads PNG as images and PGM/PNM as
@@ -515,10 +488,9 @@ TIFF pages decoded through the RGBA path (palette, packed and other <=8-bit colo
 including 1-bit bilevel) the codec expansion x 32, decoded in place at 4 bytes per
 pixel, so at most 3641 x 32 for LZW. Genuine inputs larger than available memory
 report `DecodeFailed` when allocation throws; platforms that overcommit memory may
-terminate instead. Presentation ingress applies its own per-frame ceiling after
-loading.
+terminate instead. Presentation ingress applies its pending queue limits after loading.
 
-`GraphicsSceneFileIO` owns the `.gfd` round-trip container. Version 6 stores all resource arrays, descriptors, registration/group and source-grid relationships, metadata, and resource-local 3D initial views as native payloads; version 5 and earlier files are not read. Every sample array is written in little-endian host order at `alignof(T)` alignment with explicit writer padding, and every image payload starts at `alignof(std::max_align_t)` from the stream start so an in-place slot stream anchored on its stored pixels stays aligned. Owned file/device reads reserve destination spans in the caller's `GraphicsFrameContext` and read image and sample payloads directly into them without staging buffers. On `Local` contexts, a read with an `owner` or `StorageResolver` borrows aligned arrays as `GraphicsSpan`s from the encoded `QBuffer` instead of allocating (a misaligned sample array fails the read, and Managed contexts reject span-only `owner` borrows per the admission contract). `GraphicsImage` is written by row layout and descriptor rather than PNG/`QImage`. Display mode and active resource are viewer state and are not stored. Range-derived point clouds and surfaces are not baked into the file. Leaf export uses only the active resource cohort; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve the selected organized RangeFrame for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices. Range-only PLY exports use points in 2D/default modes, while VTP prefers a mesh when one can be formed. Both PLY and VTP attempt triangulation in Surface3D and fall back to valid points for sparse ranges without triangles. PointCloud3D selects points even when a surface is available. Exports without valid geometry fail rather than producing empty files.
+`GraphicsSceneFileIO` owns the `.gfd` round-trip container. Header parsing is separate from the aligned frame-record codec, which operates at the current absolute device offset. Version 7 is the whole-scene container, all little-endian: the magic `GFRM` followed by a zero byte (5 bytes), the `uint16` schema version `7`, a `uint32` source count (1 to 1024), then per source a source ID blob and a display-name blob (each a `uint64` length plus bytes, empty for the implicit source), a `uint32` descriptor index, a `uint64` record length and the aligned frame record. The frame-level `writeGraphicsFrame` is the one-source scene with an empty ID, so its stream begins with the bytes `47 46 52 4d 00 07 00 01 00 00 00` followed by 16 zero bytes of empty blobs, a zero index and the record length; the container header is 39 bytes where version 6 had 7, a 32-byte growth that keeps every payload padding unchanged because 32 is a multiple of every alignment used. Version 6 and earlier files are refused and not read. Each record stores all resource arrays, descriptors, registration/group and source-grid relationships, metadata, and resource-local 3D initial views as native payloads. Every sample array is written in little-endian host order at `alignof(T)` alignment with explicit writer padding, and every image payload starts at `alignof(std::max_align_t)` from the stream start so an in-place slot stream anchored on its stored pixels stays aligned. Owned file/device reads reserve destination spans in the caller's `GraphicsFrameContext` and read image and sample payloads directly into them without staging buffers. On `Local` contexts, a read with an `owner` or `StorageResolver` borrows aligned arrays as `GraphicsSpan`s from the encoded `QBuffer` instead of allocating (a misaligned sample array fails the read, and Managed contexts reject span-only `owner` borrows per the admission contract). `GraphicsImage` is written by row layout and descriptor rather than PNG/`QImage`. Display mode and active resource are viewer state and are not stored. Range-derived point clouds and surfaces are not baked into the file. Leaf export uses only the active resource cohort; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve the selected organized RangeFrame for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices. Range-only PLY exports use points in 2D/default modes, while VTP prefers a mesh when one can be formed. Both PLY and VTP attempt triangulation in Surface3D and fall back to valid points for sparse ranges without triangles. PointCloud3D selects points even when a surface is available. Exports without valid geometry fail rather than producing empty files.
 
 Geometry file import uses `GeometryRangeBuilder::restoreGrid` after decoding, checking grid geometry first and reserving `zValues` directly in the caller's `GraphicsFrameBuilder` before writing samples so capacity, allocation, and disconnect errors propagate without building or admitting a temporary `Local` vector. A complete uniform XY grid with one finite height per node restores a `RangeFrame` directly from the original Z samples. A triangle mesh must also tile every grid cell with a pair of triangles. The Range and original Surface or Point Cloud share a group, so both views remain available. XYZ input accepts three space-delimited coordinates per nonempty line and skips lines beginning with `#`. A VTP coordinate unit is retained when declared. Original geometry is the only resource for arbitrary geometry imports. The separate `GeometryRangeBuilder::project` command accepts a `GraphicsFrameBuilder&`, projection plane, viewing side and positive spacing in source units, reserving `zValues` and `validMask` directly in the destination builder; `GeometryRangeBuilder::projectIntoFrame` takes the destination `GraphicsFrameContext&`. It uses the closest intersection for a mesh and the nearest depth among points assigned to a grid cell for a point cloud. Empty cells have an explicit invalid mask. Requested grids above two million samples are refused.
 
@@ -528,7 +500,7 @@ For file inputs, both 3D views of one organized grid follow the row and column d
 
 `RangeFrame::lengthUnit` distinguishes a declared source unit from `Unspecified`. An imported VTI/VTS without length metadata and geometry-derived Range without coordinate units retain that state; GFD, VTI and VTS preserve it on export. Range2D hover and pixel labels display calibrated Z (`zOffset + zScale × sample`) and physical X/Y in the selected unit. An unspecified source stays unitless on every path: hover, pixel labels, analysis series and statistics show bare numbers with no unit suffix and no conversion, including when Automatic is selected. A declared source still converts into the selected display unit.
 
-`GraphicsImageFileWriter` owns the 2D Save path. It writes the full-resolution source representation rather than the zoomed or color-layer display view. PNG, TIFF, PGM, and PPM are lossless where their source precision is representable; BMP is uncompressed, and JPEG uses a high-quality lossy encode. TIFF uses libtiff when available and otherwise falls back to a Qt TIFF writer. Engine Save orders formats by the current display mode: Image2D and Range2D default to PNG and the other image writers, with `.gfd` later in the list; Surface3D and PointCloud3D default to `.gfd`, then PLY/VTP/VTI/VTS interchange, then an optional screenshot. The toolbar Save action becomes available when a complete `GraphicsFrame` with a saveable image or geometry is accepted, before deferred presentation applies it.
+`GraphicsImageFileWriter` owns the 2D Save path. It writes the full-resolution source representation rather than the zoomed or color-layer display view. PNG, TIFF, PGM, and PPM are lossless where their source precision is representable; BMP is uncompressed, and JPEG uses a high-quality lossy encode. TIFF uses libtiff when available and otherwise falls back to a Qt TIFF writer. Engine Save orders formats by the current display mode: Image2D and Range2D default to PNG and the other image writers, with `.gfd` later in the list; Surface3D and PointCloud3D default to `.gfd`, then applicable PLY/VTP/VTI/VTS interchange formats. The toolbar Save action becomes available when a complete `GraphicsFrame` with a saveable image or geometry is accepted, before deferred presentation applies it.
 
 `GraphicsSaveCoordinator` admits one engine save at a time. The toolbar action `GraphicsEngine::saveCurrentData()` and the numeric image action `GraphicsEngine::saveCurrentImage()` share one request path: after the dialog the immutable request moves to the coordinator and the call returns to the GUI event loop; a dedicated single worker executes rendered conversion, format encoding and staged publication. The 2D backends only supply the save source and no longer own a save entry point. The engine checks the occupied slot before capturing a snapshot or opening the dialog and returns silently; the coordinator still rejects a reentrant submission as `Busy`, and neither path starts a second writer or presents a refusal. The coordinator retains the request on the submitting thread until completion, so shared source owners are released there rather than on the worker. Save conversion uses a bounded OpenMP team.
 
@@ -640,22 +612,11 @@ remains separate. No presentation queue or OpenMP budget is changed.
 `analysisSourceNativeImage()` supplies native numeric analysis. The private `fullResolutionSourceImage()` remains an unmapped
 conversion helper, not the rendered export contract. A TIFF chosen through the
 ordinary `saveCurrentData()` image-format list is a rendered raster; the explicitly
-native TIFF action above is numeric. 3D image export remains a viewport capture.
+native TIFF action above is numeric. 3D image export is unavailable; Save does not capture the viewport.
 
-Save now captures an immutable `GraphicsSaveSnapshot` before the dialog. It
-shares the current `GraphicsFrame`, holds active range/point-cloud/surface
-aliases and views, and captures a native image, QImage, or shared RangeFrame plus
-the current display mappings without copying sample storage. `materializeFrame`
-returns the shared frame directly when no override is present, and both
-`materializeFrame` and `materializeSelection` retain existing sample allocations
-by reference without copying sample bytes even across viewer and backend teardown.
-`prepare` computes the format offer, default
-extension and filters from source format and writer capabilities without
-rendering. `execute` resolves the destination and only then materializes active
-overrides for the chosen format and renders 2D image pixels. A `.gfd` save with no
-active override writes the shared frame directly, so it no longer pays the
-rendered conversion; selected geometry and a changed active payload are copied
-only when that format is actually chosen.
+Save captures an immutable `GraphicsSaveSnapshot` before the dialog: the whole scene (`scene`, every populated source root in descriptor order, shared and never deep-copied), the active range, point-cloud and surface aliases and views, and, only in a 2D display mode, the 2D backend's source image (a native image, a `QImage` or a shared RangeFrame) with the current display mappings. In Surface3D and PointCloud3D, and for a scene with only 3D data, no image is captured and no image format is offered; Save never captures the rendered viewport. `materializeFrame` returns the shared frame directly when no override is present, and both `materializeFrame` and `materializeSelection` retain existing sample allocations by reference without copying sample bytes even across viewer and backend teardown. `prepare` computes the format offer, default extension and filters from the scene, the source format and the writer capabilities without rendering. `execute` resolves the destination and only then materializes active overrides for the chosen format and renders 2D image pixels. A `.gfd` save writes the captured scene directly, so it does not pay the rendered conversion; selected geometry and a changed active payload are copied only when that format is actually chosen. The selection and roots are pinned at the click: a selection or content change while the dialog is open does not change the saved data.
+
+`graphicsSaveScratchTotals()` counts the justified Local scratch in `GraphicsSaveSnapshot` materialize, the range-derived point cloud and surface in `GraphicsSceneFileIO`, and the geometry preview grid. It counts new allocations only, so a frame that already owns its samples contributes zero copies. On the 2×2 uniform-range fixture the complete `.gfd` path records 0 calls (file 483 bytes); a view override calls `materializeFrame` once and still copies 0 bytes (file 539 bytes). PLY derives one 48-byte point cloud (file 275 bytes). VTP derives a surface of 3 allocations and 88 bytes (file 3009 bytes). VTI and VTS materialize the selection with 0 sample copies (files 3740 and 3970 bytes). A 2×2 PNG uses none of this scratch (file 100 bytes). A unit-spacing preview of four points copies 2 allocations and 20 bytes. A retained managed root still saves after the engine is destroyed. Export draws on no producer budget: materializing a view override or deriving export geometry uses Local scratch. Loading a saved file through a producer whose budget is too small returns `Capacity` and publishes no frame, and a save that fails leaves an existing destination unchanged.
 
 `GraphicsSaveCoordinator` gives the save request one worker and one completion
 point. The GUI half records snapshot, prepare and dialog stages; the worker half

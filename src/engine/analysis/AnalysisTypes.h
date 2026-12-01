@@ -275,6 +275,12 @@ struct AnalysisDataset
     double minX = 0.0;
     double maxX = 0.0;
     AnalysisRegion region;
+    /**
+     * Display name of the page the region belongs to, set by an owner whose `region.sourceId` is an
+     * opaque page ID (the viewer). An engaged value is the name to show (empty for the implicit
+     * source); an unset value shows `region.sourceId` itself.
+     */
+    std::optional<QString> sourceLabel;
     /** True when sourceSampleTotal/sourceSampleValid are authoritative source observations. */
     bool hasExactSourceSampleCounts = false;
     /** Number of source observations addressed by this result before validity filtering. */

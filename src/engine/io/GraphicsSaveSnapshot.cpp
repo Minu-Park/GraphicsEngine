@@ -4,9 +4,12 @@
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/backends/NativeImageConversion.h"
+#include "engine/io/GraphicsSaveScratchAccounting.h"
 #include "engine/range/RangeFrameImageConverter.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <utility>
 
 namespace
@@ -102,7 +105,6 @@ bool GraphicsSaveImageSource::isValid() const noexcept
     case GraphicsSaveImageKind::RangeFrameSource:
         return rangeFrame != nullptr && rangeFrame->isValid();
     case GraphicsSaveImageKind::QImageSource:
-    case GraphicsSaveImageKind::CapturedImage:
         return !sourceImage.isNull();
     case GraphicsSaveImageKind::None:
         break;
@@ -118,8 +120,7 @@ bool GraphicsSaveImageSource::isWideScalar() const noexcept
 
 bool GraphicsSaveImageSource::isGrayscale() const
 {
-    if (kind == GraphicsSaveImageKind::QImageSource
-        || kind == GraphicsSaveImageKind::CapturedImage)
+    if (kind == GraphicsSaveImageKind::QImageSource)
     {
         // Declared container color model only: QImage::isGrayscale() may scan
         // every pixel, which must not happen before the Save dialog opens.
@@ -167,7 +168,6 @@ QSize GraphicsSaveImageSource::size() const
     case GraphicsSaveImageKind::RangeFrameSource:
         return rangeFrame ? QSize(rangeFrame->width, rangeFrame->height) : QSize{};
     case GraphicsSaveImageKind::QImageSource:
-    case GraphicsSaveImageKind::CapturedImage:
         return sourceImage.size();
     case GraphicsSaveImageKind::None:
         break;
@@ -180,10 +180,6 @@ QImage GraphicsSaveImageSource::render() const
     if (!isValid())
     {
         return {};
-    }
-    if (kind == GraphicsSaveImageKind::CapturedImage)
-    {
-        return sourceImage;
     }
     if (kind == GraphicsSaveImageKind::NativeImage)
     {
@@ -251,7 +247,12 @@ GraphicsFrame GraphicsSaveSnapshot::materializeFrame() const
     applyOverride(builder.content().surfaces, selected.surfaceId,
                   selected.surface, selected.surfaceView);
     auto published = std::move(builder).publish();
-    return published ? std::move(published).value() : GraphicsFrame{};
+    if (!published)
+    {
+        return {};
+    }
+    noteGraphicsSaveScratchMaterializeFrame(*frame, published.value());
+    return std::move(published).value();
 }
 
 GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
@@ -279,5 +280,165 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
     closeReferences(content.pointClouds);
     closeReferences(content.surfaces);
     auto published = std::move(builder).publish();
-    return published ? std::move(published).value() : GraphicsFrame{};
+    if (!published)
+    {
+        return {};
+    }
+    noteGraphicsSaveScratchMaterializeSelection(*frame, published.value());
+    return std::move(published).value();
+}
+
+namespace
+{
+struct ScratchAlloc
+{
+    const GraphicsAllocation* address = nullptr;
+    std::uint32_t generation = 0;
+    std::size_t capacity = 0;
+};
+
+struct ScratchCounters
+{
+    std::atomic<std::uint64_t> calls{0};
+    std::atomic<std::uint64_t> copies{0};
+    std::atomic<std::uint64_t> bytes{0};
+};
+
+ScratchCounters g_materializeFrame;
+ScratchCounters g_materializeSelection;
+ScratchCounters g_pointCloudExport;
+ScratchCounters g_surfaceExport;
+ScratchCounters g_geometryPreview;
+
+template <typename Object>
+void collectScratch(const Object& object, std::array<ScratchAlloc, 128>& found, std::size_t& count) noexcept
+{
+    auto visit = [&](const auto& span, std::size_t, std::size_t) noexcept {
+        if (count >= found.size() || span.empty() || !span.allocation())
+        {
+            return;
+        }
+        const GraphicsAllocation* const address = span.allocation().get();
+        const std::uint32_t generation = span.allocation()->generation();
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            if (found[index].address == address && found[index].generation == generation)
+            {
+                return;
+            }
+        }
+        found[count++] = ScratchAlloc{address, generation, span.allocation()->capacity()};
+    };
+    graphics_frame_detail::forEachSpan(object, visit);
+}
+
+template <typename Object>
+void noteFresh(ScratchCounters& site, const Object& object) noexcept
+{
+    std::array<ScratchAlloc, 128> found{};
+    std::size_t count = 0;
+    collectScratch(object, found, count);
+    std::uint64_t bytes = 0;
+    for (std::size_t index = 0; index < count; ++index)
+    {
+        bytes += static_cast<std::uint64_t>(found[index].capacity);
+    }
+    site.calls.fetch_add(1, std::memory_order_relaxed);
+    site.copies.fetch_add(static_cast<std::uint64_t>(count), std::memory_order_relaxed);
+    site.bytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+
+void noteDelta(ScratchCounters& site, const GraphicsFrame& source, const GraphicsFrame& published) noexcept
+{
+    std::array<ScratchAlloc, 128> before{};
+    std::array<ScratchAlloc, 128> after{};
+    std::size_t beforeCount = 0;
+    std::size_t afterCount = 0;
+    collectScratch(source, before, beforeCount);
+    collectScratch(published, after, afterCount);
+    std::uint64_t copies = 0;
+    std::uint64_t bytes = 0;
+    for (std::size_t index = 0; index < afterCount; ++index)
+    {
+        const ScratchAlloc& item = after[index];
+        bool shared = false;
+        for (std::size_t prior = 0; prior < beforeCount; ++prior)
+        {
+            if (before[prior].address == item.address && before[prior].generation == item.generation)
+            {
+                shared = true;
+                break;
+            }
+        }
+        if (!shared)
+        {
+            ++copies;
+            bytes += static_cast<std::uint64_t>(item.capacity);
+        }
+    }
+    site.calls.fetch_add(1, std::memory_order_relaxed);
+    site.copies.fetch_add(copies, std::memory_order_relaxed);
+    site.bytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+
+GraphicsSaveScratchSite snapshotSite(const ScratchCounters& site)
+{
+    GraphicsSaveScratchSite result;
+    result.calls = site.calls.load(std::memory_order_relaxed);
+    result.copies = site.copies.load(std::memory_order_relaxed);
+    result.bytes = site.bytes.load(std::memory_order_relaxed);
+    return result;
+}
+
+void resetSite(ScratchCounters& site)
+{
+    site.calls.store(0, std::memory_order_relaxed);
+    site.copies.store(0, std::memory_order_relaxed);
+    site.bytes.store(0, std::memory_order_relaxed);
+}
+} // namespace
+
+void resetGraphicsSaveScratchTotals()
+{
+    resetSite(g_materializeFrame);
+    resetSite(g_materializeSelection);
+    resetSite(g_pointCloudExport);
+    resetSite(g_surfaceExport);
+    resetSite(g_geometryPreview);
+}
+
+GraphicsSaveScratchTotals graphicsSaveScratchTotals()
+{
+    GraphicsSaveScratchTotals totals;
+    totals.materializeFrame = snapshotSite(g_materializeFrame);
+    totals.materializeSelection = snapshotSite(g_materializeSelection);
+    totals.pointCloudExport = snapshotSite(g_pointCloudExport);
+    totals.surfaceExport = snapshotSite(g_surfaceExport);
+    totals.geometryPreview = snapshotSite(g_geometryPreview);
+    return totals;
+}
+
+void noteGraphicsSaveScratchMaterializeFrame(const GraphicsFrame& source, const GraphicsFrame& published)
+{
+    noteDelta(g_materializeFrame, source, published);
+}
+
+void noteGraphicsSaveScratchMaterializeSelection(const GraphicsFrame& source, const GraphicsFrame& published)
+{
+    noteDelta(g_materializeSelection, source, published);
+}
+
+void noteGraphicsSaveScratchPointCloud(const PointCloudData& cloud)
+{
+    noteFresh(g_pointCloudExport, cloud);
+}
+
+void noteGraphicsSaveScratchSurface(const SurfaceMeshData& mesh)
+{
+    noteFresh(g_surfaceExport, mesh);
+}
+
+void noteGraphicsSaveScratchPreview(const RangeFrame& range)
+{
+    noteFresh(g_geometryPreview, range);
 }

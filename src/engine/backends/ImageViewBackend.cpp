@@ -255,6 +255,35 @@ void ImageViewBackend::reserveContributionSlots(const std::size_t slotCount)
     m_widget->reserveContributionSlots(slotCount);
 }
 
+void ImageViewBackend::reserveTarget()
+{
+    if (m_reservedTarget) m_widget->discardConversion(m_reservedTarget);
+    m_reservedTarget = m_widget->allocateConversionRevision();
+    m_targetSerial = m_reservedTarget;
+    m_widget->submitConversion(m_reservedTarget, m_sourceSlotIndex);
+    m_widget->flushTargetObservations();
+}
+
+std::uint64_t ImageViewBackend::takeTarget()
+{
+    if (m_reservedTarget) return std::exchange(m_reservedTarget, 0U);
+    const auto revision = m_widget->allocateConversionRevision();
+    m_targetSerial = revision;
+    m_widget->submitConversion(revision, m_sourceSlotIndex);
+    return revision;
+}
+
+void ImageViewBackend::observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer)
+{
+    m_widget->observeTarget(serial, std::move(observer));
+}
+
+void ImageViewBackend::cancelTargetObservations()
+{
+    m_reservedTarget = 0;
+    m_widget->cancelTargetObservations();
+}
+
 void ImageViewBackend::whenPresented(std::function<void()> completion)
 {
     if (!completion)
@@ -438,18 +467,12 @@ void ImageViewBackend::requestNativeTile(
     {
         return;
     }
-    const std::uint64_t revision =
-        m_sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex
-        ? m_widget->allocateConversionRevision()
-        : 0U;
+    const std::uint64_t revision = takeTarget();
     request.conversionRevision = revision;
     if (!m_tileScheduler.request(std::move(request), sourceRect, forceRender))
     {
+        m_widget->discardConversion(revision);
         return;
-    }
-    if (revision != 0U)
-    {
-        m_widget->submitConversion(revision, m_sourceSlotIndex);
     }
 }
 
@@ -599,6 +622,7 @@ void ImageViewBackend::setActiveAnalysisRegion(const std::uint64_t regionId)
 
 void ImageViewBackend::clearData()
 {
+    cancelTargetObservations();
     cancelPresentationWork(NativeTileScheduler::DropReason::Cancelled);
     m_tileScheduler.forgetDisplayed();
     m_sourcePixelText.clear();
@@ -1035,12 +1059,7 @@ void ImageViewBackend::installDisplayedWidgetImage(const QImage& displayImage, c
         m_widget->setImage(displayImage, logicalSize);
         return;
     }
-    std::uint64_t revision = 0U;
-    if (m_sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex)
-    {
-        revision = m_widget->allocateConversionRevision();
-        m_widget->submitConversion(revision, m_sourceSlotIndex);
-    }
+    const std::uint64_t revision = takeTarget();
     m_widget->setImage(displayImage, logicalSize, revision);
 }
 

@@ -10,8 +10,13 @@
 #include "engine/GraphicsFrameContext.h"
 #include "engine/GraphicsSceneTypes.h"
 
+#include "engine/GraphicsPresentation.h"
+
 #include <QString>
 #include <QStringList>
+
+#include <memory>
+#include <vector>
 
 enum class GraphicsSceneFileKind
 {
@@ -36,7 +41,9 @@ enum class GraphicsSceneFileError
     InvalidData,
     Capacity,
     Allocation,
-    Disconnected
+    Disconnected,
+    /** A frame-level API met a file that holds several sources; open it as a scene. */
+    UnsupportedScope
 };
 
 struct DepthRasterImportOptions
@@ -106,6 +113,28 @@ struct GraphicsFrameFileLoadResult
     }
 };
 
+/** One source of a GFD scene: its descriptor and its original immutable root. */
+struct GraphicsSceneFileSource
+{
+    GraphicsSourceDescriptor descriptor;
+    std::shared_ptr<const GraphicsFrame> root;
+};
+
+/** Result of reading a whole GFD scene: sources in descriptor order, each with its own metadata and resources. */
+struct GraphicsSceneFileLoadResult
+{
+    std::vector<GraphicsSceneFileSource> sources;
+    GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown;
+    GraphicsSceneFileError error = GraphicsSceneFileError::None;
+    GraphicsFrameError frameError = GraphicsFrameError::None;
+    QString diagnostic;
+
+    [[nodiscard]] bool succeeded() const noexcept
+    {
+        return error == GraphicsSceneFileError::None;
+    }
+};
+
 class GraphicsSceneFileLoader final
 {
 public:
@@ -115,6 +144,14 @@ public:
     [[nodiscard]] static bool supportsFile(const QString& filePath);
     /** @brief Imports PNG/PGM/PNM as depth into @p context; TIFF retains its native image resources. */
     [[nodiscard]] static GraphicsFrameFileLoadResult load(
+        const QString& filePath,
+        GraphicsFrameContext& context,
+        const DepthRasterImportOptions& depthOptions = {});
+    /**
+     * @brief Loads a file as a whole scene. A .gfd file yields every stored source; any other
+     *        format yields one source with an empty descriptor ID, which maps to the implicit source.
+     */
+    [[nodiscard]] static GraphicsSceneFileLoadResult loadScene(
         const QString& filePath,
         GraphicsFrameContext& context,
         const DepthRasterImportOptions& depthOptions = {});

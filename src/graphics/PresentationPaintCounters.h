@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <functional>
+#include <utility>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -346,6 +348,154 @@ class SourceContributionTracker
 {
 public:
     static constexpr std::size_t kSubmittedBound = 2U;
+    enum class TargetState { StaleTarget, Pending, Painted2D, Rendered3D, Superseded, Cancelled, SkippedHidden };
+    using TargetObserver = std::function<void(TargetState)>;
+    /** One observer, linked intrusively so moving, splicing and recycling never allocate. */
+    struct Observer
+    {
+        std::uint64_t revision;
+        TargetState result;
+        TargetObserver callback;
+        Observer* next = nullptr;
+    };
+
+    /**
+     * Move-only FIFO of observers that own their nodes. Unlike `std::list`, constructing or moving
+     * an empty batch allocates nothing (MSVC's `std::list` allocates a sentinel node for both), so a
+     * paint or render callback can take, move and enqueue completed observers allocation-free.
+     * Only `push_back` allocates; it is a cold-path call.
+     */
+    class ObserverBatch
+    {
+    public:
+        ObserverBatch() noexcept = default;
+        ObserverBatch(ObserverBatch&& other) noexcept
+            : m_head(std::exchange(other.m_head, nullptr)), m_tail(std::exchange(other.m_tail, nullptr)) {}
+        ObserverBatch& operator=(ObserverBatch&& other) noexcept
+        {
+            if (this != &other)
+            {
+                clear();
+                m_head = std::exchange(other.m_head, nullptr);
+                m_tail = std::exchange(other.m_tail, nullptr);
+            }
+            return *this;
+        }
+        ObserverBatch(const ObserverBatch&) = delete;
+        ObserverBatch& operator=(const ObserverBatch&) = delete;
+        ~ObserverBatch() { clear(); }
+
+        [[nodiscard]] bool empty() const noexcept { return m_head == nullptr; }
+        [[nodiscard]] Observer& front() noexcept { return *m_head; }
+        /** Allocates one node. Cold path only. */
+        void push_back(Observer&& value) { appendNode(new Observer(std::move(value))); }
+        /** Appends an existing node, which this batch then owns. */
+        void appendNode(Observer* node) noexcept
+        {
+            node->next = nullptr;
+            if (m_tail != nullptr) m_tail->next = node; else m_head = node;
+            m_tail = node;
+        }
+        /** Detaches and returns the first node; the caller owns it. */
+        [[nodiscard]] Observer* popFront() noexcept
+        {
+            Observer* node = m_head;
+            m_head = node->next;
+            if (m_head == nullptr) m_tail = nullptr;
+            node->next = nullptr;
+            return node;
+        }
+        /** Appends every node of `other`, leaving it empty. */
+        void splice(ObserverBatch& other) noexcept
+        {
+            if (other.m_head == nullptr) return;
+            if (m_tail != nullptr) m_tail->next = other.m_head; else m_head = other.m_head;
+            m_tail = other.m_tail;
+            other.m_head = other.m_tail = nullptr;
+        }
+        template <typename Visitor>
+        void forEach(Visitor&& visit) noexcept
+        {
+            for (Observer* node = m_head; node != nullptr; node = node->next) visit(*node);
+        }
+        /** Moves every node for which `pick` holds to the end of `out`, keeping order. */
+        template <typename Predicate>
+        void moveIf(Predicate&& pick, ObserverBatch& out) noexcept
+        {
+            Observer* previous = nullptr;
+            Observer* node = m_head;
+            while (node != nullptr)
+            {
+                Observer* const following = node->next;
+                if (pick(*node))
+                {
+                    if (previous != nullptr) previous->next = following; else m_head = following;
+                    if (m_tail == node) m_tail = previous;
+                    out.appendNode(node);
+                }
+                else
+                {
+                    previous = node;
+                }
+                node = following;
+            }
+        }
+        void clear() noexcept
+        {
+            while (m_head != nullptr) delete popFront();
+        }
+
+    private:
+        Observer* m_head = nullptr;
+        Observer* m_tail = nullptr;
+    };
+
+    void observe(ObserverBatch observer, bool hidden = false) noexcept
+    {
+        if (observer.empty()) return;
+        auto& entry = observer.front();
+        entry.result = targetState(entry.revision);
+        if (hidden && entry.result == TargetState::Pending) entry.result = TargetState::SkippedHidden;
+        m_observers.splice(observer);
+    }
+    [[nodiscard]] ObserverBatch takeCompleted() noexcept
+    {
+        ObserverBatch completed;
+        m_observers.moveIf([](const Observer& node) { return node.result != TargetState::Pending; }, completed);
+        return completed;
+    }
+    static void dispatch(ObserverBatch completed)
+    {
+        completed.forEach([](Observer& observer) { observer.callback(observer.result); });
+    }
+    void cancelObservations() noexcept
+    {
+        std::uint64_t last = std::max(m_pendingRevision, m_paintingRevision);
+        for (const auto& entry : m_submitted) last = std::max(last, entry.revision);
+        m_observers.forEach([](Observer& observer)
+        {
+            if (observer.result == TargetState::Pending) observer.result = TargetState::Cancelled;
+        });
+        if (last != 0U)
+        {
+            m_completedRevision = last;
+            m_completedState = TargetState::Cancelled;
+        }
+        m_invalidatedThrough = m_nextRevision;
+    }
+
+    /** Bounded per-surface status for an exact conversion revision. GUI thread only. */
+    [[nodiscard]] TargetState targetState(const std::uint64_t revision) const noexcept
+    {
+        if (!revision) return TargetState::StaleTarget;
+        if (revision <= m_invalidatedThrough)
+            return revision == m_completedRevision ? m_completedState : TargetState::StaleTarget;
+        if (revision == m_completedRevision) return m_completedState;
+        if (revision == m_pendingRevision || revision == m_paintingRevision) return TargetState::Pending;
+        for (const auto& submitted : m_submitted)
+            if (submitted.revision == revision) return TargetState::Pending;
+        return TargetState::StaleTarget;
+    }
 
     SourceContributionTracker() { reserveSlots(kInitialReserveCapacity); }
 
@@ -381,10 +531,6 @@ public:
         const std::size_t slotIndex,
         PresentationPaintCounters* counters = nullptr)
     {
-        if (slotIndex == PresentationPaintCounters::kInvalidSlotIndex)
-        {
-            return;
-        }
         submitConversion(revision, &slotIndex, 1U, counters);
     }
 
@@ -418,6 +564,10 @@ public:
             target = m_submitted[0].revision <= m_submitted[1].revision
                 ? &m_submitted[0] : &m_submitted[1];
             evicted = true;
+        }
+        if (evicted)
+        {
+            finish(target->revision, TargetState::Superseded);
         }
         if (evicted && counters != nullptr)
         {
@@ -458,6 +608,11 @@ public:
     {
         if (revision == 0U)
         {
+            if (m_pendingRevision != 0U)
+            {
+                finish(m_pendingRevision, TargetState::Superseded);
+                m_pendingRevision = 0U;
+            }
             if (counters != nullptr)
             {
                 for (const std::size_t slotIndex : m_pending)
@@ -472,6 +627,11 @@ public:
         {
             if (entry.revision == revision)
             {
+                if (m_pendingRevision != 0U && m_pendingRevision != revision)
+                {
+                    finish(m_pendingRevision, TargetState::Superseded);
+                }
+                m_pendingRevision = revision;
                 if (counters != nullptr)
                 {
                     for (const std::size_t slotIndex : m_pending)
@@ -501,6 +661,10 @@ public:
         {
             if (entry.revision == revision)
             {
+                finish(revision, outcome == PresentationPaintCounters::ContributionOutcome::Superseded
+                    ? TargetState::Superseded
+                    : outcome == PresentationPaintCounters::ContributionOutcome::StaleDiscarded
+                        ? TargetState::StaleTarget : TargetState::Cancelled);
                 if (counters != nullptr)
                 {
                     for (const std::size_t slotIndex : entry.slotIndices)
@@ -520,6 +684,14 @@ public:
         const PresentationPaintCounters::ContributionOutcome outcome =
             PresentationPaintCounters::ContributionOutcome::Cancelled) noexcept
     {
+        if (m_pendingRevision != 0U)
+        {
+            finish(m_pendingRevision, outcome == PresentationPaintCounters::ContributionOutcome::Superseded
+                ? TargetState::Superseded
+                : outcome == PresentationPaintCounters::ContributionOutcome::StaleDiscarded
+                    ? TargetState::StaleTarget : TargetState::Cancelled);
+            m_pendingRevision = 0U;
+        }
         if (counters != nullptr)
         {
             for (const std::size_t slotIndex : m_pending)
@@ -534,6 +706,8 @@ public:
     {
         m_painting.swap(m_pending);
         m_pending.clear();
+        m_paintingRevision = m_pendingRevision;
+        m_pendingRevision = 0U;
     }
 
     void completePaint(PresentationPaintCounters* counters, const bool drewNewContent) noexcept
@@ -545,6 +719,11 @@ public:
                 counters->noteSourcePainted(slotIndex);
             }
         }
+        if (m_paintingRevision != 0U && drewNewContent)
+        {
+            finish(m_paintingRevision, TargetState::Painted2D);
+        }
+        m_paintingRevision = 0U;
         m_painting.clear();
     }
 
@@ -557,10 +736,26 @@ public:
                 counters->noteSourceRendered(slotIndex);
             }
         }
+        if (m_paintingRevision != 0U && drewNewContent)
+        {
+            finish(m_paintingRevision, TargetState::Rendered3D);
+        }
+        m_paintingRevision = 0U;
         m_painting.clear();
     }
 
 private:
+    void finish(std::uint64_t revision, TargetState state) noexcept
+    {
+        if (revision <= m_invalidatedThrough) return;
+        m_completedRevision = revision;
+        m_completedState = state;
+        m_observers.forEach([revision, state](Observer& observer)
+        {
+            if (observer.revision == revision && observer.result == TargetState::Pending)
+                observer.result = state;
+        });
+    }
     static constexpr std::size_t kInitialReserveCapacity = 16U;
 
     struct SubmittedSet
@@ -574,6 +769,12 @@ private:
     std::vector<std::size_t> m_painting;
     std::size_t m_reservedCapacity = 0U;
     std::uint64_t m_nextRevision = 0U;
+    std::uint64_t m_invalidatedThrough = 0U;
+    std::uint64_t m_pendingRevision = 0U;
+    std::uint64_t m_paintingRevision = 0U;
+    std::uint64_t m_completedRevision = 0U;
+    TargetState m_completedState = TargetState::StaleTarget;
+    ObserverBatch m_observers;
 };
 
 } // namespace graphics

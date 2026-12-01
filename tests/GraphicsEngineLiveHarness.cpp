@@ -43,6 +43,9 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <future>
+#include <map>
+#include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -577,6 +580,12 @@ private:
             m_status->setText(QStringLiteral("Source registration failed"));
             return;
         }
+        // Bindings resolve on the GUI thread, before any producer thread starts.
+        m_bindings.clear();
+        for (const char* id : {"measurement", "format", "rgb", "mono", "bayer", "fast", "slow"})
+        {
+            if (const auto binding = m_engine->sourceBinding(id)) m_bindings[id] = *binding;
+        }
         setRunning(true);
         m_worker = std::thread([this, scenario]()
         {
@@ -643,6 +652,61 @@ private:
         m_stopButton->setEnabled(running);
     }
 
+    /** Terminal receipt of one paced submission; completed exactly once. */
+    struct PacedReceipt
+    {
+        std::promise<void> promise;
+        std::once_flag once;
+        void finish() { std::call_once(once, [this]() { promise.set_value(); }); }
+    };
+
+    /**
+     * Submits one frame through the single ingress. A paced submission waits until the exact
+     * committed resource is painted or rendered, or until its ticket ends without one.
+     */
+    bool submitPaced(GraphicsFrame frame, const char* sourceId, const bool paced,
+                     std::function<void()> onApplied = {})
+    {
+        auto receipt = std::make_shared<PacedReceipt>();
+        auto future = receipt->promise.get_future();
+        GraphicsSubmitOptions options;
+        if (sourceId != nullptr)
+        {
+            const auto binding = m_bindings.find(sourceId);
+            if (binding == m_bindings.end()) return false;
+            options.source = binding->second;
+        }
+        options.onOutcome = [this, receipt, onApplied = std::move(onApplied), paced](const GraphicsFrameEvent& event)
+        {
+            if (event.outcome == GraphicsFrameOutcome::Applied && onApplied) onApplied();
+            if (!paced || event.outcome != GraphicsFrameOutcome::Applied
+                || !event.committed || !event.root)
+            {
+                receipt->finish();
+                return;
+            }
+            std::string resourceId;
+            if (!event.root->images().empty()) resourceId = event.root->images().front().descriptor.id;
+            else if (!event.root->ranges().empty()) resourceId = event.root->ranges().front().descriptor.id;
+            else if (!event.root->pointClouds().empty()) resourceId = event.root->pointClouds().front().descriptor.id;
+            else if (!event.root->surfaces().empty()) resourceId = event.root->surfaces().front().descriptor.id;
+            const auto target = resourceId.empty() ? std::nullopt
+                : m_engine->presentationTarget(*event.committed,
+                                               GraphicsResourceKey{event.committed->source, resourceId});
+            if (!target || !m_engine->observePresentation(*event.committed, *target,
+                    [receipt](GraphicsRenderResult) { receipt->finish(); }))
+                receipt->finish();
+        };
+        const GraphicsSubmitResult result = m_engine->setFrame(std::move(frame), std::move(options));
+        if (!result.admitted()) return result.status == GraphicsSubmitStatus::RejectedCapacity
+            || result.status == GraphicsSubmitStatus::Oversize;
+        while (paced && future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
+        {
+            if (m_stop.load()) return false;
+        }
+        return !m_stop.load();
+    }
+
     void runMeasurements()
     {
         std::uint64_t index = 0;
@@ -656,12 +720,8 @@ private:
             builder.content().metadata.frameIndex = ++index;
             builder.content().metadata.frameId = std::to_string(index);
             builder.addImage("image", std::move(image), "Mono8 measurement");
-            GraphicsPresentationFrame presentation;
-            presentation.sourceId = "measurement";
-            presentation.frameSequence = index;
-            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
-            if (!m_engine->submitPresentation(std::move(presentation), GraphicsPresentationPolicy::Strict)) break;
+            if (!submitPaced(std::move(builder).publish().value(), "measurement", true)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     }
@@ -683,12 +743,8 @@ private:
                 builder.addRange(
                     id, makeRangeFrame(builder, source, index), "Range " + std::to_string(source + 1));
             }
-            GraphicsPresentationFrame presentation;
-            presentation.frameSequence = index + 1U;
-            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
-            if (!m_engine->submitPresentation(
-                std::move(presentation), GraphicsPresentationPolicy::Strict))
+            if (!submitPaced(std::move(builder).publish().value(), nullptr, true))
             {
                 break;
             }
@@ -705,11 +761,8 @@ private:
             GraphicsFrameBuilder builder;
             builder.content().metadata.frameIndex = index + 1U;
             builder.addRange("range.12mp", makeLargeRangeFrame(builder, index), "Range 12 MP");
-            GraphicsPresentationFrame presentation;
-            presentation.frameSequence = index + 1U;
-            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
-            if (!m_engine->submitPresentation(std::move(presentation), GraphicsPresentationPolicy::Strict))
+            if (!submitPaced(std::move(builder).publish().value(), nullptr, true))
             {
                 break;
             }
@@ -726,12 +779,8 @@ private:
             builder.content().metadata.frameIndex = index + 1U;
             builder.addPointCloud(
                 "cloud", makePointCloud(builder, zOffset, index), "Point cloud");
-            GraphicsPresentationFrame presentation;
-            presentation.frameSequence = index + 1U;
-            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
-            if (!m_engine->submitPresentation(
-                std::move(presentation), GraphicsPresentationPolicy::Strict))
+            if (!submitPaced(std::move(builder).publish().value(), nullptr, true))
             {
                 break;
             }
@@ -749,12 +798,8 @@ private:
             builder.content().metadata.frameIndex = index + 1U;
             builder.addPointCloud(
                 "cloud", makeOffsetOriginCloud(builder, index), "Offset-origin point cloud");
-            GraphicsPresentationFrame presentation;
-            presentation.frameSequence = index + 1U;
-            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
-            if (!m_engine->submitPresentation(
-                std::move(presentation), GraphicsPresentationPolicy::Strict))
+            if (!submitPaced(std::move(builder).publish().value(), nullptr, true))
             {
                 break;
             }
@@ -782,15 +827,11 @@ private:
                         paintMono(bytes, width, height, stride, slowIndex * 10U);
                     });
                 builder.addImage("image", std::move(slow), "Slow");
-                GraphicsPresentationFrame presentation;
-                presentation.sourceId = "slow";
-                presentation.frameSequence = ++slowIndex;
-                presentation.payload = std::move(builder).publish().value();
-                presentation.onApplied = [this]() { m_slowApplied.fetch_add(1); };
+                ++slowIndex;
                 m_slowSubmitted.fetch_add(1);
                 m_submitted.fetch_add(1);
-                (void)m_engine->submitPresentation(
-                    std::move(presentation), GraphicsPresentationPolicy::LatestOnly);
+                (void)submitPaced(std::move(builder).publish().value(), "slow", false,
+                                  [this]() { m_slowApplied.fetch_add(1); });
                 nextSlow = now + std::chrono::milliseconds(500);
             }
 
@@ -800,14 +841,10 @@ private:
                     paintRgb(bytes, width, height, stride, fastIndex);
                 });
             builder.addImage("image", std::move(fast), "Fast");
-            GraphicsPresentationFrame presentation;
-            presentation.sourceId = "fast";
-            presentation.frameSequence = ++fastIndex;
-            presentation.payload = std::move(builder).publish().value();
-            presentation.onApplied = [this]() { m_fastApplied.fetch_add(1); };
+            ++fastIndex;
             m_submitted.fetch_add(1);
-            (void)m_engine->submitPresentation(
-                std::move(presentation), GraphicsPresentationPolicy::LatestOnly);
+            (void)submitPaced(std::move(builder).publish().value(), "fast", false,
+                              [this]() { m_fastApplied.fetch_add(1); });
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
@@ -828,13 +865,8 @@ private:
             builder.content().metadata.sourceName = "format";
             builder.addImage(
                 "format", std::move(image), title.toStdString(), "format");
-            GraphicsPresentationFrame presentation;
-            presentation.frameSequence = index + 1U;
-            presentation.sourceId = "format";
-            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
-            if (!m_engine->submitPresentation(
-                std::move(presentation), GraphicsPresentationPolicy::Strict))
+            if (!submitPaced(std::move(builder).publish().value(), "format", true))
             {
                 break;
             }
@@ -866,13 +898,8 @@ private:
             builder.content().metadata.frameIndex = ++sequence;
             builder.content().metadata.sourceName = sourceId;
             builder.addImage("image", std::move(image), title);
-            GraphicsPresentationFrame presentation;
-            presentation.frameSequence = sequence;
-            presentation.sourceId = sourceId;
-            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
-            return m_engine->submitPresentation(
-                std::move(presentation), GraphicsPresentationPolicy::Strict);
+            return submitPaced(std::move(builder).publish().value(), sourceId, true);
         };
 
         while (!m_stop.load())
@@ -1015,6 +1042,7 @@ private:
     QLabel* m_status = nullptr;
     QTimer m_statusTimer;
     std::thread m_worker;
+    std::map<std::string, GraphicsSourceBinding> m_bindings;
     std::atomic<bool> m_stop{true};
     std::atomic<bool> m_threadDone{true};
     std::atomic<std::uint64_t> m_submitted{0};

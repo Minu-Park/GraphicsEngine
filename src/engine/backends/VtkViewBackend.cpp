@@ -123,20 +123,31 @@ std::uint64_t VtkViewBackend::allocateConversionRevision() noexcept
 
 void VtkViewBackend::submitConversion(const std::uint64_t revision, const std::size_t slotIndex)
 {
-    if (m_widget != nullptr) m_widget->submitConversion(revision, slotIndex);
+    if (m_widget != nullptr) { m_targetSerial = revision; m_widget->submitConversion(revision, slotIndex); m_widget->flushTargetObservations(); }
 }
 
 void VtkViewBackend::submitConversion(
     const std::uint64_t revision, const std::size_t* slotIndices, const std::size_t count)
 {
-    if (m_widget != nullptr) m_widget->submitConversion(revision, slotIndices, count);
+    if (m_widget != nullptr) { m_targetSerial = revision; m_widget->submitConversion(revision, slotIndices, count); m_widget->flushTargetObservations(); }
 }
 
 void VtkViewBackend::discardConversion(
     const std::uint64_t revision,
-    const graphics::PresentationPaintCounters::ContributionOutcome outcome) noexcept
+    const graphics::PresentationPaintCounters::ContributionOutcome outcome)
 {
     if (m_widget != nullptr) m_widget->discardConversion(revision, outcome);
+}
+
+void VtkViewBackend::observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer)
+{
+    if (m_widget) m_widget->observeTarget(serial, std::move(observer));
+    else if (observer) observer(graphics::SourceContributionTracker::TargetState::StaleTarget);
+}
+
+void VtkViewBackend::cancelTargetObservations()
+{
+    if (m_widget) m_widget->cancelTargetObservations();
 }
 
 void VtkViewBackend::whenPresented(std::function<void()> completion)
@@ -306,11 +317,6 @@ void VtkViewBackend::setScreenProjection(const GraphicsScreenProjection::Transfo
 const GraphicsScreenProjection::Transform& VtkViewBackend::screenProjection() const noexcept
 {
     return m_widget->screenProjection();
-}
-
-QImage VtkViewBackend::captureImage() const
-{
-    return m_widget->captureImage();
 }
 
 void VtkViewBackend::clearData()

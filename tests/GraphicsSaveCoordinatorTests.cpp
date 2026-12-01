@@ -179,6 +179,7 @@ private slots:
     void reportsWriterFailureWithoutEmittingSuccess();
     void shutdownDrainsActiveJobAndRejectsNewWork();
     void managedSnapshotExecutesAndReleasesAfterEngineTeardown();
+    void retainedExportSurvivesTeardownAndRefusalsKeepFiles();
 };
 
 void GraphicsSaveCoordinatorTests::acceptsOneJobAndRejectsConcurrentSubmission()
@@ -460,6 +461,99 @@ void GraphicsSaveCoordinatorTests::managedSnapshotExecutesAndReleasesAfterEngine
     const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
     QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
              std::vector<float>({11.0F, 22.0F, 33.0F, 44.0F}));
+}
+
+void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeepFiles()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("retained.gfd"));
+    const float* retainedSamples = nullptr;
+
+    std::optional<GraphicsSaveFormatPlan::Request> request;
+    {
+        GraphicsEngine engine({1024U * 1024U});
+        auto producerRes = engine.registerProducer({"export-source", 0U, 1024U * 1024U});
+        QVERIFY(producerRes.hasValue());
+        GraphicsProducer producer = std::move(producerRes).value();
+        GraphicsFrameBuilder builder(producer.context());
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        const std::array<float, 4> zVals{5.F, 6.F, 7.F, 8.F};
+        range.zValues = builder.copy<float>(zVals.data(), zVals.size()).value();
+        builder.addRange("range", std::move(range), "Range");
+        GraphicsFrame published = std::move(builder).publish().value();
+        retainedSamples = published.ranges().front().payload.zValues.data();
+        QCOMPARE(published.ranges().front().payload.zValues.allocation()->origin(),
+                 GraphicsAllocationOrigin::Managed);
+
+        request = graphicsFrameRequest(std::move(published), path);
+    }
+
+    QCOMPARE(request->snapshot.frame->ranges().front().payload.zValues.data(), retainedSamples);
+    QCOMPARE(request->snapshot.frame->ranges().front().payload.zValues.allocation()->origin(),
+             GraphicsAllocationOrigin::Managed);
+
+    GraphicsSaveCoordinator coordinator;
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+    const auto submission = coordinator.submit(std::move(*request));
+    request.reset();
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(waitForFinished(finished));
+    QVERIFY(finished.constFirst().at(2).toBool());
+    QVERIFY(QFileInfo::exists(path));
+
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
+    QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
+             std::vector<float>({5.F, 6.F, 7.F, 8.F}));
+
+    QFile original(path);
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    const QByteArray bytes = original.readAll();
+    original.close();
+
+    {
+        GraphicsEngine tight({256U});
+        auto producerRes = tight.registerProducer({"tight", 0U, 8U});
+        QVERIFY(producerRes.hasValue());
+        GraphicsProducer producer = std::move(producerRes).value();
+        const auto refusedLoad = GraphicsSceneFileIO::loadGraphicsFrame(path, producer.context());
+        QVERIFY(!refusedLoad.succeeded());
+        QCOMPARE(refusedLoad.frameError, GraphicsFrameError::Capacity);
+        QCOMPARE(refusedLoad.error, GraphicsSceneFileError::Capacity);
+        QVERIFY(!refusedLoad.frame.isValid());
+        QCOMPARE(tight.stats().managedBytes, std::size_t(0));
+        QCOMPARE(tight.stats().publishedBytes, std::size_t(0));
+    }
+
+    QFile after(path);
+    QVERIFY(after.open(QIODevice::ReadOnly));
+    QCOMPARE(after.readAll(), bytes);
+    after.close();
+
+    const QString keptPath = directory.filePath(QStringLiteral("kept.gfd"));
+    QFile kept(keptPath);
+    QVERIFY(kept.open(QIODevice::WriteOnly));
+    QCOMPARE(kept.write("KEEP"), qint64(4));
+    kept.close();
+    GraphicsFrameBuilder localBuilder;
+    RangeFrame keptRange;
+    keptRange.width = 1;
+    keptRange.height = 1;
+    keptRange.zValues = localBuilder.adopt(std::vector<float>{1.F}).value();
+    localBuilder.addRange("range", std::move(keptRange), "Range");
+    const auto root = std::make_shared<const GraphicsFrame>(std::move(localBuilder).publish().value());
+    const std::vector<GraphicsSceneFileSource> duplicate{
+        {GraphicsSourceDescriptor{0U, "same", "Same"}, root},
+        {GraphicsSourceDescriptor{1U, "same", "Same"}, root}};
+    const auto failed = GraphicsSceneFileIO::saveGraphicsScene(duplicate, keptPath);
+    QVERIFY(!failed.success);
+    QFile keptAfter(keptPath);
+    QVERIFY(keptAfter.open(QIODevice::ReadOnly));
+    QCOMPARE(keptAfter.readAll(), QByteArray("KEEP"));
 }
 
 QTEST_GUILESS_MAIN(GraphicsSaveCoordinatorTests)

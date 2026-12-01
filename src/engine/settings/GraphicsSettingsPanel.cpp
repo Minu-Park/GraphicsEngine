@@ -36,11 +36,6 @@ constexpr int kMinPendingMiB = static_cast<int>(GraphicsPresentationConfig::kMin
 constexpr int kMaxPendingMiB = static_cast<int>(GraphicsPresentationConfig::kMaximumPendingBytes / kMiB);
 static_assert(GraphicsPresentationConfig::kMinimumPendingBytes % kMiB == 0U
               && GraphicsPresentationConfig::kMaximumPendingBytes % kMiB == 0U);
-/**
- * The hard ceiling has no upper contract bound. 64 GiB keeps the spin box as
- * narrow as the pending cap; a larger host value round-trips unchanged.
- */
-constexpr int kMaxFrameCeilingMiB = 64 * 1024;
 constexpr int kStatsCounterCount = 17;
 constexpr int kPerSourceColumnCount = 5;
 
@@ -520,15 +515,9 @@ void GraphicsSettingsPanel::populatePresentationControls()
     const QSignalBlocker policyBlocker(m_presentationPolicy);
     const QSignalBlocker framesBlocker(m_maxPendingFrames);
     const QSignalBlocker pendingBlocker(m_maxPendingMiB);
-    const QSignalBlocker ceilingBlocker(m_hardFrameCeilingMiB);
-    const QSignalBlocker unlimitedBlocker(m_unlimitedFrameCeiling);
     setComboValue(m_presentationPolicy, presentation.policy);
     m_maxPendingFrames->setValue(static_cast<int>(presentation.maxPendingFrames));
     m_maxPendingMiB->setValue(bytesToMiB(presentation.maxPendingBytes));
-    m_hardFrameCeilingMiB->setMinimum(m_maxPendingMiB->value());
-    m_unlimitedFrameCeiling->setChecked(presentation.hardFrameCeiling == 0U);
-    if (presentation.hardFrameCeiling != 0U)
-        m_hardFrameCeilingMiB->setValue(bytesToMiB(presentation.hardFrameCeiling));
     updatePresentationControls();
 }
 
@@ -538,17 +527,9 @@ void GraphicsSettingsPanel::readPresentationControls(GraphicsPresentationConfig&
     // Unedited fields keep the host value exactly, so an invalid host config is
     // still rejected by the engine instead of being silently repaired here.
     presentation.maxPendingFrames = spinToCount(m_maxPendingFrames, presentation.maxPendingFrames);
-    const std::uint64_t previousPending = presentation.maxPendingBytes;
     presentation.maxPendingBytes = spinToBytes(
         m_maxPendingMiB, m_maxPendingMiB->value(), presentation.maxPendingBytes);
-    presentation.hardFrameCeiling = m_unlimitedFrameCeiling->isChecked() ? 0U : spinToBytes(
-        m_hardFrameCeilingMiB, m_hardFrameCeilingMiB->value(),
-        presentation.hardFrameCeiling == 0U
-            ? static_cast<std::uint64_t>(m_hardFrameCeilingMiB->value()) * kMiB
-            : presentation.hardFrameCeiling);
-    // A raised pending cap carries the ceiling with it, matching the spin box minimum.
-    if (presentation.hardFrameCeiling != 0U && presentation.maxPendingBytes != previousPending)
-        presentation.hardFrameCeiling = std::max(presentation.hardFrameCeiling, presentation.maxPendingBytes);
+
 }
 
 void GraphicsSettingsPanel::updatePresentationControls()
@@ -556,34 +537,15 @@ void GraphicsSettingsPanel::updatePresentationControls()
     const bool ordered = comboValue(m_presentationPolicy, GraphicsDisplayQueuePolicy::LatestOnly)
         == GraphicsDisplayQueuePolicy::Ordered;
     m_maxPendingFrames->setEnabled(ordered);
-    m_hardFrameCeilingMiB->setEnabled(!m_unlimitedFrameCeiling->isChecked());
-    // The UI keeps the ceiling at or above the committed pending cap. Touch the
-    // range only on change: setRange resets a held arrow's auto-repeat, and this
-    // also runs on every 500 ms status refresh.
-    if (m_hardFrameCeilingMiB->minimum() != m_maxPendingMiB->value())
-    {
-        const QSignalBlocker blocker(m_hardFrameCeilingMiB);
-        m_hardFrameCeilingMiB->setMinimum(m_maxPendingMiB->value());
-    }
-
     const std::uint64_t capBytes = spinToBytes(m_maxPendingMiB, previewValue(m_maxPendingMiB),
                                                m_displayOptions.presentation.maxPendingBytes);
-    // Committing a larger pending cap raises the ceiling with it.
-    const std::uint64_t ceilingBytes = m_unlimitedFrameCeiling->isChecked() ? 0U : std::max(
-        spinToBytes(m_hardFrameCeilingMiB, m_hardFrameCeilingMiB->value(),
-                    m_displayOptions.presentation.hardFrameCeiling == 0U
-                        ? static_cast<std::uint64_t>(m_hardFrameCeilingMiB->value()) * kMiB
-                        : m_displayOptions.presentation.hardFrameCeiling),
-        capBytes);
     const std::uint64_t lastBytes = m_presentationState.lastFrameBytes;
     const QString lastMiB = formatMiB(lastBytes, lastBytes < 10U * kMiB ? 1 : 0);
     // Preview with the same band rule the scheduler admits by.
     GraphicsPresentationConfig preview;
     preview.maxPendingFrames = static_cast<std::uint32_t>(m_maxPendingFrames->value());
     preview.maxPendingBytes = capBytes;
-    preview.hardFrameCeiling = ceilingBytes;
     const GraphicsFrameAdmissionBand band = graphicsFrameAdmissionBand(preview, lastBytes);
-    const bool aboveCeiling = band == GraphicsFrameAdmissionBand::Oversize;
     const bool exclusive = band == GraphicsFrameAdmissionBand::Exclusive;
     // LatestOnly holds one pending frame per source.
     const std::uint64_t policyDepth = ordered
@@ -608,14 +570,8 @@ void GraphicsSettingsPanel::updatePresentationControls()
                 .arg(formatGiB(capBytes)));
     }
 
-    m_presentationByteCapWarning->setVisible(aboveCeiling || exclusive);
-    if (aboveCeiling)
-    {
-        m_presentationByteCapWarning->setText(
-            tr("Frames of %1 MiB exceed the frame ceiling and will be rejected as oversize.")
-                .arg(lastMiB));
-    }
-    else if (exclusive)
+    m_presentationByteCapWarning->setVisible(exclusive);
+    if (exclusive)
     {
         // LatestOnly replaces its own only pending slot; Ordered admits alone.
         m_presentationByteCapWarning->setText(
@@ -628,12 +584,7 @@ void GraphicsSettingsPanel::updatePresentationControls()
     }
     QString status;
     QString role = QStringLiteral("caption");
-    if (aboveCeiling)
-    {
-        status = tr("Rejected: oversize");
-        role = QStringLiteral("warning");
-    }
-    else if (m_presentationState.pending)
+    if (m_presentationState.pending)
     {
         status = m_presentationState.pendingReason.empty()
             ? tr("Pending")
@@ -713,7 +664,7 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     m_maxPendingMiB->setKeyboardTracking(false);
     m_maxPendingMiB->setToolTip(
         tr("Advanced. Total bytes of frames waiting for display across sources; 64 MiB to 16 GiB. "
-           "A larger frame is admitted alone, up to the frame ceiling."));
+           "A larger frame is admitted alone."));
     auto* pendingBytesRow = new QWidget(presentationSection);
     auto* pendingBytesLayout = new QVBoxLayout(pendingBytesRow);
     pendingBytesLayout->setProperty("layoutRole", "actions");
@@ -726,27 +677,6 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     m_presentationByteCapWarning->setVisible(false);
     pendingBytesLayout->addWidget(m_presentationByteCapWarning);
     queueForm->addRow(tr("Pending bytes"), pendingBytesRow);
-
-    m_hardFrameCeilingMiB = new QSpinBox(presentationSection);
-    m_hardFrameCeilingMiB->setObjectName(QStringLiteral("GraphicsSettingsHardFrameCeilingMiB"));
-    m_hardFrameCeilingMiB->setRange(kMinPendingMiB, kMaxFrameCeilingMiB);
-    // Editor seed only; admission remains unlimited until explicitly enabled.
-    m_hardFrameCeilingMiB->setValue(2048);
-    m_hardFrameCeilingMiB->setSingleStep(64);
-    m_hardFrameCeilingMiB->setSuffix(QStringLiteral(" MiB"));
-    m_hardFrameCeilingMiB->setKeyboardTracking(false);
-    m_hardFrameCeilingMiB->setToolTip(
-        tr("Advanced. Largest frame admitted for display; larger frames are always rejected as "
-           "oversize. Kept at or above the pending byte cap."));
-    auto* ceilingRow = new QWidget(presentationSection);
-    auto* ceilingLayout = new QHBoxLayout(ceilingRow);
-    ceilingLayout->setContentsMargins(0, 0, 0, 0);
-    m_unlimitedFrameCeiling = new QCheckBox(tr("Unlimited"), ceilingRow);
-    m_unlimitedFrameCeiling->setObjectName(QStringLiteral("GraphicsSettingsUnlimitedFrameCeiling"));
-    m_unlimitedFrameCeiling->setToolTip(tr("Accept frames without a per-frame size ceiling. Pending queue limits still apply."));
-    ceilingLayout->addWidget(m_unlimitedFrameCeiling);
-    ceilingLayout->addWidget(m_hardFrameCeilingMiB);
-    queueForm->addRow(tr("Frame ceiling"), ceilingRow);
 
     m_presentationEffective = new QLabel(presentationSection);
     m_presentationEffective->setObjectName(QStringLiteral("GraphicsSettingsPresentationEffective"));
@@ -779,10 +709,6 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
             this, [changed](int) { changed(); });
     connect(m_maxPendingMiB, qOverload<int>(&QSpinBox::valueChanged),
             this, [changed](int) { changed(); });
-    connect(m_hardFrameCeilingMiB, qOverload<int>(&QSpinBox::valueChanged),
-            this, [changed](int) { changed(); });
-    connect(m_unlimitedFrameCeiling, &QCheckBox::toggled,
-            this, [changed](bool) { changed(); });
     // Keyboard tracking is off, so the spin box reports typed text only through
     // its line edit; preview the warning from it without applying.
     if (auto* editor = m_maxPendingMiB->findChild<QLineEdit*>())

@@ -746,6 +746,8 @@ private slots:
     void projectsUnorganizedGeometryWithExplicitOptions();
     void roundTripsGraphicsFrame();
     void binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage();
+    void alignedRecordAtNonzeroOffsetAndTruncation();
+    void managedRecordOwnershipAndAlias();
     void binaryImageViewsRetainOwnerAndRespectTypedAlignment();
     void binaryImagePayloadAnchorsAlignedSampleBorrow();
     void binarySampleArraysBorrowOwnerWithoutAllocation();
@@ -758,6 +760,9 @@ private slots:
     void roundTripsNativeMono16Image();
     void keepsRangeWithoutDerivedGeometry();
     void rejectsOlderGraphicsFrameVersion();
+    void multiSourceGfdRoundTripsOriginalIdentities();
+    void previousGfdSchemaVersionIsRefusedWithReason();
+    void gfdV7MultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
     void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
     void plyAndVtpExportSameDisplayGeometry();
@@ -1084,6 +1089,33 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QCOMPARE(loaded.frame.surfaces().front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata().sourceName, std::string("test-source"));
     QCOMPARE(loaded.frame.metadata().primaryFileComponent, GraphicsFrameComponent::None);
+}
+
+void GraphicsSceneFileLoaderTests::alignedRecordAtNonzeroOffsetAndTruncation()
+{
+    GraphicsFrameBuilder builder;
+    builder.addRange("range", makeRange(), "Range");
+    const auto frame = std::move(builder).publish().value();
+    auto bytes = std::make_shared<QByteArray>(7, '\0');
+    QBuffer device(bytes.get());
+    QVERIFY(device.open(QIODevice::ReadWrite));
+    QVERIFY(device.seek(7));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
+    const auto fullSize = bytes->size();
+    QVERIFY(device.seek(7));
+    auto loaded = GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local(), bytes);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& values = loaded.frame.ranges().front().payload.zValues;
+    QCOMPARE(reinterpret_cast<std::uintptr_t>(values.data()) % alignof(float), std::uintptr_t(0));
+    QVERIFY(sameSpan(values, frame.ranges().front().payload.zValues));
+    loaded.frame = {};
+    device.close();
+    bytes->resize(fullSize - 1);
+    QVERIFY(device.open(QIODevice::ReadOnly));
+    QVERIFY(device.seek(7));
+    const auto truncated = GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local(), bytes);
+    QVERIFY(!truncated.succeeded());
+    QVERIFY(!truncated.diagnostic.isEmpty());
 }
 
 void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage()
@@ -1590,6 +1622,201 @@ void GraphicsSceneFileLoaderTests::rejectsOlderGraphicsFrameVersion()
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
     QVERIFY(!loaded.succeeded());
     QCOMPARE(loaded.error, GraphicsSceneFileError::DecodeFailed);
+}
+
+void GraphicsSceneFileLoaderTests::multiSourceGfdRoundTripsOriginalIdentities()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    // Two sources that share every resource ID and differ in pixels and metadata.
+    const auto makeRoot = [](const int value, const char* frameId, const std::uint64_t frameIndex)
+    {
+        GraphicsFrameBuilder builder;
+        QImage image(2, 2, QImage::Format_RGB888);
+        image.fill(QColor(value, 0, 0));
+        builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image");
+        builder.content().metadata.frameId = frameId;
+        builder.content().metadata.frameIndex = frameIndex;
+        return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
+    };
+    std::vector<GraphicsSceneFileSource> sources;
+    sources.push_back({GraphicsSourceDescriptor{5U, "left", "Left"}, makeRoot(40, "frame-left", 11U)});
+    sources.push_back({GraphicsSourceDescriptor{9U, "right", "Right"}, makeRoot(200, "frame-right", 22U)});
+
+    const QString path = directory.filePath(QStringLiteral("scene.gfd"));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsScene(sources, path);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.kind, GraphicsSceneFileKind::GraphicsFrameFile);
+    QCOMPARE(loaded.sources.size(), std::size_t(2));
+    for (std::size_t index = 0; index < sources.size(); ++index)
+    {
+        const GraphicsSceneFileSource& original = sources[index];
+        const GraphicsSceneFileSource& restored = loaded.sources[index];
+        QCOMPARE(restored.descriptor.id, original.descriptor.id);
+        QCOMPARE(restored.descriptor.displayName, original.descriptor.displayName);
+        QCOMPARE(restored.descriptor.index, original.descriptor.index);
+        QVERIFY(restored.root != nullptr);
+        QCOMPARE(restored.root->metadata().frameId, original.root->metadata().frameId);
+        QCOMPARE(restored.root->metadata().frameIndex, original.root->metadata().frameIndex);
+        QVERIFY(restored.root->metadata().loadedFromFile);
+        QCOMPARE(restored.root->images().size(), std::size_t(1));
+        // Resource IDs are never rewritten and each source keeps its own samples.
+        QCOMPARE(restored.root->images().front().descriptor.id, std::string("image"));
+        QVERIFY(sameSpan(restored.root->images().front().payload.pixels, original.root->images().front().payload.pixels));
+    }
+    QVERIFY(!sameSpan(loaded.sources[0].root->images().front().payload.pixels,
+                      loaded.sources[1].root->images().front().payload.pixels));
+
+    // A frame-level reader refuses a scene of several sources instead of picking one.
+    const auto asFrame = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY(!asFrame.succeeded());
+    QCOMPARE(asFrame.error, GraphicsSceneFileError::UnsupportedScope);
+}
+
+void GraphicsSceneFileLoaderTests::previousGfdSchemaVersionIsRefusedWithReason()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto writeHeader = [&directory](const QString& name, const quint16 version, const quint32 count)
+    {
+        const QString path = directory.filePath(name);
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) return QString();
+        QDataStream stream(&file);
+        stream.setVersion(QDataStream::Qt_6_4);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+        stream.writeRawData(magic, 5);
+        stream << version << count;
+        file.close();
+        return path;
+    };
+
+    // The previous schema is refused with a typed error and a reason that names the version; no reader is kept.
+    const QString previous = writeHeader(QStringLiteral("previous.gfd"), 6U, 1U);
+    QVERIFY(!previous.isEmpty());
+    const auto refused = GraphicsSceneFileIO::loadGraphicsScene(previous, GraphicsFrameContext::local());
+    QVERIFY(!refused.succeeded());
+    QCOMPARE(refused.error, GraphicsSceneFileError::DecodeFailed);
+    QVERIFY2(refused.diagnostic.contains(QStringLiteral("version")), qPrintable(refused.diagnostic));
+    QVERIFY(refused.sources.empty());
+
+    // The checked source count refuses an empty scene and one above the 1,024-source maximum.
+    for (const quint32 count : {0U, 1025U})
+    {
+        const QString path = writeHeader(QStringLiteral("count-%1.gfd").arg(count), 7U, count);
+        QVERIFY(!path.isEmpty());
+        const auto invalid = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
+        QVERIFY(!invalid.succeeded());
+        QCOMPARE(invalid.error, GraphicsSceneFileError::DecodeFailed);
+        QVERIFY2(invalid.diagnostic.contains(QStringLiteral("source count")), qPrintable(invalid.diagnostic));
+        QVERIFY(invalid.sources.empty());
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gfdV7MultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    const auto makeRoot = [](const int pixel, const char* frameId, const std::uint64_t frameIndex, const char* sourceName) {
+        GraphicsFrameBuilder builder;
+        QImage image(2, 2, QImage::Format_RGB888);
+        image.fill(QColor(pixel, 0, 0));
+        builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image");
+        const std::array<float, 4> samples{1.F, 2.F, 3.F, float(pixel)};
+        const GraphicsSpan<float> shared = builder.copy<float>(samples.data(), samples.size()).value();
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.zValues = shared;
+        range.intensity = shared;
+        builder.addRange("grid", std::move(range), "Grid", "group");
+        PointCloudData cloud;
+        const std::array<float, 6> xyz{0.F, 0.F, 1.F, 1.F, 0.F, 2.F};
+        cloud.xyz = builder.copy<float>(xyz.data(), xyz.size()).value();
+        builder.addPointCloud("cloud", std::move(cloud), "Cloud", "group");
+        builder.content().pointClouds.back().descriptor.sourceGridResourceId = "grid";
+        builder.content().metadata.frameId = frameId;
+        builder.content().metadata.frameIndex = frameIndex;
+        builder.content().metadata.sourceName = sourceName;
+        auto published = std::move(builder).publish();
+        if (!published) return std::shared_ptr<const GraphicsFrame>{};
+        return std::make_shared<const GraphicsFrame>(std::move(published).value());
+    };
+
+    std::vector<GraphicsSceneFileSource> sources;
+    sources.push_back({GraphicsSourceDescriptor{3U, "left", "Left"}, makeRoot(40, "frame-left", 11U, "LeftSource")});
+    sources.push_back({GraphicsSourceDescriptor{8U, "right", "Right"}, makeRoot(200, "frame-right", 22U, "RightSource")});
+    QVERIFY(sources[0].root);
+    QVERIFY(sources[1].root);
+    QCOMPARE(sources[0].root->ranges().front().payload.zValues.data(),
+             sources[0].root->ranges().front().payload.intensity.data());
+
+    const QString path = directory.filePath(QStringLiteral("scene.gfd"));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsScene(sources, path);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.sources.size(), std::size_t(2));
+    for (std::size_t index = 0; index < sources.size(); ++index)
+    {
+        const GraphicsSceneFileSource& original = sources[index];
+        const GraphicsSceneFileSource& restored = loaded.sources[index];
+        QCOMPARE(restored.descriptor.id, original.descriptor.id);
+        QCOMPARE(restored.descriptor.displayName, original.descriptor.displayName);
+        QCOMPARE(restored.descriptor.index, original.descriptor.index);
+        QVERIFY(restored.root != nullptr);
+        QCOMPARE(restored.root->metadata().frameId, original.root->metadata().frameId);
+        QCOMPARE(restored.root->metadata().frameIndex, original.root->metadata().frameIndex);
+        QCOMPARE(restored.root->metadata().sourceName, original.root->metadata().sourceName);
+        QVERIFY(restored.root->metadata().loadedFromFile);
+        QCOMPARE(restored.root->images().front().descriptor.id, std::string("image"));
+        QCOMPARE(restored.root->ranges().front().descriptor.id, std::string("grid"));
+        QCOMPARE(restored.root->pointClouds().front().descriptor.id, std::string("cloud"));
+        QCOMPARE(restored.root->pointClouds().front().descriptor.sourceGridResourceId, std::string("grid"));
+        QVERIFY(sameSpan(restored.root->ranges().front().payload.zValues, original.root->ranges().front().payload.zValues));
+        QVERIFY(sameSpan(restored.root->ranges().front().payload.intensity, original.root->ranges().front().payload.intensity));
+        QVERIFY(sameSpan(restored.root->pointClouds().front().payload.xyz, original.root->pointClouds().front().payload.xyz));
+    }
+
+    QFile encodedFile(path);
+    QVERIFY(encodedFile.open(QIODevice::ReadOnly));
+    auto owner = std::make_shared<QByteArray>(encodedFile.readAll());
+    encodedFile.close();
+    QBuffer input(owner.get());
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto aliased = GraphicsSceneFileIO::readGraphicsScene(input, GraphicsFrameContext::local(), owner);
+    QVERIFY2(aliased.succeeded(), qPrintable(aliased.diagnostic));
+    QCOMPARE(aliased.sources.size(), std::size_t(2));
+    const auto* const begin = reinterpret_cast<const std::uint8_t*>(owner->constData());
+    const auto* const end = begin + owner->size();
+    for (const GraphicsSceneFileSource& source : aliased.sources)
+    {
+        const auto* const z = reinterpret_cast<const std::uint8_t*>(source.root->ranges().front().payload.zValues.data());
+        const auto* const intensity = reinterpret_cast<const std::uint8_t*>(source.root->ranges().front().payload.intensity.data());
+        QVERIFY(z >= begin && z < end);
+        QVERIFY(intensity >= begin && intensity < end);
+        QCOMPARE(source.root->pointClouds().front().descriptor.sourceGridResourceId, std::string("grid"));
+    }
+
+    const QString previous = directory.filePath(QStringLiteral("v6.gfd"));
+    QFile previousFile(previous);
+    QVERIFY(previousFile.open(QIODevice::WriteOnly));
+    QDataStream stream(&previousFile);
+    stream.setVersion(QDataStream::Qt_6_4);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+    stream.writeRawData(magic, 5);
+    stream << quint16(6) << quint32(1);
+    previousFile.close();
+    const auto refused = GraphicsSceneFileIO::loadGraphicsScene(previous, GraphicsFrameContext::local());
+    QVERIFY(!refused.succeeded());
+    QCOMPARE(refused.error, GraphicsSceneFileError::DecodeFailed);
+    QVERIFY2(refused.diagnostic.contains(QStringLiteral("unsupported")), qPrintable(refused.diagnostic));
+    QVERIFY(refused.sources.empty());
 }
 
 void GraphicsSceneFileLoaderTests::rejectsPg3dExtension()
@@ -2586,6 +2813,36 @@ void GraphicsSceneFileLoaderTests::managedContextLoadsAllSupportedFormatsAndRele
     QCOMPARE(allocator->writableBytes(), std::size_t(0));
     QCOMPARE(allocator->publishedBytes(), std::size_t(0));
     QCOMPARE(allocator->adoptedBytes(), std::size_t(0));
+}
+
+void GraphicsSceneFileLoaderTests::managedRecordOwnershipAndAlias()
+{
+    GraphicsFrameBuilder builder;
+    builder.addRange("range", makeRange(), "Range");
+    const auto source = std::move(builder).publish().value();
+    auto bytes = std::make_shared<QByteArray>();
+    QBuffer device(bytes.get());
+    QVERIFY(device.open(QIODevice::ReadWrite));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(source, device).success);
+    auto allocator = std::make_shared<ManagedTestAllocator>(1024U * 1024U);
+    GraphicsFrameContext managed(allocator);
+    QVERIFY(device.seek(0));
+    const auto refused = GraphicsSceneFileIO::readGraphicsFrame(device, managed, bytes);
+    QVERIFY(!refused.succeeded());
+    QCOMPARE(refused.frameError, GraphicsFrameError::InvalidInput);
+    QCOMPARE(allocator->managedBytes(), std::size_t(0));
+    QVERIFY(device.seek(0));
+    auto decoded = GraphicsSceneFileIO::readGraphicsFrame(device, managed);
+    QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+    QVERIFY(frameSpansBelongToDomain(decoded.frame, managed.domainId()));
+    auto retained = decoded.frame;
+    const auto* data = retained.ranges().front().payload.zValues.data();
+    QCOMPARE(data, decoded.frame.ranges().front().payload.zValues.data());
+    decoded.frame = {};
+    QVERIFY(allocator->managedBytes() > 0U);
+    QVERIFY(sameSpan(retained.ranges().front().payload.zValues, source.ranges().front().payload.zValues));
+    retained = {};
+    QCOMPARE(allocator->managedBytes(), std::size_t(0));
 }
 
 void GraphicsSceneFileLoaderTests::normalImageDecodeAllocatesOnceInDestinationContext()

@@ -5,20 +5,19 @@
  * @brief Thread-safe presentation ingress contract for GraphicsViewer.
  *
  * The contract is deliberately independent of DeviceSession, processing
- * nodes, and device SDKs. Producers submit a neutral payload; GraphicsViewer
- * owns GUI-thread marshalling, bounded ordered/latest admission, and optional
- * strict presentation completion.
+ * nodes, and device SDKs. It carries the Qt-free source descriptor, the
+ * producer route token and the observation statistics. Producers submit a
+ * neutral payload through `GraphicsViewer::setFrame()`; the viewer owns
+ * GUI-thread marshalling and bounded ordered/latest admission.
  */
 
 #include "GraphicsFrame.h"
 
 #include <atomic>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <variant>
 #include <vector>
 
 /** Stable identity and title for one independently updating presentation source. */
@@ -27,24 +26,6 @@ struct GraphicsSourceDescriptor
     unsigned int index = 0;
     std::string id;
     std::string displayName;
-};
-
-enum class GraphicsPresentationPolicy
-{
-    /**
-     * Every admitted frame is applied. A non-GUI caller waits until the
-     * corresponding paint/render completes. With Live analysis enabled this
-     * includes paired analysis and adaptive UI slack; worker callers share the
-     * bounded non-coalescing FIFO with Ordered. A GUI-thread caller applies
-     * directly and returns without blocking its own event loop.
-     */
-    Strict,
-    /** Keep one pending frame and replace it with the newest input. */
-    LatestOnly,
-    /** Keep one pending frame and preserve FIFO order. Workers block while full.
-     *  GUI calls defer behind Strict/active presentation and return false if that slot is full.
-     */
-    Ordered
 };
 
 /**
@@ -87,10 +68,10 @@ struct GraphicsPresentationRouteToken
 /**
  * @brief Per-source presentation outcomes.
  *
- * `input` counts frames that passed shutdown and source-registry admission.
+ * `input` counts frames that passed shutdown and source-binding admission.
  * `rejected` counts the terminal rejections after that point (stale, invalid,
- * capacity, or oversize). `coalesced` counts a replaced LatestOnly slot and
- * `presented` counts an applied frame.
+ * conflict, capacity, or oversize). `coalesced` counts a replaced LatestOnly
+ * slot and `presented` counts an applied frame.
  */
 struct GraphicsSourcePresentationStats
 {
@@ -112,7 +93,7 @@ struct GraphicsSourcePresentationStats
     std::uint64_t skippedHidden = 0;
     /** Submissions or queued/in-flight conversions for this source dropped by clear, re-registration, or shutdown. */
     std::uint64_t cancelled = 0;
-    /** Submissions or conversions for this source discarded because route, revision, mode, viewport, or display options became stale. */
+    /** Submissions or conversions for this source discarded because binding, route, revision, mode, viewport, or display options became stale. */
     std::uint64_t staleDiscarded = 0;
 };
 
@@ -121,10 +102,10 @@ struct GraphicsSourcePresentationStats
  *
  * Every admitted input ends in exactly one outcome, so after the ingress is
  * idle: `input == presented + skipped + coalesced + staleDiscarded +
- * cancelled + rejectedCapacity + oversize + invalidPayload + queueDepth`.
- * `unregisteredSource` and shutdown rejections happen before input admission.
- * While frames are pending or a Strict frame is in flight, the difference is
- * at most `queueDepth` plus the in-flight Strict frames.
+ * cancelled + rejectedCapacity + oversize + invalidPayload + wrongStorageDomain
+ * + revisionConflict + queueDepth`. `unregisteredSource` and shutdown
+ * rejections happen before input admission. While frames are pending, the
+ * difference is at most `queueDepth` plus the claimed in-flight frames.
  */
 struct GraphicsPresentationStats
 {
@@ -145,18 +126,23 @@ struct GraphicsPresentationStats
     std::uint64_t maxQueueDepth = 0;
     /** Capacity rejections after the source and route checks. */
     std::uint64_t rejectedCapacity = 0;
-    /** Frames above the hard per-frame ceiling or the exclusive soft cap. */
+    /** Frames refused because an above-cap frame requires exclusive occupancy. */
     std::uint64_t oversize = 0;
     /** Frames rejected because their explicit source was not registered. */
     std::uint64_t unregisteredSource = 0;
     /** Frames rejected because their payload was invalid. */
     std::uint64_t invalidPayload = 0;
+    std::uint64_t wrongStorageDomain = 0;
+    /** Conditional frames refused or dropped because the expected source revision no longer matched. */
+    std::uint64_t revisionConflict = 0;
     std::uint64_t admissionWaitCount = 0;
     std::uint64_t admissionWaitTotalNs = 0;
     std::uint64_t admissionWaitMaxNs = 0;
     /** Pending slots; storage already in flight or retained is not counted again. */
     std::uint64_t pendingBytes = 0;
     std::uint64_t peakPendingBytes = 0;
+    /** Pending attribution exceeds the configured soft cap. */
+    bool pendingOverCap = false;
     /** Peak pending bytes observed while a LatestOnly slot is replaced. */
     std::uint64_t peakTransientPendingBytes = 0;
     /**
@@ -164,6 +150,8 @@ struct GraphicsPresentationStats
      * in flight is in neither this total nor pendingBytes.
      */
     std::uint64_t retainedBytes = 0;
+    /** Distinct bytes held by pending, in-flight, current and analysis entries. */
+    std::uint64_t physicalBytes = 0;
     std::uint64_t peakRetainedBytes = 0;
     std::uint64_t oldestPendingAgeNs = 0;
     std::vector<GraphicsSourcePresentationStats> perSource;
@@ -183,32 +171,4 @@ struct GraphicsPresentationStats
     std::uint64_t skippedHidden = 0;
     /** Observation only. Every image-view paint and completed VTK render, including repaints. */
     std::uint64_t paintCalls = 0;
-};
-
-/**
- * A sensor-neutral frame accepted by GraphicsViewer's live presentation
- * ingress.
- *
- * `onApplied` is a GUI-thread adapter hook for host-owned side outputs. It runs
- * after the primary setter and paired Live results have been applied (or
- * intentionally skipped for a hidden target) and before strict presentation
- * completion is acknowledged. A paired Live commit invokes it exactly once.
- * `routeToken` is optional; when present, GraphicsViewer rejects the frame if its producer generation has
- * been invalidated before admission or GUI-thread application.
- */
-struct GraphicsPresentationFrame
-{
-    GraphicsFrame payload;
-    /** Empty targets the backward-compatible implicit single source. */
-    std::string sourceId;
-    std::optional<GraphicsPresentationRouteToken> routeToken;
-    std::uint64_t frameSequence = 0;
-    std::function<void()> onApplied;
-    /** Runs on the GUI thread only when the primary payload was applied. */
-    std::function<void()> onPresented;
-
-    [[nodiscard]] bool isRouteCurrent() const noexcept
-    {
-        return !routeToken.has_value() || routeToken->isCurrent();
-    }
 };

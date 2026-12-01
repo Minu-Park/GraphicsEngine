@@ -82,9 +82,9 @@ namespace
 {
 /**
  * @brief Result summary shown beside the saved destination; empty when no size is known.
- * @details Scene formats (`.gfd`, `.ply`, `.vtp`, `.vts`, `.vti`) write the frame or
- *          selected resources, not `snapshot.image`; for 3D views that image is only
- *          a viewport capture, so its megapixels say nothing about the written file.
+ * @details Scene formats (`.gfd`, `.ply`, `.vtp`, `.vts`, `.vti`) write the scene or
+ *          selected resources, not `snapshot.image` (which is the 2D source image and is
+ *          never captured in a 3D mode), so its megapixels say nothing about the written file.
  */
 QString saveResultSummary(const GraphicsSaveSnapshot& snapshot, const QString& filePath)
 {
@@ -145,18 +145,41 @@ static bool presentationOutcomeIsCounterOnly(const char* outcome, const char* re
  * LatestOnly replacement and a hidden target stay in GraphicsPresentationStats.
  * Those samples are not operational log records.
  */
-void logPresentationDrop(const GraphicsPresentationFrame& frame, const char* outcome, const char* reason)
+const GraphicsFrame& representativeFrame(const graphics::presentation::PresentationItem& item)
 {
+    return item.request.isDocument() ? item.request.document.front().frame : item.request.frame;
+}
+
+void logPresentationDrop(const graphics::presentation::PresentationItem& item, const char* outcome, const char* reason)
+{
+    const GraphicsFrame& frame = representativeFrame(item);
     if (QLatin1String(reason) == QLatin1String("invalid-graphics-frame")
         || QLatin1String(reason) == QLatin1String("source-frame-rejected"))
-        qWarning().noquote() << "[GraphicsFrame]" << QString::fromStdString(frame.payload.validationFailureReason());
+        qWarning().noquote() << "[GraphicsFrame]" << QString::fromStdString(frame.validationFailureReason());
     if (presentationOutcomeIsCounterOnly(outcome, reason))
         return;
-    qInfo().noquote() << QStringLiteral("[GraphicsEngine] outcome=%1 reason=%2 source=%3 sequence=%4 frameId=%5 images=%6 ranges=%7 pointClouds=%8 surfaces=%9")
-        .arg(QString::fromLatin1(outcome), QString::fromLatin1(reason), QString::fromStdString(frame.sourceId))
-        .arg(frame.frameSequence).arg(QString::fromStdString(frame.payload.metadata().frameId))
-        .arg(frame.payload.images().size()).arg(frame.payload.ranges().size())
-        .arg(frame.payload.pointClouds().size()).arg(frame.payload.surfaces().size());
+    qInfo().noquote() << QStringLiteral("[GraphicsEngine] outcome=%1 reason=%2 slot=%3 sequence=%4 frameId=%5 images=%6 ranges=%7 pointClouds=%8 surfaces=%9")
+        .arg(QString::fromLatin1(outcome), QString::fromLatin1(reason))
+        .arg(item.request.source.slot).arg(item.admissionSequence)
+        .arg(QString::fromStdString(frame.metadata().frameId))
+        .arg(frame.images().size()).arg(frame.ranges().size())
+        .arg(frame.pointClouds().size()).arg(frame.surfaces().size());
+}
+
+/** Logs a refused admission; the refused request has already been consumed by the scheduler. */
+void logPresentationRefusal(const char* outcome, const char* reason, const std::uint32_t slot)
+{
+    if (outcome == nullptr || reason == nullptr || presentationOutcomeIsCounterOnly(outcome, reason))
+        return;
+    qInfo().noquote() << QStringLiteral("[GraphicsEngine] outcome=%1 reason=%2 slot=%3")
+        .arg(QString::fromLatin1(outcome), QString::fromLatin1(reason)).arg(slot);
+}
+
+/** True for a root holding exactly one image and nothing else: it is shown as one named page. */
+[[nodiscard]] bool isImageOnlyRoot(const GraphicsFrame& root) noexcept
+{
+    return root.images().size() == 1 && root.ranges().empty()
+        && root.pointClouds().empty() && root.surfaces().empty();
 }
 
 /**
@@ -178,34 +201,26 @@ public:
         : QEvent(kOrderedPresentationEventType) {}
 };
 
-graphics::presentation::PresentationScheduler::Mode presentationModeFor(
-    const GraphicsPresentationPolicy policy)
-{
-    switch (policy)
-    {
-    case GraphicsPresentationPolicy::Strict:
-        return graphics::presentation::PresentationScheduler::Mode::ExplicitStrict;
-    case GraphicsPresentationPolicy::LatestOnly:
-        return graphics::presentation::PresentationScheduler::Mode::ExplicitLatest;
-    case GraphicsPresentationPolicy::Ordered:
-        break;
-    }
-    return graphics::presentation::PresentationScheduler::Mode::ExplicitOrdered;
-}
-
-enum class FileLoadKind
-{
-    None,
-    Image,
-    Frame
-};
-
 struct FileLoadResult
 {
-    FileLoadKind kind = FileLoadKind::None;
-    QImage image;
-    GraphicsFrameFileLoadResult frameResult;
+    GraphicsSceneFileLoadResult scene;
 };
+
+/** Wraps one decoded frame as a one-source scene with an empty descriptor ID. */
+[[nodiscard]] GraphicsSceneFileLoadResult wrapSingleSource(GraphicsFrameFileLoadResult&& single)
+{
+    GraphicsSceneFileLoadResult scene;
+    scene.kind = single.kind;
+    scene.error = single.error;
+    scene.frameError = single.frameError;
+    scene.diagnostic = single.diagnostic;
+    if (single.succeeded())
+    {
+        scene.sources.push_back({GraphicsSourceDescriptor{},
+                                 std::make_shared<const GraphicsFrame>(std::move(single.frame))});
+    }
+    return scene;
+}
 
 [[nodiscard]] bool hasSurfaceMeshData(const std::shared_ptr<const SurfaceMeshData>& mesh) noexcept
 {
@@ -219,6 +234,19 @@ struct FileLoadResult
 }
 
 }
+
+struct GraphicsViewer::LivePresentationWork
+{
+    SchedulerItem item;
+    std::shared_ptr<GraphicsFrame> root;
+    std::uint64_t epoch = 0;
+    std::uint64_t revision = 0;
+    std::uint64_t serial = 0;
+    quint64 diagnosticEpoch = 0;
+    QElapsedTimer elapsed;
+    bool applied = false;
+    bool hadLiveAnalysis = false;
+};
 
 void GraphicsViewer::installDefaultSurfaceFormat()
 {
@@ -259,8 +287,14 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                       this, new OrderedPresentationEvent(), Qt::LowEventPriority);
               }
           },
-          m_paintCounters))
+          m_paintCounters, frameContext.isManaged() ? frameContext.domainId() : 0U))
 {
+    {
+        // Slot 0 is the implicit source and always exists.
+        SourceSlot implicit;
+        implicit.binding = m_presentationScheduler->bindingForSlot(0);
+        m_slots.push_back(std::move(implicit));
+    }
     m_imageBackend->setPaintCounters(m_paintCounters);
     m_vtkBackend->setPaintCounters(m_paintCounters);
     m_settingsPanel = new GraphicsSettingsPanel(m_displayOptions,
@@ -362,38 +396,43 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             &MultiSourceImageBackend::analysisResultsClearRequested,
             this,
             &GraphicsViewer::clearAnalysisResults);
-    connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& sourceId)
+    connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& pageId)
     {
         beginDisplayUpdate();
         const auto update = qScopeGuard([this] { endDisplayUpdate(); });
-        if (m_namedImagePreviewActive)
-        {
-            const auto sourceFrame = m_sourceFrames.constFind(sourceId);
-            if (sourceFrame != m_sourceFrames.cend() && (*sourceFrame)->hasImage())
-            {
-                if (m_currentFrame != *sourceFrame) emit primaryFrameChanging(m_applyingRoute);
-                m_currentFrame = *sourceFrame;
-                m_primarySourceId = sourceId;
-                activateFrameResource(QString::fromStdString(
-                    m_currentFrame->images().front().descriptor.id));
-                reconcileDisplayState();
-            }
-            m_cachedFpsText.clear();
-            m_lastFpsRefreshMs = -1;
-            m_pointerStatusText.clear();
-            refreshLiveAnalysisAvailability();
-            return;
-        }
+        const auto key = pageKey(pageId);
         // Image surfaces expose the same image tabs; other 3D modes keep their selection.
         const bool imageSurface = m_displayMode == GraphicsDisplayMode::Surface3D
             && resolveSurfaceDisplaySource() == SurfaceDisplaySource::ScalarImage;
+        const bool namedPage = key.has_value() && key->first < m_slots.size()
+            && m_slots[key->first].root != nullptr && isImageOnlyRoot(*m_slots[key->first].root)
+            && m_slots[key->first].binding.slot != 0;
         if (m_displayMode != GraphicsDisplayMode::Image2D
-            && m_displayMode != GraphicsDisplayMode::Range2D && !imageSurface) return;
-        if (m_activeFrameResourceId != sourceId)
+            && m_displayMode != GraphicsDisplayMode::Range2D && !imageSurface && !namedPage) return;
+        if (key.has_value() && key->first < m_slots.size() && m_slots[key->first].root != nullptr)
         {
-            activateFrameResource(sourceId);
-            if (imageSurface) {
-                reconcileDisplayState();
+            SourceSlot& slot = m_slots[key->first];
+            // A page of the other kind (an image page while Range2D filters, or the reverse) is not a
+            // user selection: ignore the backend's transient fallback during a mode change.
+            const std::string selectedId = key->second.toStdString();
+            const auto page = std::find_if(slot.pages.begin(), slot.pages.end(),
+                [&selectedId](const PageEntry& entry) { return entry.resourceId == selectedId; });
+            if (page != slot.pages.end())
+            {
+                if (m_displayMode == GraphicsDisplayMode::Range2D && !page->range) return;
+                if ((m_displayMode == GraphicsDisplayMode::Image2D || imageSurface) && page->range) return;
+            }
+            const bool sameSelection = m_hasActiveSource && m_activeSlot == key->first
+                && m_activeFrameResourceId == key->second;
+            if (!sameSelection)
+            {
+                const bool rootChanged = !m_hasActiveSource || m_activeSlot != key->first;
+                activateSlotResource(slot, key->second);
+                if (rootChanged || imageSurface || namedPage) reconcileDisplayState();
+                GraphicsPrimaryCommit commit;
+                commit.change = GraphicsPrimaryChange::Selection;
+                commit.snapshot = GraphicsSourceSnapshot{{slot.binding, slot.revision}, slot.descriptor, slot.root};
+                emit primaryFrameCommitted(std::move(commit));
             }
         }
         m_cachedFpsText.clear();
@@ -434,6 +473,15 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                     }
                 }, Qt::QueuedConnection);
             });
+    // Measure rows name the page's source, never its opaque page ID.
+    m_analysisPanelManager->setSourceLabelResolver([this](const QString& pageId) -> QString
+    {
+        const auto key = pageKey(pageId);
+        if (!key.has_value() || key->first == 0U || key->first >= m_slots.size()) return {};
+        for (const PageEntry& page : m_slots[key->first].pages)
+            if (page.pageId == pageId) return page.title;
+        return {};
+    });
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::lineProfileLineEdited,
             this,
@@ -611,11 +659,13 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
 
 GraphicsViewer::~GraphicsViewer()
 {
+    m_vtkBackend->cancelTargetObservations();
+    m_imageBackend->cancelTargetObservations();
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         m_presentationDestroying = true;
     }
-    // Releases blocked Strict waiters and Ordered producers. After this point
+    // Releases blocked Ordered producers. After this point
     // no worker call depends on the GUI event loop, so the drain below is
     // bounded by the time each call needs to observe shutdown and return.
     beginPresentationShutdown();
@@ -661,7 +711,10 @@ GraphicsViewer::~GraphicsViewer()
         {
             m_presentationScheduler->releaseAnalysis(*m_livePresentationWork->root);
         }
+        // Shutdown cancels claimed work too: its ticket still gets exactly one terminal event.
+        SchedulerItem claimed = std::move(m_livePresentationWork->item);
         m_livePresentationWork.reset();
+        deliverOutcome(claimed, GraphicsFrameOutcome::Cancelled);
     }
     m_liveAnalysisBindings.clear();
 }
@@ -773,55 +826,159 @@ void GraphicsViewer::loadFileInternal(const QString& filePath, const bool offerR
     const auto route = GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File);
     if (route == GraphicsLoadFormatPlan::Route::Unsupported)
     {
-        // Reject before clearing so an unsupported selection keeps the scene.
+        // The scene is untouched: an unsupported selection never clears anything.
         qWarning() << "GraphicsEngine cannot load the selected file format." << filePath;
         return;
     }
+    // A newer Open obsoletes every older decode. At most one decode runs and at
+    // most one replaceable request waits; the committed scene stays visible meanwhile.
+    ++m_fileLoadSerial;
+    if (m_openDecoding)
+    {
+        m_pendingOpen = PendingOpen{filePath, offerRangeProjection};
+        return;
+    }
+    beginFileOpen(filePath, offerRangeProjection);
+}
 
-    // Loading a new file replaces the current scene instead of merging payloads.
-    clearData();
-    const std::uint64_t loadSerial = ++m_fileLoadSerial;
+void GraphicsViewer::beginFileOpen(const QString& filePath, const bool offerRangeProjection)
+{
+    const auto route = GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File);
+    m_openDecoding = true;
+    const std::uint64_t loadSerial = m_fileLoadSerial;
 
     beginLongTask(tr("Loading data..."));
     auto* watcher = new QFutureWatcher<FileLoadResult>(this);
-    connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial, offerRangeProjection]()
+    connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this,
+            [this, watcher, loadSerial, offerRangeProjection]()
     {
         FileLoadResult result = watcher->result();
         watcher->deleteLater();
-        std::shared_ptr<const GraphicsFrame> projectionRoot;
-        if (loadSerial == m_fileLoadSerial
-            && result.kind == FileLoadKind::Frame
-            && result.frameResult.succeeded())
-        {
-            applyFrame(std::move(result.frameResult.frame));
-            resetView();
-            if (offerRangeProjection && !m_currentFrame->hasRangeFrame() && canProjectRange())
-                projectionRoot = m_currentFrame;
-            m_fileOriginFrame = m_currentFrame;
-            const QPointer<GraphicsViewer> guard(this);
-            emit fileFrameDisplayed(m_currentFrame);
-            if (!guard) return;
-        }
-        else if (loadSerial == m_fileLoadSerial)
-        {
-            qWarning() << "GraphicsEngine failed to load the selected file."
-                       << result.frameResult.diagnostic;
-        }
+        m_openDecoding = false;
         const QPointer<GraphicsViewer> self(this);
-        endLongTask();
-        if (self && projectionRoot && projectionRoot == m_currentFrame)
-            emit rangeProjectionRequested();
+        // True while this Open's loading indicator has not been handed to its terminal event.
+        bool indicatorOpen = true;
+        if (loadSerial != m_fileLoadSerial)
+        {
+            qInfo() << "GraphicsEngine discarded an Open that a newer request or a clear obsoleted.";
+        }
+        else if (!result.scene.succeeded())
+        {
+            qWarning() << "GraphicsEngine failed to load the selected file; the current scene is kept."
+                       << result.scene.diagnostic;
+        }
+        else
+        {
+            indicatorOpen = !submitFileScene(std::move(result.scene), offerRangeProjection);
+        }
+        if (!self) return;
+        if (indicatorOpen) endLongTask();
+        if (m_pendingOpen)
+        {
+            const PendingOpen next = std::move(*m_pendingOpen);
+            m_pendingOpen.reset();
+            beginFileOpen(next.path, next.offerRangeProjection);
+        }
     });
     const bool imageFile = GraphicsLoadFormatPlan::isImageRoute(route);
     watcher->setFuture(QtConcurrent::run([filePath, imageFile, context = m_frameContext]() mutable
     {
         FileLoadResult result;
-        result.kind = FileLoadKind::Frame;
-        result.frameResult = imageFile
-            ? GraphicsInputFileLoader::loadFrame(filePath, context)
-            : GraphicsSceneFileLoader::load(filePath, context);
+        result.scene = imageFile
+            ? wrapSingleSource(GraphicsInputFileLoader::loadFrame(filePath, context))
+            : GraphicsSceneFileLoader::loadScene(filePath, context);
         return result;
     }));
+}
+
+bool GraphicsViewer::submitFileScene(GraphicsSceneFileLoadResult&& scene, const bool offerRangeProjection)
+{
+    if (scene.sources.empty()) return false;
+    // Nothing below changes the scene, the topology or the selection: the stored topology of a
+    // standalone viewer is adopted only by the document commit, after admission succeeded.
+    std::vector<graphics::presentation::PresentationDocumentRoot> roots;
+    roots.reserve(scene.sources.size());
+    std::vector<std::string> adoptIds;
+    std::shared_ptr<std::vector<GraphicsSourceDescriptor>> adoptDescriptors;
+    const bool singleImplicit = scene.sources.size() == 1U && scene.sources.front().descriptor.id.empty();
+    const bool adopt = !singleImplicit && m_slots.size() == 1U;
+    if (adopt)
+    {
+        adoptDescriptors = std::make_shared<std::vector<GraphicsSourceDescriptor>>();
+        for (const GraphicsSceneFileSource& source : scene.sources) adoptDescriptors->push_back(source.descriptor);
+        std::vector<QString> ids;
+        QHash<QString, QString> titles;
+        if (!validateSources(*adoptDescriptors, ids, titles))
+        {
+            qWarning() << "GraphicsEngine cannot register the sources stored in the file; the current scene is kept.";
+            return false;
+        }
+        for (const QString& id : ids) adoptIds.push_back(id.toStdString());
+    }
+    for (std::size_t index = 0; index < scene.sources.size(); ++index)
+    {
+        GraphicsSceneFileSource& source = scene.sources[index];
+        if (source.root == nullptr) return false;
+        std::optional<GraphicsSourceBinding> binding;
+        if (adopt) binding = GraphicsSourceBinding{static_cast<std::uint32_t>(index + 1U), 0U};
+        else if (singleImplicit) binding = m_slots.front().binding;
+        else binding = sourceBinding(source.descriptor.id);
+        if (!binding.has_value())
+        {
+            qWarning() << "GraphicsEngine refused an Open whose source is not registered:"
+                       << QString::fromStdString(source.descriptor.id) << "; the current scene is kept.";
+            return false;
+        }
+        roots.push_back({*binding, GraphicsFrame(*source.root)});
+    }
+    // A commit cannot fail once the topology has been swapped: refuse a scene with nothing to show now.
+    const bool displayable = std::any_of(roots.begin(), roots.end(), [](const auto& root)
+        { return !firstResourceId(root.frame).isEmpty(); });
+    if (!displayable)
+    {
+        qWarning() << "GraphicsEngine refused an Open without a displayable resource; the current scene is kept.";
+        return false;
+    }
+
+    graphics::presentation::PresentationRequest request;
+    request.source = adopt ? m_slots.front().binding : roots.front().source;
+    request.document = std::move(roots);
+    request.adoptTopology = std::move(adoptIds);
+    request.documentContext = adoptDescriptors;
+    const QPointer<GraphicsViewer> guard(this);
+    request.onOutcome = [guard, offerRangeProjection](const GraphicsFrameEvent& event)
+    {
+        if (!guard) return;
+        GraphicsViewer* const viewer = guard.data();
+        if (event.outcome == GraphicsFrameOutcome::Applied && event.committed.has_value())
+        {
+            emit viewer->fileFrameDisplayed(viewer->sceneSnapshot());
+            if (!guard) return;
+            std::optional<GraphicsSourceRevision> projection;
+            if (offerRangeProjection && viewer->m_hasActiveSource)
+            {
+                const SourceSlot& active = viewer->m_slots[viewer->m_activeSlot];
+                if (active.root != nullptr && !active.root->hasRangeFrame() && viewer->canProjectRange())
+                    projection = GraphicsSourceRevision{active.binding, active.revision};
+            }
+            viewer->endLongTask();
+            if (guard && projection.has_value() && viewer->m_fileOrigin.has_value()
+                && *viewer->m_fileOrigin == *projection)
+                emit viewer->rangeProjectionRequested(*projection);
+            return;
+        }
+        qWarning() << "GraphicsEngine did not display the opened file; the current scene is kept. outcome="
+                   << static_cast<int>(event.outcome);
+        viewer->endLongTask();
+    };
+    const GraphicsSubmitResult admitted = submitRequest(std::move(request));
+    if (!admitted.admitted())
+    {
+        qWarning() << "GraphicsEngine refused the opened file; the current scene is kept. status="
+                   << static_cast<int>(admitted.status);
+        return false;
+    }
+    return true;
 }
 
 bool GraphicsViewer::projectionUsesSurface() const noexcept
@@ -838,7 +995,7 @@ QString GraphicsViewer::projectionResourceId() const
 
 bool GraphicsViewer::canProjectRange() const noexcept
 {
-    return !m_viewportOnly && !m_namedImagePreviewActive
+    return !m_viewportOnly
         && (!m_activeSurfaceResourceId.isEmpty() || !m_activePointCloudResourceId.isEmpty());
 }
 
@@ -885,8 +1042,11 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
         Result result;
         std::shared_ptr<GraphicsFrame> frame;
     };
+    if (!m_hasActiveSource) return fail(Error::NoGeometry);
     const auto current = m_currentFrame;
-    const bool fileOrigin = m_fileOriginFrame.lock() == current;
+    const GraphicsSourceBinding projectionSource = m_slots[m_activeSlot].binding;
+    const GraphicsSourceRevision sourceRevision{projectionSource, m_slots[m_activeSlot].revision};
+    const bool fileOrigin = m_fileOrigin.has_value() && *m_fileOrigin == sourceRevision;
     const auto mesh = projectionUsesSurface() ? m_surfaceMeshData : nullptr;
     const auto cloud = !mesh ? m_pointCloudData : nullptr;
     if (!mesh && !cloud) return fail(Error::NoGeometry);
@@ -941,27 +1101,61 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
         auto* watcher = new QFutureWatcher<Work>(this);
         connect(this, &QObject::destroyed, watcher, [complete] { complete(true); });
         connect(watcher, &QFutureWatcher<Work>::finished, this,
-                [this, watcher, promise, completed, complete, current, resourceId, cancelled, fileOrigin] {
+                [this, watcher, promise, completed, complete, resourceId, cancelled, fileOrigin,
+                 projectionSource, sourceRevision] {
             const QPointer<GraphicsViewer> self(this);
             Result result{Error::Failed};
             try {
                 const auto apply = [&]() -> Result {
                     Work work = watcher->result();
-                    if (cancelled->load(std::memory_order_relaxed) || m_currentFrame != current
+                    if (cancelled->load(std::memory_order_relaxed) || !self
+                        || !m_hasActiveSource || m_slots[m_activeSlot].binding != projectionSource
                         || projectionResourceId() != resourceId) return Result{Error::SourceChanged};
                     if (work.result.error != Error::None) return work.result;
                     const auto accounting = GraphicsFrameAccounting::measure(*work.frame);
-                    if (!accounting.valid || presentationConfigState().effective.exceedsFrameCeiling(accounting.backingBytes))
+                    if (!accounting.valid)
                         return Result{Error::InvalidGrid};
-                    applyFrame(std::move(*work.frame));
-                    const auto projected = self ? self->m_currentFrame : nullptr;
-                    if (!self || !self->setActiveFrameResource(work.result.rangeResourceId)) return Result{Error::Failed};
-                    if (self) self->resetView();
-                    if (self && fileOrigin && self->m_currentFrame == projected) {
-                        self->m_fileOriginFrame = self->m_currentFrame;
-                        emit self->fileFrameDisplayed(self->m_currentFrame);
+                    // The projected frame replaces its source through the single ingress with a
+                    // conditional request: only the revision this projection was built from may be replaced.
+                    GraphicsSubmitOptions submit;
+                    submit.source = projectionSource;
+                    submit.expectedRevision = sourceRevision;
+                    const std::string rangeId = work.result.rangeResourceId.toStdString();
+                    submit.onOutcome = [self, rangeId, fileOrigin](const GraphicsFrameEvent& event)
+                    {
+                        if (!self || event.outcome != GraphicsFrameOutcome::Applied
+                            || !event.committed.has_value()) return;
+                        // The post-projection selection, Reset and file origin are fenced by this ticket.
+                        (void)self->setActiveFrameResource(GraphicsResourceKey{event.committed->source, rangeId});
+                        if (!self) return;
+                        self->resetView();
+                        if (fileOrigin)
+                        {
+                            self->m_fileOrigin = event.committed;
+                            emit self->fileFrameDisplayed(self->sceneSnapshot());
+                        }
+                    };
+                    const GraphicsSubmitResult admitted = setFrame(std::move(*work.frame), std::move(submit));
+                    switch (admitted.status)
+                    {
+                    case GraphicsSubmitStatus::Accepted:
+                    case GraphicsSubmitStatus::ReplacedPending:
+                        return work.result;
+                    case GraphicsSubmitStatus::RejectedCapacity:
+                    case GraphicsSubmitStatus::Oversize:
+                        return Result{Error::Capacity};
+                    case GraphicsSubmitStatus::InvalidPayload:
+                    case GraphicsSubmitStatus::WrongStorageDomain:
+                        return Result{Error::InvalidGrid};
+                    case GraphicsSubmitStatus::UnregisteredSource:
+                    case GraphicsSubmitStatus::StaleBinding:
+                    case GraphicsSubmitStatus::StaleRoute:
+                    case GraphicsSubmitStatus::RevisionConflict:
+                        return Result{Error::SourceChanged};
+                    case GraphicsSubmitStatus::ShuttingDown:
+                        break;
                     }
-                    return work.result;
+                    return Result{Error::Failed};
                 };
                 result = apply();
             } catch (...) {
@@ -999,48 +1193,39 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
     }
 }
 
-void GraphicsViewer::whenPresentationFinished(std::function<void()> completion)
+void GraphicsViewer::observeCommitted(GraphicsSourceRevision revision, GraphicsResourceKey key,
+                                      std::function<void()> done)
 {
-    if (!completion)
-    {
-        return;
-    }
-
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(
-            this,
-            [this, completion = std::move(completion)]() mutable
-            {
-                whenPresentationFinished(std::move(completion));
-            },
-            Qt::QueuedConnection);
-        return;
-    }
-
+    if (!done) return;
     if (!isVisible())
     {
-        completion();
+        done();
         return;
     }
-
-    // Derived geometry still being built has not been rendered yet: park the
-    // completion so a Strict producer waits for the derived render (D4).
+    // Derived geometry still being built has not been rendered yet: park the observation so it
+    // captures the exact target of the derived render, never the previous content (D4).
     if ((m_displayMode == GraphicsDisplayMode::PointCloud3D
          || m_displayMode == GraphicsDisplayMode::Surface3D) && derivedBuildInFlight())
     {
-        m_derivedBuildCompletions.push_back(std::move(completion));
+        m_derivedBuildCompletions.push_back(
+            [this, revision, key = std::move(key), done = std::move(done)]() mutable
+            {
+                observeCommitted(revision, std::move(key), std::move(done));
+            });
         return;
     }
-
-    if (m_displayMode == GraphicsDisplayMode::Surface3D
-        || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    const auto target = presentationTarget(revision, key);
+    if (!target)
     {
-        m_vtkBackend->whenPresented(std::move(completion));
+        done();
         return;
     }
-
-    m_imageBackend->whenPresented(std::move(completion));
+    // Cancelled receipts of a destroyed viewer are delivered later; the pacing callback must not outlive it.
+    (void)observePresentation(revision, *target,
+        [guard = QPointer<GraphicsViewer>(this), done = std::move(done)](GraphicsRenderResult)
+        {
+            if (guard) done();
+        });
 }
 
 bool GraphicsViewer::applyPointCloudFromRangeFrame()
@@ -1058,7 +1243,7 @@ bool GraphicsViewer::applyDerivedRange(const DerivedGeometryKind kind)
         return false;
     }
 
-    const std::uint64_t conversionRevision = submitVtkConversionForResource(m_activeRangeResourceId);
+    const std::uint64_t conversionRevision = submitVtkConversionForResource();
     DerivedGeometryRequest request{currentFrameView().rangeFrame, ++m_derivedBuildGeneration,
                                    kind, m_cachedSurfaceTopology, conversionRevision};
     // Show progress only while nothing derived is visible (first build or a
@@ -1251,13 +1436,12 @@ bool GraphicsViewer::derivedBuildInFlight() const
 
 void GraphicsViewer::releaseDerivedBuildCompletions()
 {
-    auto completions = std::move(m_derivedBuildCompletions);
+    auto observations = std::move(m_derivedBuildCompletions);
     m_derivedBuildCompletions.clear();
-    for (auto& completion : completions)
+    for (auto& observation : observations)
     {
-        // Routed again, so each completion waits for the next render of the
-        // backend that is current now.
-        whenPresentationFinished(std::move(completion));
+        // Routed again: each observation captures the exact target that is current now.
+        observation();
     }
 }
 
@@ -1267,7 +1451,7 @@ void GraphicsViewer::presentPointCloud(const PointCloudData& cloud, const bool n
     {
         beginVtkRenderTask(tr("Displaying point cloud..."));
     }
-    m_vtkBackend->setPointCloud(cloud, submitVtkConversionForResource(m_activePointCloudResourceId));
+    m_vtkBackend->setPointCloud(cloud, submitVtkConversionForResource());
 }
 
 void GraphicsViewer::presentPointCloud(PointCloudData&& cloud, const bool notifyTask)
@@ -1277,7 +1461,7 @@ void GraphicsViewer::presentPointCloud(PointCloudData&& cloud, const bool notify
         beginVtkRenderTask(tr("Displaying point cloud..."));
     }
     m_vtkBackend->setPointCloud(
-        std::move(cloud), submitVtkConversionForResource(m_activePointCloudResourceId));
+        std::move(cloud), submitVtkConversionForResource());
 }
 
 void GraphicsViewer::presentSurfaceMesh(const SurfaceMeshData& mesh, const bool notifyTask)
@@ -1286,7 +1470,7 @@ void GraphicsViewer::presentSurfaceMesh(const SurfaceMeshData& mesh, const bool 
     {
         beginVtkRenderTask(tr("Displaying surface mesh..."));
     }
-    m_vtkBackend->setSurfaceMesh(mesh, submitVtkConversionForResource(m_activeSurfaceResourceId));
+    m_vtkBackend->setSurfaceMesh(mesh, submitVtkConversionForResource());
 }
 
 void GraphicsViewer::presentSurfaceMesh(SurfaceMeshData&& mesh, const bool notifyTask)
@@ -1296,7 +1480,7 @@ void GraphicsViewer::presentSurfaceMesh(SurfaceMeshData&& mesh, const bool notif
         beginVtkRenderTask(tr("Displaying surface mesh..."));
     }
     m_vtkBackend->setSurfaceMesh(
-        std::move(mesh), submitVtkConversionForResource(m_activeSurfaceResourceId));
+        std::move(mesh), submitVtkConversionForResource());
 }
 
 void GraphicsViewer::beginVtkRenderTask(const QString& text)
@@ -1333,207 +1517,215 @@ void GraphicsViewer::endLongTask()
 
 GraphicsSubmitResult GraphicsViewer::setFrame(GraphicsFrame frame, GraphicsSubmitOptions options)
 {
+    graphics::presentation::PresentationRequest request;
+    request.frame = std::move(frame);
+    // A null source selects the implicit source; the scheduler resolves it to the current binding.
+    if (options.source.has_value()) request.source = *options.source;
+    request.expectedRevision = std::move(options.expectedRevision);
+    request.routeToken = std::move(options.routeToken);
+    request.onOutcome = std::move(options.onOutcome);
+    return submitRequest(std::move(request));
+}
+
+GraphicsSubmitResult GraphicsViewer::submitRequest(graphics::presentation::PresentationRequest&& request)
+{
     const bool workerCall = QThread::currentThread() != thread();
-    if (!enterIngressCall(workerCall))
-    {
-        return {};
-    }
-    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
-
-    GraphicsPresentationFrame presentation;
-    presentation.payload = std::move(frame);
-    presentation.sourceId = std::move(options.sourceId);
-    presentation.routeToken = std::move(options.routeToken);
-    presentation.frameSequence = options.frameSequence;
-    presentation.onApplied = std::move(options.onApplied);
-    presentation.onPresented = std::move(options.onPresented);
-
-    constexpr auto configured = graphics::presentation::PresentationScheduler::Mode::Configured;
-
     if (workerCall)
     {
-        // Worker ingress requires a Qt event loop for the GUI wake.
-        if (QCoreApplication::instance() == nullptr)
+        GraphicsSubmitResult submission;
+        std::optional<SchedulerItem> displaced;
+        if (!enterIngressCall(true))
         {
-            logPresentationDrop(presentation, "rejected", "shutdown-or-no-application");
             return {};
         }
-        auto result = m_presentationScheduler->submitWorker(std::move(presentation), configured);
-        if (result.outcome != nullptr)
         {
-            logPresentationDrop(presentation, result.outcome, result.reason);
+            const auto exitCall = qScopeGuard([this]() { exitIngressCall(true); });
+            // Worker ingress requires a Qt event loop for the GUI wake.
+            if (QCoreApplication::instance() == nullptr)
+            {
+                logPresentationRefusal("rejected", "shutdown-or-no-application", request.source.slot);
+                return {};
+            }
+            const std::uint32_t slot = request.source.slot;
+            auto result = m_presentationScheduler->submitWorker(std::move(request));
+            if (result.outcome != nullptr)
+            {
+                logPresentationRefusal(result.outcome, result.reason, slot);
+            }
+            if (result.submission.status == GraphicsSubmitStatus::InvalidPayload && !request.isDocument())
+                qWarning().noquote() << "[GraphicsFrame] rejected by setFrame:"
+                    << QString::fromStdString(request.frame.validationFailureReason());
+            submission = result.submission;
+            displaced = std::move(result.replaced);
         }
-        if (result.replaced)
+        // The displaced ticket's terminal event runs on this ingress thread with no
+        // lock and no ingress guard held, so a handler that waits on GUI teardown
+        // cannot deadlock the destructor.
+        if (displaced)
         {
-            logPresentationDrop(result.replaced->frame, "coalesced",
-                                "latest-only-replaced-by-newer-frame");
+            logPresentationDrop(*displaced, "coalesced", "latest-only-replaced-by-newer-frame");
+            deliverOutcome(*displaced, GraphicsFrameOutcome::Superseded);
         }
-        return result.submission;
+        return submission;
     }
 
-    auto result = m_presentationScheduler->submitGui(std::move(presentation), configured);
+    const QPointer<GraphicsViewer> self(this);
+    const std::uint32_t slot = request.source.slot;
+    auto result = m_presentationScheduler->submitGui(std::move(request));
     if (result.outcome != nullptr)
     {
-        logPresentationDrop(presentation, result.outcome, result.reason);
+        logPresentationRefusal(result.outcome, result.reason, slot);
     }
+    if (result.submission.status == GraphicsSubmitStatus::InvalidPayload && !request.isDocument())
+        qWarning().noquote() << "[GraphicsFrame] rejected by setFrame:"
+            << QString::fromStdString(request.frame.validationFailureReason());
     if (result.replaced)
     {
-        logPresentationDrop(result.replaced->frame, "coalesced",
-                            "latest-only-replaced-by-newer-frame");
+        logPresentationDrop(*result.replaced, "coalesced", "latest-only-replaced-by-newer-frame");
+        deliverOutcome(*result.replaced, GraphicsFrameOutcome::Superseded);
+        if (!self) return result.submission;
     }
-
-    if (result.strictClaim)
-    {
-        // An Ordered frame deferred behind a queued Strict head claims that
-        // head; ingress stays paused through its analysis and paint.
-        applyPresentation(std::move(result.strictClaim->frame),
-                          result.strictClaim->waiter, true,
-                          result.strictClaim->admissionSequence);
-        if (!m_livePresentationWork)
-        {
-            // Hidden, invalid or stale Strict input finishes without arming a paint.
-            m_presentationScheduler->resume();
-        }
-    }
-
     for (auto& item : result.applyNow)
     {
-        const bool isNewGuiFrame =
-            item.admissionSequence == result.submission.admissionSequence;
-        if (!isNewGuiFrame)
-        {
-            // Queued worker frames keep their hidden-view skip contract and
-            // re-check their route inside applyPresentation().
-            applyPresentation(std::move(item.frame), item.waiter, false,
-                              item.admissionSequence);
-            continue;
-        }
-        if (!item.frame.isRouteCurrent())
-        {
-            logPresentationDrop(item.frame, "stale-discarded",
-                                "route-invalidated-before-gui-application");
-            m_presentationScheduler->recordStaleDiscarded();
-            m_presentationScheduler->releaseInFlight(item.admissionSequence);
-            continue;
-        }
-
-        // A synchronous GUI call preserves the legacy direct-apply behavior:
-        // even a hidden engine stores the authoritative frame.
-        const std::string sourceId = item.frame.sourceId;
-        bool applied = false;
-        if (sourceId.empty())
-        {
-            m_applyingRoute = item.frame.routeToken ? item.frame.routeToken->state : nullptr;
-            applyFrame(std::move(item.frame.payload));
-            m_applyingRoute.reset();
-            applied = true;
-        }
-        else
-        {
-            const QString id = QString::fromStdString(sourceId);
-            m_applyingRoute = item.frame.routeToken ? item.frame.routeToken->state : nullptr;
-            applied = setSourceFrame(id, m_registeredSourceTitles.value(id), item.frame.payload);
-            m_applyingRoute.reset();
-        }
-        if (applied && isVisible() && item.frame.onPresented) item.frame.onPresented();
-        if (item.frame.onApplied)
-        {
-            item.frame.onApplied();
-        }
-        if (applied)
-        {
-            m_presentationScheduler->markApplied(item.admissionSequence, sourceId);
-        }
-        else
-        {
-            m_presentationScheduler->releaseInFlight(item.admissionSequence);
-        }
-        m_presentationScheduler->recordApplied(applied);
+        // The new GUI frame applies directly, even for a hidden viewer; queued older
+        // worker frames keep their hidden-view skip contract.
+        const bool isNewGuiFrame = result.submission.ticket.has_value()
+            && item.admissionSequence == result.submission.ticket->admissionSequence;
+        claimItem(std::move(item), false, isNewGuiFrame);
+        if (!self) return result.submission;
     }
     return result.submission;
 }
 
-const GraphicsFrame& GraphicsViewer::currentFrame() const noexcept
+std::optional<GraphicsSourceBinding> GraphicsViewer::sourceBinding(const std::string_view sourceId) const
 {
-    return *m_currentFrame;
-}
-
-std::shared_ptr<const GraphicsFrame> GraphicsViewer::currentFrameSnapshot() const
-{
-    Q_ASSERT(QThread::currentThread() == thread());
-    return m_currentFrame;
-}
-
-bool GraphicsViewer::currentFrameMetadataAppliesToResources() const
-{
-    Q_ASSERT(QThread::currentThread() == thread());
-    return m_currentFrame && (m_namedImagePreviewActive || m_sourceFrames.size() <= 1);
+    // The scheduler owns the binding table under its own lock, so any thread may resolve a name.
+    const QString id = QString::fromUtf8(sourceId.data(), static_cast<qsizetype>(sourceId.size())).trimmed();
+    return m_presentationScheduler->bindingForId(id.toStdString());
 }
 
 std::vector<GraphicsSourceDescriptor> GraphicsViewer::sources() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    return m_registeredSources;
+    std::vector<GraphicsSourceDescriptor> result;
+    result.reserve(m_slots.size() - 1U);
+    for (std::size_t index = 1; index < m_slots.size(); ++index) result.push_back(m_slots[index].descriptor);
+    return result;
 }
 
-std::shared_ptr<const GraphicsFrame> GraphicsViewer::sourceFrameSnapshot(const QString& sourceId) const
+GraphicsViewer::SourceSlot* GraphicsViewer::slotFor(const GraphicsSourceBinding& binding) noexcept
+{
+    if (!binding.valid() || binding.slot >= m_slots.size() || m_slots[binding.slot].binding != binding)
+        return nullptr;
+    return &m_slots[binding.slot];
+}
+
+const GraphicsViewer::SourceSlot* GraphicsViewer::slotFor(const GraphicsSourceBinding& binding) const noexcept
+{
+    if (!binding.valid() || binding.slot >= m_slots.size() || m_slots[binding.slot].binding != binding)
+        return nullptr;
+    return &m_slots[binding.slot];
+}
+
+std::optional<GraphicsSourceSnapshot> GraphicsViewer::activeSourceSnapshot() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    return m_sourceFrames.value(sourceId.trimmed());
+    if (!m_hasActiveSource || m_activeSlot >= m_slots.size() || m_slots[m_activeSlot].root == nullptr)
+        return std::nullopt;
+    const SourceSlot& slot = m_slots[m_activeSlot];
+    return GraphicsSourceSnapshot{{slot.binding, slot.revision}, slot.descriptor, slot.root};
 }
 
-std::shared_ptr<const GraphicsFrame> GraphicsViewer::displayedSourceFrameSnapshot(const QString& sourceId) const
+std::optional<GraphicsSourceSnapshot> GraphicsViewer::sourceSnapshot(const GraphicsSourceBinding binding) const
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    const auto id = sourceId.trimmed();
-    return !id.isEmpty() && id == m_primarySourceId ? m_sourceFrames.value(id) : nullptr;
+    const SourceSlot* slot = slotFor(binding);
+    if (slot == nullptr || slot->root == nullptr) return std::nullopt;
+    return GraphicsSourceSnapshot{{slot->binding, slot->revision}, slot->descriptor, slot->root};
 }
 
-std::shared_ptr<GraphicsFrame> GraphicsViewer::makeSourceRoot(const QString& /*sourceId*/, const GraphicsFrame& frame)
+GraphicsSceneSnapshot GraphicsViewer::sceneSnapshot() const
 {
-    return std::make_shared<GraphicsFrame>(frame);
+    Q_ASSERT(QThread::currentThread() == thread());
+    GraphicsSceneSnapshot scene;
+    for (const SourceSlot& slot : m_slots)
+    {
+        if (slot.root == nullptr) continue;
+        scene.sources.push_back({{slot.binding, slot.revision}, slot.descriptor, slot.root});
+    }
+    if (m_hasActiveSource && m_activeSlot < m_slots.size() && m_slots[m_activeSlot].root != nullptr
+        && !m_activeFrameResourceId.isEmpty())
+        scene.active = GraphicsResourceKey{m_slots[m_activeSlot].binding, m_activeFrameResourceId.toStdString()};
+    return scene;
 }
 
-bool GraphicsViewer::setActiveFrameResource(const QString& resourceId)
+bool GraphicsViewer::setActiveFrameResource(const GraphicsResourceKey& key)
 {
-    beginDisplayUpdate();
-    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
-    const std::string id = resourceId.toStdString();
+    SourceSlot* slot = slotFor(key.source);
+    if (slot == nullptr || slot->root == nullptr) return false;
+    const GraphicsFrame& root = *slot->root;
+    const std::string& id = key.resourceId;
     const auto matches = [&id](const auto& resource) { return resource.descriptor.id == id; };
-    const bool isImage = std::any_of(m_currentFrame->images().begin(), m_currentFrame->images().end(), matches);
-    const bool isRange = std::any_of(m_currentFrame->ranges().begin(), m_currentFrame->ranges().end(), matches);
-    const bool isPointCloud = std::any_of(
-        m_currentFrame->pointClouds().begin(), m_currentFrame->pointClouds().end(), matches);
-    const bool isSurface = std::any_of(
-        m_currentFrame->surfaces().begin(), m_currentFrame->surfaces().end(), matches);
+    const bool isImage = std::any_of(root.images().begin(), root.images().end(), matches);
+    const bool isRange = std::any_of(root.ranges().begin(), root.ranges().end(), matches);
+    const bool isPointCloud = std::any_of(root.pointClouds().begin(), root.pointClouds().end(), matches);
+    const bool isSurface = std::any_of(root.surfaces().begin(), root.surfaces().end(), matches);
     if (!isImage && !isRange && !isPointCloud && !isSurface) return false;
 
+    beginDisplayUpdate();
+    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
     const GraphicsDisplayMode resourceMode = isImage ? GraphicsDisplayMode::Image2D
         : (isRange ? GraphicsDisplayMode::Range2D
             : (isPointCloud ? GraphicsDisplayMode::PointCloud3D
                             : GraphicsDisplayMode::Surface3D));
     const bool modeChanged = m_displayMode != resourceMode;
-    activateFrameResource(resourceId);
+    const bool rootChanged = !m_hasActiveSource || m_activeSlot != key.source.slot;
+    const bool selectionChanged = rootChanged || m_activeFrameResourceId != QString::fromStdString(id);
+    activateSlotResource(*slot, QString::fromStdString(id));
     // Apply the target mode filter before selecting its 2D page.
     (void)setDisplayModeInternal(resourceMode, true);
+    if (isImage || isRange)
+    {
+        const QString page = pageIdOf(*slot, id);
+        if (!page.isEmpty() && m_imageBackend->activeSource() != page)
+            m_imageBackend->setActiveSource(page);
+    }
     if (!modeChanged)
     {
         requestDisplayRefresh(false, true);
     }
+    if (selectionChanged)
+    {
+        GraphicsPrimaryCommit commit;
+        commit.change = GraphicsPrimaryChange::Selection;
+        commit.snapshot = GraphicsSourceSnapshot{{slot->binding, slot->revision}, slot->descriptor, slot->root};
+        emit primaryFrameCommitted(std::move(commit));
+    }
     return true;
 }
 
-QString GraphicsViewer::activeFrameResource() const
+std::optional<GraphicsResourceKey> GraphicsViewer::activeFrameResource() const
 {
-    return m_activeFrameResourceId;
+    if (!m_hasActiveSource || m_activeSlot >= m_slots.size() || m_activeFrameResourceId.isEmpty())
+        return std::nullopt;
+    return GraphicsResourceKey{m_slots[m_activeSlot].binding, m_activeFrameResourceId.toStdString()};
 }
 
-bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
+void GraphicsViewer::setSteppedRoute(const GraphicsSourceBinding source,
+                                     const GraphicsPresentationRouteToken& token, const bool active)
 {
-    if (thread() != QThread::currentThread() || sources.empty()) return false;
+    // The scheduler lock orders this against admission; a host calls it at stepped acquisition start and end.
+    m_presentationScheduler->setSteppedRoute(source, token, active);
+}
 
-    QHash<QString, QString> titles;
+bool GraphicsViewer::validateSources(const std::vector<GraphicsSourceDescriptor>& sources,
+                                     std::vector<QString>& ids, QHash<QString, QString>& titles)
+{
+    if (sources.empty()) return false;
     QSet<unsigned int> indices;
+    ids.clear();
+    titles.clear();
+    ids.reserve(sources.size());
     for (const GraphicsSourceDescriptor& source : sources)
     {
         const QString id = QString::fromStdString(source.id).trimmed();
@@ -1541,6 +1733,19 @@ bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
         indices.insert(source.index);
         const QString title = QString::fromStdString(source.displayName).trimmed();
         titles.insert(id, title.isEmpty() ? id : title);
+        ids.push_back(id);
+    }
+    return true;
+}
+
+bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>& sources,
+                                     const std::vector<QString>& ids,
+                                     const QHash<QString, QString>& titles,
+                                     std::vector<SchedulerItem>& cancelled)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_ingressMutex);
+        if (m_presentationScheduler->isShuttingDown()) return false;
     }
     if (m_liveSourceRegistryEpoch < (std::numeric_limits<std::uint64_t>::max)())
     {
@@ -1555,183 +1760,493 @@ bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
         if (epoch < (std::numeric_limits<std::uint64_t>::max)()) ++epoch;
     }
     refreshLiveAnalysisAvailability();
-    std::vector<graphics::presentation::PresentationScheduler::Item> cancelled;
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         if (m_presentationScheduler->isShuttingDown()) return false;
-        std::set<std::string> registeredIds;
-        for (auto title = titles.cbegin(); title != titles.cend(); ++title)
-        {
-            registeredIds.insert(title.key().toStdString());
-        }
-        m_presentationScheduler->setRegisteredSources(std::move(registeredIds), cancelled);
+        std::vector<std::string> registeredIds;
+        registeredIds.reserve(ids.size());
+        for (const QString& id : ids) registeredIds.push_back(id.toStdString());
+        m_presentationScheduler->setRegisteredSources(registeredIds, cancelled);
         ++m_presentationGeneration;
-        m_registeredSourceTitles = titles;
-        m_registeredSources = sources;
     }
-    for (const auto& item : cancelled)
-    {
-        logPresentationDrop(item.frame, "cancelled", "source-reregistration");
-    }
-    m_sourceFrames.clear();
+    // The old slots still own their pages: drop payload, pages and selection first.
     resetScenePayload();
-    m_namedImagePreviewActive = true;
+    m_slots.clear();
+    SourceSlot implicit;
+    implicit.binding = m_presentationScheduler->bindingForSlot(0);
+    m_slots.push_back(std::move(implicit));
     QVector<QPair<QString, QString>> backendSources;
     backendSources.reserve(static_cast<qsizetype>(sources.size()));
-    for (const GraphicsSourceDescriptor& source : sources)
+    for (std::size_t index = 0; index < sources.size(); ++index)
     {
-        const QString id = QString::fromStdString(source.id).trimmed();
-        backendSources.push_back({id, m_registeredSourceTitles.value(id)});
-        m_imageBackend->setSourceSlotIndex(id, resolveProducerSlot(id.toStdString()));
+        SourceSlot slot;
+        slot.binding = m_presentationScheduler->bindingForSlot(static_cast<std::uint32_t>(index + 1U));
+        slot.descriptor = sources[index];
+        slot.id = ids[index];
+        slot.title = titles.value(slot.id);
+        m_slots.push_back(std::move(slot));
+    }
+    for (std::size_t index = 1; index < m_slots.size(); ++index)
+    {
+        SourceSlot& slot = m_slots[index];
+        // The reserved tab keeps the stable source order before any payload arrives.
+        slot.reservedPageId = newPageId(slot);
+        m_imageBackend->setSourceSlotIndex(slot.reservedPageId, producerSlotOf(slot));
+        backendSources.push_back({slot.reservedPageId, slot.title});
     }
     m_imageBackend->setSources(backendSources);
-    m_imageBackend->setSourceControlsAllowed(m_registeredSourceTitles.size() > 1);
+    m_imageBackend->setSourceControlsAllowed(m_slots.size() > 2U);
+    return true;
+}
+
+bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
+{
+    if (thread() != QThread::currentThread()) return false;
+    std::vector<QString> ids;
+    QHash<QString, QString> titles;
+    if (!validateSources(sources, ids, titles)) return false;
+    std::vector<SchedulerItem> cancelled;
+    const bool hadScene = m_hasActiveSource;
+    if (!replaceTopology(sources, ids, titles, cancelled)) return false;
+    dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "source-reregistration");
+    if (hadScene)
+    {
+        GraphicsPrimaryCommit commit;
+        commit.change = GraphicsPrimaryChange::Cleared;
+        emit primaryFrameCommitted(std::move(commit));
+    }
     if (m_livePresentationWork && m_livePresentationWork->applied)
         finishLivePresentation(false);
     return true;
 }
 
-bool GraphicsViewer::setSourceFrame(const QString& sourceId, const QString& sourceTitle,
-                                  const GraphicsFrame& frame)
+std::size_t GraphicsViewer::producerSlotOf(SourceSlot& slot)
 {
-    const auto id = sourceId.trimmed();
-    if (thread() != QThread::currentThread() || id.isEmpty() || !frame.isValid()
-        || (!m_registeredSourceTitles.isEmpty() && !m_registeredSourceTitles.contains(id)))
+    if (slot.producerSlot == static_cast<std::size_t>(-1))
+        slot.producerSlot = resolveProducerSlot(slot.id.toStdString());
+    return slot.producerSlot;
+}
+
+QString GraphicsViewer::pageIdOf(const SourceSlot& slot, QStringView resourceId) const
+{
+    for (const PageEntry& page : slot.pages)
+        if (resourceId.compare(QUtf8StringView(page.resourceId.data(), static_cast<qsizetype>(page.resourceId.size()))) == 0)
+            return page.pageId;
+    return {};
+}
+
+QString GraphicsViewer::pageIdOf(const SourceSlot& slot, const std::string& resourceId) const
+{
+    for (const PageEntry& page : slot.pages)
+        if (page.resourceId == resourceId) return page.pageId;
+    return {};
+}
+
+QString GraphicsViewer::newPageId(const SourceSlot& slot)
+{
+    // Numeric slot plus a never-reused serial: no resource ID, source ID or shape is encoded.
+    return QStringLiteral("page.%1.%2").arg(slot.binding.slot).arg(++m_pageSerial);
+}
+
+QString GraphicsViewer::pageTitle(const SourceSlot& slot, const GraphicsFrame& root,
+                                  const std::string& resourceId, const std::string& displayName) const
+{
+    // Labels are titles only; they never take part in identity.
+    if (slot.binding.slot != 0U && isImageOnlyRoot(root)) return slot.title;
+    const QString name = QString::fromStdString(displayName.empty() ? resourceId : displayName);
+    return slot.binding.slot != 0U && m_slots.size() > 2U ? slot.title + QStringLiteral(": ") + name : name;
+}
+
+bool GraphicsViewer::namedImagePage(const SourceSlot& slot) const noexcept
+{
+    return slot.binding.slot != 0U && slot.root != nullptr && isImageOnlyRoot(*slot.root);
+}
+
+std::optional<std::pair<std::uint32_t, QString>> GraphicsViewer::pageKey(const QString& pageId) const
+{
+    const auto found = m_pageKeys.constFind(pageId);
+    if (found == m_pageKeys.cend()) return std::nullopt;
+    return *found;
+}
+
+std::shared_ptr<const GraphicsFrame> GraphicsViewer::rootOfPage(const QString& pageId, QString* resourceId) const
+{
+    const auto key = pageKey(pageId);
+    if (!key.has_value() || key->first >= m_slots.size()) return nullptr;
+    if (resourceId != nullptr) *resourceId = key->second;
+    return m_slots[key->first].root;
+}
+
+QString GraphicsViewer::firstResourceId(const GraphicsFrame& root)
+{
+    if (!root.images().empty()) return QString::fromStdString(root.images().front().descriptor.id);
+    if (!root.ranges().empty()) return QString::fromStdString(root.ranges().front().descriptor.id);
+    if (!root.pointClouds().empty()) return QString::fromStdString(root.pointClouds().front().descriptor.id);
+    if (!root.surfaces().empty()) return QString::fromStdString(root.surfaces().front().descriptor.id);
+    return {};
+}
+
+void GraphicsViewer::withdrawSourcePages(SourceSlot& slot)
+{
+    for (const PageEntry& page : std::as_const(slot.pages))
     {
-        const char* reason = thread() != QThread::currentThread() ? "wrong-gui-thread"
-            : (id.isEmpty() ? "empty-source-id" : (!frame.isValid() ? "invalid-graphics-frame" : "source-not-registered"));
-        qWarning().noquote() << "[GraphicsEngine] outcome=rejected reason=" << reason << "source=" << id
-            << "frameId=" << QString::fromStdString(frame.metadata().frameId)
-            << "validation=" << QString::fromStdString(frame.validationFailureReason());
-        return false;
+        m_imageBackend->removeSource(page.pageId);
+        m_pageKeys.remove(page.pageId);
     }
-    const auto imageOnly = [](const GraphicsFrame& value) {
-        return value.images().size() == 1 && value.ranges().empty()
-            && value.pointClouds().empty() && value.surfaces().empty();
-    };
-    bool allImages = imageOnly(frame);
-    for (auto it = m_sourceFrames.cbegin(); it != m_sourceFrames.cend(); ++it)
-        if (it.key() != id && !imageOnly(*it.value())) allImages = false;
-    if (allImages) {
-        if (!m_namedImagePreviewActive) {
-            QVector<QPair<QString, QString>> sources;
-            for (const auto& source : m_registeredSources) {
-                const auto key = QString::fromStdString(source.id).trimmed();
-                sources.push_back({key, m_registeredSourceTitles.value(key)});
+    slot.pages.clear();
+    if (!slot.reservedPageId.isEmpty())
+    {
+        m_imageBackend->removeSource(slot.reservedPageId);
+        slot.reservedPageId.clear();
+    }
+}
+
+void GraphicsViewer::installSourcePages(SourceSlot& slot)
+{
+    const GraphicsFrame& root = *slot.root;
+    const std::size_t producer = producerSlotOf(slot);
+    m_removedPages.clear();
+
+    // A warmed revision keeps the same resources in the same order: reuse every page entry and
+    // allocate nothing. The comparison reads only existing strings.
+    bool sameShape = slot.pages.size() == root.images().size() + root.ranges().size();
+    std::size_t index = 0;
+    for (const GraphicsImageResource& resource : root.images())
+    {
+        if (!sameShape) break;
+        const PageEntry& page = slot.pages[index++];
+        sameShape = !page.range && page.resourceId == resource.descriptor.id
+            && page.displayName == resource.descriptor.displayName;
+    }
+    for (const GraphicsRangeResource& resource : root.ranges())
+    {
+        if (!sameShape) break;
+        const PageEntry& page = slot.pages[index++];
+        sameShape = page.range && page.resourceId == resource.descriptor.id
+            && page.displayName == resource.descriptor.displayName;
+    }
+    if (!sameShape)
+    {
+        // Cold path: a page appeared, disappeared or was renamed.
+        reserveContributionBuffers();
+        std::vector<PageEntry> next;
+        next.reserve(root.images().size() + root.ranges().size());
+        std::vector<bool> kept(slot.pages.size(), false);
+        const auto adopt = [&](const std::string& id, const std::string& displayName, const bool range)
+        {
+            PageEntry entry;
+            for (std::size_t old = 0; old < slot.pages.size(); ++old)
+            {
+                if (!kept[old] && slot.pages[old].range == range && slot.pages[old].resourceId == id)
+                {
+                    kept[old] = true;
+                    entry.pageId = slot.pages[old].pageId;
+                    break;
+                }
             }
-            m_imageBackend->setSources(sources);
-            const auto sourceKeys = m_sourceFrames.keys();
-            for (const auto& key : sourceKeys)
-                if (key != id)
-                    applyPreviewSourceRoot(key, m_registeredSourceTitles.value(key, key), m_sourceFrames.value(key));
-        }
-        return setPreviewSourceFrame(id, sourceTitle, frame);
-    }
-    const auto acceptedRoot = makeSourceRoot(id, frame);
-    m_sourceFrames.insert(id, acceptedRoot);
-    if (m_registeredSourceTitles.size() <= 1 && m_sourceFrames.size() == 1) {
-        m_pendingResourceSourceSlots.clear();
-        const std::size_t slot = resolveProducerSlot(id.toStdString());
-        const auto assignSlots = [&](const auto& resources) {
-            for (const auto& r : resources)
-                m_pendingResourceSourceSlots.insert(QString::fromStdString(r.descriptor.id), slot);
+            if (entry.pageId.isEmpty())
+            {
+                entry.pageId = !slot.reservedPageId.isEmpty() ? std::exchange(slot.reservedPageId, QString{})
+                                                              : newPageId(slot);
+                m_imageBackend->setSourceSlotIndex(entry.pageId, producer);
+            }
+            entry.resourceId = id;
+            entry.displayName = displayName;
+            entry.range = range;
+            entry.title = pageTitle(slot, root, id, displayName);
+            m_pageKeys.insert(entry.pageId, {slot.binding.slot, QString::fromStdString(id)});
+            next.push_back(std::move(entry));
         };
-        assignSlots(frame.images());
-        assignSlots(frame.ranges());
-        assignSlots(frame.pointClouds());
-        assignSlots(frame.surfaces());
-        applyFrame(GraphicsFrame(frame));
-        m_pendingResourceSourceSlots.clear();
-        m_primarySourceId = id;
+        for (const GraphicsImageResource& resource : root.images())
+            adopt(resource.descriptor.id, resource.descriptor.displayName, false);
+        for (const GraphicsRangeResource& resource : root.ranges())
+            adopt(resource.descriptor.id, resource.descriptor.displayName, true);
+        for (std::size_t old = 0; old < slot.pages.size(); ++old)
+        {
+            if (kept[old]) continue;
+            m_imageBackend->removeSource(slot.pages[old].pageId);
+            m_pageKeys.remove(slot.pages[old].pageId);
+            m_removedPages.push_back(slot.pages[old].pageId);
+        }
+        slot.pages = std::move(next);
+    }
+
+    m_imageBackend->setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D);
+    index = 0;
+    for (const GraphicsImageResource& resource : root.images())
+    {
+        const PageEntry& page = slot.pages[index++];
+        m_imageBackend->setImage(resource.payload, page.pageId, page.title);
+    }
+    for (const GraphicsRangeResource& resource : root.ranges())
+    {
+        const PageEntry& page = slot.pages[index++];
+        m_imageBackend->setRangeFrame(std::shared_ptr<const RangeFrame>(slot.root, &resource.payload),
+                                      m_activeChannel, page.pageId, page.title);
+    }
+}
+
+void GraphicsViewer::activateSlotResource(SourceSlot& slot, const QString& resourceId)
+{
+    m_currentFrame = slot.root != nullptr ? slot.root : std::make_shared<const GraphicsFrame>();
+    m_activeSlot = slot.binding.slot;
+    m_hasActiveSource = slot.root != nullptr;
+    activateFrameResource(resourceId);
+}
+
+bool GraphicsViewer::activateFirstResource(SourceSlot& slot)
+{
+    if (slot.root == nullptr) return false;
+    const QString id = firstResourceId(*slot.root);
+    if (id.isEmpty()) return false;
+    activateSlotResource(slot, id);
+    return true;
+}
+
+std::optional<GraphicsPresentationTarget> GraphicsViewer::presentationTarget(
+    const GraphicsSourceRevision revision, const GraphicsResourceKey& key) const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    const SourceSlot* slot = slotFor(key.source);
+    if (slot == nullptr || slot->root == nullptr || !(revision.source == key.source)
+        || slot->revision != revision.revision)
+        return std::nullopt;
+    const GraphicsFrame& root = *slot->root;
+    const auto matches = [&key](const auto& resource) { return resource.descriptor.id == key.resourceId; };
+    const bool twoDimensional = std::any_of(root.images().begin(), root.images().end(), matches)
+        || std::any_of(root.ranges().begin(), root.ranges().end(), matches);
+    const bool threeDimensional = std::any_of(root.pointClouds().begin(), root.pointClouds().end(), matches)
+        || std::any_of(root.surfaces().begin(), root.surfaces().end(), matches);
+    if (!twoDimensional && !threeDimensional) return std::nullopt;
+    GraphicsPresentationTarget target;
+    target.m_viewGeneration = m_viewGeneration;
+    // In a 3D display mode the active image or range is shown by the VTK surface (derived geometry or a
+    // scalar image surface), so its exact target is the 3D render, not the 2D page that is hidden then.
+    const bool renderedBy3D = (m_displayMode == GraphicsDisplayMode::Surface3D
+                               || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+        && m_hasActiveSource && m_activeSlot == key.source.slot
+        && QStringView(m_activeFrameResourceId).compare(
+               QUtf8StringView(key.resourceId.data(), key.resourceId.size())) == 0;
+    if (twoDimensional && !renderedBy3D)
+    {
+        target.m_kind = GraphicsPresentationTarget::Kind::Image;
+        target.m_pageId = pageIdOf(*slot, key.resourceId);
+        target.m_serial = m_imageBackend->targetSerial(target.m_pageId);
+    }
+    else
+    {
+        target.m_kind = GraphicsPresentationTarget::Kind::Vtk;
+        target.m_serial = m_vtkBackend->targetSerial();
+    }
+    return target;
+}
+
+bool GraphicsViewer::observePresentation(const GraphicsSourceRevision revision,
+                                         const GraphicsPresentationTarget& target,
+                                         GraphicsRenderObserver observer)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (!observer) return false;
+    const SourceSlot* slot = slotFor(revision.source);
+    if (slot == nullptr || slot->revision != revision.revision || target.m_viewGeneration != m_viewGeneration)
+    {
+        observer(GraphicsRenderResult::StaleTarget);
         return true;
     }
-    GraphicsFrameBuilder combinedBuilder(GraphicsFrameContext::local());
-    GraphicsFrameContent& combined = combinedBuilder.content();
-    // The assembled root has no common producer identity; original roots retain their metadata.
-    auto keys = m_sourceFrames.keys();
-    keys.sort();
-    if (!m_registeredSources.empty()) {
-        keys.clear();
-        for (const auto& source : m_registeredSources) {
-            const auto key = QString::fromStdString(source.id).trimmed();
-            if (m_sourceFrames.contains(key)) keys.push_back(key);
+    if (!isVisible())
+    {
+        observer(GraphicsRenderResult::SkippedHidden);
+        return true;
+    }
+    using State = graphics::SourceContributionTracker::TargetState;
+    auto adapter = [observer = std::move(observer)](const State state)
+    {
+        switch (state)
+        {
+        case State::Painted2D: observer(GraphicsRenderResult::Painted2D); break;
+        case State::Rendered3D: observer(GraphicsRenderResult::Rendered3D); break;
+        case State::Superseded: observer(GraphicsRenderResult::Superseded); break;
+        case State::Cancelled: observer(GraphicsRenderResult::Cancelled); break;
+        case State::SkippedHidden: observer(GraphicsRenderResult::SkippedHidden); break;
+        case State::StaleTarget: observer(GraphicsRenderResult::StaleTarget); break;
+        case State::Pending: break;
         }
-    }
-    m_pendingResourceSourceSlots.clear();
-    for (const auto& key : keys) {
-        const auto& revision = *m_sourceFrames[key];
-        const auto prefix = "source." + std::to_string(key.toUtf8().size()) + ":" + key.toStdString() + "/";
-        const std::size_t slot = resolveProducerSlot(key.toStdString());
-        const auto append = [&](const auto& resources, auto& destination) {
-            for (auto resource : resources) {
-                resource.descriptor.id = prefix + resource.descriptor.id;
-                resource.descriptor.groupId = prefix + resource.descriptor.groupId;
-                if (!resource.descriptor.registeredResourceId.empty())
-                    resource.descriptor.registeredResourceId = prefix + resource.descriptor.registeredResourceId;
-                if (!resource.descriptor.sourceGridResourceId.empty())
-                    resource.descriptor.sourceGridResourceId = prefix + resource.descriptor.sourceGridResourceId;
-                resource.descriptor.displayName = m_registeredSourceTitles.value(key, key).toStdString()
-                    + ": " + resource.descriptor.displayName;
-                m_pendingResourceSourceSlots.insert(QString::fromStdString(resource.descriptor.id), slot);
-                destination.push_back(std::move(resource));
-            }
-        };
-        append(revision.images(), combined.images);
-        append(revision.ranges(), combined.ranges);
-        append(revision.pointClouds(), combined.pointClouds);
-        append(revision.surfaces(), combined.surfaces);
-    }
-    auto published = std::move(combinedBuilder).publish();
-    if (!published) {
-        m_pendingResourceSourceSlots.clear();
-        return false;
-    }
-    const auto previousPrefix = m_sourceFrameUpdatePrefix;
-    m_sourceFrameUpdatePrefix = QStringLiteral("source.%1:%2/").arg(id.toUtf8().size()).arg(id);
-    const auto restorePrefix = qScopeGuard([this, previousPrefix] {
-        m_sourceFrameUpdatePrefix = previousPrefix;
-        m_pendingResourceSourceSlots.clear();
-    });
-    applyFrame(std::move(published).value());
+    };
+    if (target.m_kind == GraphicsPresentationTarget::Kind::Image)
+        m_imageBackend->observeTarget(target.m_pageId, target.m_serial, std::move(adapter));
+    else
+        m_vtkBackend->observeTarget(target.m_serial, std::move(adapter));
     return true;
 }
 
-bool GraphicsViewer::setPreviewSourceFrame(const QString& sourceId,
-                                           const QString& sourceTitle,
-                                           const GraphicsFrame& frame)
+void GraphicsViewer::deliverOutcome(SchedulerItem& item, const GraphicsFrameOutcome outcome,
+                                    std::optional<GraphicsSourceRevision> committed,
+                                    std::shared_ptr<const GraphicsFrame> root)
 {
-    if (thread() != QThread::currentThread()
-        || sourceId.trimmed().isEmpty()
-        || (!m_registeredSourceTitles.isEmpty()
-            && !m_registeredSourceTitles.contains(sourceId.trimmed()))
-        || frame.images().size() != 1U
-        || !frame.isValid()
-        || frame.hasRangeFrame()
-        || frame.hasPointCloud()
-        || frame.hasSurfaceMesh())
+    if (!item.request.onOutcome) return;
+    // Move the observer out first: a reentrant call can then never deliver a second terminal event.
+    auto handler = std::move(item.request.onOutcome);
+    item.request.onOutcome = nullptr;
+    GraphicsFrameEvent event;
+    event.ticket = GraphicsFrameTicket{item.request.source, item.admissionSequence};
+    event.outcome = outcome;
+    event.committed = std::move(committed);
+    event.root = std::move(root);
+    handler(event);
+}
+
+void GraphicsViewer::dispatchSchedulerCancelled(std::vector<SchedulerItem>& items, const GraphicsFrameOutcome outcome,
+                                                const char* reason)
+{
+    const QPointer<GraphicsViewer> self(this);
+    for (SchedulerItem& item : items)
     {
-        qWarning().noquote() << "[GraphicsEngine] outcome=rejected reason=image-only-preview-contract source=" << sourceId
-            << "images=" << frame.images().size() << "ranges=" << frame.ranges().size()
-            << "pointClouds=" << frame.pointClouds().size() << "surfaces=" << frame.surfaces().size()
-            << "validation=" << QString::fromStdString(frame.validationFailureReason());
+        logPresentationDrop(item, "cancelled", reason);
+        deliverOutcome(item, outcome);
+        if (!self) return;
+    }
+}
+
+std::optional<GraphicsFrameOutcome> GraphicsViewer::commitFenceOutcome(const SchedulerItem& item) const
+{
+    {
+        std::lock_guard<std::mutex> lock(m_ingressMutex);
+        if (m_presentationScheduler->isShuttingDown()) return GraphicsFrameOutcome::Cancelled;
+    }
+    // Clear invalidates work that was already claimed with a separate scene barrier.
+    if (item.sceneGeneration != m_presentationScheduler->sceneGeneration())
+        return GraphicsFrameOutcome::Cancelled;
+    if (item.request.isDocument() && item.request.adoptTopology.empty())
+    {
+        for (const auto& root : item.request.document)
+            if (slotFor(root.source) == nullptr) return GraphicsFrameOutcome::StaleBinding;
+    }
+    if (slotFor(item.request.source) == nullptr) return GraphicsFrameOutcome::StaleBinding;
+    if (!item.request.isRouteCurrent()) return GraphicsFrameOutcome::StaleRoute;
+    if (item.request.expectedRevision.has_value())
+    {
+        const GraphicsSourceRevision& expected = *item.request.expectedRevision;
+        const SourceSlot* slot = slotFor(expected.source);
+        if (slot == nullptr) return GraphicsFrameOutcome::StaleBinding;
+        if (slot->revision != expected.revision) return GraphicsFrameOutcome::RevisionConflict;
+    }
+    return std::nullopt;
+}
+
+void GraphicsViewer::claimItem(SchedulerItem&& item, const bool allowAsync, const bool direct)
+{
+    const std::uint32_t slot = item.request.source.slot;
+    if (const auto fence = commitFenceOutcome(item))
+    {
+        switch (*fence)
+        {
+        case GraphicsFrameOutcome::Cancelled:
+            m_presentationScheduler->recordCancelled(slot);
+            logPresentationDrop(item, "cancelled", "scene-barrier-or-shutdown");
+            break;
+        case GraphicsFrameOutcome::StaleBinding:
+        case GraphicsFrameOutcome::StaleRoute:
+            m_presentationScheduler->recordStaleDiscarded(slot);
+            logPresentationDrop(item, "stale-discarded", "binding-or-route-invalidated-before-gui-application");
+            break;
+        case GraphicsFrameOutcome::RevisionConflict:
+            m_presentationScheduler->recordRevisionConflict(slot);
+            logPresentationDrop(item, "rejected", "revision-conflict-at-commit");
+            break;
+        case GraphicsFrameOutcome::Applied:
+        case GraphicsFrameOutcome::Superseded:
+        case GraphicsFrameOutcome::SkippedHidden:
+            break;
+        }
+        m_presentationScheduler->releaseInFlight(item.admissionSequence);
+        deliverOutcome(item, *fence);
+        return;
+    }
+    if (!direct && !isVisible())
+    {
+        m_presentationScheduler->recordSkippedHidden(slot);
+        logPresentationDrop(item, "skipped", "target-hidden");
+        m_presentationScheduler->releaseInFlight(item.admissionSequence);
+        m_presentationScheduler->recordApplied(false);
+        deliverOutcome(item, GraphicsFrameOutcome::SkippedHidden);
+        return;
+    }
+    if (allowAsync && !direct && startLivePresentation(item)) return;
+    const QPointer<GraphicsViewer> self(this);
+    CommitReceipt receipt = commitItem(item);
+    if (!self) return;
+    deliverOutcome(item, receipt.applied ? GraphicsFrameOutcome::Applied : GraphicsFrameOutcome::Cancelled,
+                   std::move(receipt.committed), std::move(receipt.root));
+}
+
+GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
+{
+    CommitReceipt receipt;
+    const QPointer<GraphicsViewer> self(this);
+    m_applyingRoute = item.request.routeToken ? item.request.routeToken->state : nullptr;
+    const std::uint32_t slotIndex = item.request.source.slot;
+    const std::shared_ptr<const GraphicsFrame> rootBefore = m_currentFrame;
+    const bool isDocument = item.request.isDocument();
+    receipt.applied = isDocument ? commitDocument(item, receipt.committed)
+                                 : commitSourceFrame(item, receipt.committed);
+    if (!self) return receipt;
+    const auto clearRoute = qScopeGuard([this]() { m_applyingRoute.reset(); });
+    if (receipt.applied)
+    {
+        const SourceSlot* slot = slotFor(receipt.committed.has_value() ? receipt.committed->source
+                                                                       : item.request.source);
+        if (slot != nullptr) receipt.root = slot->root;
+        if (isDocument) m_presentationScheduler->markAppliedDocument(item.admissionSequence, item);
+        else m_presentationScheduler->markApplied(item.admissionSequence, slotIndex);
+    }
+    else
+    {
+        m_presentationScheduler->releaseInFlight(item.admissionSequence);
+        logPresentationDrop(item, "skipped", "source-frame-rejected");
+    }
+    m_presentationScheduler->recordApplied(receipt.applied);
+    if (receipt.applied && isDocument)
+    {
+        // The whole scene is visible now: reset the view and record the exact file origin.
+        resetView();
+        if (!self) return receipt;
+        m_fileOrigin = receipt.committed;
+    }
+    if (receipt.applied && m_hasActiveSource && m_currentFrame != rootBefore
+        && (isDocument || m_activeSlot == slotIndex))
+    {
+        // Posted after the transaction: the display update has been flushed.
+        GraphicsPrimaryCommit commit;
+        commit.change = GraphicsPrimaryChange::Replaced;
+        const SourceSlot& active = m_slots[m_activeSlot];
+        commit.snapshot = GraphicsSourceSnapshot{{active.binding, active.revision}, active.descriptor, active.root};
+        commit.route = m_applyingRoute;
+        emit primaryFrameCommitted(std::move(commit));
+    }
+    return receipt;
+}
+
+bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<GraphicsSourceRevision>& committed)
+{
+    SourceSlot* slotPtr = slotFor(item.request.source);
+    if (slotPtr == nullptr) return false;
+    SourceSlot& slot = *slotPtr;
+    GraphicsFrame& frame = item.request.frame;
+    if (!frame.isValid())
+    {
+        qWarning().noquote() << "[GraphicsFrame] rejected at commit:"
+            << QString::fromStdString(frame.validationFailureReason())
+            << "frameId=" << QString::fromStdString(frame.metadata().frameId);
         return false;
     }
-
-    (void)advanceMeasurementGeneration(sourceId.trimmed());
+    const std::uint32_t slotIndex = slot.binding.slot;
+    const bool wasActive = m_hasActiveSource && m_activeSlot == slotIndex;
     if (!m_livePresentationCommitting) ++m_livePresentationEpoch;
-    applyPreviewSourceRoot(sourceId.trimmed(), sourceTitle, makeSourceRoot(sourceId.trimmed(), frame));
-    if (!m_livePresentationCommitting) flushLiveAnalysis();
-    return true;
-}
-
-void GraphicsViewer::applyPreviewSourceRoot(const QString& sourceId, const QString& sourceTitle,
-                                           std::shared_ptr<GraphicsFrame> acceptedRoot)
-{
-    const auto& frame = *acceptedRoot;
-    if (!m_namedImagePreviewActive)
+    // The private commit owns the GUI analysis flush. A paired Live commit keeps its own result handling.
+    const auto flushAnalysis = qScopeGuard([this]()
     {
-        resetScenePayload();
-    }
+        if (!m_livePresentationCommitting) flushLiveAnalysis();
+    });
     QElapsedTimer diagnosticTimer;
     if (m_diagnosticsEnabled) diagnosticTimer.start();
     const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
@@ -1740,26 +2255,182 @@ void GraphicsViewer::applyPreviewSourceRoot(const QString& sourceId, const QStri
     beginDisplayUpdate();
     const auto update = qScopeGuard([this] { endDisplayUpdate(); });
 
-    m_namedImagePreviewActive = true;
-    const QString trimmedSourceId = sourceId.trimmed();
-    m_imageBackend->setSourceSlotIndex(
-        trimmedSourceId, resolveProducerSlot(trimmedSourceId.toStdString()));
-    m_sourceFrames.insert(trimmedSourceId, acceptedRoot);
-    m_imageBackend->setRangeSourcesVisible(false);
-    m_imageBackend->setSourceControlsAllowed(true);
-    const QString registeredTitle = m_registeredSourceTitles.value(trimmedSourceId, sourceTitle);
-    m_imageBackend->setImage(frame.images().front().payload, sourceId, registeredTitle);
-    noteViewInput(sourceId.trimmed());
-    if (m_imageBackend->activeSource() == sourceId.trimmed()
-        || (m_currentFrame->images().empty() && m_currentFrame->ranges().empty()))
+    if (wasActive) cancelRangeProjection();
+    const bool trackAvailability = wasActive || !m_hasActiveSource;
+    const bool hadPayload = trackAvailability && currentDisplayHasPayload();
+    const bool previousHasImage = trackAvailability && currentFrameView().hasValidImage();
+    const bool previousHasRange = trackAvailability && currentFrameView().hasValidRangeFrame();
+    const bool previousHasPointCloud = trackAvailability && hasPointCloudData();
+    const bool previousHasSurfaceMesh = trackAvailability && hasSurfaceMeshPayload();
+    const bool previousImageSurface = trackAvailability && currentFrameView().canDeriveImageSurface();
+    const bool previousHasIntensity = previousHasRange
+        && currentFrameView().hasRangeChannel(RangeFrameChannel::Intensity);
+    const bool previousHasConfidence = previousHasRange
+        && currentFrameView().hasRangeChannel(RangeFrameChannel::Confidence);
+    const QString previousResourceId = m_activeFrameResourceId;
+
+    slot.root = std::make_shared<const GraphicsFrame>(std::move(frame));
+    slot.revision = ++m_commitSerial;
+    committed = GraphicsSourceRevision{slot.binding, slot.revision};
+    m_presentationScheduler->noteCommitted(slot.binding, slot.revision);
+    if (m_fileOrigin.has_value() && m_fileOrigin->source == slot.binding) m_fileOrigin.reset();
+
+    const bool noActiveBefore = !m_hasActiveSource;
+    installSourcePages(slot);
+    for (const PageEntry& page : std::as_const(slot.pages)) (void)advanceMeasurementGeneration(page.pageId);
+    for (const QString& page : std::as_const(m_removedPages)) invalidateLiveSource(page);
+
+    // Selection: keep the same qualified resource when it is still present, otherwise the first
+    // compatible resource of this source; an inactive source never changes the selection.
+    bool becameActive = false;
+    if (!m_hasActiveSource)
     {
-        if (m_currentFrame != acceptedRoot) emit primaryFrameChanging(m_applyingRoute);
-        m_currentFrame = acceptedRoot;
-        m_primarySourceId = sourceId.trimmed();
-        activateFrameResource(QString::fromStdString(frame.images().front().descriptor.id));
-        reconcileDisplayState();
+        becameActive = activateFirstResource(slot);
     }
-    refreshLiveAnalysisForSource(sourceId.trimmed());
+    else if (noActiveBefore && m_activeSlot == slotIndex)
+    {
+        // The backend's first-page activation hook (activeSourceChanged) already selected this slot's
+        // first page while its pages were installed. The slot still became the active source in this
+        // commit, so it takes the same primary path as every later frame of the active source.
+        becameActive = true;
+    }
+    else if (wasActive)
+    {
+        const std::string previous = previousResourceId.toStdString();
+        const auto matches = [&previous](const auto& resource) { return resource.descriptor.id == previous; };
+        const GraphicsFrame& root = *slot.root;
+        const bool present = std::any_of(root.images().begin(), root.images().end(), matches)
+            || std::any_of(root.ranges().begin(), root.ranges().end(), matches)
+            || std::any_of(root.pointClouds().begin(), root.pointClouds().end(), matches)
+            || std::any_of(root.surfaces().begin(), root.surfaces().end(), matches);
+        if (present) activateSlotResource(slot, previousResourceId);
+        else (void)activateFirstResource(slot);
+    }
+    const bool primary = wasActive || becameActive;
+    if (primary)
+    {
+        const QString preferredResource = m_displayMode == GraphicsDisplayMode::Range2D
+            ? m_activeRangeResourceId
+            : (m_displayMode == GraphicsDisplayMode::Image2D
+                ? m_activeImageResourceId
+                : (!m_activeImageResourceId.isEmpty() ? m_activeImageResourceId : m_activeRangeResourceId));
+        if (!preferredResource.isEmpty())
+        {
+            const QString page = pageIdOf(slot, QStringView(preferredResource));
+            if (!page.isEmpty()) m_imageBackend->setActiveSource(page);
+        }
+        m_hasLiveSurfaceMeshData = false;
+        m_imageSourcePixelText.clear();
+    }
+    for (const PageEntry& page : std::as_const(slot.pages)) refreshLiveAnalysisForSource(page.pageId);
+    if (primary)
+    {
+        noteViewInput(viewInputSourceId());
+        const GraphicsDisplayMode modeBeforeFallback = m_displayMode;
+        reconcileDisplayState(false);
+        const bool availabilityChanged = previousHasImage != currentFrameView().hasValidImage()
+            || previousHasRange != currentFrameView().hasValidRangeFrame()
+            || previousHasPointCloud != hasPointCloudData()
+            || previousHasSurfaceMesh != hasSurfaceMeshPayload()
+            || previousImageSurface != currentFrameView().canDeriveImageSurface();
+        const bool rangeChannelAvailabilityChanged = currentFrameView().hasValidRangeFrame()
+            && (previousHasIntensity != currentFrameView().hasRangeChannel(RangeFrameChannel::Intensity)
+                || previousHasConfidence != currentFrameView().hasRangeChannel(RangeFrameChannel::Confidence));
+        if (!hadPayload || availabilityChanged || rangeChannelAvailabilityChanged
+            || modeBeforeFallback != m_displayMode)
+        {
+            m_displayChromePending = true;
+        }
+    }
+    else if (!slot.pages.empty())
+    {
+        noteViewInput(slot.pages.front().pageId);
+    }
+    return true;
+}
+
+bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsSourceRevision>& committed)
+{
+    // Every root was validated at admission and every fence was revalidated at the claim.
+    ++m_livePresentationEpoch;
+    const auto flushAnalysis = qScopeGuard([this]()
+    {
+        if (!m_livePresentationCommitting) flushLiveAnalysis();
+    });
+    QElapsedTimer diagnosticTimer;
+    if (m_diagnosticsEnabled) diagnosticTimer.start();
+    const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
+        if (diagnosticTimer.isValid()) m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
+    });
+    beginDisplayUpdate();
+    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
+
+    const bool hadPayload = currentDisplayHasPayload();
+    for (const SourceSlot& slot : std::as_const(m_slots))
+        for (const PageEntry& page : slot.pages) invalidateLiveSource(page.pageId);
+    // Replace the visible scene in one step; host bindings stay registered. A newer Open that
+    // arrived meanwhile keeps its own serial.
+    const std::uint64_t openSerial = m_fileLoadSerial;
+    std::vector<SchedulerItem> adoptCancelled;
+    if (!item.request.adoptTopology.empty())
+    {
+        // The topology swap and the scene swap form one transaction on the GUI thread, after every
+        // fence and the capacity admission succeeded; validation already ran at submission.
+        const auto descriptors = std::static_pointer_cast<std::vector<GraphicsSourceDescriptor>>(
+            item.request.documentContext);
+        std::vector<QString> ids;
+        QHash<QString, QString> titles;
+        if (descriptors == nullptr || !validateSources(*descriptors, ids, titles)
+            || !replaceTopology(*descriptors, ids, titles, adoptCancelled))
+            return false;
+        for (std::size_t index = 0; index < item.request.document.size() && index + 1U < m_slots.size(); ++index)
+            item.request.document[index].source = m_slots[index + 1U].binding;
+        item.request.source = m_slots.front().binding;
+        item.request.adoptTopology.clear();
+        item.request.documentContext.reset();
+    }
+    resetScenePayload();
+    m_fileLoadSerial = openSerial;
+    m_presentationScheduler->resetCommittedRevisions();
+    reserveContributionBuffers();
+    for (auto& root : item.request.document)
+    {
+        SourceSlot* slot = slotFor(root.source);
+        if (slot == nullptr) continue;
+        // The item keeps its own handles: the scheduler attributes retained bytes per root from them.
+        slot->root = std::make_shared<const GraphicsFrame>(root.frame);
+        slot->revision = ++m_commitSerial;
+        m_presentationScheduler->noteCommitted(slot->binding, slot->revision);
+        installSourcePages(*slot);
+        for (const PageEntry& page : std::as_const(slot->pages)) (void)advanceMeasurementGeneration(page.pageId);
+    }
+    if (!item.request.document.empty())
+        if (const SourceSlot* anchor = slotFor(item.request.document.front().source); anchor != nullptr)
+            committed = GraphicsSourceRevision{anchor->binding, anchor->revision};
+    // The active selection is viewer state: reopen selects the first eligible resource in descriptor order.
+    for (SourceSlot& slot : m_slots)
+        if (activateFirstResource(slot)) break;
+    if (m_hasActiveSource)
+    {
+        const SourceSlot& active = m_slots[m_activeSlot];
+        const QString preferred = m_displayMode == GraphicsDisplayMode::Range2D
+            ? m_activeRangeResourceId
+            : (!m_activeImageResourceId.isEmpty() ? m_activeImageResourceId : m_activeRangeResourceId);
+        if (!preferred.isEmpty())
+        {
+            const QString page = pageIdOf(active, QStringView(preferred));
+            if (!page.isEmpty()) m_imageBackend->setActiveSource(page);
+        }
+    }
+    m_imageSourcePixelText.clear();
+    for (const SourceSlot& slot : std::as_const(m_slots))
+        for (const PageEntry& page : slot.pages) refreshLiveAnalysisForSource(page.pageId);
+    noteViewInput(viewInputSourceId());
+    reconcileDisplayState(false);
+    (void)hadPayload;
+    m_displayChromePending = true;
+    dispatchSchedulerCancelled(adoptCancelled, GraphicsFrameOutcome::Cancelled, "source-reregistration");
+    return m_hasActiveSource;
 }
 
 GraphicsFrameView GraphicsViewer::currentFrameView() const
@@ -1887,286 +2558,16 @@ void GraphicsViewer::activateFrameResource(const QString& resourceId)
         ? m_surfaceMeshData->triangles.size() / 3U : 0U;
 }
 
-void GraphicsViewer::applyFrame(GraphicsFrame&& frame)
-{
-    const bool valid = frame.isValid();
-    if (valid) m_fileOriginFrame.reset();
-    if (valid) emit primaryFrameChanging(m_applyingRoute);
-    if (valid) m_primarySourceId.clear();
-    if (valid && !m_livePresentationCommitting) ++m_livePresentationEpoch;
-    // The private apply owns the legacy GUI analysis flush. A paired Live
-    // commit keeps its own result handling and skips it.
-    const auto flushAnalysis = qScopeGuard([this]()
-    {
-        if (!m_livePresentationCommitting) flushLiveAnalysis();
-    });
-    QElapsedTimer diagnosticTimer;
-    if (m_diagnosticsEnabled) diagnosticTimer.start();
-    const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
-        if (diagnosticTimer.isValid()) m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
-    });
-    beginDisplayUpdate();
-    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
-
-    if (!frame.isValid())
-    {
-        qWarning().noquote() << "[GraphicsFrame] rejected by setFrame:"
-            << QString::fromStdString(frame.validationFailureReason())
-            << "frameId=" << QString::fromStdString(frame.metadata().frameId);
-        return;
-    }
-
-    cancelRangeProjection();
-    const std::shared_ptr<const GraphicsFrame> previousFrame = m_currentFrame;
-    const bool hadPayload = currentDisplayHasPayload();
-    const bool previousHasImage = currentFrameView().hasValidImage();
-    const bool previousHasRange = currentFrameView().hasValidRangeFrame();
-    const bool previousHasPointCloud = hasPointCloudData();
-    const bool previousHasSurfaceMesh = hasSurfaceMeshPayload();
-    const bool previousImageSurface = currentFrameView().canDeriveImageSurface();
-    const bool previousHasIntensity = previousHasRange
-        && currentFrameView().hasRangeChannel(RangeFrameChannel::Intensity);
-    const bool previousHasConfidence = previousHasRange
-        && currentFrameView().hasRangeChannel(RangeFrameChannel::Confidence);
-
-    if (m_namedImagePreviewActive)
-    {
-        const QStringList previousPreviewSources = m_sourceFrames.keys();
-        for (const QString& sourceId : previousPreviewSources)
-        {
-            invalidateLiveSource(sourceId);
-        }
-        m_namedImagePreviewActive = false;
-        m_imageBackend->clearData();
-    }
-
-    m_currentFrame = std::make_shared<const GraphicsFrame>(std::move(frame));
-    if (!m_pendingResourceSourceSlots.isEmpty())
-    {
-        m_resourceSourceSlots = m_pendingResourceSourceSlots;
-    }
-    else
-    {
-        m_resourceSourceSlots.clear();
-        const std::size_t defaultSlot = resolveProducerSlot(std::string{});
-        const auto assignDefaultSlots = [&](const auto& resources)
-        {
-            for (const auto& resource : resources)
-            {
-                m_resourceSourceSlots.insert(
-                    QString::fromStdString(resource.descriptor.id), defaultSlot);
-            }
-        };
-        assignDefaultSlots(m_currentFrame->images());
-        assignDefaultSlots(m_currentFrame->ranges());
-        assignDefaultSlots(m_currentFrame->pointClouds());
-        assignDefaultSlots(m_currentFrame->surfaces());
-    }
-    reserveContributionBuffers();
-    const QString previousResourceId = m_activeFrameResourceId;
-    const auto hasResourceId = [this](const QString& id)
-    {
-        const std::string value = id.toStdString();
-        const auto matches = [&value](const auto& resource)
-        {
-            return resource.descriptor.id == value;
-        };
-        return std::any_of(m_currentFrame->images().begin(), m_currentFrame->images().end(), matches)
-            || std::any_of(m_currentFrame->ranges().begin(), m_currentFrame->ranges().end(), matches)
-            || std::any_of(m_currentFrame->pointClouds().begin(), m_currentFrame->pointClouds().end(), matches)
-            || std::any_of(m_currentFrame->surfaces().begin(), m_currentFrame->surfaces().end(), matches);
-    };
-    QString selectedResourceId;
-    if (hasResourceId(previousResourceId))
-    {
-        selectedResourceId = previousResourceId;
-    }
-    else if (!m_currentFrame->images().empty())
-    {
-        selectedResourceId = QString::fromStdString(m_currentFrame->images().front().descriptor.id);
-    }
-    else if (!m_currentFrame->ranges().empty())
-    {
-        selectedResourceId = QString::fromStdString(m_currentFrame->ranges().front().descriptor.id);
-    }
-    else if (!m_currentFrame->pointClouds().empty())
-    {
-        selectedResourceId = QString::fromStdString(m_currentFrame->pointClouds().front().descriptor.id);
-    }
-    else
-    {
-        selectedResourceId = QString::fromStdString(m_currentFrame->surfaces().front().descriptor.id);
-    }
-    activateFrameResource(selectedResourceId);
-
-    const QString preferred2DSource = m_displayMode == GraphicsDisplayMode::Range2D
-        ? m_activeRangeResourceId
-        : (m_displayMode == GraphicsDisplayMode::Image2D
-            ? m_activeImageResourceId
-            : (!m_activeImageResourceId.isEmpty()
-                ? m_activeImageResourceId : m_activeRangeResourceId));
-    m_imageBackend->setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D);
-    m_imageBackend->beginSourceUpdate(preferred2DSource);
-    for (const GraphicsImageResource& resource : m_currentFrame->images())
-    {
-        const QString id = QString::fromStdString(resource.descriptor.id);
-        const QString title = resource.descriptor.displayName.empty()
-            ? id : QString::fromStdString(resource.descriptor.displayName);
-        m_imageBackend->setSourceSlotIndex(id, resourceSlotForId(id));
-        m_imageBackend->setImage(resource.payload, id, title);
-    }
-    for (const GraphicsRangeResource& resource : m_currentFrame->ranges())
-    {
-        const QString id = QString::fromStdString(resource.descriptor.id);
-        const QString title = resource.descriptor.displayName.empty()
-            ? id : QString::fromStdString(resource.descriptor.displayName);
-        m_imageBackend->setSourceSlotIndex(id, resourceSlotForId(id));
-        m_imageBackend->setRangeFrame(
-            std::shared_ptr<const RangeFrame>(m_currentFrame, &resource.payload),
-            m_activeChannel, id, title);
-    }
-    m_imageBackend->endSourceUpdate();
-    m_hasLiveSurfaceMeshData = false;
-    m_imageSourcePixelText.clear();
-
-    for (const GraphicsImageResource& resource : m_currentFrame->images())
-    {
-        const auto id = QString::fromStdString(resource.descriptor.id);
-        if (m_sourceFrameUpdatePrefix.isEmpty() || id.startsWith(m_sourceFrameUpdatePrefix))
-            (void)advanceMeasurementGeneration(id);
-    }
-    for (const GraphicsRangeResource& resource : m_currentFrame->ranges())
-    {
-        const auto id = QString::fromStdString(resource.descriptor.id);
-        if (m_sourceFrameUpdatePrefix.isEmpty() || id.startsWith(m_sourceFrameUpdatePrefix))
-            (void)advanceMeasurementGeneration(id);
-    }
-    QSet<QString> acceptedSourceIds;
-    for (const GraphicsImageResource& resource : m_currentFrame->images())
-    {
-        acceptedSourceIds.insert(QString::fromStdString(resource.descriptor.id));
-    }
-    for (const GraphicsRangeResource& resource : m_currentFrame->ranges())
-    {
-        acceptedSourceIds.insert(QString::fromStdString(resource.descriptor.id));
-    }
-    if (previousFrame != nullptr)
-    {
-        for (const GraphicsImageResource& resource : previousFrame->images())
-        {
-            const QString sourceId = QString::fromStdString(resource.descriptor.id);
-            if (!acceptedSourceIds.contains(sourceId)) invalidateLiveSource(sourceId);
-        }
-        for (const GraphicsRangeResource& resource : previousFrame->ranges())
-        {
-            const QString sourceId = QString::fromStdString(resource.descriptor.id);
-            if (!acceptedSourceIds.contains(sourceId)) invalidateLiveSource(sourceId);
-        }
-    }
-    for (const QString& sourceId : acceptedSourceIds)
-    {
-        if (m_sourceFrameUpdatePrefix.isEmpty() || sourceId.startsWith(m_sourceFrameUpdatePrefix))
-            refreshLiveAnalysisForSource(sourceId);
-    }
-    noteViewInput(viewInputSourceId());
-    const GraphicsDisplayMode modeBeforeFallback = m_displayMode;
-    reconcileDisplayState(false);
-
-    const bool availabilityChanged = previousHasImage != currentFrameView().hasValidImage()
-        || previousHasRange != currentFrameView().hasValidRangeFrame()
-        || previousHasPointCloud != hasPointCloudData()
-        || previousHasSurfaceMesh != hasSurfaceMeshPayload()
-        || previousImageSurface != currentFrameView().canDeriveImageSurface();
-    const bool rangeChannelAvailabilityChanged = currentFrameView().hasValidRangeFrame()
-        && (previousHasIntensity != currentFrameView().hasRangeChannel(RangeFrameChannel::Intensity)
-            || previousHasConfidence != currentFrameView().hasRangeChannel(RangeFrameChannel::Confidence));
-    if (!hadPayload
-        || availabilityChanged
-        || rangeChannelAvailabilityChanged
-        || modeBeforeFallback != m_displayMode)
-    {
-        m_displayChromePending = true;
-    }
-}
-
-bool GraphicsViewer::submitPresentation(
-    GraphicsPresentationFrame&& frame,
-    const GraphicsPresentationPolicy policy)
-{
-    const bool workerCall = QThread::currentThread() != thread();
-    if (!enterIngressCall(workerCall))
-    {
-        logPresentationDrop(frame, "rejected", "ingress-shutdown");
-        return false;
-    }
-    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
-
-    const auto mode = presentationModeFor(policy);
-    if (!workerCall)
-    {
-        auto result = m_presentationScheduler->submitGui(std::move(frame), mode);
-        if (!result.submission.admitted())
-        {
-            logPresentationDrop(frame, result.outcome, result.reason);
-            return false;
-        }
-        if (result.replaced)
-        {
-            logPresentationDrop(result.replaced->frame, "coalesced",
-                                "latest-only-replaced-by-newer-frame");
-        }
-        if (result.strictClaim)
-        {
-            applyPresentation(std::move(result.strictClaim->frame),
-                              result.strictClaim->waiter, true,
-                              result.strictClaim->admissionSequence);
-            if (!m_livePresentationWork)
-            {
-                // Hidden, invalid or stale Strict input finishes without arming a paint.
-                m_presentationScheduler->resume();
-            }
-        }
-        for (auto& item : result.applyNow)
-        {
-            applyPresentation(std::move(item.frame), item.waiter, false,
-                              item.admissionSequence);
-        }
-        return true;
-    }
-
-    // Worker ingress requires a Qt event loop for the GUI wake.
-    if (QCoreApplication::instance() == nullptr)
-    {
-        const char* reason = policy == GraphicsPresentationPolicy::LatestOnly
-            ? "shutdown-or-no-application" : "ordered-shutdown-or-no-application";
-        logPresentationDrop(frame, "rejected", reason);
-        return false;
-    }
-
-    auto result = m_presentationScheduler->submitWorker(std::move(frame), mode);
-    if (result.outcome != nullptr)
-    {
-        logPresentationDrop(frame, result.outcome, result.reason);
-    }
-    if (result.replaced)
-    {
-        logPresentationDrop(result.replaced->frame, "coalesced",
-                            "latest-only-replaced-by-newer-frame");
-    }
-    return result.submission.admitted() && result.completed;
-}
-
 void GraphicsViewer::beginPresentationShutdown()
 {
     const bool workerCall = QThread::currentThread() != thread();
-    if (!enterIngressCall(workerCall))
+    std::vector<SchedulerItem> cancelled;
     {
-        return; // Destruction already performs the shutdown.
-    }
-    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
-
-    std::vector<graphics::presentation::PresentationScheduler::Item> cancelled;
-    {
+        if (!enterIngressCall(workerCall))
+        {
+            return; // Destruction already performs the shutdown.
+        }
+        const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         if (m_presentationScheduler->isShuttingDown())
         {
@@ -2175,53 +2576,12 @@ void GraphicsViewer::beginPresentationShutdown()
         m_presentationScheduler->shutdown(cancelled);
         ++m_presentationGeneration;
     }
-    for (const auto& item : cancelled)
+    // Terminal events run on the shutdown caller, outside every lock and ingress guard.
+    for (SchedulerItem& item : cancelled)
     {
-        logPresentationDrop(item.frame, "cancelled", "shutdown");
+        logPresentationDrop(item, "cancelled", "shutdown");
+        deliverOutcome(item, GraphicsFrameOutcome::Cancelled);
     }
-}
-
-void GraphicsViewer::enqueuePresentationClear()
-{
-    const bool workerCall = QThread::currentThread() != thread();
-    if (!enterIngressCall(workerCall))
-    {
-        return;
-    }
-    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
-
-    std::uint64_t generation = 0;
-    std::vector<graphics::presentation::PresentationScheduler::Item> cancelled;
-    {
-        std::lock_guard<std::mutex> lock(m_ingressMutex);
-        if (m_presentationScheduler->isShuttingDown())
-        {
-            return;
-        }
-        m_presentationScheduler->cancelAll("clear", cancelled);
-        ++m_presentationGeneration;
-        generation = m_presentationGeneration;
-    }
-    for (const auto& item : cancelled)
-    {
-        logPresentationDrop(item.frame, "cancelled", "clear");
-    }
-
-    QMetaObject::invokeMethod(this, [this, generation]()
-    {
-        bool applyClear = false;
-        {
-            std::lock_guard<std::mutex> lock(m_ingressMutex);
-            applyClear = generation == m_presentationGeneration
-                && m_presentationScheduler->isIdle();
-        }
-        if (!applyClear)
-        {
-            return;
-        }
-
-        clearData();
-    }, Qt::QueuedConnection);
 }
 
 GraphicsPresentationStats GraphicsViewer::presentationStats() const
@@ -2261,76 +2621,21 @@ void GraphicsViewer::resetPresentationStats()
     m_presentationScheduler->resetStats();
 }
 
-bool GraphicsViewer::applyPresentationPayload(GraphicsPresentationFrame&& frame)
-{
-    if (!isVisible())
-    {
-        m_presentationScheduler->recordSkippedHidden(frame.sourceId);
-        logPresentationDrop(frame, "skipped", "target-hidden");
-        if (frame.onApplied)
-        {
-            frame.onApplied();
-        }
-        return false;
-    }
-
-    bool completionArmed = false;
-    if (frame.payload.isValid())
-    {
-        if (frame.sourceId.empty())
-        {
-            m_applyingRoute = frame.routeToken ? frame.routeToken->state : nullptr;
-            applyFrame(std::move(frame.payload));
-            m_applyingRoute.reset();
-            completionArmed = true;
-        }
-        else
-        {
-            const QString sourceId = QString::fromStdString(frame.sourceId);
-            m_applyingRoute = frame.routeToken ? frame.routeToken->state : nullptr;
-            completionArmed = setSourceFrame(
-                sourceId, m_registeredSourceTitles.value(sourceId), frame.payload);
-            m_applyingRoute.reset();
-            if (!completionArmed) logPresentationDrop(frame, "skipped", "source-frame-rejected");
-        }
-    }
-    else
-    {
-        logPresentationDrop(frame, "skipped", "invalid-graphics-frame");
-    }
-
-    if (completionArmed && frame.onPresented) frame.onPresented();
-    if (frame.onApplied)
-    {
-        frame.onApplied();
-    }
-
-    return completionArmed;
-}
-
 QVector<GraphicsViewer::LiveCalculation> GraphicsViewer::liveCalculationsForFrame(
-    const GraphicsPresentationFrame& frame, const GraphicsFrame& root) const
+    const GraphicsSourceBinding& source, const GraphicsFrame& root) const
 {
     QVector<LiveCalculation> jobs;
-    const QString source = QString::fromStdString(frame.sourceId);
-    const auto imageOnly = [](const GraphicsFrame& value) {
-        return value.images().size() == 1 && value.ranges().empty()
-            && value.pointClouds().empty() && value.surfaces().empty();
-    };
-    bool preview = !source.isEmpty() && imageOnly(root);
-    for (auto it = m_sourceFrames.cbegin(); preview && it != m_sourceFrames.cend(); ++it)
-        if (it.key() != source && !imageOnly(*it.value())) preview = false;
-    const QString prefix = !source.isEmpty() && m_registeredSources.size() > 1
-        ? QStringLiteral("source.%1:%2/").arg(source.toUtf8().size()).arg(source) : QString{};
+    const SourceSlot* slot = slotFor(source);
+    if (slot == nullptr) return jobs;
     for (const auto& binding : m_liveAnalysisBindings)
     {
         if (!binding.live || !liveBindingAvailable(binding)) continue;
         QString resourceId;
+        // Analysis bindings are keyed by page ID; resource IDs stay source-local inside the root.
         const auto matches = [&](const QString& id, const std::size_t count)
         {
-            if (preview) return binding.sourceId == source;
-            return binding.sourceId == prefix + id
-                || (source.isEmpty() && binding.sourceId == QStringLiteral("__default__") && count == 1);
+            return binding.sourceId == pageIdOf(*slot, id)
+                || (slot->binding.slot == 0U && binding.sourceId == QStringLiteral("__default__") && count == 1);
         };
         if (binding.sourceKind == AnalysisSourceKind::Image)
         {
@@ -2372,28 +2677,22 @@ QVector<GraphicsViewer::LiveCalculation> GraphicsViewer::liveCalculationsForFram
     return jobs;
 }
 
-bool GraphicsViewer::startLivePresentation(GraphicsPresentationFrame& frame,
-    const std::shared_ptr<GraphicsPresentationWaiter>& waiter,
-    const std::uint64_t admissionSequence)
+bool GraphicsViewer::startLivePresentation(SchedulerItem& item)
 {
-    if (!isVisible() || !frame.payload.isValid() || m_livePresentationWork) return false;
-    const bool hasLiveAnalysis = !liveCalculationsForFrame(frame, frame.payload).isEmpty();
-    if (!hasLiveAnalysis && !waiter) return false;
-    LivePresentationWork work;
-    work.root = std::make_shared<GraphicsFrame>(std::move(frame.payload));
-    work.frame = std::move(frame);
-    work.waiter = waiter;
-    work.admissionSequence = admissionSequence;
-    work.sourceId = work.frame.sourceId;
-    work.hadLiveAnalysis = hasLiveAnalysis;
-    work.epoch = m_livePresentationEpoch;
-    work.serial = ++m_livePresentationSerial;
-    work.diagnosticEpoch = m_diagnosticsEnabled ? m_diagnosticEpoch : 0;
-    work.elapsed.start();
-    m_presentationScheduler->retainAnalysis(*work.root, work.admissionSequence);
+    if (!isVisible() || item.request.isDocument() || !item.request.frame.isValid() || m_livePresentationWork)
+        return false;
+    if (liveCalculationsForFrame(item.request.source, item.request.frame).isEmpty()) return false;
+    auto work = std::make_unique<LivePresentationWork>();
+    work->root = std::make_shared<GraphicsFrame>(std::move(item.request.frame));
+    work->item = std::move(item);
+    work->hadLiveAnalysis = true;
+    work->epoch = m_livePresentationEpoch;
+    work->serial = ++m_livePresentationSerial;
+    work->diagnosticEpoch = m_diagnosticsEnabled ? m_diagnosticEpoch : 0;
+    work->elapsed.start();
+    m_presentationScheduler->retainAnalysis(*work->root, work->item.admissionSequence);
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
-        work.ingressGeneration = m_presentationGeneration;
         m_presentationScheduler->pause();
     }
     m_livePresentationWork = std::move(work);
@@ -2405,10 +2704,9 @@ void GraphicsViewer::calculateLivePresentation()
 {
     auto& work = *m_livePresentationWork;
     work.revision = m_livePresentationRevision;
-    auto jobs = liveCalculationsForFrame(work.frame, *work.root);
+    auto jobs = liveCalculationsForFrame(work.item.request.source, *work.root);
     if (jobs.isEmpty())
     {
-        // Strict still owns the paint barrier with Live OFF; no empty worker job is needed.
         finishLivePresentationCalculation({});
         return;
     }
@@ -2450,34 +2748,46 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
     if (m_diagnosticsEnabled)
         for (const auto& job : jobs)
             if (job.diagnosticEpoch == m_diagnosticEpoch) m_diagnosticLiveAnalysis.add(job.cpuWallUs);
-    bool cancelled;
+    // Re-validate every fence at the commit point; clear, re-registration, route and revision may have moved.
+    const std::optional<GraphicsFrameOutcome> fence = commitFenceOutcome(work.item);
+    const bool cancelled = fence == GraphicsFrameOutcome::Cancelled || work.epoch != m_livePresentationEpoch;
+    if (cancelled || fence.has_value() || !isVisible())
     {
-        std::lock_guard<std::mutex> lock(m_ingressMutex);
-        cancelled = m_presentationScheduler->isShuttingDown()
-            || work.ingressGeneration != m_presentationGeneration;
-    }
-    cancelled = cancelled || work.epoch != m_livePresentationEpoch;
-    if (cancelled || !work.frame.isRouteCurrent() || !isVisible())
-    {
+        const GraphicsFrameOutcome outcome = cancelled ? GraphicsFrameOutcome::Cancelled
+            : (fence.has_value() ? *fence : GraphicsFrameOutcome::SkippedHidden);
+        const std::uint32_t slot = work.item.request.source.slot;
         m_presentationScheduler->releaseAnalysis(*work.root);
-        work.frame.payload = std::move(*work.root);
-        if (cancelled) m_presentationScheduler->recordCancelled(work.sourceId);
-        else if (!work.frame.isRouteCurrent()) m_presentationScheduler->recordStaleDiscarded(work.sourceId);
-        else
+        work.item.request.frame = std::move(*work.root);
+        switch (outcome)
         {
-            m_presentationScheduler->recordSkippedHidden(work.sourceId);
+        case GraphicsFrameOutcome::Cancelled:
+            m_presentationScheduler->recordCancelled(slot);
+            break;
+        case GraphicsFrameOutcome::StaleBinding:
+        case GraphicsFrameOutcome::StaleRoute:
+            m_presentationScheduler->recordStaleDiscarded(slot);
+            break;
+        case GraphicsFrameOutcome::RevisionConflict:
+            m_presentationScheduler->recordRevisionConflict(slot);
+            break;
+        case GraphicsFrameOutcome::SkippedHidden:
+            m_presentationScheduler->recordSkippedHidden(slot);
             m_presentationScheduler->recordApplied(false);
+            break;
+        case GraphicsFrameOutcome::Applied:
+        case GraphicsFrameOutcome::Superseded:
+            break;
         }
-        logPresentationDrop(work.frame, cancelled ? "cancelled" : (!work.frame.isRouteCurrent() ? "stale-discarded" : "skipped"),
+        logPresentationDrop(work.item, outcome == GraphicsFrameOutcome::Cancelled ? "cancelled"
+                                : (outcome == GraphicsFrameOutcome::SkippedHidden ? "skipped" : "stale-discarded"),
                             "live-presentation-invalidated-before-commit");
         work.applied = true; // The terminal outcome is already recorded.
-        m_presentationScheduler->releaseInFlight(work.admissionSequence);
-        const bool accepted = !cancelled && work.frame.isRouteCurrent();
+        m_presentationScheduler->releaseInFlight(work.item.admissionSequence);
         const auto serial = work.serial;
-        auto onSkipped = std::exchange(work.frame.onApplied, {});
-        if (accepted && onSkipped) onSkipped(); // Preserve side outputs for a hidden target.
+        SchedulerItem done = std::move(work.item);
+        deliverOutcome(done, outcome); // A hidden target still reports its skip to side outputs.
         if (m_livePresentationWork && m_livePresentationWork->serial == serial)
-            finishLivePresentation(accepted);
+            finishLivePresentation(outcome == GraphicsFrameOutcome::SkippedHidden);
         return;
     }
     if (work.revision != m_livePresentationRevision)
@@ -2488,12 +2798,15 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
     }
 
     m_presentationScheduler->releaseAnalysis(*work.root);
-    work.frame.payload = std::move(*work.root);
-    // A moved-from std::function may remain callable; the paired commit owns this hook.
-    auto onApplied = std::exchange(work.frame.onApplied, {});
+    work.item.request.frame = std::move(*work.root);
+    const auto serial = work.serial;
+    SchedulerItem item = std::move(work.item);
+    const QPointer<GraphicsViewer> self(this);
     m_livePresentationCommitting = true;
-    const bool applied = applyPresentationPayload(std::move(work.frame));
+    CommitReceipt receipt = commitItem(item);
+    if (!self) return;
     m_livePresentationCommitting = false;
+    const bool applied = receipt.applied;
     for (const auto& job : jobs)
     {
         const auto binding = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
@@ -2514,22 +2827,27 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
         }
     }
     refreshLiveAnalysisAvailability();
-    if (applied)
-    {
-        m_presentationScheduler->markApplied(work.admissionSequence, work.sourceId);
-    }
-    else
-    {
-        m_presentationScheduler->releaseInFlight(work.admissionSequence);
-    }
-    m_presentationScheduler->recordApplied(applied);
-    work.applied = true;
-    // Side outputs observe the paired image/analysis commit, before Strict completion.
-    const auto serial = work.serial;
-    if (onApplied) onApplied();
+    if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+    m_livePresentationWork->applied = true;
+    // Side outputs observe the paired image/analysis commit through the terminal event.
+    deliverOutcome(item, applied ? GraphicsFrameOutcome::Applied : GraphicsFrameOutcome::Cancelled,
+                   receipt.committed, receipt.root);
+    if (!self) return;
     if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
     if (!applied) { finishLivePresentation(true); return; }
-    whenPresentationFinished([this, serial]()
+    // Pace on the exact committed resource: the active one when this source owns the selection,
+    // otherwise the first displayable resource of the committed root.
+    GraphicsResourceKey pacedKey;
+    if (applied && receipt.committed.has_value() && receipt.root != nullptr)
+    {
+        pacedKey.source = receipt.committed->source;
+        if (m_hasActiveSource && m_activeSlot == pacedKey.source.slot && !m_activeFrameResourceId.isEmpty())
+            pacedKey.resourceId = m_activeFrameResourceId.toStdString();
+        else
+            pacedKey.resourceId = std::string(firstResourceId(*receipt.root).toStdString());
+    }
+    const GraphicsSourceRevision pacedRevision = receipt.committed.value_or(GraphicsSourceRevision{});
+    observeCommitted(pacedRevision, std::move(pacedKey), [this, serial]()
     {
         if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
         if (!m_livePresentationWork->hadLiveAnalysis)
@@ -2558,71 +2876,12 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
     });
 }
 
-void GraphicsViewer::finishLivePresentation(const bool accepted)
+void GraphicsViewer::finishLivePresentation(const bool /*accepted*/)
 {
     if (!m_livePresentationWork) return;
     m_livePresentationResumeTimer->stop();
-    auto waiter = m_livePresentationWork->waiter;
-    bool current;
-    {
-        std::lock_guard<std::mutex> lock(m_ingressMutex);
-        current = !m_presentationScheduler->isShuttingDown()
-            && m_livePresentationWork->ingressGeneration == m_presentationGeneration;
-    }
-    current = current && m_livePresentationWork->epoch == m_livePresentationEpoch;
     m_livePresentationWork.reset();
-    if (waiter) waiter->complete(accepted && current);
     m_presentationScheduler->resume();
-}
-
-void GraphicsViewer::applyPresentation(
-    GraphicsPresentationFrame&& frame,
-    const std::shared_ptr<GraphicsPresentationWaiter>& waiter, const bool allowAsync,
-    const std::uint64_t admissionSequence)
-{
-    if (!frame.isRouteCurrent())
-    {
-        logPresentationDrop(frame, "stale-discarded", "route-invalidated-before-gui-application");
-        m_presentationScheduler->recordStaleDiscarded(frame.sourceId);
-        m_presentationScheduler->releaseInFlight(admissionSequence);
-        if (waiter)
-        {
-            waiter->complete(false);
-        }
-        return;
-    }
-
-    if (allowAsync && startLivePresentation(frame, waiter, admissionSequence)) return;
-
-    const std::string sourceId = frame.sourceId;
-    const bool applied = applyPresentationPayload(std::move(frame));
-    if (applied)
-    {
-        m_presentationScheduler->markApplied(admissionSequence, sourceId);
-    }
-    else
-    {
-        m_presentationScheduler->releaseInFlight(admissionSequence);
-    }
-    m_presentationScheduler->recordApplied(applied);
-    if (!waiter)
-    {
-        return;
-    }
-
-    if (!applied)
-    {
-        // The Strict producer's contract is unchanged: a hidden or rejected
-        // frame completes as accepted so acquisition does not stop; only the
-        // statistics distinguish it from a rendered frame.
-        waiter->complete(true);
-        return;
-    }
-
-    whenPresentationFinished([waiter]()
-    {
-        waiter->complete(true);
-    });
 }
 
 bool GraphicsViewer::event(QEvent* event)
@@ -2633,8 +2892,9 @@ bool GraphicsViewer::event(QEvent* event)
         auto pending = m_presentationScheduler->take(Scheduler::WakeClass::Fifo);
         if (pending)
         {
-            applyPresentation(std::move(pending->frame), pending->waiter, true,
-                              pending->admissionSequence);
+            const QPointer<GraphicsViewer> self(this);
+            claimItem(std::move(*pending), true, false);
+            if (!self) return true;
         }
         m_presentationScheduler->rearm();
         return true;
@@ -2645,8 +2905,9 @@ bool GraphicsViewer::event(QEvent* event)
         auto pending = m_presentationScheduler->take(Scheduler::WakeClass::Latest);
         if (pending)
         {
-            applyPresentation(std::move(pending->frame), nullptr, true,
-                              pending->admissionSequence);
+            const QPointer<GraphicsViewer> self(this);
+            claimItem(std::move(*pending), true, false);
+            if (!self) return true;
         }
         m_presentationScheduler->rearm();
         return true;
@@ -2670,7 +2931,9 @@ bool GraphicsViewer::setDisplayModeInternal(const GraphicsDisplayMode mode,
         return true;
     }
 
+    const QPointer<GraphicsViewer> self(this);
     commitDisplayMode(mode);
+    if (!self) return false;
     setPointerStatusText(QString());
     refreshVisibleBackend();
 
@@ -2679,7 +2942,9 @@ bool GraphicsViewer::setDisplayModeInternal(const GraphicsDisplayMode mode,
 
 void GraphicsViewer::setDisplayMode(const GraphicsDisplayMode mode)
 {
+    const QPointer<GraphicsViewer> self(this);
     const bool accepted = setDisplayModeInternal(mode, true);
+    if (!self) return;
     logGraphicsDiagnostic("display_mode_result", {{"requested", static_cast<int>(mode)},
         {"current", static_cast<int>(m_displayMode)}, {"accepted", accepted},
         {"engineId", QString::number(reinterpret_cast<quintptr>(this), 16)}});
@@ -2743,25 +3008,26 @@ const GraphicsDisplayOptions& GraphicsViewer::displayOptions() const noexcept
 
 void GraphicsViewer::clearData()
 {
+    Q_ASSERT(QThread::currentThread() == thread());
     if (thread() != QThread::currentThread())
     {
-        // Schedules the clear through ingress; never blocks on the GUI thread.
-        enqueuePresentationClear();
+        // GUI only: a host on another thread posts one generation-fenced control intent to the GUI thread.
+        qWarning() << "GraphicsViewer::clearData() must run on the GUI thread.";
         return;
     }
 
+    const QPointer<GraphicsViewer> self(this);
     ++m_livePresentationEpoch;
-    std::vector<graphics::presentation::PresentationScheduler::Item> cancelled;
+    std::vector<SchedulerItem> cancelled;
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
+        // The clear barrier covers queued, pending and claimed work; a worker blocked on credit
+        // is admitted in the post-clear epoch.
         m_presentationScheduler->cancelAll("gui-clear", cancelled);
         m_presentationScheduler->releaseCurrent();
         ++m_presentationGeneration;
     }
-    for (const auto& item : cancelled)
-    {
-        logPresentationDrop(item.frame, "cancelled", "gui-clear");
-    }
+    const bool hadScene = m_hasActiveSource;
     (void)advanceMeasurementGeneration(QString());
     QSet<QString> invalidatedSources;
     for (const LiveAnalysisBinding& binding : std::as_const(m_liveAnalysisBindings))
@@ -2773,8 +3039,6 @@ void GraphicsViewer::clearData()
         }
     }
     resetScenePayload();
-    m_namedImagePreviewActive = false;
-    m_sourceFrames.clear();
     m_imageBackend->clearData();
     m_viewRateSamples.clear();
     m_cachedFpsText.clear();
@@ -2782,16 +3046,33 @@ void GraphicsViewer::clearData()
     refreshVisibleBackend();
     if (m_livePresentationWork && m_livePresentationWork->applied)
         finishLivePresentation(false);
+    // Notifications follow the state change: the primary commit first, then every cancelled ticket.
+    if (hadScene)
+    {
+        GraphicsPrimaryCommit commit;
+        commit.change = GraphicsPrimaryChange::Cleared;
+        emit primaryFrameCommitted(std::move(commit));
+        if (!self) return;
+    }
+    dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "clear");
 }
 
 void GraphicsViewer::resetScenePayload()
 {
-    m_fileOriginFrame.reset();
-    emit primaryFrameChanging({});
-    m_primarySourceId.clear();
+    m_fileOrigin.reset();
     ++m_fileLoadSerial;
     cancelRangeProjection();
     cancelDerivedBuild();
+    for (SourceSlot& slot : m_slots)
+    {
+        withdrawSourcePages(slot);
+        slot.root.reset();
+        slot.revision = 0;
+    }
+    m_pageKeys.clear();
+    m_hasActiveSource = false;
+    m_activeSlot = 0;
+    ++m_viewGeneration;
     m_currentFrame = std::make_shared<const GraphicsFrame>();
 
     m_activeFrameResourceId.clear();
@@ -2810,7 +3091,6 @@ void GraphicsViewer::resetScenePayload()
     m_surfaceMeshTriangleCount = 0;
     m_pointerStatusText.clear();
     m_imageSourcePixelText.clear();
-    m_resourceSourceSlots.clear();
     m_vtkBackend->clearData();
 }
 
@@ -3007,9 +3287,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
             << "[GraphicsEngine] presentation-config-rejected reason=invalid-presentation-config"
             << "policy=" << static_cast<int>(display.presentation.policy)
             << "maxPendingFrames=" << display.presentation.maxPendingFrames
-            << "maxPendingBytes=" << display.presentation.maxPendingBytes
-            << "hardFrameCeiling=" << display.presentation.hardFrameCeiling
-            << "frameCeilingEnabled=" << (display.presentation.hardFrameCeiling != 0U);
+            << "maxPendingBytes=" << display.presentation.maxPendingBytes;
         return false;
     }
     if (const char* field = graphicsDisplayOptionsInvalidField(display)) {
@@ -3064,9 +3342,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
         logGraphicsDiagnostic("presentation_settings_applied", {
             {"policy", static_cast<int>(m_displayOptions.presentation.policy)},
             {"maxPendingFrames", static_cast<int>(m_displayOptions.presentation.maxPendingFrames)},
-            {"maxPendingBytes", static_cast<double>(m_displayOptions.presentation.maxPendingBytes)},
-            {"hardFrameCeiling", static_cast<double>(m_displayOptions.presentation.hardFrameCeiling)},
-            {"frameCeilingEnabled", m_displayOptions.presentation.hardFrameCeiling != 0U}});
+            {"maxPendingBytes", static_cast<double>(m_displayOptions.presentation.maxPendingBytes)}});
     if (!(surfaceRenderOptions() == oldSurface))
         logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(surfaceRenderOptions().shadingMode)},
             {"opacity", surfaceRenderOptions().opacity}, {"edges", surfaceRenderOptions().showEdges},
@@ -3144,6 +3420,12 @@ void GraphicsViewer::refreshVisibleBackend()
 
 void GraphicsViewer::commitDisplayMode(const GraphicsDisplayMode mode)
 {
+    if (m_displayMode != mode)
+    {
+        ++m_viewGeneration;
+        m_vtkBackend->cancelTargetObservations();
+        m_imageBackend->cancelTargetObservations();
+    }
     m_displayMode = mode;
 }
 
@@ -3357,14 +3639,24 @@ const RangeFrame* GraphicsViewer::sourceGridForResource(GraphicsResourceView<Res
     return grid != m_currentFrame->ranges().end() ? &grid->payload : nullptr;
 }
 
+QString GraphicsViewer::activeRangePageId() const
+{
+    if (!m_hasActiveSource || m_activeSlot >= m_slots.size()) return {};
+    return pageIdOf(m_slots[m_activeSlot], QStringView(m_activeRangeResourceId));
+}
+
 QString GraphicsViewer::activeImagePageId() const
 {
-    return m_namedImagePreviewActive ? m_imageBackend->activeSource() : m_activeImageResourceId;
+    if (!m_hasActiveSource || m_activeSlot >= m_slots.size() || m_slots[m_activeSlot].root == nullptr)
+        return m_activeImageResourceId;
+    const SourceSlot& slot = m_slots[m_activeSlot];
+    return pageIdOf(slot, QStringView(m_activeImageResourceId));
 }
 
 QString GraphicsViewer::viewInputSourceId() const
 {
-    return m_namedImagePreviewActive || m_displayMode == GraphicsDisplayMode::Image2D
+    const bool named = m_hasActiveSource && m_activeSlot < m_slots.size() && namedImagePage(m_slots[m_activeSlot]);
+    return named || m_displayMode == GraphicsDisplayMode::Image2D
         || m_displayMode == GraphicsDisplayMode::Range2D ? m_imageBackend->activeSource() : QString{};
 }
 
@@ -3382,29 +3674,15 @@ void GraphicsViewer::reserveContributionBuffers()
     m_vtkBackend->reserveContributionSlots(count);
 }
 
-std::size_t GraphicsViewer::resourceSlotForId(const QString& resourceId) const
+std::size_t GraphicsViewer::active3DSourceSlot()
 {
-    const auto it = m_resourceSourceSlots.constFind(resourceId);
-    if (it != m_resourceSourceSlots.cend())
-    {
-        return *it;
-    }
-    return m_paintCounters->ensureSlot(
-        m_primarySourceId.isEmpty() ? std::string{} : m_primarySourceId.toStdString());
+    // The selected resource belongs to the active source's counter slot; no string or prefix lookup.
+    return producerSlotOf(m_slots[m_hasActiveSource && m_activeSlot < m_slots.size() ? m_activeSlot : 0U]);
 }
 
-std::size_t GraphicsViewer::active3DSourceSlot(const QString& resourceId)
+std::uint64_t GraphicsViewer::submitVtkConversionForResource()
 {
-    if (m_namedImagePreviewActive && !m_primarySourceId.isEmpty())
-    {
-        return resolveProducerSlot(m_primarySourceId.toStdString());
-    }
-    return resourceSlotForId(resourceId);
-}
-
-std::uint64_t GraphicsViewer::submitVtkConversionForResource(const QString& resourceId)
-{
-    const std::size_t slot = active3DSourceSlot(resourceId);
+    const std::size_t slot = active3DSourceSlot();
     reserveContributionBuffers();
     const std::uint64_t revision = m_vtkBackend->allocateConversionRevision();
     m_vtkBackend->submitConversion(revision, slot);
@@ -3450,7 +3728,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (currentFrameView().hasValidRangeFrame() && !m_activeRangeResourceId.isEmpty())
         {
-            m_imageBackend->setActiveSource(m_activeRangeResourceId);
+            m_imageBackend->setActiveSource(activeRangePageId());
         }
         else
         {
@@ -3470,7 +3748,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
             beginVtkRenderTask(tr("Building image surface..."));
             m_vtkBackend->setScalarImage(
                 *currentFrameView().nativeImage,
-                submitVtkConversionForResource(m_activeImageResourceId));
+                submitVtkConversionForResource());
         }
         else if (surfaceSource == SurfaceDisplaySource::SurfaceMesh)
         {
@@ -3637,7 +3915,7 @@ bool GraphicsViewer::currentDisplayHasPayload() const noexcept
 {
     // Independent named-image preview can retain a displayed source outside the current frame.
     return m_displayMode == GraphicsDisplayMode::Image2D
-        ? (hasImageDisplayResource() || (m_namedImagePreviewActive && m_imageBackend->hasDisplayableImage()))
+        ? (hasImageDisplayResource() || (m_slots.size() > 1U && m_imageBackend->hasDisplayableImage()))
         : sceneSupportsDisplayMode(m_displayMode);
 }
 bool GraphicsViewer::hasThreeDimensionalPayload() const noexcept
@@ -3963,6 +4241,7 @@ GraphicsSaveSnapshot GraphicsViewer::saveSnapshotForSave() const
 {
     GraphicsSaveSnapshot snapshot;
     snapshot.frame = m_currentFrame;
+    snapshot.scene = sceneSnapshot();
     snapshot.selected.rangeId = m_activeRangeResourceId.toStdString();
     snapshot.selected.range = currentFrameView().rangeFrame;
     snapshot.selected.rangeView = m_rangeInitialView;
@@ -4006,26 +4285,10 @@ void GraphicsViewer::saveFromDialog(const bool currentImageOnly)
     }
     {
         GraphicsSaveProfiler::StageTimer stage("snapshot.image");
-        if (currentImageOnly)
-        {
-            // The numeric image action exports only the active 2D source and
-            // never falls back to a viewport capture.
-            snapshot.image = m_imageBackend->saveImageSource();
-        }
-        else if (m_displayMode == GraphicsDisplayMode::Surface3D
-            || m_displayMode == GraphicsDisplayMode::PointCloud3D)
-        {
-            snapshot.image.kind = GraphicsSaveImageKind::CapturedImage;
-            snapshot.image.sourceImage = m_vtkBackend->captureImage();
-        }
-        else
+        if (currentImageOnly || (m_displayMode != GraphicsDisplayMode::Surface3D
+            && m_displayMode != GraphicsDisplayMode::PointCloud3D))
         {
             snapshot.image = m_imageBackend->saveImageSource();
-            if (!snapshot.image.isValid() && hasThreeDimensionalPayload())
-            {
-                snapshot.image.kind = GraphicsSaveImageKind::CapturedImage;
-                snapshot.image.sourceImage = m_vtkBackend->captureImage();
-            }
         }
     }
     if (!snapshot.hasFrame() && !snapshot.image.isValid())
@@ -4264,24 +4527,14 @@ AnalysisDataset GraphicsViewer::calculateSnapshotAnalysisDataset(
 std::shared_ptr<const GraphicsFrame> GraphicsViewer::liveSourceFrame(const QString& sourceId) const noexcept
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
-    if (m_namedImagePreviewActive)
-    {
-        const auto it = m_sourceFrames.constFind(canonicalSource);
-        return it == m_sourceFrames.cend() ? nullptr : it.value();
-    }
-    return m_currentFrame;
+    if (auto root = rootOfPage(canonicalSource)) return root;
+    // The default analysis source names the single displayed image or range of the active root.
+    return canonicalSource == QStringLiteral("__default__") ? m_currentFrame : nullptr;
 }
 
 const GraphicsFrame* GraphicsViewer::sourceProvenanceFrame(const QString& resourceId) const noexcept
 {
-    if (m_namedImagePreviewActive) return liveSourceFrame(resourceId).get();
-    for (auto it = m_sourceFrames.cbegin(); it != m_sourceFrames.cend(); ++it)
-    {
-        const QString prefix = QStringLiteral("source.%1:%2/")
-            .arg(it.key().toUtf8().size())
-            .arg(it.key());
-        if (resourceId.startsWith(prefix)) return it.value().get();
-    }
+    // Each page belongs to one source root, whose metadata stays attributed to that source.
     return liveSourceFrame(resourceId).get();
 }
 
@@ -4291,7 +4544,9 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
     const std::optional<RangeFrameChannel> rangeChannel) const
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
-    const auto frame = liveSourceFrame(canonicalSource);
+    QString pageResourceId;
+    std::shared_ptr<const GraphicsFrame> frame = rootOfPage(canonicalSource, &pageResourceId);
+    if (frame == nullptr && canonicalSource == QStringLiteral("__default__")) frame = m_currentFrame;
     if (frame == nullptr)
     {
         return std::nullopt;
@@ -4304,9 +4559,8 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
     {
         for (const GraphicsImageResource& resource : frame->images())
         {
-            if (QString::fromStdString(resource.descriptor.id) == canonicalSource
-                || (canonicalSource == QStringLiteral("__default__") && frame->images().size() == 1)
-                || (m_namedImagePreviewActive && frame->images().size() == 1))
+            if ((!pageResourceId.isEmpty() && QString::fromStdString(resource.descriptor.id) == pageResourceId)
+                || (canonicalSource == QStringLiteral("__default__") && frame->images().size() == 1))
             {
                 snapshot = MeasurementSnapshot::fromGraphicsImage(
                     canonicalSource, generation, resource.payload);
@@ -4324,7 +4578,7 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
     {
         for (const GraphicsRangeResource& resource : frame->ranges())
         {
-            if ((QString::fromStdString(resource.descriptor.id) == canonicalSource
+            if (((!pageResourceId.isEmpty() && QString::fromStdString(resource.descriptor.id) == pageResourceId)
                  || (canonicalSource == QStringLiteral("__default__") && frame->ranges().size() == 1))
                 && rangeChannel.has_value()
                 && rangeFrameHasChannel(resource.payload, *rangeChannel))
@@ -4368,25 +4622,26 @@ bool GraphicsViewer::liveBindingAvailable(const LiveAnalysisBinding& binding) co
             return false;
         }
     }
-    const auto frame = liveSourceFrame(binding.sourceId);
+    QString pageResourceId;
+    std::shared_ptr<const GraphicsFrame> frame = rootOfPage(binding.sourceId, &pageResourceId);
+    if (frame == nullptr && binding.sourceId == QStringLiteral("__default__")) frame = m_currentFrame;
     if (frame == nullptr)
     {
         return false;
     }
     if (binding.sourceKind == AnalysisSourceKind::Image)
     {
-        return std::any_of(frame->images().cbegin(), frame->images().cend(), [this, &binding, frame](const GraphicsImageResource& resource)
+        return std::any_of(frame->images().cbegin(), frame->images().cend(), [&binding, &pageResourceId, frame](const GraphicsImageResource& resource)
         {
             return resource.payload.isValid()
-                && (QString::fromStdString(resource.descriptor.id) == binding.sourceId
-                    || (binding.sourceId == QStringLiteral("__default__") && frame->images().size() == 1)
-                    || (m_namedImagePreviewActive && frame->images().size() == 1));
+                && ((!pageResourceId.isEmpty() && QString::fromStdString(resource.descriptor.id) == pageResourceId)
+                    || (binding.sourceId == QStringLiteral("__default__") && frame->images().size() == 1));
         });
     }
     return binding.rangeChannel.has_value()
-        && std::any_of(frame->ranges().cbegin(), frame->ranges().cend(), [&binding, frame](const GraphicsRangeResource& resource)
+        && std::any_of(frame->ranges().cbegin(), frame->ranges().cend(), [&binding, &pageResourceId, frame](const GraphicsRangeResource& resource)
         {
-            return (QString::fromStdString(resource.descriptor.id) == binding.sourceId
+            return ((!pageResourceId.isEmpty() && QString::fromStdString(resource.descriptor.id) == pageResourceId)
                     || (binding.sourceId == QStringLiteral("__default__") && frame->ranges().size() == 1))
                 && rangeFrameHasChannel(resource.payload, *binding.rangeChannel);
         });
@@ -5364,8 +5619,9 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
     if (!m_diagnosticsEnabled) return {};
     GraphicsDiagnosticBuffers buffers;
     GraphicsDiagnosticBuffers::addFrame(buffers.spans, *m_currentFrame, false);
-    for (auto it = m_sourceFrames.cbegin(); it != m_sourceFrames.cend(); ++it)
-        GraphicsDiagnosticBuffers::addFrame(buffers.spans, *it.value(), false);
+    for (const SourceSlot& slot : m_slots)
+        if (slot.root != nullptr && slot.root != m_currentFrame)
+            GraphicsDiagnosticBuffers::addFrame(buffers.spans, *slot.root, false);
     if (currentFrameView().nativeImage) GraphicsDiagnosticBuffers::addImage(buffers.spans, *currentFrameView().nativeImage, false);
     if (currentFrameView().rangeFrame) GraphicsDiagnosticBuffers::addRange(buffers.spans, *currentFrameView().rangeFrame, false);
     if (m_pointCloudData) GraphicsDiagnosticBuffers::addCloud(buffers.spans, *m_pointCloudData, false);
@@ -5393,7 +5649,7 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
         {"liveAnalysisGuiWall", m_diagnosticLiveAnalysisGui.json()},
         {"livePresentationWall", m_diagnosticLivePresentation.json()},
         {"livePresentation", QJsonObject{
-            {"adaptive", true}, {"inFlight", m_livePresentationWork.has_value()},
+            {"adaptive", true}, {"inFlight", m_livePresentationWork != nullptr},
             {"lastProcessingWallUs", QString::number(m_livePresentationLastCostUs)},
             {"uiSlackMs", m_livePresentationDelayMs}}},
         {"liveAnalysis", QJsonObject{
@@ -5411,5 +5667,6 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
         {"memoryScope", "sampled-retained-cpu-spans"},
         {"timingScope", "CPU apply/Render calls include rejected/failed attempts; not GPU completion"},
         {"exclusions", "GPU, allocator metadata, image staging, VTK spare capacity, non-contiguous VTK arrays, pending ingress, workers, analysis snapshots, transient peaks"},
-        {"activeMode", static_cast<int>(m_displayMode)}, {"namedSourceCount", m_sourceFrames.size()}};
+        {"activeMode", static_cast<int>(m_displayMode)}, {"namedSourceCount", static_cast<qsizetype>(std::count_if(m_slots.begin(), m_slots.end(),
+            [](const SourceSlot& slot) { return slot.binding.slot != 0U && slot.root != nullptr; }))}};
 }
