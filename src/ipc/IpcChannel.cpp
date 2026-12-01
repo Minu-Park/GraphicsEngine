@@ -500,13 +500,13 @@ struct IpcChannel::Impl
     // It lives in Impl because the type is private to IpcChannel.
     static std::mutex& hostChildMutex() noexcept
     {
-        static std::mutex mutex;
-        return mutex;
+        static auto* const mutex = new std::mutex();
+        return *mutex;
     }
     static std::unordered_map<int, Impl*>& hostChildFds() noexcept
     {
-        static std::unordered_map<int, Impl*> fds;
-        return fds;
+        static auto* const fds = new std::unordered_map<int, Impl*>();
+        return *fds;
     }
 #endif
 

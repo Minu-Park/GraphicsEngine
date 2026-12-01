@@ -145,6 +145,7 @@ private slots:
     void classAboveOneGiBIsNotRefusedForSizeUnderBudget();
     void exactGrantIsChargedOutsideAnyClassRefusedOverBudgetAndRegrantedWhenIdle();
     void localViewIdentityIsRecognizedOnlyByTheBrokerThatCreatedIt();
+    void readerOnlyDeathRestoresShareableStateWhenLiveHoldersRemain();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -2587,6 +2588,81 @@ void GraphicsEngineSharedBrokerTests::localViewIdentityIsRecognizedOnlyByTheBrok
     QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, epoch2).hasValue());
     QCOMPARE(broker.backingState(grant2.allocationId).value(), GraphicsBackingState::Retiring);
     QCOMPARE(broker.identifyLocalView(*view2.get()).error(), GraphicsLeaseError::InvalidState);
+}
+
+void GraphicsEngineSharedBrokerTests::readerOnlyDeathRestoresShareableStateWhenLiveHoldersRemain()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"reader-recovery-host", 0U, 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    const GraphicsConnectionEpoch writerEpoch = 9701U;
+    const GraphicsConnectionEpoch readerEpoch1 = 9702U;
+    const GraphicsConnectionEpoch readerEpoch2 = 9703U;
+    QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, {}).hasValue());
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, readerEpoch1).hasValue());
+    QVERIFY(broker.registerReaderPeer(kReaderPeer2, readerEpoch2).hasValue());
+
+    const GraphicsWriterGrant grant = broker.grantWriterExact(kWriterPeer, writerEpoch, 256U, 64U).value();
+    {
+        auto view = broker.writableView(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).value();
+        std::memset(view.data, 0x5A, view.size);
+    }
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
+
+    GraphicsFrame localFrame;
+    {
+        auto localView = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+        auto imported = GraphicsSharedAllocation::importReadOnlyBytes(localView, 0U, 256U, 64U).value();
+        GraphicsFrameBuilder fb;
+        fb.addImage("r", makeMonoImageFromSpan(imported, 256, 1));
+        localFrame = std::move(fb).publish().value();
+    }
+    const GraphicsReaderLease reader1 = broker.share(grant.allocationId, grant.generation, kReaderPeer1, readerEpoch1).value();
+    QVERIFY(reader1.leaseId != 0U);
+
+    // Reader crash quarantines the backing while it is uncertain.
+    QVERIFY(broker.markEpochDisconnectedUncertain(kReaderPeer1, readerEpoch1).hasValue());
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Retiring);
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{1U});
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256U});
+    QCOMPARE(broker.identifyLocalView(*localFrame.images()[0].payload.pixels.allocation().get()).error(),
+             GraphicsLeaseError::InvalidState);
+
+    // Proof of reader death restores Shared state while live holders remain, so a new reader can use the retained backing.
+    const GraphicsDeadEpochProof readerDeadProof{GraphicsEpochDeathReason::ProcessExited, 4601U, 1, true};
+    QVERIFY(broker.declareEpochDead(kReaderPeer1, readerEpoch1, readerDeadProof).hasValue());
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0U});
+    QCOMPARE(engine.stats().publishedBytes, std::size_t{256U});
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Shared);
+    const auto identity = broker.identifyLocalView(*localFrame.images()[0].payload.pixels.allocation().get());
+    QVERIFY(identity.hasValue());
+    QCOMPARE(identity.value().allocationId, grant.allocationId);
+    QCOMPARE(identity.value().generation, grant.generation);
+
+    const auto reader2Res = broker.share(grant.allocationId, grant.generation, kReaderPeer2, readerEpoch2);
+    QVERIFY(reader2Res.hasValue());
+    QVERIFY(broker.exportReadOnlyDescriptor(grant.allocationId, grant.generation).hasValue());
+
+    // Once every live holder releases, the backing returns cleanly to Idle.
+    QVERIFY(broker.releaseLease(reader2Res.value().leaseId, grant.generation, kReaderPeer2, readerEpoch2).hasValue());
+    QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
+    localFrame = {};
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
+    QCOMPARE(engine.stats().idleBytes, std::size_t{256U});
+
+    // Direct death of a reader holding the sole reference (no writer/local holder left) still frees the backing.
+    const GraphicsConnectionEpoch readerEpoch3 = 9704U;
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, readerEpoch3).hasValue());
+    const GraphicsWriterGrant grant2 = broker.grantWriterExact(kWriterPeer, writerEpoch, 256U, 64U).value();
+    QVERIFY(broker.publish(grant2.leaseId, grant2.generation, kWriterPeer, writerEpoch).hasValue());
+    QVERIFY(broker.share(grant2.allocationId, grant2.generation, kReaderPeer1, readerEpoch3).hasValue());
+    QVERIFY(broker.releaseLease(grant2.leaseId, grant2.generation, kWriterPeer, writerEpoch).hasValue());
+    const GraphicsDeadEpochProof reader3DeadProof{GraphicsEpochDeathReason::ProcessExited, 4602U, 1, true};
+    QVERIFY(broker.declareEpochDead(kReaderPeer1, readerEpoch3, reader3DeadProof).hasValue());
+    QCOMPARE(broker.backingState(grant2.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+    QCOMPARE(engine.stats().idleBytes, std::size_t{0U});
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

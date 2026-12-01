@@ -1293,6 +1293,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         bool arenaPinned = true;
         bool arenaQuarantined = false;
         bool arenaRetired = false;
+        bool writerQuarantined = false;
         bool regrantPending = false;
         std::size_t localViewPins = 0;
         bool countsAsInFlightSlot = false;
@@ -1572,7 +1573,9 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         const bool desiredPinned = computeDesiredPinnedLocked(backing);
         const bool desiredQuarantined =
             (backing.state == GraphicsBackingState::Retiring && !backing.quarantineEpochs.empty());
-        const bool desiredRetired = (backing.state == GraphicsBackingState::Retiring);
+        const bool desiredRetired =
+            backing.state == GraphicsBackingState::Retiring
+            && (backing.writerQuarantined || backing.quarantineEpochs.empty());
 
         const bool refMatches = desiredPinned ? static_cast<bool>(backing.blockRef) : !static_cast<bool>(backing.blockRef);
         if (desiredPinned == backing.arenaPinned
@@ -1659,6 +1662,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
             backing.arenaPinned = false;
             backing.arenaQuarantined = false;
             backing.arenaRetired = false;
+            backing.writerQuarantined = false;
             backing.regrantPending = false;
             backing.state = GraphicsBackingState::Idle;
             backing.activeWriterLeaseId = 0;
@@ -2619,6 +2623,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
                     backing.arenaPinned = true;
                     backing.arenaQuarantined = false;
                     backing.arenaRetired = false;
+                    backing.writerQuarantined = false;
                     backing.countsAsInFlightSlot = !exact;
                     backing.countsAsGrantedCredit = !exact;
                     backing.exactGrant = exact;
@@ -3788,10 +3793,11 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::markEpochDisconnectedUncertain(
         {
             (void)allocId;
             Impl::BackingRecord& backing = *backingPtr;
-            bool affectsBacking = false;
+            bool writerAffected = false;
+            bool readerAffected = false;
             if (backing.activeWriterEpoch == epoch && backing.activeWriterPeerId == peerId)
             {
-                affectsBacking = true;
+                writerAffected = true;
                 backing.activeWriterLeaseId = 0;
                 backing.activeWriterPeerId = 0;
                 backing.activeWriterEpoch = 0;
@@ -3801,7 +3807,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::markEpochDisconnectedUncertain(
                 const auto lIt = m_impl->leases.find(*it);
                 if (lIt != m_impl->leases.end() && lIt->second.epoch == epoch && lIt->second.peerId == peerId)
                 {
-                    affectsBacking = true;
+                    readerAffected = true;
                     it = backing.activeReaderLeases.erase(it);
                 }
                 else
@@ -3814,17 +3820,18 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::markEpochDisconnectedUncertain(
                 const auto rIt = m_impl->leases.find(backing.retainedWriterLeaseId);
                 if (rIt != m_impl->leases.end() && rIt->second.epoch == epoch && rIt->second.peerId == peerId)
                 {
-                    affectsBacking = true;
+                    writerAffected = true;
                     backing.retainedWriterLeaseId = 0;
                 }
             }
             if (containsPeerKey(backing.installedWriterPeers, key))
             {
-                affectsBacking = true;
+                writerAffected = true;
             }
 
-            if (affectsBacking && backing.state != GraphicsBackingState::Freed)
+            if ((writerAffected || readerAffected) && backing.state != GraphicsBackingState::Freed)
             {
+                if (writerAffected) backing.writerQuarantined = true;
                 addUniquePeerKey(backing.quarantineEpochs, key);
                 backing.state = GraphicsBackingState::Retiring;
                 m_impl->releaseGrantedCreditOnlyLocked(backing);
@@ -3877,25 +3884,27 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::declareEpochDead(
         {
             (void)allocId;
             Impl::BackingRecord& backing = *backingPtr;
-            bool touched = false;
+            bool quarantineTouched = false;
+            bool writerTouched = false;
+            bool readerTouched = false;
             if (containsPeerKey(backing.quarantineEpochs, key))
             {
                 erasePeerKey(backing.quarantineEpochs, key);
-                touched = true;
+                quarantineTouched = true;
             }
             if (backing.activeWriterEpoch == epoch && backing.activeWriterPeerId == peerId)
             {
                 backing.activeWriterLeaseId = 0;
                 backing.activeWriterPeerId = 0;
                 backing.activeWriterEpoch = 0;
-                touched = true;
+                writerTouched = true;
             }
             for (auto it = backing.activeReaderLeases.begin(); it != backing.activeReaderLeases.end();)
             {
                 const auto lIt = m_impl->leases.find(*it);
                 if (lIt != m_impl->leases.end() && lIt->second.epoch == epoch && lIt->second.peerId == peerId)
                 {
-                    touched = true;
+                    readerTouched = true;
                     it = backing.activeReaderLeases.erase(it);
                 }
                 else
@@ -3908,23 +3917,40 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::declareEpochDead(
                 const auto rIt = m_impl->leases.find(backing.retainedWriterLeaseId);
                 if (rIt != m_impl->leases.end() && rIt->second.epoch == epoch && rIt->second.peerId == peerId)
                 {
-                    touched = true;
+                    writerTouched = true;
                     backing.retainedWriterLeaseId = 0;
                 }
             }
             if (containsPeerKey(backing.installedWriterPeers, key))
             {
                 erasePeerKey(backing.installedWriterPeers, key);
-                touched = true;
+                writerTouched = true;
             }
             if (containsPeerKey(backing.installedReaderPeers, key))
             {
                 erasePeerKey(backing.installedReaderPeers, key);
             }
 
-            if (touched && backing.state != GraphicsBackingState::Freed)
+            if ((quarantineTouched || writerTouched || readerTouched) && backing.state != GraphicsBackingState::Freed)
             {
-                backing.state = GraphicsBackingState::Retiring;
+                if (writerTouched) backing.writerQuarantined = true;
+                const bool hasLiveHolders = !backing.activeReaderLeases.empty()
+                    || backing.retainedWriterLeaseId != 0U
+                    || backing.localViewPins > 0U;
+                // Only reader quarantine was active and now clears with live holders: restore Published/Shared instead of poisoning the backing as Retiring.
+                if (!backing.writerQuarantined && backing.quarantineEpochs.empty() && hasLiveHolders
+                    && (backing.state == GraphicsBackingState::Retiring
+                        || backing.state == GraphicsBackingState::Published
+                        || backing.state == GraphicsBackingState::Shared))
+                {
+                    backing.state = (!backing.activeReaderLeases.empty() || backing.localViewPins > 0U)
+                        ? GraphicsBackingState::Shared
+                        : GraphicsBackingState::Published;
+                }
+                else
+                {
+                    backing.state = GraphicsBackingState::Retiring;
+                }
                 m_impl->releaseGrantedCreditOnlyLocked(backing);
                 m_impl->preparePinSyncLocked(backing, syncs);
             }
