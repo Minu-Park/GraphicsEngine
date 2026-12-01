@@ -5943,14 +5943,16 @@ void GraphicsFramePlaneTests::offerEncodeFailureRollsBackProvisionalMaterializat
     QCOMPARE(singleRes.offerId, GraphicsOfferId{0U});
     QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
 
-    const GraphicsFrame batch[] = {cachedSource, tooLong};
-    const GraphicsOfferResult batchRes = rig.hostSession().offerFrames(
-        Span<const GraphicsFrame>(batch, 2U), Span<const std::uint8_t>(), rig.materializer.get());
-    QCOMPARE(batchRes.status, GraphicsOfferStatus::InvalidFrame);
-    QCOMPARE(batchRes.offerId, GraphicsOfferId{0U});
-    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
-    QCOMPARE(rig.hostSession().liveOffers(), std::size_t{1U});
-    QCOMPARE(rig.readerObserver.frameCount(), std::size_t{1U});
+    {
+        const GraphicsFrame batch[] = {cachedSource, tooLong};
+        const GraphicsOfferResult batchRes = rig.hostSession().offerFrames(
+            Span<const GraphicsFrame>(batch, 2U), Span<const std::uint8_t>(), rig.materializer.get());
+        QCOMPARE(batchRes.status, GraphicsOfferStatus::InvalidFrame);
+        QCOMPARE(batchRes.offerId, GraphicsOfferId{0U});
+        QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
+        QCOMPARE(rig.hostSession().liveOffers(), std::size_t{1U});
+        QCOMPARE(rig.readerObserver.frameCount(), std::size_t{1U});
+    }
 
     rig.readerObserver.retained.clear();
     QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 1U; }));
@@ -5967,6 +5969,8 @@ void GraphicsFramePlaneTests::foreignSessionWriterBackingIsRefusedEvenWithMatchi
     TxnRig rigB(1U);
     QVERIFY(rigA.host != nullptr && rigB.host != nullptr);
     QVERIFY(rigA.connect() && rigB.connect());
+    QVERIFY(rigA.session().domainId() != rigB.session().domainId());
+    QVERIFY(rigA.session().domainId() != rigA.hostProducer.context().domainId());
 
     const GraphicsFrame frameA = makeFilledImageFrame(*rigA.session().context(), 0x11U, 256U);
     QVERIFY(frameA.isValid());
@@ -5980,6 +5984,13 @@ void GraphicsFramePlaneTests::foreignSessionWriterBackingIsRefusedEvenWithMatchi
     QCOMPARE(rigB.session().publish(frameB), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return rigB.hostObserver.frameCount() == 1U; }));
     QCOMPARE(publishTxn(rigA.session(), {&frameB}), GraphicsPublishResult::NotShareable);
+
+    GraphicsFrame sourceB;
+    GraphicsFrame receivedB;
+    QVERIFY(rigB.offerHeapFrame(&sourceB, 256U, 0x33U, &receivedB));
+    const GraphicsSpan<std::uint8_t> pixelsB = receivedB.images()[0].payload.pixels;
+    QCOMPARE(rigA.session().checkBorrowedSpan(pixelsB.allocation(), pixelsB.data(), 256U), GraphicsBorrowCheck::ForeignPeer);
+    QCOMPARE(publishTxn(rigA.session(), {&receivedB}), GraphicsPublishResult::ReferenceNotAuthorized);
     QCOMPARE(rigA.hostObserver.frameCount(), std::size_t{1U});
     QCOMPARE(rigA.session().stats().transactionsSent, std::uint64_t{0U});
 }

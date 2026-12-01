@@ -24,6 +24,8 @@ namespace {
 
 // Receive slice of the I/O loop. close() and wakeDuplex() wake a blocked pumpDuplex at once, so this only bounds idle wakeups.
 constexpr int kReceiveSliceMs = 60000;
+// High-bit namespace so host-assigned session domainIds never collide across hosts or with GraphicsEngine's domainIds.
+std::atomic<std::uint64_t> gNextSessionDomainId{1U};
 
 [[nodiscard]] QString leaseErrorText(const GraphicsLeaseError error)
 {
@@ -3593,7 +3595,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
     WelcomeMessage welcome;
     welcome.peerId = invitation.m_peerId;
     welcome.epoch = epoch;
-    welcome.domainId = epoch; // nonzero, and unique per session
+    welcome.domainId = (std::uint64_t{1} << 63U) | gNextSessionDomainId.fetch_add(1U, std::memory_order_relaxed);
     if (roleCanWrite(invitation.m_role)) {
         welcome.classes = invitation.m_classes;
     }

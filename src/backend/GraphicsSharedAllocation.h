@@ -277,6 +277,11 @@ public:
      * read-only view and for any block that carries no peer lease. Identity only: it confers no authority.
      */
     [[nodiscard]] bool peerWriterLease(std::uint64_t* leaseId, std::uint32_t* generation) const noexcept;
+    /**
+     * True when this allocation (or the underlying block of a writable alias) was bound with @p expectedOwner as its
+     * final-release owner. Compares control blocks without locking or allocating.
+     */
+    [[nodiscard]] bool belongsToReleaseOwner(const std::weak_ptr<const void>& expectedOwner) const noexcept;
     [[nodiscard]] const GraphicsSharedProvenance& provenance() const noexcept { return m_provenance; }
     [[nodiscard]] std::size_t payloadOffset() const noexcept { return m_payloadOffset; }
     [[nodiscard]] std::size_t payloadAlignment() const noexcept { return m_alignment; }

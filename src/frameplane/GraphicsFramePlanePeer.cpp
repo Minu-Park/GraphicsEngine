@@ -40,6 +40,8 @@ constexpr int kGracefulGoodbyeTimeoutMs = 5000;
 constexpr std::int64_t kMinCreditRequestIntervalNs = 1000000;
 // Producer frames are bounded by granted credits; the headroom covers slots still returning on a releasing thread.
 constexpr std::size_t kProducerContentPoolHeadroom = 2U;
+// Peer-local high-bit namespace so admission domainIds never collide across hosts, sessions, or local GraphicsEngines.
+std::atomic<std::uint64_t> gNextPeerSessionDomainId{1U};
 
 [[nodiscard]] QString failureText(const Ipc::IpcChannel::IpcFailure& failure)
 {
@@ -1345,7 +1347,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return GraphicsPublishResult::Sent;
         }
 
-        if (shared->domainId() != domainId) return GraphicsPublishResult::NotShareable;
+        if (shared->domainId() != domainId || !shared->belongsToReleaseOwner(weak_from_this())) {
+            return GraphicsPublishResult::NotShareable;
+        }
         std::uint64_t leaseId = 0;
         std::uint32_t generation = 0;
         if (!shared->peerWriterLease(&leaseId, &generation)) return GraphicsPublishResult::NotShareable;
@@ -1543,7 +1547,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     {
         if (closed.load(std::memory_order_acquire)) return false;
         const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(&allocation);
-        if (shared == nullptr || shared->domainId() != domainId) return false;
+        if (shared == nullptr || shared->domainId() != domainId || !shared->belongsToReleaseOwner(weak_from_this())) {
+            return false;
+        }
         std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
         if (shared->isReadOnlyView()) {
             const GraphicsSharedProvenance& provenance = shared->provenance();
@@ -2262,7 +2268,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         if (shared == nullptr) return GraphicsBorrowCheck::NotOffered;
         const GraphicsSharedProvenance& provenance = shared->provenance();
         if (provenance.kind != GraphicsSharedProvenance::Kind::PeerReadLease) return GraphicsBorrowCheck::NotOffered;
-        if (provenance.issuerId != epoch || shared->domainId() != domainId) return GraphicsBorrowCheck::ForeignPeer;
+        if (provenance.issuerId != epoch || shared->domainId() != domainId
+            || !shared->belongsToReleaseOwner(weak_from_this())) {
+            return GraphicsBorrowCheck::ForeignPeer;
+        }
         if (closed.load(std::memory_order_acquire)) return GraphicsBorrowCheck::LeaseNotLive;
         const auto* const base = reinterpret_cast<const std::uint8_t*>(shared->base());
         const auto* const bytesPtr = static_cast<const std::uint8_t*>(data);
@@ -2641,8 +2650,11 @@ GraphicsPeerConnectResult GraphicsFramePlanePeer::connect(
             QStringLiteral("Welcome classes do not match the peer role.")};
     }
 
+    // Assign a peer-process-unique admission domainId so sessions from distinct hosts or local engines never collide.
+    const std::uint64_t localDomainId =
+        (std::uint64_t{1} << 62U) | gNextPeerSessionDomainId.fetch_add(1U, std::memory_order_relaxed);
     auto core = std::make_shared<GraphicsFramePlanePeerSession::Core>(
-        role, welcome.peerId, welcome.epoch, welcome.domainId, std::move(welcome.classes), std::move(channel),
+        role, welcome.peerId, welcome.epoch, localDomainId, std::move(welcome.classes), std::move(channel),
         std::move(options));
     if (roleCanWrite(role)) {
         core->createWallet();

@@ -493,6 +493,18 @@ bool GraphicsSharedAllocation::peerWriterLease(std::uint64_t* const leaseId, std
     return source != nullptr && source != this && source->peerWriterLease(leaseId, generation);
 }
 
+bool GraphicsSharedAllocation::belongsToReleaseOwner(const std::weak_ptr<const void>& expectedOwner) const noexcept
+{
+    if (expectedOwner.expired()) return false;
+    if (m_finalRelease)
+    {
+        return !m_finalRelease.owner.owner_before(expectedOwner)
+            && !expectedOwner.owner_before(m_finalRelease.owner);
+    }
+    const auto* const source = dynamic_cast<const GraphicsSharedAllocation*>(m_retainedSource.get());
+    return source != nullptr && source != this && source->belongsToReleaseOwner(expectedOwner);
+}
+
 GraphicsResult<GraphicsSpan<std::uint8_t>> GraphicsSharedAllocation::importReadOnlyBytes(
     const GraphicsAllocationRef& allocation,
     const std::size_t byteOffset,
