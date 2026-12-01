@@ -122,24 +122,29 @@ public:
     void resetForCredit(
         GraphicsAllocationRef backingIn,
         const std::size_t sampleLimitIn,
-        const std::uint64_t domainIdIn) noexcept
+        const std::uint64_t domainIdIn,
+        std::weak_ptr<GraphicsBorrowAuthority> borrowAuthorityIn) noexcept
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_backing = std::move(backingIn);
         m_sampleLimit = sampleLimitIn;
         m_usedBytes = 0U;
         m_domainId = domainIdIn;
+        m_borrowAuthority = std::move(borrowAuthorityIn);
     }
 
     void releaseBacking() noexcept
     {
         GraphicsAllocationRef dropped;
+        std::weak_ptr<GraphicsBorrowAuthority> droppedAuthority;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             dropped = std::move(m_backing);
+            droppedAuthority = std::move(m_borrowAuthority);
             m_sampleLimit = 0U;
             m_usedBytes = 0U;
         }
+        droppedAuthority.reset();
         dropped = {};
     }
 
@@ -170,12 +175,40 @@ public:
         return GraphicsAllocationSlice{m_backing, offset, bytes};
     }
 
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
+        GraphicsAllocationOrigin, std::size_t, ExternalAllocationFactory, void*) noexcept override
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(const GraphicsAllocationRef&) noexcept override
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    [[nodiscard]] GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept override
+    {
+        if (allocation.state() != GraphicsAllocationState::Published) {
+            return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::None};
+        }
+        std::shared_ptr<GraphicsBorrowAuthority> authority;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            authority = m_borrowAuthority.lock();
+        }
+        if (authority && authority->authorizes(allocation)) {
+            return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::None};
+        }
+        return {GraphicsImportAction::Materialize, GraphicsMaterializeReason::NotShareable};
+    }
+
     [[nodiscard]] bool isManaged() const noexcept override { return true; }
     [[nodiscard]] std::uint64_t domainId() const noexcept override { return m_domainId; }
 
 private:
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
     GraphicsAllocationRef m_backing;
+    std::weak_ptr<GraphicsBorrowAuthority> m_borrowAuthority;
     std::size_t m_sampleLimit = 0;
     std::size_t m_usedBytes = 0;
     std::uint64_t m_domainId = 0;
@@ -562,7 +595,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     return GraphicsFrameError::Allocation;
                 }
             }
-            slot->resetForCredit(std::move(reserved).value().backing, sampleBytes, m_core->domainId);
+            slot->resetForCredit(
+                std::move(reserved).value().backing, sampleBytes, m_core->domainId, m_core->weak_from_this());
             std::shared_ptr<GraphicsFrameAllocator> alloc(
                 slot,
                 FrameScopeDeleter{m_core->frameScopePool},
@@ -1305,12 +1339,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     txnExtents.push_back(TxnExtent{extent.begin, extent.end});
                 }
                 existing->extentCount = txnExtents.size() - existing->extentBegin;
-            } else if (existing->role != StorageRole::Reader) {
+            } else if (existing->role != StorageRole::Reader || existing->allocation != allocation.get()) {
                 return GraphicsPublishResult::InvalidBatch;
             }
             return GraphicsPublishResult::Sent;
         }
 
+        if (shared->domainId() != domainId) return GraphicsPublishResult::NotShareable;
         std::uint64_t leaseId = 0;
         std::uint32_t generation = 0;
         if (!shared->peerWriterLease(&leaseId, &generation)) return GraphicsPublishResult::NotShareable;
@@ -1329,7 +1364,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             existing->allocation = allocation.get();
             existing->base = reinterpret_cast<const std::uint8_t*>(shared->base());
             existing->capacity = shared->capacity();
-        } else if (existing->role == StorageRole::Reader) {
+        } else if (existing->role == StorageRole::Reader || existing->allocation != allocation.get()) {
             return GraphicsPublishResult::InvalidBatch;
         }
         return GraphicsPublishResult::Sent;

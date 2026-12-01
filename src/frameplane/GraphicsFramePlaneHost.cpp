@@ -2353,7 +2353,8 @@ struct GraphicsFramePlaneHostSession::Impl
      */
     [[nodiscard]] bool prevalidateTransaction()
     {
-        constexpr std::uintptr_t kProbeBase = std::uintptr_t{1} << 46U;
+        constexpr std::uintptr_t kProbeBase =
+            sizeof(std::uintptr_t) >= 8U ? (std::uintptr_t{1} << 46U) : (std::uintptr_t{1} << 28U);
         std::vector<PrevalidationImporter::Entry> entries;
         try {
             entries.reserve(publishLeasesScratch.size());
@@ -2717,6 +2718,9 @@ struct GraphicsFramePlaneHostSession::Impl
         if (ended.load(std::memory_order_acquire)) return {Status::SessionEnded, 0U};
         if (correlation.size() > kMaxRouteBytes) return {Status::CorrelationTooLarge, 0U};
         if (frames.empty() || frames.size() > GraphicsFrameWire::kMaxFrames) return {Status::InvalidFrame, 0U};
+        if (materializer != nullptr && &materializer->m_impl->broker != &shared->broker) {
+            return {Status::MaterializationRegistration, 0U};
+        }
 
         // Order: this session's offer mutex, then the materializer's mutex (held through the enqueue so no one evicts a
         // representation between its placement and its Reader lease), then the transaction mutex inside enqueueOffer.
@@ -2761,6 +2765,14 @@ struct GraphicsFramePlaneHostSession::Impl
 
         std::array<GraphicsAllocationId, kGraphicsImportMaxBackings> createdIds{};
         std::size_t createdCount = 0;
+        // Provisional representations created during this call roll back on any failure while materializeLock is held.
+        auto rollbackCreated = qScopeGuard([&] {
+            if (materializer == nullptr || createdCount == 0U) return;
+            GraphicsHostMaterializer::Impl& materialized = *materializer->m_impl;
+            for (std::size_t k = 0; k < createdCount; ++k) {
+                (void)materialized.releaseByDestinationLocked(createdIds[k]);
+            }
+        });
         if (needsMaterialization) {
             GraphicsHostMaterializer::Impl& materialized = *materializer->m_impl;
             // Representations whose source nobody else uses any more go first; the frames of this call are held by the caller.
@@ -2771,10 +2783,6 @@ struct GraphicsFramePlaneHostSession::Impl
                 GraphicsHostMaterializer::Impl::Placed placed;
                 const Status status = materialized.materializeLocked(*entry.ref, entry.first, entry.last, entry.alignment, &placed);
                 if (status != Status::Enqueued) {
-                    // Only what this call created is provisional; representations that were already cached stay valid.
-                    for (std::size_t k = 0; k < createdCount; ++k) {
-                        (void)materialized.releaseByDestinationLocked(createdIds[k]);
-                    }
                     return {status, 0U};
                 }
                 entry.allocationId = placed.allocationId;
@@ -2804,10 +2812,12 @@ struct GraphicsFramePlaneHostSession::Impl
             if (!body || body.value() == 0U) return {Status::InvalidFrame, 0U};
             finishPublishFrame(offerTailScratch, sizeOffset, body.value());
         }
-        return enqueueOffer(
+        const GraphicsOfferResult result = enqueueOffer(
             offerLeasesScratch.data(), offerLeasesScratch.size(), correlation.data(), correlation.size(), frames.size(),
             reinterpret_cast<const char*>(offerTailScratch.data()), offerTailScratch.size(), true,
             offerExtentsScratch.data());
+        if (result.enqueued()) rollbackCreated.dismiss();
+        return result;
     }
 
     // -- Release -------------------------------------------------------------------

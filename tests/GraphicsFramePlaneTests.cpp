@@ -3,6 +3,7 @@
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
+#include "engine/GraphicsFrameImport.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include "frameplane/GraphicsFramePlaneOutbox.h"
 #include "backend/GraphicsFramePlaneTestProbe.h"
@@ -598,6 +599,10 @@ private slots:
     void concurrentTransactionsStayWithinTheBoundedRecordsAndAllArrive();
     void measureCreditWaitAndLiveOfferBoundsForTheProposals();
     void transactionLimitsAreTheWireLimitsAndRefuseTypedNeverClamp();
+    void foreignBrokerMaterializerIsRefusedWithoutTouchingEitherBroker();
+    void offerEncodeFailureRollsBackProvisionalMaterialization();
+    void foreignSessionWriterBackingIsRefusedEvenWithMatchingPublishedLeaseId();
+    void frameSourceContextEnforcesBorrowAuthorityAndRejectsExternalAdmission();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -5875,6 +5880,148 @@ void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNev
                                         "1024 images/frame (aliasing one entry), %3-byte string, %4 storage entries/message")
                              .arg(GraphicsFrameWire::kMaxFrames).arg(kMaxRouteBytes).arg(GraphicsFrameWire::kMaxStringBytes)
                              .arg(GraphicsFrameWire::kMaxStorageRefs);
+}
+
+void GraphicsFramePlaneTests::foreignBrokerMaterializerIsRefusedWithoutTouchingEitherBroker()
+{
+    TxnRig rigA(1U);
+    TxnRig rigB(1U);
+    QVERIFY(rigA.host != nullptr && rigB.host != nullptr);
+    QVERIFY(rigA.connect() && rigB.connect());
+
+    const GraphicsFrame source = makeFilledImageFrame(rigA.hostProducer.context(), 0x42U, 256U);
+    QVERIFY(source.isValid());
+    const GraphicsOfferResult heapRes = rigA.hostSession().offerFrame(source, {}, rigB.materializer.get());
+    QCOMPARE(heapRes.status, GraphicsOfferStatus::MaterializationRegistration);
+    QCOMPARE(heapRes.offerId, GraphicsOfferId{0U});
+    QCOMPARE(rigB.materializer->stats().liveRepresentations, std::size_t{0U});
+    QCOMPARE(rigB.materializer->stats().materializedBackings, std::uint64_t{0U});
+    QCOMPARE(rigA.hostSession().liveOffers(), std::size_t{0U});
+    QCOMPARE(rigA.readerObserver.frameCount(), std::size_t{0U});
+
+    const GraphicsFrame peerFrame = makeFilledImageFrame(*rigA.session().context(), 0x43U, 256U);
+    QVERIFY(peerFrame.isValid());
+    QCOMPARE(rigA.session().publish(peerFrame), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rigA.hostObserver.frameCount() == 1U; }));
+    const GraphicsFrame directFrame = rigA.hostFrame(0U);
+    QVERIFY(directFrame.isValid());
+
+    const GraphicsOfferResult directRes = rigA.hostSession().offerFrame(directFrame, {}, rigB.materializer.get());
+    QCOMPARE(directRes.status, GraphicsOfferStatus::MaterializationRegistration);
+    QCOMPARE(directRes.offerId, GraphicsOfferId{0U});
+    QCOMPARE(rigA.hostSession().liveOffers(), std::size_t{0U});
+}
+
+void GraphicsFramePlaneTests::offerEncodeFailureRollsBackProvisionalMaterialization()
+{
+    TxnRig rig(1U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+
+    GraphicsFrame cachedSource = makeFilledImageFrame(rig.hostProducer.context(), 0x5AU, 256U);
+    QVERIFY(cachedSource.isValid());
+    QCOMPARE(rig.hostSession().offerFrame(cachedSource, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
+
+    GraphicsFrame tooLong;
+    {
+        GraphicsFrameBuilder builder(rig.hostProducer.context());
+        auto region = builder.reserve<std::uint8_t>(256U, 64U);
+        QVERIFY(region.hasValue());
+        std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x66U});
+        builder.addImage(std::string(GraphicsFrameWire::kMaxStringBytes + 1U, 'x'),
+                         monoImageOf(builder.seal(std::move(region).value())));
+        auto built = std::move(builder).publish();
+        QVERIFY(built.hasValue());
+        tooLong = std::move(built).value();
+    }
+    QVERIFY(tooLong.isValid());
+
+    const GraphicsOfferResult singleRes = rig.hostSession().offerFrame(tooLong, {}, rig.materializer.get());
+    QCOMPARE(singleRes.status, GraphicsOfferStatus::InvalidFrame);
+    QCOMPARE(singleRes.offerId, GraphicsOfferId{0U});
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
+
+    const GraphicsFrame batch[] = {cachedSource, tooLong};
+    const GraphicsOfferResult batchRes = rig.hostSession().offerFrames(
+        Span<const GraphicsFrame>(batch, 2U), Span<const std::uint8_t>(), rig.materializer.get());
+    QCOMPARE(batchRes.status, GraphicsOfferStatus::InvalidFrame);
+    QCOMPARE(batchRes.offerId, GraphicsOfferId{0U});
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
+    QCOMPARE(rig.hostSession().liveOffers(), std::size_t{1U});
+    QCOMPARE(rig.readerObserver.frameCount(), std::size_t{1U});
+
+    rig.readerObserver.retained.clear();
+    QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 1U; }));
+    tooLong = {};
+    cachedSource = {};
+    QCOMPARE(rig.materializer->trim(), std::size_t{1U});
+    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{0U});
+    QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{0U});
+}
+
+void GraphicsFramePlaneTests::foreignSessionWriterBackingIsRefusedEvenWithMatchingPublishedLeaseId()
+{
+    TxnRig rigA(1U);
+    TxnRig rigB(1U);
+    QVERIFY(rigA.host != nullptr && rigB.host != nullptr);
+    QVERIFY(rigA.connect() && rigB.connect());
+
+    const GraphicsFrame frameA = makeFilledImageFrame(*rigA.session().context(), 0x11U, 256U);
+    QVERIFY(frameA.isValid());
+    QCOMPARE(rigA.session().publish(frameA), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rigA.hostObserver.frameCount() == 1U; }));
+
+    const GraphicsFrame frameB = makeFilledImageFrame(*rigB.session().context(), 0x22U, 256U);
+    QVERIFY(frameB.isValid());
+    QCOMPARE(publishTxn(rigA.session(), {&frameB}), GraphicsPublishResult::NotShareable);
+
+    QCOMPARE(rigB.session().publish(frameB), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rigB.hostObserver.frameCount() == 1U; }));
+    QCOMPARE(publishTxn(rigA.session(), {&frameB}), GraphicsPublishResult::NotShareable);
+    QCOMPARE(rigA.hostObserver.frameCount(), std::size_t{1U});
+    QCOMPARE(rigA.session().stats().transactionsSent, std::uint64_t{0U});
+}
+
+void GraphicsFramePlaneTests::frameSourceContextEnforcesBorrowAuthorityAndRejectsExternalAdmission()
+{
+    TxnRig rig(2U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+
+    GraphicsFrame source;
+    GraphicsFrame received;
+    QVERIFY(rig.offerHeapFrame(&source, 256U, 0x71U, &received));
+
+    auto scopedLocal = rig.session().frameSource().beginFrame(256U);
+    QVERIFY(scopedLocal.hasValue());
+    GraphicsFrameContext localImportCtx = std::move(scopedLocal).value();
+    const GraphicsFrame localFrame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x55U, 256U);
+    QVERIFY(localFrame.isValid());
+
+    GraphicsImportReport localReport;
+    auto importedLocal = importGraphicsFrame(localImportCtx, localFrame, {}, &localReport);
+    QVERIFY(importedLocal.hasValue());
+    QCOMPARE(localReport.sameFrame, false);
+    QCOMPARE(localReport.materializedBackings, std::size_t{1U});
+    QCOMPARE(localReport.materializedFor(GraphicsMaterializeReason::NotShareable), std::size_t{1U});
+    QCOMPARE(importedLocal.value().images()[0].payload.pixels[0], std::uint8_t{0x55U});
+    QCOMPARE(importedLocal.value().images()[0].payload.pixels[255], std::uint8_t{0x55U});
+
+    auto scopedRef = rig.session().frameSource().beginFrame(256U);
+    QVERIFY(scopedRef.hasValue());
+    GraphicsFrameContext refCtx = std::move(scopedRef).value();
+    GraphicsImportReport refReport;
+    auto importedRef = importGraphicsFrame(refCtx, received, {}, &refReport);
+    QVERIFY(importedRef.hasValue());
+    QCOMPARE(refReport.sameFrame, true);
+    QCOMPARE(refReport.materializedBackings, std::size_t{0U});
+
+    GraphicsFrameBuilder builder(refCtx);
+    auto adopted = builder.adopt(std::vector<std::uint8_t>(16U, 0x33U));
+    QVERIFY(!adopted.hasValue());
+    QCOMPARE(adopted.error(), GraphicsFrameError::InvalidInput);
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)
