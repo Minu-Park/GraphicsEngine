@@ -3394,7 +3394,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
         {},
         GraphicsSharedAllocation::FinalReleaseAction{
             m_impl, allocationId, expectedGeneration, &Impl::releaseLocalViewPinThunk},
-        0U,
+        graphics_backend_detail::SharedArenaAccess::domainIdOf(lockedArena),
         provenance);
     if (!viewRes)
     {

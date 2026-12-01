@@ -510,6 +510,12 @@ public:
     [[nodiscard]] GraphicsBrokerResult<void> rollbackUnsentShare(
         const GraphicsReaderLease& lease);
 
+    /**
+     * Creates a host-local read-only allocation view of a Published/Shared backing pinned at @p expectedGeneration.
+     * The returned view carries the owning engine's admission domain ID so Managed GraphicsViewer instances and
+     * same-engine GraphicsProducer::importFrame() calls recognize it as already admitted without copying, while
+     * foreign engines treat it as foreign-domain storage.
+     */
     [[nodiscard]] GraphicsBrokerResult<GraphicsAllocationRef> createLocalReaderView(
         GraphicsAllocationId allocationId,
         std::uint32_t expectedGeneration);

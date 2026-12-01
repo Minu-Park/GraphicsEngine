@@ -146,6 +146,7 @@ private slots:
     void exactGrantIsChargedOutsideAnyClassRefusedOverBudgetAndRegrantedWhenIdle();
     void localViewIdentityIsRecognizedOnlyByTheBrokerThatCreatedIt();
     void readerOnlyDeathRestoresShareableStateWhenLiveHoldersRemain();
+    void localReaderViewCarriesEngineDomainAndImportsWithoutCopy();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -2663,6 +2664,58 @@ void GraphicsEngineSharedBrokerTests::readerOnlyDeathRestoresShareableStateWhenL
     QVERIFY(broker.declareEpochDead(kReaderPeer1, readerEpoch3, reader3DeadProof).hasValue());
     QCOMPARE(broker.backingState(grant2.allocationId).error(), GraphicsLeaseError::UnknownBacking);
     QCOMPARE(engine.stats().idleBytes, std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::localReaderViewCarriesEngineDomainAndImportsWithoutCopy()
+{
+    GraphicsEngine engine({4096U});
+    auto host = engine.registerProducer({"local-view-domain-host", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    const GraphicsConnectionEpoch epoch = 9801U;
+    QVERIFY(broker.registerPeer(kWriterPeer, epoch, host, {}).hasValue());
+
+    const GraphicsWriterGrant grant = broker.grantWriterExact(kWriterPeer, epoch, 256U, 64U).value();
+    {
+        auto writable = broker.writableView(grant.leaseId, grant.generation, kWriterPeer, epoch).value();
+        std::memset(writable.data, 0x3C, writable.size);
+    }
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
+
+    auto view = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+    QVERIFY(view.get() != nullptr);
+    QVERIFY(view->domainId() != 0U);
+    QCOMPARE(view->domainId(), host.context().domainId());
+
+    auto imported = GraphicsSharedAllocation::importReadOnlyBytes(view, 0U, 256U, 64U);
+    QVERIFY(imported.hasValue());
+    GraphicsFrameBuilder fb(host.context());
+    fb.addImage("local-view", makeMonoImageFromSpan(std::move(imported).value(), 256, 1));
+    auto published = std::move(fb).publish();
+    QVERIFY(published.hasValue());
+
+    GraphicsImportReport sameReport{};
+    auto same = host.importFrame(published.value(), {}, &sameReport);
+    QVERIFY(same.hasValue());
+    QCOMPARE(sameReport.sameFrame, true);
+    QCOMPARE(sameReport.reboundBackings, std::size_t{0U});
+    QCOMPARE(sameReport.materializedBackings, std::size_t{0U});
+    QCOMPARE(sameReport.copyBytes, std::size_t{0U});
+
+    GraphicsEngine otherEngine({4096U});
+    auto otherProducer = otherEngine.registerProducer({"foreign-domain-consumer", 0U, 4096U}).value();
+    GraphicsImportReport foreignReport{};
+    auto foreign = otherProducer.importFrame(published.value(), {}, &foreignReport);
+    QVERIFY(foreign.hasValue());
+    QCOMPARE(foreignReport.sameFrame, false);
+    QCOMPARE(foreignReport.materializedFor(GraphicsMaterializeReason::ForeignDomain), std::size_t{1U});
+    QCOMPARE(foreign.value().images()[0].payload.pixels.allocation()->domainId(), otherProducer.context().domainId());
+
+    QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, epoch).hasValue());
+    same = {};
+    published = {};
+    view = {};
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
+    QCOMPARE(foreign.value().images()[0].payload.pixels.data()[0], std::uint8_t{0x3C});
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)
