@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update `StatisticsTableWidget` to polish `AnalysisStatisticsTable` before measuring column widths and consult `sizeHintForIndex()` during Live grow-only width updates across sample-count, statistics, and time columns so emphasized or delegate-padded values do not elide when values widen without a structure change.
+
 - Bind `GraphicsSharedBroker::createLocalReaderView()` views with the owning `GraphicsEngine` admission domain ID so Managed `GraphicsViewer` instances and same-engine `GraphicsProducer::importFrame()` calls recognize host frame-plane local reader views as admitted without copying while foreign engines treat them as foreign-domain storage.
 - Fix reader-only dead-epoch recovery and POSIX static teardown ordering (S4a-4 follow-up): restore `Published` or `Shared` state cleanly when a reader-only quarantine clears with live local or writer holders remaining so retained backings stay shareable to recovery peers instead of staying poisoned as `Retiring`, and keep `IpcChannel` host-child fd registry synchronization immortal across POSIX `__cxa_finalize` teardown.
 - Harden S4a frame-plane sessions and offer materialization (S4a-4): enforce unique per-session domain IDs and release-owner verification on reader/writer backings, refuse foreign-broker materializers without touching either broker, roll back provisional offer materializations on encode/enqueue failure, re-check session end under `offerLock`/`materializeLock` before materializing on concurrent kill, and enforce `GraphicsBorrowAuthority` while refusing external admission on `GraphicsFramePlanePeerSession::frameSource()`.

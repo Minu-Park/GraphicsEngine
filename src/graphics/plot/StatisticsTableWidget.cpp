@@ -425,6 +425,12 @@ void StatisticsTableWidget::rebuildDisplayedData()
 
     auto* const header = m_table->horizontalHeader();
     header->setStretchLastSection(false);
+    if (desiredRows > 0)
+    {
+        // Polish the table before measuring columns so any installed theme or
+        // item delegate contributes its real padding and emphasis metrics.
+        m_table->ensurePolished();
+    }
     if (!m_liveControlsVisible || structureChanged) m_table->resizeColumnsToContents();
     if (m_liveControlsVisible)
     {
@@ -433,14 +439,14 @@ void StatisticsTableWidget::rebuildDisplayedData()
         const int liveRowHeight = std::max({22, m_defaultRowHeight, checkboxHeight});
         m_table->verticalHeader()->setDefaultSectionSize(liveRowHeight);
 
-        // Keep statistics and time columns readable as a Live source moves from short
-        // values (for example 40) to wider values (198.03571). Grow only when
-        // the current header or displayed cells need more room; resizing all
+        // Keep sample-count, statistics, and time columns readable as a Live source moves
+        // from short values (for example 40) to wider values (198.03571). Grow only when
+        // the current header, delegate hint, or displayed cells need more room; resizing all
         // columns to contents on every frame would add layout churn and make
         // the table jump while values change.
         const QFontMetrics headerMetrics(header->font());
         const QFontMetrics cellMetrics(m_table->font());
-        for (int column = columnOffset + 4; column <= columnOffset + 8; ++column)
+        for (int column = columnOffset + 3; column <= columnOffset + 8; ++column)
         {
             header->setSectionResizeMode(column, QHeaderView::Interactive);
             const QString headerText = m_table->horizontalHeaderItem(column) != nullptr
@@ -451,9 +457,12 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 const QTableWidgetItem* const item = m_table->item(currentRow, column);
                 if (item != nullptr)
                 {
+                    const QModelIndex modelIndex = m_table->model()->index(currentRow, column);
+                    const int delegateWidth = m_table->sizeHintForIndex(modelIndex).width()
+                        + (m_table->showGrid() ? 1 : 0);
                     requiredWidth = std::max(
                         requiredWidth,
-                        cellMetrics.horizontalAdvance(item->text()) + 20);
+                        std::max(cellMetrics.horizontalAdvance(item->text()) + 20, delegateWidth));
                 }
             }
             if (m_table->columnWidth(column) < requiredWidth)

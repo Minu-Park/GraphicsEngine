@@ -10,14 +10,17 @@
 #include <QContextMenuEvent>
 #include <QCheckBox>
 #include <QDateTime>
+#include <QFontMetricsF>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLayout>
 #include <QMenu>
 #include <QSignalSpy>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTimer>
+#include <QtMath>
 #include <QWidget>
 #include <QtTest/QtTest>
 
@@ -988,6 +991,122 @@ private slots:
         manager.setVisibilitySuppressed(false);
         QVERIFY(!manager.widget()->isHidden());
         QVERIFY(manager.widget()->isVisible());
+    }
+
+    void liveStatisticsColumnsFollowDelegateSizeHintWhenValuesWiden()
+    {
+        class EmphasisHintDelegate final : public QStyledItemDelegate
+        {
+        public:
+            using QStyledItemDelegate::QStyledItemDelegate;
+
+            QSize sizeHint(const QStyleOptionViewItem& option,
+                           const QModelIndex& index) const override
+            {
+                QSize hint = QStyledItemDelegate::sizeHint(option, index);
+                QStyleOptionViewItem copy(option);
+                initStyleOption(&copy, index);
+                if (!copy.text.isEmpty())
+                {
+                    QFont bold(copy.font);
+                    bold.setWeight(QFont::Bold);
+                    const int needed = qCeil(QFontMetricsF(bold).horizontalAdvance(copy.text)) + 28;
+                    if (hint.width() < needed)
+                    {
+                        hint.setWidth(needed);
+                    }
+                }
+                return hint;
+            }
+        };
+
+        StatisticsTableWidget widget;
+        widget.resize(900, 240);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+        auto* const table = widget.findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        table->setItemDelegate(new EmphasisHintDelegate(table));
+
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
+        data.region.id = 1;
+        data.region.sourceId = QStringLiteral("src");
+        AnalysisStatistics stats{QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5};
+        stats.total = 3;
+        data.statistics.push_back(stats);
+        data.resultTime = QDateTime(QDate(2026, 12, 2), QTime(12, 0, 0, 0));
+
+        widget.setLiveControlsVisible(true);
+        widget.setEntries({data}, data.region.key());
+        table->setCurrentCell(0, 1);
+        table->selectRow(0);
+        QCoreApplication::processEvents();
+
+        // Update the existing row in place (structure unchanged) with wider values.
+        data.statistics[0].count = 12582912;
+        data.statistics[0].total = 12582912;
+        data.statistics[0].minimum = -0.12345678;
+        data.statistics[0].maximum = 198.03571;
+        data.statistics[0].mean = 12345.678;
+        data.statistics[0].stddev = 0.50000012;
+        data.resultTime = QDateTime(QDate(2026, 12, 2), QTime(15, 49, 51, 123));
+        widget.setEntries({data}, data.region.key());
+        QCoreApplication::processEvents();
+
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->currentRow(), 0);
+        QVERIFY(table->selectionModel()->isRowSelected(0, QModelIndex()));
+
+        const auto columnFor = [table](const QString& name)
+        {
+            for (int column = 0; column < table->columnCount(); ++column)
+            {
+                const QTableWidgetItem* const header = table->horizontalHeaderItem(column);
+                if (header != nullptr && header->text() == name) return column;
+            }
+            return -1;
+        };
+        const QVector<QString> trackedHeaders = {
+            QStringLiteral("Valid / Total samples"),
+            QStringLiteral("Min"),
+            QStringLiteral("Max"),
+            QStringLiteral("Mean"),
+            QStringLiteral("StdDev (population)"),
+            QStringLiteral("Time")
+        };
+        QVector<int> widenedWidths;
+        widenedWidths.reserve(trackedHeaders.size());
+        for (const QString& headerName : trackedHeaders)
+        {
+            const int column = columnFor(headerName);
+            QVERIFY2(column >= 0, qPrintable(headerName));
+            const int hintWidth = table->sizeHintForIndex(table->model()->index(0, column)).width();
+            QVERIFY(hintWidth > 0);
+            QVERIFY2(table->columnWidth(column) >= hintWidth,
+                     qPrintable(QStringLiteral("%1 width %2 < delegate hint %3")
+                                    .arg(headerName)
+                                    .arg(table->columnWidth(column))
+                                    .arg(hintWidth)));
+            widenedWidths.push_back(table->columnWidth(column));
+        }
+
+        // Subsequent shorter values in Live mode must keep the widened column widths.
+        data.statistics[0].count = 3;
+        data.statistics[0].total = 3;
+        data.statistics[0].minimum = 1.0;
+        data.statistics[0].maximum = 2.0;
+        data.statistics[0].mean = 1.5;
+        data.statistics[0].stddev = 0.5;
+        widget.setEntries({data}, data.region.key());
+        QCoreApplication::processEvents();
+        for (int index = 0; index < trackedHeaders.size(); ++index)
+        {
+            const int column = columnFor(trackedHeaders[index]);
+            QVERIFY2(table->columnWidth(column) >= widenedWidths[index],
+                     qPrintable(trackedHeaders[index]));
+        }
     }
 
 };
