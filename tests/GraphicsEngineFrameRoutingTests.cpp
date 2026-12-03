@@ -5833,23 +5833,38 @@ void GraphicsEngineFrameRoutingTests::emitsDisplayModeChangesForSourceSelection(
 void GraphicsEngineFrameRoutingTests::staticHoverKeepsPresentationStable_data()
 {
     QTest::addColumn<QSize>("imageSize");
-    QTest::newRow("image") << QSize(64, 48);
-    QTest::newRow("range") << QSize();
-    QTest::newRow("high resolution image") << QSize(8192, 4096);
+    QTest::addColumn<bool>("bayer");
+    QTest::newRow("image") << QSize(64, 48) << false;
+    QTest::newRow("Bayer") << QSize(2560, 1600) << true;
+    QTest::newRow("range") << QSize() << false;
+    QTest::newRow("high resolution image") << QSize(8192, 4096) << false;
 }
 
 void GraphicsEngineFrameRoutingTests::staticHoverKeepsPresentationStable()
 {
     QFETCH(QSize, imageSize);
+    QFETCH(bool, bayer);
     const bool range = !imageSize.isValid();
     GraphicsViewer engine(GraphicsFrameContext::local());
-    engine.resize(1100, 500);
+    engine.resize(1450, 500);
     engine.show();
     if (range)
     {
-        engine.setFrame(rangeFrameWith(makeRange()));
+        auto physical = makeRangeGrid(2, 2, -1.2345678e+30F);
+        physical.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        physical.xScale = 0.12345678;
+        physical.yScale = 0.98765432;
+        engine.setFrame(rangeFrameWith(physical));
         engine.setDisplayMode(GraphicsDisplayMode::Range2D);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    }
+    else if (bayer)
+    {
+        engine.setFrame(singleImageFrame("hover", makeBayerRg8(imageSize.width(), imageSize.height())));
+        QVERIFY(engine.set2DZoom(25.0));
+        auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary);
+        QTRY_COMPARE(summary->property("performancePath").toString(), QStringLiteral("native-tile"));
     }
     else
     {
@@ -5880,6 +5895,13 @@ void GraphicsEngineFrameRoutingTests::staticHoverKeepsPresentationStable()
     moveTo(first);
     QTRY_VERIFY(!pointer->toolTip().isEmpty());
     const QString firstReadout = pointer->toolTip();
+    if (bayer)
+        QVERIFY(firstReadout.contains(QStringLiteral("| Raw ")) && firstReadout.contains(QStringLiteral("| RGB ")));
+    if (range)
+        QVERIFY(firstReadout.contains(QStringLiteral(" mm")) && firstReadout.contains(QStringLiteral("e+30")));
+    QTRY_VERIFY(pointer->isVisible());
+    QTRY_COMPARE(pointer->fontMetrics().elidedText(firstReadout, Qt::ElideRight,
+                                                    pointer->contentsRect().width()), firstReadout);
     const auto revision = engine.activeSourceSnapshot()->revision;
     const auto stats = engine.presentationStats();
     const QRect viewGeometry = view->geometry();

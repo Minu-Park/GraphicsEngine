@@ -272,25 +272,11 @@ private slots:
         QVERIFY(label != nullptr && pointer != nullptr && fps != nullptr && zoom != nullptr
                 && mode != nullptr && view != nullptr);
 
-        // A fixed pixel width cannot express this pressure for every installed
-        // font, so derive it from real size hints: the bar keeps the summary,
-        // both live controls, and exactly the pointer chip's natural width.
-        // The fps and zoom chips keep the row over budget, so the sacrifice
-        // order must drop the pointer first and stop before the controls.
+        // Give the higher-priority chips room and leave no slot for coordinates.
         const int barChrome = chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width();
-        const int keptWidth = label->sizeHint().width()
-                            + mode->sizeHint().width()
-                            + view->sizeHint().width();
-        const int pointerWidth = pointer->sizeHint().width();
-        // The drop loop may fall back to the summary-plus-controls total, which
-        // this derived width retains only when the pointer hint itself covers
-        // the row's fixed overhead.
-        QVERIFY2(pointerWidth > kRetainedStatusOverheadPx,
-                 qPrintable(QStringLiteral("the fixture pointer chip is only %1 px; the derived pressure width needs it to exceed the %2 px retained overhead")
-                                .arg(pointerWidth).arg(kRetainedStatusOverheadPx)));
-        QVERIFY2(fps->sizeHint().width() + zoom->sizeHint().width() > 0,
-                 "the fps and zoom chips keep the derived bar width over budget");
-        chrome.statusBar()->setFixedWidth(keptWidth + pointerWidth + barChrome);
+        const int keptWidth = label->sizeHint().width() + mode->sizeHint().width()
+            + view->sizeHint().width() + fps->sizeHint().width() + zoom->sizeHint().width();
+        chrome.statusBar()->setFixedWidth(keptWidth + kRetainedStatusOverheadPx + 2 * 8 + barChrome);
         QApplication::processEvents();
 
         QVERIFY2(!pointer->isVisible(), "the coordinate readout is dropped before the live controls");
@@ -471,33 +457,65 @@ private slots:
         QVERIFY(pointer->toolTip().isEmpty());
     }
 
-    void wideBarDisplaysCompleteSamplerReadouts_data()
+    void mediumBarKeepsPointerReadout_data()
     {
         QTest::addColumn<int>("mode");
-        QTest::addColumn<QString>("text");
-        QTest::newRow("Bayer") << int(GraphicsDisplayMode::Image2D)
-            << QStringLiteral("X2047 Y1535 | Raw G 4095 | RGB 255 255 255");
-        QTest::newRow("physical range") << int(GraphicsDisplayMode::Range2D)
+        QTest::addColumn<QString>("ordinary");
+        QTest::addColumn<QString>("longReadout");
+        QTest::newRow("range") << int(GraphicsDisplayMode::Range2D)
+            << QStringLiteral("X12.345 mm Y-3.456 mm | Range 123.456 mm")
             << QStringLiteral("X-1.2345678e+38 mm Y-9.8765432e-38 mm | Range -1.2345678e+38 mm");
-        QTest::newRow("point cloud") << int(GraphicsDisplayMode::PointCloud3D)
-            << QStringLiteral("Point 123456789  X -123456.789  Y -234567.890  Z -345678.901  RGB [255, 255, 255]");
+        QTest::newRow("point-cloud") << int(GraphicsDisplayMode::PointCloud3D)
+            << QStringLiteral("Point 123456  X 12.345  Y -3.456  Z 123.456  S 0.512")
+            << QStringLiteral("Point 123456789012  X -123456.789  Y -234567.890  Z -345678.901  RGB [255, 255, 255]");
     }
 
-    void wideBarDisplaysCompleteSamplerReadouts()
+    void mediumBarKeepsPointerReadout()
     {
         QFETCH(int, mode);
-        QFETCH(QString, text);
+        QFETCH(QString, ordinary);
+        QFETCH(QString, longReadout);
         QMainWindow window;
         GraphicsEngineChrome chrome(&window);
         window.setStatusBar(chrome.statusBar());
-        chrome.statusBar()->setFixedWidth(1600);
-        window.show();
+        chrome.updateModeAvailability(true, true, false, true);
         chrome.syncCheckedMode(static_cast<GraphicsDisplayMode>(mode));
-        chrome.setPointerStatusText(text);
+        chrome.setStatusTexts(QStringLiteral("Point Cloud"), QStringLiteral("Range"),
+                              kSummary, ordinary, QStringLiteral("100%"), QStringLiteral("60 fps"));
+        window.resize(1000, 300);
+        window.show();
+
         auto* pointer = statusWidget(chrome, "EngineStatusPointer");
-        QVERIFY(pointer);
+        auto* summary = summaryLabel(chrome);
+        QVERIFY(pointer && summary);
+        QTest::qWait(30);
+        int occupied = chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width() + 12;
+        for (const char* name : {"EngineStatusSummary", "EngineStatusModeButton", "EngineStatusViewButton",
+                                 "EngineStatusZoom", "EngineStatusFps"})
+            occupied += statusWidget(chrome, name)->sizeHint().width() + 8;
+        const int padding = pointer->width() - pointer->contentsRect().width();
+        // Provide enough room for normal telemetry, while the wide sample needs elision.
+        chrome.statusBar()->setFixedWidth(occupied + 16 + padding + pointer->fontMetrics().horizontalAdvance(ordinary));
         QTRY_VERIFY(pointer->isVisible());
-        QTRY_COMPARE(pointer->fontMetrics().elidedText(text, Qt::ElideRight, pointer->contentsRect().width()), text);
+        QTRY_COMPARE(pointer->fontMetrics().elidedText(ordinary, Qt::ElideRight, pointer->contentsRect().width()),
+                     ordinary);
+        // Drain the resize-triggered layout before observing the sample update.
+        QTest::qWait(30);
+        QVERIFY(!coveredBy(summary, pointer));
+        const QRect before = pointer->geometry();
+        StatusEvents events;
+        chrome.statusBar()->installEventFilter(&events);
+        chrome.setPointerStatusText(longReadout);
+        QApplication::processEvents();
+        QCOMPARE(pointer->geometry(), before);
+        QCOMPARE(events.layouts, 0);
+        const QString displayed = pointer->fontMetrics().elidedText(longReadout, Qt::ElideRight,
+                                                                    pointer->contentsRect().width());
+        QVERIFY(displayed.endsWith(QChar(0x2026)));
+        QVERIFY(displayed.startsWith(longReadout.section(QLatin1Char(' '), 0, 0)));
+        chrome.statusBar()->setFixedWidth(1600);
+        QTRY_COMPARE(pointer->fontMetrics().elidedText(longReadout, Qt::ElideRight,
+                                                        pointer->contentsRect().width()), longReadout);
     }
 
     void shorterSummaryReleasesItsReservation()

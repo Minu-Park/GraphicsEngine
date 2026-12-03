@@ -142,6 +142,16 @@ public:
         updateGeometry();
     }
 
+    int minimumReadoutWidth() const
+    {
+        const bool pointReadout = m_mode == GraphicsDisplayMode::Surface3D
+            || m_mode == GraphicsDisplayMode::PointCloud3D;
+        const char* sample = pointReadout ? "Point 888888  X -88.888…" : "X8888 Y8888…";
+        const QMargins padding = contentsMargins();
+        return fontMetrics().horizontalAdvance(QCoreApplication::translate("GraphicsEngineChrome", sample))
+            + padding.left() + padding.right();
+    }
+
     QSize sizeHint() const override
     {
         // Measure the longest standard fields together, including Bayer's raw
@@ -753,7 +763,6 @@ void GraphicsEngineChrome::updateStatusVisibility()
             candidates.append({widget, width});
         }
     };
-    appendSlot(m_statusPointerLabel, m_statusPointerLabel->toolTip());
     appendSlot(m_statusFpsLabel, m_statusFpsText);
     appendSlot(m_statusZoomLabel, m_statusZoomText);
     appendSlot(modeWidget, m_statusModeText);
@@ -774,6 +783,17 @@ void GraphicsEngineChrome::updateStatusVisibility()
     }
 
     const int availableWidth = m_statusBar->contentsRect().width();
+    // Use the space left by higher-priority chips. This capacity depends on
+    // the row and its metrics, so successive samples never change the budget.
+    const int pointerWidth = std::min(m_statusPointerLabel->sizeHint().width(),
+                                      availableWidth - requiredWidth - kStatusWidgetGapPx);
+    const bool showPointer = !m_statusPointerLabel->toolTip().isEmpty()
+        && pointerWidth >= m_statusPointerLabel->minimumReadoutWidth();
+    if (showPointer && m_statusPointerLabel->maximumWidth() != pointerWidth)
+        m_statusPointerLabel->setMaximumWidth(pointerWidth);
+    if (showPointer == m_statusPointerLabel->isHidden())
+        m_statusPointerLabel->setVisible(showPointer);
+
     while (requiredWidth > availableWidth && !candidates.isEmpty())
     {
         // Candidates are ordered by sacrifice priority: telemetry first, the
@@ -795,7 +815,6 @@ void GraphicsEngineChrome::updateStatusVisibility()
     };
     apply(m_statusModeLabel);
     apply(m_statusModeButton);
-    apply(m_statusPointerLabel);
     apply(m_statusFpsLabel);
     apply(m_statusZoomLabel);
     apply(m_statusViewButton);
