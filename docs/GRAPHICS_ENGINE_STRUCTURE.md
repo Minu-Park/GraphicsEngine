@@ -330,7 +330,9 @@ measured machines, so 8-bit Bayer uses full frames up to about 3.9 MP when the
 visible tile is large enough. Packed Mono12 full-frame conversion exceeds the
 GUI budget wherever it would win, so Mono12 uses tiles. Deep zoom and channel
 subsets use tiles. Other converted formats have no measured profile and use
-native tiles.
+native tiles. A full-frame packed Mono conversion decodes whole little-endian
+pixel groups into a pooled Grayscale16 raster, mirroring how the 8-bit Bayer
+fast path reuses its RGB888 output.
 
 The backend evaluates new source dimensions before installation and revisits
 the route on zoom, settled viewport resize, and color changes. A full-frame

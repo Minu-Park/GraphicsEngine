@@ -53,24 +53,32 @@ namespace
     return static_cast<uchar>(value >> (bitCount - 8));
 }
 
-using BayerOutputKey = std::tuple<int, int, int>;
+using ConversionOutputKey = std::tuple<int, int, int>;
 
-struct BayerOutputLease
+/** Output container with its own buffer pool, so conversions never evict each other. */
+enum class ConversionOutputFormat : std::uint8_t
 {
-    BayerOutputKey key;
+    Rgb888,
+    Grayscale16
+};
+
+struct ConversionOutputLease
+{
+    class ConversionOutputPool* pool;
+    ConversionOutputKey key;
     std::vector<uchar> bytes;
 };
 
-class BayerOutputPool
+class ConversionOutputPool
 {
 public:
-    BayerOutputPool()
+    ConversionOutputPool()
     {
         _free.reserve(kMaximumFreeBuffers);
     }
 
     [[nodiscard]] std::vector<uchar> take(
-        const BayerOutputKey key, const std::size_t bytes) noexcept
+        const ConversionOutputKey key, const std::size_t bytes) noexcept
     {
         try
         {
@@ -98,7 +106,7 @@ public:
         }
     }
 
-    void release(const BayerOutputKey key, std::vector<uchar>&& bytes) noexcept
+    void release(const ConversionOutputKey key, std::vector<uchar>&& bytes) noexcept
     {
         try
         {
@@ -122,52 +130,62 @@ private:
     static constexpr std::size_t kMaximumFreeBuffers = 2U;
     static constexpr std::size_t kMaximumFreeBytes = 384U * 1024U * 1024U;
     std::mutex _mutex;
-    std::optional<BayerOutputKey> _key;
+    std::optional<ConversionOutputKey> _key;
     std::vector<std::vector<uchar>> _free;
     std::size_t _freeBytes = 0;
 };
 
-[[nodiscard]] BayerOutputPool* bayerOutputPool() noexcept
+/**
+ * One static pool per output container, allocated once and never deleted: a
+ * QImage cleanup can run during static teardown, after any owner is gone.
+ */
+[[nodiscard]] ConversionOutputPool* conversionOutputPool(
+    const ConversionOutputFormat format) noexcept
 {
-    static auto* const pool = []() noexcept -> BayerOutputPool* {
+    static const auto pools = []() noexcept {
+        std::array<ConversionOutputPool*,
+                   static_cast<std::size_t>(ConversionOutputFormat::Grayscale16) + 1U>
+            result{};
         try
         {
-            return new (std::nothrow) BayerOutputPool;
+            for (auto*& pool : result)
+            {
+                pool = new (std::nothrow) ConversionOutputPool;
+            }
         }
         catch (...)
         {
-            return nullptr;
         }
+        return result;
     }();
-    return pool;
+    return pools[static_cast<std::size_t>(format)];
 }
 
-void releaseBayerOutput(void* const lease) noexcept
+void releaseConversionOutput(void* const lease) noexcept
 {
-    auto* const output = static_cast<BayerOutputLease*>(lease);
-    if (auto* const pool = bayerOutputPool())
+    auto* const output = static_cast<ConversionOutputLease*>(lease);
+    if (output->pool != nullptr)
     {
-        pool->release(output->key, std::move(output->bytes));
+        output->pool->release(output->key, std::move(output->bytes));
     }
     delete output;
 }
 
-[[nodiscard]] QImage makeBayerOutput(const int width, const int height)
+[[nodiscard]] QImage makePooledOutput(
+    const ConversionOutputFormat format,
+    const int width,
+    const int height,
+    const int stride,
+    const std::size_t bytes)
 {
-    const auto layout = NativeImageConversion::bayerOutputLayout(width, height);
-    if (!layout.has_value())
-    {
-        return {};
-    }
-    const int stride = layout->stride;
-    const BayerOutputKey key{width, height, stride};
-    auto* const pool = bayerOutputPool();
+    auto* const pool = conversionOutputPool(format);
     if (pool == nullptr)
     {
         return {};
     }
-    auto* const lease = new (std::nothrow) BayerOutputLease{
-        key, pool->take(key, layout->bytes)};
+    const ConversionOutputKey key{width, height, stride};
+    auto* const lease = new (std::nothrow) ConversionOutputLease{
+        pool, key, pool->take(key, bytes)};
     if (lease == nullptr)
     {
         return {};
@@ -177,14 +195,69 @@ void releaseBayerOutput(void* const lease) noexcept
         delete lease;
         return {};
     }
-    QImage output(lease->bytes.data(), width, height, stride, QImage::Format_RGB888,
-                  releaseBayerOutput, lease);
+    QImage output(
+        lease->bytes.data(), width, height, stride,
+        format == ConversionOutputFormat::Rgb888 ? QImage::Format_RGB888
+                                                 : QImage::Format_Grayscale16,
+        releaseConversionOutput, lease);
     if (output.isNull())
     {
-        releaseBayerOutput(lease);
+        releaseConversionOutput(lease);
         return {};
     }
     return output;
+}
+
+[[nodiscard]] QImage makeBayerOutput(const int width, const int height)
+{
+    const auto layout = NativeImageConversion::bayerOutputLayout(width, height);
+    if (!layout.has_value())
+    {
+        return {};
+    }
+    return makePooledOutput(ConversionOutputFormat::Rgb888, width, height,
+                            layout->stride, layout->bytes);
+}
+
+/** @brief Checked Grayscale16 output layout with Qt's 4-byte row alignment. */
+struct MonoOutputLayout
+{
+    int stride = 0;
+    std::size_t bytes = 0;
+};
+
+[[nodiscard]] std::optional<MonoOutputLayout> monoOutputLayout(
+    const int width, const int height) noexcept
+{
+    if (width <= 0 || height <= 0)
+    {
+        return std::nullopt;
+    }
+    const std::int64_t widthBytes = static_cast<std::int64_t>(width) * 2;
+    const std::int64_t alignedStride = (widthBytes + 3) & ~std::int64_t{3};
+    if (alignedStride > (std::numeric_limits<int>::max)())
+    {
+        return std::nullopt;
+    }
+    const int stride = static_cast<int>(alignedStride);
+    if (height > (std::numeric_limits<int>::max)() / stride)
+    {
+        return std::nullopt;
+    }
+    return MonoOutputLayout{stride,
+                            static_cast<std::size_t>(stride)
+                                * static_cast<std::size_t>(height)};
+}
+
+[[nodiscard]] QImage makeMonoOutput(const int width, const int height)
+{
+    const auto layout = monoOutputLayout(width, height);
+    if (!layout.has_value())
+    {
+        return {};
+    }
+    return makePooledOutput(ConversionOutputFormat::Grayscale16, width, height,
+                            layout->stride, layout->bytes);
 }
 
 }
@@ -352,6 +425,63 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
     return mask == 0U ? kRgbChannelMask : mask;
 }
 
+/**
+ * Unpacks one packed Mono row to 16-bit codes at 1:1.
+ *
+ * The bit order matches readPackedBits exactly: little-endian groups with
+ * component i starting at bit i * componentBits. A whole group (2 pixels per
+ * 3 bytes for 12-bit, 4 pixels per 5 or 7 bytes for 10- or 14-bit) reads only
+ * the bytes its final sample occupies, so it stays inside the row's
+ * width * componentBits bits even at the minimal stride. The last 1..3
+ * samples of the row fall back to readComponent.
+ */
+void unpackPackedMonoRow(
+    const std::uint8_t* const input,
+    quint16* const output,
+    const int width,
+    const int componentBits,
+    const GraphicsImageBitAlignment alignment)
+{
+    int x = 0;
+    if (componentBits == 12)
+    {
+        for (int group = 0; group < width / 2; ++group)
+        {
+            const auto* const bytes = input + static_cast<std::size_t>(group) * 3U;
+            const std::uint32_t middle = bytes[1];
+            output[x++] = static_cast<quint16>(
+                bytes[0] | ((middle & 0x0FU) << 8));
+            output[x++] = static_cast<quint16>(
+                (middle >> 4) | (static_cast<std::uint32_t>(bytes[2]) << 4));
+        }
+    }
+    else if (componentBits == 10 || componentBits == 14)
+    {
+        const int groupBytes = componentBits == 10 ? 5 : 7;
+        const std::uint64_t mask = (std::uint64_t{1U} << componentBits) - 1U;
+        for (int group = 0; group < width / 4; ++group)
+        {
+            const auto* const bytes =
+                input + static_cast<std::size_t>(group) * static_cast<std::size_t>(groupBytes);
+            std::uint64_t packed = 0U;
+            for (int byte = 0; byte < groupBytes; ++byte)
+            {
+                packed |= static_cast<std::uint64_t>(bytes[byte]) << (byte * 8);
+            }
+            for (int lane = 0; lane < 4; ++lane)
+            {
+                output[x++] = static_cast<quint16>(
+                    (packed >> (componentBits * lane)) & mask);
+            }
+        }
+    }
+    for (; x < width; ++x)
+    {
+        output[x] = static_cast<quint16>(
+            readComponent(input, x, componentBits, alignment, false));
+    }
+}
+
 [[nodiscard]] QImage convertPackedMonoImage(
     const GraphicsImage& frame,
     const int componentBits,
@@ -364,21 +494,40 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
     }
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    QImage converted(conversionSize, QImage::Format_Grayscale16);
+    const bool fullFrame = conversionSize == QSize(frame.width, frame.height);
+    QImage converted;
+    if (fullFrame)
+    {
+        // Lease pooled Grayscale16 rows so a live stream does not allocate
+        // and fault fresh pages for every frame.
+        converted = makeMonoOutput(frame.width, frame.height);
+    }
+    if (converted.isNull())
+    {
+        converted = QImage(conversionSize, QImage::Format_Grayscale16);
+    }
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
-        const int sourceY = sourceCoordinate(
-            y, conversionSize.height(), frame.height);
+        const int sourceY = fullFrame
+            ? y
+            : sourceCoordinate(y, conversionSize.height(), frame.height);
         const auto* input =
             frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
         auto* output = reinterpret_cast<quint16*>(converted.scanLine(y));
+        if (fullFrame && !wordAligned)
+        {
+            unpackPackedMonoRow(
+                input, output, frame.width, componentBits, frame.bitAlignment);
+            continue;
+        }
         for (int x = 0; x < conversionSize.width(); ++x)
         {
-            const int sourceX = sourceCoordinate(
-                x, conversionSize.width(), frame.width);
+            const int sourceX = fullFrame
+                ? x
+                : sourceCoordinate(x, conversionSize.width(), frame.width);
             output[x] = static_cast<quint16>(readComponent(
                 input,
                 sourceX,

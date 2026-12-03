@@ -6,6 +6,8 @@
 
 - Select between whole-image conversion and native tiles for 8-bit Bayer and packed Mono12 views on every platform with one fixed cost profile per format, a 1 ms GUI submit budget and a 24 MiB conversion-storage budget. The GUI submit terms take the larger fit of the measured Apple M5 Pro and Windows machines, so 8-bit Bayer uses whole-image conversion up to about 3.9 MP and packed Mono12 stays on tiles. The viewer keeps native sample readouts when it switches between whole-image conversion and tiles.
 
+- Speed up the whole-frame packed Mono conversion: 10-, 12- and 14-bit rows are decoded in whole little-endian pixel groups instead of the generic per-pixel bit loop, and the 16-bit gray output reuses pooled buffers like the 8-bit Bayer output, so a live Mono stream no longer pays a fresh allocation and page faults per frame. Output pixels are unchanged.
+
 - Display aligned, all-channel RGBA32 in manual zoom through a read-only view of the original pixels. Match the 2D performance indicator to the installed Fit or native tile raster.
 
 - Keep the status bar layout stable as pointer coordinates and sample values change. The readout keeps the full current sample in its tooltip and accessible name when the displayed text is shortened.

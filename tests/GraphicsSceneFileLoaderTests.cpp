@@ -776,6 +776,7 @@ private slots:
     void downsampledRangeCsvKeepsUniformGrid();
     void rejectsTruncatedGraphicsFrame();
     void bayerFullFrameFastPathMatchesReferencePixels();
+    void packedMonoFullFrameConversionMatchesReferencePixels();
     void managedContextLoadsAllSupportedFormatsAndReleasesAccounting();
     void normalImageDecodeAllocatesOnceInDestinationContext();
     void admissionFailuresPropagateTypedErrorsWithoutUnmanagedFallback();
@@ -2466,6 +2467,222 @@ void GraphicsSceneFileLoaderTests::bayerFullFrameFastPathMatchesReferencePixels(
     QCOMPARE(cxp->bytes, std::size_t{382339584});
     QVERIFY(!NativeImageConversion::bayerOutputLayout(
                  64, (std::numeric_limits<int>::max)()).has_value());
+}
+
+void GraphicsSceneFileLoaderTests::packedMonoFullFrameConversionMatchesReferencePixels()
+{
+    struct FormatBits
+    {
+        GraphicsImagePixelFormat format;
+        int bits;
+    };
+    const FormatBits formats[] = {
+        {GraphicsImagePixelFormat::Mono10Packed, 10},
+        {GraphicsImagePixelFormat::Mono12Packed, 12},
+        {GraphicsImagePixelFormat::Mono14Packed, 14},
+    };
+    const auto packedRowBytes = [](const int width, const int bits)
+    {
+        return (static_cast<std::size_t>(width) * static_cast<std::size_t>(bits) + 7U) / 8U;
+    };
+    const auto makeImage = [&](const GraphicsImagePixelFormat format, const int bits,
+                               const int width, const int height, const std::size_t stride,
+                               const GraphicsImageBitAlignment alignment, const int seed)
+    {
+        auto bytes = std::make_shared<std::vector<std::uint8_t>>(
+            stride * static_cast<std::size_t>(height));
+        std::uint32_t state = static_cast<std::uint32_t>(seed) * 2654435761U + 1U;
+        for (auto& byte : *bytes)
+        {
+            state = state * 1664525U + 1013904223U;
+            byte = static_cast<std::uint8_t>(state >> 16);
+        }
+        GraphicsFrameBuilder builder;
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(
+            bytes, bytes->data(), bytes->size(), GraphicsBorrow::Immutable).value();
+        image.width = width;
+        image.height = height;
+        image.stride = static_cast<int>(stride);
+        image.bitsPerPixel = bits;
+        image.pixelFormat = format;
+        image.bitAlignment = alignment;
+        image.frameSequence = 1;
+        return image;
+    };
+    const auto sourceCoordinate = [](const int coordinate, const int outputExtent,
+                                     const int sourceExtent)
+    {
+        return std::min(
+            sourceExtent - 1,
+            static_cast<int>(
+                static_cast<qint64>(coordinate) * sourceExtent / outputExtent));
+    };
+    // The reference decodes every sample with the generic reader, exactly the
+    // behaviour the fast path must reproduce bit for bit.
+    const auto referencePixels = [&](const GraphicsImage& image, const int bits,
+                                     const int outputWidth, const int outputHeight)
+    {
+        const bool wordAligned =
+            NativePixelDecoding::usesWordAlignedComponents(image, bits, 1);
+        QImage expected(outputWidth, outputHeight, QImage::Format_Grayscale16);
+        for (int y = 0; y < outputHeight; ++y)
+        {
+            const int sourceY = outputHeight == image.height
+                ? y
+                : sourceCoordinate(y, outputHeight, image.height);
+            const auto* row =
+                image.data() + static_cast<std::size_t>(sourceY) * image.stride;
+            auto* output = reinterpret_cast<quint16*>(expected.scanLine(y));
+            for (int x = 0; x < outputWidth; ++x)
+            {
+                const int sourceX = outputWidth == image.width
+                    ? x
+                    : sourceCoordinate(x, outputWidth, image.width);
+                output[x] = static_cast<quint16>(NativePixelDecoding::readComponent(
+                    row, sourceX, bits, image.bitAlignment, wordAligned));
+            }
+        }
+        return expected;
+    };
+    const auto comparePixels = [](const QImage& actual, const QImage& expected)
+    {
+        if (actual.size() != expected.size() || actual.format() != expected.format())
+        {
+            return false;
+        }
+        for (int y = 0; y < actual.height(); ++y)
+        {
+            const auto* actualRow = reinterpret_cast<const quint16*>(actual.constScanLine(y));
+            const auto* expectedRow = reinterpret_cast<const quint16*>(expected.constScanLine(y));
+            for (int x = 0; x < actual.width(); ++x)
+            {
+                if (actualRow[x] != expectedRow[x])
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    const auto convert = [](const GraphicsImage& image)
+    {
+        QImage buffer;
+        return NativeImageConversion::convertGraphicsImageToQImage(
+            image, buffer, QSize(), 0, NativeImageConversion::kAllRgbChannels);
+    };
+
+    const int packedWidths[] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 1023, 1025};
+    int seed = 1;
+    for (const auto& item : formats)
+    {
+        for (const int width : packedWidths)
+        {
+            for (const int height : {1, 2, 3})
+            {
+                const std::size_t minimalStride = packedRowBytes(width, item.bits);
+                for (const std::size_t stride : {minimalStride, minimalStride + 5U})
+                {
+                    const GraphicsImage image = makeImage(
+                        item.format, item.bits, width, height, stride,
+                        GraphicsImageBitAlignment::Packed, seed++);
+                    QVERIFY2(image.isValid(),
+                             qPrintable(QStringLiteral("packed width %1 stride %2")
+                                            .arg(width).arg(static_cast<qulonglong>(stride))));
+                    const QImage converted = convert(image);
+                    QVERIFY(!converted.isNull());
+                    QCOMPARE(converted.format(), QImage::Format_Grayscale16);
+                    QCOMPARE(converted.width(), width);
+                    QCOMPARE(converted.height(), height);
+                    QVERIFY2(comparePixels(converted, referencePixels(image, item.bits,
+                                                                      width, height)),
+                             qPrintable(QStringLiteral("packed %1 width %2 height %3 stride %4")
+                                            .arg(width).arg(height)
+                                            .arg(static_cast<qulonglong>(stride))));
+                }
+            }
+        }
+    }
+
+    const GraphicsImageBitAlignment wordAlignments[] = {
+        GraphicsImageBitAlignment::LeastSignificant,
+        GraphicsImageBitAlignment::MostSignificant};
+    for (const auto& item : formats)
+    {
+        for (const auto alignment : wordAlignments)
+        {
+            for (const int width : {1, 4, 5, 8, 16, 17})
+            {
+                for (const int height : {1, 2})
+                {
+                    const std::size_t wordStride = static_cast<std::size_t>(width) * 2U;
+                    for (const std::size_t stride : {wordStride, wordStride + 8U})
+                    {
+                        const GraphicsImage image = makeImage(
+                            item.format, item.bits, width, height, stride,
+                            alignment, seed++);
+                        QVERIFY2(image.isValid(),
+                                 qPrintable(QStringLiteral("word width %1 stride %2")
+                                                .arg(width).arg(static_cast<qulonglong>(stride))));
+                        const QImage converted = convert(image);
+                        QVERIFY(!converted.isNull());
+                        QVERIFY2(comparePixels(converted, referencePixels(image, item.bits,
+                                                                          width, height)),
+                                 qPrintable(QStringLiteral("word-aligned %1 width %2 height %3")
+                                                .arg(width).arg(height)));
+                    }
+                }
+            }
+        }
+    }
+
+    for (const auto& item : formats)
+    {
+        for (const auto& size : std::array<std::pair<int, int>, 2>{
+                 {{41, 17}, {1023, 300}}})
+        {
+            const GraphicsImage image = makeImage(
+                item.format, item.bits, size.first, 4,
+                packedRowBytes(size.first, item.bits),
+                GraphicsImageBitAlignment::Packed, seed++);
+            QImage buffer;
+            const QImage converted = NativeImageConversion::convertGraphicsImageToQImage(
+                image, buffer, QSize(size.second, 3), 0,
+                NativeImageConversion::kAllRgbChannels);
+            QVERIFY(!converted.isNull());
+            QVERIFY2(comparePixels(converted,
+                                   referencePixels(image, item.bits, size.second, 3)),
+                      qPrintable(QStringLiteral("sampled %1 from width %2")
+                                     .arg(item.bits).arg(size.first)));
+        }
+    }
+
+    // Pooled output retention: a QImage kept while later conversions of the
+    // same size run must keep its pixels, and a conversion after its bytes
+    // return to the pool must be rewritten whole.
+    const GraphicsImage keptSource = makeImage(
+        GraphicsImagePixelFormat::Mono12Packed, 12, 64, 64,
+        packedRowBytes(64, 12), GraphicsImageBitAlignment::Packed, 99);
+    const GraphicsImage nextSource = makeImage(
+        GraphicsImagePixelFormat::Mono12Packed, 12, 64, 64,
+        packedRowBytes(64, 12), GraphicsImageBitAlignment::Packed, 100);
+    {
+        const QImage kept = convert(keptSource);
+        const QImage keptCopy = kept.copy();
+        const QImage next = convert(nextSource);
+        QVERIFY(!kept.isNull());
+        QVERIFY(!next.isNull());
+        QVERIFY(comparePixels(kept, referencePixels(keptSource, 12, 64, 64)));
+        QVERIFY(!comparePixels(keptCopy, referencePixels(nextSource, 12, 64, 64)));
+        QVERIFY(comparePixels(kept, keptCopy));
+        QVERIFY(comparePixels(next, referencePixels(nextSource, 12, 64, 64)));
+    }
+    const GraphicsImage recycledSource = makeImage(
+        GraphicsImagePixelFormat::Mono12Packed, 12, 64, 64,
+        packedRowBytes(64, 12), GraphicsImageBitAlignment::Packed, 101);
+    const QImage recycled = convert(recycledSource);
+    QVERIFY(comparePixels(recycled, referencePixels(recycledSource, 12, 64, 64)));
 }
 
 namespace
