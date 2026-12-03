@@ -4211,7 +4211,7 @@ void GraphicsViewer::setPointerStatusText(const QString& text)
     }
 
     m_pointerStatusText = text;
-    refreshStatusBar();
+    m_chrome->setPointerStatusText(currentDisplayHasPayload() ? text : QString());
 }
 
 void GraphicsViewer::openFileFromDialog()

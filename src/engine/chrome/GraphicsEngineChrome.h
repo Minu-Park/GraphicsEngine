@@ -14,6 +14,7 @@
 
 #include <QList>
 #include <QObject>
+#include <QTimer>
 
 class QAction;
 class QLabel;
@@ -24,6 +25,7 @@ class QToolButton;
 class QToolBar;
 class QWidget;
 class GraphicsSaveWaitSpinner;
+class GraphicsPointerStatusLabel;
 
 /**
  * @brief Owns the GraphicsViewer chrome: toolbar, status bar, shared actions,
@@ -60,6 +62,9 @@ public:
                                 ImageColorView activeView,
                                 bool enabled);
     void syncCheckedMode(GraphicsDisplayMode mode);
+    /** Updates pointer telemetry independently of the other status fields. */
+    void setPointerStatusText(const QString& text);
+    /** Synchronizes status fields with the current presentation state. */
     void setStatusTexts(const QString& modeText,
                         const QString& viewText,
                         const QString& summaryText,
@@ -108,7 +113,7 @@ private:
     QWidget* m_statusSaveBubble = nullptr;
     GraphicsSaveWaitSpinner* m_statusSaveSpinner = nullptr;
     QLabel* m_statusSaveText = nullptr;
-    QLabel* m_statusPointerLabel = nullptr;
+    GraphicsPointerStatusLabel* m_statusPointerLabel = nullptr;
     QLabel* m_statusZoomLabel = nullptr;
     QLabel* m_statusFpsLabel = nullptr;
     QToolButton* m_statusModeButton = nullptr;
@@ -147,7 +152,7 @@ private:
     QString m_statusModeText;
     QString m_statusViewText;
     QString m_statusSummaryText;
-    QString m_statusPointerText;
+    QTimer m_statusMetricsRefresh;
     QString m_statusZoomText;
     QString m_statusFpsText;
     bool m_nativeTileDisplayed = false;

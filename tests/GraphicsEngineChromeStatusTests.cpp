@@ -51,6 +51,28 @@ constexpr int kRetainedStatusOverheadPx = 12 + 3 * 8;
     return nullptr;
 }
 
+class StatusEvents final : public QObject
+{
+public:
+    int layouts = 0;
+    int resizes = 0;
+    int paints = 0;
+    int updates = 0;
+
+    bool eventFilter(QObject*, QEvent* event) override
+    {
+        switch (event->type())
+        {
+        case QEvent::LayoutRequest: ++layouts; break;
+        case QEvent::Resize: ++resizes; break;
+        case QEvent::Paint: ++paints; break;
+        case QEvent::UpdateRequest: ++updates; break;
+        default: break;
+        }
+        return false;
+    }
+};
+
 class NoAnimationStyle final : public QProxyStyle
 {
 public:
@@ -337,6 +359,121 @@ private slots:
         QCOMPARE(!mode->isHidden(), expectVisible);
     }
 
+    void pointerChangesKeepStatusGeometry_data()
+    {
+        QTest::addColumn<bool>("constrained");
+        QTest::newRow("wide") << false;
+        QTest::newRow("threshold") << true;
+    }
+
+    void pointerChangesKeepStatusGeometry()
+    {
+        QFETCH(bool, constrained);
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setStatusBar(chrome.statusBar());
+        auto* content = new QWidget(&window);
+        window.setCentralWidget(content);
+        chrome.updateModeAvailability(true, false, false, false);
+        const auto setReadout = [&](const QString& readout) {
+            chrome.setStatusTexts(QStringLiteral("Image"), QStringLiteral("RGB"), kSummary,
+                                  readout, QStringLiteral("100%"), QStringLiteral("60 fps"));
+        };
+        const QString shortReadout = QStringLiteral("X9 Y9 | Mono 9");
+        const QString longReadout = QStringLiteral("X16383 Y8191 | Mono -1.2345678e+38");
+        setReadout(shortReadout);
+        window.resize(1000, 350);
+        window.show();
+        QTest::qWait(100);
+
+        auto* pointer = statusWidget(chrome, "EngineStatusPointer");
+        auto* summary = summaryLabel(chrome);
+        QVERIFY(pointer && summary);
+        if (constrained)
+        {
+            int threshold = 12 + chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width();
+            for (const char* name : {"EngineStatusMode", "EngineStatusViewButton",
+                                     "EngineStatusSummary", "EngineStatusPointer",
+                                     "EngineStatusZoom", "EngineStatusFps"})
+                threshold += statusWidget(chrome, name)->sizeHint().width() + 8;
+            chrome.statusBar()->setFixedWidth(threshold);
+            QTest::qWait(100);
+        }
+        QVERIFY(pointer->isVisible());
+        setReadout(longReadout);
+        QTest::qWait(20);
+        setReadout(shortReadout);
+        QTest::qWait(20);
+        const QRect pointerGeometry = pointer->geometry();
+        const QRect contentGeometry = content->geometry();
+        const QRect summaryGeometry = summary->geometry();
+        StatusEvents barEvents, contentEvents, pointerEvents, windowEvents;
+        chrome.statusBar()->installEventFilter(&barEvents);
+        content->installEventFilter(&contentEvents);
+        pointer->installEventFilter(&pointerEvents);
+        window.installEventFilter(&windowEvents);
+
+        bool stable = true;
+        for (int i = 0; i < 20; ++i)
+        {
+            setReadout(i % 2 == 0 ? longReadout : shortReadout);
+            QApplication::processEvents();
+            stable &= pointer->isVisible() && pointer->geometry() == pointerGeometry
+                && content->geometry() == contentGeometry && summary->geometry() == summaryGeometry;
+        }
+        qInfo("20 readouts: bar layouts=%d host layouts=%d pointer resizes=%d "
+              "content resizes=%d pointer paints=%d content paints=%d window updates=%d",
+              barEvents.layouts, windowEvents.layouts, pointerEvents.resizes,
+              contentEvents.resizes, pointerEvents.paints, contentEvents.paints, windowEvents.updates);
+        QCOMPARE(pointer->toolTip(), shortReadout);
+        const int paints = pointerEvents.paints;
+        chrome.setPointerStatusText(shortReadout);
+        QApplication::processEvents();
+        QCOMPARE(pointerEvents.paints, paints);
+        QVERIFY(stable);
+        QCOMPARE(barEvents.layouts, 0);
+        QCOMPARE(windowEvents.layouts, 0);
+    }
+
+    void pointerReservationAdaptsToStructuralChanges()
+    {
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setStatusBar(chrome.statusBar());
+        window.resize(1000, 300);
+        window.show();
+        const QString fullText = QStringLiteral("X-0.0000012345mm Y-0.0098765mm | Range -1.234567e+20mm");
+        chrome.setPointerStatusText(fullText);
+        auto* pointer = statusWidget(chrome, "EngineStatusPointer");
+        QVERIFY(pointer);
+        QTRY_VERIFY(pointer->isVisible());
+        const int imageWidth = pointer->sizeHint().width();
+        chrome.syncCheckedMode(GraphicsDisplayMode::Range2D);
+        QVERIFY(pointer->sizeHint().width() > imageWidth);
+        const int rangeWidth = pointer->sizeHint().width();
+
+        QFont large = pointer->font();
+        large.setPixelSize(24);
+        pointer->setFont(large);
+        QTRY_VERIFY(pointer->sizeHint().width() > rangeWidth);
+        const int padding = pointer->contentsMargins().left();
+        pointer->setStyleSheet(QStringLiteral("QLabel#EngineStatusPointer {padding: 0 16px; border: 1px solid gray;}"));
+        QTRY_VERIFY(pointer->contentsMargins().left() > padding);
+        QCOMPARE(pointer->sizeHint().width(),
+                 pointer->fontMetrics().horizontalAdvance(QStringLiteral("X-9999.999mm Y-9999.999mm | Range -9999.999mm"))
+                     + pointer->contentsMargins().left() + pointer->contentsMargins().right());
+        QCOMPARE(pointer->toolTip(), fullText);
+        QCOMPARE(pointer->accessibleName(), fullText);
+
+        chrome.statusBar()->setFixedWidth(100);
+        QTRY_VERIFY(pointer->isHidden());
+        chrome.statusBar()->setFixedWidth(1000);
+        QTRY_VERIFY(pointer->isVisible());
+        chrome.setPointerStatusText({});
+        QTRY_VERIFY(pointer->isHidden());
+        QVERIFY(pointer->toolTip().isEmpty());
+    }
+
     void shorterSummaryReleasesItsReservation()
     {
         QMainWindow window;
@@ -408,9 +545,9 @@ private slots:
         QVERIFY2(label->width() < longWidth,
                  qPrintable(QStringLiteral("styled summary stayed at %1 px after shrinking (was %2)")
                                 .arg(label->width()).arg(longWidth)));
-        QVERIFY2(label->minimumWidth() == label->sizeHint().width(),
+        QVERIFY2(label->minimumSizeHint().width() == label->sizeHint().width(),
                  qPrintable(QStringLiteral("reservation %1 does not match natural width %2")
-                                .arg(label->minimumWidth()).arg(label->sizeHint().width())));
+                                .arg(label->minimumSizeHint().width()).arg(label->sizeHint().width())));
         QVERIFY2(label->width() >= label->sizeHint().width() - 2,
                  "the short summary is not clipped");
         QCOMPARE(statusWidget(chrome, "EngineStatusViewButton")->isVisible(), viewBefore);
