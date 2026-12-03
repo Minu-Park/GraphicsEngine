@@ -174,6 +174,7 @@ signals:
      * @param displayed True after a current native tile has been accepted by the view.
      */
     void nativeTileDisplayedChanged(bool displayed);
+    void fitSamplingDisplayedChanged();
 
 private:
     friend class ImageViewBackendRoiTests;
@@ -184,7 +185,7 @@ private:
     [[nodiscard]] QString rangeChannelName() const;
     [[nodiscard]] QImage fullResolutionSourceImage() const;
     void normalizeNativeColorView(quint8 monoSourceBits);
-    [[nodiscard]] bool canUseNativeTiles() const;
+    [[nodiscard]] bool shouldUseNativeTiles() const;
     /** Installs the native per-pixel hover provider once while tiles stay active. */
     void installNativeHoverProvider();
     /** Removes any installed hover provider and forgets its kind. */
@@ -193,8 +194,9 @@ private:
     void deactivateNativeTiles();
     /** Rebuilds full-image presentation using the retained source and current color settings. */
     void refreshNativePreview();
-    /** Coalesces Fit growth conversions until viewport resizing settles. */
+    /** Coalesces Fit preview conversion until viewport resizing settles. */
     void refreshFitPreviewIfNeeded();
+    [[nodiscard]] bool fitPreviewNeedsRefresh() const;
     void requestNativeTile(
         const QRect& sourceRect,
         const QSize& presentationSize,
@@ -238,6 +240,7 @@ private:
     std::uint64_t m_reservedTarget = 0;
     std::uint64_t takeTarget();
     bool m_sourceReplacementPending = false;
+    bool m_installingImageGeometry = false;
     bool m_nativeTilesActive = false;
     bool m_nativeTileDisplayed = false;
     bool m_nativeHoverProviderInstalled = false;

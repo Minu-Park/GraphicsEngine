@@ -52,9 +52,12 @@ struct NativeTileLayout
 /**
  * @brief Returns the tile layout of @p format.
  * @return An empty layout (zero bits) for formats without a native tile path:
- *         direct QImage views, Unknown, Raw, and Jpeg.
+ *         Mono8, Mono16, RGB24, BGR24, Unknown, Raw, and Jpeg.
  */
 [[nodiscard]] NativeTileLayout nativeTileLayout(GraphicsImagePixelFormat format);
+
+/** Reports whether validated RGBA32 rows meet the alignment for a read-only QImage view. */
+[[nodiscard]] bool canViewRgba32(const GraphicsImage& frame) noexcept;
 
 /**
  * @brief Returns the mono code width that selects the 16-bit Mono window.
@@ -70,7 +73,7 @@ struct NativeTileLayout
  * @param frame Native payload; an invalid frame yields a null image.
  * @param conversionBuffer Reused output storage for formats that need one.
  * @param presentationSize Output size for a downsampled decode; invalid keeps
- *        the frame size. Direct QImage views ignore it.
+ *        the frame size. Mono8, Mono16, RGB24, and BGR24 ignore it.
  * @param maxWorkerThreads OpenMP team limit; 0 uses the default team.
  * @param rgbMask RGB channels written by color decoders; dropped channels are zero.
  */

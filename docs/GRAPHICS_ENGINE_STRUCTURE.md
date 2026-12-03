@@ -305,7 +305,12 @@ commit scene geometry with the first covering result, preserving the previous
 presentation until then. Fit exit also keeps the preview until its tile is ready.
 Prior tiles paint only outside the current tile, so alpha cannot be composited
 twice in their overlap. Native RGBA/BGRA conversion preserves the declared alpha
-component; RGBX remains opaque.
+component; RGBX remains opaque. Full-resolution RGBA32 can wrap 32-bit-aligned
+rows as a read-only, straight-alpha QImage backed by the original allocation.
+Manual all-channel display uses that view. Channel subsets and unaligned rows
+use the native tile converter in manual mode, and Fit can decode a smaller
+raster. Leaving sampled Fit restores full source resolution before using the
+direct view. The status follows the installed raster and accepted tile state.
 
 Range2D uses that same one-running/one-latest-pending tile scheduler in Fit and
 manual zoom. The worker scans the complete immutable Range source for FrameAuto

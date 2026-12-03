@@ -391,6 +391,11 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                     refreshStatusBar();
                 }
             });
+    connect(m_imageBackend, &MultiSourceImageBackend::fitSamplingDisplayedChanged, this, [this]
+    {
+        if (m_displayMode == GraphicsDisplayMode::Image2D)
+            refreshStatusBar();
+    });
     connect(m_imageBackend, &MultiSourceImageBackend::analysisRequestCreated, this, &GraphicsViewer::showAnalysisFromRequest);
     connect(m_imageBackend,
             &MultiSourceImageBackend::analysisResultsClearRequested,

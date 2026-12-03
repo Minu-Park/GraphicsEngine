@@ -1111,6 +1111,11 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
                     emit nativeTileDisplayedChanged(displayed);
                 }
             });
+    connect(entry.backend, &ImageViewBackend::fitSamplingDisplayedChanged, this, [this, sourceId]
+    {
+        if (m_activeSourceId == sourceId)
+            emit fitSamplingDisplayedChanged();
+    });
     connect(entry.backend,
             &ImageViewBackend::analysisRequestCreated,
             this,

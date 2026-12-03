@@ -168,6 +168,7 @@ signals:
     void activeImagePresented();
     /** Reports native-tile display changes from the active source backend. */
     void nativeTileDisplayedChanged(bool displayed);
+    void fitSamplingDisplayedChanged();
     void multiSourceAvailabilityChanged(bool available);
 
 protected:

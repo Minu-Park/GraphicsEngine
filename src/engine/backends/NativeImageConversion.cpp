@@ -1098,6 +1098,14 @@ void convertBayer8FullInto(
 namespace NativeImageConversion
 {
 
+bool canViewRgba32(const GraphicsImage& frame) noexcept
+{
+    constexpr std::size_t alignment = 4;
+    return frame.pixelFormat == GraphicsImagePixelFormat::RGBA32
+        && reinterpret_cast<std::uintptr_t>(frame.data()) % alignment == 0
+        && frame.stride % alignment == 0;
+}
+
 QImage convertGraphicsImageToQImage(
     const GraphicsImage& frame,
     QImage& conversionBuffer,
@@ -1143,6 +1151,14 @@ QImage convertGraphicsImageToQImage(
         return makeImageView(frame, QImage::Format_RGB888, 3U);
     case GraphicsImagePixelFormat::BGR24:
         return makeImageView(frame, QImage::Format_BGR888, 3U);
+    case GraphicsImagePixelFormat::RGBA32:
+        if (canViewRgba32(frame)
+            && conversionSizeFor(frame, presentationSize) == QSize(frame.width, frame.height)
+            && (rgbMask & kRgbChannelMask) == kRgbChannelMask)
+        {
+            return makeImageView(frame, QImage::Format_RGBA8888, 4U);
+        }
+        break;
     case GraphicsImagePixelFormat::YCbCr422_8:
     case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
         return convertYcbcr422Rows(
@@ -1191,9 +1207,10 @@ QImage convertGraphicsImageToQImage(
 
 NativeTileLayout nativeTileLayout(const GraphicsImagePixelFormat format)
 {
-    // Direct QImage views keep the full frame and never use native tiles.
+    // RGBA32 can still need a cropped conversion for channel subsets or unaligned rows.
     const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
-    if (info.directQImageView || info.componentBits == 0U)
+    if ((info.directQImageView && format != GraphicsImagePixelFormat::RGBA32)
+        || info.componentBits == 0U)
     {
         return {};
     }

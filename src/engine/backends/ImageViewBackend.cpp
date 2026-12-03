@@ -10,6 +10,8 @@
 #include "graphics/image/ImageViewWidget.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 
+#include <QPointer>
+#include <QScopedValueRollback>
 #include <QSize>
 #include <QThread>
 #include <QTimer>
@@ -83,7 +85,6 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     connect(m_fitRefreshTimer, &QTimer::timeout, this, &ImageViewBackend::refreshFitPreviewIfNeeded);
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
-    connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
     connect(m_widget,
             &ImageViewWidget::analysisRequestCreated,
             this,
@@ -118,26 +119,28 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
                               m_widget->presentationSizeFor(m_widget->visibleLogicalRect()));
             return;
         }
-        if (!m_nativeSourceImage.has_value()) return;
+        if (m_installingImageGeometry || !m_nativeSourceImage.has_value()) return;
 
-        if (canUseNativeTiles() && !m_nativeTilesActive)
+        const bool useTiles = shouldUseNativeTiles();
+        if (useTiles && !m_nativeTilesActive)
         {
             activateNativeTiles();
         }
-        else if (m_nativeTilesActive && !canUseNativeTiles())
+        else if (m_nativeTilesActive && !useTiles)
         {
             deactivateNativeTiles();
         }
-        else if (m_widget->isFitMode() && m_rangeHoverFrame == nullptr)
+        else if (!m_widget->isFitMode() && !m_nativeTilesActive
+                 && m_viewTransform.sourceImage().size() != m_displayLogicalSize)
         {
-            const QSize needed = m_widget->fitPresentationSize(m_displayLogicalSize);
-            const QSize available = m_viewTransform.sourceImage().size();
-            if (available.width() < needed.width() || available.height() < needed.height())
-            {
-                m_fitRefreshTimer->start();
-            }
+            refreshNativePreview();
+        }
+        else if (m_widget->isFitMode() && fitPreviewNeedsRefresh())
+        {
+            m_fitRefreshTimer->start();
         }
     });
+    connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
 }
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
@@ -181,9 +184,13 @@ void ImageViewBackend::setImage(
     const QSize declaredSize(image.width, image.height);
     const bool geometryChanged = previousDisplayLogicalSize != declaredSize;
     m_displayLogicalSize = declaredSize;
-    m_widget->setPixelAspectRatio(1.0);
+    {
+        // Changing aspect can synchronously emit zoom and tile viewport signals.
+        const QScopedValueRollback geometryUpdate(m_installingImageGeometry, true);
+        m_widget->setPixelAspectRatio(1.0);
+    }
 
-    if (canUseNativeTiles())
+    if (shouldUseNativeTiles())
     {
         if (!m_nativeTilesActive)
         {
@@ -321,12 +328,20 @@ void ImageViewBackend::normalizeNativeColorView(const quint8 monoSourceBits)
     }
 }
 
-bool ImageViewBackend::canUseNativeTiles() const
+bool ImageViewBackend::shouldUseNativeTiles() const
 {
     if (m_rangeHoverFrame && m_rangeHoverFrame->isValid()) return true;
     if (!m_nativeSourceImage.has_value()
         || !m_nativeSourceImage->isValid()
         || m_widget->isFitMode())
+    {
+        return false;
+    }
+
+    const quint8 mask = m_colorView.mask & kAllRgbChannels;
+    if (canViewRgba32(*m_nativeSourceImage)
+        && (m_colorView.model == ColorLayerModel::Source
+            || (m_colorView.model == ColorLayerModel::RGB && (mask == 0 || mask == kAllRgbChannels))))
     {
         return false;
     }
@@ -356,7 +371,7 @@ void ImageViewBackend::clearHoverProvider()
 
 void ImageViewBackend::activateNativeTiles()
 {
-    if (!canUseNativeTiles() || m_nativeTilesActive)
+    if (!shouldUseNativeTiles() || m_nativeTilesActive)
     {
         return;
     }
@@ -396,10 +411,17 @@ void ImageViewBackend::refreshFitPreviewIfNeeded()
 {
     if (!m_nativeSourceImage || !m_widget->isFitMode() || m_nativeTilesActive || m_rangeHoverFrame)
         return;
+    if (fitPreviewNeedsRefresh())
+        refreshNativePreview();
+}
+
+bool ImageViewBackend::fitPreviewNeedsRefresh() const
+{
     const QSize needed = m_widget->fitPresentationSize(m_displayLogicalSize);
     const QSize available = m_viewTransform.sourceImage().size();
-    if (available.width() < needed.width() || available.height() < needed.height())
-        refreshNativePreview();
+    return available.width() < needed.width() || available.height() < needed.height()
+        || (m_nativeSourceImage->pixelFormat == GraphicsImagePixelFormat::RGBA32
+            && available == m_displayLogicalSize && needed != available);
 }
 
 void ImageViewBackend::refreshNativePreview()
@@ -431,7 +453,7 @@ void ImageViewBackend::requestNativeTile(
     const QSize& presentationSize,
     const bool forceRender)
 {
-    if (m_sourceReplacementPending || !m_nativeTilesActive
+    if (m_installingImageGeometry || m_sourceReplacementPending || !m_nativeTilesActive
         || ((!m_nativeSourceImage || !m_nativeSourceImage->isValid()) && !m_rangeHoverFrame)
         || !sourceRect.isValid()
         || !presentationSize.isValid())
@@ -545,9 +567,13 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     m_colorView.scalarMinimum=m_scalarWindow.scalarMinimum;
     m_colorView.scalarMaximum=m_scalarWindow.scalarMaximum;
 
-    if (!m_nativeTilesActive && canUseNativeTiles())
+    const bool useTiles = shouldUseNativeTiles();
+    if (useTiles != m_nativeTilesActive)
     {
-        activateNativeTiles();
+        if (useTiles)
+            activateNativeTiles();
+        else
+            deactivateNativeTiles();
         return;
     }
 
@@ -862,8 +888,8 @@ bool ImageViewBackend::fitSamplingDisplayed() const noexcept
         return false;
     }
 
-    const QSize sourceSize(m_nativeSourceImage->width, m_nativeSourceImage->height);
-    return m_widget->fitPresentationSize(sourceSize) != sourceSize;
+    const QImage& raster = m_widget->image();
+    return !m_nativeTileDisplayed && !raster.isNull() && raster.size() != m_displayLogicalSize;
 }
 
 QRect ImageViewBackend::displayedNativeTileRect() const noexcept
@@ -1059,8 +1085,12 @@ void ImageViewBackend::installDisplayedWidgetImage(const QImage& displayImage, c
         m_widget->setImage(displayImage, logicalSize);
         return;
     }
+    const bool wasFitSampled = fitSamplingDisplayed();
     const std::uint64_t revision = takeTarget();
+    const QPointer<ImageViewBackend> self(this);
     m_widget->setImage(displayImage, logicalSize, revision);
+    if (self && wasFitSampled != fitSamplingDisplayed())
+        emit fitSamplingDisplayedChanged();
 }
 
 void ImageViewBackend::completePresentationWaiters()

@@ -94,10 +94,11 @@ GraphicsImage makeSolidRgba32(
     const int height,
     const std::uint8_t red,
     const std::uint8_t green,
-    const std::uint8_t blue)
+    const std::uint8_t blue,
+    const GraphicsImagePixelFormat format = GraphicsImagePixelFormat::RGBA32)
 {
     return buildNativeImage(
-        GraphicsImagePixelFormat::RGBA32, width, height, width * 4,
+        format, width, height, width * 4,
         [width, height, red, green, blue](std::uint8_t* pixels)
         {
             for (int y = 0; y < height; ++y)
@@ -484,6 +485,66 @@ private slots:
         }
     }
 
+    void rgba32ViewRetainsAllocationAndDetaches()
+    {
+        auto owner = std::make_shared<std::vector<std::uint8_t>>(24, 0);
+        const std::array<std::uint8_t, 4> sample{17, 123, 231, 67};
+        std::copy(sample.begin(), sample.end(), owner->begin() + 16);
+        const std::weak_ptr<const std::vector<std::uint8_t>> storage = owner;
+        GraphicsImage source;
+        source.pixelFormat = GraphicsImagePixelFormat::RGBA32;
+        source.width = 2;
+        source.height = 2;
+        source.stride = 12;
+        {
+            GraphicsFrameBuilder builder;
+            source.pixels = builder.borrow<std::uint8_t>(
+                owner, owner->data(), owner->size(), GraphicsBorrow::Immutable).value();
+        }
+
+        QImage scratch;
+        QImage view = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize());
+        QCOMPARE(view.format(), QImage::Format_RGBA8888);
+        QCOMPARE(view.constBits(), source.data());
+        QCOMPARE(view.bytesPerLine(), 12);
+        QCOMPARE(view.pixelColor(1, 1), QColor(17, 123, 231, 67));
+        QImage uniqueView = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize());
+        QVERIFY(uniqueView.bits() != source.data());
+        source = {};
+        owner.reset();
+        QVERIFY(!storage.expired());
+
+        QImage shared = view;
+        view.scanLine(1)[4] = 99;
+        QCOMPARE(view.pixelColor(1, 1), QColor(99, 123, 231, 67));
+        QCOMPARE(shared.pixelColor(1, 1), QColor(17, 123, 231, 67));
+        shared = {};
+        QVERIFY(storage.expired());
+    }
+
+    void rgba32ViewFallsBackForOddStrideAndMask()
+    {
+        const auto source = buildNativeImage(
+            GraphicsImagePixelFormat::RGBA32, 1, 2, 5, [](std::uint8_t* pixels) {
+                const std::array<std::uint8_t, 4> sample{17, 123, 231, 67};
+                std::copy(sample.begin(), sample.end(), pixels + 5);
+            });
+        QImage scratch;
+        const auto copied = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize());
+        QVERIFY(copied.constBits() != source.data());
+        QCOMPARE(copied.pixelColor(0, 1), QColor(17, 123, 231, 67));
+
+        const auto aligned = makeSolidRgba32(2, 2, 17, 123, 231);
+        const auto masked = NativeImageConversion::convertGraphicsImageToQImage(
+            aligned, scratch, QSize(), 0, 0x05U);
+        QVERIFY(masked.constBits() != aligned.data());
+        QCOMPARE(masked.pixelColor(1, 1), QColor(17, 0, 231));
+        const auto sampled = NativeImageConversion::convertGraphicsImageToQImage(
+            aligned, scratch, QSize(1, 1));
+        QCOMPARE(sampled.size(), QSize(1, 1));
+        QCOMPARE(sampled.pixelColor(0, 0), QColor(17, 123, 231));
+    }
+
     void repeatedNativeImageKeepsPendingPixelLabels()
     {
         ImageViewBackend backend;
@@ -491,7 +552,7 @@ private slots:
         backend.show();
         backend.widget()->setFitMode(false);
         backend.widget()->setZoomFactor(64);
-        const auto image = makeSolidRgba32(256, 256, 50, 50, 50);
+        const auto image = makeSolidRgba32(256, 256, 50, 50, 50, GraphicsImagePixelFormat::RGBX32);
         backend.setImage(image);
         QTRY_VERIFY(backend.nativeTileDisplayed());
         auto* view = backend.widget()->findChild<QGraphicsView*>();
@@ -539,13 +600,13 @@ private slots:
         QFETCH(QSize, nextSize);
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeSolidRgba32(800, 600, 30, 60, 90));
+        backend.setImage(makeSolidRgba32(800, 600, 30, 60, 90, GraphicsImagePixelFormat::RGBX32));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setZoomFactor(zoom);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         const auto oldTransform = view->viewportTransform();
         QSignalSpy displayChanges(&backend, &ImageViewBackend::nativeTileDisplayedChanged);
-        backend.setImage(makeSolidRgba32(nextSize.width(), nextSize.height(), 40, 70, 100));
+        backend.setImage(makeSolidRgba32(nextSize.width(), nextSize.height(), 40, 70, 100, GraphicsImagePixelFormat::RGBX32));
         QVERIFY2(!backend.widget()->image().isNull(),
                  "Replacing image geometry must not expose an empty viewport while a tile is pending.");
         QCOMPARE(view->viewportTransform(), oldTransform);
@@ -718,7 +779,8 @@ private slots:
         QVERIFY(backend.widget()->isFitMode());
         backend.widget()->setFitMode(false);
         backend.widget()->setZoomFactor(1.0);
-        QTRY_VERIFY(backend.nativeTileDisplayed());
+        QTRY_COMPARE(backend.widget()->image().size(), QSize(1920, 1280));
+        QVERIFY(!backend.nativeTileDisplayed());
         backend.widget()->setFitMode(true);
         QTRY_VERIFY(!backend.nativeTileDisplayed());
         QTRY_VERIFY(backend.widget()->image().width() >=
@@ -1627,13 +1689,13 @@ private slots:
         QTRY_VERIFY(backend.analysisSourceNativeImage().has_value());
     }
 
-    void partialColorViewKeepsNativeTile()
+    void rgba32ChannelSubsetUsesNativeTile()
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
 
         backend.setImage(makeSolidRgba32(64, 48, 200, 40, 80));
-        QTRY_VERIFY(backend.nativeTileDisplayed());
+        QVERIFY(!backend.nativeTileDisplayed());
 
         backend.setColorView({ColorLayerModel::RGB, 0x01U});
         QTRY_VERIFY(!backend.widget()->image().isNull());
@@ -1642,6 +1704,22 @@ private slots:
         QCOMPARE(color.red(), 200);
         QCOMPARE(color.blue(), 0);
         QVERIFY(backend.nativeTileDisplayed());
+        backend.setColorView({ColorLayerModel::RGB, 0x07U});
+        QTRY_VERIFY(!backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 80));
+
+        auto& scheduler = backend.m_tileScheduler;
+        QSemaphore entered, release;
+        scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
+        const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
+        QVERIFY(entered.tryAcquire(1, 5000));
+        backend.setColorView({ColorLayerModel::RGB, 0x01U});
+        QVERIFY(backend.conversionBusy());
+        backend.setColorView({ColorLayerModel::RGB, 0x07U});
+        release.release();
+        QTRY_VERIFY(!backend.conversionBusy());
+        QVERIFY(!backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 80));
     }
 
     void bayerChannelMaskIsStoredDuringConversion()
@@ -1707,7 +1785,7 @@ private slots:
         backend.widget()->setFitMode(false);
         // The dark fixture keeps white 64x pixel-label glyphs in view. Exposure is
         // detected with a sentinel background that no fixture, label or grid produces.
-        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90));
+        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90, GraphicsImagePixelFormat::RGBX32));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setPixelAspectRatio(aspect);
         backend.widget()->setZoomFactor(zoom);
@@ -1785,7 +1863,7 @@ private slots:
         backend.resize(160, 120);
         backend.show();
         backend.widget()->setFitMode(false);
-        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90));
+        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90, GraphicsImagePixelFormat::RGBX32));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view != nullptr);
@@ -2481,6 +2559,47 @@ private slots:
                                         .arg(static_cast<int>(mode))));
             }
         }
+    }
+
+    void rgba32OriginalShowsNeutralStatus()
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(240, 180);
+        engine.show();
+
+        GraphicsFrameBuilder builder;
+        builder.addImage("image", makeSolidRgba32(256, 256, 17, 123, 231), "Image");
+        engine.setFrame(std::move(builder).publish().value());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+
+        // Page identity is opaque (slot plus serial); the active page is the one the view state names.
+        const QString activePageId = QString::fromStdString(engine.viewState().active2DSourceId);
+        QVERIFY(!activePageId.isEmpty());
+        ImageViewWidget* view = nullptr;
+        for (QWidget* page : engine.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
+        {
+            if (page->property("graphicsSourceId").toString() == activePageId)
+            {
+                view = page->findChild<ImageViewWidget*>();
+                break;
+            }
+        }
+        QVERIFY(view != nullptr);
+        view->setFitMode(false);
+        view->setZoomFactor(1.0);
+
+        auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QTRY_VERIFY(summary->property("performancePath").toString().isEmpty());
+        QCOMPARE(view->image().size(), QSize(256, 256));
+        QCOMPARE(view->image().pixelColor(0, 0), QColor(17, 123, 231));
+
+        view->setFitMode(true);
+        QTRY_COMPARE(summary->property("performancePath").toString(), QStringLiteral("fit-sampling"));
+        QVERIFY(view->image().width() < 256);
+        view->setZoomFactor(1.0);
+        QTRY_VERIFY(summary->property("performancePath").toString().isEmpty());
+        QCOMPARE(view->image().size(), QSize(256, 256));
     }
 
     void graphicsEngineStatusSummaryTracksNativeTilePath()
