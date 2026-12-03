@@ -144,13 +144,30 @@ public:
 
     QSize sizeHint() const override
     {
-        // Budget for wide image scalars and for signed physical coordinates.
-        // Longer localized values and 3D details are available in the tooltip.
-        const QString sample = m_mode == GraphicsDisplayMode::Image2D
-            ? QCoreApplication::translate("GraphicsEngineChrome", "X99999 Y99999 | Mono -9.999999e+99")
-            : QCoreApplication::translate("GraphicsEngineChrome", "X-9999.999mm Y-9999.999mm | Range -9999.999mm");
+        // Measure the longest standard fields together, including Bayer's raw
+        // code plus displayed RGB, and the exponent form of physical range values.
+        const QFontMetrics metrics = fontMetrics();
+        const auto widthOf = [&metrics](const char* sample) {
+            return metrics.horizontalAdvance(QCoreApplication::translate("GraphicsEngineChrome", sample));
+        };
+        int textWidth = 0;
+        switch (m_mode)
+        {
+        case GraphicsDisplayMode::Image2D:
+            textWidth = std::max(widthOf("X8888888888 Y8888888888 | Raw G 65535 | RGB 255 255 255"),
+                                 widthOf("X8888888888 Y8888888888 | Mono -8.88888888888e+88"));
+            break;
+        case GraphicsDisplayMode::Range2D:
+            textWidth = widthOf("X-8.8888888e+88 mm Y-8.8888888e+88 mm | Confidence -8.8888888e+88 mm");
+            break;
+        case GraphicsDisplayMode::Surface3D:
+        case GraphicsDisplayMode::PointCloud3D:
+            textWidth = std::max(widthOf("Point 8888888888888888888  X -888888.888  Y -888888.888  Z -888888.888  S -888888.888"),
+                                 widthOf("Point 8888888888888888888  X -888888.888  Y -888888.888  Z -888888.888  RGB [255, 255, 255]"));
+            break;
+        }
         const QMargins padding = contentsMargins();
-        return QSize(fontMetrics().horizontalAdvance(sample) + padding.left() + padding.right(),
+        return QSize(textWidth + padding.left() + padding.right(),
                      QLabel::sizeHint().height());
     }
 

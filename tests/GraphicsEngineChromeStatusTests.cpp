@@ -440,7 +440,7 @@ private slots:
         QMainWindow window;
         GraphicsEngineChrome chrome(&window);
         window.setStatusBar(chrome.statusBar());
-        window.resize(1000, 300);
+        window.resize(1800, 300);
         window.show();
         const QString fullText = QStringLiteral("X-0.0000012345mm Y-0.0098765mm | Range -1.234567e+20mm");
         chrome.setPointerStatusText(fullText);
@@ -459,19 +459,45 @@ private slots:
         const int padding = pointer->contentsMargins().left();
         pointer->setStyleSheet(QStringLiteral("QLabel#EngineStatusPointer {padding: 0 16px; border: 1px solid gray;}"));
         QTRY_VERIFY(pointer->contentsMargins().left() > padding);
-        QCOMPARE(pointer->sizeHint().width(),
-                 pointer->fontMetrics().horizontalAdvance(QStringLiteral("X-9999.999mm Y-9999.999mm | Range -9999.999mm"))
-                     + pointer->contentsMargins().left() + pointer->contentsMargins().right());
         QCOMPARE(pointer->toolTip(), fullText);
         QCOMPARE(pointer->accessibleName(), fullText);
 
         chrome.statusBar()->setFixedWidth(100);
         QTRY_VERIFY(pointer->isHidden());
-        chrome.statusBar()->setFixedWidth(1000);
+        chrome.statusBar()->setFixedWidth(1800);
         QTRY_VERIFY(pointer->isVisible());
         chrome.setPointerStatusText({});
         QTRY_VERIFY(pointer->isHidden());
         QVERIFY(pointer->toolTip().isEmpty());
+    }
+
+    void wideBarDisplaysCompleteSamplerReadouts_data()
+    {
+        QTest::addColumn<int>("mode");
+        QTest::addColumn<QString>("text");
+        QTest::newRow("Bayer") << int(GraphicsDisplayMode::Image2D)
+            << QStringLiteral("X2047 Y1535 | Raw G 4095 | RGB 255 255 255");
+        QTest::newRow("physical range") << int(GraphicsDisplayMode::Range2D)
+            << QStringLiteral("X-1.2345678e+38 mm Y-9.8765432e-38 mm | Range -1.2345678e+38 mm");
+        QTest::newRow("point cloud") << int(GraphicsDisplayMode::PointCloud3D)
+            << QStringLiteral("Point 123456789  X -123456.789  Y -234567.890  Z -345678.901  RGB [255, 255, 255]");
+    }
+
+    void wideBarDisplaysCompleteSamplerReadouts()
+    {
+        QFETCH(int, mode);
+        QFETCH(QString, text);
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setStatusBar(chrome.statusBar());
+        chrome.statusBar()->setFixedWidth(1600);
+        window.show();
+        chrome.syncCheckedMode(static_cast<GraphicsDisplayMode>(mode));
+        chrome.setPointerStatusText(text);
+        auto* pointer = statusWidget(chrome, "EngineStatusPointer");
+        QVERIFY(pointer);
+        QTRY_VERIFY(pointer->isVisible());
+        QTRY_COMPARE(pointer->fontMetrics().elidedText(text, Qt::ElideRight, pointer->contentsRect().width()), text);
     }
 
     void shorterSummaryReleasesItsReservation()
