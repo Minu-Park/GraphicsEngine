@@ -327,8 +327,7 @@ The smaller retention margin avoids switching back and forth near the
 boundary. The memory estimate includes aligned display rows and the unpacked
 16-bit Mono source. GUI submit coefficients take the larger fit of the
 measured machines, so 8-bit Bayer uses full frames up to about 3.9 MP when the
-visible tile is large enough. Packed Mono12 full-frame conversion exceeds the
-GUI budget wherever it would win, so Mono12 uses tiles. Deep zoom and channel
+visible tile is large enough and packed Mono12 up to about 2.3 MP. Deep zoom and channel
 subsets use tiles. Other converted formats have no measured profile and use
 native tiles. A full-frame packed Mono conversion decodes whole little-endian
 pixel groups into a pooled Grayscale16 raster, mirroring how the 8-bit Bayer

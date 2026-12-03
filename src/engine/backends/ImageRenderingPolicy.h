@@ -23,17 +23,15 @@ struct Profile
 // One profile per format applies on every platform. Release builds with
 // OpenMP and Qt 6.12 were measured on a 15-core Apple M5 Pro (Cocoa, DPR 2)
 // and a 12-core Intel i7-12700KF (Windows 11, DPR 1).
-// - GUI submit p95 (setup, ms/MP) is the larger fit of the two machines,
-//   which is the Windows fit for both formats.
+// - GUI submit p95 (setup, ms/MP) takes the larger of the two fits for each
+//   term. For 8-bit Bayer both terms are the Windows fit. For packed Mono12
+//   the setup term is the M5 Pro fit and the per-MP term the Windows fit of
+//   the grouped unpack with pooled output.
 // - The (tile - full) presented p95 terms and margins are the M5 Pro fit.
-//   The Windows full-frame advantage was larger in every switched case, so
+//   The Windows full-frame advantage was larger in every measured case, so
 //   these terms are the conservative choice.
 inline constexpr Profile kBayer8{0.15, 0.217, 0.3396, 1.8009, 0.08616, 1.35, 1.30, false};
-// With these coefficients packed Mono12 never selects FullFrame: the GUI
-// budget admits at most about 0.40 MP, where even a whole-source tile stays
-// below the entry margin. The profile becomes active again once a faster
-// conversion is re-measured.
-inline constexpr Profile kMono12Packed{0.44, 1.394, 0.2714, 2.4689, 0.20948, 2.10, 1.90, true};
+inline constexpr Profile kMono12Packed{0.3314, 0.292, 0.2714, 2.4689, 0.20948, 2.10, 1.90, true};
 
 struct Work
 {
