@@ -210,8 +210,8 @@ private slots:
         QCOMPARE(choose(work), Path::FullFrame);
         work.tileSupported = true;
         work.tileSize = QSize(960, 720);
-        QCOMPARE(choose(work), Path::NativeTile); // Uncalibrated.
-        work.profile = &kBayerRG8;
+        QCOMPARE(choose(work), Path::NativeTile); // Unmeasured format.
+        work.profile = &kBayer8;
         QCOMPARE(choose(work), Path::FullFrame);
 
         work.tileSize = QSize(820, 720);
@@ -225,58 +225,55 @@ private slots:
         work.tileSize = QSize(1026, 720);
         QCOMPARE(choose(work), Path::NativeTile);
 
-        work.sourceSize = QSize(2049, 2048); // Padding and 24 MiB memory gate.
-        work.tileSize = work.sourceSize;
+        work.sourceSize = QSize(1800, 1800); // Within the GUI budget.
+        work.tileSize = QSize(1440, 900);
+        QCOMPARE(choose(work), Path::FullFrame);
+        work.sourceSize = QSize(2048, 2048); // Fits the byte budget, exceeds the GUI budget.
+        work.tileSize = QSize(1440, 900);
         QCOMPARE(choose(work), Path::NativeTile);
+        work.profile = &kMono12Packed; // A 100% view at 1440x900 exceeds the GUI budget.
+        work.sourceSize = QSize(1024, 1024);
+        work.tileSize = QSize(1024, 900);
+        QCOMPARE(choose(work), Path::NativeTile);
+
+        // The 24 MiB conversion-storage gate counts aligned rows independently of time.
+        constexpr Profile cheapGui{0.0, 0.0, 0.3396, 1.8009, 0.08616, 1.35, 1.30, false};
+        work.profile = &cheapGui;
         work.sourceSize = QSize(2048, 2048);
         work.tileSize = work.sourceSize;
         QCOMPARE(choose(work), Path::FullFrame);
-        work.profile = &kMono12Packed; // Fits the byte budget, exceeds the GUI budget.
+        work.sourceSize = QSize(2049, 2048); // Row padding exceeds the budget.
+        work.tileSize = work.sourceSize;
         QCOMPARE(choose(work), Path::NativeTile);
         work.sourceSize = QSize(std::numeric_limits<int>::max(), std::numeric_limits<int>::max());
         QCOMPARE(choose(work), Path::NativeTile);
     }
 
-    void adaptiveRenderingPreservesNativeSamples_data()
-    {
-        QTest::addColumn<GraphicsImagePixelFormat>("format");
-        QTest::newRow("bayer") << GraphicsImagePixelFormat::BayerRG8;
-        QTest::newRow("mono") << GraphicsImagePixelFormat::Mono12Packed;
-    }
-
     void adaptiveRenderingPreservesNativeSamples()
     {
-        QFETCH(GraphicsImagePixelFormat, format);
+        // Packed Mono12 exceeds the GUI budget wherever a full frame would win,
+        // so only 8-bit Bayer switches between full frames and tiles.
+        constexpr auto format = GraphicsImagePixelFormat::BayerRG8;
         ImageViewBackend backend;
-        if (!ImageViewBackend::hasRenderingCalibration())
-            QSKIP("Requires the calibrated native Cocoa environment.");
         backend.resize(1440, 900);
         backend.show();
         QVERIFY(QTest::qWaitForWindowExposed(&backend));
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
-        QTRY_COMPARE(view->viewport()->size(), QSize(1440, 900));
-        if (view->viewport()->devicePixelRatioF() != 2.0)
-            QSKIP("Requires a DPR 2 display.");
+        if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, 5000))
+            QSKIP("The screen cannot host a 1440x900 viewport.");
         backend.widget()->setZoomFactor(1.0);
-        const bool bayer = format == GraphicsImagePixelFormat::BayerRG8;
         constexpr int side = 1024;
-        const auto source = buildNativeImage(format, side, side, bayer ? side : side * 3 / 2,
-            [bayer](std::uint8_t* bytes)
+        const auto source = buildNativeImage(format, side, side, side,
+            [](std::uint8_t* bytes)
             {
-                if (!bayer)
-                {
-                    std::memset(bytes, 0xbb, side * side * 3 / 2);
-                    return;
-                }
                 for (int y = 0; y < side; ++y)
                     for (int x = 0; x < side; ++x)
                         bytes[y * side + x] = (x % 2 == y % 2) ? (x % 2 ? 200 : 120) : 40;
             });
         QSignalSpy hoverSpy(&backend, &ImageViewBackend::hoverInfoChanged);
         const QPoint sample(512, 512);
-        const QString expected = bayer ? QStringLiteral("Raw R 120 | RGB 120 40 200")
-                                      : QStringLiteral("Mono 3003 (0BBB)");
+        const QString expected = QStringLiteral("Raw R 120 | RGB 120 40 200");
         const auto hoverHasRawValue = [&] {
             sendMouseMove(view->viewport(), view->mapFromScene(QPointF(sample)));
             // Cocoa can deliver an actual pointer event while the test window
@@ -322,18 +319,15 @@ private slots:
         QVERIFY(backend.widget()->setViewportCenter(QPointF(512, 480)));
         QCOMPARE(backend.widget()->image().cacheKey(), key);
 
-        if (bayer)
-        {
-            backend.setColorView({ColorLayerModel::RGB, 0x05});
-            QCOMPARE(backend.widget()->image().cacheKey(), key);
-            QTRY_VERIFY(backend.nativeTileDisplayed());
-            const QRect maskedTile = backend.displayedNativeTileRect();
-            QVERIFY(maskedTile.contains(sample));
-            QCOMPARE(backend.widget()->image().pixelColor(sample - maskedTile.topLeft()),
-                     QColor(120, 0, 200));
-            backend.setColorView({ColorLayerModel::RGB, 0x07});
-            QVERIFY(!backend.nativeTileDisplayed());
-        }
+        backend.setColorView({ColorLayerModel::RGB, 0x05});
+        QCOMPARE(backend.widget()->image().cacheKey(), key);
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        const QRect maskedTile = backend.displayedNativeTileRect();
+        QVERIFY(maskedTile.contains(sample));
+        QCOMPARE(backend.widget()->image().pixelColor(sample - maskedTile.topLeft()),
+                 QColor(120, 0, 200));
+        backend.setColorView({ColorLayerModel::RGB, 0x07});
+        QVERIFY(!backend.nativeTileDisplayed());
 
         backend.setImage(makeNativeImage(format, 2048, 2048));
         backend.setImage(source);

@@ -10,7 +10,6 @@
 #include "graphics/image/ImageViewWidget.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 
-#include <QGuiApplication>
 #include <QPointer>
 #include <QScopedValueRollback>
 #include <QSize>
@@ -29,10 +28,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(Q_OS_MACOS) && defined(__aarch64__) && defined(_OPENMP) && defined(NDEBUG)
-#include <sys/sysctl.h>
-#endif
-
 using namespace NativeImageConversion;
 
 namespace {
@@ -42,31 +37,22 @@ using DiagnosticClock = std::chrono::steady_clock;
     return static_cast<quint64>((std::max)(std::int64_t{0},
         std::chrono::duration_cast<std::chrono::microseconds>(to - from).count()));
 }
-}
 
-bool ImageViewBackend::hasRenderingCalibration()
+/** Returns the measured conversion profile of a manual-mode source, if any. */
+[[nodiscard]] const ImageRenderingPolicy::Profile* renderingProfile(
+    const GraphicsImage& source, const ImageColorView& colorView, const bool allChannels)
 {
-#if defined(Q_OS_MACOS) && defined(__aarch64__) && defined(_OPENMP) && defined(NDEBUG)
-    static const bool calibrated = [] {
-        if (QGuiApplication::platformName() != QStringLiteral("cocoa")
-            || qstrncmp(qVersion(), "6.12.", 5) != 0)
-            return false;
-
-        char brand[64]{};
-        std::size_t brandSize = sizeof(brand);
-        int cores = 0;
-        std::size_t coresSize = sizeof(cores);
-        return sysctlbyname("machdep.cpu.brand_string", brand, &brandSize, nullptr, 0) == 0
-            && std::strcmp(brand, "Apple M5 Pro") == 0
-            && sysctlbyname("hw.physicalcpu", &cores, &coresSize, nullptr, 0) == 0
-            && cores == 15;
-    }();
-    return calibrated;
-#else
-    return false;
-#endif
+    const auto& info = graphicsImagePixelFormatInfo(source.pixelFormat);
+    // The four 8-bit Bayer phases share one demosaic kernel.
+    if (info.family == GraphicsImagePixelFamily::Bayer && info.componentBits == 8 && allChannels)
+        return &ImageRenderingPolicy::kBayer8;
+    if (source.pixelFormat == GraphicsImagePixelFormat::Mono12Packed
+        && source.bitAlignment == GraphicsImageBitAlignment::Packed
+        && colorView.model == ColorLayerModel::Mono && colorView.monoWindowBits == 8)
+        return &ImageRenderingPolicy::kMono12Packed;
+    return nullptr;
 }
-
+}
 
 ImageViewBackend::ImageViewBackend(QWidget* parent)
     : QWidget(parent)
@@ -111,13 +97,10 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     m_viewportRefreshTimer->setSingleShot(true);
     m_viewportRefreshTimer->setInterval(50);
     connect(m_viewportRefreshTimer, &QTimer::timeout, this, [this] { updateNativeRenderingPath(true); });
-    if (hasRenderingCalibration())
-    {
-        connect(m_widget, &ImageViewWidget::viewportGeometryChanged, this, [this] {
-            if (m_nativeSourceImage && !m_widget->isFitMode())
-                m_viewportRefreshTimer->start();
-        });
-    }
+    connect(m_widget, &ImageViewWidget::viewportGeometryChanged, this, [this] {
+        if (m_nativeSourceImage && !m_widget->isFitMode())
+            m_viewportRefreshTimer->start();
+    });
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
     connect(m_widget,
@@ -366,22 +349,12 @@ ImageRenderingPolicy::Path ImageViewBackend::selectNativeRenderingPath()
     work.directView = allChannels && (info.directQImageView || canViewRgba32(source));
     work.retainingFullFrame = m_adaptiveFullFrame;
 
-    if (!work.fit && hasRenderingCalibration())
-    {
-        if (source.pixelFormat == GraphicsImagePixelFormat::BayerRG8 && allChannels)
-            work.profile = &kBayerRG8;
-        if (source.pixelFormat == GraphicsImagePixelFormat::Mono12Packed
-            && source.bitAlignment == GraphicsImageBitAlignment::Packed
-            && m_colorView.model == ColorLayerModel::Mono && m_colorView.monoWindowBits == 8)
-            work.profile = &kMono12Packed;
-    }
+    if (!work.fit)
+        work.profile = renderingProfile(source, m_colorView, allChannels);
     if (work.profile && fullFrameFits(work.sourceSize, *work.profile))
     {
         const auto viewport = m_widget->prospectiveManualViewport(work.sourceSize);
-        const QSize size = viewport.viewportSize;
-        if (viewport.devicePixelRatio == 2.0 && viewport.zoom >= 1.0 && viewport.zoom <= 2.0
-            && size.width() >= 320 && size.height() >= 240
-            && size.width() <= 1440 && size.height() <= 900)
+        if (!viewport.viewportSize.isEmpty() && viewport.sourceRect.isValid())
         {
             const QRect aligned = normalizedNativeTileRect(source, viewport.sourceRect);
             work.tileSize = viewport.presentationSize.boundedTo(aligned.size());

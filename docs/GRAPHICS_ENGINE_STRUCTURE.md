@@ -314,25 +314,28 @@ use the native tile converter in manual mode, and Fit can decode a smaller
 raster. Leaving sampled Fit restores full source resolution before using the
 direct view. The status follows the installed raster and accepted tile state.
 
-For BayerRG8 without a channel transform and packed Mono12 with an 8-bit
-display window, the manual path can also use a full-frame conversion. The
-initial calibration covers a 15-core Apple M5 Pro, Qt 6.12 Cocoa Release builds
-with OpenMP, DPR 2, 100–200% zoom, and logical viewports between 320×240 and
-1440×900. `ImageRenderingPolicy` estimates GUI submit p95 from source size
-and the presented p95 advantage from source size and the aligned, bounded
-tile raster. The estimates use paired native presentations of synthetic frames
-on the same machine. Full conversion requires an estimated GUI submit p95 of
-at most 1 ms, a 24 MiB budget for two frames of conversion storage, and a
-format-specific positive timing margin. The smaller retention margin avoids
-switching back and forth near the boundary. The memory estimate includes
-aligned display rows and the unpacked 16-bit Mono source.
+For 8-bit Bayer without a channel transform and packed Mono12 with an 8-bit
+display window, the manual path chooses between a full-frame conversion and
+native tiles on every platform. `ImageRenderingPolicy` holds one fixed profile
+per format. It estimates GUI submit p95 from source size and the presented p95
+advantage of a full frame from source size and the aligned, bounded tile
+raster. The coefficients come from paired native presentations of synthetic
+frames (see the profile comments for the measured machines). Full conversion
+requires an estimated GUI submit p95 of at most 1 ms, a 24 MiB budget for two
+frames of conversion storage, and a format-specific positive timing margin.
+The smaller retention margin avoids switching back and forth near the
+boundary. The memory estimate includes aligned display rows and the unpacked
+16-bit Mono source. GUI submit coefficients take the larger fit of the
+measured machines, so 8-bit Bayer uses full frames up to about 3.9 MP when the
+visible tile is large enough. Packed Mono12 full-frame conversion exceeds the
+GUI budget wherever it would win, so Mono12 uses tiles. Deep zoom and channel
+subsets use tiles. Other converted formats have no measured profile and use
+native tiles.
 
 The backend evaluates new source dimensions before installation and revisits
 the route on zoom, settled viewport resize, and color changes. A full-frame
-view pans using its installed raster. Full and tile views of calibrated inputs
-both read hover values from the immutable native source. Uncalibrated
-environments, deep zoom, and unsupported transforms retain the existing tile
-route for these formats.
+view pans using its installed raster. Full and tile views of profiled inputs
+both read hover values from the immutable native source.
 
 Range2D uses that same one-running/one-latest-pending tile scheduler in Fit and
 manual zoom. The worker scans the complete immutable Range source for FrameAuto

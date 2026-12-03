@@ -20,10 +20,16 @@ struct Profile
     bool unpackedMono;
 };
 
-// Cocoa at DPR 2, Qt 6.12, 15-core M5 Pro, Release with OpenMP.
-// The fitted quantities are GUI submit p95 and (tile - full) presented p95.
-inline constexpr Profile kBayerRG8{0.1443, 0.11216, 0.3396, 1.8009, 0.08616, 1.35, 1.30, false};
-inline constexpr Profile kMono12Packed{0.3314, 0.23109, 0.2714, 2.4689, 0.20948, 2.10, 1.90, true};
+// One profile per format applies on every platform. Release builds with
+// OpenMP and Qt 6.12 were measured on a 15-core Apple M5 Pro (Cocoa, DPR 2)
+// and a 12-core Intel i7-12700KF (Windows 11, DPR 1).
+// - GUI submit p95 (setup, ms/MP) is the larger fit of the two machines,
+//   which is the Windows fit for both formats.
+// - The (tile - full) presented p95 terms and margins are the M5 Pro fit.
+//   The Windows full-frame advantage was larger in every switched case, so
+//   these terms are the conservative choice.
+inline constexpr Profile kBayer8{0.15, 0.217, 0.3396, 1.8009, 0.08616, 1.35, 1.30, false};
+inline constexpr Profile kMono12Packed{0.44, 1.394, 0.2714, 2.4689, 0.20948, 2.10, 1.90, true};
 
 struct Work
 {

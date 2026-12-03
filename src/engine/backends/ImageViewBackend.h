@@ -186,7 +186,6 @@ private:
     [[nodiscard]] QString rangeChannelName() const;
     [[nodiscard]] QImage fullResolutionSourceImage() const;
     void normalizeNativeColorView(quint8 monoSourceBits);
-    [[nodiscard]] static bool hasRenderingCalibration();
     [[nodiscard]] ImageRenderingPolicy::Path selectNativeRenderingPath();
     void updateNativeRenderingPath(bool viewportSettled);
     /** Installs the native per-pixel hover provider once for the current source. */
