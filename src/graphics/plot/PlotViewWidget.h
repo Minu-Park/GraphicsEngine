@@ -66,7 +66,7 @@ public:
      *       the new dataset; use a separate result view for a fixed-frame reference.
      */
     void refreshAnalysisDataset(const AnalysisDataset& data);
-    /** @brief Shows the opt-in Static/Live control in the plot action overlay. */
+    /** @brief Shows the opt-in Live control in the analysis band. */
     void setLiveControlVisible(bool visible);
     /** @brief Updates the opt-in Live state and whether current geometry can be followed. */
     void setLiveControlState(bool live, bool available);
@@ -106,6 +106,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void leaveEvent(QEvent* event) override;
 
 private:
@@ -168,6 +169,9 @@ private:
         QRectF yScaleRect;
         QVector<QRectF> yTickRects;
         QRectF legendRect;
+        QVector<int> legendRowForItem;
+        qreal legendLineHeight = 0.0;
+        qreal analysisBandHeight = 0.0;
         QRectF zoomInRect;
         QRectF zoomOutRect;
         QRectF fitRect;

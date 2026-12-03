@@ -634,19 +634,12 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     m_clearComparisonButton->setFocusPolicy(Qt::NoFocus);
     m_clearComparisonButton->setCursor(Qt::ArrowCursor);
 
-    m_liveToggle = new QCheckBox(tr("Static"), this);
+    m_liveToggle = new QCheckBox(tr("Live"), this);
     m_liveToggle->setObjectName(QStringLiteral("PlotViewLiveToggle"));
     m_liveToggle->setProperty("controlRole", QStringLiteral("switch"));
     m_liveToggle->setAccessibleName(tr("Live measurement"));
     m_liveToggle->setCursor(Qt::ArrowCursor);
     m_liveToggle->setToolTip(tr("On: update this analysis as frames arrive. Off: keep the displayed result static."));
-    m_liveToggle->adjustSize();
-    const int staticWidth = m_liveToggle->sizeHint().width();
-    m_liveToggle->setText(tr("Live"));
-    m_liveToggle->adjustSize();
-    const int liveWidth = m_liveToggle->sizeHint().width();
-    m_liveToggle->setText(tr("Static"));
-    m_liveToggle->setFixedWidth(std::max(staticWidth, liveWidth));
     m_liveToggle->hide();
 
     for (const auto& axisButton : {
@@ -711,7 +704,6 @@ void PlotViewWidget::setLiveControlState(const bool live, const bool available)
 {
     const QSignalBlocker blocker(m_liveToggle);
     m_liveToggle->setChecked(live);
-    m_liveToggle->setText(live ? tr("Live") : tr("Static"));
     m_liveToggle->setEnabled(available);
 }
 
@@ -800,6 +792,7 @@ void PlotViewWidget::refreshAnalysisDataset(const AnalysisDataset& analysisData)
     updateLineProfileControls();
     updateHistogramBinPopupControls();
     updateYRangePresentation();
+    updateLineProfileControlGeometry();
     if (!m_rangeDragActive && !m_xPanActive)
     {
         updateHover(m_hoverPosition);
@@ -969,6 +962,19 @@ QRectF PlotViewWidget::plotRect() const
     return layoutMetrics().plotRect;
 }
 
+namespace analysisBand {
+inline constexpr qreal kRowHeight = 30.0;
+inline constexpr qreal kLegendLineHeight = 18.0;
+inline constexpr qreal kRowLeftInset = 9.0;
+inline constexpr qreal kSeparatorGap = 9.0;
+inline constexpr qreal kRowProjectionGap = 26.0;
+} // namespace analysisBand
+
+namespace {
+constexpr qreal kLegendTextOffset = 16.0;
+constexpr qreal kLegendItemGap = 22.0;
+}
+
 PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 {
     const QFontMetricsF metrics(font());
@@ -985,8 +991,48 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const qreal yValueLeft = yTitleInset + yTitleWidth + kYAxisColumnGap;
     const qreal left = std::ceil(yValueLeft + yValueWidth + kYAxisColumnGap);
     const qreal right = 26.0;
+    constexpr qreal kActionButtonSize = 20.0;
+    constexpr qreal kActionButtonGap = 2.0;
+    constexpr qreal kPlotOverlayInset = 8.0;
+    constexpr qreal kOverlayPanelPadding = 5.0;
+    constexpr qreal kProjectionToggleGap = 8.0;
+    constexpr qreal kComparisonActionGap = 8.0;
     // Always reserve the scale row so exponent transitions do not move the plot.
-    const qreal top = std::ceil(metrics.height()) + 4.0;
+    const bool hasBand = !m_liveToggle->isHidden();
+    LayoutMetrics layout;
+    qreal bandHeight = analysisBand::kRowHeight;
+    if (hasBand)
+    {
+        const qreal actionsRight = std::floor(static_cast<qreal>(width()) - right)
+            - kPlotOverlayInset - kOverlayPanelPadding;
+        const qreal inspectLeft = actionsRight - 6.0 * kActionButtonSize
+            - 4.0 * kActionButtonGap - kComparisonActionGap;
+        const qreal legendRight = hasProjectionAxisToggle()
+            ? inspectLeft - analysisBand::kRowProjectionGap - 2.0 * kActionButtonSize
+                - kActionButtonGap - kProjectionToggleGap
+            : inspectLeft - kProjectionToggleGap;
+        const qreal legendLeft = analysisBand::kRowLeftInset + m_liveToggle->sizeHint().width()
+            + 2.0 * analysisBand::kSeparatorGap;
+        const qreal available = std::max<qreal>(1.0, legendRight - legendLeft);
+        layout.legendLineHeight = std::max(analysisBand::kLegendLineHeight, metrics.height() + 2.0);
+        int legendRow = 0;
+        qreal lineWidth = 0.0;
+        for (const AnalysisSeries* series : activeSeries())
+        {
+            const qreal itemWidth = kLegendTextOffset + metrics.horizontalAdvance(series->name);
+            if (lineWidth > 0.0 && lineWidth + itemWidth > available)
+            {
+                ++legendRow;
+                lineWidth = 0.0;
+            }
+            layout.legendRowForItem.push_back(legendRow);
+            lineWidth += itemWidth + kLegendItemGap;
+        }
+        if (legendRow > 0)
+            bandHeight = (legendRow + 1) * layout.legendLineHeight + 6.0;
+    }
+    const qreal top = std::ceil(metrics.height()) + 4.0
+        + (hasBand ? bandHeight : 0.0);
     const QSize editorSize = lineProfileEditorSize();
     const int rowWidth = 2 * 24 + 4 * editorSize.width() + 2 * 4 + 10;
     const int rows = rowWidth > width() - left - right ? 2 : 1;
@@ -994,16 +1040,10 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         ? rows * (editorSize.height() + 4) : 0.0;
     const qreal bottom = bottomAxisHeight + controlRowHeight + 8.0;
 
-    LayoutMetrics layout;
     layout.plotRect = QRectF(left,
                              top,
                              std::max<qreal>(1.0, width() - left - right),
                              std::max<qreal>(1.0, height() - top - bottom));
-    constexpr qreal kActionButtonSize = 20.0;
-    constexpr qreal kActionButtonGap = 2.0;
-    constexpr qreal kPlotOverlayInset = 8.0;
-    constexpr qreal kOverlayPanelPadding = 5.0;
-    constexpr qreal kProjectionToggleGap = 8.0;
     layout.titleRect = QRectF();
     // Keep the action set at one right anchor for every plot mode. Projection's
     // X/Y selector is a left-hand extension of that same overlay, so the
@@ -1011,7 +1051,10 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     // Line Profile.
     const qreal actionsRight = std::floor(layout.plotRect.right()) - kPlotOverlayInset
         - kOverlayPanelPadding;
-    const qreal actionY = layout.plotRect.top() + kPlotOverlayInset;
+    layout.analysisBandHeight = hasBand ? bandHeight : 0.0;
+    const qreal actionY = hasBand
+        ? (bandHeight - kActionButtonSize) / 2.0
+        : layout.plotRect.top() + kPlotOverlayInset;
     layout.fitRect = QRectF(actionsRight - kActionButtonSize,
                             actionY,
                             kActionButtonSize,
@@ -1021,7 +1064,6 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 
     // Keep the mode/clear actions in the same compact action group as zoom.
     // The larger gap separates comparison state from view navigation.
-    constexpr qreal kComparisonActionGap = 8.0;
     layout.clearComparisonRect = QRectF(
         layout.zoomInRect.left() - kComparisonActionGap - kActionButtonSize,
         actionY,
@@ -1031,26 +1073,25 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         -(kActionButtonSize + kActionButtonGap), 0.0);
     layout.inspectModeRect = layout.intervalCompareModeRect.translated(
         -(kActionButtonSize + kActionButtonGap), 0.0);
-    const bool liveVisible = !m_liveToggle->isHidden();
-    const qreal liveLeft = liveVisible
-        ? layout.inspectModeRect.left() - 8.0 - m_liveToggle->width() - 5.0
-        : layout.inspectModeRect.left() - 5.0;
+    const qreal liveLeft = layout.inspectModeRect.left() - kOverlayPanelPadding;
     const qreal actionLeft = hasProjectionAxisToggle()
-        ? liveLeft - kProjectionToggleGap - 2.0 * 20.0 - 2.0
+        ? (hasBand ? layout.inspectModeRect.left() - analysisBand::kRowProjectionGap
+                   - 2.0 * 20.0 - 2.0 - kOverlayPanelPadding
+                   : liveLeft - kProjectionToggleGap - 2.0 * 20.0 - 2.0)
         : liveLeft;
     layout.actionGroupRect = QRectF(actionLeft,
                                     actionY - 3.0,
                                     layout.fitRect.right() - actionLeft + 5.0,
                                     26.0);
     if (!m_liveToggle->isHidden())
-        layout.liveToggleRect = QRectF(layout.inspectModeRect.left() - 8.0 - m_liveToggle->width(),
-                                       actionY - 1.0,
-                                       m_liveToggle->width(),
-                                       22.0);
+        layout.liveToggleRect = QRectF(analysisBand::kRowLeftInset,
+                     (bandHeight - 24.0) / 2.0 - 1.0,
+                     m_liveToggle->sizeHint().width(),
+                     24.0);
     if (hasProjectionAxisToggle())
     {
-        const qreal toggleRight = liveVisible
-            ? layout.liveToggleRect.left() - kProjectionToggleGap
+        const qreal toggleRight = hasBand
+            ? layout.inspectModeRect.left() - analysisBand::kRowProjectionGap
             : layout.inspectModeRect.left() - kProjectionToggleGap;
         layout.projectionYRect = QRectF(toggleRight - 20.0, actionY, 20.0, 20.0);
         layout.projectionXRect = QRectF(layout.projectionYRect.left() - 22.0, actionY, 20.0, 20.0);
@@ -1099,18 +1140,18 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         yAxisTitleExtent + 16.0);
     // Keep the legend panel close to the plot edge while retaining enough room
     // for the series labels before the action group begins.
-    const qreal legendLeft = layout.plotRect.left() + 12.0;
+    const qreal legendLeft = hasBand
+        ? layout.liveToggleRect.right() + 2.0 * analysisBand::kSeparatorGap
+        : layout.plotRect.left() + 12.0;
     const qreal legendRight = hasProjectionAxisToggle()
         ? layout.projectionXRect.left() - 8.0
-        : !m_liveToggle->isHidden()
-            ? layout.liveToggleRect.left() - 8.0
-            : layout.inspectModeRect.left() - 8.0;
+        : layout.inspectModeRect.left() - 8.0;
     layout.legendRect = QRectF(legendLeft,
                                layout.zoomInRect.top(),
                                std::max<qreal>(1.0, legendRight - legendLeft),
                                layout.zoomInRect.height());
     // Give the legend its own row when the action overlay consumes a narrow pane.
-    if (layout.legendRect.width() < 100.0)
+    if (!hasBand && layout.legendRect.width() < 100.0)
     {
         for (QRectF* action : {&layout.actionGroupRect, &layout.fitRect, &layout.zoomOutRect,
                               &layout.zoomInRect, &layout.clearComparisonRect,
@@ -2447,6 +2488,13 @@ void PlotViewWidget::wheelEvent(QWheelEvent* event)
 
     setViewRange(zoomed);
     event->accept();
+}
+
+void PlotViewWidget::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (m_liveToggle && (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange))
+        updateLineProfileControlGeometry();
 }
 
 void PlotViewWidget::resizeEvent(QResizeEvent* event)
@@ -3818,7 +3866,8 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         painter.drawText(warningRect, Qt::AlignCenter, warning);
     }
 
-    drawOverlayPanel(layout.actionGroupRect);
+    if (m_liveToggle->isHidden())
+        drawOverlayPanel(layout.actionGroupRect);
 
 
     const QColor hoverColor = m_plotHoverColor.isValid()
@@ -3881,8 +3930,6 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     painter.restore();
 
     constexpr qreal kLegendDotOffset = 5.0;
-    constexpr qreal kLegendTextOffset = 16.0;
-    constexpr qreal kLegendItemGap = 22.0;
     constexpr qreal kLegendPanelPadding = 6.0;
     qreal legendContentWidth = 0.0;
     const QFontMetricsF legendMetrics(font());
@@ -3892,7 +3939,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
             + legendMetrics.horizontalAdvance(series->name)
             + kLegendItemGap;
     }
-    if (legendContentWidth > 0.0)
+    if (legendContentWidth > 0.0 && m_liveToggle->isHidden())
     {
         const qreal contentRight = legendContentWidth - kLegendItemGap;
         const qreal backgroundWidth = std::min(
@@ -3905,20 +3952,37 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     }
 
     painter.save();
-    painter.setClipRect(layout.legendRect);
+    const qreal bandHeight = layout.analysisBandHeight;
+    const int lastLegendRow = layout.legendRowForItem.isEmpty() ? 0 : layout.legendRowForItem.last();
+    const bool legendWrapped = lastLegendRow > 0;
+    if (legendWrapped)
+        painter.setClipRect(QRectF(layout.legendRect.left(), -4.0,
+                                   layout.legendRect.width(), bandHeight + 4.0));
+    else
+        painter.setClipRect(layout.legendRect);
     qreal legendX = layout.legendRect.left();
     const qreal legendY = layout.legendRect.center().y();
+    int legendPrevLine = 0;
+    int legendItem = 0;
     for (const AnalysisSeries* series : seriesList)
     {
+        const qreal textWidth = legendMetrics.horizontalAdvance(series->name);
+        const int line = legendWrapped ? layout.legendRowForItem.at(legendItem) : 0;
+        ++legendItem;
+        if (legendWrapped && line != legendPrevLine)
+            legendX = layout.legendRect.left();
+        legendPrevLine = line;
+        const qreal itemY = legendWrapped
+            ? bandHeight / 2.0 + (line - lastLegendRow / 2.0) * layout.legendLineHeight
+            : legendY;
         const QColor color = softenedLineColor(plotLineColor(*series));
         painter.setPen(Qt::NoPen);
         painter.setBrush(color);
-        painter.drawEllipse(QPointF(legendX + kLegendDotOffset, legendY), 4.0, 4.0);
+        painter.drawEllipse(QPointF(legendX + kLegendDotOffset, itemY), 4.0, 4.0);
         painter.setBrush(Qt::NoBrush);
         painter.setPen(palette().color(QPalette::WindowText));
-        const qreal textWidth = QFontMetricsF(font()).horizontalAdvance(series->name);
         painter.drawText(QRectF(legendX + kLegendTextOffset,
-                                layout.legendRect.top(),
+                                itemY - layout.legendRect.height() / 2.0,
                                 textWidth + 4.0,
                                 layout.legendRect.height()),
                          Qt::AlignLeft | Qt::AlignVCenter,
@@ -3926,5 +3990,25 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         legendX += kLegendTextOffset + textWidth + kLegendItemGap;
     }
     painter.restore();
+
+    if (!m_liveToggle->isHidden())
+    {
+        const qreal bandH = bandHeight > 0.0 ? bandHeight : analysisBand::kRowHeight;
+        const qreal separatorTop = (bandH - 16.0) / 2.0;
+        const qreal separatorBottom = (bandH + 16.0) / 2.0;
+        painter.setPen(QPen(borderColor, 1.0));
+        painter.drawLine(QPointF(0.0, bandH - 0.5),
+                         QPointF(width(), bandH - 0.5));
+        const qreal separatorX = layout.legendRect.left() - analysisBand::kSeparatorGap;
+        painter.drawLine(QPointF(separatorX, separatorTop),
+                         QPointF(separatorX, separatorBottom));
+        if (hasProjectionAxisToggle())
+        {
+            const qreal separatorX =
+                layout.projectionYRect.right() + analysisBand::kSeparatorGap;
+            painter.drawLine(QPointF(separatorX, separatorTop),
+                             QPointF(separatorX, separatorBottom));
+        }
+    }
 
 }

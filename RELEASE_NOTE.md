@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the status bar layout stable as pointer coordinates and sample values change. The readout keeps the full current sample in its tooltip and accessible name when the displayed text is shortened.
+- Place Live analysis controls and wrapping legends above the plot canvas and center the Measure Live header over its switches.
 
 - Update `StatisticsTableWidget` to polish `AnalysisStatisticsTable` before measuring column widths and consult `sizeHintForIndex()` during Live grow-only width updates across sample-count, statistics, and time columns so emphasized or delegate-padded values do not elide when values widen without a structure change.
 

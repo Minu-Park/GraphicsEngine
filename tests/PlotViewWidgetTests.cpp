@@ -83,8 +83,32 @@ private slots:
         widget.show();
         QApplication::processEvents();
         const auto layout = widget.layoutMetrics();
-        QVERIFY(layout.legendRect.bottom() < layout.actionGroupRect.top());
+        QVERIFY(layout.legendRect.right() < layout.actionGroupRect.left());
+        QVERIFY(layout.actionGroupRect.bottom() < layout.plotRect.top());
         QVERIFY(widget.rect().contains(layout.actionGroupRect.toAlignedRect()));
+    }
+
+    void narrowLiveLegendWrapsAboveCanvas()
+    {
+        PlotViewWidget widget;
+        widget.resize(420, 320);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Histogram;
+        for (const auto& name : {QStringLiteral("Red"), QStringLiteral("Green"), QStringLiteral("Blue")}) {
+            AnalysisSeries series; series.name = name; series.x = {0, 1}; series.y = {1, 2};
+            data.series.append(series);
+        }
+        widget.setAnalysisDataset(data);
+        widget.setLiveControlVisible(true);
+        widget.show();
+        QApplication::processEvents();
+        const auto narrow = widget.layoutMetrics();
+        QVERIFY(narrow.analysisBandHeight > 30.0);
+        QVERIFY(narrow.legendRect.right() < narrow.actionGroupRect.left());
+        QVERIFY(narrow.analysisBandHeight < narrow.plotRect.top());
+        widget.resize(1000, 320);
+        QApplication::processEvents();
+        QVERIFY(widget.layoutMetrics().analysisBandHeight < narrow.analysisBandHeight);
     }
 
     void emptyPlotUsesConsumerPaletteWithoutThemeAssets()
@@ -158,7 +182,7 @@ private slots:
         widget.clearInteractionState(); widget.setProjectionAxis(Qt::Vertical); QVERIFY(!widget.interactionState().pinnedX);
     }
 
-    void liveToggleUsesOverlayWithoutMovingPlot()
+    void liveToggleUsesAnalysisBand()
     {
         PlotViewWidget widget;
         widget.resize(800, 360);
@@ -171,8 +195,9 @@ private slots:
         widget.show();
         QCoreApplication::processEvents();
         QVERIFY(toggle->isVisible());
-        QCOMPARE(widget.layoutMetrics().plotRect, original);
-        QVERIFY(widget.layoutMetrics().actionGroupRect.contains(toggle->geometry()));
+        QVERIFY(widget.layoutMetrics().plotRect.top() > original.top());
+        QCOMPARE(toggle->text(), QStringLiteral("Live"));
+        QVERIFY(widget.layoutMetrics().liveToggleRect.bottom() < widget.layoutMetrics().plotRect.top());
         QVERIFY(widget.layoutMetrics().liveToggleRect.right() < widget.layoutMetrics().inspectModeRect.left());
         const qreal anchor = widget.layoutMetrics().fitRect.right();
         toggle->click();
@@ -181,6 +206,7 @@ private slots:
         widget.setLiveControlState(true, false);
         QCOMPARE(widget.layoutMetrics().fitRect.right(), anchor);
         QVERIFY(toggle->isChecked());
+        QCOMPARE(toggle->text(), QStringLiteral("Live"));
         QVERIFY(!toggle->isEnabled());
         widget.setLiveControlVisible(false);
         QVERIFY(toggle->isHidden());
@@ -232,11 +258,11 @@ private slots:
         const PlotViewWidget::LayoutMetrics layout = widget.layoutMetrics();
         QVERIFY(layout.actionGroupRect.contains(layout.projectionXRect));
         QVERIFY(layout.actionGroupRect.contains(layout.projectionYRect));
-        QVERIFY(layout.actionGroupRect.contains(layout.liveToggleRect));
+        QVERIFY(layout.liveToggleRect.right() < layout.projectionXRect.left());
         QVERIFY(layout.actionGroupRect.contains(layout.inspectModeRect));
         QCOMPARE(xButton->geometry(), layout.projectionXRect.toAlignedRect());
         QCOMPARE(yButton->geometry(), layout.projectionYRect.toAlignedRect());
-        QVERIFY(layout.projectionXRect.right() < layout.liveToggleRect.left());
+        QVERIFY(layout.projectionYRect.right() < layout.inspectModeRect.left());
         QCOMPARE(layout.fitRect.right(), layout.actionGroupRect.right() - 5.0);
 
         widget.updateHover(layout.plotRect.center().toPoint());
