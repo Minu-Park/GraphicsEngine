@@ -169,6 +169,8 @@ private:
         QRectF yScaleRect;
         QVector<QRectF> yTickRects;
         QRectF legendRect;
+        QVector<int> legendRowForItem;
+        qreal legendLineHeight = 0.0;
         qreal analysisBandHeight = 0.0;
         QRectF zoomInRect;
         QRectF zoomOutRect;

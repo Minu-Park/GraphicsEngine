@@ -970,6 +970,11 @@ inline constexpr qreal kSeparatorGap = 9.0;
 inline constexpr qreal kRowProjectionGap = 26.0;
 } // namespace analysisBand
 
+namespace {
+constexpr qreal kLegendTextOffset = 16.0;
+constexpr qreal kLegendItemGap = 22.0;
+}
+
 PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 {
     const QFontMetricsF metrics(font());
@@ -994,6 +999,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     constexpr qreal kComparisonActionGap = 8.0;
     // Always reserve the scale row so exponent transitions do not move the plot.
     const bool hasBand = !m_liveToggle->isHidden();
+    LayoutMetrics layout;
     qreal bandHeight = analysisBand::kRowHeight;
     if (hasBand)
     {
@@ -1008,23 +1014,22 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         const qreal legendLeft = analysisBand::kRowLeftInset + m_liveToggle->sizeHint().width()
             + 2.0 * analysisBand::kSeparatorGap;
         const qreal available = std::max<qreal>(1.0, legendRight - legendLeft);
-        const qreal lineHeight = std::max(analysisBand::kLegendLineHeight,
-                                          static_cast<qreal>(metrics.height()) + 2.0);
-        int legendLines = 1;
+        layout.legendLineHeight = std::max(analysisBand::kLegendLineHeight, metrics.height() + 2.0);
+        int legendRow = 0;
         qreal lineWidth = 0.0;
         for (const AnalysisSeries* series : activeSeries())
         {
-            const qreal itemWidth = 16.0 + metrics.horizontalAdvance(series->name) + 22.0;
-            if (lineWidth > 0.0 && lineWidth + itemWidth - 22.0 > available)
+            const qreal itemWidth = kLegendTextOffset + metrics.horizontalAdvance(series->name);
+            if (lineWidth > 0.0 && lineWidth + itemWidth > available)
             {
-                ++legendLines;
-                lineWidth = itemWidth;
+                ++legendRow;
+                lineWidth = 0.0;
             }
-            else
-                lineWidth += itemWidth;
+            layout.legendRowForItem.push_back(legendRow);
+            lineWidth += itemWidth + kLegendItemGap;
         }
-        if (legendLines > 1)
-            bandHeight = legendLines * lineHeight + 6.0;
+        if (legendRow > 0)
+            bandHeight = (legendRow + 1) * layout.legendLineHeight + 6.0;
     }
     const qreal top = std::ceil(metrics.height()) + 4.0
         + (hasBand ? bandHeight : 0.0);
@@ -1035,7 +1040,6 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         ? rows * (editorSize.height() + 4) : 0.0;
     const qreal bottom = bottomAxisHeight + controlRowHeight + 8.0;
 
-    LayoutMetrics layout;
     layout.plotRect = QRectF(left,
                              top,
                              std::max<qreal>(1.0, width() - left - right),
@@ -3926,8 +3930,6 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     painter.restore();
 
     constexpr qreal kLegendDotOffset = 5.0;
-    constexpr qreal kLegendTextOffset = 16.0;
-    constexpr qreal kLegendItemGap = 22.0;
     constexpr qreal kLegendPanelPadding = 6.0;
     qreal legendContentWidth = 0.0;
     const QFontMetricsF legendMetrics(font());
@@ -3951,51 +3953,27 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
     painter.save();
     const qreal bandHeight = layout.analysisBandHeight;
-    const bool legendWrapped = !m_liveToggle->isHidden()
-        && bandHeight > analysisBand::kRowHeight + 0.5;
+    const int lastLegendRow = layout.legendRowForItem.isEmpty() ? 0 : layout.legendRowForItem.last();
+    const bool legendWrapped = lastLegendRow > 0;
     if (legendWrapped)
         painter.setClipRect(QRectF(layout.legendRect.left(), -4.0,
                                    layout.legendRect.width(), bandHeight + 4.0));
     else
         painter.setClipRect(layout.legendRect);
-    const qreal legendLineHeight = std::max<qreal>(analysisBand::kLegendLineHeight,
-                                                   legendMetrics.height() + 2.0);
-    QVector<int> legendRowForItem;
-    int legendRows = 1;
-    if (legendWrapped)
-    {
-        qreal lineWidth = 0.0;
-        int line = 0;
-        for (const AnalysisSeries* series : seriesList)
-        {
-            const qreal itemWidth = kLegendTextOffset
-                + legendMetrics.horizontalAdvance(series->name) + kLegendItemGap;
-            if (lineWidth > 0.0
-                && lineWidth + itemWidth - kLegendItemGap > layout.legendRect.width())
-            {
-                ++line;
-                lineWidth = itemWidth;
-            }
-            else
-                lineWidth += itemWidth;
-            legendRowForItem.push_back(line);
-        }
-        legendRows = line + 1;
-    }
     qreal legendX = layout.legendRect.left();
     const qreal legendY = layout.legendRect.center().y();
     int legendPrevLine = 0;
     int legendItem = 0;
     for (const AnalysisSeries* series : seriesList)
     {
-        const qreal textWidth = QFontMetricsF(font()).horizontalAdvance(series->name);
-        const int line = legendWrapped ? legendRowForItem.value(legendItem, 0) : 0;
+        const qreal textWidth = legendMetrics.horizontalAdvance(series->name);
+        const int line = legendWrapped ? layout.legendRowForItem.at(legendItem) : 0;
         ++legendItem;
         if (legendWrapped && line != legendPrevLine)
             legendX = layout.legendRect.left();
         legendPrevLine = line;
         const qreal itemY = legendWrapped
-            ? bandHeight / 2.0 + (line - (legendRows - 1) / 2.0) * legendLineHeight
+            ? bandHeight / 2.0 + (line - lastLegendRow / 2.0) * layout.legendLineHeight
             : legendY;
         const QColor color = softenedLineColor(plotLineColor(*series));
         painter.setPen(Qt::NoPen);
