@@ -1694,8 +1694,9 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
 
-        backend.setImage(makeSolidRgba32(64, 48, 200, 40, 80));
-        QVERIFY(!backend.nativeTileDisplayed());
+        const auto source = makeSolidRgba32(64, 48, 200, 40, 80);
+        backend.setImage(source);
+        QCOMPARE(backend.widget()->image().constBits(), source.data());
 
         backend.setColorView({ColorLayerModel::RGB, 0x01U});
         QTRY_VERIFY(!backend.widget()->image().isNull());

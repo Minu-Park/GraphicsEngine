@@ -150,7 +150,7 @@ struct GraphicsImagePixelFormatInfo
     /** YCbCr 4:2:2 stores Cb before the first luma sample (CbYCrY). */
     bool cbFirst = false;
     GraphicsImageCfaPattern cfa = GraphicsImageCfaPattern::None;
-    /** The byte layout can back a QImage view when the row layout and display options permit it. */
+    /** Rows are already a QImage format (Mono8, Mono16, RGB24, BGR24), shown without conversion or tiles. */
     bool directQImageView = false;
 
     /** @brief Returns the minimum packed bits per pixel. */
@@ -202,7 +202,7 @@ inline constexpr Info kFormats[] = {
     rgb(Format::BGR24, "BGR 24", 8U, 3U, true, false, true),
     {Format::YCbCr422_8, "YCbCr 422 8", Family::YCbCr422, 8U, 2U},
     {Format::YCbCr422_8_CbYCrY, "YCbCr 422 CbYCrY 8", Family::YCbCr422, 8U, 2U, false, false, true},
-    rgb(Format::RGBA32, "RGBA 32", 8U, 4U, false, true, true),
+    rgb(Format::RGBA32, "RGBA 32", 8U, 4U, false, true),
     // RGB30 is stored like RGB10Packed: three packed 10-bit components.
     rgb(Format::RGB30, "RGB 30", 10U, 3U, false, false),
     rgb(Format::RGB48, "RGB 48", 16U, 3U, false, false),

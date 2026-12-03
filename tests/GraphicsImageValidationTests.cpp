@@ -173,7 +173,7 @@ private slots:
         {
             direct += info.directQImageView ? 1 : 0;
         }
-        QCOMPARE(direct, 5); // Mono8, Mono16, RGB24, BGR24, RGBA32
+        QCOMPARE(direct, 4); // Mono8, Mono16, RGB24, BGR24
         // Out-of-range values describe Unknown instead of reading past the table.
         QCOMPARE(graphicsImagePixelFormatInfo(static_cast<GraphicsImagePixelFormat>(250)).format,
                  GraphicsImagePixelFormat::Unknown);

@@ -1207,10 +1207,9 @@ QImage convertGraphicsImageToQImage(
 
 NativeTileLayout nativeTileLayout(const GraphicsImagePixelFormat format)
 {
-    // RGBA32 can still need a cropped conversion for channel subsets or unaligned rows.
+    // Direct-only QImage formats keep the full frame and never use native tiles.
     const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
-    if ((info.directQImageView && format != GraphicsImagePixelFormat::RGBA32)
-        || info.componentBits == 0U)
+    if (info.directQImageView || info.componentBits == 0U)
     {
         return {};
     }
