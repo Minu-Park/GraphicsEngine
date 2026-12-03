@@ -418,8 +418,7 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 if (item->text() != values[column]) item->setText(values[column]);
                 if (column == 0) item->setToolTip(regionLabel(analysisData, false));
                 const bool numeric = column >= 3 && column <= 7;
-                item->setTextAlignment((m_liveControlsVisible && column == 0 ? Qt::AlignHCenter
-                : numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+                item->setTextAlignment((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
             }
             ++row;
         }
