@@ -53,6 +53,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolBar>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QToolButton>
 #include <QAction>
@@ -2728,6 +2729,8 @@ private slots:
     void defaultsMultipleSourcesToTabsAndPreservesGridChoice();
     void advancesInactiveSourceGenerations();
     void emitsDisplayModeChangesForSourceSelection();
+    void staticHoverKeepsPresentationStable_data();
+    void staticHoverKeepsPresentationStable();
     void liveFramesKeepStationaryHoverStatus();
     void fallbackUsesFirstAvailableComponent();
     void selectsFirstAvailableModeForAllCombinations_data();
@@ -5827,6 +5830,99 @@ void GraphicsEngineFrameRoutingTests::emitsDisplayModeChangesForSourceSelection(
     QCOMPARE(modeSpy.size(), 2);
 }
 
+void GraphicsEngineFrameRoutingTests::staticHoverKeepsPresentationStable_data()
+{
+    QTest::addColumn<QSize>("imageSize");
+    QTest::addColumn<bool>("bayer");
+    QTest::newRow("image") << QSize(64, 48) << false;
+    QTest::newRow("Bayer") << QSize(2560, 1600) << true;
+    QTest::newRow("range") << QSize() << false;
+    QTest::newRow("high resolution image") << QSize(8192, 4096) << false;
+}
+
+void GraphicsEngineFrameRoutingTests::staticHoverKeepsPresentationStable()
+{
+    QFETCH(QSize, imageSize);
+    QFETCH(bool, bayer);
+    const bool range = !imageSize.isValid();
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(1450, 500);
+    engine.show();
+    if (range)
+    {
+        auto physical = makeRangeGrid(2, 2, -1.2345678e+30F);
+        physical.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        physical.xScale = 0.12345678;
+        physical.yScale = 0.98765432;
+        engine.setFrame(rangeFrameWith(physical));
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    }
+    else if (bayer)
+    {
+        engine.setFrame(singleImageFrame("hover", makeBayerRg8(imageSize.width(), imageSize.height())));
+        QVERIFY(engine.set2DZoom(25.0));
+        auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary);
+        QTRY_COMPARE(summary->property("performancePath").toString(), QStringLiteral("native-tile"));
+    }
+    else
+    {
+        QImage image(imageSize, QImage::Format_Grayscale8);
+        image.fill(127);
+        engine.setFrame(singleImageFrame("hover", image, "Hover", {}, {}, true));
+    }
+
+    auto* pointer = engine.findChild<QWidget*>(QStringLiteral("EngineStatusPointer"));
+    auto* panes = engine.findChild<QSplitter*>(QStringLiteral("GraphicsEngineViewSplitter"));
+    QVERIFY(pointer && panes);
+    QGraphicsView* view = nullptr;
+    for (auto* candidate : panes->findChildren<QGraphicsView*>())
+        if (candidate->isVisible()) view = candidate;
+    QVERIFY(view);
+    QTRY_VERIFY(engine.presentationStats().painted > 0U);
+    QVERIFY(engine.activeSourceSnapshot());
+    auto* viewport = view->viewport();
+    const auto moveTo = [&](const QPoint& pos) {
+        QMouseEvent move(QEvent::MouseMove, QPointF(pos), viewport->mapToGlobal(pos),
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &move);
+    };
+    const QPoint first = view->mapFromScene(range ? QPointF(0.5, 0.5)
+                                                 : QPointF(imageSize.width() / 4, imageSize.height() / 4));
+    const QPoint second = view->mapFromScene(range ? QPointF(1.5, 1.5)
+                                                  : QPointF(imageSize.width() / 2, imageSize.height() / 2));
+    moveTo(first);
+    QTRY_VERIFY(!pointer->toolTip().isEmpty());
+    const QString firstReadout = pointer->toolTip();
+    if (bayer)
+        QVERIFY(firstReadout.contains(QStringLiteral("| Raw ")) && firstReadout.contains(QStringLiteral("| RGB ")));
+    if (range)
+        QVERIFY(firstReadout.contains(QStringLiteral(" mm")) && firstReadout.contains(QStringLiteral("e+30")));
+    QTRY_VERIFY(pointer->isVisible());
+    QTRY_COMPARE(pointer->fontMetrics().elidedText(firstReadout, Qt::ElideRight,
+                                                    pointer->contentsRect().width()), firstReadout);
+    const auto revision = engine.activeSourceSnapshot()->revision;
+    const auto stats = engine.presentationStats();
+    const QRect viewGeometry = view->geometry();
+    const auto paneSizes = panes->sizes();
+
+    moveTo(second);
+    QTRY_VERIFY(!pointer->toolTip().isEmpty() && pointer->toolTip() != firstReadout);
+    QCOMPARE(view->geometry(), viewGeometry);
+    QCOMPARE(panes->sizes(), paneSizes);
+    QVERIFY(engine.activeSourceSnapshot()->revision == revision);
+    QCOMPARE(engine.presentationStats().painted, stats.painted);
+    QCOMPARE(engine.presentationStats().rendered, stats.rendered);
+
+    moveTo(view->mapFromScene(QPointF(-100, -100)));
+    QTRY_VERIFY(pointer->toolTip().isEmpty());
+    moveTo(first);
+    QTRY_VERIFY(!pointer->toolTip().isEmpty());
+    engine.clearData();
+    QVERIFY(pointer->toolTip().isEmpty());
+}
+
 void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()
 {
     const auto makeLiveFrame = [](const int seed)
@@ -5864,7 +5960,7 @@ void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()
         Qt::NoButton,
         Qt::NoModifier);
     QCoreApplication::sendEvent(view->viewport(), &move);
-    QVERIFY2(!pointerStatus->text().isEmpty(), "Initial hover must report the pointed sample");
+    QVERIFY2(!pointerStatus->toolTip().isEmpty(), "Initial hover must report the pointed sample");
 
     // The pointer stays still while a live source keeps replacing frames.
     for (int frame = 1; frame <= 5; ++frame)
@@ -5872,7 +5968,7 @@ void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()
         engine.setFrame(makeLiveFrame(frame));
         QTest::qWait(150);
         QCoreApplication::processEvents();
-        QVERIFY2(!pointerStatus->text().isEmpty(),
+        QVERIFY2(!pointerStatus->toolTip().isEmpty(),
                  "A live frame must not clear the stationary hover readout");
     }
 }
@@ -6150,11 +6246,11 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
         QFAIL("Named preview source page was not found");
     };
     moveOverSource(pageOf(engine, "input-2"));
-    const QString input2Hover = pointerStatus->text();
+    const QString input2Hover = pointerStatus->toolTip();
     QVERIFY2(!input2Hover.isEmpty(), "Tab hover must report the second source");
     moveOverSource(pageOf(engine, "input-3"));
-    QVERIFY2(!pointerStatus->text().isEmpty(), "Tab hover must report the third source");
-    QVERIFY(pointerStatus->text() != input2Hover);
+    QVERIFY2(!pointerStatus->toolTip().isEmpty(), "Tab hover must report the third source");
+    QVERIFY(pointerStatus->toolTip() != input2Hover);
     QVERIFY2(pointerStatus->isVisible(), "Tab hover must remain visible at the default session width");
 
     auto* gridAction = engine.findChild<QAction*>(QStringLiteral("GraphicsSourceGridAction"));
