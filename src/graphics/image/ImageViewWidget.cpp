@@ -100,6 +100,16 @@ public:
     }
 
 protected:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    bool event(QEvent* event) override
+    {
+        const bool handled = QGraphicsView::event(event);
+        if (event->type() == QEvent::DevicePixelRatioChange && onResized)
+            onResized();
+        return handled;
+    }
+#endif
+
     void paintEvent(QPaintEvent* event) override
     {
         QElapsedTimer timer;
@@ -551,6 +561,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
             applyViewTransform();
         }
         m_overlayScrollBars->sync();
+        emit viewportGeometryChanged();
         notifyTileViewportChanged();
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseMoved = [this](const QPointF& scenePosition)
@@ -704,6 +715,8 @@ void ImageViewWidget::setImage(
     m_hasContent = !image.isNull();
     m_tiledContent = false;
     m_pendingTiledImageSize.reset();
+    const auto pendingCenter = std::exchange(m_pendingTileCenter, std::nullopt);
+    m_pendingScrollBarValues.reset();
     if (geometryChanged)
     {
         m_lastHoverX = -1;
@@ -728,6 +741,8 @@ void ImageViewWidget::setImage(
     // zoom also drifts if center/transform are rebuilt each frame.
     if (fitUnchanged || (!m_fitMode && !geometryChanged))
     {
+        if (!m_fitMode && m_hasContent && pendingCenter)
+            centerManualViewport(*pendingCenter);
         updateHoverInfoAtCursor();
         return;
     }
@@ -1112,6 +1127,39 @@ QRect ImageViewWidget::visibleLogicalRect() const
 
     return logicalViewportRectAtCenter(
         m_view->mapToScene(m_view->viewport()->rect().center()));
+}
+
+ImageViewWidget::ManualViewport ImageViewWidget::prospectiveManualViewport(const QSize sourceSize) const
+{
+    ManualViewport result;
+    if (m_fitMode || sourceSize.isEmpty())
+        return result;
+
+    result.viewportSize = m_view->viewport()->size();
+    result.zoom = m_zoomFactor;
+    result.devicePixelRatio = m_view->viewport()->devicePixelRatioF();
+    const qreal scaleY = m_zoomFactor * m_pixelAspectRatio;
+    if (m_hasContent && sourceSize == m_logicalImageSize)
+    {
+        result.sourceRect = logicalViewportRectAtCenter(
+            m_pendingTileCenter.value_or(viewportCenter()));
+    }
+    else
+    {
+        QRectF visible(0.0, 0.0, result.viewportSize.width() / m_zoomFactor,
+                       result.viewportSize.height() / scaleY);
+        visible.moveCenter(QPointF(sourceSize.width() / 2.0, sourceSize.height() / 2.0));
+        result.sourceRect = visible.toAlignedRect().intersected(QRect(QPoint(), sourceSize));
+    }
+    if (result.sourceRect.isValid())
+    {
+        result.presentationSize = QSize(
+            qRound(std::min(qreal(sourceSize.width()),
+                result.sourceRect.width() * m_zoomFactor * result.devicePixelRatio)),
+            qRound(std::min(qreal(sourceSize.height()),
+                result.sourceRect.height() * scaleY * result.devicePixelRatio)));
+    }
+    return result;
 }
 
 QRect ImageViewWidget::logicalViewportRectAtCenter(const QPointF& center) const

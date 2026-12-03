@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Select whole-image conversion for eligible BayerRG8 and packed Mono12 views on the calibrated Apple M5 Pro configuration. The viewer keeps native sample readouts when it switches between whole-image conversion and tiles.
+
 - Display aligned, all-channel RGBA32 in manual zoom through a read-only view of the original pixels. Match the 2D performance indicator to the installed Fit or native tile raster.
 
 - Keep the status bar layout stable as pointer coordinates and sample values change. The readout keeps the full current sample in its tooltip and accessible name when the displayed text is shortened.

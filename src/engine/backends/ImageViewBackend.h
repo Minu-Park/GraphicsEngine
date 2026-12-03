@@ -15,6 +15,7 @@
 #include "engine/GraphicsSceneTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "engine/backends/ImageDisplayTransform.h"
+#include "engine/backends/ImageRenderingPolicy.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "engine/backends/NativeTileScheduler.h"
@@ -185,8 +186,10 @@ private:
     [[nodiscard]] QString rangeChannelName() const;
     [[nodiscard]] QImage fullResolutionSourceImage() const;
     void normalizeNativeColorView(quint8 monoSourceBits);
-    [[nodiscard]] bool shouldUseNativeTiles() const;
-    /** Installs the native per-pixel hover provider once while tiles stay active. */
+    [[nodiscard]] static bool hasRenderingCalibration();
+    [[nodiscard]] ImageRenderingPolicy::Path selectNativeRenderingPath();
+    void updateNativeRenderingPath(bool viewportSettled);
+    /** Installs the native per-pixel hover provider once for the current source. */
     void installNativeHoverProvider();
     /** Removes any installed hover provider and forgets its kind. */
     void clearHoverProvider();
@@ -194,8 +197,6 @@ private:
     void deactivateNativeTiles();
     /** Rebuilds full-image presentation using the retained source and current color settings. */
     void refreshNativePreview();
-    /** Coalesces Fit preview conversion until viewport resizing settles. */
-    void refreshFitPreviewIfNeeded();
     [[nodiscard]] bool fitPreviewNeedsRefresh() const;
     void requestNativeTile(
         const QRect& sourceRect,
@@ -213,7 +214,7 @@ private:
 
 private:
     ImageViewWidget* m_widget = nullptr;
-    QTimer* m_fitRefreshTimer = nullptr;
+    QTimer* m_viewportRefreshTimer = nullptr;
     ImageDisplayTransform m_viewTransform;
     QImage m_nativeConversionBuffer;
     std::optional<GraphicsImage> m_nativeSourceImage;
@@ -243,6 +244,7 @@ private:
     bool m_installingImageGeometry = false;
     bool m_nativeTilesActive = false;
     bool m_nativeTileDisplayed = false;
+    bool m_adaptiveFullFrame = false;
     bool m_nativeHoverProviderInstalled = false;
     GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     // The backend owns the presentation view.  ImageDisplayTransform and

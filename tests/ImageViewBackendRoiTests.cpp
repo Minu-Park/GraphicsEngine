@@ -191,6 +191,157 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void adaptiveRenderingPolicyChecksCostsAndBudgets()
+    {
+        using namespace ImageRenderingPolicy;
+        Work work;
+        work.sourceSize = QSize(1024, 1024);
+        work.directView = true;
+        work.tileSupported = true;
+        QCOMPARE(choose(work), Path::DirectView);
+        work.fit = true;
+        work.fitDownsamples = true;
+        QCOMPARE(choose(work), Path::FitSampling);
+        work.fitDownsamples = false;
+        work.directView = false;
+        QCOMPARE(choose(work), Path::FullFrame);
+        work.fit = false;
+        work.tileSupported = false;
+        QCOMPARE(choose(work), Path::FullFrame);
+        work.tileSupported = true;
+        work.tileSize = QSize(960, 720);
+        QCOMPARE(choose(work), Path::NativeTile); // Uncalibrated.
+        work.profile = &kBayerRG8;
+        QCOMPARE(choose(work), Path::FullFrame);
+
+        work.tileSize = QSize(820, 720);
+        QCOMPARE(choose(work), Path::NativeTile);
+        work.retainingFullFrame = true;
+        QCOMPARE(choose(work), Path::FullFrame);
+        work.tileSize = QSize(640, 480);
+        QCOMPARE(choose(work), Path::NativeTile);
+        work.tileSize = QSize();
+        QCOMPARE(choose(work), Path::NativeTile);
+        work.tileSize = QSize(1026, 720);
+        QCOMPARE(choose(work), Path::NativeTile);
+
+        work.sourceSize = QSize(2049, 2048); // Padding and 24 MiB memory gate.
+        work.tileSize = work.sourceSize;
+        QCOMPARE(choose(work), Path::NativeTile);
+        work.sourceSize = QSize(2048, 2048);
+        work.tileSize = work.sourceSize;
+        QCOMPARE(choose(work), Path::FullFrame);
+        work.profile = &kMono12Packed; // Fits the byte budget, exceeds the GUI budget.
+        QCOMPARE(choose(work), Path::NativeTile);
+        work.sourceSize = QSize(std::numeric_limits<int>::max(), std::numeric_limits<int>::max());
+        QCOMPARE(choose(work), Path::NativeTile);
+    }
+
+    void adaptiveRenderingPreservesNativeSamples_data()
+    {
+        QTest::addColumn<GraphicsImagePixelFormat>("format");
+        QTest::newRow("bayer") << GraphicsImagePixelFormat::BayerRG8;
+        QTest::newRow("mono") << GraphicsImagePixelFormat::Mono12Packed;
+    }
+
+    void adaptiveRenderingPreservesNativeSamples()
+    {
+        QFETCH(GraphicsImagePixelFormat, format);
+        ImageViewBackend backend;
+        if (!ImageViewBackend::hasRenderingCalibration())
+            QSKIP("Requires the calibrated native Cocoa environment.");
+        backend.resize(1440, 900);
+        backend.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&backend));
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        QTRY_COMPARE(view->viewport()->size(), QSize(1440, 900));
+        if (view->viewport()->devicePixelRatioF() != 2.0)
+            QSKIP("Requires a DPR 2 display.");
+        backend.widget()->setZoomFactor(1.0);
+        const bool bayer = format == GraphicsImagePixelFormat::BayerRG8;
+        constexpr int side = 1024;
+        const auto source = buildNativeImage(format, side, side, bayer ? side : side * 3 / 2,
+            [bayer](std::uint8_t* bytes)
+            {
+                if (!bayer)
+                {
+                    std::memset(bytes, 0xbb, side * side * 3 / 2);
+                    return;
+                }
+                for (int y = 0; y < side; ++y)
+                    for (int x = 0; x < side; ++x)
+                        bytes[y * side + x] = (x % 2 == y % 2) ? (x % 2 ? 200 : 120) : 40;
+            });
+        QSignalSpy hoverSpy(&backend, &ImageViewBackend::hoverInfoChanged);
+        const QPoint sample(512, 512);
+        const QString expected = bayer ? QStringLiteral("Raw R 120 | RGB 120 40 200")
+                                      : QStringLiteral("Mono 3003 (0BBB)");
+        const auto hoverHasRawValue = [&] {
+            sendMouseMove(view->viewport(), view->mapFromScene(QPointF(sample)));
+            // Cocoa can deliver an actual pointer event while the test window
+            // settles. Look for the readout produced by the synthetic motion.
+            return std::any_of(hoverSpy.cbegin(), hoverSpy.cend(), [&](const auto& emission) {
+                return emission.at(0).toString() == QStringLiteral("X512 Y512 | ") + expected;
+            });
+        };
+        backend.setImage(source);
+        QVERIFY(!backend.conversionBusy());
+        QCOMPARE(backend.widget()->image().size(), QSize(side, side));
+        const QColor fullPixel = backend.widget()->image().pixelColor(sample);
+        hoverSpy.clear();
+        QTRY_VERIFY(hoverHasRawValue());
+
+        backend.widget()->setFitMode(true);
+        QVERIFY(backend.fitSamplingDisplayed());
+        backend.widget()->setFitMode(false);
+        QCOMPARE(backend.widget()->image().size(), QSize(side, side));
+        QVERIFY(!backend.nativeTileDisplayed());
+
+        backend.resize(320, 240);
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        const QRect tile = backend.displayedNativeTileRect();
+        QVERIFY(tile.contains(sample));
+        QCOMPARE(backend.widget()->image().pixelColor(sample - tile.topLeft()), fullPixel);
+        hoverSpy.clear();
+        QTRY_VERIFY(hoverHasRawValue());
+        backend.widget()->setZoomFactor(64.0);
+        QTRY_VERIFY(!backend.conversionBusy());
+        QVERIFY(backend.nativeTileDisplayed());
+        backend.widget()->setFitMode(true);
+        QVERIFY(backend.fitSamplingDisplayed());
+        backend.resize(1440, 900);
+        backend.widget()->setZoomFactor(1.0);
+        QTRY_COMPARE(backend.widget()->image().size(), QSize(side, side));
+        QVERIFY(!backend.nativeTileDisplayed());
+        QVERIFY(!backend.fitSamplingDisplayed());
+        hoverSpy.clear();
+        QTRY_VERIFY(hoverHasRawValue());
+
+        const qint64 key = backend.widget()->image().cacheKey();
+        QVERIFY(backend.widget()->setViewportCenter(QPointF(512, 480)));
+        QCOMPARE(backend.widget()->image().cacheKey(), key);
+
+        if (bayer)
+        {
+            backend.setColorView({ColorLayerModel::RGB, 0x05});
+            QCOMPARE(backend.widget()->image().cacheKey(), key);
+            QTRY_VERIFY(backend.nativeTileDisplayed());
+            const QRect maskedTile = backend.displayedNativeTileRect();
+            QVERIFY(maskedTile.contains(sample));
+            QCOMPARE(backend.widget()->image().pixelColor(sample - maskedTile.topLeft()),
+                     QColor(120, 0, 200));
+            backend.setColorView({ColorLayerModel::RGB, 0x07});
+            QVERIFY(!backend.nativeTileDisplayed());
+        }
+
+        backend.setImage(makeNativeImage(format, 2048, 2048));
+        backend.setImage(source);
+        QTRY_VERIFY(!backend.conversionBusy());
+        QVERIFY(!backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().pixelColor(sample), fullPixel);
+    }
+
     void diagnosticTimingFollowsDebugEpochAndSourceFanOut()
     {
         // Presentation is scheduled, so positive counts use QTRY and the

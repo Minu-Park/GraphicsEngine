@@ -148,6 +148,16 @@ public:
     [[nodiscard]] bool isFitMode() const noexcept;
     [[nodiscard]] QSize fitPresentationSize(const QSize& logicalImageSize) const;
     [[nodiscard]] QRect visibleLogicalRect() const;
+    struct ManualViewport
+    {
+        QRect sourceRect;
+        QSize presentationSize;
+        QSize viewportSize;
+        qreal zoom = 0.0;
+        qreal devicePixelRatio = 0.0;
+    };
+    /** Estimates the tile request before installing a manual-mode source. */
+    [[nodiscard]] ManualViewport prospectiveManualViewport(QSize sourceSize) const;
     [[nodiscard]] QPointF viewportCenter() const;
     /** @brief Copies the actual Qt viewport transform and inverse in logical pixels, independently of displayed image storage. */
     [[nodiscard]] Graphics2DViewportState viewportState() const;
@@ -214,6 +224,7 @@ signals:
      * @param zoomPercent Horizontal view scale in percent; 0 when no image is shown.
      */
     void zoomChanged(qreal zoomPercent);
+    void viewportGeometryChanged();
 
     /**
      * @brief Tiled native-image consumers receive the latest logical viewport.
