@@ -117,7 +117,7 @@ private slots:
             for (int column = 0; column < table->columnCount(); ++column) {
                 const int valueColumn = column - offset;
                 const auto horizontal = table->horizontalHeaderItem(column)->textAlignment() & Qt::AlignHorizontal_Mask;
-                QCOMPARE(horizontal, int(valueColumn >= 3 && valueColumn <= 7 ? Qt::AlignRight : Qt::AlignLeft));
+                QCOMPARE(horizontal, int(offset && column == 0 ? Qt::AlignHCenter : valueColumn >= 3 && valueColumn <= 7 ? Qt::AlignRight : Qt::AlignLeft));
             }
         };
         verify(0);

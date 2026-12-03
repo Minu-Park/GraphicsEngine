@@ -105,7 +105,7 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
 
     auto* layout = new QVBoxLayout(this);
     layout->setObjectName(QStringLiteral("AnalysisStatisticsTableLayout"));
-    layout->setProperty("layoutRole", "inset");
+    layout->setProperty("layoutRole", "tabbed-inset");
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_table);
 
@@ -328,7 +328,8 @@ void StatisticsTableWidget::rebuildDisplayedData()
         const int valueColumn = column - columnOffset;
         const bool numeric = valueColumn >= 3 && valueColumn <= 7;
         m_table->horizontalHeaderItem(column)->setTextAlignment(
-            (numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+            (m_liveControlsVisible && column == 0 ? Qt::AlignHCenter
+                : numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
     }
     m_table->setRowCount(desiredRows);
     int row = 0;
@@ -417,7 +418,8 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 if (item->text() != values[column]) item->setText(values[column]);
                 if (column == 0) item->setToolTip(regionLabel(analysisData, false));
                 const bool numeric = column >= 3 && column <= 7;
-                item->setTextAlignment((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+                item->setTextAlignment((m_liveControlsVisible && column == 0 ? Qt::AlignHCenter
+                : numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
             }
             ++row;
         }
