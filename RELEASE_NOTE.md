@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix the `.gfd` image payload alignment at 8 bytes on every platform through `GraphicsSceneFileIO::kPayloadAlignment`. The writer used `alignof(std::max_align_t)`, which is 16 on Linux, so a file saved there carried padding that Windows readers reject and differed from the Windows bytes. The format version is unchanged and Windows files are byte-identical. A reader now rejects an image blob whose padding is 8 or more, so files written by a 16-byte-aligned build must be saved again.
+
 - Select whole-image conversion for eligible BayerRG8 and packed Mono12 views on the calibrated Apple M5 Pro configuration. The viewer keeps native sample readouts when it switches between whole-image conversion and tiles.
 
 - Display aligned, all-channel RGBA32 in manual zoom through a read-only view of the original pixels. Match the 2D performance indicator to the installed Fit or native tile raster.

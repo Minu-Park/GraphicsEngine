@@ -117,12 +117,14 @@ bool readBlob(QDataStream& stream, QByteArray& data, const quint64 maxBytes)
 
 /**
  * @brief Writes a length-prefixed blob whose first byte is aligned to
- *        `alignof(std::max_align_t)` relative to the encoded stream start.
+ *        `GraphicsSceneFileIO::kPayloadAlignment` relative to the encoded stream start.
  *
  * Zero-copy frame slots place the stream so its first image payload lands on
  * the storage the source wrote. Aligning that payload there makes the stream
- * start itself max-align aligned, which every sample array padding is measured
- * from. The file encoding keeps this alignment because the file starts aligned.
+ * start itself payload aligned, which every sample array padding is measured
+ * from. The alignment is a fixed file-format constant rather than a platform
+ * type property, so every platform writes and accepts the same bytes. The file
+ * encoding keeps this alignment because the file starts aligned.
  */
 bool writeAlignedBlob(QDataStream& stream, const QByteArray& data, const quint64 maxBytes)
 {
@@ -145,14 +147,14 @@ bool writeAlignedBlob(QDataStream& stream, const QByteArray& data, const quint64
     {
         return false;
     }
-    constexpr auto alignment = static_cast<qint64>(alignof(std::max_align_t));
+    constexpr auto alignment = static_cast<qint64>(GraphicsSceneFileIO::kPayloadAlignment);
     const auto padding = static_cast<quint8>((alignment - (position + 1) % alignment) % alignment);
     stream << padding;
     if (stream.status() != QDataStream::Ok)
     {
         return false;
     }
-    static const char zeros[alignof(std::max_align_t)] = {};
+    static const char zeros[GraphicsSceneFileIO::kPayloadAlignment] = {};
     if (padding != 0 && stream.writeRawData(zeros, padding) != padding)
     {
         return false;
@@ -181,6 +183,8 @@ template <typename T>
 bool writeVector(QDataStream& stream, const GraphicsSpan<T>& values)
 {
     static_assert(alignof(T) <= 256, "Encoded sample alignment must fit in one byte.");
+    static_assert(alignof(T) <= GraphicsSceneFileIO::kPayloadAlignment,
+                  "Sample padding is measured from a payload-aligned stream start.");
     if (values.size() > kMaxElements
         || values.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()) / sizeof(T))
     {
@@ -208,7 +212,7 @@ bool writeVector(QDataStream& stream, const GraphicsSpan<T>& values)
     {
         return false;
     }
-    static const char zeros[alignof(std::max_align_t)] = {};
+    static const char zeros[GraphicsSceneFileIO::kPayloadAlignment] = {};
     if (padding != 0 && stream.writeRawData(zeros, padding) != padding)
     {
         return false;
@@ -731,14 +735,14 @@ GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameBuilder& 
     stream >> size >> padding;
     if (stream.status() != QDataStream::Ok || size > kMaxBlobBytes
         || size > static_cast<quint64>((std::numeric_limits<int>::max)())
-        || padding >= alignof(std::max_align_t)
+        || padding >= GraphicsSceneFileIO::kPayloadAlignment
         || !hasUnreadBytes(stream, static_cast<quint64>(padding) + size))
     {
         return GraphicsFrameError::InvalidInput;
     }
     if (padding != 0)
     {
-        char ignored[alignof(std::max_align_t)]{};
+        char ignored[GraphicsSceneFileIO::kPayloadAlignment]{};
         if (stream.readRawData(ignored, padding) != padding)
         {
             return GraphicsFrameError::InvalidInput;

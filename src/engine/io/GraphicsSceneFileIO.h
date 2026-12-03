@@ -10,6 +10,7 @@
 #include "engine/io/GraphicsFileSaveResult.h"
 
 #include <QString>
+#include <cstddef>
 #include <memory>
 #include <functional>
 #include <vector>
@@ -18,6 +19,14 @@ class QIODevice;
 
 namespace GraphicsSceneFileIO
 {
+/**
+ * Byte alignment of every encoded image payload, measured from the encoded
+ * stream start. It is part of the file format and identical on every platform;
+ * a reader rejects an image blob whose padding is not smaller than this value.
+ * Sample arrays use `alignof(T)`, which must not exceed it.
+ */
+inline constexpr std::size_t kPayloadAlignment = 8;
+
 /**
  * Resolves one encoded image or sample-array span to separately owned storage;
  * null leaves the encoded span in use. The returned pointer is the span's first
@@ -31,7 +40,7 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
  * Writes one native GraphicsFrame at the current position of an open binary device.
  * The caller owns storage, transfer limits, flushing and publication; this function
  * neither closes nor commits the device. Uses the same encoding as .gfd files.
- * Every image payload starts at a multiple of `alignof(std::max_align_t)` from
+ * Every image payload starts at a multiple of `kPayloadAlignment` from
  * the stream start (device position zero), and sample arrays are padded to
  * `alignof(T)` from that same base. A stream therefore exposes aligned typed
  * spans whenever its start sits at an aligned address, as a zero-copy frame

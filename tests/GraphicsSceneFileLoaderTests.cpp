@@ -750,6 +750,7 @@ private slots:
     void managedRecordOwnershipAndAlias();
     void binaryImageViewsRetainOwnerAndRespectTypedAlignment();
     void binaryImagePayloadAnchorsAlignedSampleBorrow();
+    void binaryImageBlobPaddingMustStayBelowPayloadAlignment();
     void binarySampleArraysBorrowOwnerWithoutAllocation();
     void binarySampleArraysRejectUnalignedBorrow();
     void binaryImageResolverRetainsExternalTypedStorage();
@@ -1207,7 +1208,7 @@ void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow(
 {
     // A zero-copy frame slot anchors the stream on the stored pixels: the payload
     // sits at storage headroom and the stream starts at headroom - payloadOffset.
-    // The writer must therefore put the image payload at a max-align offset or
+    // The writer must therefore put the image payload at a payload-aligned offset or
     // every later sample array is misaligned and rejected instead of borrowed.
     GraphicsFrameBuilder builder;
     RangeFrame range = makeRange();
@@ -1233,13 +1234,13 @@ void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow(
         payloadOffset = qsizetype(decoded.frame.images().front().payload.data()
             - reinterpret_cast<const std::uint8_t*>(source->constData()));
         QVERIFY(payloadOffset > 0);
-        QCOMPARE(payloadOffset % qsizetype(alignof(std::max_align_t)), qsizetype(0));
+        QCOMPARE(payloadOffset % qsizetype(GraphicsSceneFileIO::kPayloadAlignment), qsizetype(0));
     }
 
     constexpr qsizetype headroom = 64 * 1024;
     const qsizetype begin = headroom - payloadOffset;
     QVERIFY(begin >= 0);
-    QCOMPARE(begin % qsizetype(alignof(std::max_align_t)), qsizetype(0));
+    QCOMPARE(begin % qsizetype(GraphicsSceneFileIO::kPayloadAlignment), qsizetype(0));
 
     auto slot = std::make_shared<QByteArray>(headroom + encoded.size() + headroom, '\0');
     std::memcpy(slot->data() + begin, encoded.constData(), size_t(encoded.size()));
@@ -1263,6 +1264,70 @@ void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow(
              std::uintptr_t(0));
     QVERIFY(sameSpan(decodedRange.zValues, makeRange().zValues));
     QVERIFY(sameSpanVec(decodedRange.intensity, std::vector<float>({5.0F, 6.0F, 7.0F, 8.0F})));
+}
+
+void GraphicsSceneFileLoaderTests::binaryImageBlobPaddingMustStayBelowPayloadAlignment()
+{
+    // The padding before an image payload is part of the file format: it is
+    // always smaller than kPayloadAlignment, so a padding byte at or above it is
+    // corrupt (or written by a build with a wider alignment) and fails the read.
+    GraphicsFrameBuilder builder;
+    builder.addImage("image.a", graphicsImageFromQImage(builder, makeImage()).value(), "Image A");
+    const GraphicsFrame frame = std::move(builder).publish().value();
+
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+
+    const auto read = [](QByteArray bytes) {
+        QBuffer input(&bytes);
+        if (!input.open(QIODevice::ReadOnly)) return GraphicsFrameFileLoadResult{};
+        return GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
+    };
+    const auto intact = read(encoded);
+    QVERIFY2(intact.succeeded(), qPrintable(intact.diagnostic));
+    const qsizetype payloadSize = qsizetype(intact.frame.images().front().payload.pixels.size());
+
+    // Locate the image blob: u64 little-endian length, one padding byte, that
+    // many zero bytes, then the pixels at a payload-aligned offset.
+    qsizetype paddingIndex = -1;
+    for (qsizetype i = 8; i + 1 < encoded.size(); ++i)
+    {
+        quint64 value = 0;
+        for (int b = 7; b >= 0; --b) value = (value << 8) | quint8(encoded[i - 8 + b]);
+        const int padding = quint8(encoded[i]);
+        if (value != quint64(payloadSize) || padding >= int(GraphicsSceneFileIO::kPayloadAlignment)
+            || (i + 1 + padding) % qsizetype(GraphicsSceneFileIO::kPayloadAlignment) != 0
+            || i + 1 + padding + payloadSize > encoded.size())
+            continue;
+        bool zeros = true;
+        for (int z = 1; z <= padding; ++z) zeros = zeros && encoded[i + z] == '\0';
+        if (zeros) { paddingIndex = i; break; }
+    }
+    QVERIFY(paddingIndex > 0);
+
+    // Widen the padding by a whole alignment unit so the payload stays aligned
+    // and every other field is intact; only the padding bound is violated.
+    const int widened = quint8(encoded[paddingIndex]) + int(GraphicsSceneFileIO::kPayloadAlignment);
+    const auto readLength = [&encoded](const qsizetype at) {
+        quint64 value = 0;
+        for (int b = 7; b >= 0; --b) value = (value << 8) | quint8(encoded[at + b]);
+        return value;
+    };
+    // The single source record runs to the end of the stream, so its u64 length
+    // field is the header value equal to the bytes that follow it.
+    qsizetype lengthIndex = -1;
+    for (qsizetype i = 0; i + 8 < paddingIndex && lengthIndex < 0; ++i)
+        if (readLength(i) == quint64(encoded.size() - (i + 8))) lengthIndex = i;
+    QVERIFY(lengthIndex >= 0);
+
+    QByteArray corrupt = encoded;
+    corrupt[paddingIndex] = char(widened);
+    corrupt.insert(paddingIndex + 1, QByteArray(int(GraphicsSceneFileIO::kPayloadAlignment), '\0'));
+    const quint64 widenedLength = readLength(lengthIndex) + GraphicsSceneFileIO::kPayloadAlignment;
+    for (int b = 0; b < 8; ++b) corrupt[lengthIndex + b] = char((widenedLength >> (8 * b)) & 0xFFU);
+    QVERIFY(!read(corrupt).succeeded());
 }
 
 void GraphicsSceneFileLoaderTests::binarySampleArraysBorrowOwnerWithoutAllocation()
