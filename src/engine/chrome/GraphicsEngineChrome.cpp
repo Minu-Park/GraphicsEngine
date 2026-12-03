@@ -8,9 +8,11 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
+#include <QtMath>
 #include <QPainter>
 #include <QPalette>
 #include <QResizeEvent>
@@ -226,14 +228,30 @@ class SaveStatusTextLabel final : public QLabel
 public:
     explicit SaveStatusTextLabel(QWidget* parent = nullptr) : QLabel(parent)
     {
-        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
         setMinimumWidth(0);
     }
 
     void setFullText(const QString& text)
     {
+        if (_fullText == text) return;
         _fullText = text;
         updateText();
+        updateGeometry();
+    }
+
+    QSize sizeHint() const override
+    {
+        const QMargins padding = contentsMargins();
+        // Elision compares the fractional glyph advances against the available
+        // width. Round up so the preferred size can show the complete name.
+        const int textWidth = qCeil(QFontMetricsF(font()).horizontalAdvance(_fullText));
+        return QSize(textWidth + padding.left() + padding.right(), QLabel::sizeHint().height());
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        return QSize(0, QLabel::minimumSizeHint().height());
     }
 
 protected:
@@ -246,7 +264,7 @@ protected:
 private:
     void updateText()
     {
-        QLabel::setText(fontMetrics().elidedText(_fullText, Qt::ElideMiddle, qMax(0, width())));
+        QLabel::setText(fontMetrics().elidedText(_fullText, Qt::ElideMiddle, contentsRect().width()));
     }
 
     QString _fullText;
@@ -414,7 +432,7 @@ void GraphicsEngineChrome::setSaveInProgress(const QString& filePath)
     }
     else
     {
-        m_statusSaveText->clear();
+        static_cast<SaveStatusTextLabel*>(m_statusSaveText)->setFullText({});
         m_statusSaveBubble->setToolTip({});
         m_statusSaveBubble->setAccessibleDescription({});
     }
@@ -1020,7 +1038,7 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusSaveBubble->setObjectName(QStringLiteral("EngineStatusSave"));
     m_statusSaveBubble->setProperty("statusRole", QStringLiteral("save"));
     m_statusSaveBubble->setAttribute(Qt::WA_StyledBackground, true);
-    m_statusSaveBubble->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_statusSaveBubble->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusSaveBubble->setFocusPolicy(Qt::NoFocus);
     auto* saveLayout = new QHBoxLayout(m_statusSaveBubble);
     saveLayout->setContentsMargins(0, 0, 0, 0);
