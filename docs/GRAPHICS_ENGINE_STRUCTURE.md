@@ -135,8 +135,8 @@ retains no per-frame analysis records: each Live view refreshes in place from
 the current matching native payload, field, channel, and ROI, while Static
 views keep their displayed data. `AnalysisPanelManager` continues to own the
 embedded result tabs and immutable result history. PlotViewWidget exposes an
-opt-in graph-overlay Static/Live switch, StatisticsTableWidget an opt-in Live
-checkbox per output row, and `refreshAnalysisDataset()` for same-domain updates
+opt-in Live switch in a control band above the plot with a wrapping series legend,
+StatisticsTableWidget an opt-in Live switch per output row with a centered header, and `refreshAnalysisDataset()` for same-domain updates
 that retain interaction state. The live harness owns only its synthetic source,
 native ROI/menu seeding, and validation checks.
 

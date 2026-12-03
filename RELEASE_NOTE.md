@@ -4,6 +4,8 @@
 
 - Display aligned, all-channel RGBA32 in manual zoom through a read-only view of the original pixels. Match the 2D performance indicator to the installed Fit or native tile raster.
 
+- Place Live analysis controls and wrapping legends above the plot canvas and center the Measure Live header over its switches.
+
 - Update `StatisticsTableWidget` to polish `AnalysisStatisticsTable` before measuring column widths and consult `sizeHintForIndex()` during Live grow-only width updates across sample-count, statistics, and time columns so emphasized or delegate-padded values do not elide when values widen without a structure change.
 
 - Bind `GraphicsSharedBroker::createLocalReaderView()` views with the owning `GraphicsEngine` admission domain ID so Managed `GraphicsViewer` instances and same-engine `GraphicsProducer::importFrame()` calls recognize host frame-plane local reader views as admitted without copying while foreign engines treat them as foreign-domain storage.
