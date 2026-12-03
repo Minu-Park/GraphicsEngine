@@ -29,6 +29,10 @@ struct Profile
 //   The Windows full-frame advantage was larger in every switched case, so
 //   these terms are the conservative choice.
 inline constexpr Profile kBayer8{0.15, 0.217, 0.3396, 1.8009, 0.08616, 1.35, 1.30, false};
+// With these coefficients packed Mono12 never selects FullFrame: the GUI
+// budget admits at most about 0.40 MP, where even a whole-source tile stays
+// below the entry margin. The profile becomes active again once a faster
+// conversion is re-measured.
 inline constexpr Profile kMono12Packed{0.44, 1.394, 0.2714, 2.4689, 0.20948, 2.10, 1.90, true};
 
 struct Work

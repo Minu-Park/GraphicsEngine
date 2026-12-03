@@ -249,6 +249,35 @@ private slots:
         QCOMPARE(choose(work), Path::NativeTile);
     }
 
+    void adaptiveRenderingProfilesEveryBayer8Phase_data()
+    {
+        QTest::addColumn<GraphicsImagePixelFormat>("format");
+        QTest::newRow("gr") << GraphicsImagePixelFormat::BayerGR8;
+        QTest::newRow("gb") << GraphicsImagePixelFormat::BayerGB8;
+        QTest::newRow("bg") << GraphicsImagePixelFormat::BayerBG8;
+    }
+
+    void adaptiveRenderingProfilesEveryBayer8Phase()
+    {
+        // The four 8-bit CFA phases share one demosaic kernel and profile.
+        QFETCH(GraphicsImagePixelFormat, format);
+        ImageViewBackend backend;
+        backend.resize(1440, 900);
+        backend.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&backend));
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, 5000))
+            QSKIP("The screen cannot host a 1440x900 viewport.");
+        backend.widget()->setZoomFactor(1.0);
+        constexpr int side = 1024;
+        backend.setImage(makeNativeImage(format, side, side));
+        QTRY_VERIFY(!backend.conversionBusy());
+        QCOMPARE(backend.selectNativeRenderingPath(), ImageRenderingPolicy::Path::FullFrame);
+        QVERIFY(!backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().size(), QSize(side, side));
+    }
+
     void adaptiveRenderingPreservesNativeSamples()
     {
         // Packed Mono12 exceeds the GUI budget wherever a full frame would win,
