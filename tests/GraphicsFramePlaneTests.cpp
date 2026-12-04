@@ -609,6 +609,7 @@ private slots:
     void loweredBaselineShrinksDespiteRecentDemand();
     void pressureShrinksDemandGrowth();
     void budgetPressureReclaimsAndRecoveryRefills();
+    void pressureFreesReturnedIdleBackings();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
     void activeProducerYieldsPublishTopUpWhileOtherStarved();
@@ -3278,6 +3279,48 @@ void GraphicsFramePlaneTests::budgetPressureReclaimsAndRecoveryRefills()
     event.capacityAvailable = true;
     broker.deliverBudgetEventForTesting(event);
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 2U; }));
+}
+
+void GraphicsFramePlaneTests::pressureFreesReturnedIdleBackings()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"fp-pressure-free", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    // The class holds its target (4 of 4), so lowering targets alone would free nothing.
+    auto invitation = host.value()->createProducerInvitation(1480U, producer, {{256U, 64U, 4U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 4U; }));
+    GraphicsFrame held = makeFilledImageFrame(*peer.conn.session->context(), 0x62U);
+    QVERIFY(held.isValid());
+    QCOMPARE(engine.stats().managedBytes, std::size_t{4U * 256U});
+
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.reclaimNeeded = true;
+    broker.deliverBudgetEventForTesting(event);
+    // The three idle credits come back through Reclaim and their memory is freed; the reserved writer is kept.
+    QVERIFY(waitUntil([&] { return engine.stats().managedBytes == 256U; }));
+    QCOMPARE(peer.conn.session->availableCredits(), std::size_t{0U});
+    QCOMPARE(peer.acc.session->stats().retiredBytes, std::uint64_t{3U * 256U});
+    QVERIFY(!peer.acc.session->hasEnded());
+    QCOMPARE(peer.conn.session->publish(held), GraphicsPublishResult::Sent);
+    held = {};
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    // Once the published frame is released under pressure, its backing is freed too.
+    QVERIFY(waitUntil([&] { return engine.stats().managedBytes == 0U; }));
+
+    event.revision++;
+    event.reclaimNeeded = false;
+    event.capacityAvailable = true;
+    broker.deliverBudgetEventForTesting(event);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 4U; }));
+    QVERIFY(!peer.acc.session->hasEnded());
 }
 
 void GraphicsFramePlaneTests::reclaimRecoversUnusedCreditsUnderBudgetPressure()

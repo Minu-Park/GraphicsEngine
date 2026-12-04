@@ -177,7 +177,10 @@ struct GraphicsClassRetireResult
     std::size_t retiredBackings = 0;
     /** Sum of the class bytes of the freed backings. */
     std::size_t retiredBytes = 0;
-    /** Backings still above a lowered slotCount that are in use; each is freed once it goes Idle and the call is repeated. */
+    /**
+     * Backings still above a lowered slotCount (every live backing with allIdle) that are in use; each is freed once
+     * it goes Idle and the call is repeated.
+     */
     std::size_t pendingExcess = 0;
 };
 
@@ -431,10 +434,15 @@ public:
      * owns them): a backing claimed by one call still counts as live until the arena frees it, so a second call
      * running at the same time would free further backings and could go below the target. Not for a frame-release
      * thread.
+     *
+     * With @p allIdle the call ignores the slotCount and frees every such idle backing of the peer's classes, without
+     * changing any slotCount; pendingExcess then counts the backings still in use. A host uses it under memory pressure
+     * so credits returned through Reclaim release their memory instead of staying cached for a regrant.
      */
     [[nodiscard]] GraphicsBrokerResult<GraphicsClassRetireResult> retireExcessBackings(
         GraphicsPeerId peerId,
-        GraphicsConnectionEpoch epoch);
+        GraphicsConnectionEpoch epoch,
+        bool allIdle = false);
 
     /**
      * Checks mapping shape and the producer's optional independent cap. Arena budget and pressure

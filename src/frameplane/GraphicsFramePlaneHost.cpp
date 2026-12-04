@@ -1797,15 +1797,19 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     /**
-     * Frees the idle backings of lowered classes that exceed their target. Runs on this session's I/O thread only,
-     * so the freeing never lands on a frame-release thread; a backing that is still in use is retired by a later call
-     * once its last lease released (any Idle transition wakes the I/O thread while retireDebt is set).
+     * Frees the idle backings of lowered classes that exceed their target. Under memory pressure it frees every idle
+     * backing of this writer instead, without changing a target, so credits returned through Reclaim release their
+     * memory rather than staying cached for a regrant. Runs on this session's I/O thread only, so the freeing never
+     * lands on a frame-release thread; a backing that is still in use is retired by a later call once its last lease
+     * released (any Idle transition wakes the I/O thread while retireDebt is set). The first call after recovery
+     * recounts against the targets again.
      */
     void retireExcessBackings()
     {
         // Set before counting: an Idle transition that races the count still finds the debt flag and wakes this thread.
         retireDebt.store(true, std::memory_order_release);
-        auto result = shared->broker.retireExcessBackings(peerId, epoch);
+        const bool allIdle = shared->pressureActive.load(std::memory_order_acquire);
+        auto result = shared->broker.retireExcessBackings(peerId, epoch, allIdle);
         if (!result) {
             if (result.error() != GraphicsLeaseError::Allocation) {
                 retireDebt.store(false, std::memory_order_release);
@@ -3657,6 +3661,9 @@ void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent&
             if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
                 if (impl.hasUnusedGrants.load(std::memory_order_acquire))
                     impl.pressureReclaimPending.store(true, std::memory_order_release);
+                // Free the idle backings already cached, and keep freeing the ones Reclaim returns while pressure lasts.
+                impl.retireDebt.store(true, std::memory_order_release);
+                impl.topUpPending.store(true, std::memory_order_release);
                 impl.channel->wakeDuplex();
             }
         }

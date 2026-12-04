@@ -3639,7 +3639,8 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLeaseImpl(
 
 GraphicsBrokerResult<GraphicsClassRetireResult> GraphicsSharedBroker::retireExcessBackings(
     const GraphicsPeerId peerId,
-    const GraphicsConnectionEpoch epoch)
+    const GraphicsConnectionEpoch epoch,
+    const bool allIdle)
 {
     if (peerId == 0U || epoch == 0U) return GraphicsLeaseError::InvalidInput;
     auto lockedArena = m_impl->arena.lock();
@@ -3679,8 +3680,9 @@ GraphicsBrokerResult<GraphicsClassRetireResult> GraphicsSharedBroker::retireExce
                     ++live;
                 }
             }
-            if (live <= cls.spec.slotCount) continue;
-            std::size_t excess = live - cls.spec.slotCount;
+            const std::size_t keep = allIdle ? 0U : cls.spec.slotCount;
+            if (live <= keep) continue;
+            std::size_t excess = live - keep;
             for (auto& [allocId, backingPtr] : m_impl->backings)
             {
                 if (excess == 0U) break;
