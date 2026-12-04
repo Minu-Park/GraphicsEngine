@@ -311,10 +311,16 @@ void adaptiveBrokerBudgetEventsWithoutBackings()
     assert(state->recoveries == 1U);
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
     assert(state->recoveries == 1U && state->reclaim == 0U);
-    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB, MemoryPressure::Critical), BudgetClock::now());
-    assert(state->recoveries == 1U && state->reclaim == 1U);
+    const auto ceiling = engine->stats().globalBudgetBytes;
+    std::this_thread::sleep_for(graphics_backend_detail::kBudgetSampleLifetime);
+    assert(engine->stats().globalBudgetBytes == 0U);
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
-    assert(state->recoveries == 2U);
+    assert(engine->stats().globalBudgetBytes == ceiling && state->recoveries == 2U);
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB, MemoryPressure::Critical), BudgetClock::now());
+    assert(state->recoveries == 2U && state->reclaim == 1U);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
+    assert(state->recoveries == 3U);
     broker.shutdown();
     SharedArenaAccess::sampleForTesting(*engine, {}, BudgetClock::now());
     assert(state->reclaim == 1U);

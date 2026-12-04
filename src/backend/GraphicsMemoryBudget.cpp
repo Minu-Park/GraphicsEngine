@@ -295,7 +295,10 @@ MemoryBudgetSample readMemoryBudgetSample() noexcept
 #if defined(__APPLE__)
 struct BudgetPressureMonitor::State
 {
-    std::atomic<MemoryPressure> pressure{MemoryPressure::Normal};
+    // Pressure occupies two low bits. Each critical event advances the high
+    // bits, so a later NORMAL cannot reopen an older memory sample.
+    std::atomic<std::uint64_t> reading{0};
+    dispatch_group_t stopped = dispatch_group_create();
     dispatch_queue_t queue = dispatch_queue_create("GraphicsEngine.memory-pressure", DISPATCH_QUEUE_SERIAL);
     dispatch_source_t source = nullptr;
 };
@@ -305,18 +308,24 @@ BudgetPressureMonitor::BudgetPressureMonitor() noexcept
 {
 #if defined(__APPLE__)
     m_state = new (std::nothrow) State;
-    if (!m_state || !m_state->queue) return;
+    if (!m_state || !m_state->queue || !m_state->stopped) return;
     m_state->source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0U,
         DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
         m_state->queue);
     if (!m_state->source) return;
+    dispatch_group_enter(m_state->stopped);
     dispatch_set_context(m_state->source, m_state);
+    dispatch_source_set_cancel_handler_f(m_state->source, [](void* context) {
+        dispatch_group_leave(static_cast<State*>(context)->stopped);
+    });
     dispatch_source_set_event_handler_f(m_state->source, [](void* context) {
         auto& state = *static_cast<State*>(context);
         const auto events = dispatch_source_get_data(state.source);
-        state.pressure.store((events & DISPATCH_MEMORYPRESSURE_CRITICAL) != 0U ? MemoryPressure::Critical
-            : (events & DISPATCH_MEMORYPRESSURE_WARN) != 0U ? MemoryPressure::Warning : MemoryPressure::Normal,
-            std::memory_order_release);
+        const auto pressure = (events & DISPATCH_MEMORYPRESSURE_CRITICAL) != 0U ? MemoryPressure::Critical
+            : (events & DISPATCH_MEMORYPRESSURE_WARN) != 0U ? MemoryPressure::Warning : MemoryPressure::Normal;
+        auto revision = state.reading.load(std::memory_order_relaxed) >> 2U;
+        if (pressure == MemoryPressure::Critical) ++revision;
+        state.reading.store((revision << 2U) | static_cast<std::uint64_t>(pressure), std::memory_order_release);
     });
     dispatch_activate(m_state->source);
 #endif
@@ -329,20 +338,23 @@ BudgetPressureMonitor::~BudgetPressureMonitor()
     if (m_state->source)
     {
         dispatch_source_cancel(m_state->source);
-        dispatch_sync_f(m_state->queue, nullptr, [](void*) {});
+        dispatch_group_wait(m_state->stopped, DISPATCH_TIME_FOREVER);
         dispatch_release(m_state->source);
     }
     if (m_state->queue) dispatch_release(m_state->queue);
+    if (m_state->stopped) dispatch_release(m_state->stopped);
     delete m_state;
 #endif
 }
 
-MemoryPressure BudgetPressureMonitor::pressure() const noexcept
+PressureReading BudgetPressureMonitor::reading() const noexcept
 {
 #if defined(__APPLE__)
-    return m_state && m_state->source ? m_state->pressure.load(std::memory_order_acquire) : MemoryPressure::Critical;
+    if (!m_state || !m_state->source) return {MemoryPressure::Critical, 0U};
+    const auto encoded = m_state->reading.load(std::memory_order_acquire);
+    return {static_cast<MemoryPressure>(encoded & 3U), encoded >> 2U};
 #else
-    return MemoryPressure::Normal;
+    return {};
 #endif
 }
 

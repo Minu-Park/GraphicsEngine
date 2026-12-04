@@ -197,7 +197,7 @@ public:
     void observeBudget(std::weak_ptr<BrokerArenaObserver> observer);
     void applyMemorySample(const MemoryBudgetSample& sample, BudgetClock::time_point timestamp,
                            std::uint64_t revision, std::size_t charge, std::size_t footprint,
-                           std::size_t reflectedSectionBytes) noexcept;
+                           std::size_t reflectedSectionBytes, PressureReading pressureAtStart) noexcept;
     void sampleMemory(const MemoryBudgetSample* injected = nullptr,
                       BudgetClock::time_point injectedTimestamp = {},
                       void (*duringRead)(void*) noexcept = nullptr, void* context = nullptr) noexcept;
@@ -417,6 +417,7 @@ private:
     BudgetClock::time_point m_sampledAt{};
     BudgetAdmissionState m_budgetState = BudgetAdmissionState::Unavailable;
     MemoryPressure m_pressure = MemoryPressure::Normal;
+    std::uint64_t m_sampleCriticalRevision = 0;
     using BudgetObservers = std::vector<std::weak_ptr<BrokerArenaObserver>>;
     std::shared_ptr<const BudgetObservers> m_budgetObservers;
     std::condition_variable m_samplerWake;
@@ -763,10 +764,13 @@ std::size_t ManagedArena::backingFootprint(
 
 bool ManagedArena::admissionOpenLocked() const noexcept
 {
-    return !m_adaptive
-        || (m_budgetState == BudgetAdmissionState::Admissible
-            && BudgetClock::now() - m_sampledAt < kBudgetSampleLifetime
-            && (!m_pressureMonitor || m_pressureMonitor->pressure() != MemoryPressure::Critical));
+    if (!m_adaptive) return true;
+    if (m_budgetState != BudgetAdmissionState::Admissible
+        || BudgetClock::now() - m_sampledAt >= kBudgetSampleLifetime) return false;
+    if (!m_pressureMonitor) return true;
+    const auto pressure = m_pressureMonitor->reading();
+    return pressure.pressure != MemoryPressure::Critical
+        && pressure.criticalRevision == m_sampleCriticalRevision;
 }
 
 bool ManagedArena::canCommitLocked(const std::size_t footprint) const noexcept
@@ -895,19 +899,19 @@ void ManagedArena::sampleMemory(
     const auto charge = payloadChargeLocked();
     const auto footprint = m_footprint;
     const auto reflected = m_reflectedSectionBytes;
-    const auto* monitor = m_pressureMonitor;
+    const auto pressureAtStart = m_pressureMonitor ? m_pressureMonitor->reading() : PressureReading{};
     const auto timestamp = injected ? injectedTimestamp : BudgetClock::now();
     lock.unlock();
 
     if (duringRead) duringRead(context);
-    auto sample = injected ? *injected : readMemoryBudgetSample();
-    if (!injected && monitor) sample.pressure = monitor->pressure();
-    applyMemorySample(sample, timestamp, revision, charge, footprint, reflected);
+    const auto sample = injected ? *injected : readMemoryBudgetSample();
+    applyMemorySample(sample, timestamp, revision, charge, footprint, reflected, pressureAtStart);
 }
 
 void ManagedArena::applyMemorySample(
     const MemoryBudgetSample& sample, const BudgetClock::time_point timestamp, const std::uint64_t revision,
-    const std::size_t charge, const std::size_t footprint, const std::size_t reflectedSectionBytes) noexcept
+    const std::size_t charge, const std::size_t footprint, const std::size_t reflectedSectionBytes,
+    const PressureReading pressureAtStart) noexcept
 {
     ManagedArenaBlock* toFreeHead = nullptr;
     BrokerBudgetEvent event;
@@ -916,12 +920,16 @@ void ManagedArena::applyMemorySample(
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_shuttingDown || m_samplerStopping || timestamp < m_sampledAt) return;
         const auto now = BudgetClock::now();
+        const auto latestPressure = m_pressureMonitor ? m_pressureMonitor->reading() : PressureReading{sample.pressure, 0U};
+        const bool pressureChangedSinceStart = m_pressureMonitor
+            && (latestPressure.criticalRevision != pressureAtStart.criticalRevision
+                || latestPressure.pressure != pressureAtStart.pressure);
         const bool valid = timestamp <= now && now - timestamp < kBudgetSampleLifetime
-            && sample.count != 0U && sample.count <= sample.constraints.size();
+            && !pressureChangedSinceStart && sample.count != 0U && sample.count <= sample.constraints.size();
 
         // The native reading straddled an allocation, a detach, or a finish. Keep
         // using the previously debited allowance until a stable sample or expiry.
-        if (revision != m_commitmentRevision && valid && sample.pressure != MemoryPressure::Critical
+        if (revision != m_commitmentRevision && valid && latestPressure.pressure != MemoryPressure::Critical
             && admissionOpenLocked())
             return;
 
@@ -932,7 +940,7 @@ void ManagedArena::applyMemorySample(
         if (valid)
         {
             state = BudgetAdmissionState::Blocked;
-            if (sample.pressure != MemoryPressure::Critical && revision == m_commitmentRevision)
+            if (latestPressure.pressure != MemoryPressure::Critical && revision == m_commitmentRevision)
             {
                 ceiling = room = (std::numeric_limits<std::size_t>::max)();
                 covers = true;
@@ -953,7 +961,7 @@ void ManagedArena::applyMemorySample(
                     room = std::min(room, limit.room);
                     covers = covers && limit.coversExistingFootprint;
                 }
-                if (sample.pressure == MemoryPressure::Warning)
+                if (latestPressure.pressure == MemoryPressure::Warning)
                 {
                     ceiling = std::min(ceiling, m_globalBudgetBytes);
                     room = std::min(room, m_sampleRoom);
@@ -974,7 +982,8 @@ void ManagedArena::applyMemorySample(
         m_sampleCoversFootprint = covers;
         m_sampledAt = timestamp;
         m_budgetState = state;
-        m_pressure = sample.pressure;
+        m_pressure = latestPressure.pressure;
+        m_sampleCriticalRevision = latestPressure.criticalRevision;
         const bool available = open && (!wasOpen || ceiling > oldCeiling || (oldRoom == 0U && room != 0U));
         const bool reclaim = ceiling < oldCeiling || (oldState != state && !open)
             || (oldPressure != m_pressure && m_pressure != MemoryPressure::Normal);
@@ -2162,8 +2171,9 @@ GraphicsEngineStats ManagedArena::stats() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     GraphicsEngineStats out;
+    const auto pressure = m_pressureMonitor ? m_pressureMonitor->reading() : PressureReading{};
     out.globalBudgetBytes = m_adaptive && (BudgetClock::now() - m_sampledAt >= kBudgetSampleLifetime
-        || (m_pressureMonitor && m_pressureMonitor->pressure() == MemoryPressure::Critical))
+        || pressure.pressure == MemoryPressure::Critical || pressure.criticalRevision != m_sampleCriticalRevision)
         ? 0U : m_globalBudgetBytes;
     out.commitmentBytes = m_footprint;
     out.destructionPendingBytes = m_destructionPendingBytes;

@@ -68,6 +68,12 @@ struct BudgetAllowance
 [[nodiscard]] MemoryBudgetSample readMemoryBudgetSample() noexcept;
 [[nodiscard]] std::size_t memoryPageSize() noexcept;
 
+struct PressureReading
+{
+    MemoryPressure pressure = MemoryPressure::Normal;
+    std::uint64_t criticalRevision = 0;
+};
+
 /** Owns the native pressure subscription over the sampler thread's lifetime. */
 class BudgetPressureMonitor final
 {
@@ -76,7 +82,7 @@ public:
     ~BudgetPressureMonitor();
     BudgetPressureMonitor(const BudgetPressureMonitor&) = delete;
     BudgetPressureMonitor& operator=(const BudgetPressureMonitor&) = delete;
-    [[nodiscard]] MemoryPressure pressure() const noexcept;
+    [[nodiscard]] PressureReading reading() const noexcept;
 
 private:
     struct State;
