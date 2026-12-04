@@ -702,22 +702,17 @@ struct GraphicsFramePlaneHostSession::Impl
                     return a.bytes != b.bytes ? a.bytes < b.bytes : a.alignment < b.alignment;
                 });
             classStates.reserve(sortedClasses.size());
-            std::size_t totalSlots = 0U;
             for (const GraphicsBackingClass& sortedCls : sortedClasses) {
                 auto cls = std::make_unique<ClassGrantState>();
                 cls->bytes = sortedCls.bytes;
                 cls->alignment = sortedCls.alignment;
                 cls->requested = sortedCls.slotCount;
                 cls->target = sortedCls.slotCount;
-                cls->poolSlots = sortedCls.slotCount;
                 cls->reclaimLink.bind(&outbox, cls.get(), OutboundKind::HostReclaim);
                 classStates.push_back(std::move(cls));
-                totalSlots += sortedCls.slotCount;
             }
-            allocateGrantChunk(totalSlots);
             publishFramesScratch.reserve(GraphicsFrameWire::kMaxFrames);
             publishFrameSlicesScratch.reserve(GraphicsFrameWire::kMaxFrames);
-            ensurePublishScratchForSlots(totalSlots);
         }
         if (canRead) {
             std::lock_guard<std::mutex> bufLock(readerBufferMutex);
@@ -843,8 +838,6 @@ struct GraphicsFramePlaneHostSession::Impl
         // Consumer baseline, independent of the effective grant target.
         std::size_t requested = 0;
         std::size_t target = 0;
-        // Highest target this class ever had; the grant-record pool and publish scratch are sized for it and never shrink.
-        std::size_t poolSlots = 0;
         std::size_t outstanding = 0;
         // Credits a shrink already asked the peer to return whose Release has not arrived yet (I/O thread only).
         std::size_t shrinkReclaimRequested = 0;
@@ -1503,6 +1496,9 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         grantChunks.push_back(std::move(chunk));
         grantPoolSize += count;
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        GraphicsFramePlaneTestProbe::grantPoolHighWater.store(grantPoolSize);
+#endif
     }
 
     void ensurePublishScratchForSlots(const std::size_t totalSlots)
@@ -1952,7 +1948,6 @@ struct GraphicsFramePlaneHostSession::Impl
 
         std::vector<ClassGrantState*> classesToTopUp;
         classesToTopUp.reserve(ops.size());
-        std::size_t addedGrants = 0U;
         bool lowered = false;
         for (const ClassOp& entry : ops) {
             const GraphicsBackingClass& op = entry.cls;
@@ -1960,10 +1955,6 @@ struct GraphicsFramePlaneHostSession::Impl
             if (clsPtr != nullptr) {
                 clsPtr->requested = entry.exact ? op.slotCount : std::max(clsPtr->requested, op.slotCount);
                 if (clsPtr->requested > clsPtr->target) {
-                    if (clsPtr->requested > clsPtr->poolSlots) {
-                        addedGrants += (clsPtr->requested - clsPtr->poolSlots);
-                        clsPtr->poolSlots = clsPtr->requested;
-                    }
                     clsPtr->target = clsPtr->requested;
                     // Raising again supersedes an earlier shrink: nothing is above the target any more.
                     clsPtr->shrinkReclaimRequested = 0U;
@@ -1983,7 +1974,6 @@ struct GraphicsFramePlaneHostSession::Impl
                 newCls->alignment = op.alignment;
                 newCls->requested = op.slotCount;
                 newCls->target = op.slotCount;
-                newCls->poolSlots = op.slotCount;
                 clsPtr = newCls.get();
                 clsPtr->reclaimLink.bind(&outbox, clsPtr, OutboundKind::HostReclaim);
                 classStates.push_back(std::move(newCls));
@@ -1991,20 +1981,11 @@ struct GraphicsFramePlaneHostSession::Impl
                     [](const std::unique_ptr<ClassGrantState>& a, const std::unique_ptr<ClassGrantState>& b) {
                         return a->bytes != b->bytes ? a->bytes < b->bytes : a->alignment < b->alignment;
                     });
-                addedGrants += op.slotCount;
                 classesToTopUp.push_back(clsPtr);
             }
             const GraphicsBackingClass effective{clsPtr->bytes, clsPtr->alignment, clsPtr->target};
             if (!shared->broker.setClassTargets(peerId, epoch, {effective})) return false;
         }
-        if (addedGrants > 0U) {
-            allocateGrantChunk(addedGrants);
-        }
-        std::size_t totalSlots = 0U;
-        for (const auto& cls : classStates) {
-            totalSlots += cls->poolSlots;
-        }
-        ensurePublishScratchForSlots(totalSlots);
         for (ClassGrantState* const clsPtr : classesToTopUp) {
             if (clsPtr->bytes == demandBytes && clsPtr->alignment == demandAlignment) continue;
             if (!topUpClass(*clsPtr, true, false, nullptr, false, nullptr, true)) {
@@ -2132,13 +2113,6 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
                 setRetryEligible(*cls, true);
                 return ClassDemandOutcome::Capacity;
-            }
-            if (cls->target > cls->poolSlots) {
-                allocateGrantChunk(1U);
-                ++cls->poolSlots;
-                std::size_t totalSlots = 0U;
-                for (const auto& item : classStates) totalSlots += item->poolSlots;
-                ensurePublishScratchForSlots(totalSlots);
             }
         }
         GraphicsLeaseError error = GraphicsLeaseError::Capacity;
@@ -2318,6 +2292,11 @@ struct GraphicsFramePlaneHostSession::Impl
                 newBacking->retireLink.bind(&outbox, newBacking.get(), OutboundKind::HostRetire);
             }
 
+            // Grow only after a backing has been admitted; publication uses the prepared scratch.
+            if (grantFreeHead == nullptr && grantPoolSize < kMaxWriterSlots) {
+                allocateGrantChunk(1U);
+                ensurePublishScratchForSlots(grantPoolSize);
+            }
             GrantRecord* const grantRec = acquireGrantRecord();
             if (grantRec == nullptr) {
                 fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,

@@ -5,6 +5,7 @@
 #include <atomic>
 namespace GraphicsFramePlaneTestProbe {
 inline std::atomic<int> shrinkIdleMilliseconds{30000};
+inline std::atomic<std::size_t> grantPoolHighWater{0};
 inline std::atomic<unsigned> warmUpCalls{0};
 inline std::atomic<unsigned> warmUpMaxNew{0};
 enum class Path {

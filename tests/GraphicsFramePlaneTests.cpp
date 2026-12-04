@@ -594,6 +594,7 @@ private slots:
     void demandGrowsAtTarget();
     void demandGrowthCapacity();
     void boundedBaselineWarmUp();
+    void grantPoolTracksAdmittedWork();
     void idleGrowthShrinks();
     void budgetPressureReclaimsAndRecoveryRefills();
     void reclaimPreservesReservedCredits();
@@ -2695,6 +2696,29 @@ void GraphicsFramePlaneTests::boundedBaselineWarmUp()
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 10U; }));
     QVERIFY(GraphicsFramePlaneTestProbe::warmUpCalls.load() >= 3U);
     QCOMPARE(GraphicsFramePlaneTestProbe::warmUpMaxNew.load(), 4U);
+#endif
+}
+
+void GraphicsFramePlaneTests::grantPoolTracksAdmittedWork()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    GraphicsFramePlaneTestProbe::grantPoolHighWater.store(0);
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"pool-bound", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1454U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    const GraphicsBackingClass cls{64U, 64U, 4096U};
+    QVERIFY(peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U)));
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() > 0U; }));
+    QVERIFY(GraphicsFramePlaneTestProbe::grantPoolHighWater.load() <= 64U);
 #endif
 }
 

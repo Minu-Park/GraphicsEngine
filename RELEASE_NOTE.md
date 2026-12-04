@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Frame plane wire v5 reports a terminal result for each sequenced class demand and keeps allocation failures transient. Recoverable shortages retry after capacity returns, and budget pressure reclaims idle grants. Class demand can grow supply beyond its requested baseline; warm-up limits new backings per I/O turn, and idle excess shrinks back to the baseline. Demand growth and refusal tracking have bounded metadata limits.
+- Frame plane wire v5 reports a terminal result for each sequenced class demand and keeps allocation failures transient. Recoverable shortages retry after capacity returns, and budget pressure reclaims idle grants. Class demand can grow supply beyond its requested baseline; warm-up limits new backings per I/O turn, and idle excess shrinks back to the baseline. Demand growth and refusal tracking have bounded metadata limits, and host grant metadata grows with admitted work.
 - Consumers can configure an optional hard ceiling for the adaptive arena budget. Native constraints can lower the effective ceiling further.
 
 - Add opt-in native adaptive memory admission to the headless engine. The arena keeps explicit reserves and retained frames while accounting for backing commitment, rejects growth without a fresh sample, and reports capacity recovery and pressure to the shared backing broker. Adaptive shared allocation requires fallible platform provisioning.
