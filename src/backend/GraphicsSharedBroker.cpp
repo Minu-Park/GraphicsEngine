@@ -356,40 +356,61 @@ struct GraphicsSharedCreditWallet::Impl final
         {
             if (isValidBackingClass(cls)) ++validCount;
         }
+        // Declared classes are metadata only: credit storage grows with the credits actually deposited.
         buckets.reserve(validCount);
-        std::size_t computedSlots = 0;
-        const std::size_t maxSlots = (std::numeric_limits<std::size_t>::max)();
         for (const auto& cls : classes)
         {
             if (isValidBackingClass(cls))
             {
                 ClassBucket bucket;
                 bucket.spec = cls;
-                bucket.freeCredits.reserve(cls.slotCount);
                 buckets.push_back(std::move(bucket));
-                computedSlots = (cls.slotCount <= maxSlots - computedSlots)
-                    ? (computedSlots + cls.slotCount)
-                    : maxSlots;
             }
         }
-        totalSlots = computedSlots;
-        if (totalSlots > 0U)
+    }
+
+    /**
+     * Grows the credit storage (slots, reserved index and alias objects) so @p credits credits fit. Allocates only
+     * when the capacity grows; a wallet whose credits stay within its high-water mark never allocates here again.
+     */
+    [[nodiscard]] bool ensureCreditCapacityLocked(const std::size_t credits) noexcept
+    {
+        if (credits <= totalSlots) return true;
+        try
         {
-            auto chunk = std::make_unique<CreditSlot[]>(totalSlots);
-            for (std::size_t i = totalSlots; i > 0U; --i)
+            const std::size_t added = credits - totalSlots;
+            auto chunk = std::make_unique<CreditSlot[]>(added);
+            const std::size_t minCap = (credits <= (std::numeric_limits<std::size_t>::max)() / 2U)
+                ? (credits * 2U)
+                : (std::numeric_limits<std::size_t>::max)();
+            const std::size_t newCap = nextPowerOfTwo(minCap);
+            std::unique_ptr<CreditSlot*[]> newTable;
+            if (newCap > reservedCapacity) newTable = std::make_unique<CreditSlot*[]>(newCap);
+            slotChunks.reserve(slotChunks.size() + 1U);
+            for (std::size_t i = added; i > 0U; --i)
             {
-                CreditSlot& s = chunk[i - 1U];
-                s.nextFree = freeSlotHead;
-                freeSlotHead = &s;
+                CreditSlot& slot = chunk[i - 1U];
+                slot.nextFree = freeSlotHead;
+                freeSlotHead = &slot;
             }
             slotChunks.push_back(std::move(chunk));
-            const std::size_t minCap = (totalSlots <= (std::numeric_limits<std::size_t>::max)() / 2U)
-                ? (totalSlots * 2U)
-                : (std::numeric_limits<std::size_t>::max)();
-            reservedCapacity = nextPowerOfTwo(minCap);
-            reservedMask = reservedCapacity - 1U;
-            reservedTable = std::make_unique<CreditSlot*[]>(reservedCapacity);
-            (void)aliasPool.warmup(totalSlots);
+            totalSlots = credits;
+            if (newTable)
+            {
+                reservedTable = std::move(newTable);
+                reservedCapacity = newCap;
+                reservedMask = newCap - 1U;
+                for (CreditSlot* cur = reservedHead; cur != nullptr; cur = cur->nextReserved)
+                {
+                    (void)insertReservedLocked(cur);
+                }
+            }
+            (void)aliasPool.warmup(credits);
+            return true;
+        }
+        catch (...)
+        {
+            return false;
         }
     }
 
@@ -706,7 +727,6 @@ bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* cons
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     if (m_impl->shuttingDown) return false;
 
-    std::size_t addedSlots = 0U;
     std::vector<GraphicsBackingClass> toInsert;
     for (std::size_t i = 0; i < count; ++i)
     {
@@ -717,10 +737,6 @@ bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* cons
         {
             if (bucket.spec.bytes == cls.bytes && bucket.spec.alignment == cls.alignment)
             {
-                if (cls.slotCount > bucket.spec.slotCount)
-                {
-                    addedSlots += (cls.slotCount - bucket.spec.slotCount);
-                }
                 found = true;
                 break;
             }
@@ -732,11 +748,7 @@ bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* cons
             {
                 if (pending.bytes == cls.bytes && pending.alignment == cls.alignment)
                 {
-                    if (cls.slotCount > pending.slotCount)
-                    {
-                        addedSlots += (cls.slotCount - pending.slotCount);
-                        pending.slotCount = cls.slotCount;
-                    }
+                    if (cls.slotCount > pending.slotCount) pending.slotCount = cls.slotCount;
                     dupPending = true;
                     break;
                 }
@@ -744,49 +756,12 @@ bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* cons
             if (!dupPending)
             {
                 toInsert.push_back(cls);
-                addedSlots += cls.slotCount;
             }
         }
     }
 
-    if (addedSlots > 0U)
-    {
-        auto chunk = std::make_unique<Impl::CreditSlot[]>(addedSlots);
-        const std::size_t newTotal = m_impl->totalSlots + addedSlots;
-        const std::size_t minCap = (newTotal <= (std::numeric_limits<std::size_t>::max)() / 2U)
-            ? (newTotal * 2U)
-            : (std::numeric_limits<std::size_t>::max)();
-        const std::size_t newCap = Impl::nextPowerOfTwo(minCap);
-        std::unique_ptr<Impl::CreditSlot*[]> newTable;
-        if (newCap > m_impl->reservedCapacity)
-        {
-            newTable = std::make_unique<Impl::CreditSlot*[]>(newCap);
-        }
-        m_impl->slotChunks.reserve(m_impl->slotChunks.size() + 1U);
-        m_impl->buckets.reserve(m_impl->buckets.size() + toInsert.size());
-
-        // Commit allocations safely.
-        for (std::size_t i = addedSlots; i > 0U; --i)
-        {
-            Impl::CreditSlot& s = chunk[i - 1U];
-            s.nextFree = m_impl->freeSlotHead;
-            m_impl->freeSlotHead = &s;
-        }
-        m_impl->slotChunks.push_back(std::move(chunk));
-        m_impl->totalSlots = newTotal;
-
-        if (newTable)
-        {
-            m_impl->reservedTable = std::move(newTable);
-            m_impl->reservedCapacity = newCap;
-            m_impl->reservedMask = newCap - 1U;
-            for (Impl::CreditSlot* cur = m_impl->reservedHead; cur != nullptr; cur = cur->nextReserved)
-            {
-                (void)m_impl->insertReservedLocked(cur);
-            }
-        }
-        (void)m_impl->aliasPool.warmup(newTotal);
-    }
+    // Declarations are metadata only: credit storage grows when credits are deposited (ensureCreditCapacity).
+    m_impl->buckets.reserve(m_impl->buckets.size() + toInsert.size());
 
     for (std::size_t i = 0; i < count; ++i)
     {
@@ -798,7 +773,6 @@ bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* cons
                 if (cls.slotCount > bucket.spec.slotCount)
                 {
                     bucket.spec.slotCount = cls.slotCount;
-                    bucket.freeCredits.reserve(cls.slotCount);
                 }
                 break;
             }
@@ -808,7 +782,6 @@ bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* cons
     {
         Impl::ClassBucket bucket;
         bucket.spec = cls;
-        bucket.freeCredits.reserve(cls.slotCount);
         m_impl->buckets.push_back(std::move(bucket));
     }
 
@@ -903,6 +876,28 @@ GraphicsWalletClassProbe GraphicsSharedCreditWallet::probeClass(
     return probe;
 }
 
+bool GraphicsSharedCreditWallet::ensureCreditCapacity(const std::size_t credits)
+{
+    if (!m_impl) return false;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return false;
+    if (!m_impl->ensureCreditCapacityLocked(credits)) return false;
+    for (auto& bucket : m_impl->buckets)
+    {
+        const std::size_t wanted = (std::min)(bucket.spec.slotCount, credits);
+        if (bucket.freeCredits.capacity() >= wanted) continue;
+        try
+        {
+            bucket.freeCredits.reserve(wanted);
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool GraphicsSharedCreditWallet::depositCredit(
     const GraphicsWriterGrant& grant, GraphicsAllocationRef writableBacking)
 {
@@ -932,6 +927,20 @@ bool GraphicsSharedCreditWallet::depositCredit(
         return false;
     }
     if (bucket.freeCredits.size() + bucket.reservedCount >= bucket.spec.slotCount)
+    {
+        return false;
+    }
+    // Normally the caller grew the storage ahead of the credit (ensureCreditCapacity); otherwise grow it here.
+    if (m_impl->freeSlotHead == nullptr
+        && !m_impl->ensureCreditCapacityLocked((std::max)(m_impl->totalSlots * 2U, std::size_t{4U})))
+    {
+        return false;
+    }
+    try
+    {
+        bucket.freeCredits.reserve(bucket.freeCredits.size() + 1U);
+    }
+    catch (...)
     {
         return false;
     }
@@ -2073,6 +2082,35 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     GraphicsConnectionEpoch nextEpoch = 1;
 
     using LeaseMap = std::unordered_map<GraphicsLeaseId, LeaseRecord>;
+    static constexpr std::size_t kMaxFreeLeaseNodes = 8192U;
+
+    /**
+     * Makes the next insertLeaseLocked() allocation-free: one recycled node and room in the lease map. Lease storage
+     * grows here, with the leases actually granted, and never for a declared class; past the high-water mark of live
+     * leases nothing is allocated. Throws std::bad_alloc before any state changes.
+     */
+    void reserveLeaseInsertLocked()
+    {
+        if (freeLeaseNodes.empty())
+        {
+            // Room to recycle every node in existence (the live leases plus this one) when they are released.
+            const std::size_t nodes = leases.size() + 1U;
+            if (freeLeaseNodes.capacity() < (std::min)(nodes, kMaxFreeLeaseNodes))
+            {
+                freeLeaseNodes.reserve((std::min)(
+                    (std::max)({freeLeaseNodes.capacity() * 2U, nodes, std::size_t{16U}}), kMaxFreeLeaseNodes));
+            }
+            LeaseMap seed;
+            seed.emplace(0U, LeaseRecord{});
+            freeLeaseNodes.push_back(seed.extract(seed.begin()));
+        }
+        const std::size_t bucketsBefore = leases.bucket_count();
+        leases.reserve(leases.size() + 1U);
+        if (leases.bucket_count() != bucketsBefore)
+        {
+            (void)localViewPool.warmup((std::max)(leases.bucket_count() * 2U + 4U, std::size_t{16U}));
+        }
+    }
 
     void insertLeaseLocked(const GraphicsLeaseId leaseId, const LeaseRecord& record)
     {
@@ -2212,27 +2250,16 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerPeer(
         {
             throw std::bad_alloc();
         }
+        // Declared classes are metadata only; lease storage grows with the leases granted (insertLeaseLocked).
         session.classes.reserve(classes.size());
-        std::size_t totalSlots = 0U;
         for (const auto& cls : classes)
         {
             session.classes.push_back(Impl::ClassSlotState{cls, 0U, 0U});
-            if (cls.slotCount <= 4096U - totalSlots)
-            {
-                totalSlots += cls.slotCount;
-            }
-            else
-            {
-                totalSlots = 4096U;
-            }
         }
         if (newCell)
         {
             m_impl->creditCellsByProducer.reserve(m_impl->creditCellsByProducer.size() + 1U);
         }
-        m_impl->freeLeaseNodes.reserve(std::min<std::size_t>(
-            m_impl->freeLeaseNodes.capacity() + totalSlots, 8192U));
-        m_impl->leases.reserve(m_impl->leases.size() + totalSlots);
         m_impl->usedEpochs.reserve(m_impl->usedEpochs.size() + 1U);
         m_impl->epochs.reserve(m_impl->epochs.size() + 1U);
     }
@@ -2311,7 +2338,6 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
     if (session.status != Impl::EpochStatus::Active) return GraphicsLeaseError::Disconnected;
 
     std::vector<Impl::ClassSlotState> merged = session.classes;
-    std::size_t addedSlots = 0U;
     for (const auto& cls : classes)
     {
         bool found = false;
@@ -2321,7 +2347,6 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
             {
                 if (cls.slotCount > existing.spec.slotCount)
                 {
-                    addedSlots += (cls.slotCount - existing.spec.slotCount);
                     existing.spec.slotCount = cls.slotCount;
                 }
                 else if (allowLower)
@@ -2335,7 +2360,6 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
         if (!found)
         {
             merged.push_back(Impl::ClassSlotState{cls, 0U, 0U});
-            addedSlots += cls.slotCount;
         }
     }
     std::sort(merged.begin(), merged.end(),
@@ -2344,20 +2368,8 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
                   return a.spec.alignment < b.spec.alignment;
               });
 
-    try
-    {
-        if (graphics_backend_detail::shouldForceAllocationFailure())
-        {
-            throw std::bad_alloc();
-        }
-        m_impl->freeLeaseNodes.reserve(std::min<std::size_t>(
-            m_impl->freeLeaseNodes.capacity() + addedSlots, 8192U));
-        m_impl->leases.reserve(m_impl->leases.size() + addedSlots);
-    }
-    catch (const std::bad_alloc&)
-    {
-        return GraphicsLeaseError::Allocation;
-    }
+    // Declarations are metadata only; lease storage grows with the leases granted (insertLeaseLocked).
+    if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsLeaseError::Allocation;
 
     session.classes = std::move(merged);
     (void)m_impl->localViewPool.warmup(std::max<std::size_t>(m_impl->leases.bucket_count() * 2U + 4U, 16U));
@@ -2663,7 +2675,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
                 try
                 {
                     if (!alreadyInstalled) backing.installedWriterPeers.reserve(backing.installedWriterPeers.size() + 1U);
-                    m_impl->leases.reserve(m_impl->leases.size() + 1U);
+                    m_impl->reserveLeaseInsertLocked();
                 }
                 catch (const std::bad_alloc&)
                 {
@@ -2724,7 +2736,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
                     {
                         record->installedWriterPeers.reserve(1U);
                         record->quarantineEpochs.reserve(1U);
-                        m_impl->leases.reserve(m_impl->leases.size() + 1U);
+                        m_impl->reserveLeaseInsertLocked();
                         m_impl->backings.reserve(m_impl->backings.size() + 1U);
                         reserved = true;
                     }

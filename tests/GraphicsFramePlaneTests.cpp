@@ -49,6 +49,13 @@
 namespace {
 thread_local bool countFramePlaneNew = false;
 thread_local std::size_t framePlaneNewCount = 0;
+// Bytes requested from operator new on every thread while countAllNewBytes is set.
+std::atomic<bool> countAllNewBytes{false};
+std::atomic<std::size_t> allNewBytes{0};
+void noteNewBytes(const std::size_t size) noexcept
+{
+    if (countAllNewBytes.load(std::memory_order_relaxed)) allNewBytes.fetch_add(size, std::memory_order_relaxed);
+}
 }
 
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
@@ -130,6 +137,7 @@ void end(Path path) noexcept
 void* operator new(std::size_t size)
 {
     if (countFramePlaneNew) ++framePlaneNewCount;
+    noteNewBytes(size);
     if (void* p = std::malloc(size == 0U ? 1U : size)) return p;
     throw std::bad_alloc();
 }
@@ -141,6 +149,7 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 void* operator new(std::size_t size, const std::nothrow_t&) noexcept
 {
     if (countFramePlaneNew) ++framePlaneNewCount;
+    noteNewBytes(size);
     return std::malloc(size == 0U ? 1U : size);
 }
 void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept { return ::operator new(size, tag); }
@@ -149,6 +158,7 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); 
 void* operator new(std::size_t size, std::align_val_t alignment)
 {
     if (countFramePlaneNew) ++framePlaneNewCount;
+    noteNewBytes(size);
     const auto align = static_cast<std::size_t>(alignment);
 #ifdef _WIN32
     if (void* p = _aligned_malloc(size == 0U ? 1U : size, align)) return p;
@@ -610,6 +620,7 @@ private slots:
     void pressureShrinksDemandGrowth();
     void budgetPressureReclaimsAndRecoveryRefills();
     void pressureFreesReturnedIdleBackings();
+    void largeDeclarationWithoutGrantsAllocatesLittle();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
     void activeProducerYieldsPublishTopUpWhileOtherStarved();
@@ -3320,6 +3331,42 @@ void GraphicsFramePlaneTests::pressureFreesReturnedIdleBackings()
     event.capacityAvailable = true;
     broker.deliverBudgetEventForTesting(event);
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 4U; }));
+    QVERIFY(!peer.acc.session->hasEnded());
+}
+
+void GraphicsFramePlaneTests::largeDeclarationWithoutGrantsAllocatesLittle()
+{
+    // The budget holds one backing, so a large declaration on top of it grants nothing more.
+    GraphicsEngine engine({256U});
+    auto producer = engine.registerProducer({"fp-large-declaration", 0U, 256U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1481U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 1U; }));
+    const auto declaredSlots = [&] {
+        for (const GraphicsBackingClass& cls : peer.conn.session->classes()) {
+            if (cls.bytes == 256U) return cls.slotCount;
+        }
+        return std::size_t{0U};
+    };
+
+    allNewBytes.store(0U);
+    countAllNewBytes.store(true);
+    const GraphicsBackingClass large{256U, 64U, 4000U};
+    QVERIFY(peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&large, 1U)));
+    const bool declared = waitUntil([&] { return declaredSlots() == 4000U; });
+    countAllNewBytes.store(false);
+    QVERIFY(declared);
+    // Declaring 4000 slots is metadata on both sides; nothing is sized for credits that were never granted.
+    const std::size_t allocated = allNewBytes.load();
+    QVERIFY2(allocated < 1024U * 1024U, qPrintable(QStringLiteral("allocated %1 bytes").arg(allocated)));
+    QCOMPARE(peer.conn.session->availableCredits(), std::size_t{1U});
+    QCOMPARE(peer.conn.session->stats().installs, std::uint64_t{1U});
     QVERIFY(!peer.acc.session->hasEnded());
 }
 

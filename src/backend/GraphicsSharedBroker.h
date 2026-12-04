@@ -308,8 +308,18 @@ public:
     [[nodiscard]] GraphicsFrameContext& context() noexcept { return m_context; }
     [[nodiscard]] const GraphicsFrameContext& context() const noexcept { return m_context; }
 
-    /** Inserts new backing classes or raises existing slotCounts on a live session (cold path). */
+    /**
+     * Inserts new backing classes or raises existing slotCounts on a live session (cold path). Metadata only: no credit
+     * storage is reserved for the declared slots.
+     */
     [[nodiscard]] bool prepareClasses(const GraphicsBackingClass* classes, std::size_t count);
+
+    /**
+     * Grows the credit storage so @p credits credits fit, without changing any class bound. Cold path: a session
+     * calls it as backings are installed, before their credits are deposited, so deposits and reservations within the
+     * high-water mark never allocate. depositCredit() grows the storage itself when it was not called.
+     */
+    [[nodiscard]] bool ensureCreditCapacity(std::size_t credits);
 
     /**
      * Installs the authority that classifies existing Published backings for import into frames built on context().

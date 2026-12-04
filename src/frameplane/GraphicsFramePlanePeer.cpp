@@ -467,17 +467,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
 
         std::size_t initialNodes = 32U;
         if (canWrite) {
-            std::size_t totalSlots = 0U;
-            for (const GraphicsBackingClass& cls : classes) {
-                if (cls.slotCount > GraphicsFrameWire::kMaxStorageRefs - totalSlots) {
-                    totalSlots = GraphicsFrameWire::kMaxStorageRefs;
-                    break;
-                }
-                totalSlots += cls.slotCount;
-            }
-            producerContentPool = GraphicsFrameContentPool::create(totalSlots + kProducerContentPoolHeadroom);
-            ensureProducerCapacityLocked(totalSlots);
-            initialNodes = std::max<std::size_t>(totalSlots * 2U + 4U, 16U);
+            // Declared classes are metadata only; the producer pools grow with the writable backings installed.
+            producerContentPool = GraphicsFrameContentPool::create(kProducerContentPoolHeadroom);
+            ensureProducerCapacityLocked(0U);
+            initialNodes = 16U;
             (void)allocPool.warmup(initialNodes);
         }
         if (canRead) {
@@ -636,6 +629,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     const GraphicsPeerOptions options;
     std::unique_ptr<Ipc::IpcChannel> channel;
     std::unique_ptr<GraphicsSharedCreditWallet> wallet; // producer only
+    std::size_t writerPoolSlots = 0; // writable backings the producer pools can hold; I/O thread only
 
     mutable std::mutex classStateMutex;
     std::vector<GraphicsBackingClass> classes;
@@ -2036,11 +2030,41 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return fail(GraphicsSessionEndReason::MappingFailed, GraphicsProtocolError::InstallRejected,
                 QStringLiteral("The region could not be mapped."));
         }
+        std::size_t writableInstalls = 0U;
         {
             std::lock_guard<std::mutex> lock(installMutex);
             table.emplace(install.allocationId, Installed{std::move(mapping).value(), layout});
+            writableInstalls = installs.size();
         }
         statInstalls.fetch_add(1U, std::memory_order_relaxed);
+        if (writable && !growWriterPools(writableInstalls)) {
+            return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
+                QStringLiteral("The producer pools could not grow for an installed backing."));
+        }
+        return true;
+    }
+
+    /**
+     * Grows the producer pools (wallet credit storage, publish buffers and scratch, lease records, allocation and frame
+     * scope objects) so @p installedBackings writable backings can be held, published and released at once. Every
+     * writer credit names a distinct installed backing, so the installed count bounds what the pools must hold; they
+     * grow geometrically to that high-water mark ahead of the Grant that deposits the credit, and never for a declared
+     * class alone. I/O thread only.
+     */
+    [[nodiscard]] bool growWriterPools(const std::size_t installedBackings)
+    {
+        if (installedBackings <= writerPoolSlots) return true;
+        const std::size_t poolSlots = std::min<std::size_t>(GraphicsFrameWire::kMaxStorageRefs,
+            std::max({installedBackings, writerPoolSlots * 2U, std::size_t{4U}}));
+        if (wallet && !wallet->ensureCreditCapacity(poolSlots)) return false;
+        {
+            std::lock_guard<std::mutex> pubLock(publishMutex);
+            ensureProducerCapacityLocked(poolSlots);
+        }
+        const std::size_t targetNodes = std::max<std::size_t>(poolSlots * 2U + 4U, 16U);
+        (void)allocPool.warmup(targetNodes);
+        ensureLeaseNodesLocked(targetNodes);
+        writerPoolSlots = poolSlots;
         return true;
     }
 
@@ -2149,7 +2173,6 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         if (!wallet->prepareClasses(update.classes.data(), update.classes.size())) {
             return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Wallet rejected ClassUpdate."));
         }
-        std::size_t totalSlots = 0U;
         {
             std::lock_guard<std::mutex> clsLock(classStateMutex);
             for (const GraphicsBackingClass& incoming : update.classes) {
@@ -2168,21 +2191,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 }
             }
             rebuildSortedClassesAndSlotsLocked();
-            for (const GraphicsBackingClass& cls : classes) {
-                if (cls.slotCount > GraphicsFrameWire::kMaxStorageRefs - totalSlots) {
-                    totalSlots = GraphicsFrameWire::kMaxStorageRefs;
-                    break;
-                }
-                totalSlots += cls.slotCount;
-            }
         }
-        {
-            std::lock_guard<std::mutex> pubLock(publishMutex);
-            ensureProducerCapacityLocked(totalSlots);
-        }
-        const std::size_t targetNodes = std::max<std::size_t>(totalSlots * 2U + 4U, 16U);
-        (void)allocPool.warmup(targetNodes);
-        ensureLeaseNodesLocked(targetNodes);
+        // Metadata only: the pools grow when backings are installed (growWriterPools).
         notifyWaiters();
         return true;
     }
