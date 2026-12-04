@@ -1,6 +1,7 @@
 #include "ImageDisplayTransform.h"
 
 #include "engine/backends/ImageConversionPolicy.h"
+#include "engine/backends/NativeImageConversion.h"
 #include "engine/backends/NativePixelDecoding.h"
 #include "engine/color/ColorLayerCatalog.h"
 
@@ -39,6 +40,28 @@ void ImageDisplayTransform::setSourceImage(const QImage& image, const Plan& plan
     m_plan = plan.decoder == Decoder::Jpeg || image.isNull()
         ? resolve(image, m_declaredMonoSourceBits, plan.view, plan.decoder)
         : plan;
+    if (image.format() == QImage::Format_Grayscale16)
+        m_plan.monoRows = MonoRows::HostEndian16;
+}
+
+void ImageDisplayTransform::setNativeSourceImage(
+    const GraphicsImage& source, const Plan& plan, QImage& conversionBuffer,
+    const QSize& presentationSize, const int maxWorkerThreads, const ImageColorView& scalarView)
+{
+    using namespace NativeImageConversion;
+    if (plan.stage == Stage::MonoWindow)
+    {
+        const QImage window = convertNativeMonoWindow(source, plan,
+            QRect(0, 0, source.width, source.height), presentationSize, maxWorkerThreads, &m_outputBuffers);
+        Plan displayedPlan = plan;
+        displayedPlan.stage = Stage::None;
+        setSourceImage(window, displayedPlan);
+        return;
+    }
+
+    const Plan decodePlan = forNativeDecode(plan, source, presentationSize, kAllRgbChannels);
+    setSourceImage(convertGraphicsImageToQImage(source, decodePlan, conversionBuffer,
+                                                presentationSize, maxWorkerThreads, scalarView), plan);
 }
 
 void ImageDisplayTransform::clear()
@@ -112,7 +135,7 @@ QImage ImageDisplayTransform::displayImage()
 
     switch (m_plan.stage)
     {
-    case Stage::MonoWindow: return buildMonoWindowImage();
+    case Stage::MonoWindow: return NativeImageConversion::windowMonoRaster(m_sourceImage, m_plan, m_outputBuffers);
     case Stage::RgbMask: return buildMaskedRgbImage();
     case Stage::ColorLayer: return buildLayerImage();
     case Stage::None: return m_sourceImage;
@@ -252,34 +275,6 @@ QImage ImageDisplayTransform::buildLayerImage()
                 break;
             }
             targetLine[x] = filtered.rgba();
-        }
-    }
-
-    return output;
-}
-
-QImage ImageDisplayTransform::buildMonoWindowImage()
-{
-    const QSize size = m_sourceImage.size();
-    QImage& output = m_outputBuffers.acquire(size, m_plan.displayFormat);
-    const quint16 mask = static_cast<quint16>((1U << m_plan.view.monoWindowBits) - 1U);
-    const int scaleShift = 8 - static_cast<int>(m_plan.view.monoWindowBits);
-    const int monoShift = m_plan.view.monoShift;
-    const uchar* const sourceBits = m_sourceImage.constBits();
-    const qsizetype sourceStride = m_sourceImage.bytesPerLine();
-    uchar* const outputBits = output.bits();
-    const qsizetype outputStride = output.bytesPerLine();
-    const int width = size.width();
-
-#pragma omp parallel for schedule(static) if(shouldParallelizeRows(size))
-    for (int y = 0; y < size.height(); ++y)
-    {
-        const auto* sourceLine = reinterpret_cast<const quint16*>(sourceBits + static_cast<qsizetype>(y) * sourceStride);
-        uchar* const targetLine = outputBits + static_cast<qsizetype>(y) * outputStride;
-        for (int x = 0; x < width; ++x)
-        {
-            const quint16 windowValue = static_cast<quint16>((sourceLine[x] >> monoShift) & mask);
-            targetLine[x] = static_cast<uchar>(scaleShift >= 0 ? (windowValue << scaleShift) : windowValue);
         }
     }
 

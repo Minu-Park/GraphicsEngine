@@ -13,6 +13,13 @@ using Format = GraphicsImagePixelFormat;
 using Family = GraphicsImagePixelFamily;
 using namespace NativePixelDecoding;
 
+MonoRows packedMonoRows(const GraphicsImageBitAlignment alignment, const bool wordAligned)
+{
+    if (!wordAligned)
+        return MonoRows::Packed;
+    return alignment == GraphicsImageBitAlignment::LeastSignificant ? MonoRows::WordLsb : MonoRows::WordMsb;
+}
+
 ColorLayerModel rasterModel(const QImage::Format format)
 {
     if (format == QImage::Format_Invalid)
@@ -90,10 +97,16 @@ void resolveRaster(Plan& plan, const quint8 declaredBits, ImageColorView view)
                                                std::min<quint8>(8U, plan.monoSourceBits));
         const quint8 maxShift = static_cast<quint8>(plan.monoSourceBits - view.monoWindowBits);
         view.monoShift = modelChanged ? maxShift : std::min(view.monoShift, maxShift);
-        if (plan.monoSourceBits > 8U)
+        if (plan.sampleFormat == QImage::Format_Grayscale16)
         {
             plan.stage = Stage::MonoWindow;
             plan.displayFormat = QImage::Format_Grayscale8;
+            if (plan.monoSourceBits <= 8U)
+            {
+                // Low-bit codes in a 16-bit container fill the display window.
+                view.monoWindowBits = plan.monoSourceBits;
+                view.monoShift = 0;
+            }
         }
     }
     plan.view = view;
@@ -147,6 +160,8 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
             plan.hover = Hover::Scalar;
             plan.sampleFormat = info.componentBits == 8 ? QImage::Format_Grayscale8
                                                        : QImage::Format_Grayscale16;
+            if (info.componentBits == 16)
+                plan.monoRows = MonoRows::LittleEndian16;
         }
         else if (info.componentBits == 32)
         {
@@ -157,7 +172,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         else
         {
             plan.decoder = Decoder::PackedMono;
-            plan.hover = Hover::ConvertedSample;
+            plan.hover = Hover::Scalar;
             plan.sampleFormat = QImage::Format_Grayscale16;
         }
         break;
@@ -200,6 +215,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         break;
     case Family::Jpeg:
         plan.decoder = Decoder::Jpeg;
+        plan.hover = Hover::JpegRaster;
         break;
     default:
         break;
@@ -268,6 +284,8 @@ Plan resolve(const QImage& source, const quint8 declaredMonoBits, const ImageCol
     if (sourceKind == Decoder::Range)
         plan.hover = Hover::Range;
     plan.sampleFormat = source.format();
+    if (plan.sampleFormat == QImage::Format_Grayscale16)
+        plan.monoRows = MonoRows::HostEndian16;
     resolveRaster(plan, declaredMonoBits, view);
     return plan;
 }
@@ -286,6 +304,8 @@ Plan forNativeDecode(Plan plan, const GraphicsImage& source,
                      const QSize& presentationSize, const quint8 rgbMask)
 {
     plan.rgbMask = rgbMask;
+    if (plan.decoder == Decoder::PackedMono)
+        plan.monoRows = packedMonoRows(source.bitAlignment, usesWordAlignedComponents(source, plan.componentBits, 1));
     if (plan.rgba32)
     {
         const bool aligned = reinterpret_cast<std::uintptr_t>(source.data()) % 4 == 0
@@ -298,8 +318,16 @@ Plan forNativeDecode(Plan plan, const GraphicsImage& source,
     return plan;
 }
 
-quint8 declaredMonoWindowBits(const GraphicsImage& source) noexcept
+Plan forNativeMonoTile(Plan plan, const GraphicsImageBitAlignment alignment, const int width)
 {
-    return nativeWindowBits(source, graphicsImagePixelFormatInfo(source.pixelFormat));
+    if (plan.monoRows == MonoRows::Packed && alignment != GraphicsImageBitAlignment::Packed)
+    {
+        // Padding in a short edge tile can complete its last word. Resolve
+        // alignment from that byte extent, as for any compact raster.
+        const auto rowBytes = (qint64(width) * plan.componentBits + 7) / 8;
+        plan.monoRows = packedMonoRows(alignment, rowBytes == qint64(width) * 2);
+    }
+    return plan;
 }
+
 }

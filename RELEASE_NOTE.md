@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Display high-bit Mono images faster and use less memory by applying the display window directly to the source samples.
+- Hovering over a fit-sampled high-bit Mono view now shows the value of the original source pixel under the pointer.
+- 16-bit Mono sources that declare 8 or fewer significant bits now display at their real brightness instead of appearing almost black.
+
 - Fix the `.gfd` image payload alignment at 8 bytes on every platform through `GraphicsSceneFileIO::kPayloadAlignment`. The writer used `alignof(std::max_align_t)`, which is 16 on Linux, so a file saved there carried padding that Windows readers reject and differed from the Windows bytes. The format version is unchanged and Windows files are byte-identical. A reader now rejects an image blob whose padding is 8 or more, so files written by a 16-byte-aligned build must be saved again.
 
 - Select between whole-image conversion and native tiles for 8-bit Bayer and packed Mono12 views on every platform with one fixed cost profile per format, a 1 ms GUI submit budget and a 24 MiB conversion-storage budget. The GUI submit terms take the larger fit of the measured Apple M5 Pro and Windows machines, so 8-bit Bayer uses whole-image conversion up to about 3.9 MP and packed Mono12, with the faster grouped unpack, up to about 2.3 MP. The viewer keeps native sample readouts when it switches between whole-image conversion and tiles.

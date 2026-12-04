@@ -3,7 +3,6 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/ImageDisplayTransform.h"
-#include "engine/backends/NativeImageConversion.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
 #include "engine/range/RangeFrameImageConverter.h"
 
@@ -186,13 +185,9 @@ QImage GraphicsSaveImageSource::render() const
         // A local buffer keeps the prepared snapshot independent of live
         // backdrop conversion state and is safe to move to a save worker later.
         QImage conversionBuffer;
-        const QImage decoded = NativeImageConversion::convertGraphicsImageToQImage(
-            *nativeImage, conversionBuffer, QSize(), kSaveRenderThreads,
-            NativeImageConversion::kAllRgbChannels, scalarWindow);
         ImageDisplayTransform transform;
-        transform.setSourceImage(
-            decoded, NativeImageConversion::declaredMonoSourceBitsFor(*nativeImage));
-        transform.setView(colorView);
+        const auto plan = ImageDisplayPlan::resolve(*nativeImage, colorView);
+        transform.setNativeSourceImage(*nativeImage, plan, conversionBuffer, {}, kSaveRenderThreads, scalarWindow);
         return transform.displayImage();
     }
     QImage source;

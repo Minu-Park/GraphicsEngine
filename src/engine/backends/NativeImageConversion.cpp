@@ -3,7 +3,6 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/ImageConversionPolicy.h"
 #include "engine/backends/ImageDisplayTransform.h"
-#include "engine/backends/ImageRenderingPolicy.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
 
@@ -15,11 +14,13 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <omp.h>
 #include <utility>
 #include <vector>
 
 using namespace NativePixelDecoding;
 using ImageDisplayPlan::Decoder;
+using ImageDisplayPlan::MonoRows;
 using ImageDisplayPlan::Plan;
 using namespace NativeImageConversion;
 
@@ -57,13 +58,6 @@ namespace
 }
 
 using ConversionOutputKey = std::tuple<int, int, int>;
-
-/** Output container with its own buffer pool, so conversions never evict each other. */
-enum class ConversionOutputFormat : std::uint8_t
-{
-    Rgb888,
-    Grayscale16
-};
 
 struct ConversionOutputLease
 {
@@ -131,12 +125,6 @@ public:
         }
     }
 
-    [[nodiscard]] std::size_t freeBytes() noexcept
-    {
-        std::lock_guard lock(_mutex);
-        return _freeBytes;
-    }
-
 private:
     static constexpr std::size_t kMaximumFreeBuffers = 2U;
     const std::size_t _maximumFreeBytes;
@@ -146,36 +134,20 @@ private:
     std::size_t _freeBytes = 0;
 };
 
-/**
- * One static pool per output container, allocated once and never deleted: a
- * QImage cleanup can run during static teardown, after any owner is gone.
- *
- * The RGB888 pool keeps up to 384 MiB of released Bayer output. The
- * Grayscale16 pool keeps released packed-Mono output only within the adaptive
- * full-frame conversion budget, so a one-off full-resolution conversion (for
- * example a save) frees its raster when the last reference goes away.
- */
-[[nodiscard]] ConversionOutputPool* conversionOutputPool(
-    const ConversionOutputFormat format) noexcept
+// The Bayer pool outlives QImage cleanup callbacks during static teardown.
+[[nodiscard]] ConversionOutputPool* bayerOutputPool() noexcept
 {
-    static const auto pools = []() noexcept {
-        std::array<ConversionOutputPool*,
-                   static_cast<std::size_t>(ConversionOutputFormat::Grayscale16) + 1U>
-            result{};
+    static auto* const pool = []() noexcept -> ConversionOutputPool* {
         try
         {
-            result[static_cast<std::size_t>(ConversionOutputFormat::Rgb888)] =
-                new (std::nothrow) ConversionOutputPool(384U * 1024U * 1024U);
-            result[static_cast<std::size_t>(ConversionOutputFormat::Grayscale16)] =
-                new (std::nothrow) ConversionOutputPool(
-                    static_cast<std::size_t>(ImageRenderingPolicy::kConversionBudgetBytes));
+            return new (std::nothrow) ConversionOutputPool(384U * 1024U * 1024U);
         }
         catch (...)
         {
+            return nullptr;
         }
-        return result;
     }();
-    return pools[static_cast<std::size_t>(format)];
+    return pool;
 }
 
 void releaseConversionOutput(void* const lease) noexcept
@@ -188,21 +160,19 @@ void releaseConversionOutput(void* const lease) noexcept
     delete output;
 }
 
-[[nodiscard]] QImage makePooledOutput(
-    const ConversionOutputFormat format,
-    const int width,
-    const int height,
-    const int stride,
-    const std::size_t bytes)
+[[nodiscard]] QImage makeBayerOutput(const int width, const int height)
 {
-    auto* const pool = conversionOutputPool(format);
+    const auto layout = bayerOutputLayout(width, height);
+    if (!layout)
+        return {};
+    auto* const pool = bayerOutputPool();
     if (pool == nullptr)
     {
         return {};
     }
-    const ConversionOutputKey key{width, height, stride};
+    const ConversionOutputKey key{width, height, layout->stride};
     auto* const lease = new (std::nothrow) ConversionOutputLease{
-        pool, key, pool->take(key, bytes)};
+        pool, key, pool->take(key, layout->bytes)};
     if (lease == nullptr)
     {
         return {};
@@ -213,9 +183,8 @@ void releaseConversionOutput(void* const lease) noexcept
         return {};
     }
     QImage output(
-        lease->bytes.data(), width, height, stride,
-        format == ConversionOutputFormat::Rgb888 ? QImage::Format_RGB888
-                                                 : QImage::Format_Grayscale16,
+        lease->bytes.data(), width, height, layout->stride,
+        QImage::Format_RGB888,
         releaseConversionOutput, lease);
     if (output.isNull())
     {
@@ -225,72 +194,10 @@ void releaseConversionOutput(void* const lease) noexcept
     return output;
 }
 
-[[nodiscard]] QImage makeBayerOutput(const int width, const int height)
-{
-    const auto layout = NativeImageConversion::bayerOutputLayout(width, height);
-    if (!layout.has_value())
-    {
-        return {};
-    }
-    return makePooledOutput(ConversionOutputFormat::Rgb888, width, height,
-                            layout->stride, layout->bytes);
-}
-
-/** @brief Checked Grayscale16 output layout with Qt's 4-byte row alignment. */
-struct MonoOutputLayout
-{
-    int stride = 0;
-    std::size_t bytes = 0;
-};
-
-[[nodiscard]] std::optional<MonoOutputLayout> monoOutputLayout(
-    const int width, const int height) noexcept
-{
-    if (width <= 0 || height <= 0)
-    {
-        return std::nullopt;
-    }
-    const std::int64_t widthBytes = static_cast<std::int64_t>(width) * 2;
-    const std::int64_t alignedStride = (widthBytes + 3) & ~std::int64_t{3};
-    if (alignedStride > (std::numeric_limits<int>::max)())
-    {
-        return std::nullopt;
-    }
-    const int stride = static_cast<int>(alignedStride);
-    if (height > (std::numeric_limits<int>::max)() / stride)
-    {
-        return std::nullopt;
-    }
-    return MonoOutputLayout{stride,
-                            static_cast<std::size_t>(stride)
-                                * static_cast<std::size_t>(height)};
-}
-
-[[nodiscard]] QImage makeMonoOutput(const int width, const int height)
-{
-    const auto layout = monoOutputLayout(width, height);
-    if (!layout.has_value())
-    {
-        return {};
-    }
-    return makePooledOutput(ConversionOutputFormat::Grayscale16, width, height,
-                            layout->stride, layout->bytes);
-}
-
 }
 
 namespace NativeImageConversion
 {
-
-std::size_t pooledConversionOutputFreeBytes(const QImage::Format format) noexcept
-{
-    ConversionOutputPool* pool = nullptr;
-    if (format == QImage::Format_RGB888)
-        pool = conversionOutputPool(ConversionOutputFormat::Rgb888);
-    else if (format == QImage::Format_Grayscale16)
-        pool = conversionOutputPool(ConversionOutputFormat::Grayscale16);
-    return pool != nullptr ? pool->freeBytes() : 0U;
-}
 
 std::optional<BayerOutputLayout> bayerOutputLayout(
     const int width, const int height) noexcept
@@ -313,18 +220,6 @@ std::optional<BayerOutputLayout> bayerOutputLayout(
     return BayerOutputLayout{stride,
                              static_cast<std::size_t>(stride)
                                  * static_cast<std::size_t>(height)};
-}
-
-/**
- * @brief Returns the mono code width that selects the 16-bit Mono window.
- * @note The decoded container decides whether a width above 8 bits is usable:
- *       only Mono formats stored wider than 8 and no wider than 16 decode into
- *       a Grayscale16 image. Mono8 and Binary decode to Grayscale8, and Mono32
- *       is not a 16-bit container, so their declared widths stay metadata.
- */
-quint8 declaredMonoSourceBitsFor(const GraphicsImage& image) noexcept
-{
-    return ImageDisplayPlan::declaredMonoWindowBits(image);
 }
 
 }
@@ -429,119 +324,154 @@ void ensureConversionBuffer(QImage& buffer, const QSize size, const QImage::Form
         "JPEG");
 }
 
-/**
- * Unpacks one packed Mono row to 16-bit codes at 1:1.
- *
- * The bit order matches readPackedBits exactly: little-endian groups with
- * component i starting at bit i * componentBits. A whole group (2 pixels per
- * 3 bytes for 12-bit, 4 pixels per 5 or 7 bytes for 10- or 14-bit) reads only
- * the bytes its final sample occupies, so it stays inside the row's
- * width * componentBits bits even at the minimal stride. The last 1..3
- * samples of the row fall back to readComponent.
- */
-void unpackPackedMonoRow(
-    const std::uint8_t* const input,
-    quint16* const output,
-    const int width,
-    const int componentBits,
-    const GraphicsImageBitAlignment alignment)
+struct MonoSourceRows
 {
-    int x = 0;
-    if (componentBits == 12)
+    const uchar* bits;
+    qsizetype stride;
+    QSize size;
+};
+
+struct MonoWindow
+{
+    explicit MonoWindow(const ImageColorView& view)
+        : mask((1U << view.monoWindowBits) - 1U),
+          shift(view.monoShift),
+          scale(8 - view.monoWindowBits)
+    {}
+
+    [[nodiscard]] uchar operator()(const unsigned code) const noexcept
     {
-        for (int group = 0; group < width / 2; ++group)
-        {
-            const auto* const bytes = input + static_cast<std::size_t>(group) * 3U;
-            const std::uint32_t middle = bytes[1];
-            output[x++] = static_cast<quint16>(
-                bytes[0] | ((middle & 0x0FU) << 8));
-            output[x++] = static_cast<quint16>(
-                (middle >> 4) | (static_cast<std::uint32_t>(bytes[2]) << 4));
-        }
+        return static_cast<uchar>(((code >> shift) & mask) << scale);
     }
-    else if (componentBits == 10 || componentBits == 14)
+
+    unsigned mask;
+    int shift;
+    int scale;
+};
+
+template<int Bits>
+[[nodiscard]] unsigned packedMonoCode(const uchar* row, const int x)
+{
+    const auto bitOffset = static_cast<std::size_t>(x) * Bits;
+    const auto* sample = row + bitOffset / 8U;
+    const auto shift = bitOffset % 8U;
+    unsigned word = readLittleEndian16(sample);
+    if constexpr (Bits == 14)
     {
-        const int groupBytes = componentBits == 10 ? 5 : 7;
-        const std::uint64_t mask = (std::uint64_t{1U} << componentBits) - 1U;
-        for (int group = 0; group < width / 4; ++group)
+        if (shift > 2U)
+            word |= static_cast<unsigned>(sample[2]) << 16U;
+    }
+    return (word >> shift) & ((1U << Bits) - 1U);
+}
+
+// Resolve the reader and writer before entering the loop. The same walk
+// handles full rasters, clipped/aligned tiles and nearest-source sampling.
+template<int PackedBits = 0, typename ReadCode, typename MapCode>
+void writeMonoRows(const MonoSourceRows& source, QImage& output, const int workerThreadCount,
+                   const std::size_t parallelThreshold, const ReadCode readCode, const MapCode mapCode)
+{
+    using Pixel = decltype(mapCode(0U));
+    uchar* const outputBits = output.bits();
+    const qsizetype outputStride = output.bytesPerLine();
+    const QSize size = output.size();
+    const bool oneToOne = size == source.size;
+    const int width = size.width();
+    const int height = size.height();
+
+#pragma omp parallel for schedule(static) num_threads(workerThreadCount) if(workerThreadCount > 1 && shouldParallelizeRows(size, parallelThreshold))
+    for (int y = 0; y < height; ++y)
+    {
+        const int sourceY = oneToOne ? y : sourceCoordinate(y, height, source.size.height());
+        const auto* row = source.bits + static_cast<qsizetype>(sourceY) * source.stride;
+        auto* target = reinterpret_cast<Pixel*>(outputBits + static_cast<qsizetype>(y) * outputStride);
+        int x = 0;
+        if constexpr (PackedBits == 12)
         {
-            const auto* const bytes =
-                input + static_cast<std::size_t>(group) * static_cast<std::size_t>(groupBytes);
-            std::uint64_t packed = 0U;
-            for (int byte = 0; byte < groupBytes; ++byte)
+            // 12-bit pairs share a byte. The last odd pixel uses the same
+            // bounded single-code reader as sampled rows.
+            if (oneToOne)
             {
-                packed |= static_cast<std::uint64_t>(bytes[byte]) << (byte * 8);
-            }
-            for (int lane = 0; lane < 4; ++lane)
-            {
-                output[x++] = static_cast<quint16>(
-                    (packed >> (componentBits * lane)) & mask);
+                const auto* bytes = row;
+                for (; x + 1 < width; x += 2, bytes += 3)
+                {
+                    const unsigned middle = bytes[1];
+                    target[x] = mapCode(bytes[0] | ((middle & 0xFU) << 8U));
+                    target[x + 1] = mapCode((middle >> 4U) | (static_cast<unsigned>(bytes[2]) << 4U));
+                }
             }
         }
-    }
-    for (; x < width; ++x)
-    {
-        output[x] = static_cast<quint16>(
-            readComponent(input, x, componentBits, alignment, false));
+        for (; x < width; ++x)
+        {
+            const int sourceX = oneToOne ? x : sourceCoordinate(x, width, source.size.width());
+            target[x] = mapCode(readCode(row, sourceX));
+        }
     }
 }
 
-[[nodiscard]] QImage convertPackedMonoImage(
-    const GraphicsImage& frame,
-    const int componentBits,
-    const QImage::Format sampleFormat,
-    const QSize& presentationSize,
-    const int maxWorkerThreads = 0)
+template<typename MapCode>
+void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRect& rect,
+                         QImage& output, const int maxWorkerThreads, const MapCode mapCode)
 {
-    if (frame.stride * 8 < frame.width * componentBits)
-    {
-        return {};
-    }
+    const auto storageBits = plan.tile.wordAligned ? 16 : plan.componentBits;
+    const auto offset = static_cast<std::size_t>(rect.x()) * storageBits / 8U;
+    const auto* firstRow = frame.data() + static_cast<std::size_t>(rect.y()) * frame.stride;
+    const MonoSourceRows rows{firstRow + offset, frame.stride, rect.size()};
+    const bool packedFormat = plan.decoder == Decoder::PackedMono;
+    const auto threshold = packedFormat ? kLightweightOpenMpPixelThreshold : kStandardOpenMpPixelThreshold;
+    const int threads = maxWorkerThreads > 0 || packedFormat
+        ? conversionWorkerThreadCount(maxWorkerThreads) : omp_get_max_threads();
+    const auto run = [&](auto readCode) {
+        writeMonoRows(rows, output, threads, threshold, readCode, mapCode);
+    };
 
-    const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    const bool fullFrame = conversionSize == QSize(frame.width, frame.height);
-    QImage converted;
-    if (fullFrame)
+    switch (plan.monoRows)
     {
-        // Lease pooled Grayscale16 rows so a live stream does not allocate
-        // and fault fresh pages for every frame.
-        converted = makeMonoOutput(frame.width, frame.height);
-    }
-    if (converted.isNull())
-    {
-        converted = QImage(conversionSize, sampleFormat);
-    }
-    const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
-    for (int y = 0; y < conversionSize.height(); ++y)
-    {
-        const int sourceY = fullFrame
-            ? y
-            : sourceCoordinate(y, conversionSize.height(), frame.height);
-        const auto* input =
-            frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
-        auto* output = reinterpret_cast<quint16*>(converted.scanLine(y));
-        if (fullFrame && !wordAligned)
+    case MonoRows::Packed:
+        switch (plan.componentBits)
         {
-            unpackPackedMonoRow(
-                input, output, frame.width, componentBits, frame.bitAlignment);
-            continue;
+        case 10: run(packedMonoCode<10>); break;
+        case 12: writeMonoRows<12>(rows, output, threads, threshold,
+                                  packedMonoCode<12>, mapCode); break;
+        case 14: run(packedMonoCode<14>); break;
         }
-        for (int x = 0; x < conversionSize.width(); ++x)
-        {
-            const int sourceX = fullFrame
-                ? x
-                : sourceCoordinate(x, conversionSize.width(), frame.width);
-            output[x] = static_cast<quint16>(readComponent(
-                input,
-                sourceX,
-                componentBits,
-                frame.bitAlignment,
-                wordAligned));
-        }
+        break;
+    case MonoRows::WordLsb:
+    {
+        const unsigned mask = (1U << plan.componentBits) - 1U;
+        run([mask](const uchar* row, const int x) {
+            return readLittleEndian16(row + static_cast<std::size_t>(x) * 2U) & mask;
+        });
+        break;
     }
-    return converted;
+    case MonoRows::WordMsb:
+    {
+        const int shift = 16 - plan.componentBits;
+        run([shift](const uchar* row, const int x) {
+            return readLittleEndian16(row + static_cast<std::size_t>(x) * 2U) >> shift;
+        });
+        break;
+    }
+    case MonoRows::LittleEndian16:
+        run([](const uchar* row, const int x) {
+            return readLittleEndian16(row + static_cast<std::size_t>(x) * 2U);
+        });
+        break;
+    default:
+        break;
+    }
+}
+
+[[nodiscard]] QImage convertPackedMonoImage(const GraphicsImage& frame, const Plan& plan,
+                                           const QSize& presentationSize, const int maxWorkerThreads)
+{
+    QImage output(conversionSizeFor(frame, presentationSize), plan.sampleFormat);
+    if (!output.isNull())
+    {
+        writeNativeMonoRows(frame, plan, QRect(0, 0, frame.width, frame.height),
+                            output, maxWorkerThreads,
+                            [](const unsigned code) { return static_cast<quint16>(code); });
+    }
+    return output;
 }
 
 /** Maps exact source scalars to a finite grayscale display window. */
@@ -1293,8 +1223,7 @@ QImage convertGraphicsImageToQImage(
     case Decoder::Jpeg:
         return decodeJpegImage(frame);
     case Decoder::PackedMono:
-        return convertPackedMonoImage(frame, plan.componentBits, plan.sampleFormat,
-                                      presentationSize, maxWorkerThreads);
+        return convertPackedMonoImage(frame, plan, presentationSize, maxWorkerThreads);
     case Decoder::WideScalar:
         return convertMono32Image(frame, plan.sampleFormat, presentationSize, scalarView);
     case Decoder::Binary:
@@ -1320,6 +1249,42 @@ QImage convertGraphicsImageToQImage(
     default:
         return {};
     }
+}
+
+QImage convertNativeMonoWindow(const GraphicsImage& source, const Plan& plan,
+                               const QRect& rect, const QSize& presentationSize,
+                               const int maxWorkerThreads, ImageBufferPair* const buffers)
+{
+    if (!source.isValid() || !rect.isValid()
+        || !QRect(0, 0, source.width, source.height).contains(rect)
+        || plan.stage != ImageDisplayPlan::Stage::MonoWindow)
+        return {};
+
+    // Direct Mono16 has always ignored a requested preview size.
+    const QSize size = plan.decoder != Decoder::SourceView && presentationSize.isValid()
+        ? presentationSize : rect.size();
+    QImage local;
+    QImage& output = buffers ? buffers->acquire(size, plan.displayFormat) : local;
+    if (!buffers)
+        output = QImage(size, plan.displayFormat);
+    if (!output.isNull())
+        writeNativeMonoRows(source, plan, rect, output, maxWorkerThreads, MonoWindow(plan.view));
+    return output;
+}
+
+QImage windowMonoRaster(const QImage& source, const Plan& plan, ImageBufferPair& buffers)
+{
+    if (plan.monoRows != MonoRows::HostEndian16)
+        return {};
+    QImage& output = buffers.acquire(source.size(), plan.displayFormat);
+    if (!output.isNull())
+    {
+        const MonoSourceRows rows{source.constBits(), source.bytesPerLine(), source.size()};
+        writeMonoRows(rows, output, omp_get_max_threads(), kStandardOpenMpPixelThreshold,
+                      [](const uchar* row, const int x) { return reinterpret_cast<const quint16*>(row)[x]; },
+                      MonoWindow(plan.view));
+    }
+    return output;
 }
 
 QRect normalizedNativeTileRect(const GraphicsImage& source, const Plan& plan, QRect rect)
@@ -1513,6 +1478,13 @@ QImage convertNativeTile(
     const ImageColorView& colorView,
     const int maxWorkerThreads)
 {
+    if (plan.stage == ImageDisplayPlan::Stage::MonoWindow)
+    {
+        const QRect rect = normalizedNativeTileRect(source, plan, sourceRect);
+        const Plan tilePlan = ImageDisplayPlan::forNativeMonoTile(plan, source.bitAlignment, rect.width());
+        return convertNativeMonoWindow(source, tilePlan, rect, presentationSize, maxWorkerThreads);
+    }
+
     QImage image;
     switch (plan.decoder)
     {

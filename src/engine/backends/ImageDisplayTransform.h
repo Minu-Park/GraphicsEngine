@@ -4,8 +4,9 @@
  * @file ImageDisplayTransform.h
  * @brief Separates 2D source image storage from display-image transforms.
  *
- * Preserves the source QImage for hover, analysis, and save paths while generating
- * source-model RGB/CMYK/HSL/HSV/YUV/Alpha/Mono display views on demand.
+ * Preserves compatible source rasters for hover, analysis, and save paths while
+ * generating display views. Native Mono windows produce the final raster during
+ * source installation. The backend owns the original native payload.
  */
 
 #include "engine/backends/ImageDisplayPlan.h"
@@ -27,6 +28,10 @@ public:
                         ImageDisplayPlan::Decoder sourceKind = ImageDisplayPlan::Decoder::QImageSource);
     /** @brief Installs a raster with a transform already resolved for it. */
     void setSourceImage(const QImage& image, const ImageDisplayPlan::Plan& plan);
+    /** @brief Installs a native presentation, decoding the Mono window directly when selected. */
+    void setNativeSourceImage(const GraphicsImage& source, const ImageDisplayPlan::Plan& plan,
+                              QImage& conversionBuffer, const QSize& presentationSize,
+                              int maxWorkerThreads, const ImageColorView& scalarView = {});
     void clear();
 
     /** @brief Applies a source-model view, normalizing incompatible model requests. */
@@ -36,6 +41,7 @@ public:
     [[nodiscard]] bool hasViewControls() const;
     [[nodiscard]] QString viewText() const;
 
+    /** @brief Returns the installed raster, already final for a native Mono window. */
     [[nodiscard]] const QImage& sourceImage() const noexcept;
     [[nodiscard]] QImage displayImage();
 
@@ -43,7 +49,6 @@ private:
     /** Masks R/G/B bytes of an 8-bit RGB888, BGR888, or RGBA8888 source. */
     [[nodiscard]] QImage buildMaskedRgbImage();
     [[nodiscard]] QImage buildLayerImage();
-    [[nodiscard]] QImage buildMonoWindowImage();
 
 private:
     QImage m_sourceImage;

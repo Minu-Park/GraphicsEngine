@@ -18,9 +18,11 @@ enum class Decoder : std::uint8_t
     InterleavedRgb, PackedRgb, Bayer, BiColor, YCbCr422, QImageSource, Range
 };
 enum class Stage : std::uint8_t { None, MonoWindow, RgbMask, ColorLayer };
+/** Row storage used to read high-bit Mono codes before windowing. */
+enum class MonoRows : std::uint8_t { None, Packed, WordLsb, WordMsb, LittleEndian16, HostEndian16 };
 enum class Hover : std::uint8_t
 {
-    None, BayerRaw, Scalar, WideScalar, PackedRgb8, ConvertedSample, YCbCr, Range
+    None, BayerRaw, Scalar, WideScalar, PackedRgb8, ConvertedSample, YCbCr, JpegRaster, Range
 };
 
 /** Native crop layout. Zero component bits indicate that no tile path is available. */
@@ -41,6 +43,7 @@ struct Plan
     QImage::Format sampleFormat = QImage::Format_Invalid;
     QImage::Format displayFormat = QImage::Format_Invalid;
     Stage stage = Stage::None;
+    MonoRows monoRows = MonoRows::None;
     ColorLayerModel model = ColorLayerModel::Source;
     ImageColorView view;
     quint8 sampleChannels = 0;
@@ -84,6 +87,7 @@ struct Plan
 [[nodiscard]] Plan forNativeDecode(Plan plan, const GraphicsImage& source,
                                    const QSize& presentationSize, quint8 rgbMask);
 
-/** Returns the declared width consumed by a Grayscale16 transform. */
-[[nodiscard]] quint8 declaredMonoWindowBits(const GraphicsImage& source) noexcept;
+/** Resolves the Mono row reader for the byte extent of an aligned tile. */
+[[nodiscard]] Plan forNativeMonoTile(Plan plan, GraphicsImageBitAlignment alignment, int width);
+
 }

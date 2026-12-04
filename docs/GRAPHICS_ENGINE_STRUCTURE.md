@@ -272,7 +272,16 @@ The pixel grid is an inspection overlay painted over the current tile at a minim
 
 `ImageViewBackend` and `ImageViewWidget` own image presentation, zoom, ROI, overlay scrollbars, hover data, and color-channel views. Native tiles cover the outward-rounded source-pixel extent of the full viewport for both live frames and pan; byte and Bayer alignment is the only further expansion, and acceptance uses that same viewport rectangle. Pixel hover is bounded to 10 Hz and guarantees one trailing update; ordinary QImage classification uses declared color metadata, while native tiled formats decode only the alignment-sized neighborhood around the pointed pixel. A live source keeps its installed hover provider across frame replacements, so a stationary pointer keeps reporting source coordinates and values instead of being cleared each frame. A frame that keeps the same visible sources, active page, and layout does not hide those pages; a Leave event does not clear hover while the pointer is still inside the viewport. After a real layout change, the page still under the pointer republishes its readout. `ImageViewWidget` retains Qt's default antialiasing dirty-region padding while using minimal viewport updates, so moving cosmetic overlay strokes repaint their former edge pixels. `MultiSourceImageBackend` retains independent source state for grid or tab layouts and reconciles stable resource IDs in place across frame revisions. Multiple 2D resources default to Tabs to bound conversion work; an explicit Grid selection remains active across later one/many-resource revisions. Tabs present only the active source; Grid intentionally presents every visible source. `RangeFrameImageConverter` derives Range2D display pixels without changing the source measurement values.
 
-`ImageDisplayPlan` owns the 2D display decisions for native, QImage, and Range2D sources. It resolves the decoder, raster formats, color transform, native crop alignment, adaptive rendering profile, and hover readout from the source and current view. JPEG resolves its raster transform after Qt determines the decoded format. `ImageViewBackend` retains the plan and copies it with native and range tile requests. `NativeImageConversion` decodes the full frame or crop, `ImageDisplayTransform` applies the selected raster stage, and `ImageHoverSampler` reads the original source using the selected readout. `NativeTileScheduler` maintains one running conversion, one latest-wins pending slot, generation and source revision guards, and the displayed tile that covered requests reuse. `NativePixelDecoding` supplies component, CFA, and YCbCr readers. `GraphicsImagePixelFormatInfo` remains the shared source of storage layout facts for display, validation, I/O, and analysis.
+`ImageDisplayPlan` owns the 2D display decisions for native, QImage, and Range2D sources. It resolves the decoder, raster formats, color transform, native crop alignment, adaptive rendering profile, Mono row reader, and hover readout from the source and current view. JPEG resolves its raster transform after Qt determines the decoded format. `ImageViewBackend` retains the plan and copies it with native and range tile requests. `NativeImageConversion` decodes the full frame or crop, `ImageDisplayTransform` applies the selected raster stage, and `ImageHoverSampler` reads the original source using the selected readout. `NativeTileScheduler` maintains one running conversion, one latest-wins pending slot, generation and source revision guards, and the displayed tile that covered requests reuse. `NativePixelDecoding` supplies component, CFA, and YCbCr readers. `GraphicsImagePixelFormatInfo` remains the shared source of storage layout facts for display, validation, I/O, and analysis.
+
+The Mono window is owned by one row kernel in `NativeImageConversion`. It reads
+packed or word-aligned native rows in place and writes Grayscale8 directly for
+full-frame, fit-sampled and tile presentations. The selected source rectangle
+and presentation size drive the sample coordinates. `ImageDisplayTransform`
+uses the same kernel for host-endian Grayscale16 QImages and regenerates a native
+window from the retained source when the view changes. Every 16-bit Mono raster
+uses the window stage. A source declaring at most 8 bits uses its complete declared
+width with no shift, so its codes fill the Grayscale8 brightness range.
 
 For continuously received source payloads, `MultiSourceImageBackend` finishes the
 selected tile conversion before applying the existing latest-payload slot to the
@@ -329,15 +338,14 @@ boundary. The memory estimate includes aligned display rows and the unpacked
 measured machines, so 8-bit Bayer uses full frames up to about 3.9 MP when the
 visible tile is large enough and packed Mono12 up to about 2.3 MP. Deep zoom and channel
 subsets use tiles. Other converted formats have no measured profile and use
-native tiles. A full-frame packed Mono conversion decodes whole little-endian
-pixel groups into a pooled Grayscale16 raster. Its pool keeps released rasters
-only within the 24 MiB adaptive conversion budget, while the 8-bit Bayer RGB888
-pool keeps up to 384 MiB.
+native tiles. The adaptive profiles and 24 MiB budget use the existing measured
+coefficients and storage formula. The 8-bit Bayer RGB888 pool keeps up to 384 MiB.
 
 The backend evaluates new source dimensions before installation and revisits
 the route on zoom, settled viewport resize, and color changes. A full-frame
-view pans using its installed raster. Full and tile views of profiled inputs
-both read hover values from the immutable native source.
+view pans using its installed raster. Native hover reads the logical pixel
+from the source in every presentation, including downsampled Fit. Compressed
+JPEG reads from its full-size decoded source raster.
 
 Range2D uses that same one-running/one-latest-pending tile scheduler in Fit and
 manual zoom. The worker scans the complete immutable Range source for FrameAuto
@@ -641,8 +649,8 @@ remains separate. No presentation queue or OpenMP budget is changed.
 | Numerical analysis and hover | Native image/Range payload and field validity; original precision, independent of scalar display window. |
 
 `renderedSourceImage()` is the explicit rendered export API on the 2D backends.
-`analysisSourceNativeImage()` supplies native numeric analysis. The private `fullResolutionSourceImage()` remains an unmapped
-conversion helper, not the rendered export contract. A TIFF chosen through the
+`analysisSourceNativeImage()` supplies native numeric analysis. The private `fullResolutionSourceImage()`
+supplies the QImage or Range2D raster used by the rendered export path. A TIFF chosen through the
 ordinary `saveCurrentData()` image-format list is a rendered raster; the explicitly
 native TIFF action above is numeric. 3D image export is unavailable; Save does not capture the viewport.
 

@@ -53,6 +53,12 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
         : (channel == BayerChannel::Green ? QStringLiteral("G") : QStringLiteral("B"));
     return tr("Raw %1 %2").arg(channelName).arg(code);
 }
+
+[[nodiscard]] unsigned nativeMonoCode(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
+{
+    const auto* line = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+    return readComponent(line, pixel.x(), plan.componentBits, image.bitAlignment, plan.tile.wordAligned);
+}
 }
 
 namespace ImageHoverSampler
@@ -68,6 +74,7 @@ QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const
     case Hover::BayerRaw:
         return rawBayerValueText(image, plan, pixel);
     case Hover::Scalar:
+        return QString::number(nativeMonoCode(image, plan, pixel));
     case Hover::WideScalar:
     {
         const double value = graphicsImageScalarAt(image, pixel.x(), pixel.y());
@@ -100,14 +107,33 @@ QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel cha
     return QString::number(physical, 'g', 4) + (symbol.isEmpty() ? QString() : QStringLiteral("\n") + symbol);
 }
 
-QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
+QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel,
+                        const QImage& jpegRaster)
 {
+    if (plan.hover == Hover::JpegRaster)
+    {
+        if (!jpegRaster.rect().contains(pixel))
+            return {};
+        const QColor color = jpegRaster.pixelColor(pixel);
+        if (jpegRaster.pixelFormat().colorModel() == QPixelFormat::Grayscale)
+            return tr("X%1 Y%2 | Mono %3").arg(pixel.x()).arg(pixel.y()).arg(color.value());
+        return tr("X%1 Y%2 | RGB %3 %4 %5").arg(pixel.x()).arg(pixel.y())
+            .arg(color.red()).arg(color.green()).arg(color.blue());
+    }
     if (!image.isValid() || pixel.x() < 0 || pixel.y() < 0
         || pixel.x() >= image.width || pixel.y() >= image.height)
         return {};
 
     switch (plan.hover)
     {
+    case Hover::Scalar:
+    {
+        const unsigned code = nativeMonoCode(image, plan, pixel);
+        if (plan.sampleFormat == QImage::Format_Grayscale16)
+            return tr("X%1 Y%2 | Mono %3 (%4)").arg(pixel.x()).arg(pixel.y()).arg(code)
+                .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
+        return tr("X%1 Y%2 | Mono %3").arg(pixel.x()).arg(pixel.y()).arg(code);
+    }
     case Hover::WideScalar:
     {
         const double value = graphicsImageScalarAt(image, pixel.x(), pixel.y());
@@ -130,8 +156,14 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
         }
         return text;
     }
-    case Hover::ConvertedSample:
     case Hover::PackedRgb8:
+    {
+        const auto* code = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride
+            + static_cast<std::size_t>(pixel.x()) * plan.componentCount;
+        return tr("X%1 Y%2 | RGB %3 %4 %5").arg(pixel.x()).arg(pixel.y())
+            .arg(code[plan.bgr ? 2 : 0]).arg(code[1]).arg(code[plan.bgr ? 0 : 2]);
+    }
+    case Hover::ConvertedSample:
     {
         const QRect sampleRect = normalizedNativeTileRect(
             image, plan, QRect(pixel, QSize(1, 1)));
@@ -153,17 +185,6 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
                 .arg(pixel.x())
                 .arg(pixel.y())
                 .arg(graphicsImageFormatName(image.pixelFormat));
-        }
-        if (plan.sampleFormat == QImage::Format_Grayscale16)
-        {
-            const auto* row = reinterpret_cast<const quint16*>(
-                sampleImage.constScanLine(localPixel.y()));
-            const quint16 value = row[localPixel.x()];
-            return tr("X%1 Y%2 | Mono %3 (%4)")
-                .arg(pixel.x())
-                .arg(pixel.y())
-                .arg(value)
-                .arg(QString::number(value, 16).rightJustified(4, QLatin1Char('0')).toUpper());
         }
         const QColor color = sampleImage.pixelColor(localPixel);
         if (plan.model == ColorLayerModel::Mono)

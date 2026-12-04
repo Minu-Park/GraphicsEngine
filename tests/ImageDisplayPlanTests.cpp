@@ -110,9 +110,9 @@ struct NativeExpectation
 constexpr NativeExpectation kNativePlans[] = {
     {D::None, QImage::Format_Invalid, H::None, 1}, // Unknown
     {D::SourceView, QImage::Format_Grayscale8, H::Scalar, 1, 8}, // Mono 8
-    {D::PackedMono, QImage::Format_Grayscale16, H::ConvertedSample, 4, 10}, // Mono 10 Packed
-    {D::PackedMono, QImage::Format_Grayscale16, H::ConvertedSample, 2, 12}, // Mono 12 Packed
-    {D::PackedMono, QImage::Format_Grayscale16, H::ConvertedSample, 4, 14}, // Mono 14 Packed
+    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 4, 10}, // Mono 10 Packed
+    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 2, 12}, // Mono 12 Packed
+    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 4, 14}, // Mono 14 Packed
     {D::SourceView, QImage::Format_Grayscale16, H::Scalar, 1, 16}, // Mono 16
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32
     {D::Binary, QImage::Format_Grayscale8, H::ConvertedSample, 8, 8}, // Binary
@@ -177,7 +177,7 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor GBGR 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 12
     {D::None, QImage::Format_Invalid, H::None, 1}, // Raw
-    {D::Jpeg, QImage::Format_Invalid, H::None, 1}, // JPEG
+    {D::Jpeg, QImage::Format_Invalid, H::JpegRaster, 1}, // JPEG
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Signed
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Float
 };
@@ -244,6 +244,22 @@ void addRaster(QCryptographicHash& hash, const QImage& image)
     for (int y = 0; y < image.height(); ++y)
         hash.addData(QByteArrayView(reinterpret_cast<const char*>(image.constScanLine(y)), rowBytes));
 }
+
+void compareProfile(const ImageRenderingPolicy::Profile* actual, const ImageRenderingPolicy::Profile* expected)
+{
+    // Inline constants have distinct addresses in a Windows DLL and its consumer.
+    QCOMPARE(actual != nullptr, expected != nullptr);
+    if (!actual)
+        return;
+    QCOMPARE(actual->guiSetupMs, expected->guiSetupMs);
+    QCOMPARE(actual->guiMsPerMegapixel, expected->guiMsPerMegapixel);
+    QCOMPARE(actual->tileLeadSetupMs, expected->tileLeadSetupMs);
+    QCOMPARE(actual->tileMsPerMegapixel, expected->tileMsPerMegapixel);
+    QCOMPARE(actual->fullMsPerMegapixel, expected->fullMsPerMegapixel);
+    QCOMPARE(actual->enterMarginMs, expected->enterMarginMs);
+    QCOMPARE(actual->retainMarginMs, expected->retainMarginMs);
+    QCOMPARE(actual->unpackedMono, expected->unpackedMono);
+}
 }
 
 class ImageDisplayPlanTests final : public QObject
@@ -278,6 +294,169 @@ private slots:
         QCOMPARE(hash.result().toHex(), QByteArray(kNativeRasterHashes[formatCode]));
     }
 
+    void monoWindowRasterIdentity_data()
+    {
+        QTest::addColumn<Format>("format");
+        QTest::addColumn<GraphicsImageBitAlignment>("alignment");
+        QTest::addColumn<int>("padding");
+        QTest::addColumn<int>("declaredBits");
+        QTest::addColumn<QByteArray>("expectedHash");
+        using A = GraphicsImageBitAlignment;
+        // Captured on 15880cf, including raster format and size in each hash.
+        QTest::newRow("packed10") << Format::Mono10Packed << A::Packed << 0 << 0
+            << QByteArray("3d7560e5b275939c496e44d658f2b7477e44a272a16874019ef1c75ad5d9fdd7");
+        QTest::newRow("packed12") << Format::Mono12Packed << A::Packed << 0 << 0
+            << QByteArray("0d1dfe5609e51d06bcdf6addf39779e4b966f00e9b7bc526aefac504217fa15e");
+        QTest::newRow("packed14") << Format::Mono14Packed << A::Packed << 0 << 0
+            << QByteArray("532c7bffdcc655457f0a0b1973e0a576c0719ef073987087a01f817a113d2bbf");
+        QTest::newRow("10-lsb") << Format::Mono10Packed << A::LeastSignificant << 16 << 0
+            << QByteArray("438a44d9d3bf9ccb86f8233fde009858f1b1b13a2b6d192501571e4e0e21218d");
+        QTest::newRow("10-msb") << Format::Mono10Packed << A::MostSignificant << 16 << 0
+            << QByteArray("76ce117181c75c356b0c3eb2a81b45dd03d665e90eb0fbdeb0d721d1ecfd9531");
+        QTest::newRow("12-lsb") << Format::Mono12Packed << A::LeastSignificant << 16 << 0
+            << QByteArray("459414edd3414c0348bb595b09c37869c167c99d4521dd1643da1f7a76d0e3f3");
+        QTest::newRow("12-msb") << Format::Mono12Packed << A::MostSignificant << 16 << 0
+            << QByteArray("aaec2f53117af296111b0cf8d86e8ea5e473b69e2c94534f060c51db083e5f22");
+        QTest::newRow("12-lsb-packed-stride") << Format::Mono12Packed << A::LeastSignificant << 0 << 0
+            << QByteArray("03ec202105c448886155dd8f66c9b3fed80a5463d210c62aab42cac2ec8640cd");
+        QTest::newRow("12-msb-packed-stride") << Format::Mono12Packed << A::MostSignificant << 0 << 0
+            << QByteArray("130fdfe0d14a4109b5cac60fabff4abddedc59dff7d6c9f373287748e6c14c15");
+        QTest::newRow("12-packed-declared-10") << Format::Mono12Packed << A::Packed << 0 << 10
+            << QByteArray("fa2efd66d17bf01fb3e21744d03202e5448df74331f138235b1772a8911677d1");
+        QTest::newRow("16-container-declared-12") << Format::Mono16 << A::Packed << 0 << 12
+            << QByteArray("9d792737044a7fae2f77fb40f542363dee73869e837aedfecf3ddf4222c6e9b2");
+    }
+
+    void monoWindowRasterIdentity()
+    {
+        QFETCH(Format, format);
+        QFETCH(GraphicsImageBitAlignment, alignment);
+        QFETCH(int, padding);
+        QFETCH(int, declaredBits);
+        QFETCH(QByteArray, expectedHash);
+        auto source = makeSource(format, padding);
+        --source.width;
+        source.bitAlignment = alignment;
+        source.declaredMonoSourceBits = static_cast<quint8>(declaredBits);
+        QVERIFY(source.isValid());
+
+        QImage buffer;
+        ImageDisplayTransform transform;
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for (const ImageColorView view : {
+                 ImageColorView{ColorLayerModel::Mono, 0, 16, 8, 0},
+                 ImageColorView{ColorLayerModel::Mono, 0, 16, 8, 5},
+                 ImageColorView{ColorLayerModel::Mono, 0, 16, 3, 2},
+                 ImageColorView{ColorLayerModel::Mono, 0, 16, 1, 15}})
+        {
+            const Plan plan = resolve(source, view);
+            for (const QSize& size : {QSize(), QSize(7, 4)})
+            {
+                transform.setNativeSourceImage(source, plan, buffer, size, 1);
+                const auto display = transform.displayImage();
+                QCOMPARE(display.format(), QImage::Format_Grayscale8);
+                addRaster(hash, display);
+            }
+            if (plan.tile.componentBits != 0)
+            {
+                // Odd origin and right edge exercise grid alignment and a partial group.
+                const QRect request(3, 3, 12, 5);
+                for (const QSize& size : {QSize(), QSize(5, 3)})
+                {
+                    const auto display = convertNativeTile(source, plan, request, size, view, 1);
+                    QCOMPARE(display.format(), QImage::Format_Grayscale8);
+                    addRaster(hash, display);
+                }
+                if (alignment != GraphicsImageBitAlignment::Packed && !plan.tile.wordAligned)
+                {
+                    // A one-pixel edge tile rounds up to one complete word.
+                    const QRect edge(source.width - 1, 3, 1, 5);
+                    addRaster(hash, convertNativeTile(source, plan, edge, {}, view, 1));
+                }
+            }
+        }
+        QCOMPARE(hash.result().toHex(), expectedHash);
+    }
+
+    void qimageMonoWindowRasterIdentity()
+    {
+        QImage source(15, 7, QImage::Format_Grayscale16);
+        for (int y = 0; y < source.height(); ++y)
+        {
+            auto* row = reinterpret_cast<quint16*>(source.scanLine(y));
+            for (int x = 0; x < source.width(); ++x)
+                row[x] = static_cast<quint16>(x * 311 + y * 2941 + x * y * 719);
+        }
+        ImageDisplayTransform transform;
+        transform.setSourceImage(source);
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for (const ImageColorView view : {
+                 ImageColorView{ColorLayerModel::Mono, 0, 16, 8, 8},
+                 ImageColorView{ColorLayerModel::Mono, 0, 16, 5, 3},
+                 ImageColorView{ColorLayerModel::Mono, 0, 16, 1, 0}})
+        {
+            transform.setView(view);
+            const auto display = transform.displayImage();
+            QCOMPARE(display.format(), QImage::Format_Grayscale8);
+            addRaster(hash, display);
+        }
+        QCOMPARE(hash.result().toHex(), QByteArray("556d50b887d60910436656679a591e26796f5d6dd4196316c95e1a57bb033e05"));
+    }
+
+    void lowBitMonoInWideStorageUsesEntireDisplayWindow_data()
+    {
+        QTest::addColumn<quint8>("declaredBits");
+        QTest::addColumn<int>("displayCode");
+        QTest::newRow("8-bits") << quint8{8} << 23;
+        QTest::newRow("5-bits") << quint8{5} << 184;
+    }
+
+    void lowBitMonoInWideStorageUsesEntireDisplayWindow()
+    {
+        QFETCH(quint8, declaredBits);
+        QFETCH(int, displayCode);
+        const auto check = [&](const QImage& display, const ImageColorView& view) {
+            QCOMPARE(view.monoSourceBits, declaredBits);
+            QCOMPARE(view.monoWindowBits, declaredBits);
+            QCOMPARE(view.monoShift, 0U);
+            QCOMPARE(display.format(), QImage::Format_Grayscale8);
+            QCOMPARE(int(display.constScanLine(0)[0]), displayCode);
+        };
+        const ImageColorView narrowWindow{ColorLayerModel::Mono, 0, declaredBits, 1, 3};
+
+        GraphicsFrameBuilder builder;
+        auto region = builder.reserve<std::uint8_t>(4).value();
+        constexpr std::uint8_t codes[]{23, 0, 0, 0};
+        std::memcpy(region.data(), codes, sizeof codes);
+        GraphicsImage source;
+        source.pixels = builder.seal(std::move(region));
+        source.width = 2;
+        source.height = 1;
+        source.declaredMonoSourceBits = declaredBits;
+        QImage buffer;
+        ImageDisplayTransform transform;
+        for (const auto format : {Format::Mono16, Format::Mono12Packed})
+        {
+            source.pixelFormat = format;
+            source.stride = format == Format::Mono16 ? 4 : 3;
+            QVERIFY(source.isValid());
+            const Plan plan = resolve(source, narrowWindow);
+            QCOMPARE(plan.stage, Stage::MonoWindow);
+            transform.setNativeSourceImage(source, plan, buffer, {}, 1);
+            check(transform.displayImage(), transform.view());
+            if (format == Format::Mono12Packed)
+                check(convertNativeTile(source, plan, QRect(0, 0, 2, 1), {}, narrowWindow, 1), plan.view);
+        }
+
+        QImage raster(2, 1, QImage::Format_Grayscale16);
+        auto* row = reinterpret_cast<quint16*>(raster.scanLine(0));
+        row[0] = 23;
+        row[1] = 0;
+        transform.setSourceImage(raster, declaredBits);
+        transform.setView(narrowWindow);
+        check(transform.displayImage(), transform.view());
+    }
+
     void nativePlan_data() { addNativeRows(); }
 
     void nativePlan()
@@ -296,7 +475,7 @@ private slots:
         QCOMPARE(plan.displayFormat, monoWindow ? QImage::Format_Grayscale8 : expected.sample);
         QCOMPARE(plan.monoSourceBits, expected.monoBits);
         QCOMPARE(plan.hover, expected.hover);
-        QCOMPARE(plan.profile, expected.profile);
+        compareProfile(plan.profile, expected.profile);
         const bool sourceView = expected.decoder == Decoder::SourceView;
         const bool tileSupported = !sourceView && expected.decoder != Decoder::None
             && expected.decoder != Decoder::Jpeg;
@@ -363,7 +542,7 @@ private slots:
     {
         ImageColorView window{ColorLayerModel::Mono, 0U, 12U, 8U, 4U};
         auto packed = makeSource(Format::Mono12Packed);
-        QCOMPARE(resolve(packed, window).profile, &ImageRenderingPolicy::kMono12Packed);
+        compareProfile(resolve(packed, window).profile, &ImageRenderingPolicy::kMono12Packed);
         window.monoWindowBits = 7;
         QVERIFY(resolve(packed, window).profile == nullptr);
         window.monoWindowBits = 8;
@@ -390,7 +569,11 @@ private slots:
         QCOMPARE(declared.view.monoShift, 4U);
         QCOMPARE(declared.stage, Stage::MonoWindow);
         mono16.declaredMonoSourceBits = 8;
-        QCOMPARE(resolve(mono16, {}).stage, Stage::None);
+        const Plan lowBit = resolve(mono16, {});
+        QCOMPARE(lowBit.stage, Stage::MonoWindow);
+        QCOMPARE(lowBit.displayFormat, QImage::Format_Grayscale8);
+        QCOMPARE(lowBit.view.monoWindowBits, 8U);
+        QCOMPARE(lowBit.view.monoShift, 0U);
 
         auto wide = makeSource(Format::Mono32);
         wide.declaredMonoSourceBits = 24;

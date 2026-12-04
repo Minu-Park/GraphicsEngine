@@ -19,6 +19,8 @@
 #include <cstddef>
 #include <optional>
 
+class ImageBufferPair;
+
 namespace NativeImageConversion
 {
 /** RGB channel mask that keeps all three channels. */
@@ -39,25 +41,7 @@ struct BayerOutputLayout
     int width, int height) noexcept;
 
 /**
- * @brief Returns the released conversion-output bytes kept for reuse.
- * @param format QImage::Format_RGB888 (Bayer output) or Format_Grayscale16
- *        (packed Mono output); other formats report 0.
- *
- * Diagnostic for retention tests; product code does not read it.
- */
-[[nodiscard]] std::size_t pooledConversionOutputFreeBytes(QImage::Format format) noexcept;
-
-/**
- * @brief Returns the mono code width that selects the 16-bit Mono window.
- * @note Only formats decoded into a Grayscale16 container may carry a declared
- *       width above 8 bits. Mono8, Mono32, and Binary decode to Grayscale8, so
- *       their declared width is reported as metadata only and never drives the
- *       16-bit window reader.
- */
-[[nodiscard]] quint8 declaredMonoSourceBitsFor(const GraphicsImage& image) noexcept;
-
-/**
- * @brief Decodes a whole native frame for display.
+ * @brief Decodes a native source raster before applying any display transform.
  * @param frame Native payload; an invalid frame yields a null image.
  * @param conversionBuffer Reused output storage for formats that need one.
  * @param presentationSize Output size for a downsampled decode; invalid keeps
@@ -81,6 +65,16 @@ struct BayerOutputLayout
     const QSize& presentationSize,
     int maxWorkerThreads,
     const ImageColorView& scalarView = {});
+
+/** @brief Reads native codes in a normalized source rect directly into the 8-bit window. */
+[[nodiscard]] QImage convertNativeMonoWindow(
+    const GraphicsImage& source, const ImageDisplayPlan::Plan& plan,
+    const QRect& rect, const QSize& presentationSize, int maxWorkerThreads,
+    ImageBufferPair* buffers = nullptr);
+
+/** @brief Applies the shared Mono window to a host-endian Grayscale16 raster. */
+[[nodiscard]] QImage windowMonoRaster(
+    const QImage& source, const ImageDisplayPlan::Plan& plan, ImageBufferPair& buffers);
 
 /**
  * @brief Aligns a requested source rectangle to the format's tile grid.

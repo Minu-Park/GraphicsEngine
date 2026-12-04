@@ -310,6 +310,8 @@ private slots:
                     // Position-dependent 12-bit codes, so a misplaced tile or
                     // readout cannot match the full-frame sample by accident.
                     const auto code = [](const int x, const int y) {
+                        if (y == 512 && x == 3) return 0x52BU;
+                        if (y == 512 && x == 2) return 0x224U;
                         return static_cast<unsigned>((x * 37 + y * 101 + 0x123) & 0xFFF);
                     };
                     for (int y = 0; y < side; ++y)
@@ -331,15 +333,17 @@ private slots:
                         bytes[y * side + x] = (x % 2 == y % 2) ? (x % 2 ? 200 : 120) : 40;
             });
         QSignalSpy hoverSpy(&backend, &ImageViewBackend::hoverInfoChanged);
-        const QPoint sample(512, 512);
+        // Fit maps X3 to a preview pixel sampled at X2 on this viewport.
+        const QPoint sample(bayer ? 512 : 3, 512);
         const QString expected = bayer ? QStringLiteral("Raw R 120 | RGB 120 40 200")
-                                      : QStringLiteral("Mono 1315 (0523)");
+                                      : QStringLiteral("Mono 1323 (052B)");
+        const QString expectedText = QStringLiteral("X%1 Y%2 | ").arg(sample.x()).arg(sample.y()) + expected;
         const auto hoverHasRawValue = [&] {
-            sendMouseMove(view->viewport(), view->mapFromScene(QPointF(sample)));
+            sendMouseMove(view->viewport(), view->mapFromScene(QPointF(sample) + QPointF(0.25, 0.25)));
             // Cocoa can deliver an actual pointer event while the test window
             // settles. Look for the readout produced by the synthetic motion.
             return std::any_of(hoverSpy.cbegin(), hoverSpy.cend(), [&](const auto& emission) {
-                return emission.at(0).toString() == QStringLiteral("X512 Y512 | ") + expected;
+                return emission.at(0).toString() == expectedText;
             });
         };
         backend.setImage(source);
@@ -351,11 +355,19 @@ private slots:
 
         backend.widget()->setFitMode(true);
         QVERIFY(backend.fitSamplingDisplayed());
+        if (!bayer)
+        {
+            QCOMPARE(backend.selectNativeRenderingPath(), ImageRenderingPolicy::Path::FitSampling);
+            hoverSpy.clear();
+            QTRY_VERIFY(hoverHasRawValue());
+        }
         backend.widget()->setFitMode(false);
         QCOMPARE(backend.widget()->image().size(), QSize(side, side));
         QVERIFY(!backend.nativeTileDisplayed());
 
         backend.resize(320, 240);
+        if (!bayer)
+            QVERIFY(backend.widget()->setViewportCenter(QPointF(sample)));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         const QRect tile = backend.displayedNativeTileRect();
         QVERIFY(tile.contains(sample));
@@ -371,6 +383,8 @@ private slots:
         QVERIFY(backend.fitSamplingDisplayed());
         backend.resize(1440, 900);
         backend.widget()->setZoomFactor(1.0);
+        if (!bayer)
+            backend.widget()->setViewportCenter(QPointF(sample));
         QTRY_COMPARE(backend.widget()->image().size(), QSize(side, side));
         QVERIFY(!backend.nativeTileDisplayed());
         QVERIFY(!backend.fitSamplingDisplayed());
@@ -399,6 +413,37 @@ private slots:
         QTRY_VERIFY(!backend.conversionBusy());
         QVERIFY(!backend.nativeTileDisplayed());
         QCOMPARE(backend.widget()->image().pixelColor(sample), fullPixel);
+    }
+
+    void fullFrameMonoWindowRegeneratesFromNativeSource()
+    {
+        ImageViewBackend backend;
+        backend.resize(320, 240);
+        backend.widget()->setFitMode(true);
+        const auto source = buildNativeImage(GraphicsImagePixelFormat::Mono12Packed, 2, 1, 3,
+            [](std::uint8_t* row) {
+                // Mono codes 0x52B and 0x720. The initial window drops the upper bits.
+                row[0] = 0x2B;
+                row[1] = 0x05;
+                row[2] = 0x72;
+            });
+        backend.setImage(source);
+        QCOMPARE(backend.selectNativeRenderingPath(), ImageRenderingPolicy::Path::FullFrame);
+        const QImage previous = backend.widget()->image();
+        QCOMPARE(previous.format(), QImage::Format_Grayscale8);
+        QCOMPARE(previous.constScanLine(0)[0], 0x2B);
+        QCOMPARE(backend.m_viewTransform.sourceImage().cacheKey(), previous.cacheKey());
+        QVERIFY(backend.m_nativeConversionBuffer.isNull());
+
+        ImageColorView window = backend.colorView();
+        window.monoShift = 4;
+        backend.setColorView(window);
+        const QImage current = backend.widget()->image();
+        QCOMPARE(current.format(), QImage::Format_Grayscale8);
+        QCOMPARE(current.constScanLine(0)[0], 0x52);
+        QCOMPARE(previous.constScanLine(0)[0], 0x2B);
+        QCOMPARE(backend.m_viewTransform.sourceImage().cacheKey(), current.cacheKey());
+        QVERIFY(backend.m_nativeConversionBuffer.isNull());
     }
 
     void diagnosticTimingFollowsDebugEpochAndSourceFanOut()
@@ -1742,11 +1787,14 @@ private slots:
 
         GraphicsImage image = makeNativeImage(
             static_cast<GraphicsImagePixelFormat>(format), 8, 8);
-        QCOMPARE(int(NativeImageConversion::declaredMonoSourceBitsFor(image)), expectedBits);
+        const auto windowBits = [](const GraphicsImage& source) {
+            const auto plan = ImageDisplayPlan::resolve(source, {});
+            return plan.stage == ImageDisplayPlan::Stage::MonoWindow ? int(plan.monoSourceBits) : 0;
+        };
+        QCOMPARE(windowBits(image), expectedBits);
 
         image.declaredMonoSourceBits = 12U;
-        QCOMPARE(int(NativeImageConversion::declaredMonoSourceBitsFor(image)),
-                 expectedBits == 0 ? 0 : 12);
+        QCOMPARE(windowBits(image), expectedBits == 0 ? 0 : 12);
     }
 
     // GE-47: the backend owns the RangeFrame used for hover and redisplay, so
