@@ -30,7 +30,7 @@ struct GraphicsProducerConfig
     std::string name;
     std::size_t reservedBytes = 0;
     /** Independent hard cap. An absent cap follows arena admission; an explicit zero is invalid. */
-    std::optional<std::size_t> maxBytes;
+    std::optional<std::size_t> maxBytes = std::nullopt;
 };
 
 struct GraphicsViewerInfo
@@ -44,7 +44,7 @@ struct GraphicsProducerStats
     std::string name;
     std::size_t reservedBytes = 0;
     /** Configured hard cap, or no value when only arena admission applies. */
-    std::optional<std::size_t> maxBytes;
+    std::optional<std::size_t> maxBytes = std::nullopt;
     std::size_t writableBytes = 0;
     std::size_t publishedBytes = 0;
     std::size_t idleBytes = 0;

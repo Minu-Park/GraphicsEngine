@@ -17,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -446,6 +447,28 @@ void adaptiveBackingStoreExhaustion()
     assert(engine->stats().managedBytes == 0U && engine->stats().mappedRegions == 0U);
 }
 #endif
+
+void adaptiveNativeSamplerSmoke()
+{
+    if (!std::getenv("GRAPHICSENGINE_TEST_NATIVE_BUDGET")) return;
+    GraphicsEngine engine(GraphicsEngine::Config::adaptive());
+    auto producer = engine.registerProducer({"native sampler"}).value();
+    const auto deadline = BudgetClock::now() + std::chrono::seconds(5);
+    auto ceiling = engine.stats().globalBudgetBytes;
+    while (ceiling == 0U && BudgetClock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        ceiling = engine.stats().globalBudgetBytes;
+    }
+    std::printf("Native adaptive ceiling: %zu bytes\n", ceiling);
+    assert(ceiling != 0U);
+    {
+        const auto grant = producer.context().allocate(kMiB, 64U);
+        assert(grant && engine.stats().commitmentBytes > kMiB);
+    }
+    engine.beginShutdown();
+    assert(producer.context().allocate(64U, 64U).error() == GraphicsFrameError::Disconnected);
+}
 
 void localWorksWithNoEngine()
 {
@@ -2720,6 +2743,7 @@ int main()
     adaptiveSampleCannotReopenSpentRoom();
     adaptiveBrokerBudgetEventsWithoutBackings();
     adaptiveSharedBackingCommitment();
+    adaptiveNativeSamplerSmoke();
 #if defined(_WIN32) || defined(__linux__)
     adaptiveStaleRegrantStopsAtTheIdleCandidate();
 #endif
