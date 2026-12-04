@@ -218,7 +218,8 @@ public:
      * or a credit being written is never revoked. All retirement runs on the session's I/O thread, never on a
      * frame-release thread. Raising the target later regrows through the normal path, also while retirements are
      * pending. The peer keeps its larger wallet capacity; it simply receives no grants above the target. Calls for one
-     * session must be serialized by the consumer, as the last call wins. See GraphicsFramePlaneStats::retiredCredits.
+     * session must be serialized by the consumer, as the last call wins. Slots a class demand grew above the baseline
+     * within the last idle window are kept until that window passes; see GraphicsFramePlaneStats::retiredCredits.
      */
     [[nodiscard]] bool setClassTargets(Span<const GraphicsBackingClass> classes);
 

@@ -603,6 +603,7 @@ private slots:
     void boundedBaselineWarmUp();
     void grantPoolTracksAdmittedWork();
     void idleGrowthShrinks();
+    void loweredBaselineShrinksDespiteRecentDemand();
     void pressureShrinksDemandGrowth();
     void budgetPressureReclaimsAndRecoveryRefills();
     void reclaimPreservesReservedCredits();
@@ -2728,6 +2729,60 @@ void GraphicsFramePlaneTests::grantPoolTracksAdmittedWork()
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() > 0U; }));
     QVERIFY(GraphicsFramePlaneTestProbe::grantPoolHighWater.load() <= 64U);
 #endif
+}
+
+void GraphicsFramePlaneTests::loweredBaselineShrinksDespiteRecentDemand()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"baseline-lowered", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::shared_ptr<GraphicsFramePlaneHostSession> session;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    std::atomic<bool> prepared{false};
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
+        // The consumer prepares the baseline on the first demand only, so later demands grow the class.
+        if (prepared.exchange(true)) return;
+        const GraphicsBackingClass cls{bytes, alignment, 3U};
+        (void)session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U));
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1477U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    session = raw.acc.session;
+    const auto reclaimWithin = [&](const int ms) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            Ipc::IpcChannel::Message message;
+            QString receiveError;
+            if (raw.peer.channel->receive(&message, 50, &receiveError) != Ipc::IpcChannel::ReceiveStatus::Message) continue;
+            MessageType type{};
+            if (peekMessageType(message.payload, &type) && type == MessageType::Reclaim) return true;
+        }
+        return false;
+    };
+
+    // The demand only fills the consumer baseline of 3; lowering that baseline right after it shrinks at once.
+    QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
+    QVERIFY(raw.peer.pumpGrants(3U));
+    const GraphicsBackingClass lowered{256U, 64U, 1U};
+    QVERIFY(session->setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U)));
+    QVERIFY(reclaimWithin(5000));
+    for (std::size_t i = 1U; i < 3U; ++i) {
+        const auto& grant = raw.peer.grants[i];
+        QVERIFY(raw.peer.send(encodeRelease(ReleaseMessage{grant.leaseId, grant.generation})));
+    }
+    QVERIFY(waitUntil([&] { return session->stats().retiredCredits == 2U; }));
+
+    // Growth by a demand is kept through the idle window even when the baseline is set again.
+    QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 2U})));
+    QVERIFY(raw.peer.pumpGrants(4U));
+    QVERIFY(session->setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U)));
+    QVERIFY(!reclaimWithin(300));
+    QVERIFY(!session->hasEnded());
 }
 
 void GraphicsFramePlaneTests::idleGrowthShrinks()

@@ -840,6 +840,9 @@ struct GraphicsFramePlaneHostSession::Impl
         // Consumer baseline, independent of the effective grant target.
         std::size_t requested = 0;
         std::size_t target = 0;
+        // Slots demand growth added above the baseline (never more than target - requested). Only these wait out the
+        // idle window; a consumer lowering its baseline drops the rest of the excess at once.
+        std::size_t grown = 0;
         std::size_t outstanding = 0;
         // Credits a shrink already asked the peer to return whose Release has not arrived yet (I/O thread only).
         std::size_t shrinkReclaimRequested = 0;
@@ -1997,17 +2000,23 @@ struct GraphicsFramePlaneHostSession::Impl
                 clsPtr->requested = entry.exact ? op.slotCount : std::max(clsPtr->requested, op.slotCount);
                 if (clsPtr->requested > clsPtr->target) {
                     clsPtr->target = clsPtr->requested;
+                    clsPtr->grown = 0U;
                     // Raising again supersedes an earlier shrink: nothing is above the target any more.
                     clsPtr->shrinkReclaimRequested = 0U;
                     if (std::find(classesToTopUp.begin(), classesToTopUp.end(), clsPtr) == classesToTopUp.end()) {
                         classesToTopUp.push_back(clsPtr);
                     }
-                } else if (entry.exact && clsPtr->requested < clsPtr->target
-                    && std::chrono::steady_clock::now() - clsPtr->lastDemand >= shrinkIdleDelay()) {
-                    // Never revokes anything here: the target only stops further grants above it.
-                    clsPtr->target = clsPtr->requested;
-                    if (clsPtr->target <= clsPtr->outstanding) setRetryEligible(*clsPtr, false);
-                    lowered = true;
+                } else {
+                    // Demand growth within the idle window survives a lower baseline; the baseline excess does not.
+                    const bool recentDemand = std::chrono::steady_clock::now() - clsPtr->lastDemand < shrinkIdleDelay();
+                    clsPtr->grown = recentDemand ? std::min(clsPtr->grown, clsPtr->target - clsPtr->requested) : 0U;
+                    const std::size_t lowerTo = clsPtr->requested + clsPtr->grown;
+                    if (entry.exact && lowerTo < clsPtr->target) {
+                        // Never revokes anything here: the target only stops further grants above it.
+                        clsPtr->target = lowerTo;
+                        if (clsPtr->target <= clsPtr->outstanding) setRetryEligible(*clsPtr, false);
+                        lowered = true;
+                    }
                 }
             } else {
                 auto newCls = std::make_unique<ClassGrantState>();
@@ -2069,6 +2078,7 @@ struct GraphicsFramePlaneHostSession::Impl
             const GraphicsBackingClass effective{cls->bytes, cls->alignment, cls->requested};
             if (!shared->broker.setClassTargets(peerId, epoch, {effective})) return false;
             cls->target = cls->requested;
+            cls->grown = 0U;
             if (cls->target <= cls->outstanding) setRetryEligible(*cls, false);
             lowered = true;
         }
@@ -2220,6 +2230,7 @@ struct GraphicsFramePlaneHostSession::Impl
         if (growthUpdate != nullptr) discardUncommittedControlMessage(growthUpdate);
         if (!toppedUp) return ClassDemandOutcome::Closed;
         if (grantsIssued != before) {
+            if (growing) ++cls->grown;
             cls->allocationBackoff = std::chrono::milliseconds(0);
             setRetryEligible(*cls, cls->outstanding < cls->target);
             return ClassDemandOutcome::GrantScheduled;
