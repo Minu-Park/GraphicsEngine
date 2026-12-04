@@ -218,9 +218,9 @@ void adaptiveGlobalCeilingClampsSampledBudget()
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(0U), BudgetClock::now());
     assert(producer.context().allocate(64U, 64U).error() == GraphicsFrameError::Capacity);
 
-    auto small = SharedArenaAccess::createSampledTestEngine(kMiB);
-    SharedArenaAccess::sampleForTesting(*small, smallBudget(256U * 1024U), BudgetClock::now());
-    assert(small->stats().globalBudgetBytes == 256U * 1024U);
+    auto lowerBudget = SharedArenaAccess::createSampledTestEngine(kMiB);
+    SharedArenaAccess::sampleForTesting(*lowerBudget, smallBudget(256U * 1024U), BudgetClock::now());
+    assert(lowerBudget->stats().globalBudgetBytes == 256U * 1024U);
 }
 
 void adaptiveExternalAttributionAndRollback()
