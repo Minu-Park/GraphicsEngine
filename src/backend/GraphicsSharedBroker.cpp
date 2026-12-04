@@ -2108,6 +2108,13 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     std::array<CallbackSlot, 4> callbackSlots{};
 };
 
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+void GraphicsSharedBroker::deliverBudgetEventForTesting(const graphics_backend_detail::BrokerBudgetEvent& event) noexcept
+{
+    m_impl->onArenaBudgetEvent(event);
+}
+#endif
+
 GraphicsSharedBroker::GraphicsSharedBroker(GraphicsEngine& engine)
     : m_impl(std::make_shared<Impl>(graphics_backend_detail::SharedArenaAccess::arenaOf(engine)))
 {

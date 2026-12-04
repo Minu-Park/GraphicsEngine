@@ -3,6 +3,7 @@
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
+#include "backend/ManagedArenaBlock.h"
 #include "engine/GraphicsFrameImport.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include "frameplane/GraphicsFramePlaneOutbox.h"
@@ -542,6 +543,7 @@ private slots:
     void steadySupplyStaysToppedUpWithoutExcessCreditRequests();
     void topUpOnIdleFromAnotherSessionNeedsNoCreditRequest();
     void reclaimRecoversUnusedCreditsUnderBudgetPressure();
+    void budgetPressureReclaimsAndRecoveryRefills();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
     void activeProducerYieldsPublishTopUpWhileOtherStarved();
@@ -2573,6 +2575,37 @@ void GraphicsFramePlaneTests::topUpOnIdleFromAnotherSessionNeedsNoCreditRequest(
     QCOMPARE(broker.grantedCredits(200U, b.acc.session->epoch()), std::size_t{2U});
     QCOMPARE(b.conn.session->stats().creditRequests, std::uint64_t{0U});
     QCOMPARE(b.acc.session->stats().creditRequests, std::uint64_t{0U});
+}
+
+void GraphicsFramePlaneTests::budgetPressureReclaimsAndRecoveryRefills()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"fp-budget-event", 0U, 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(101U, producer, {{256U, 64U, 2U}}, &error);
+    QVERIFY2(invitation != nullptr, qPrintable(error));
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 2U; }));
+
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.reclaimNeeded = true;
+    broker.deliverBudgetEventForTesting(event);
+    QVERIFY(waitUntil([&] { return peer.conn.session->stats().reclaims > 0U; }));
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 0U; }));
+    QTest::qWait(300);
+    QCOMPARE(peer.conn.session->availableCredits(), std::size_t{0U});
+
+    event.revision++;
+    event.reclaimNeeded = false;
+    event.capacityAvailable = true;
+    broker.deliverBudgetEventForTesting(event);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 2U; }));
 }
 
 void GraphicsFramePlaneTests::reclaimRecoversUnusedCreditsUnderBudgetPressure()

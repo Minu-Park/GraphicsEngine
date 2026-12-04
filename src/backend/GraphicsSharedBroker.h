@@ -657,6 +657,10 @@ public:
 
     void shutdown() noexcept;
 
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+    void deliverBudgetEventForTesting(const graphics_backend_detail::BrokerBudgetEvent& event) noexcept;
+#endif
+
 private:
     [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> grantWriterImpl(
         GraphicsPeerId peerId,

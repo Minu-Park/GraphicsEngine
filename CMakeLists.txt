@@ -512,6 +512,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     add_dependencies(GraphicsEngineFramePlaneTests GraphicsPeerProcessTestHelper GraphicsFramePlaneTestPeer)
     target_compile_definitions(GraphicsEngineFramePlaneTests PRIVATE
+        GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
         GRAPHICS_PEER_PROCESS_TEST_HELPER_PATH="$<TARGET_FILE:GraphicsPeerProcessTestHelper>"
         GRAPHICS_FRAMEPLANE_TEST_PEER_PATH="$<TARGET_FILE:GraphicsFramePlaneTestPeer>"
     )
