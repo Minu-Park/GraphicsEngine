@@ -515,8 +515,18 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         std::uint64_t pendingSequence = 0;
         std::uint64_t lastResolvedSequence = 0;
         ClassDemandOutcome lastOutcome = ClassDemandOutcome::Closed;
+        // Wallet reservationReleases when the pending or last demand was sent. A no-growth outcome only describes the
+        // attempt that observed it: once a reserved credit of the class is submitted or dropped, it no longer applies.
+        std::uint64_t demandReleaseSerial = 0;
         bool linkInFlight = false;
     };
+
+    /** True when @p entry holds a no-growth outcome that still describes the current reservation (classStateMutex held). */
+    [[nodiscard]] static bool noGrowthCurrent(const ClassDemandEntry& entry, const std::uint64_t releases) noexcept
+    {
+        return entry.pendingSequence == 0U && entry.lastResolvedSequence != 0U
+            && entry.lastOutcome != ClassDemandOutcome::GrantScheduled && entry.demandReleaseSerial == releases;
+    }
 
     struct ClassRefusalEntry final
     {
@@ -977,6 +987,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
         bool shouldWake = false;
         bool result = false;
+        // Snapshot before classStateMutex: a release racing the send at most makes the outcome stale one demand early.
+        const std::uint64_t releases = wallet ? wallet->probeClass(bytes, alignment).reservationReleases : 0U;
         {
             std::lock_guard<std::mutex> clsLock(classStateMutex);
             if (closed.load(std::memory_order_acquire)) return false;
@@ -1010,6 +1022,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 batch.push(entry->link);
                 if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
                     entry->pendingSequence = nextDemandSequence++;
+                    entry->demandReleaseSerial = releases;
                     entry->linkInFlight = true;
                     result = true;
                 }
@@ -1082,8 +1095,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             std::lock_guard<std::mutex> lock(classStateMutex);
             for (const auto& entry : demandEntries) {
                 if (entry->bytes == bytes && entry->alignment == alignment) {
-                    noGrowth = entry->pendingSequence == 0U && entry->lastResolvedSequence != 0U
-                        && entry->lastOutcome != ClassDemandOutcome::GrantScheduled;
+                    noGrowth = noGrowthCurrent(*entry, probe.reservationReleases);
                     break;
                 }
             }
@@ -1122,11 +1134,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
             bool demandNeeded = true;
             {
+                const std::uint64_t releases = wallet->probeClass(bytes, alignment).reservationReleases;
                 std::lock_guard<std::mutex> lock(classStateMutex);
                 for (const auto& entry : demandEntries) {
                     if (entry->bytes == bytes && entry->alignment == alignment) {
-                        demandNeeded = entry->pendingSequence == 0U
-                            && (entry->lastResolvedSequence == 0U || entry->lastOutcome == ClassDemandOutcome::GrantScheduled);
+                        // One demand per attempt: a current no-growth outcome is not re-asked inside this wait.
+                        demandNeeded = entry->pendingSequence == 0U && !noGrowthCurrent(*entry, releases);
                         break;
                     }
                 }

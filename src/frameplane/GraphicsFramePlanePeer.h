@@ -127,7 +127,11 @@ public:
     /** Producer only: asks the host to prepare or grow a class for (bytes, alignment); coalesced to <=1 in flight per shape. */
     bool demandClass(std::size_t bytes, std::size_t alignment);
 
-    /** Producer only: blocks until a credit is available for (bytes, alignment), refused, cancelled, closed, or timed out. */
+    /**
+     * Producer only: blocks until a credit is available for (bytes, alignment), refused, cancelled, closed, timed out, or
+     * self-dependent. With no free credit it sends one class demand unless one is pending or a no-growth result still
+     * applies to the current reservation; it never re-asks inside one wait.
+     */
     [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
         std::size_t bytes,
         std::size_t alignment,
@@ -138,6 +142,8 @@ public:
     /**
      * What the class of (bytes, alignment) can prove about future credits given @p provisionalHeld credits of that shape the
      * caller holds unsubmitted. Never waits. SelfDependent means a wait could not end before the caller finishes: refuse.
+     * It needs a no-growth demand result (any outcome but GrantScheduled) observed under the current reservation; once a
+     * reserved credit of the class is submitted or dropped, a later attempt demands again instead.
      */
     [[nodiscard]] GraphicsCreditProgress creditProgress(
         std::size_t bytes, std::size_t alignment, std::size_t provisionalHeld = 0) const noexcept;

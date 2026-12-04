@@ -125,6 +125,8 @@ struct GraphicsSharedCreditWallet::Impl final
         GraphicsBackingClass spec;
         std::vector<CreditSlot*> freeCredits;
         std::size_t reservedCount = 0;
+        // Counts reserved credits that left the reservation (submitted or dropped); see GraphicsWalletClassProbe.
+        std::uint64_t reservationReleases = 0;
         bool everGranted = false;
     };
 
@@ -295,6 +297,7 @@ struct GraphicsSharedCreditWallet::Impl final
         if (slot->bucketIndex < buckets.size() && buckets[slot->bucketIndex].reservedCount > 0U)
         {
             --buckets[slot->bucketIndex].reservedCount;
+            ++buckets[slot->bucketIndex].reservationReleases;
         }
     }
 
@@ -890,6 +893,7 @@ GraphicsWalletClassProbe GraphicsSharedCreditWallet::probeClass(
         probe.everGranted = bucket.everGranted;
         probe.freeCredits = bucket.freeCredits.size();
         probe.reservedCredits = bucket.reservedCount;
+        probe.reservationReleases = bucket.reservationReleases;
         probe.slotCount = bucket.spec.slotCount;
         probe.classBytes = bucket.spec.bytes;
         probe.classAlignment = bucket.spec.alignment;

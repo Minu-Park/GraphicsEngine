@@ -587,6 +587,7 @@ private slots:
     void recoveryDuringRetryRegistration();
     void capacityDemandRefillsAfterReaderRelease();
     void grantedDemandThenSelfDependentWait();
+    void noGrowthIsScopedToTheObservingAttempt();
     void idleCapacityDoesNotEndBudgetPressure();
     void pressurePreservesReservedWriterUntilPublish();
     void budgetRecoveryAfterSessionClose();
@@ -3711,6 +3712,51 @@ void GraphicsFramePlaneTests::grantedDemandThenSelfDependentWait()
     const auto start = Clock::now();
     QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, start + std::chrono::seconds(30), nullptr, 1U), GraphicsCreditWaitStatus::SelfDependent);
     QVERIFY(Clock::now() - start < std::chrono::seconds(5));
+}
+
+void GraphicsFramePlaneTests::noGrowthIsScopedToTheObservingAttempt()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-no-growth-scope", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::shared_ptr<GraphicsFramePlaneHostSession> session;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
+        const GraphicsBackingClass cls{bytes, alignment, 1U};
+        (void)session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U));
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1476U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    session = peer.acc.session;
+    using Clock = std::chrono::steady_clock;
+    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + std::chrono::seconds(5)),
+        GraphicsCreditWaitStatus::Ready);
+    {
+        // First attempt: it holds the only credit and its growth demand gets a no-growth result.
+        const graphics_backend_testing::ScopedSharedClassFailure failure(256U);
+        GraphicsFrameBuilder builder(*peer.conn.session->context());
+        auto region = builder.reserve<std::uint8_t>(256U, 64U);
+        QVERIFY(region.hasValue());
+        const auto start = Clock::now();
+        QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, start + std::chrono::seconds(30), nullptr, 1U),
+            GraphicsCreditWaitStatus::SelfDependent);
+        QVERIFY(Clock::now() - start < std::chrono::seconds(5));
+        QCOMPARE(peer.conn.session->creditProgress(256U, 64U, 1U), GraphicsCreditProgress::SelfDependent);
+    }
+    // The attempt dropped its credit and the allocation recovered. A separate attempt on the same shape and epoch is
+    // not bound by the earlier result: it asks again with a new sequence and the class grows.
+    GraphicsFrameBuilder builder(*peer.conn.session->context());
+    auto region = builder.reserve<std::uint8_t>(256U, 64U);
+    QVERIFY(region.hasValue());
+    QCOMPARE(peer.conn.session->creditProgress(256U, 64U, 1U), GraphicsCreditProgress::WaitIndependent);
+    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + std::chrono::seconds(5), nullptr, 1U),
+        GraphicsCreditWaitStatus::Ready);
+    QVERIFY(peer.conn.session->availableCreditsFor(256U, 64U) > 0U);
 }
 
 void GraphicsFramePlaneTests::capacityDemandRefillsAfterReaderRelease()

@@ -152,7 +152,10 @@ enum class GraphicsCreditWaitStatus : std::uint8_t
     Closed,
     Timeout,
     InvalidInput,
-    /** Every credit the class can hold is held by the caller's own unsubmitted outputs: waiting could never end. */
+    /**
+     * Every credit the class can hold is held by the caller's own unsubmitted outputs and the Host reported no growth for
+     * this attempt: waiting could never end.
+     */
     SelfDependent
 };
 
@@ -167,7 +170,10 @@ enum class GraphicsCreditProgress : std::uint8_t
     Ready = 0,
     /** None is free, but a credit of the class is held by something other than the caller's provisional outputs, or is in flight. */
     WaitIndependent,
-    /** None is free and every credit the class can hold is a provisional output of the caller: refuse instead of waiting. */
+    /**
+     * None is free, every credit the class can hold is a provisional output of the caller, and a demand made under this
+     * reservation got a no-growth result: refuse instead of waiting.
+     */
     SelfDependent,
     /** The class has no prepared credits yet; only a first grant from the broker's unused budget can make progress. */
     ColdClass,

@@ -261,6 +261,11 @@ struct GraphicsWalletClassProbe
     std::size_t freeCredits = 0;
     /** Credits of this class a caller holds reserved (taken from the wallet, not yet submitted or dropped). */
     std::size_t reservedCredits = 0;
+    /**
+     * Monotonic count of this class's reserved credits that left the reservation (submitted or dropped). A change shows
+     * that the holdings an earlier observation was made under have changed.
+     */
+    std::uint64_t reservationReleases = 0;
     /** The most credits the class can hold at once (its slot count). */
     std::size_t slotCount = 0;
     std::size_t classBytes = 0;
