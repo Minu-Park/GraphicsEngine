@@ -143,6 +143,66 @@ void reservationChecksLiveChargeAndTrimsIdle()
     verify(*adaptive, true);
 }
 
+void reservationTrimFreesBrokerBacking()
+{
+    using namespace graphics_backend_detail;
+
+    struct Observer final : BrokerArenaObserver
+    {
+        Observer(const std::shared_ptr<ManagedArena>& arena, std::uint64_t brokerId)
+            : arena(arena), brokerId(brokerId) {}
+
+        void onArenaBackingEvent(const std::uint64_t allocationId, const BrokerArenaEventKind kind,
+                                 const std::uint64_t arenaSeq) noexcept override
+        {
+            assert(kind == BrokerArenaEventKind::Freed);
+            freed = {allocationId, kind, arenaSeq};
+            ++notifications;
+
+            // The block still exists during notification. A missing sequence proves the lookup cannot find it.
+            const auto lookup = SharedArenaAccess::brokerPinAndRetain(arena, brokerId, allocationId, 1U, 3U);
+            assert(!lookup.retained && lookup.arenaSeq == 0U);
+        }
+
+        const std::shared_ptr<ManagedArena>& arena;
+        const std::uint64_t brokerId;
+        BrokerArenaEvent freed;
+        unsigned int notifications = 0U;
+    };
+
+    const auto verify = [](GraphicsEngine& engine) {
+        constexpr std::size_t payload = 768U * 1024U;
+        constexpr std::uint64_t allocationId = 1U;
+        auto producer = engine.registerProducer({"shared idle"}).value();
+        const auto arena = SharedArenaAccess::arenaOf(engine).lock();
+        const auto brokerId = SharedArenaAccess::registerBroker(arena);
+        const auto observer = std::make_shared<Observer>(arena, brokerId);
+        auto grant = SharedArenaAccess::brokerAllocateShared(
+            arena, brokerId, producer.id(), payload, 64U, allocationId, 1U, observer).value();
+        const auto idle = SharedArenaAccess::brokerUpdatePin(
+            arena, brokerId, allocationId, 2U, false, false, false, std::move(grant.allocationRef));
+        assert(idle.outcome == BrokerPinOutcome::Idle);
+        assert(engine.stats().idleBytes == payload && observer->notifications == 0U);
+
+        auto reserved = engine.registerProducer({"reserved", 512U * 1024U}).value();
+        assert(engine.stats().idleBytes == 0U && engine.stats().mappedRegions == 0U);
+        assert(observer->notifications == 1U && observer->freed.allocationId == allocationId);
+        assert(observer->freed.arenaSeq > idle.arenaSeq);
+        producer = {};
+        assert(observer->notifications == 1U);
+    };
+
+    constexpr std::size_t budget = 1152U * 1024U;
+    GraphicsEngine fixed({budget});
+    verify(fixed);
+
+#if defined(_WIN32) || defined(__linux__)
+    auto adaptive = SharedArenaAccess::createSampledTestEngine();
+    SharedArenaAccess::sampleForTesting(*adaptive, smallBudget(budget), BudgetClock::now());
+    verify(*adaptive);
+#endif
+}
+
 void adaptiveBudgetConstraintsAndLifecycle()
 {
     using graphics_backend_detail::constraintAllowance;
@@ -2788,6 +2848,7 @@ int main()
 {
     headlessConstruction();
     reservationChecksLiveChargeAndTrimsIdle();
+    reservationTrimFreesBrokerBacking();
     adaptiveBudgetConstraintsAndLifecycle();
     adaptiveGlobalCeilingClampsSampledBudget();
     adaptiveExternalAttributionAndRollback();

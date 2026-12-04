@@ -1310,6 +1310,7 @@ GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProd
                     id = 0U;
                     break;
                 }
+                queueBrokerFreeLocked(block);
                 pushToFreeChain(toFreeHead, block);
             }
         }
