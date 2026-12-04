@@ -436,6 +436,45 @@ struct RawConnected
     bool ok = false;
 };
 
+struct RawHostPeer
+{
+    std::mutex mutex;
+    std::optional<GraphicsSessionEvent> ended;
+    std::unique_ptr<Ipc::IpcChannel> channel;
+    GraphicsPeerConnectResult peer;
+
+    bool connect()
+    {
+        QString error;
+        channel = Ipc::IpcChannel::createHost(&error);
+        if (!channel) return false;
+        std::array<std::uint8_t, kNonceBytes> nonce{};
+        if (!generateNonce128(nonce, &error)) return false;
+        const QString token = encodeInvitationToken(channel->childEndpoint(), nonce);
+        GraphicsPeerOptions options;
+        options.onSessionEvent = [this](const GraphicsSessionEvent& event) {
+            if (event.kind == GraphicsSessionEvent::Kind::Ended) {
+                std::lock_guard<std::mutex> lock(mutex);
+                ended = event;
+            }
+        };
+        auto future = std::async(std::launch::async, [token, options = std::move(options)]() mutable {
+            return GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::Producer, std::move(options));
+        });
+        Ipc::IpcChannel::Message message;
+        const bool ready = channel->waitForPeer(selfOsPid(), 10000, &error)
+            && channel->receive(&message, 10000, &error) == Ipc::IpcChannel::ReceiveStatus::Message;
+        WelcomeMessage welcome;
+        welcome.peerId = 1400U;
+        welcome.epoch = 1U;
+        welcome.domainId = 1U;
+        const bool sent = ready && channel->send(encodeWelcome(welcome), &error);
+        if (!sent) channel->close();
+        peer = future.get();
+        return sent && static_cast<bool>(peer);
+    }
+};
+
 RawConnected connectRaw(GraphicsFramePlaneHost& host, GraphicsPeerInvitation& invitation, const GraphicsPeerRole role)
 {
     QString endpoint;
@@ -549,6 +588,9 @@ private slots:
     void idleCapacityDoesNotEndBudgetPressure();
     void pressurePreservesReservedWriterUntilPublish();
     void budgetRecoveryAfterSessionClose();
+    void peerRejectsUnexpectedDemandResults();
+    void unrelatedClassUpdateKeepsDemandPending();
+    void pressureDemandSchedulesAtMostOneGrant();
     void budgetPressureReclaimsAndRecoveryRefills();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
@@ -2581,6 +2623,95 @@ void GraphicsFramePlaneTests::topUpOnIdleFromAnotherSessionNeedsNoCreditRequest(
     QCOMPARE(broker.grantedCredits(200U, b.acc.session->epoch()), std::size_t{2U});
     QCOMPARE(b.conn.session->stats().creditRequests, std::uint64_t{0U});
     QCOMPARE(b.acc.session->stats().creditRequests, std::uint64_t{0U});
+}
+
+void GraphicsFramePlaneTests::pressureDemandSchedulesAtMostOneGrant()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"fp-pressure-demand", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::shared_ptr<GraphicsFramePlaneHostSession> session;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
+        const GraphicsBackingClass cls{bytes, alignment, 3U};
+        (void)session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U));
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1401U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    session = raw.acc.session;
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.reclaimNeeded = true;
+    broker.deliverBudgetEventForTesting(event);
+    QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
+    unsigned grants = 0;
+    bool resultSeen = false;
+    for (;;) {
+        Ipc::IpcChannel::Message message;
+        const auto status = raw.peer.channel->receive(&message, resultSeen ? 300 : 5000, &error);
+        if (status == Ipc::IpcChannel::ReceiveStatus::Timeout && resultSeen) break;
+        QCOMPARE(status, Ipc::IpcChannel::ReceiveStatus::Message);
+        MessageType type{};
+        QVERIFY(peekMessageType(message.payload, &type));
+        if (type == MessageType::Grant) ++grants;
+        if (type == MessageType::ClassDemandResult) {
+            ClassDemandResultMessage result;
+            QVERIFY(decodeClassDemandResult(message.payload, &result));
+            QCOMPARE(result.sequence, std::uint64_t{1U});
+            QCOMPARE(result.outcome, ClassDemandOutcome::GrantScheduled);
+            resultSeen = true;
+        }
+        QVERIFY(grants <= 1U);
+    }
+    QCOMPARE(grants, 1U);
+}
+
+void GraphicsFramePlaneTests::peerRejectsUnexpectedDemandResults()
+{
+    for (const bool duplicate : {false, true}) {
+        RawHostPeer raw;
+        QVERIFY(raw.connect());
+        QString error;
+        ClassDemandResultMessage result{4096U, 64U, 1U, ClassDemandOutcome::Capacity};
+        if (duplicate) {
+            QVERIFY(raw.peer.session->demandClass(4096U, 64U));
+            Ipc::IpcChannel::Message message;
+            QCOMPARE(raw.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+            ClassDemandMessage demand;
+            QVERIFY(decodeClassDemand(message.payload, &demand));
+            result.sequence = demand.sequence;
+            QVERIFY(raw.channel->send(encodeClassDemandResult(result), &error));
+            QVERIFY(waitUntil([&] { return raw.peer.session->classState(4096U, 64U) == GraphicsClassState::NotPrepared; }));
+        }
+        QVERIFY(raw.channel->send(encodeClassDemandResult(result), &error));
+        QVERIFY(waitUntil([&] { std::lock_guard<std::mutex> lock(raw.mutex); return raw.ended.has_value(); }));
+        std::lock_guard<std::mutex> lock(raw.mutex);
+        QCOMPARE(raw.ended->reason, GraphicsSessionEndReason::ProtocolError);
+        QCOMPARE(raw.ended->protocolError, GraphicsProtocolError::MalformedMessage);
+    }
+}
+
+void GraphicsFramePlaneTests::unrelatedClassUpdateKeepsDemandPending()
+{
+    RawHostPeer raw;
+    QVERIFY(raw.connect());
+    QString error;
+    QVERIFY(raw.peer.session->demandClass(4096U, 64U));
+    Ipc::IpcChannel::Message message;
+    QCOMPARE(raw.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+    ClassDemandMessage demand;
+    QVERIFY(decodeClassDemand(message.payload, &demand));
+    QVERIFY(raw.channel->send(encodeClassUpdate(ClassUpdateMessage{{{2048U, 64U, 1U}}}), &error));
+    QVERIFY(waitUntil([&] { return raw.peer.session->classState(2048U, 64U) == GraphicsClassState::Cold; }));
+    QCOMPARE(raw.peer.session->classState(4096U, 64U), GraphicsClassState::Demanded);
+    QVERIFY(raw.channel->send(encodeClassDemandResult({4096U, 64U, demand.sequence, ClassDemandOutcome::Capacity}), &error));
+    QVERIFY(waitUntil([&] { return raw.peer.session->classState(4096U, 64U) == GraphicsClassState::NotPrepared; }));
+    QVERIFY(!raw.peer.session->isClosed());
 }
 
 void GraphicsFramePlaneTests::budgetRecoveryAfterSessionClose()
