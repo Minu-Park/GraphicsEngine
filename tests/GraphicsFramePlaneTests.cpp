@@ -543,6 +543,7 @@ private slots:
     void steadySupplyStaysToppedUpWithoutExcessCreditRequests();
     void topUpOnIdleFromAnotherSessionNeedsNoCreditRequest();
     void reclaimRecoversUnusedCreditsUnderBudgetPressure();
+    void allocationFailureRetriesWithoutAnotherDemand();
     void budgetPressureReclaimsAndRecoveryRefills();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
@@ -3126,6 +3127,54 @@ void GraphicsFramePlaneTests::demandCallbackRefusalResolvesSequence()
     // A subsequent demand for another shape proves the matching result did not end the session.
     QCOMPARE(peer.conn.session->waitForCredit(8192U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
              GraphicsCreditWaitStatus::Refused);
+}
+
+void GraphicsFramePlaneTests::allocationFailureRetriesWithoutAnotherDemand()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-retry-allocation", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::shared_ptr<GraphicsFramePlaneHostSession> session;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
+        const GraphicsBackingClass cls{bytes, alignment, 1U};
+        (void)session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U));
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1239U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    session = raw.acc.session;
+    {
+        const graphics_backend_testing::ScopedSharedClassFailure failure(4096U);
+        QVERIFY(raw.peer.send(encodeClassDemand(ClassDemandMessage{4096U, 64U, 1U})));
+        ClassDemandResultMessage result;
+        bool received = false;
+        for (int i = 0; i < 3 && !received; ++i) {
+            Ipc::IpcChannel::Message message;
+            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+            received = decodeClassDemandResult(message.payload, &result);
+        }
+        QVERIFY(received);
+        QCOMPARE(result.sequence, std::uint64_t{1U});
+        QCOMPARE(result.outcome, ClassDemandOutcome::PlatformAllocation);
+        QTest::qWait(300);
+    }
+    bool installed = false, granted = false;
+    for (int i = 0; i < 3 && !granted; ++i) {
+        Ipc::IpcChannel::Message message;
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        MessageType type{};
+        QVERIFY(peekMessageType(message.payload, &type));
+        QVERIFY(type != MessageType::ClassDemandResult);
+        QVERIFY(type != MessageType::ClassRefused);
+        if (type == MessageType::Install) installed = true;
+        if (type == MessageType::Grant) { QVERIFY(installed); granted = true; }
+    }
+    QVERIFY(granted);
 }
 
 void GraphicsFramePlaneTests::demandAllocationFailureIsTransient()
