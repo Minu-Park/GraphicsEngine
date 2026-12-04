@@ -512,7 +512,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         std::size_t bytes = 0;
         std::size_t alignment = 0;
         OutboundLink link;
-        bool pendingReply = false;
+        std::uint64_t pendingSequence = 0;
+        std::uint64_t lastResolvedSequence = 0;
+        ClassDemandOutcome lastOutcome = ClassDemandOutcome::Closed;
         bool linkInFlight = false;
     };
 
@@ -630,6 +632,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::vector<GraphicsBackingClass> sortedClasses;
     std::vector<std::unique_ptr<CreditClassSlot>> creditSlots;
     std::vector<std::unique_ptr<ClassDemandEntry>> demandEntries;
+    std::uint64_t nextDemandSequence = 1;
     std::vector<ClassRefusalEntry> refusedClasses;
 
     mutable std::mutex creditWaitMutex;
@@ -989,7 +992,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     break;
                 }
             }
-            if (entry != nullptr && entry->pendingReply) {
+            if (entry != nullptr && entry->pendingSequence != 0U) {
                 return true; // Coalesced: already one in-flight demand for this shape.
             }
             if (entry == nullptr) {
@@ -1001,11 +1004,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 demandEntries.push_back(std::move(newEntry));
             }
             std::lock_guard<std::mutex> outLock(outbox.mutex());
-            if (!outbox.isClosedLocked() && !entry->linkInFlight && entry->link.isIdle()) {
+            if (nextDemandSequence != 0U && !outbox.isClosedLocked() && !entry->linkInFlight && entry->link.isIdle()) {
                 OutboundBatch batch;
                 batch.push(entry->link);
                 if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
-                    entry->pendingReply = true;
+                    entry->pendingSequence = nextDemandSequence++;
                     entry->linkInFlight = true;
                     result = true;
                 }
@@ -1038,7 +1041,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return GraphicsClassState::Cold;
         }
         for (const auto& entry : demandEntries) {
-            if (entry->bytes == bytes && entry->alignment == alignment && entry->pendingReply) {
+            if (entry->bytes == bytes && entry->alignment == alignment && entry->pendingSequence != 0U) {
                 return GraphicsClassState::Demanded;
             }
         }
@@ -1073,9 +1076,18 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         if (probe.refused) return GraphicsCreditProgress::Refused;
         if (!probe.prepared) return GraphicsCreditProgress::ColdClass;
         if (probe.freeCredits > 0U) return GraphicsCreditProgress::Ready;
-        // Every credit the class can hold is reserved and every one of them is the caller's own unsubmitted output:
-        // nothing but the caller finishing could ever return one, so a wait is a deadlock, not a delay.
-        if (probe.reservedCredits >= probe.slotCount && provisionalHeld >= probe.reservedCredits) {
+        bool noGrowth = false;
+        {
+            std::lock_guard<std::mutex> lock(classStateMutex);
+            for (const auto& entry : demandEntries) {
+                if (entry->bytes == bytes && entry->alignment == alignment) {
+                    noGrowth = entry->pendingSequence == 0U && entry->lastResolvedSequence != 0U
+                        && entry->lastOutcome != ClassDemandOutcome::GrantScheduled;
+                    break;
+                }
+            }
+        }
+        if (noGrowth && probe.reservedCredits >= probe.slotCount && provisionalHeld >= probe.reservedCredits) {
             return GraphicsCreditProgress::SelfDependent;
         }
         return GraphicsCreditProgress::WaitIndependent;
@@ -1107,6 +1119,18 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             if (wallet->availableCreditsFor(bytes, alignment) > 0U) {
                 return GraphicsCreditWaitStatus::Ready;
             }
+            bool demandNeeded = true;
+            {
+                std::lock_guard<std::mutex> lock(classStateMutex);
+                for (const auto& entry : demandEntries) {
+                    if (entry->bytes == bytes && entry->alignment == alignment) {
+                        demandNeeded = entry->pendingSequence == 0U
+                            && (entry->lastResolvedSequence == 0U || entry->lastOutcome == ClassDemandOutcome::GrantScheduled);
+                        break;
+                    }
+                }
+            }
+            if (demandNeeded) (void)demandClass(bytes, alignment);
             if (provisionalHeld != 0U
                 && creditProgress(bytes, alignment, provisionalHeld) == GraphicsCreditProgress::SelfDependent) {
                 return GraphicsCreditWaitStatus::SelfDependent;
@@ -1592,6 +1616,22 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
     }
 
+    /** Resolve locally when the transport can no longer deliver a terminal result. */
+    void resolvePendingClosed() noexcept
+    {
+        {
+            std::lock_guard<std::mutex> lock(classStateMutex);
+            for (const auto& entry : demandEntries) {
+                if (entry->pendingSequence != 0U) {
+                    entry->lastResolvedSequence = entry->pendingSequence;
+                    entry->pendingSequence = 0U;
+                    entry->lastOutcome = ClassDemandOutcome::Closed;
+                }
+            }
+        }
+        notifyWaiters();
+    }
+
     void close() noexcept
     {
         {
@@ -1602,8 +1642,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
             outbox.closeAllAdmissionLocked();
         }
+        closed.store(true, std::memory_order_release);
+        resolvePendingClosed();
         if (wallet) wallet->shutdown();
-        notifyWaiters();
         channel->close();
     }
 
@@ -1650,7 +1691,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         case OutboundKind::PeerClassDemand: {
             const auto* const entry = static_cast<const ClassDemandEntry*>(link.record);
             const std::size_t wireBytes = encodeClassDemandInline(
-                controlTxBuffer.data(), entry->bytes, entry->alignment);
+                controlTxBuffer.data(), entry->bytes, entry->alignment, entry->pendingSequence);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
@@ -1931,6 +1972,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         case MessageType::ClassUpdate:
             if (canWrite) return handleClassUpdate(payload);
             break;
+        case MessageType::ClassDemandResult:
+            if (canWrite) return handleClassDemandResult(payload);
+            break;
         case MessageType::ClassRefused:
             if (canWrite) return handleClassRefused(payload);
             break;
@@ -2108,11 +2152,6 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 if (!found) {
                     classes.push_back(incoming);
                 }
-                for (const auto& entry : demandEntries) {
-                    if (incoming.bytes >= entry->bytes && incoming.alignment >= entry->alignment) {
-                        entry->pendingReply = false;
-                    }
-                }
             }
             rebuildSortedClassesAndSlotsLocked();
             for (const GraphicsBackingClass& cls : classes) {
@@ -2130,6 +2169,31 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         const std::size_t targetNodes = std::max<std::size_t>(totalSlots * 2U + 4U, 16U);
         (void)allocPool.warmup(targetNodes);
         ensureLeaseNodesLocked(targetNodes);
+        notifyWaiters();
+        return true;
+    }
+
+    bool handleClassDemandResult(const QByteArray& payload)
+    {
+        ClassDemandResultMessage result;
+        if (!decodeClassDemandResult(payload, &result) || !fitsSize(result.bytes) || !fitsSize(result.alignment))
+            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed ClassDemandResult."));
+        bool matched = false;
+        {
+            std::lock_guard<std::mutex> lock(classStateMutex);
+            for (const auto& entry : demandEntries) {
+                if (entry->bytes == result.bytes && entry->alignment == result.alignment
+                    && entry->pendingSequence == result.sequence) {
+                    entry->pendingSequence = 0;
+                    entry->lastResolvedSequence = result.sequence;
+                    entry->lastOutcome = result.outcome;
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched) return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Unexpected demand result sequence."));
+        // Host commits Install/Grant before the result; FIFO and sequential I/O mean deposit has already completed.
         notifyWaiters();
         return true;
     }
@@ -2162,11 +2226,6 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
             if (!found) {
                 refusedClasses.push_back(ClassRefusalEntry{bytes, alignment, reasonStr});
-            }
-            for (const auto& entry : demandEntries) {
-                if (entry->bytes == bytes && entry->alignment == alignment) {
-                    entry->pendingReply = false;
-                }
             }
         }
         notifyWaiters();
@@ -2408,6 +2467,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     void finish()
     {
         closed.store(true, std::memory_order_release);
+        resolvePendingClosed();
         channel->close();
         if (wallet) wallet->shutdown(); // reserve() now reports Disconnected; frames already published stay valid
         notifyWaiters();

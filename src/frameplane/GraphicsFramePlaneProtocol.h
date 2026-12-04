@@ -14,12 +14,8 @@
 namespace GraphicsFramePlane {
 
 inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
-/**
- * Version 4 (one bump for the S4a wire changes): Install and Retire carry an access right, Hello may name the
- * ReadWrite role (3), and a Publish names its storage as a role-tagged reference table so a batch may hold new writer
- * backings, authorized reader references and already published backings. A peer on any other version is rejected at Hello.
- */
-inline constexpr std::uint32_t kProtocolVersion = 4u;
+/** Version 5 adds sequenced class demands and terminal demand results; other versions are rejected at Hello. */
+inline constexpr std::uint32_t kProtocolVersion = 5u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
 inline constexpr std::size_t kMaxRouteBytes = 4096u;
@@ -91,7 +87,8 @@ enum class MessageType : std::uint16_t
     Reclaim = 12,
     ClassUpdate = 13,
     ClassDemand = 14,
-    ClassRefused = 15
+    ClassRefused = 15,
+    ClassDemandResult = 16
 };
 
 struct HelloMessage
@@ -227,10 +224,30 @@ struct ClassUpdateMessage
     std::vector<GraphicsBackingClass> classes;
 };
 
+/** One epoch-local sequenced demand for an exact shape. */
 struct ClassDemandMessage
 {
     std::uint64_t bytes = 0;
     std::uint64_t alignment = 0;
+    std::uint64_t sequence = 0;
+};
+
+/** Terminal outcome of one class demand. */
+enum class ClassDemandOutcome : std::uint8_t
+{
+    GrantScheduled = 1, Capacity, PlatformAllocation, MetadataLimit, Unsupported, Closed
+};
+
+/** Returns a stable name for a demand outcome. */
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT const char* classDemandOutcomeName(ClassDemandOutcome outcome) noexcept;
+
+/** Result for the exact shape and sequence supplied by the peer. */
+struct ClassDemandResultMessage
+{
+    std::uint64_t bytes = 0;
+    std::uint64_t alignment = 0;
+    std::uint64_t sequence = 0;
+    ClassDemandOutcome outcome = ClassDemandOutcome::Capacity;
 };
 
 struct ClassRefusedMessage
@@ -397,6 +414,10 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void encodeFrameFromTail(
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassDemand(const ClassDemandMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassDemand(const QByteArray& payload, ClassDemandMessage* out);
+
+/** Encode or decode a terminal demand result. */
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassDemandResult(const ClassDemandResultMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassDemandResult(const QByteArray& payload, ClassDemandResultMessage* out);
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassRefused(const ClassRefusedMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassRefused(const QByteArray& payload, ClassRefusedMessage* out);

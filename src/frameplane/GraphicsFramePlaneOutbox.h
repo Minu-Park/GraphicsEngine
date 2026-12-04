@@ -33,7 +33,8 @@ enum class OutboundKind : std::uint8_t
     HostClassUpdate = 10,
     HostClassRefused = 11,
     PeerClassDemand = 12,
-    PeerTransaction = 13
+    PeerTransaction = 13,
+    HostClassDemandResult = 14
 };
 
 class Outbox;
@@ -573,12 +574,14 @@ inline constexpr std::size_t kMaxControlWireBytes = 64U;
 [[nodiscard]] inline std::size_t encodeClassDemandInline(
     char* const out,
     const std::uint64_t bytes,
-    const std::uint64_t alignment) noexcept
+    const std::uint64_t alignment,
+    const std::uint64_t sequence) noexcept
 {
     detail::putHeaderLE(out, 14U);
     detail::putU64LE(out, 4U, bytes);
     detail::putU64LE(out, 12U, alignment);
-    return 20U;
+    detail::putU64LE(out, 20U, sequence);
+    return 28U;
 }
 
 } // namespace GraphicsFramePlane

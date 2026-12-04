@@ -1120,7 +1120,8 @@ struct GraphicsFramePlaneHostSession::Impl
             break;
         }
         case OutboundKind::HostClassUpdate:
-        case OutboundKind::HostClassRefused: {
+        case OutboundKind::HostClassRefused:
+        case OutboundKind::HostClassDemandResult: {
             const auto* const msg = static_cast<const PendingControlMessage*>(link.record);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{
                 reinterpret_cast<const char*>(msg->payload.data()),
@@ -1202,7 +1203,8 @@ struct GraphicsFramePlaneHostSession::Impl
             shrinkReclaimDirty = true;
             break;
         case OutboundKind::HostClassUpdate:
-        case OutboundKind::HostClassRefused: {
+        case OutboundKind::HostClassRefused:
+        case OutboundKind::HostClassDemandResult: {
             auto* const msg = static_cast<PendingControlMessage*>(link.record);
             std::unique_ptr<PendingControlMessage> droppedMsg;
             {
@@ -1835,7 +1837,7 @@ struct GraphicsFramePlaneHostSession::Impl
         return committed;
     }
 
-    [[nodiscard]] bool processPendingClassUpdates()
+    [[nodiscard]] bool processPendingClassUpdates(const std::size_t demandBytes = 0U, const std::size_t demandAlignment = 0U)
     {
         std::vector<ClassOp> ops;
         {
@@ -1894,6 +1896,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         ensurePublishScratchForSlots(totalSlots);
         for (ClassGrantState* const clsPtr : classesToTopUp) {
+            if (clsPtr->bytes == demandBytes && clsPtr->alignment == demandAlignment) continue;
             if (!topUpClass(*clsPtr, true, false)) {
                 return false;
             }
@@ -1912,6 +1915,55 @@ struct GraphicsFramePlaneHostSession::Impl
         return true;
     }
 
+    std::uint64_t lastDemandSequence = 0;
+
+    /** Runs one demand turn; later retry and growth policies belong at this seam. */
+    ClassDemandOutcome runDemandTurn(const std::size_t bytes, const std::size_t alignment)
+    {
+        {
+            std::lock_guard<std::mutex> lock(classControlMutex);
+            const ShapeKey key{bytes, alignment};
+            if (std::find(refusedShapes.begin(), refusedShapes.end(), key) != refusedShapes.end())
+                return ClassDemandOutcome::Unsupported;
+        }
+        if (ended.load(std::memory_order_acquire) || shared->stopping.load(std::memory_order_acquire))
+            return ClassDemandOutcome::Closed;
+        ClassGrantState* const cls = findExactClass(bytes, alignment);
+        if (!cls) return ClassDemandOutcome::Capacity;
+        GraphicsLeaseError error = GraphicsLeaseError::Capacity;
+        const auto before = grantsIssued;
+        // fromPreGrant marks a class with no credit as starved, so budget-full Capacity still raises a fairness Reclaim.
+        if (!topUpClass(*cls, true, false, &error)) return ClassDemandOutcome::Closed;
+        if (grantsIssued != before) return ClassDemandOutcome::GrantScheduled;
+        if (shared->broker.classFeasibility(peerId, epoch, bytes, alignment) == GraphicsClassFeasibility::Unsupported)
+            return ClassDemandOutcome::Unsupported;
+        return error == GraphicsLeaseError::Allocation ? ClassDemandOutcome::PlatformAllocation : ClassDemandOutcome::Capacity;
+    }
+
+    bool sendDemandResult(const ClassDemandResultMessage& result)
+    {
+        const QByteArray wire = encodeClassDemandResult(result);
+        auto msg = std::make_unique<PendingControlMessage>();
+        msg->payload.assign(reinterpret_cast<const std::uint8_t*>(wire.constData()),
+            reinterpret_cast<const std::uint8_t*>(wire.constData()) + wire.size());
+        PendingControlMessage* const ptr = msg.get();
+        bool wake = false;
+        bool committed = false;
+        {
+            std::lock_guard<std::mutex> lock(controlMessagesMutex);
+            auto inserted = pendingControlMessages.emplace(ptr, std::move(msg));
+            inserted.first->second->link.bind(&outbox, ptr, OutboundKind::HostClassDemandResult);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            OutboundBatch batch;
+            batch.push(inserted.first->second->link);
+            // Outbox appends commits FIFO: Install/Grant from this turn precede its result, so Peer deposits first.
+            committed = outbox.commitLocked(batch, &wake) == Outbox::CommitStatus::Committed;
+            if (!committed) pendingControlMessages.erase(inserted.first);
+        }
+        outbox.wakeOutsideLock(wake);
+        return committed;
+    }
+
     bool handleClassDemand(const QByteArray& payload)
     {
         ClassDemandMessage demand;
@@ -1923,19 +1975,21 @@ struct GraphicsFramePlaneHostSession::Impl
             || !fitsSize(demand.bytes) || !fitsSize(demand.alignment)) {
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Invalid ClassDemand shape."));
         }
+        if (demand.sequence <= lastDemandSequence)
+            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Non-increasing demand sequence."));
+        lastDemandSequence = demand.sequence;
         const auto bytes = static_cast<std::size_t>(demand.bytes);
         const auto alignment = static_cast<std::size_t>(demand.alignment);
         if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onClassDemand) {
             shared->callbacks.onClassDemand(peerId, epoch, bytes, alignment);
         }
-        if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
-            return processPendingClassUpdates();
-        }
-        return true;
+        if (classUpdatePending.exchange(false, std::memory_order_acq_rel) && !processPendingClassUpdates(bytes, alignment)) return false;
+        const auto outcome = runDemandTurn(bytes, alignment);
+        return sendDemandResult(ClassDemandResultMessage{demand.bytes, demand.alignment, demand.sequence, outcome});
     }
 
     /** Tops up one class up to its target; Install precedes the Grant that first names a backing. */
-    [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish)
+    [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish, GraphicsLeaseError* const lastError = nullptr)
     {
         if (cls.starved && cls.outstanding > 0U) {
             setClassStarved(cls, false);
@@ -1973,24 +2027,19 @@ struct GraphicsFramePlaneHostSession::Impl
             auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment);
             if (!granted) {
                 const GraphicsLeaseError error = granted.error();
+                if (lastError) *lastError = error;
                 if (error == GraphicsLeaseError::Disconnected || error == GraphicsLeaseError::WrongEpoch
                     || error == GraphicsLeaseError::WrongPeer) {
                     fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, leaseErrorText(error));
                     return false;
                 }
-                // A class that holds no credit and can never be backed (allocation or mapping failure, or a
-                // size beyond the producer cap) is refused for that class only, so the peer stops
-                // waiting. Plain budget pressure stays a transient Capacity and is retried through reclaim.
                 if (cls.outstanding == 0U && pendingGrantScratch.empty()
-                    && (error == GraphicsLeaseError::Allocation
-                        || shared->broker.classFeasibility(peerId, epoch, cls.bytes, cls.alignment)
-                            == GraphicsClassFeasibility::Unsupported)) {
+                    && shared->broker.classFeasibility(peerId, epoch, cls.bytes, cls.alignment)
+                        == GraphicsClassFeasibility::Unsupported) {
                     cls.target = 0U;
                     setClassStarved(cls, false);
                     (void)refuseClass(cls.bytes, cls.alignment,
-                        error == GraphicsLeaseError::Allocation
-                            ? QStringLiteral("The host could not allocate backing memory for the class.")
-                            : QStringLiteral("The class exceeds the producer cap or the platform mapping bound."));
+                        QStringLiteral("The class exceeds the producer cap or the platform mapping bound."));
                 }
                 break; // Capacity: stop granting this class for now
             }

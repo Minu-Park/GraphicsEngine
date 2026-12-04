@@ -189,7 +189,7 @@ MessageHeaderStatus peekMessageHeader(const QByteArray& payload, MessageType* ty
     if (r.u16(flags) != GraphicsFrameWire::WireError::None) return MessageHeaderStatus::Truncated;
     if (flags != 0U) return MessageHeaderStatus::BadFlags;
     if (typeCode < static_cast<std::uint16_t>(MessageType::Hello)
-        || typeCode > static_cast<std::uint16_t>(MessageType::ClassRefused)) {
+        || typeCode > static_cast<std::uint16_t>(MessageType::ClassDemandResult)) {
         return MessageHeaderStatus::UnknownType;
     }
     *typeOut = static_cast<MessageType>(typeCode);
@@ -964,10 +964,11 @@ QByteArray encodeClassDemand(const ClassDemandMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
-    w.reserve(20U);
+    w.reserve(28U);
     writeHeader(w, MessageType::ClassDemand);
     w.u64(msg.bytes);
     w.u64(msg.alignment);
+    w.u64(msg.sequence);
     return toQByteArray(buf);
 }
 
@@ -978,7 +979,48 @@ bool decodeClassDemand(const QByteArray& payload, ClassDemandMessage* out)
     if (!readHeader(r, MessageType::ClassDemand)) return false;
     if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
-    return r.remaining() == 0U && out->bytes != 0U && isPowerOfTwo64(out->alignment);
+    if (r.u64(out->sequence) != GraphicsFrameWire::WireError::None) return false;
+    return r.remaining() == 0U && out->bytes != 0U && isPowerOfTwo64(out->alignment) && out->sequence != 0U;
+}
+
+const char* classDemandOutcomeName(const ClassDemandOutcome outcome) noexcept
+{
+    switch (outcome) {
+    case ClassDemandOutcome::GrantScheduled: return "GrantScheduled";
+    case ClassDemandOutcome::Capacity: return "Capacity";
+    case ClassDemandOutcome::PlatformAllocation: return "PlatformAllocation";
+    case ClassDemandOutcome::MetadataLimit: return "MetadataLimit";
+    case ClassDemandOutcome::Unsupported: return "Unsupported";
+    case ClassDemandOutcome::Closed: return "Closed";
+    }
+    return "Unknown";
+}
+
+QByteArray encodeClassDemandResult(const ClassDemandResultMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(29U);
+    writeHeader(w, MessageType::ClassDemandResult);
+    w.u64(msg.bytes); w.u64(msg.alignment); w.u64(msg.sequence);
+    w.u8(static_cast<std::uint8_t>(msg.outcome));
+    return toQByteArray(buf);
+}
+
+bool decodeClassDemandResult(const QByteArray& payload, ClassDemandResultMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    std::uint8_t outcome = 0;
+    if (!readHeader(r, MessageType::ClassDemandResult)
+        || r.u64(out->bytes) != GraphicsFrameWire::WireError::None
+        || r.u64(out->alignment) != GraphicsFrameWire::WireError::None
+        || r.u64(out->sequence) != GraphicsFrameWire::WireError::None
+        || r.u8(outcome) != GraphicsFrameWire::WireError::None) return false;
+    if (r.remaining() != 0U || out->bytes == 0U || !isPowerOfTwo64(out->alignment)
+        || out->sequence == 0U || outcome < 1U || outcome > 6U) return false;
+    out->outcome = static_cast<ClassDemandOutcome>(outcome);
+    return true;
 }
 
 QByteArray encodeClassRefused(const ClassRefusedMessage& msg)
