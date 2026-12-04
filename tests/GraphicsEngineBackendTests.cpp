@@ -196,6 +196,24 @@ void adaptiveBudgetConstraintsAndLifecycle()
     assert(engine->stats().writableBytes == 1400U * 1024U);
 }
 
+void adaptiveGlobalCeilingClampsSampledBudget()
+{
+    auto engine = SharedArenaAccess::createSampledTestEngine(kMiB);
+    auto producer = engine->registerProducer({"capped adaptive"}).value();
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB), BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes == kMiB);
+    assert(!engine->stats().producers.front().maxBytes);
+    auto live = producer.context().allocate(768U * 1024U, 64U);
+    assert(live);
+    assert(producer.context().allocate(257U * 1024U, 64U).error() == GraphicsFrameError::Capacity);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(0U), BudgetClock::now());
+    assert(producer.context().allocate(64U, 64U).error() == GraphicsFrameError::Capacity);
+
+    auto small = SharedArenaAccess::createSampledTestEngine(kMiB);
+    SharedArenaAccess::sampleForTesting(*small, smallBudget(256U * 1024U), BudgetClock::now());
+    assert(small->stats().globalBudgetBytes == 256U * 1024U);
+}
+
 void adaptiveExternalAttributionAndRollback()
 {
     auto engine = SharedArenaAccess::createSampledTestEngine();
@@ -2762,6 +2780,7 @@ int main()
     headlessConstruction();
     reservationChecksLiveChargeAndTrimsIdle();
     adaptiveBudgetConstraintsAndLifecycle();
+    adaptiveGlobalCeilingClampsSampledBudget();
     adaptiveExternalAttributionAndRollback();
     adaptiveSamplerObservesInFlightFactory();
     adaptiveSampleCannotReopenSpentRoom();

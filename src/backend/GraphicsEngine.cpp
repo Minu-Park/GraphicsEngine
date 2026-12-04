@@ -187,6 +187,7 @@ public:
     explicit ManagedArena(const GraphicsEngine::Config config) noexcept
         : m_adaptive(config.budgetMode == GraphicsEngine::Config::BudgetMode::Adaptive)
         , m_pageSize(m_adaptive ? memoryPageSize() : 0U)
+        , m_adaptiveMaxBytes(config.adaptiveMaxBytes.value_or((std::numeric_limits<std::size_t>::max)()))
         , m_globalBudgetBytes(m_adaptive ? 0U : config.globalBudgetBytes)
     {
     }
@@ -406,6 +407,7 @@ private:
 
     const bool m_adaptive;
     const std::size_t m_pageSize;
+    const std::size_t m_adaptiveMaxBytes;
     // Distinct existing and pending-destruction footprint. It is released after the
     // owning destructors run; eviction only moves the payload out of the arena charge.
     std::size_t m_footprint = 0;
@@ -952,7 +954,8 @@ void ManagedArena::applyMemorySample(
             state = BudgetAdmissionState::Blocked;
             if (latestPressure.pressure != MemoryPressure::Critical && revision == m_commitmentRevision)
             {
-                ceiling = room = (std::numeric_limits<std::size_t>::max)();
+                ceiling = m_adaptiveMaxBytes;
+                room = (std::numeric_limits<std::size_t>::max)();
                 covers = true;
                 for (std::size_t i = 0; i < sample.count; ++i)
                 {
@@ -2802,9 +2805,10 @@ void ManagedArena::brokerAdjustGrantedCredits(const std::uint64_t producerId, co
     }
 }
 
-std::unique_ptr<GraphicsEngine> SharedArenaAccess::createSampledTestEngine()
+std::unique_ptr<GraphicsEngine> SharedArenaAccess::createSampledTestEngine(
+    const std::optional<std::size_t> maxBytes)
 {
-    return std::unique_ptr<GraphicsEngine>(new GraphicsEngine(GraphicsEngine::Config::adaptive(), false));
+    return std::unique_ptr<GraphicsEngine>(new GraphicsEngine(GraphicsEngine::Config::adaptive(maxBytes), false));
 }
 
 void SharedArenaAccess::sampleForTesting(
@@ -3096,6 +3100,8 @@ GraphicsEngine::GraphicsEngine(const Config config, const bool startNativeSample
 {
     if (config.budgetMode == Config::BudgetMode::Fixed && config.globalBudgetBytes == 0U)
         throw std::invalid_argument("A fixed GraphicsEngine budget must be positive.");
+    if (config.adaptiveMaxBytes && (config.budgetMode != Config::BudgetMode::Adaptive || *config.adaptiveMaxBytes == 0U))
+        throw std::invalid_argument("An adaptive ceiling requires adaptive mode and a positive byte limit.");
     if (startNativeSampler) m_arena->startSampler();
 }
 

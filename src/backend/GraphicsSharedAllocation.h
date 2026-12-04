@@ -87,7 +87,8 @@ struct BrokerPinResult final
 struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
 {
     /** Drives the same sample/reconciliation path without a native sampler thread. */
-    [[nodiscard]] static std::unique_ptr<GraphicsEngine> createSampledTestEngine();
+    [[nodiscard]] static std::unique_ptr<GraphicsEngine> createSampledTestEngine(
+        std::optional<std::size_t> maxBytes = std::nullopt);
     static void sampleForTesting(
         const GraphicsEngine& engine, const MemoryBudgetSample& sample, BudgetClock::time_point capturedAt,
         void (*duringRead)(void*) noexcept = nullptr, void* context = nullptr);

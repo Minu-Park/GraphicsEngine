@@ -182,9 +182,14 @@ public:
         enum class BudgetMode : std::uint8_t { Fixed, Adaptive };
         std::size_t globalBudgetBytes = 0;
         BudgetMode budgetMode = BudgetMode::Fixed;
+        /** An optional positive ceiling on the adaptive payload budget. */
+        std::optional<std::size_t> adaptiveMaxBytes = std::nullopt;
 
-        /** Enables native memory sampling. The arena starts with zero available budget. */
-        [[nodiscard]] static Config adaptive() noexcept { return {0U, BudgetMode::Adaptive}; }
+        /** Enables native memory sampling, with an optional independent global ceiling. */
+        [[nodiscard]] static Config adaptive(std::optional<std::size_t> maxBytes = std::nullopt) noexcept
+        {
+            return {0U, BudgetMode::Adaptive, maxBytes};
+        }
     };
 
     explicit GraphicsEngine(Config config);
