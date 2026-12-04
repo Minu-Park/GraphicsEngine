@@ -14,6 +14,8 @@
 
 using namespace NativeImageConversion;
 using namespace NativePixelDecoding;
+using ImageDisplayPlan::Hover;
+using ImageDisplayPlan::Plan;
 
 namespace
 {
@@ -36,18 +38,16 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
 }
 
 /** Reads one original CFA sample; never demosaics or maps it to display depth. */
-[[nodiscard]] QString rawBayerValueText(const GraphicsImage& image, const QPoint& pixel,
-                                      const BayerPattern pattern)
+[[nodiscard]] QString rawBayerValueText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
-    const NativeTileLayout layout = nativeTileLayout(image.pixelFormat);
     const auto* line = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
     const std::uint32_t code = readComponent(
         line,
         pixel.x(),
-        layout.componentBits,
+        plan.componentBits,
         image.bitAlignment,
-        usesWordAlignedComponents(image, layout.componentBits, 1));
-    const BayerChannel channel = bayerChannelAt(pattern, pixel.x(), pixel.y());
+        plan.tile.wordAligned);
+    const BayerChannel channel = bayerChannelAt(plan.bayerPattern, pixel.x(), pixel.y());
     const QString channelName = channel == BayerChannel::Red
         ? QStringLiteral("R")
         : (channel == BayerChannel::Green ? QStringLiteral("G") : QStringLiteral("B"));
@@ -59,23 +59,36 @@ namespace ImageHoverSampler
 {
 QString nativePixelValueText(const GraphicsImage& image, const QPoint& pixel)
 {
+    return nativePixelValueText(image, ImageDisplayPlan::resolve(image, {}), pixel);
+}
+
+QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
+{
     if (!image.isValid() || pixel.x() < 0 || pixel.y() < 0
-        || pixel.x() >= image.width || pixel.y() >= image.height) return {};
-    if (const auto pattern = bayerPatternFor(image.pixelFormat))
-        return rawBayerValueText(image, pixel, *pattern);
-    if (graphicsImageHasScalar(image.pixelFormat)) {
+        || pixel.x() >= image.width || pixel.y() >= image.height)
+        return {};
+
+    switch (plan.hover)
+    {
+    case Hover::BayerRaw:
+        return rawBayerValueText(image, plan, pixel);
+    case Hover::Scalar:
+    case Hover::WideScalar:
+    {
         const double value = graphicsImageScalarAt(image, pixel.x(), pixel.y());
-        return std::isfinite(value) ? QString::number(value, 'g',
-            image.pixelFormat == GraphicsImagePixelFormat::Mono32Float ? 4 : 12) : QString::fromUtf8("—");
+        return std::isfinite(value) ? QString::number(value, 'g', plan.floatingScalar ? 4 : 12)
+                                    : QStringLiteral("\u2014");
     }
-    const auto format = image.pixelFormat;
-    const bool rgb = format == GraphicsImagePixelFormat::RGB24 || format == GraphicsImagePixelFormat::RGBA32;
-    const bool bgr = format == GraphicsImagePixelFormat::BGR24 || format == GraphicsImagePixelFormat::BGRA32;
-    if (!rgb && !bgr) return {};
-    const int channels = format == GraphicsImagePixelFormat::RGBA32 || format == GraphicsImagePixelFormat::BGRA32 ? 4 : 3;
-    const auto* code = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride
-        + static_cast<std::size_t>(pixel.x()) * channels;
-    return QStringLiteral("R %1\nG %2\nB %3").arg(code[bgr ? 2 : 0]).arg(code[1]).arg(code[bgr ? 0 : 2]);
+    case Hover::PackedRgb8:
+    {
+        const auto* code = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride
+            + static_cast<std::size_t>(pixel.x()) * plan.componentCount;
+        return QStringLiteral("R %1\nG %2\nB %3")
+            .arg(code[plan.bgr ? 2 : 0]).arg(code[1]).arg(code[plan.bgr ? 0 : 2]);
+    }
+    default:
+        return {};
+    }
 }
 
 QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel channel,
@@ -94,29 +107,31 @@ QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel cha
 
 QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
 {
+    return nativeHoverText(image, ImageDisplayPlan::resolve(image, {}), pixel);
+}
 
-    if (!image.isValid()
-        || pixel.x() < 0
-        || pixel.y() < 0
-        || pixel.x() >= image.width
-        || pixel.y() >= image.height)
+QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
+{
+    if (!image.isValid() || pixel.x() < 0 || pixel.y() < 0
+        || pixel.x() >= image.width || pixel.y() >= image.height)
+        return {};
+
+    switch (plan.hover)
     {
-        return QString();
-    }
-    if (graphicsImageHasWideScalar(image.pixelFormat)) {
-        const double value=graphicsImageScalarAt(image,pixel.x(),pixel.y());
+    case Hover::WideScalar:
+    {
+        const double value = graphicsImageScalarAt(image, pixel.x(), pixel.y());
         return tr("X%1 Y%2 | Mono %3").arg(pixel.x()).arg(pixel.y())
-            .arg(std::isfinite(value) ? QString::number(value,'g',image.pixelFormat==GraphicsImagePixelFormat::Mono32Float ? 9 : 12) : QStringLiteral("--"));
+            .arg(std::isfinite(value) ? QString::number(value, 'g', plan.floatingScalar ? 9 : 12)
+                                      : QStringLiteral("--"));
     }
-
-
-    if (const std::optional<BayerPattern> pattern = bayerPatternFor(image.pixelFormat))
+    case Hover::BayerRaw:
     {
         // D5: report the raw CFA code and its color, then the displayed RGB.
         QString text = tr("X%1 Y%2 | %3").arg(pixel.x()).arg(pixel.y())
-            .arg(rawBayerValueText(image, pixel, *pattern));
-        const QRect sampleRect = normalizedNativeTileRect(image, QRect(pixel, QSize(1, 1)));
-        const QImage sampleImage = convertBayerTile(image, sampleRect, QSize(), 1, kAllRgbChannels);
+            .arg(rawBayerValueText(image, plan, pixel));
+        const QRect sampleRect = normalizedNativeTileRect(image, plan, QRect(pixel, QSize(1, 1)));
+        const QImage sampleImage = convertBayerTile(image, plan, sampleRect, QSize(), 1, kAllRgbChannels);
         const QPoint localPixel = pixel - sampleRect.topLeft();
         if (!sampleImage.isNull() && sampleImage.rect().contains(localPixel))
         {
@@ -125,19 +140,20 @@ QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
         }
         return text;
     }
-    if (image.pixelFormat != GraphicsImagePixelFormat::YCbCr422_8
-        && image.pixelFormat != GraphicsImagePixelFormat::YCbCr422_8_CbYCrY)
+    case Hover::ConvertedSample:
+    case Hover::PackedRgb8:
     {
         const QRect sampleRect = normalizedNativeTileRect(
-            image, QRect(pixel, QSize(1, 1)));
-        const std::optional<GraphicsImage> cropped = copyNativeTileSource(image, sampleRect);
+            image, plan, QRect(pixel, QSize(1, 1)));
+        const std::optional<GraphicsImage> cropped = copyNativeTileSource(image, plan, sampleRect);
         if (!cropped.has_value())
         {
             return QString();
         }
         QImage conversionBuffer;
+        const Plan samplePlan = ImageDisplayPlan::forNativeDecode(plan, *cropped, {}, kAllRgbChannels);
         const QImage sampleImage = convertGraphicsImageToQImage(
-            *cropped, conversionBuffer, QSize(), 1);
+            *cropped, samplePlan, conversionBuffer, {}, 1);
         const QPoint localPixel = pixel - sampleRect.topLeft();
         if (sampleImage.isNull()
             || localPixel.x() < 0 || localPixel.y() < 0
@@ -148,8 +164,7 @@ QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
                 .arg(pixel.y())
                 .arg(graphicsImageFormatName(image.pixelFormat));
         }
-        const NativeTileLayout layout = nativeTileLayout(image.pixelFormat);
-        if (sampleImage.format() == QImage::Format_Grayscale16)
+        if (plan.sampleFormat == QImage::Format_Grayscale16)
         {
             const auto* row = reinterpret_cast<const quint16*>(
                 sampleImage.constScanLine(localPixel.y()));
@@ -161,7 +176,7 @@ QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
                 .arg(QString::number(value, 16).rightJustified(4, QLatin1Char('0')).toUpper());
         }
         const QColor color = sampleImage.pixelColor(localPixel);
-        if (layout.componentCount == 1 && !layout.phaseSensitive)
+        if (plan.model == ColorLayerModel::Mono)
         {
             return tr("X%1 Y%2 | Mono %3")
                 .arg(pixel.x())
@@ -175,27 +190,32 @@ QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
             .arg(color.green())
             .arg(color.blue());
     }
-
-    const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
-    const int pairOffset = (pixel.x() & ~1) * 2;
-    const bool cbFirst = graphicsImagePixelFormatInfo(image.pixelFormat).cbFirst;
-    const int y0 = cbFirst ? row[pairOffset + 1] : row[pairOffset];
-    const int cb = cbFirst ? row[pairOffset] : row[pairOffset + 1];
-    const int y1 = cbFirst ? row[pairOffset + 3] : row[pairOffset + 2];
-    const int cr = cbFirst ? row[pairOffset + 2] : row[pairOffset + 3];
-    std::array<uchar, 4> rgba{};
-    writeYcbcrPixel(
-        rgba.data(),
-        (pixel.x() & 1) != 0 ? y1 : y0,
-        cb,
-        cr,
-        ycbcrLookup());
-    return tr("X%1 Y%2 | RGB %3 %4 %5")
-        .arg(pixel.x())
-        .arg(pixel.y())
-        .arg(rgba[0])
-        .arg(rgba[1])
-        .arg(rgba[2]);
+    case Hover::YCbCr:
+    {
+        const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+        const int pairOffset = (pixel.x() & ~1) * 2;
+        const bool cbFirst = plan.cbFirst;
+        const int y0 = cbFirst ? row[pairOffset + 1] : row[pairOffset];
+        const int cb = cbFirst ? row[pairOffset] : row[pairOffset + 1];
+        const int y1 = cbFirst ? row[pairOffset + 3] : row[pairOffset + 2];
+        const int cr = cbFirst ? row[pairOffset + 2] : row[pairOffset + 3];
+        std::array<uchar, 4> rgba{};
+        writeYcbcrPixel(
+            rgba.data(),
+            (pixel.x() & 1) != 0 ? y1 : y0,
+            cb,
+            cr,
+            ycbcrLookup());
+        return tr("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(rgba[0])
+            .arg(rgba[1])
+            .arg(rgba[2]);
+    }
+    default:
+        return {};
+    }
 }
 
 QString rangeHoverText(const RangeFrame* frame,

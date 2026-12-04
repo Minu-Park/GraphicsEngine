@@ -8,7 +8,7 @@
  * source-model RGB/CMYK/HSL/HSV/YUV/Alpha/Mono display views on demand.
  */
 
-#include "engine/GraphicsSceneTypes.h"
+#include "engine/backends/ImageDisplayPlan.h"
 #include "engine/backends/ImageBufferPair.h"
 
 #include <QImage>
@@ -23,7 +23,10 @@
 class ImageDisplayTransform final
 {
 public:
-    void setSourceImage(const QImage& image, quint8 monoSourceBits = 0);
+    void setSourceImage(const QImage& image, quint8 monoSourceBits = 0,
+                        ImageDisplayPlan::Decoder sourceKind = ImageDisplayPlan::Decoder::QImageSource);
+    /** @brief Installs a raster with a transform already resolved for it. */
+    void setSourceImage(const QImage& image, const ImageDisplayPlan::Plan& plan);
     void clear();
 
     /** @brief Applies a source-model view, normalizing incompatible model requests. */
@@ -37,18 +40,14 @@ public:
     [[nodiscard]] QImage displayImage();
 
 private:
-    void normalizeView();
-
     /** Masks R/G/B bytes of an 8-bit RGB888, BGR888, or RGBA8888 source. */
     [[nodiscard]] QImage buildMaskedRgbImage();
     [[nodiscard]] QImage buildLayerImage();
     [[nodiscard]] QImage buildMonoWindowImage();
 
-    [[nodiscard]] int monoSourceBits() const noexcept;
-
 private:
     QImage m_sourceImage;
     ImageBufferPair m_outputBuffers;
-    ImageColorView m_view;
+    ImageDisplayPlan::Plan m_plan;
     quint8 m_declaredMonoSourceBits = 0;
 };

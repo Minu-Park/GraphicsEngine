@@ -11,6 +11,7 @@
 #include <cstddef>
 
 using namespace NativePixelDecoding;
+using namespace ImageDisplayPlan;
 
 namespace
 {
@@ -21,110 +22,78 @@ namespace
             >= kStandardOpenMpPixelThreshold;
 }
 
-[[nodiscard]] bool isMaskableRgbFormat(const QImage::Format format) noexcept
-{
-    return format == QImage::Format_RGB888
-        || format == QImage::Format_BGR888
-        || format == QImage::Format_RGBA8888;
-}
 }
 
-void ImageDisplayTransform::setSourceImage(const QImage& image, const quint8 monoSourceBits)
+void ImageDisplayTransform::setSourceImage(const QImage& image, const quint8 monoSourceBits,
+                                           const Decoder sourceKind)
 {
     m_sourceImage = image;
-    m_declaredMonoSourceBits = monoSourceBits <= 16U ? monoSourceBits : 0U;
-    normalizeView();
+    m_declaredMonoSourceBits = monoSourceBits;
+    m_plan = resolve(image, monoSourceBits, m_plan.view, sourceKind);
+}
+
+void ImageDisplayTransform::setSourceImage(const QImage& image, const Plan& plan)
+{
+    m_sourceImage = image;
+    m_declaredMonoSourceBits = plan.monoSourceBits;
+    m_plan = plan.decoder == Decoder::Jpeg || image.isNull()
+        ? resolve(image, m_declaredMonoSourceBits, plan.view, plan.decoder)
+        : plan;
 }
 
 void ImageDisplayTransform::clear()
 {
     m_sourceImage = QImage();
     m_outputBuffers.clear();
-    m_view = {};
+    m_plan = {};
     m_declaredMonoSourceBits = 0;
 }
 
 void ImageDisplayTransform::setView(const ImageColorView view)
 {
-    m_view = view;
-    normalizeView();
+    const Decoder sourceKind = m_plan.decoder == Decoder::Range ? Decoder::Range : Decoder::QImageSource;
+    m_plan = resolve(m_sourceImage, m_declaredMonoSourceBits, view, sourceKind);
 }
 
 ImageColorView ImageDisplayTransform::view() const noexcept
 {
-    return m_view;
+    return m_plan.view;
 }
 
 ColorLayerModel ImageDisplayTransform::viewModel() const
 {
-    if (m_sourceImage.isNull())
-    {
-        return ColorLayerModel::Source;
-    }
-
-    if (m_sourceImage.format() == QImage::Format_Grayscale16)
-    {
-        return ColorLayerModel::Mono;
-    }
-
-    switch (m_sourceImage.pixelFormat().colorModel())
-    {
-    case QPixelFormat::RGB:
-    case QPixelFormat::BGR:
-    case QPixelFormat::Indexed:
-        return ColorLayerModel::RGB;
-    case QPixelFormat::CMYK:
-        return ColorLayerModel::CMYK;
-    case QPixelFormat::HSL:
-        return ColorLayerModel::HSL;
-    case QPixelFormat::HSV:
-        return ColorLayerModel::HSV;
-    case QPixelFormat::YUV:
-        return ColorLayerModel::YUV;
-    case QPixelFormat::Grayscale:
-        return ColorLayerModel::Mono;
-    case QPixelFormat::Alpha:
-        return ColorLayerModel::Alpha;
-    default:
-        break;
-    }
-
-    return ColorLayerModel::Source;
+    return m_plan.model;
 }
 
 bool ImageDisplayTransform::hasViewControls() const
 {
-    const ColorLayerModel model = viewModel();
-    if (model == ColorLayerModel::Mono)
-    {
-        return monoSourceBits() > 8;
-    }
-
-    return model != ColorLayerModel::Source;
+    return m_plan.model == ColorLayerModel::Mono
+        ? m_plan.monoSourceBits > 8
+        : m_plan.model != ColorLayerModel::Source;
 }
 
 QString ImageDisplayTransform::viewText() const
 {
-    if (m_view.model == ColorLayerModel::Mono)
+    if (m_plan.view.model == ColorLayerModel::Mono)
     {
         return QStringLiteral("Mono %1")
-            .arg(m_view.monoSourceBits);
+            .arg(m_plan.view.monoSourceBits);
     }
 
-    const QStringList labels = ColorLayerCatalog::channelLabels(m_view.model);
+    const QStringList labels = ColorLayerCatalog::channelLabels(m_plan.view.model);
     if (!labels.isEmpty())
     {
         QString text;
         for (int index = 0; index < labels.size(); ++index)
         {
-            if ((m_view.mask & (1U << index)) != 0U)
+            if ((m_plan.view.mask & (1U << index)) != 0U)
             {
                 text += labels[index];
             }
         }
 
-        return text.isEmpty() || m_view.mask == ColorLayerCatalog::allMaskForModel(m_view.model)
-             ? ColorLayerCatalog::modelName(m_view.model)
+        return text.isEmpty() || m_plan.view.mask == ColorLayerCatalog::allMaskForModel(m_plan.view.model)
+             ? ColorLayerCatalog::modelName(m_plan.view.model)
              : text;
     }
 
@@ -139,91 +108,29 @@ const QImage& ImageDisplayTransform::sourceImage() const noexcept
 QImage ImageDisplayTransform::displayImage()
 {
     if (m_sourceImage.isNull())
-    {
         return {};
-    }
 
-    normalizeView();
-    if (m_view.model == ColorLayerModel::Source)
+    switch (m_plan.stage)
     {
-        return m_sourceImage;
+    case Stage::MonoWindow: return buildMonoWindowImage();
+    case Stage::RgbMask: return buildMaskedRgbImage();
+    case Stage::ColorLayer: return buildLayerImage();
+    case Stage::None: return m_sourceImage;
     }
-    const quint8 allMask = ColorLayerCatalog::allMaskForModel(m_view.model);
-    if (allMask != 0U && m_view.mask == allMask)
-    {
-        return m_sourceImage;
-    }
-    if (m_view.model == ColorLayerModel::RGB && isMaskableRgbFormat(m_sourceImage.format()))
-    {
-        return buildMaskedRgbImage();
-    }
-    if (m_view.model == ColorLayerModel::Mono)
-    {
-        if (monoSourceBits() <= 8)
-        {
-            return m_sourceImage;
-        }
-
-        return buildMonoWindowImage();
-    }
-    if (allMask != 0U)
-    {
-        return buildLayerImage();
-    }
-
     return m_sourceImage;
-}
-
-void ImageDisplayTransform::normalizeView()
-{
-    const ColorLayerModel model = viewModel();
-    if (model == ColorLayerModel::Source)
-    {
-        m_view = {};
-        return;
-    }
-    const bool modelChanged = m_view.model != model;
-    if (modelChanged)
-    {
-        m_view = ColorLayerCatalog::defaultViewForModel(model);
-    }
-
-    const quint8 allMask = ColorLayerCatalog::allMaskForModel(model);
-    if (allMask != 0U)
-    {
-        m_view.mask = static_cast<quint8>(m_view.mask & allMask);
-        if (m_view.mask == 0U)
-        {
-            m_view.mask = allMask;
-        }
-        return;
-    }
-
-    if (model == ColorLayerModel::Mono)
-    {
-        const auto sourceBits = static_cast<quint8>(monoSourceBits());
-        m_view.monoSourceBits = sourceBits;
-        m_view.monoWindowBits = std::clamp<quint8>(m_view.monoWindowBits, 1U, std::min<quint8>(8U, sourceBits));
-        const quint8 maxShift = static_cast<quint8>(sourceBits - m_view.monoWindowBits);
-        // Mono10/12/16 is retained as Grayscale16 source data.  The first
-        // presentation must still be an 8-bit image, using the significant
-        // (MSB) window.  Subsequent frames preserve a user-selected shift.
-        m_view.monoShift = modelChanged ? maxShift : std::min(m_view.monoShift, maxShift);
-    }
 }
 
 QImage ImageDisplayTransform::buildMaskedRgbImage()
 {
-    const QImage::Format format = m_sourceImage.format();
     const QSize size = m_sourceImage.size();
-    QImage& output = m_outputBuffers.acquire(size, format);
-    const int bytesPerPixel = format == QImage::Format_RGBA8888 ? 4 : 3;
+    QImage& output = m_outputBuffers.acquire(size, m_plan.displayFormat);
+    const int bytesPerPixel = m_plan.sampleChannels;
     // Byte offsets of R, G, B; BGR888 stores them in reverse.
-    const int redByte = format == QImage::Format_BGR888 ? 2 : 0;
+    const int redByte = m_plan.sampleBgr ? 2 : 0;
     const int blueByte = 2 - redByte;
-    const bool keepRed = (m_view.mask & 0x01U) != 0U;
-    const bool keepGreen = (m_view.mask & 0x02U) != 0U;
-    const bool keepBlue = (m_view.mask & 0x04U) != 0U;
+    const bool keepRed = (m_plan.view.mask & 0x01U) != 0U;
+    const bool keepGreen = (m_plan.view.mask & 0x02U) != 0U;
+    const bool keepBlue = (m_plan.view.mask & 0x04U) != 0U;
     const uchar* const sourceBits = m_sourceImage.constBits();
     const qsizetype sourceStride = m_sourceImage.bytesPerLine();
     uchar* const outputBits = output.bits();
@@ -254,14 +161,14 @@ QImage ImageDisplayTransform::buildMaskedRgbImage()
 QImage ImageDisplayTransform::buildLayerImage()
 {
     const QSize size = m_sourceImage.size();
-    QImage& output = m_outputBuffers.acquire(size, QImage::Format_ARGB32);
+    QImage& output = m_outputBuffers.acquire(size, m_plan.displayFormat);
     // Shallow when the source is already ARGB32.
     const QImage source = m_sourceImage.convertToFormat(QImage::Format_ARGB32);
     const uchar* const sourceBits = source.constBits();
     const qsizetype sourceStride = source.bytesPerLine();
     uchar* const outputBits = output.bits();
     const qsizetype outputStride = output.bytesPerLine();
-    const ImageColorView view = m_view;
+    const ImageColorView view = m_plan.view;
     const int width = size.width();
 
     // QColor conversions are pure value operations, so rows are independent.
@@ -354,10 +261,10 @@ QImage ImageDisplayTransform::buildLayerImage()
 QImage ImageDisplayTransform::buildMonoWindowImage()
 {
     const QSize size = m_sourceImage.size();
-    QImage& output = m_outputBuffers.acquire(size, QImage::Format_Grayscale8);
-    const quint16 mask = static_cast<quint16>((1U << m_view.monoWindowBits) - 1U);
-    const int scaleShift = 8 - static_cast<int>(m_view.monoWindowBits);
-    const int monoShift = m_view.monoShift;
+    QImage& output = m_outputBuffers.acquire(size, m_plan.displayFormat);
+    const quint16 mask = static_cast<quint16>((1U << m_plan.view.monoWindowBits) - 1U);
+    const int scaleShift = 8 - static_cast<int>(m_plan.view.monoWindowBits);
+    const int monoShift = m_plan.view.monoShift;
     const uchar* const sourceBits = m_sourceImage.constBits();
     const qsizetype sourceStride = m_sourceImage.bytesPerLine();
     uchar* const outputBits = output.bits();
@@ -377,25 +284,4 @@ QImage ImageDisplayTransform::buildMonoWindowImage()
     }
 
     return output;
-}
-
-int ImageDisplayTransform::monoSourceBits() const noexcept
-{
-    // A declared width above 8 bits is valid only for a 16-bit container;
-    // buildMonoWindowImage() reads each row as quint16 samples.
-    if (m_declaredMonoSourceBits != 0U
-        && (m_sourceImage.format() == QImage::Format_Grayscale16
-            || m_declaredMonoSourceBits <= 8U))
-    {
-        // The Mono window consumes QImage::Format_Grayscale16 samples.  A
-        // producer's external container width must never authorize a shift
-        // beyond the 16-bit storage width.
-        return std::clamp<int>(m_declaredMonoSourceBits, 1, 16);
-    }
-    if (m_sourceImage.format() == QImage::Format_Grayscale16)
-    {
-        return 16;
-    }
-
-    return std::min(16, std::max(1, m_sourceImage.depth()));
 }

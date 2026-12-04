@@ -6,6 +6,7 @@
  */
 
 #include "engine/GraphicsImage.h"
+#include "engine/backends/ImageDisplayPlan.h"
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
@@ -59,7 +60,7 @@ public:
         QRect sourceRect;
         QSize presentationSize;
         ImageColorView colorView;
-        quint8 monoSourceBits = 0;
+        ImageDisplayPlan::Plan plan;
         /** Identifies the source frame; set by the caller. */
         std::uint64_t sourceSerial = 0;
         /** Capture bounded raw labels when source cells are large enough to show text. */

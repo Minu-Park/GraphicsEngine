@@ -19,6 +19,8 @@
 #include <vector>
 
 using namespace NativePixelDecoding;
+using ImageDisplayPlan::Decoder;
+using ImageDisplayPlan::Plan;
 using namespace NativeImageConversion;
 
 namespace
@@ -322,19 +324,7 @@ std::optional<BayerOutputLayout> bayerOutputLayout(
  */
 quint8 declaredMonoSourceBitsFor(const GraphicsImage& image) noexcept
 {
-    const GraphicsImagePixelFormatInfo& info =
-        graphicsImagePixelFormatInfo(image.pixelFormat);
-    if (info.family != GraphicsImagePixelFamily::Mono
-        || info.componentBits <= 8U
-        || info.componentBits > 16U)
-    {
-        return 0U;
-    }
-    if (image.declaredMonoSourceBits > 0U && image.declaredMonoSourceBits <= 16U)
-    {
-        return image.declaredMonoSourceBits;
-    }
-    return info.componentBits;
+    return ImageDisplayPlan::declaredMonoWindowBits(image);
 }
 
 }
@@ -414,14 +404,14 @@ void releaseImageStorage(void* lease)
         new ImageStorageLease{frame.pixels.allocation()});
 }
 
-void ensureRgbaBuffer(QImage& buffer, const QSize size)
+void ensureConversionBuffer(QImage& buffer, const QSize size, const QImage::Format format)
 {
-    if (buffer.size() == size && buffer.format() == QImage::Format_RGBA8888)
+    if (buffer.size() == size && buffer.format() == format)
     {
         return;
     }
 
-    buffer = QImage(size, QImage::Format_RGBA8888);
+    buffer = QImage(size, format);
 }
 
 [[nodiscard]] QImage decodeJpegImage(const GraphicsImage& frame)
@@ -437,17 +427,6 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
         reinterpret_cast<const uchar*>(frame.data()),
         static_cast<int>(frame.pixels.size()),
         "JPEG");
-}
-
-[[nodiscard]] quint8 rgbWriteMask(const ImageColorView& view) noexcept
-{
-    if (view.model != ColorLayerModel::RGB)
-    {
-        return kRgbChannelMask;
-    }
-
-    const quint8 mask = static_cast<quint8>(view.mask & kRgbChannelMask);
-    return mask == 0U ? kRgbChannelMask : mask;
 }
 
 /**
@@ -510,6 +489,7 @@ void unpackPackedMonoRow(
 [[nodiscard]] QImage convertPackedMonoImage(
     const GraphicsImage& frame,
     const int componentBits,
+    const QImage::Format sampleFormat,
     const QSize& presentationSize,
     const int maxWorkerThreads = 0)
 {
@@ -529,7 +509,7 @@ void unpackPackedMonoRow(
     }
     if (converted.isNull())
     {
-        converted = QImage(conversionSize, QImage::Format_Grayscale16);
+        converted = QImage(conversionSize, sampleFormat);
     }
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
@@ -565,13 +545,14 @@ void unpackPackedMonoRow(
 }
 
 /** Maps exact source scalars to a finite grayscale display window. */
-[[nodiscard]] QImage convertMono32Image(const GraphicsImage& frame, const QSize& presentationSize,
+[[nodiscard]] QImage convertMono32Image(const GraphicsImage& frame, const QImage::Format sampleFormat,
+                                       const QSize& presentationSize,
                                        const ImageColorView& view)
 {
     const auto bounds=view.scalarAutoRange ? graphicsImageScalarRange(frame)
         : std::make_pair(view.scalarMinimum,view.scalarMaximum);
     const QSize size=conversionSizeFor(frame,presentationSize);
-    QImage output(size,QImage::Format_Grayscale8);
+    QImage output(size, sampleFormat);
     if(output.isNull()) return {};
     for(int y=0;y<size.height();++y) {
         auto* row=output.scanLine(y);
@@ -591,6 +572,7 @@ void unpackPackedMonoRow(
 
 [[nodiscard]] QImage convertBinaryImage(
     const GraphicsImage& frame,
+    const QImage::Format sampleFormat,
     const QSize& presentationSize,
     const int maxWorkerThreads = 0)
 {
@@ -600,7 +582,7 @@ void unpackPackedMonoRow(
     }
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    QImage converted(conversionSize, QImage::Format_Grayscale8);
+    QImage converted(conversionSize, sampleFormat);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
@@ -627,6 +609,8 @@ void unpackPackedMonoRow(
     const int componentBits,
     const bool bgrOrder,
     const int componentCount,
+    const bool hasAlpha,
+    const QImage::Format sampleFormat,
     const QSize& presentationSize,
     const int maxWorkerThreads = 0,
     const quint8 rgbMask = kRgbChannelMask)
@@ -636,9 +620,8 @@ void unpackPackedMonoRow(
         return {};
     }
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    const bool hasAlpha = graphicsImagePixelFormatInfo(frame.pixelFormat).alpha;
     const int outputComponents = hasAlpha ? 4 : 3;
-    QImage converted(conversionSize, hasAlpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+    QImage converted(conversionSize, sampleFormat);
     const bool wordAligned = usesWordAlignedComponents(
         frame,
         componentBits,
@@ -684,6 +667,8 @@ void unpackPackedMonoRow(
     const int componentBits,
     const bool bgrOrder,
     const int componentCount,
+    const bool hasAlpha,
+    const QImage::Format sampleFormat,
     const QSize& presentationSize,
     const int maxWorkerThreads = 0,
     const quint8 rgbMask = kRgbChannelMask)
@@ -696,9 +681,8 @@ void unpackPackedMonoRow(
     }
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    const bool hasAlpha = graphicsImagePixelFormatInfo(frame.pixelFormat).alpha;
     const int outputComponents = hasAlpha ? 4 : 3;
-    QImage converted(conversionSize, hasAlpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+    QImage converted(conversionSize, sampleFormat);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
@@ -870,6 +854,7 @@ void convertBayer8FullInto(
     const GraphicsImage& frame,
     const BayerPattern pattern,
     const int componentBits,
+    const QImage::Format sampleFormat,
     const QSize& presentationSize,
     const int maxWorkerThreads = 0,
     const quint8 rgbMask = kRgbChannelMask,
@@ -903,7 +888,7 @@ void convertBayer8FullInto(
             return fast;
         }
     }
-    QImage converted(conversionSize, QImage::Format_RGB888);
+    QImage converted(conversionSize, sampleFormat);
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
     const auto raw = [&](const int x, const int y) -> std::uint32_t
@@ -1101,6 +1086,7 @@ void convertBayer8FullInto(
     const GraphicsImage& frame,
     const BiColorPattern pattern,
     const int componentBits,
+    const QImage::Format sampleFormat,
     const QSize& presentationSize,
     const int maxWorkerThreads = 0,
     const quint8 rgbMask = kRgbChannelMask)
@@ -1113,7 +1099,7 @@ void convertBayer8FullInto(
     const QSize conversionSize = presentationSize.isValid()
         ? presentationSize
         : QSize(frame.width, frame.height);
-    QImage converted(conversionSize, QImage::Format_RGB888);
+    QImage converted(conversionSize, sampleFormat);
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
     const auto sample = [&](const int x, const int y) -> uchar
@@ -1192,6 +1178,7 @@ void convertBayer8FullInto(
     const int height,
     const int stride,
     const bool cbFirst,
+    const QImage::Format sampleFormat,
     QImage& conversionBuffer,
     const QSize& presentationSize,
     const int maxWorkerThreads,
@@ -1205,7 +1192,7 @@ void convertBayer8FullInto(
     const QSize conversionSize = presentationSize.isValid()
         ? presentationSize
         : QSize(width, height);
-    ensureRgbaBuffer(conversionBuffer, conversionSize);
+    ensureConversionBuffer(conversionBuffer, conversionSize, sampleFormat);
     if (conversionBuffer.isNull())
     {
         return {};
@@ -1272,14 +1259,6 @@ void convertBayer8FullInto(
 namespace NativeImageConversion
 {
 
-bool canViewRgba32(const GraphicsImage& frame) noexcept
-{
-    constexpr std::size_t alignment = 4;
-    return frame.pixelFormat == GraphicsImagePixelFormat::RGBA32
-        && reinterpret_cast<std::uintptr_t>(frame.data()) % alignment == 0
-        && frame.stride % alignment == 0;
-}
-
 QImage convertGraphicsImageToQImage(
     const GraphicsImage& frame,
     QImage& conversionBuffer,
@@ -1288,166 +1267,71 @@ QImage convertGraphicsImageToQImage(
     const quint8 rgbMask,
     const ImageColorView& scalarView)
 {
+    const Plan plan = ImageDisplayPlan::forNativeDecode(
+        ImageDisplayPlan::resolve(frame, {}, presentationSize), frame, presentationSize, rgbMask);
+    return convertGraphicsImageToQImage(
+        frame, plan, conversionBuffer, presentationSize, maxWorkerThreads, scalarView);
+}
+
+QImage convertGraphicsImageToQImage(
+    const GraphicsImage& frame,
+    const Plan& plan,
+    QImage& conversionBuffer,
+    const QSize& presentationSize,
+    const int maxWorkerThreads,
+    const ImageColorView& scalarView)
+{
     if (!frame.isValid())
-    {
         return {};
-    }
 
-    if (frame.pixelFormat == GraphicsImagePixelFormat::Jpeg)
+    switch (plan.decoder)
     {
+    case Decoder::SourceView:
+    case Decoder::Rgba32View:
+        return makeImageView(frame, plan.sampleFormat,
+                             plan.componentCount * (plan.componentBits / 8U));
+    case Decoder::Jpeg:
         return decodeJpegImage(frame);
-    }
-
-    if (!hasReadableRows(frame))
-    {
-        return {};
-    }
-
-    switch (frame.pixelFormat)
-    {
-    case GraphicsImagePixelFormat::Mono8:
-        return makeImageView(frame, QImage::Format_Grayscale8, 1U);
-    case GraphicsImagePixelFormat::Mono10Packed:
-        return convertPackedMonoImage(frame, 10, presentationSize, maxWorkerThreads);
-    case GraphicsImagePixelFormat::Mono12Packed:
-        return convertPackedMonoImage(frame, 12, presentationSize, maxWorkerThreads);
-    case GraphicsImagePixelFormat::Mono14Packed:
-        return convertPackedMonoImage(frame, 14, presentationSize, maxWorkerThreads);
-    case GraphicsImagePixelFormat::Mono16:
-        return makeImageView(frame, QImage::Format_Grayscale16, 2U);
-    case GraphicsImagePixelFormat::Mono32:
-    case GraphicsImagePixelFormat::Mono32Signed:
-    case GraphicsImagePixelFormat::Mono32Float:
-        return convertMono32Image(frame, presentationSize, scalarView);
-    case GraphicsImagePixelFormat::Binary:
-        return convertBinaryImage(frame, presentationSize, maxWorkerThreads);
-    case GraphicsImagePixelFormat::RGB24:
-        return makeImageView(frame, QImage::Format_RGB888, 3U);
-    case GraphicsImagePixelFormat::BGR24:
-        return makeImageView(frame, QImage::Format_BGR888, 3U);
-    case GraphicsImagePixelFormat::RGBA32:
-        if (canViewRgba32(frame)
-            && conversionSizeFor(frame, presentationSize) == QSize(frame.width, frame.height)
-            && (rgbMask & kRgbChannelMask) == kRgbChannelMask)
-        {
-            return makeImageView(frame, QImage::Format_RGBA8888, 4U);
-        }
-        break;
-    case GraphicsImagePixelFormat::YCbCr422_8:
-    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
-        return convertYcbcr422Rows(
-            frame.data(),
-            frame.width,
-            frame.height,
-            frame.stride,
-            graphicsImagePixelFormatInfo(frame.pixelFormat).cbFirst,
-            conversionBuffer,
-            presentationSize,
-            maxWorkerThreads,
-            rgbMask);
-    default:
-        break;
-    }
-
-    // Remaining formats decode by family; the table supplies bits, component
-    // count, component order, and CFA phase.
-    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(frame.pixelFormat);
-    switch (info.family)
-    {
-    case GraphicsImagePixelFamily::Rgb:
-        // RGB24 and BGR24 are direct views above; 8- and 16-bit components
-        // are byte or word interleaved, 10/12/14-bit components are packed.
-        if (info.componentBits == 8U || info.componentBits == 16U)
-        {
-            return convertInterleavedRgbImage(
-                frame, info.componentBits, info.bgr, info.componentCount,
-                presentationSize, maxWorkerThreads, rgbMask);
-        }
+    case Decoder::PackedMono:
+        return convertPackedMonoImage(frame, plan.componentBits, plan.sampleFormat,
+                                      presentationSize, maxWorkerThreads);
+    case Decoder::WideScalar:
+        return convertMono32Image(frame, plan.sampleFormat, presentationSize, scalarView);
+    case Decoder::Binary:
+        return convertBinaryImage(frame, plan.sampleFormat, presentationSize, maxWorkerThreads);
+    case Decoder::InterleavedRgb:
+        return convertInterleavedRgbImage(
+            frame, plan.componentBits, plan.bgr, plan.componentCount, plan.alpha, plan.sampleFormat,
+            presentationSize, maxWorkerThreads, plan.rgbMask);
+    case Decoder::PackedRgb:
         return convertPackedRgbImage(
-            frame, info.componentBits, info.bgr, info.componentCount,
-            presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFamily::Bayer:
-        return convertBayerImage(
-            frame, *bayerPatternFor(frame.pixelFormat), info.componentBits,
-            presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFamily::BiColor:
-        return convertBiColorImage(
-            frame, *biColorPatternFor(frame.pixelFormat), info.componentBits,
-            presentationSize, maxWorkerThreads, rgbMask);
+            frame, plan.componentBits, plan.bgr, plan.componentCount, plan.alpha, plan.sampleFormat,
+            presentationSize, maxWorkerThreads, plan.rgbMask);
+    case Decoder::Bayer:
+        return convertBayerImage(frame, plan.bayerPattern, plan.componentBits, plan.sampleFormat,
+                                 presentationSize, maxWorkerThreads, plan.rgbMask);
+    case Decoder::BiColor:
+        return convertBiColorImage(frame, plan.biColorPattern, plan.componentBits, plan.sampleFormat,
+                                   presentationSize, maxWorkerThreads, plan.rgbMask);
+    case Decoder::YCbCr422:
+        return convertYcbcr422Rows(
+            frame.data(), frame.width, frame.height, frame.stride, plan.cbFirst, plan.sampleFormat,
+            conversionBuffer, presentationSize, maxWorkerThreads, plan.rgbMask);
     default:
         return {};
     }
 }
 
-NativeTileLayout nativeTileLayout(const GraphicsImagePixelFormat format)
+QRect normalizedNativeTileRect(const GraphicsImage& source, const QRect rect)
 {
-    // Direct-only QImage formats keep the full frame and never use native tiles.
-    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
-    if (info.directQImageView || info.componentBits == 0U)
-    {
-        return {};
-    }
-    return {info.componentBits,
-            info.componentCount,
-            info.family == GraphicsImagePixelFamily::Bayer
-                || info.family == GraphicsImagePixelFamily::BiColor,
-            info.family == GraphicsImagePixelFamily::YCbCr422};
+    return normalizedNativeTileRect(source, ImageDisplayPlan::resolve(source, {}), rect);
 }
 
-}
-
-namespace
+QRect normalizedNativeTileRect(const GraphicsImage& source, const Plan& plan, QRect rect)
 {
-
-[[nodiscard]] int greatestCommonDivisor(int left, int right) noexcept
-{
-    while (right != 0)
-    {
-        const int remainder = left % right;
-        left = right;
-        right = remainder;
-    }
-    return std::max(left, 1);
-}
-
-[[nodiscard]] int leastCommonMultiple(const int left, const int right) noexcept
-{
-    return left / greatestCommonDivisor(left, right) * right;
-}
-
-[[nodiscard]] int tilePixelAlignment(
-    const GraphicsImage& source,
-    const NativeTileLayout& layout) noexcept
-{
-    if (layout.ycbcr422)
-    {
-        return 2;
-    }
-
-    const bool wordAligned = usesWordAlignedComponents(
-        source, layout.componentBits, layout.componentCount);
-    if (wordAligned)
-    {
-        return layout.phaseSensitive ? 2 : 1;
-    }
-
-    const int bitsPerPixel = layout.componentBits * layout.componentCount;
-    const int byteAlignment = 8 / greatestCommonDivisor(bitsPerPixel, 8);
-    return layout.phaseSensitive ? leastCommonMultiple(byteAlignment, 2) : byteAlignment;
-}
-
-}
-
-namespace NativeImageConversion
-{
-
-QRect normalizedNativeTileRect(const GraphicsImage& source, QRect rect)
-{
-    const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
+    const auto& layout = plan.tile;
     if (layout.componentBits <= 0 || layout.componentCount <= 0)
-    {
         return {};
-    }
 
     rect = rect.intersected(QRect(0, 0, source.width, source.height));
     if (!rect.isValid())
@@ -1455,7 +1339,7 @@ QRect normalizedNativeTileRect(const GraphicsImage& source, QRect rect)
         return {};
     }
 
-    const int xAlignment = tilePixelAlignment(source, layout);
+    const int xAlignment = plan.tileAlignment;
     int left = rect.left() / xAlignment * xAlignment;
     int right = ((rect.right() + 1 + xAlignment - 1) / xAlignment) * xAlignment;
     right = std::min(right, source.width);
@@ -1481,12 +1365,13 @@ namespace
 
 [[nodiscard]] QImage convertYcbcrTile(
     const GraphicsImage& source,
+    const Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
     const int maxWorkerThreads,
     const quint8 rgbMask = kRgbChannelMask)
 {
-    const QRect rect = normalizedNativeTileRect(source, sourceRect);
+    const QRect rect = normalizedNativeTileRect(source, plan, sourceRect);
     if (!rect.isValid() || !hasReadableRows(source))
     {
         return {};
@@ -1506,7 +1391,8 @@ namespace
         rect.width(),
         rect.height(),
         source.stride,
-        graphicsImagePixelFormatInfo(source.pixelFormat).cbFirst,
+        plan.cbFirst,
+        plan.sampleFormat,
         conversionBuffer,
         presentationSize,
         maxWorkerThreads,
@@ -1520,18 +1406,17 @@ namespace NativeImageConversion
 
 std::optional<GraphicsImage> copyNativeTileSource(
     const GraphicsImage& source,
+    const Plan& plan,
     const QRect& sourceRect)
 {
-    const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
-    const QRect rect = normalizedNativeTileRect(source, sourceRect);
+    const auto& layout = plan.tile;
+    const QRect rect = normalizedNativeTileRect(source, plan, sourceRect);
     if (!rect.isValid() || !hasReadableRows(source))
     {
         return std::nullopt;
     }
 
-    const bool wordAligned = usesWordAlignedComponents(
-        source, layout.componentBits, layout.componentCount);
-    const int bitsPerPixel = wordAligned
+    const int bitsPerPixel = layout.wordAligned
         ? layout.componentCount * 16
         : layout.componentBits * layout.componentCount;
     const std::size_t width = static_cast<std::size_t>(rect.width());
@@ -1597,32 +1482,89 @@ std::optional<GraphicsImage> copyNativeTileSource(
  */
 QImage convertBayerTile(
     const GraphicsImage& source,
+    const Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
     const int maxWorkerThreads,
     const quint8 rgbMask)
 {
-    const std::optional<BayerPattern> pattern = bayerPatternFor(source.pixelFormat);
-    const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
-    const QRect rect = normalizedNativeTileRect(source, sourceRect);
-    if (!pattern.has_value() || !rect.isValid())
+    const QRect rect = normalizedNativeTileRect(source, plan, sourceRect);
+    if (plan.decoder != Decoder::Bayer || !rect.isValid())
     {
         return {};
     }
-    const QRect expanded = normalizedNativeTileRect(source, rect.adjusted(-2, -2, 2, 2));
-    const std::optional<GraphicsImage> cropped = copyNativeTileSource(source, expanded);
+    const QRect expanded = normalizedNativeTileRect(source, plan, rect.adjusted(-2, -2, 2, 2));
+    const std::optional<GraphicsImage> cropped = copyNativeTileSource(source, plan, expanded);
     if (!cropped.has_value())
     {
         return {};
     }
     return convertBayerImage(
         *cropped,
-        *pattern,
-        layout.componentBits,
+        plan.bayerPattern,
+        plan.componentBits,
+        plan.sampleFormat,
         presentationSize.isValid() ? presentationSize : rect.size(),
         maxWorkerThreads,
         rgbMask,
         rect.translated(-expanded.topLeft()));
+}
+
+namespace
+{
+QImage convertTile(
+    const GraphicsImage& source,
+    const Plan& plan,
+    const QRect& sourceRect,
+    const QSize& presentationSize,
+    const ImageColorView& colorView,
+    const quint8 monoSourceBits,
+    const int maxWorkerThreads)
+{
+    QImage image;
+    switch (plan.decoder)
+    {
+    case Decoder::YCbCr422:
+        image = convertYcbcrTile(source, plan, sourceRect, presentationSize, maxWorkerThreads, plan.rgbMask);
+        break;
+    case Decoder::Bayer:
+        image = convertBayerTile(source, plan, sourceRect, presentationSize, maxWorkerThreads, plan.rgbMask);
+        break;
+    default:
+    {
+        const auto cropped = copyNativeTileSource(source, plan, sourceRect);
+        if (!cropped)
+            return {};
+
+        ImageColorView window = colorView;
+        if (plan.decoder == Decoder::WideScalar && window.scalarAutoRange)
+        {
+            const auto bounds = graphicsImageScalarRange(source);
+            window.scalarAutoRange = false;
+            window.scalarMinimum = bounds.first;
+            window.scalarMaximum = bounds.second;
+        }
+        const Plan decodePlan = ImageDisplayPlan::forNativeDecode(
+            plan, *cropped, presentationSize, plan.rgbMask);
+        QImage conversionBuffer;
+        image = convertGraphicsImageToQImage(
+            *cropped, decodePlan, conversionBuffer, presentationSize, maxWorkerThreads, window);
+        break;
+    }
+    }
+    if (image.isNull() || plan.stage == ImageDisplayPlan::Stage::RgbMask)
+        return image; // The tile decoder already applied its RGB write mask.
+
+    ImageDisplayTransform transform;
+    if (monoSourceBits == plan.monoSourceBits)
+        transform.setSourceImage(image, plan);
+    else
+    {
+        transform.setSourceImage(image, monoSourceBits);
+        transform.setView(colorView);
+    }
+    return transform.displayImage();
+}
 }
 
 QImage convertNativeTile(
@@ -1633,56 +1575,21 @@ QImage convertNativeTile(
     const quint8 monoSourceBits,
     const int maxWorkerThreads)
 {
-    const quint8 mask = rgbWriteMask(colorView);
-    const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
-    QImage image;
-    if (layout.ycbcr422)
-    {
-        image = convertYcbcrTile(
-            source, sourceRect, presentationSize, maxWorkerThreads, mask);
-    }
-    else if (bayerPatternFor(source.pixelFormat).has_value())
-    {
-        image = convertBayerTile(source, sourceRect, presentationSize, maxWorkerThreads, mask);
-    }
-    else
-    {
-        const std::optional<GraphicsImage> cropped = copyNativeTileSource(source, sourceRect);
-        if (!cropped.has_value())
-        {
-            return {};
-        }
-        QImage conversionBuffer;
-        image = convertGraphicsImageToQImage(
-            *cropped, conversionBuffer, presentationSize, maxWorkerThreads, mask,
-            [&]() {
-                ImageColorView window=colorView;
-                if(graphicsImageHasWideScalar(source.pixelFormat) && window.scalarAutoRange) {
-                    const auto bounds=graphicsImageScalarRange(source);
-                    window.scalarAutoRange=false; window.scalarMinimum=bounds.first; window.scalarMaximum=bounds.second;
-                }
-                return window;
-            }());
-    }
-    if (image.isNull())
-    {
-        return {};
-    }
+    const Plan plan = ImageDisplayPlan::resolve(source, colorView, presentationSize);
+    return convertTile(source, plan, sourceRect, presentationSize, colorView,
+                       monoSourceBits, maxWorkerThreads);
+}
 
-    // A dropped RGB channel is already zero at the conversion store. Skip the
-    // second ARGB/QColor pass that would otherwise run for every tile.
-    const bool bakedRgbMask = mask != kRgbChannelMask
-        && (image.format() == QImage::Format_RGB888
-            || image.format() == QImage::Format_RGBA8888);
-    if (bakedRgbMask)
-    {
-        return image;
-    }
-
-    ImageDisplayTransform transform;
-    transform.setSourceImage(image, monoSourceBits);
-    transform.setView(colorView);
-    return transform.displayImage();
+QImage convertNativeTile(
+    const GraphicsImage& source,
+    const Plan& plan,
+    const QRect& sourceRect,
+    const QSize& presentationSize,
+    const ImageColorView& colorView,
+    const int maxWorkerThreads)
+{
+    return convertTile(source, plan, sourceRect, presentationSize, colorView,
+                       plan.monoSourceBits, maxWorkerThreads);
 }
 
 QString graphicsImageFormatName(const GraphicsImagePixelFormat format)

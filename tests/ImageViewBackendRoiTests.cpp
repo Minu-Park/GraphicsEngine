@@ -859,6 +859,7 @@ private slots:
         owner.reset();
         NativeTileScheduler::Request request;
         request.source = std::move(source);
+        request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         request.sourceRect = QRect(10, 20, 2, 2);
         request.presentationSize = QSize(128, 128);
         request.capturePixelValues = true;
@@ -1243,6 +1244,7 @@ private slots:
             }, []() {}, []() {});
         NativeTileScheduler::Request request;
         request.source = source;
+        request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         const QRect roi(1, 1, 3, 3);
         request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, roi);
         request.presentationSize = request.sourceRect.size();
@@ -1258,6 +1260,7 @@ private slots:
         QCOMPARE(raster, reference.copy(request.sourceRect));
         QVERIFY(labels(QPoint(-1, 1)).isEmpty());
         request.source = makeBayerImage(7, 5); // A separately owned revision, with zero codes.
+        request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         ++request.sourceSerial;
         scheduler.request(request, request.sourceRect, false);
         QCOMPARE(labels(QPoint(1, 1)), expected(QPoint(1, 1)));
@@ -3132,11 +3135,13 @@ private slots:
         QVERIFY(entered.tryAcquire(1, 5000));
         NativeTileScheduler::Request request;
         request.source = makeBayerImage(8, 8);
+        request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         if (range) {
             auto frame = std::make_shared<RangeFrame>();
             frame->width = 8; frame->height = 8;
             frame->zValues = makeSpan<float>(std::vector<float>(64, 10));
             request.rangeSource = frame;
+            request.plan = ImageDisplayPlan::resolveRange(request.colorView);
             request.rangeOptions.scalarRangeMode = ScalarRangeMode::FirstFrame;
         }
         request.sourceRect = QRect(0, 0, 8, 8);
@@ -3242,6 +3247,7 @@ private slots:
         {
             NativeTileScheduler::Request request;
             request.source = source;
+            request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
             request.sourceRect = rect;
             request.presentationSize = rect.size();
             request.sourceSerial = 1U;
@@ -3301,6 +3307,7 @@ private slots:
         {
             NativeTileScheduler::Request request;
             request.source = source;
+            request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
             request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, rect);
             request.presentationSize = request.sourceRect.size();
             request.sourceSerial = 1U;

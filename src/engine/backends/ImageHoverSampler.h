@@ -10,7 +10,7 @@
  */
 
 #include "engine/GraphicsImage.h"
-#include "engine/GraphicsSceneTypes.h"
+#include "engine/backends/ImageDisplayPlan.h"
 
 #include <QPoint>
 #include <QString>
@@ -24,6 +24,8 @@ namespace ImageHoverSampler
  * @details Bayer values are Raw R/G/B CFA codes in the original stored bit depth.
  */
 [[nodiscard]] QString nativePixelValueText(const GraphicsImage& image, const QPoint& pixel);
+[[nodiscard]] QString nativePixelValueText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
+                                          const QPoint& pixel);
 /** @brief Formats a valid range field in the selected unit, or an em dash for missing data. */
 [[nodiscard]] QString rangePixelValueText(const RangeFrame* frame, RangeFrameChannel channel,
                                          GraphicsLengthDisplayUnit unit, const QPoint& pixel);
@@ -34,6 +36,8 @@ namespace ImageHoverSampler
  * @return Empty text for an invalid image or a pixel outside it.
  */
 [[nodiscard]] QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel);
+[[nodiscard]] QString nativeHoverText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
+                                          const QPoint& pixel);
 
 /**
  * @brief Formats the readout of one RangeFrame sample.

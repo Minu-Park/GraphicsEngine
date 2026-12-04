@@ -237,14 +237,9 @@ inline void writeYcbcrPixel(
     return redRow ? BayerChannel::Red : BayerChannel::Blue;
 }
 
-[[nodiscard]] inline std::optional<BayerPattern> bayerPatternFor(const GraphicsImagePixelFormat format) noexcept
+[[nodiscard]] inline std::optional<BayerPattern> bayerPatternFor(const GraphicsImageCfaPattern cfa) noexcept
 {
-    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
-    if (info.family != GraphicsImagePixelFamily::Bayer)
-    {
-        return std::nullopt;
-    }
-    switch (info.cfa)
+    switch (cfa)
     {
     case GraphicsImageCfaPattern::GR: return BayerPattern::GR;
     case GraphicsImageCfaPattern::RG: return BayerPattern::RG;
@@ -254,14 +249,9 @@ inline void writeYcbcrPixel(
     }
 }
 
-[[nodiscard]] inline std::optional<BiColorPattern> biColorPatternFor(const GraphicsImagePixelFormat format) noexcept
+[[nodiscard]] inline std::optional<BiColorPattern> biColorPatternFor(const GraphicsImageCfaPattern cfa) noexcept
 {
-    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
-    if (info.family != GraphicsImagePixelFamily::BiColor)
-    {
-        return std::nullopt;
-    }
-    switch (info.cfa)
+    switch (cfa)
     {
     case GraphicsImageCfaPattern::RGBG: return BiColorPattern::RGBG;
     case GraphicsImageCfaPattern::GRGB: return BiColorPattern::GRGB;

@@ -185,7 +185,6 @@ private:
     [[nodiscard]] QString nativeHoverText(const QPoint& pixel) const;
     [[nodiscard]] QString rangeChannelName() const;
     [[nodiscard]] QImage fullResolutionSourceImage() const;
-    void normalizeNativeColorView(quint8 monoSourceBits);
     [[nodiscard]] ImageRenderingPolicy::Path selectNativeRenderingPath();
     void updateNativeRenderingPath(bool viewportSettled);
     /** Installs the native per-pixel hover provider once for the current source. */
@@ -217,6 +216,7 @@ private:
     ImageDisplayTransform m_viewTransform;
     QImage m_nativeConversionBuffer;
     std::optional<GraphicsImage> m_nativeSourceImage;
+    ImageDisplayPlan::Plan m_sourcePlan;
     mutable QImage m_nativeFullResolutionBuffer;
     QSize m_displayLogicalSize;
     std::optional<RangeImageDisplayOptions> m_resolvedRangeOptions;

@@ -1,0 +1,446 @@
+#include "engine/GraphicsFrameBuilder.h"
+#include "engine/backends/ImageDisplayTransform.h"
+#include "engine/backends/NativeImageConversion.h"
+
+#include <QBuffer>
+#include <QCryptographicHash>
+#include <QtTest/QtTest>
+
+#include <algorithm>
+#include <cstring>
+#include <iterator>
+
+namespace
+{
+using Format = GraphicsImagePixelFormat;
+using namespace NativeImageConversion;
+using namespace ImageDisplayPlan;
+
+// Captured against GraphicsEngine 99c110a1 before the display-plan refactor.
+// Each hash covers the source decode, a 1:1 tile and a sampled red-only tile,
+// including QImage formats and dimensions but excluding row padding.
+constexpr const char* kNativeRasterHashes[] = {
+    "2734ed064043f7385dd5ca8c353615da2e4f17e23415bbf82184a2acde8e0b05", // Unknown
+    "3f62e975973a7031e7dd9cafcb08c9eeccc311d5a977fb126eedfbf521c04369", // Mono 8
+    "cae11b8b1c23eb8f360d9e075abc2c75adaa4f6c66671511fde1a50376a7e596", // Mono 10 Packed
+    "1cb64297ca8e765c64a12820d6c549744bd57379c6eb71dab8386f7ab83cd130", // Mono 12 Packed
+    "3a10279ff8785490bb379f7bedd51936ecd93b7bc130e87471e950f096feadbf", // Mono 14 Packed
+    "de3d9b7acd105fb74e35f05bfe4693b4f6e736362647410ef585728aa941190a", // Mono 16
+    "dc667673b890de413df6569d6b173ad59a856574dcabb1cdb3d482993be00bee", // Mono 32
+    "76986cf2f78bbb7d7fb9c2e82fa477de12d94ecea5b93e6d90559decdfd1e96e", // Binary
+    "406fa0f1a624237e5da473b3bcd72d6562a2455bb59da89015036d84b3562f72", // RGB 24
+    "4de758b20df534300f40b97215633e7472fccf1a43dbb4e96d94e646049f4598", // BGR 24
+    "5252dbff7c004044c747f8a09b31787c0a5b78454e069cbd70475558a6d98741", // YCbCr 422 8
+    "de633a06d2e6695d485854cdcc6fded3978d209da3fdf82270f956b409791df0", // YCbCr 422 CbYCrY 8
+    "b95b1863cea97fc717c0138699b6c03359e04ce59267d9e1810a0e88b7d74a93", // RGBA 32
+    "40a4ed22e55c2014404edec629bfdbb5c5284dab8d5fc80d277cea4459e6019b", // RGB 30
+    "834c8b970a5fd8b221c1a3f36084741635be8694d3dad91fb496c61582f26ce0", // RGB 48
+    "02827e5d35ade12b73dde6da5f83a2d9ae6bbc68ed7214dc49306666d691893c", // BGR 48
+    "40a4ed22e55c2014404edec629bfdbb5c5284dab8d5fc80d277cea4459e6019b", // RGB 10 Packed
+    "5704a7e9aa9db962f5025f771dbd6541bca96e7dcd3d777844bbf7db9686d7f4", // RGB 12 Packed
+    "88bcadcabf64ae6facb4d451db7e074146947cf405205f46c8c3c94e6f20ba29", // RGB 14 Packed
+    "57982848621d5f68fd5ab298a9c1ac2eee434a8d517fbb2be8331efc94163d14", // BGR 10 Packed
+    "cb7027077bde951f45d9589111d83a59f38de6b1d406b6eb2c1570ceb72c3c1e", // BGR 12 Packed
+    "1c0287bde977af2f3540716e1d5494808a1dbb56a8841873a29fe3c2fdc51971", // BGR 14 Packed
+    "6eac90770f8981a1c0f7cd5bc9c1350c56058d259db209e02525932ec324d137", // RGBA 10 Packed
+    "032576053bdbd59cc1374a271565141f854a917644208516c4f567216256a81d", // RGBA 12 Packed
+    "21fdb2e5340b6201e1afd9b656ced8a935d457999e412263a0b86ccb6455009f", // RGBA 14 Packed
+    "b985f2ab88003003f118df956dc3e122865e2d270b025302c1e6b69e0e8e2030", // RGBA 64
+    "73b6952b2f94d2b2aa53a56d896c01a94e54a117a1418dc777f869425c8cb76a", // BGRA 32
+    "15202a895383665c8726a066aca2dc33587aa938ee02fb6cd80d637ba3a44d8b", // BGRA 10 Packed
+    "bad1f88c3885773d53261ce8fb4182f20f3cf84631af809e827580bcb87a6df4", // BGRA 12 Packed
+    "e75d0855faa3993fba12ddbd9ed42fb86d5d35095b10d379edb39b83c3968e4a", // BGRA 14 Packed
+    "517c621b87cb45f7b64d5e9c185f6f1a9abdfd0d80bfb01ed632cf973e4f2159", // BGRA 64
+    "8e96b4e406551911a2987eea7ab782c9052999fa50dcfe2920bf9a459ef37fb7", // RGBX 32
+    "1a11c99d48d88ae5bd9e84768cd10848aa062865b5c2c5852aa10b334466994d", // RGBX 10 Packed
+    "512d70aa8d2c511c36823e3bd1814cda8c58e3b3a0e00ed28ce34bb814d27758", // RGBX 12 Packed
+    "e71fb2aaa7932f1252809951a9e5f67a580dd057727422624b359cc33035b4aa", // RGBX 14 Packed
+    "2efc982ce64a6caa6701bf76b230c443c71e66dc06ed1e112ef64ca83b0e081a", // RGBX 64
+    "17df488e8544dc4e0aed4b9ff2a7d0006f28bd877be47d04fa85eeb3b90f64b4", // Bayer GR 8
+    "4fa356b0df027c886d85a57ba5a137b92c9a6e9e1875e9676707ba5b4f95ee19", // Bayer GR 10
+    "fffdacf48009c53cea96ac8b6980fdb8707b9c3fdadc463fb201c57dc6ebd2a4", // Bayer GR 12
+    "71127547f3bf077c89bfb630ff2864cea37cfee9ab812beb1e8fec2c96807bd3", // Bayer GR 14
+    "90dc0fa5e095eba564ae4d5e2604d98c4263700b5b591ff2749805e501591bf3", // Bayer GR 16
+    "1d95f969e038ea2a0c943ac2f1bc9e12ee41b053a34dc0807b490fd4ba63455d", // Bayer RG 8
+    "0bd5bed76ce3e6148213aead40f0abe9200568ce32e3ee058018730123a1afe4", // Bayer RG 10
+    "e705539be01ec0614d16757b8550de33faae3ea5374e7e9707f9cebf5d0c2d7e", // Bayer RG 12
+    "04369126c276e705edd1936db249cfb520d07adc1ebdfd88619e571792636e43", // Bayer RG 14
+    "9170bbaabb0237d2cba634559a84ab5f257d5ad456a8cd515146a91757b37e5b", // Bayer RG 16
+    "e27436a83bbe8bb3e748520d27153fbc1ba5ecd5c4bb01cdb6e1b6eb14c04cd7", // Bayer GB 8
+    "ee83faaa7a5b75170bb24769ef420191e52a5e9deeb647fc7f24b76ff4f337a6", // Bayer GB 10
+    "ac8d87644e45eddb428310771af2312ff67b4c771d01e1916df62c7e165945c2", // Bayer GB 12
+    "67ce94f0c4ccadc158c341ee75debadeda84435481cd58ad018d05e03a27803d", // Bayer GB 14
+    "e171fe4630359e547ae0170cafcf1bfd0b80ff54c3b2803a4ced0eadf7bfb01f", // Bayer GB 16
+    "0cae2f7b9988ecdf70364f7c623cfebfc82340a98adf3a617c8cacc05cb5067e", // Bayer BG 8
+    "bcf053a25218fdb8ec3b03f548f858711c292950d791bd09d0fcd914f18aa5a5", // Bayer BG 10
+    "72fed6c35505dac92a0d5fcc4d06492a62f1438bb6bff269f1cb56ab7312427b", // Bayer BG 12
+    "bad93adcc20826e005ffc4fc28250f2ff630a1dd2729e571173c8d777b444ce8", // Bayer BG 14
+    "2b79b59b2ac85509598c20a86c06f7cfead2df7408c5d24fea90ae505b70d5e8", // Bayer BG 16
+    "140d1a0c936d7b4444796eb3ab48be3e1bcdf6317410363f60d986bbc62c0dac", // BiColor RGBG 8
+    "3b9138c9c7425bbe83377ce8a97789d0ff3b4c64101ca1c556edd4e211941454", // BiColor RGBG 10
+    "48bbfdee5d9c2c4b82aacb7756552e9348b5a09a7959dc8b0d59171239d60820", // BiColor RGBG 12
+    "3df601a0d94aa515f6ca51b2eddc37a0fc290e959078b6cddd242132768f1898", // BiColor GRGB 8
+    "f0c86ea9212f63ee0268509286718cc3d808d3b18e025b44e1ed8a661da1609a", // BiColor GRGB 10
+    "62f208ea9b63cad6c8c0a7ded5a5d4c21b1c9789465326f2bedf8a03ec1648d1", // BiColor GRGB 12
+    "dfc547a1d7b42aa30f4c3365b260099be1bc5967174c473f7a94f4a79a314925", // BiColor BGRG 8
+    "f8638e1577efa55013cbc24cff847fc769984c0fb14155c260f39e6bd64c72bd", // BiColor BGRG 10
+    "ea905272ff2ac7e701ac72eada16bc079fc5f815635197cdc5830030a4e11921", // BiColor BGRG 12
+    "8c345cafa731899ea18bee6891c9487cce73cbdb90c8c3aab907bb23a8fc1067", // BiColor GBGR 8
+    "3274654bcd27fb28e1ea5de5925ccd8dc878a05479e9c6b6859e090d939f8d62", // BiColor GBGR 10
+    "5fb25c5700e2f7d08a0db6c5e70f5385894ff55b252c3c3dba8394fa3867ba77", // BiColor GBGR 12
+    "2734ed064043f7385dd5ca8c353615da2e4f17e23415bbf82184a2acde8e0b05", // Raw
+    "984f7b5601a986050f69e4ce98e3059c4a7a071b3848fad53966484d34d3347a", // JPEG
+    "bb4829fa607462dbaff61a25c7ae57ca3eb0e1026a1f06b087be77c49d069c84", // Mono 32 Signed
+    "3694a05a0a1ba2138867606cbc312a7be3949bf20ce70751402755a14cb6b160", // Mono 32 Float
+};
+static_assert(std::size(kNativeRasterHashes) == GraphicsImagePixelFormatTable::kFormatCount);
+
+using D = Decoder;
+using H = Hover;
+struct NativeExpectation
+{
+    Decoder decoder;
+    QImage::Format sample;
+    Hover hover;
+    int alignment;
+    quint8 monoBits = 0;
+    const ImageRenderingPolicy::Profile* profile = nullptr;
+};
+
+constexpr NativeExpectation kNativePlans[] = {
+    {D::None, QImage::Format_Invalid, H::None, 1}, // Unknown
+    {D::SourceView, QImage::Format_Grayscale8, H::Scalar, 1, 8}, // Mono 8
+    {D::PackedMono, QImage::Format_Grayscale16, H::ConvertedSample, 4, 10}, // Mono 10 Packed
+    {D::PackedMono, QImage::Format_Grayscale16, H::ConvertedSample, 2, 12}, // Mono 12 Packed
+    {D::PackedMono, QImage::Format_Grayscale16, H::ConvertedSample, 4, 14}, // Mono 14 Packed
+    {D::SourceView, QImage::Format_Grayscale16, H::Scalar, 1, 16}, // Mono 16
+    {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32
+    {D::Binary, QImage::Format_Grayscale8, H::ConvertedSample, 8, 8}, // Binary
+    {D::SourceView, QImage::Format_RGB888, H::PackedRgb8, 1}, // RGB 24
+    {D::SourceView, QImage::Format_BGR888, H::PackedRgb8, 1}, // BGR 24
+    {D::YCbCr422, QImage::Format_RGBA8888, H::YCbCr, 2}, // YCbCr 422 8
+    {D::YCbCr422, QImage::Format_RGBA8888, H::YCbCr, 2}, // YCbCr 422 CbYCrY 8
+    {D::Rgba32View, QImage::Format_RGBA8888, H::PackedRgb8, 1}, // RGBA 32
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 30
+    {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGB 48
+    {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // BGR 48
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 10 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // RGB 12 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 14 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // BGR 10 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // BGR 12 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // BGR 14 Packed
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 10 Packed
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 12 Packed
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 14 Packed
+    {D::InterleavedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 64
+    {D::InterleavedRgb, QImage::Format_RGBA8888, H::PackedRgb8, 1}, // BGRA 32
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 10 Packed
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 12 Packed
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 14 Packed
+    {D::InterleavedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 64
+    {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 32
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 10 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 12 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 14 Packed
+    {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 64
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2, 0, &ImageRenderingPolicy::kBayer8}, // Bayer GR 8
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer GR 10
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer GR 12
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer GR 14
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer GR 16
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2, 0, &ImageRenderingPolicy::kBayer8}, // Bayer RG 8
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer RG 10
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer RG 12
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer RG 14
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer RG 16
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2, 0, &ImageRenderingPolicy::kBayer8}, // Bayer GB 8
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer GB 10
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer GB 12
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer GB 14
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer GB 16
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2, 0, &ImageRenderingPolicy::kBayer8}, // Bayer BG 8
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer BG 10
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer BG 12
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer BG 14
+    {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer BG 16
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 8
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor RGBG 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 12
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 8
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor GRGB 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 12
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 8
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor BGRG 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 12
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 8
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor GBGR 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 12
+    {D::None, QImage::Format_Invalid, H::None, 1}, // Raw
+    {D::Jpeg, QImage::Format_Invalid, H::None, 1}, // JPEG
+    {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Signed
+    {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Float
+};
+static_assert(std::size(kNativePlans) == GraphicsImagePixelFormatTable::kFormatCount);
+
+void addNativeRows()
+{
+    QTest::addColumn<int>("formatCode");
+    for (const auto& info : GraphicsImagePixelFormatTable::kFormats)
+        QTest::newRow(info.name) << static_cast<int>(info.format);
+}
+
+GraphicsImage makeSource(const Format format, const int rowPadding = 0)
+{
+    GraphicsImage source;
+    source.width = 16;
+    source.height = 10;
+    source.pixelFormat = format;
+    GraphicsFrameBuilder builder;
+    if (format == Format::Jpeg)
+    {
+        source.stride = source.width;
+        // A flat gray scan exercises JPEG decode without IDCT rounding differences.
+        QImage input(source.width, source.height, QImage::Format_Grayscale8);
+        input.fill(128);
+        QByteArray bytes;
+        QBuffer device(&bytes);
+        if (!device.open(QIODevice::WriteOnly) || !input.save(&device, "JPEG"))
+            return {};
+        auto region = builder.reserve<std::uint8_t>(bytes.size()).value();
+        std::memcpy(region.data(), bytes.constData(), bytes.size());
+        source.pixels = builder.seal(std::move(region));
+        return source;
+    }
+    const auto& info = graphicsImagePixelFormatInfo(format);
+    source.stride = source.width * std::max(8, info.packedBitsPerPixel()) / 8 + rowPadding;
+    if (format == Format::Binary)
+        source.stride = source.width / 8 + rowPadding;
+    auto region = builder.reserve<std::uint8_t>(
+        source.stride * source.height, alignof(std::uint32_t)).value();
+    for (int y = 0; y < source.height; ++y)
+    {
+        auto* row = region.data() + y * source.stride;
+        for (int x = 0; x < source.stride; ++x)
+            row[x] = static_cast<std::uint8_t>(x * 71 + y * 29 + x * y * 11 + 17);
+        if (format == Format::Mono32Float)
+        {
+            for (int x = 0; x < source.width; ++x)
+            {
+                const float value = static_cast<float>(x * x - 13 * y) * 0.5F;
+                std::memcpy(row + x * sizeof(value), &value, sizeof(value));
+            }
+        }
+    }
+    source.pixels = builder.seal(std::move(region));
+    return source;
+}
+
+void addRaster(QCryptographicHash& hash, const QImage& image)
+{
+    hash.addData(QByteArray::number(image.format()) + ','
+                 + QByteArray::number(image.width()) + ',' + QByteArray::number(image.height()) + ':');
+    const qsizetype rowBytes = (static_cast<qsizetype>(image.width()) * image.depth() + 7) / 8;
+    for (int y = 0; y < image.height(); ++y)
+        hash.addData(QByteArrayView(reinterpret_cast<const char*>(image.constScanLine(y)), rowBytes));
+}
+}
+
+class ImageDisplayPlanTests final : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void nativeRasterIdentity_data() { addNativeRows(); }
+
+    void nativeRasterIdentity()
+    {
+        QFETCH(int, formatCode);
+        const auto format = static_cast<Format>(formatCode);
+        const auto source = makeSource(format);
+        const Plan plan = resolve(source, {});
+        QImage buffer;
+        const auto full = convertGraphicsImageToQImage(source, plan, buffer, {}, 1);
+        QCOMPARE(full.isNull(), format == Format::Unknown || format == Format::Raw);
+        const QRect tileRect = normalizedNativeTileRect(source, plan, QRect(3, 3, 7, 5));
+        const auto& info = graphicsImagePixelFormatInfo(format);
+        QCOMPARE(tileRect.isValid(), info.componentBits != 0 && !info.directQImageView);
+        const ImageColorView redOnly{ColorLayerModel::RGB, 1U};
+        const auto tile = convertNativeTile(source, plan, tileRect, tileRect.size(), {}, 1);
+        const auto sampled = convertNativeTile(
+            source, resolve(source, redOnly), tileRect, QSize(3, 2), redOnly, 1);
+        QCOMPARE(tile.isNull(), !tileRect.isValid());
+        QCOMPARE(sampled.isNull(), !tileRect.isValid());
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        addRaster(hash, full);
+        addRaster(hash, tile);
+        addRaster(hash, sampled);
+        QCOMPARE(hash.result().toHex(), QByteArray(kNativeRasterHashes[formatCode]));
+    }
+
+    void nativePlan_data() { addNativeRows(); }
+
+    void nativePlan()
+    {
+        QFETCH(int, formatCode);
+        const auto format = static_cast<Format>(formatCode);
+        const auto source = makeSource(format);
+        const auto& expected = kNativePlans[formatCode];
+        const auto& info = graphicsImagePixelFormatInfo(format);
+        const Plan plan = resolve(source, {});
+
+        QCOMPARE(plan.decoder, expected.decoder);
+        QCOMPARE(plan.sampleFormat, expected.sample);
+        const bool monoWindow = expected.sample == QImage::Format_Grayscale16;
+        QCOMPARE(plan.stage, monoWindow ? Stage::MonoWindow : Stage::None);
+        QCOMPARE(plan.displayFormat, monoWindow ? QImage::Format_Grayscale8 : expected.sample);
+        QCOMPARE(plan.monoSourceBits, expected.monoBits);
+        QCOMPARE(plan.hover, expected.hover);
+        QCOMPARE(plan.profile, expected.profile);
+        const bool sourceView = expected.decoder == Decoder::SourceView;
+        const bool tileSupported = !sourceView && expected.decoder != Decoder::None
+            && expected.decoder != Decoder::Jpeg;
+        QCOMPARE(plan.directView, sourceView || expected.decoder == Decoder::Rgba32View);
+        QCOMPARE(plan.tile.componentBits, tileSupported ? int(info.componentBits) : 0);
+        QCOMPARE(plan.tile.componentCount, tileSupported ? int(info.componentCount) : 0);
+        QCOMPARE(plan.tile.phaseSensitive, expected.decoder == Decoder::Bayer || expected.decoder == Decoder::BiColor);
+        QCOMPARE(plan.tile.ycbcr422, expected.decoder == Decoder::YCbCr422);
+        QCOMPARE(plan.tileAlignment, expected.alignment);
+        QVERIFY(!plan.tile.wordAligned);
+    }
+
+    void rgba32AndRgbMasks()
+    {
+        const auto source = makeSource(Format::RGBA32);
+        QCOMPARE(resolve(source, {}).decoder, Decoder::Rgba32View);
+        QVERIFY(resolve(source, {}).directView);
+        const Plan sampled = resolve(source, {}, QSize(8, 5));
+        QCOMPARE(sampled.decoder, Decoder::InterleavedRgb);
+        QVERIFY(!sampled.directView);
+        const ImageColorView redOnly{ColorLayerModel::RGB, 1U};
+        const Plan masked = resolve(source, redOnly);
+        QCOMPARE(masked.decoder, Decoder::InterleavedRgb);
+        QCOMPARE(masked.stage, Stage::RgbMask);
+        QCOMPARE(masked.displayFormat, QImage::Format_RGBA8888);
+        QVERIFY(!masked.directView);
+
+        const Plan unalignedStride = resolve(makeSource(Format::RGBA32, 1), {});
+        QCOMPARE(unalignedStride.decoder, Decoder::InterleavedRgb);
+        QVERIFY(!unalignedStride.directView);
+        auto unalignedData = makeSource(Format::RGBA32, 4);
+        unalignedData.pixels = unalignedData.pixels.subspan(1, unalignedData.pixels.size() - 1);
+        --unalignedData.height; // Keep the final advertised row backed by storage.
+        QVERIFY(unalignedData.isValid());
+        const Plan unaligned = resolve(unalignedData, {});
+        QCOMPARE(unaligned.decoder, Decoder::InterleavedRgb);
+        QVERIFY(!unaligned.directView);
+
+        for (const auto format : {Format::BGR24, Format::RGBX32, Format::BGR48, Format::BayerRG8,
+                                  Format::YCbCr422_8, Format::RGBA32, Format::BGRA32})
+        {
+            const auto image = makeSource(format);
+            const Plan viewPlan = resolve(image, redOnly);
+            QVERIFY(viewPlan.profile == nullptr);
+            QImage buffer;
+            const QImage sample = convertGraphicsImageToQImage(image, buffer, {}, 1);
+            QVERIFY(!sample.isNull());
+            ImageDisplayTransform transform;
+            transform.setSourceImage(sample, viewPlan);
+            const QImage displayed = transform.displayImage();
+            QCOMPARE(displayed.format(), viewPlan.displayFormat);
+            for (int y = 0; y < sample.height(); ++y)
+            {
+                for (int x = 0; x < sample.width(); ++x)
+                {
+                    const QColor pixel = sample.pixelColor(x, y);
+                    QCOMPARE(displayed.pixelColor(x, y), QColor(pixel.red(), 0, 0, pixel.alpha()));
+                }
+            }
+        }
+    }
+
+    void nativeMonoAndProfile()
+    {
+        ImageColorView window{ColorLayerModel::Mono, 0U, 12U, 8U, 4U};
+        auto packed = makeSource(Format::Mono12Packed);
+        QCOMPARE(resolve(packed, window).profile, &ImageRenderingPolicy::kMono12Packed);
+        window.monoWindowBits = 7;
+        QVERIFY(resolve(packed, window).profile == nullptr);
+        window.monoWindowBits = 8;
+        packed.declaredMonoSourceBits = 10;
+        QCOMPARE(resolve(packed, window).monoSourceBits, 10U);
+        packed = makeSource(Format::Mono12Packed, 8);
+        packed.bitAlignment = GraphicsImageBitAlignment::LeastSignificant;
+        const Plan wordMono = resolve(packed, window);
+        QVERIFY(wordMono.tile.wordAligned);
+        QCOMPARE(wordMono.tileAlignment, 1);
+        QVERIFY(wordMono.profile == nullptr);
+        auto bayer = makeSource(Format::BayerRG10, 12);
+        bayer.bitAlignment = GraphicsImageBitAlignment::MostSignificant;
+        const Plan wordBayer = resolve(bayer, {});
+        QVERIFY(wordBayer.tile.wordAligned);
+        QCOMPARE(wordBayer.tileAlignment, 2);
+        QVERIFY(wordBayer.tile.phaseSensitive);
+
+        auto mono16 = makeSource(Format::Mono16);
+        mono16.declaredMonoSourceBits = 12;
+        const Plan declared = resolve(mono16, {});
+        QCOMPARE(declared.monoSourceBits, 12U);
+        QCOMPARE(declared.declaredMonoStatusBits, 12U);
+        QCOMPARE(declared.view.monoShift, 4U);
+        QCOMPARE(declared.stage, Stage::MonoWindow);
+        mono16.declaredMonoSourceBits = 8;
+        QCOMPARE(resolve(mono16, {}).stage, Stage::None);
+
+        auto wide = makeSource(Format::Mono32);
+        wide.declaredMonoSourceBits = 24;
+        QCOMPARE(resolve(wide, {}).monoSourceBits, 8U);
+        QCOMPARE(resolve(wide, {}).declaredMonoStatusBits, 24U);
+        wide.pixelFormat = Format::Mono32Signed;
+        QCOMPARE(resolve(wide, {}).declaredMonoStatusBits, 0U);
+    }
+
+    void qimageAndRangePlans()
+    {
+        const ImageColorView redOnly{ColorLayerModel::RGB, 1U};
+        const auto gray8 = resolve(QImage(4, 2, QImage::Format_Grayscale8), 12, redOnly);
+        QCOMPARE(gray8.decoder, Decoder::QImageSource);
+        QCOMPARE(gray8.model, ColorLayerModel::Mono);
+        QCOMPARE(gray8.monoSourceBits, 8U);
+        QCOMPARE(gray8.stage, Stage::None);
+        QCOMPARE(gray8.displayFormat, QImage::Format_Grayscale8);
+        for (const quint8 bits : {10, 12, 16})
+        {
+            const auto plan = resolve(QImage(4, 2, QImage::Format_Grayscale16), bits, {});
+            QCOMPARE(plan.model, ColorLayerModel::Mono);
+            QCOMPARE(plan.stage, Stage::MonoWindow);
+            QCOMPARE(plan.displayFormat, QImage::Format_Grayscale8);
+            QCOMPARE(plan.monoSourceBits, bits);
+            QCOMPARE(plan.view.monoShift, bits - 8);
+        }
+        for (const auto format : {QImage::Format_RGB888, QImage::Format_BGR888, QImage::Format_RGBA8888,
+                                  QImage::Format_ARGB32, QImage::Format_Indexed8})
+        {
+            const QImage source(4, 2, format);
+            const auto unmasked = resolve(source, 0, {});
+            const auto masked = resolve(source, 0, redOnly);
+            QCOMPARE(unmasked.model, ColorLayerModel::RGB);
+            QCOMPARE(unmasked.stage, Stage::None);
+            QCOMPARE(unmasked.displayFormat, format);
+            QCOMPARE(masked.model, ColorLayerModel::RGB);
+            const bool layer = format == QImage::Format_ARGB32 || format == QImage::Format_Indexed8;
+            QCOMPARE(masked.stage, layer ? Stage::ColorLayer : Stage::RgbMask);
+            QCOMPARE(masked.displayFormat, layer ? QImage::Format_ARGB32 : format);
+        }
+        const Plan range = resolveRange(redOnly);
+        QCOMPARE(range.decoder, Decoder::Range);
+        QCOMPARE(range.hover, Hover::Range);
+        QCOMPARE(range.model, ColorLayerModel::RGB);
+        QCOMPARE(range.stage, Stage::RgbMask);
+        QCOMPARE(range.displayFormat, QImage::Format_RGB888);
+    }
+
+};
+
+QTEST_GUILESS_MAIN(ImageDisplayPlanTests)
+#include "ImageDisplayPlanTests.moc"

@@ -2300,7 +2300,8 @@ void GraphicsSceneFileLoaderTests::bayerFullFrameFastPathMatchesReferencePixels(
     };
     const auto referenceBayer = [](const GraphicsImage& image)
     {
-        const auto pattern = NativePixelDecoding::bayerPatternFor(image.pixelFormat);
+        const auto pattern = NativePixelDecoding::bayerPatternFor(
+            graphicsImagePixelFormatInfo(image.pixelFormat).cfa);
         Q_ASSERT(pattern.has_value());
         QImage output(image.width, image.height, QImage::Format_RGB888);
         for (int y = 0; y < image.height; ++y)

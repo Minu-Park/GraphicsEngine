@@ -63,7 +63,7 @@ bool NativeTileScheduler::covers(const Job& job, const Job& candidate, const QRe
         && job.request.rangeOptions == candidate.request.rangeOptions
         && job.request.lengthUnit == candidate.request.lengthUnit
         && ColorLayerCatalog::sameView(job.request.colorView, candidate.request.colorView)
-        && job.request.monoSourceBits == candidate.request.monoSourceBits
+        && job.request.plan.monoSourceBits == candidate.request.plan.monoSourceBits
         && job.request.capturePixelValues == candidate.request.capturePixelValues
         && job.request.sourceRect.contains(visibleRect)
         && sameScale(job.request.sourceRect, job.request.presentationSize,
@@ -166,7 +166,7 @@ void NativeTileScheduler::start(Job job)
     {
         Result result;
         const auto conversionStarted = std::chrono::steady_clock::now();
-        if (job.request.rangeSource)
+        if (job.request.plan.decoder == ImageDisplayPlan::Decoder::Range)
         {
             result.convertedRange = true;
             if (rangeState->epoch != job.request.rangeEpoch)
@@ -179,16 +179,15 @@ void NativeTileScheduler::start(Job job)
                 job.request.presentationSize, job.request.sourceSerial, cancellation.get());
             result.rangeOptions = rangeState->converter.resolvedOptions();
             ImageDisplayTransform transform;
-            transform.setSourceImage(result.image);
-            transform.setView(job.request.colorView);
+            transform.setSourceImage(result.image, job.request.plan);
             result.image = transform.displayImage();
         }
         else result.image = NativeImageConversion::convertNativeTile(
             job.request.source,
+            job.request.plan,
             job.request.sourceRect,
             job.request.presentationSize,
             job.request.colorView,
-            job.request.monoSourceBits,
             kNativeTileOpenMpThreadLimit);
         const auto conversionFinished = std::chrono::steady_clock::now();
         if (diagnostics->enabled.load(std::memory_order_acquire))
@@ -206,10 +205,10 @@ void NativeTileScheduler::start(Job job)
             values.reserve(rect.width() * rect.height());
             for (int y = rect.top(); y <= rect.bottom(); ++y)
                 for (int x = rect.left(); x <= rect.right(); ++x)
-                    values.push_back(job.request.rangeSource
+                    values.push_back(job.request.plan.hover == ImageDisplayPlan::Hover::Range
                         ? ImageHoverSampler::rangePixelValueText(job.request.rangeSource.get(),
                             job.request.rangeChannel, job.request.lengthUnit, QPoint(x, y))
-                        : ImageHoverSampler::nativePixelValueText(job.request.source, QPoint(x, y)));
+                        : ImageHoverSampler::nativePixelValueText(job.request.source, job.request.plan, QPoint(x, y)));
             result.pixelValues = [rect, values = std::move(values)](const QPoint& pixel)
             {
                 return rect.contains(pixel)

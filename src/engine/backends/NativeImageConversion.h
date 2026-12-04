@@ -5,12 +5,11 @@
  * @brief Converts native GraphicsImage payloads into displayable QImages.
  *
  * Internal to the 2D backend: full-frame decode, native tile crop and
- * conversion, and the per-format display facts the backend needs. The
- * per-format layout itself comes from GraphicsImagePixelFormatInfo.
+ * conversion driven by the resolved display plan.
  */
 
 #include "engine/GraphicsImage.h"
-#include "engine/GraphicsSceneTypes.h"
+#include "engine/backends/ImageDisplayPlan.h"
 
 #include <QImage>
 #include <QRect>
@@ -23,7 +22,7 @@
 namespace NativeImageConversion
 {
 /** RGB channel mask that keeps all three channels. */
-inline constexpr quint8 kAllRgbChannels = 0x07;
+inline constexpr quint8 kAllRgbChannels = NativePixelDecoding::kRgbChannelMask;
 
 /** @brief Checked RGB888 output row stride and byte count. */
 struct BayerOutputLayout
@@ -47,26 +46,6 @@ struct BayerOutputLayout
  * Diagnostic for retention tests; product code does not read it.
  */
 [[nodiscard]] std::size_t pooledConversionOutputFreeBytes(QImage::Format format) noexcept;
-
-/** @brief Component layout used to crop and convert native tiles. */
-struct NativeTileLayout
-{
-    int componentBits = 0;
-    int componentCount = 0;
-    /** The CFA phase must be kept, so crops start on even coordinates. */
-    bool phaseSensitive = false;
-    bool ycbcr422 = false;
-};
-
-/**
- * @brief Returns the tile layout of @p format.
- * @return An empty layout (zero bits) for formats without a native tile path:
- *         Mono8, Mono16, RGB24, BGR24, Unknown, Raw, and Jpeg.
- */
-[[nodiscard]] NativeTileLayout nativeTileLayout(GraphicsImagePixelFormat format);
-
-/** Reports whether validated RGBA32 rows meet the alignment for a read-only QImage view. */
-[[nodiscard]] bool canViewRgba32(const GraphicsImage& frame) noexcept;
 
 /**
  * @brief Returns the mono code width that selects the 16-bit Mono window.
@@ -94,16 +73,28 @@ struct NativeTileLayout
     quint8 rgbMask = kAllRgbChannels,
     const ImageColorView& scalarView = {});
 
+/** @brief Decodes a frame using a plan resolved for that output size and RGB mask. */
+[[nodiscard]] QImage convertGraphicsImageToQImage(
+    const GraphicsImage& frame,
+    const ImageDisplayPlan::Plan& plan,
+    QImage& conversionBuffer,
+    const QSize& presentationSize,
+    int maxWorkerThreads,
+    const ImageColorView& scalarView = {});
+
 /**
  * @brief Aligns a requested source rectangle to the format's tile grid.
  * @return The clipped, aligned rectangle, or an empty rectangle when the
  *         format has no tile path or the request misses the frame.
  */
 [[nodiscard]] QRect normalizedNativeTileRect(const GraphicsImage& source, QRect rect);
+[[nodiscard]] QRect normalizedNativeTileRect(
+    const GraphicsImage& source, const ImageDisplayPlan::Plan& plan, QRect rect);
 
 /** @brief Copies the rows and bytes of @p sourceRect into a standalone native image. */
 [[nodiscard]] std::optional<GraphicsImage> copyNativeTileSource(
     const GraphicsImage& source,
+    const ImageDisplayPlan::Plan& plan,
     const QRect& sourceRect);
 
 /**
@@ -114,6 +105,7 @@ struct NativeTileLayout
  */
 [[nodiscard]] QImage convertBayerTile(
     const GraphicsImage& source,
+    const ImageDisplayPlan::Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
     int maxWorkerThreads,
@@ -129,6 +121,15 @@ struct NativeTileLayout
     const QSize& presentationSize,
     const ImageColorView& colorView,
     quint8 monoSourceBits,
+    int maxWorkerThreads);
+
+/** @brief Converts and transforms a native tile using the captured source plan. */
+[[nodiscard]] QImage convertNativeTile(
+    const GraphicsImage& source,
+    const ImageDisplayPlan::Plan& plan,
+    const QRect& sourceRect,
+    const QSize& presentationSize,
+    const ImageColorView& colorView,
     int maxWorkerThreads);
 
 /** @brief Returns the display name of @p format, for example "Mono 12 Packed". */
