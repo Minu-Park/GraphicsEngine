@@ -583,11 +583,14 @@ private slots:
     void topUpOnIdleFromAnotherSessionNeedsNoCreditRequest();
     void reclaimRecoversUnusedCreditsUnderBudgetPressure();
     void allocationFailureRetriesWithoutAnotherDemand();
+    void allocationRetrySpacing();
+    void recoveryDuringRetryRegistration();
     void capacityDemandRefillsAfterReaderRelease();
     void grantedDemandThenSelfDependentWait();
     void idleCapacityDoesNotEndBudgetPressure();
     void pressurePreservesReservedWriterUntilPublish();
     void budgetRecoveryAfterSessionClose();
+    void retryEligibleSessionCloseRecovery();
     void peerRejectsUnexpectedDemandResults();
     void unrelatedClassUpdateKeepsDemandPending();
     void pressureDemandSchedulesAtMostOneGrant();
@@ -599,6 +602,7 @@ private slots:
     void boundedBaselineWarmUp();
     void grantPoolTracksAdmittedWork();
     void idleGrowthShrinks();
+    void pressureShrinksDemandGrowth();
     void budgetPressureReclaimsAndRecoveryRefills();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
@@ -2758,6 +2762,40 @@ void GraphicsFramePlaneTests::idleGrowthShrinks()
 #endif
 }
 
+void GraphicsFramePlaneTests::pressureShrinksDemandGrowth()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"pressure-shrink", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1472U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    QVERIFY(raw.peer.pumpGrants(1U));
+    QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
+    QVERIFY(raw.peer.pumpGrants(2U));
+    QTest::qWait(1200);
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.reclaimNeeded = true;
+    const auto start = std::chrono::steady_clock::now();
+    broker.deliverBudgetEventForTesting(event);
+    Ipc::IpcChannel::Message message;
+    MessageType type{};
+    do {
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        QVERIFY(peekMessageType(message.payload, &type));
+    } while (type != MessageType::Reclaim);
+    const auto grant = raw.peer.grants.back();
+    QVERIFY(raw.peer.send(encodeRelease(ReleaseMessage{grant.leaseId, grant.generation})));
+    QVERIFY(waitUntil([&] { return raw.acc.session->stats().retiredCredits == 1U; }));
+    QCOMPARE(engine.stats().managedBytes, std::size_t{256U});
+    QVERIFY(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+}
+
 void GraphicsFramePlaneTests::demandGrowsAtTarget()
 {
     GraphicsEngine engine({4096U});
@@ -2952,6 +2990,48 @@ void GraphicsFramePlaneTests::unrelatedClassUpdateKeepsDemandPending()
     QVERIFY(raw.channel->send(encodeClassDemandResult({4096U, 64U, demand.sequence, ClassDemandOutcome::Capacity}), &error));
     QVERIFY(waitUntil([&] { return raw.peer.session->classState(4096U, 64U) == GraphicsClassState::NotPrepared; }));
     QVERIFY(!raw.peer.session->isClosed());
+}
+
+void GraphicsFramePlaneTests::retryEligibleSessionCloseRecovery()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"closed-retry", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::shared_ptr<GraphicsFramePlaneHostSession> session;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
+        const GraphicsBackingClass cls{bytes, alignment, 1U};
+        (void)session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U));
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1470U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    session = raw.acc.session;
+    {
+        const graphics_backend_testing::ScopedSharedClassFailure failure(4096U);
+        QVERIFY(raw.peer.send(encodeClassDemand({4096U, 64U, 1U})));
+        Ipc::IpcChannel::Message message;
+        ClassDemandResultMessage result;
+        do {
+            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        } while (!decodeClassDemandResult(message.payload, &result));
+        QCOMPARE(result.outcome, ClassDemandOutcome::PlatformAllocation);
+        session->close();
+        QVERIFY(waitUntil([&] { return session->hasEnded(); }));
+    }
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.capacityAvailable = true;
+    broker.deliverBudgetEventForTesting(event);
+    auto nextInvitation = host.value()->createProducerInvitation(1471U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(nextInvitation != nullptr);
+    auto next = connectPeer(*host.value(), *nextInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(next.acc && next.conn);
+    QVERIFY(waitUntil([&] { return next.conn.session->availableCreditsFor(256U, 64U) == 1U; }));
 }
 
 void GraphicsFramePlaneTests::budgetRecoveryAfterSessionClose()
@@ -3624,6 +3704,7 @@ void GraphicsFramePlaneTests::grantedDemandThenSelfDependentWait()
     session = peer.acc.session;
     using Clock = std::chrono::steady_clock;
     QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + std::chrono::seconds(5)), GraphicsCreditWaitStatus::Ready);
+    QVERIFY(peer.conn.session->availableCreditsFor(256U, 64U) > 0U);
     GraphicsFrame held = makeFilledImageFrame(*peer.conn.session->context(), 0x42U);
     QVERIFY(held.isValid());
     QCOMPARE(peer.conn.session->availableCredits(), std::size_t{0U});
@@ -3703,6 +3784,123 @@ void GraphicsFramePlaneTests::capacityDemandRefillsAfterReaderRelease()
     QCOMPARE(result.outcome, ClassDemandOutcome::Capacity);
 }
 
+void GraphicsFramePlaneTests::allocationRetrySpacing()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    using namespace std::chrono;
+    GraphicsFramePlaneTestProbe::retryAttemptCount.store(0);
+    GraphicsFramePlaneTestProbe::retryProbeBytes.store(4096U);
+    const auto reset = qScopeGuard([] { GraphicsFramePlaneTestProbe::retryProbeBytes.store(0); });
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"retry-spacing", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::shared_ptr<GraphicsFramePlaneHostSession> session;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
+        const GraphicsBackingClass cls{bytes, alignment, 1U};
+        (void)session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U));
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1473U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    session = raw.acc.session;
+    {
+        const graphics_backend_testing::ScopedSharedClassFailure failure(4096U);
+        const auto start = steady_clock::now();
+        QVERIFY(raw.peer.send(encodeClassDemand({4096U, 64U, 1U})));
+        Ipc::IpcChannel::Message message;
+        ClassDemandResultMessage result;
+        do {
+            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        } while (!decodeClassDemandResult(message.payload, &result));
+        QCOMPARE(result.outcome, ClassDemandOutcome::PlatformAllocation);
+        QTRY_VERIFY_WITH_TIMEOUT(GraphicsFramePlaneTestProbe::retryAttemptCount.load() >= 4U, 7000);
+        const auto first = steady_clock::time_point(nanoseconds(GraphicsFramePlaneTestProbe::retryAttemptNs[0].load()));
+        QVERIFY(first - start >= milliseconds(200));
+        for (unsigned i = 1; i < 4U; ++i) {
+            const auto gap = nanoseconds(GraphicsFramePlaneTestProbe::retryAttemptNs[i].load()
+                - GraphicsFramePlaneTestProbe::retryAttemptNs[i - 1].load());
+            QVERIFY(gap >= milliseconds(i == 1 ? 450 : 900));
+            QVERIFY(gap < seconds(3));
+        }
+    }
+    bool installed = false, granted = false;
+    while (!granted) {
+        Ipc::IpcChannel::Message message;
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        MessageType type{};
+        QVERIFY(peekMessageType(message.payload, &type));
+        QVERIFY(type != MessageType::ClassRefused);
+        QVERIFY(type != MessageType::ClassDemandResult);
+        if (type == MessageType::Install) installed = true;
+        if (type == MessageType::Grant) { QVERIFY(installed); granted = true; }
+    }
+#endif
+}
+
+void GraphicsFramePlaneTests::recoveryDuringRetryRegistration()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"registration-race", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::shared_ptr<GraphicsFramePlaneHostSession> session;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
+        const GraphicsBackingClass cls{bytes, alignment, 1U};
+        (void)session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U));
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1475U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    session = raw.acc.session;
+    GraphicsFramePlaneTestProbe::retryRevisionRechecks.store(0);
+    GraphicsFramePlaneTestProbe::retryRegistrationEntered.store(false);
+    GraphicsFramePlaneTestProbe::retryRegistrationGate.store(true);
+    const auto reset = qScopeGuard([] { GraphicsFramePlaneTestProbe::retryRegistrationGate.store(false); });
+    std::optional<graphics_backend_testing::ScopedSharedClassFailure> failure;
+    failure.emplace(256U);
+    QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
+    QTRY_VERIFY_WITH_TIMEOUT(GraphicsFramePlaneTestProbe::retryRegistrationEntered.load(), 5000);
+    failure.reset();
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.capacityAvailable = true;
+    broker.deliverBudgetEventForTesting(event);
+    GraphicsFramePlaneTestProbe::retryRegistrationGate.store(false);
+    bool resultSeen = false, installed = false, granted = false;
+    for (int i = 0; i < 8 && (!resultSeen || !granted); ++i) {
+        Ipc::IpcChannel::Message message;
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        MessageType type{};
+        QVERIFY(peekMessageType(message.payload, &type));
+        if (type == MessageType::ClassDemandResult) {
+            ClassDemandResultMessage result;
+            QVERIFY(decodeClassDemandResult(message.payload, &result));
+            QCOMPARE(result.outcome, ClassDemandOutcome::PlatformAllocation);
+            resultSeen = true;
+        }
+        if (type == MessageType::Install) installed = true;
+        if (type == MessageType::Grant) { QVERIFY(installed); granted = true; }
+    }
+    QVERIFY(resultSeen);
+    QVERIFY(granted);
+    QCOMPARE(GraphicsFramePlaneTestProbe::retryRevisionRechecks.load(), 1U);
+#endif
+}
+
 void GraphicsFramePlaneTests::allocationFailureRetriesWithoutAnotherDemand()
 {
     GraphicsEngine engine({1024U * 1024U});
@@ -3725,6 +3923,8 @@ void GraphicsFramePlaneTests::allocationFailureRetriesWithoutAnotherDemand()
     {
         const graphics_backend_testing::ScopedSharedClassFailure failure(4096U);
         QVERIFY(raw.peer.send(encodeClassDemand(ClassDemandMessage{4096U, 64U, 1U})));
+        // Leave the terminal result unread for a simulated caller deadline.
+        QTest::qWait(100);
         ClassDemandResultMessage result;
         bool received = false;
         for (int i = 0; i < 3 && !received; ++i) {
@@ -3749,6 +3949,21 @@ void GraphicsFramePlaneTests::allocationFailureRetriesWithoutAnotherDemand()
         if (type == MessageType::Grant) { QVERIFY(installed); granted = true; }
     }
     QVERIFY(granted);
+    // Refill is unsolicited and must not answer sequence 1 again. The next
+    // explicitly issued demand uses a greater sequence and remains valid.
+    QVERIFY(raw.peer.send(encodeClassDemand({4096U, 64U, 2U})));
+    bool nextResult = false;
+    for (int i = 0; i < 5 && !nextResult; ++i) {
+        Ipc::IpcChannel::Message message;
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        ClassDemandResultMessage result;
+        if (decodeClassDemandResult(message.payload, &result)) {
+            QCOMPARE(result.sequence, std::uint64_t{2U});
+            QCOMPARE(result.outcome, ClassDemandOutcome::GrantScheduled);
+            nextResult = true;
+        }
+    }
+    QVERIFY(nextResult);
 }
 
 void GraphicsFramePlaneTests::demandAllocationFailureIsTransient()

@@ -1663,6 +1663,17 @@ struct GraphicsFramePlaneHostSession::Impl
             cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
             const auto before = grantsIssued;
             GraphicsLeaseError error = GraphicsLeaseError::Capacity;
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            if (GraphicsFramePlaneTestProbe::retryProbeBytes.load() == cls->bytes) {
+                const auto index = GraphicsFramePlaneTestProbe::retryAttemptCount.load();
+                if (index < 8U) {
+                    const auto sinceEpoch = std::chrono::steady_clock::now().time_since_epoch();
+                    GraphicsFramePlaneTestProbe::retryAttemptNs[index].store(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(sinceEpoch).count());
+                    GraphicsFramePlaneTestProbe::retryAttemptCount.store(index + 1U);
+                }
+            }
+#endif
             if (!topUpClass(*cls, false, false, &error, false, nullptr, true)) return false;
             if (grantsIssued != before) cls->allocationBackoff = std::chrono::milliseconds(0);
             if (cls->outstanding >= cls->target) {
@@ -2220,6 +2231,12 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         if (shared->broker.classFeasibility(peerId, epoch, bytes, alignment) == GraphicsClassFeasibility::Unsupported)
             return ClassDemandOutcome::Unsupported;
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        if (GraphicsFramePlaneTestProbe::retryRegistrationGate.load()) {
+            GraphicsFramePlaneTestProbe::retryRegistrationEntered.store(true);
+            while (GraphicsFramePlaneTestProbe::retryRegistrationGate.load()) std::this_thread::yield();
+        }
+#endif
         setRetryEligible(*cls, true);
         if (error == GraphicsLeaseError::Allocation) {
             cls->allocationBackoff = cls->allocationBackoff.count() == 0 ? std::chrono::milliseconds(250)
@@ -2228,8 +2245,12 @@ struct GraphicsFramePlaneHostSession::Impl
         } else {
             cls->retryNotBefore = {};
         }
-        if (shared->capacityRevision.load(std::memory_order_acquire) != cls->observedCapacityRevision)
+        if (shared->capacityRevision.load(std::memory_order_acquire) != cls->observedCapacityRevision) {
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            GraphicsFramePlaneTestProbe::retryRevisionRechecks.fetch_add(1U);
+#endif
             topUpPending.store(true, std::memory_order_release);
+        }
         return error == GraphicsLeaseError::Allocation ? ClassDemandOutcome::PlatformAllocation : ClassDemandOutcome::Capacity;
     }
 

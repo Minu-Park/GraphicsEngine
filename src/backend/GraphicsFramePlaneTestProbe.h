@@ -5,6 +5,12 @@
 #include <atomic>
 namespace GraphicsFramePlaneTestProbe {
 inline std::atomic<int> shrinkIdleMilliseconds{30000};
+inline std::atomic<std::size_t> retryProbeBytes{0};
+inline std::atomic<unsigned> retryAttemptCount{0};
+inline std::atomic<std::int64_t> retryAttemptNs[8]{};
+inline std::atomic<bool> retryRegistrationGate{false};
+inline std::atomic<bool> retryRegistrationEntered{false};
+inline std::atomic<unsigned> retryRevisionRechecks{0};
 inline std::atomic<std::size_t> grantPoolHighWater{0};
 inline std::atomic<unsigned> warmUpCalls{0};
 inline std::atomic<unsigned> warmUpMaxNew{0};
