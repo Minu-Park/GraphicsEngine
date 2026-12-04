@@ -4,6 +4,7 @@
 #include "frameplane/GraphicsFramePlaneStorage.h"
 #include "backend/GraphicsFramePlaneTestProbe.h"
 #include "backend/GraphicsSharedAllocation.h"
+#include "backend/ManagedArenaBlock.h"
 #include "frameplane/GraphicsFrameWire.h"
 
 #include <QDebug>
@@ -82,6 +83,12 @@ struct HostShared
     static void onReclaimNeededThunk(void* ctx, GraphicsReclaimRequest request) noexcept;
     void onReclaimNeeded(const GraphicsReclaimRequest& request) const noexcept;
 
+    static void onBudgetEventThunk(void* ctx, const graphics_backend_detail::BrokerBudgetEvent& event) noexcept;
+    void onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent& event) noexcept;
+    mutable std::atomic<std::uint64_t> capacityRevision{0};
+    std::mutex budgetEventMutex;
+    std::uint64_t budgetRevision = 0;
+    std::atomic<bool> pressureActive{false};
     GraphicsSharedBroker& broker;
     const GraphicsFramePlaneHostCallbacks callbacks;
     std::atomic<bool> stopping{false};
@@ -839,6 +846,11 @@ struct GraphicsFramePlaneHostSession::Impl
         // Credits a shrink already asked the peer to return whose Release has not arrived yet (I/O thread only).
         std::size_t shrinkReclaimRequested = 0;
         bool starved = false;
+        bool retryEligible = false;
+        std::uint64_t observedCapacityRevision = 0;
+        std::chrono::steady_clock::time_point retryNotBefore{};
+        std::chrono::milliseconds allocationBackoff{0};
+        std::chrono::steady_clock::time_point lastDemand{};
         bool publishTopUpPending = false;
         OutboundLink reclaimLink;
         std::uint64_t reclaimCount = 0;
@@ -925,6 +937,9 @@ struct GraphicsFramePlaneHostSession::Impl
     std::uint64_t peerGrantsReceived = 0;
     std::atomic<bool> topUpPending{false};
     std::atomic<bool> reclaimPending{false};
+    std::atomic<bool> pressureReclaimPending{false};
+    std::atomic<bool> pressureRecoveryPending{false};
+    std::atomic<bool> hasRetryEligible{false};
     // I/O thread only: re-evaluate the shrink Reclaim (set when a Reclaim link was busy or just completed).
     bool shrinkReclaimDirty = false;
     // A lowered class still holds backings above its target that are in use; any Idle transition wakes the I/O thread.
@@ -1253,7 +1268,8 @@ struct GraphicsFramePlaneHostSession::Impl
                     running = processPendingClassUpdates();
                     if (!running) break;
                 }
-                if (reclaimPending.exchange(false, std::memory_order_acq_rel)) {
+                if (pressureReclaimPending.exchange(false, std::memory_order_acq_rel)
+                    || reclaimPending.exchange(false, std::memory_order_acq_rel)) {
                     running = processReclaimPending();
                     if (!running) break;
                 }
@@ -1266,7 +1282,12 @@ struct GraphicsFramePlaneHostSession::Impl
                     if (retireDebt.load(std::memory_order_acquire)) {
                         retireExcessBackings();
                     }
-                    running = topUpStarvedClasses();
+                    if (pressureRecoveryPending.exchange(false, std::memory_order_acq_rel)) {
+                        for (const auto& cls : classStates) {
+                            if (!topUpClass(*cls, false, false)) { running = false; break; }
+                        }
+                    }
+                    if (running) running = topUpStarvedClasses() && retryClasses();
                     if (!running) break;
                 }
             }
@@ -1282,10 +1303,31 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
 
+            int receiveSlice = kReceiveSliceMs;
+            const auto now = std::chrono::steady_clock::now();
+            for (const auto& cls : classStates) {
+                if (!cls->retryEligible) continue;
+                if (now - cls->lastDemand >= std::chrono::seconds(30)) {
+                    setRetryEligible(*cls, false);
+                } else if (cls->allocationBackoff.count() > 0 && !shared->pressureActive.load(std::memory_order_acquire)) {
+                    if (now >= cls->retryNotBefore) {
+                        topUpPending.store(true, std::memory_order_release);
+                        receiveSlice = 0;
+                    } else {
+                        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(cls->retryNotBefore - now).count();
+                        receiveSlice = std::min(receiveSlice, static_cast<int>(ms + 1));
+                    }
+                } else {
+                    const auto expiry = cls->lastDemand + std::chrono::seconds(30);
+                    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(expiry - now).count();
+                    receiveSlice = std::min(receiveSlice, static_cast<int>(ms + 1));
+                }
+            }
+            if (topUpPending.load(std::memory_order_acquire)) receiveSlice = 0;
             Ipc::IpcChannel::RxFrameView rx{};
             Ipc::IpcChannel::IpcFailure failure{};
             const auto events = channel->pumpDuplex(
-                startedLink != nullptr ? &activeTx : nullptr, &rx, {kReceiveSliceMs}, &failure);
+                startedLink != nullptr ? &activeTx : nullptr, &rx, {receiveSlice}, &failure);
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
             GraphicsFramePlaneTestProbe::observeHostWrite(peerId,
                 startedLink && startedLink->kind == OutboundKind::HostFrame,
@@ -1568,6 +1610,47 @@ struct GraphicsFramePlaneHostSession::Impl
         }
     }
 
+    void setRetryEligible(ClassGrantState& cls, bool value) noexcept
+    {
+        cls.retryEligible = value;
+        bool any = false;
+        for (const auto& item : classStates) any = any || item->retryEligible;
+        hasRetryEligible.store(any, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool retryClasses()
+    {
+        if (shared->pressureActive.load(std::memory_order_acquire)) return true;
+        const auto now = std::chrono::steady_clock::now();
+        for (const auto& cls : classStates) {
+            if (!cls->retryEligible || now < cls->retryNotBefore) continue;
+            if (now - cls->lastDemand >= std::chrono::seconds(30) || cls->outstanding >= cls->target) {
+                setRetryEligible(*cls, false);
+                continue;
+            }
+            cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
+            const auto before = grantsIssued;
+            GraphicsLeaseError error = GraphicsLeaseError::Capacity;
+            if (!topUpClass(*cls, false, false, &error)) return false;
+            if (grantsIssued != before) cls->allocationBackoff = std::chrono::milliseconds(0);
+            if (cls->outstanding >= cls->target) {
+                setRetryEligible(*cls, false);
+            } else {
+                if (error == GraphicsLeaseError::Allocation) {
+                    cls->allocationBackoff = cls->allocationBackoff.count() == 0 ? std::chrono::milliseconds(250)
+                        : std::min(cls->allocationBackoff * 2, std::chrono::milliseconds(1000));
+                    cls->retryNotBefore = now + cls->allocationBackoff;
+                } else {
+                    cls->allocationBackoff = std::chrono::milliseconds(0);
+                    cls->retryNotBefore = {};
+                }
+                if (shared->capacityRevision.load(std::memory_order_acquire) != cls->observedCapacityRevision)
+                    topUpPending.store(true, std::memory_order_release);
+            }
+        }
+        return true;
+    }
+
     [[nodiscard]] bool preGrant()
     {
         for (const auto& cls : classStates) {
@@ -1581,7 +1664,7 @@ struct GraphicsFramePlaneHostSession::Impl
     [[nodiscard]] bool topUpStarvedClasses()
     {
         for (const auto& cls : classStates) {
-            if (cls->starved && !topUpClass(*cls, false, false)) {
+            if (cls->starved && !cls->retryEligible && !topUpClass(*cls, false, false)) {
                 return false;
             }
         }
@@ -1868,6 +1951,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 } else if (entry.exact && op.slotCount < clsPtr->target) {
                     // Never revokes anything here: the target only stops further grants above it.
                     clsPtr->target = op.slotCount;
+                    if (clsPtr->target <= clsPtr->outstanding) setRetryEligible(*clsPtr, false);
                     lowered = true;
                 }
             } else {
@@ -1930,13 +2014,30 @@ struct GraphicsFramePlaneHostSession::Impl
             return ClassDemandOutcome::Closed;
         ClassGrantState* const cls = findExactClass(bytes, alignment);
         if (!cls) return ClassDemandOutcome::Capacity;
+        const auto now = std::chrono::steady_clock::now();
+        cls->lastDemand = now;
+        cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
         GraphicsLeaseError error = GraphicsLeaseError::Capacity;
         const auto before = grantsIssued;
         // fromPreGrant marks a class with no credit as starved, so budget-full Capacity still raises a fairness Reclaim.
-        if (!topUpClass(*cls, true, false, &error)) return ClassDemandOutcome::Closed;
-        if (grantsIssued != before) return ClassDemandOutcome::GrantScheduled;
+        if (!topUpClass(*cls, true, false, &error, true)) return ClassDemandOutcome::Closed;
+        if (grantsIssued != before) {
+            cls->allocationBackoff = std::chrono::milliseconds(0);
+            setRetryEligible(*cls, cls->outstanding < cls->target);
+            return ClassDemandOutcome::GrantScheduled;
+        }
         if (shared->broker.classFeasibility(peerId, epoch, bytes, alignment) == GraphicsClassFeasibility::Unsupported)
             return ClassDemandOutcome::Unsupported;
+        setRetryEligible(*cls, true);
+        if (error == GraphicsLeaseError::Allocation) {
+            cls->allocationBackoff = cls->allocationBackoff.count() == 0 ? std::chrono::milliseconds(250)
+                : std::min(cls->allocationBackoff * 2, std::chrono::milliseconds(1000));
+            cls->retryNotBefore = now + cls->allocationBackoff;
+        } else {
+            cls->retryNotBefore = {};
+        }
+        if (shared->capacityRevision.load(std::memory_order_acquire) != cls->observedCapacityRevision)
+            topUpPending.store(true, std::memory_order_release);
         return error == GraphicsLeaseError::Allocation ? ClassDemandOutcome::PlatformAllocation : ClassDemandOutcome::Capacity;
     }
 
@@ -1989,8 +2090,11 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     /** Tops up one class up to its target; Install precedes the Grant that first names a backing. */
-    [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish, GraphicsLeaseError* const lastError = nullptr)
+    [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish, GraphicsLeaseError* const lastError = nullptr, const bool explicitDemand = false)
     {
+        // Under pressure automatic refill waits for recovery; an explicit demand may still try one grant.
+        const bool underPressure = shared->pressureActive.load(std::memory_order_acquire);
+        if (!explicitDemand && underPressure) return true;
         if (cls.starved && cls.outstanding > 0U) {
             setClassStarved(cls, false);
         }
@@ -2023,7 +2127,8 @@ struct GraphicsFramePlaneHostSession::Impl
             pendingGrantScratch.clear();
         });
 
-        while (cls.outstanding + pendingGrantScratch.size() < cls.target) {
+        while (cls.outstanding + pendingGrantScratch.size() < cls.target
+            && (!(explicitDemand && underPressure) || pendingGrantScratch.empty())) {
             auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment);
             if (!granted) {
                 const GraphicsLeaseError error = granted.error();
@@ -3254,14 +3359,49 @@ void HostShared::onCapacityAvailableThunk(void* const ctx) noexcept
 void HostShared::onCapacityAvailable() const noexcept
 {
     if (stopping.load(std::memory_order_acquire)) return;
+    capacityRevision.fetch_add(1, std::memory_order_release);
     const auto live = roster();
     for (const auto& session : *live) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
         if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
-            && (impl.hasAnyStarved.load(std::memory_order_acquire)
+            && (impl.hasRetryEligible.load(std::memory_order_acquire) || impl.hasAnyStarved.load(std::memory_order_acquire)
                 || impl.retireDebt.load(std::memory_order_acquire))) {
             impl.topUpPending.store(true, std::memory_order_release);
             impl.channel->wakeDuplex();
+        }
+    }
+}
+
+void HostShared::onBudgetEventThunk(void* ctx, const graphics_backend_detail::BrokerBudgetEvent& event) noexcept
+{
+    static_cast<HostShared*>(ctx)->onBudgetEvent(event);
+}
+
+void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent& event) noexcept
+{
+    std::lock_guard<std::mutex> lock(budgetEventMutex);
+    if (event.revision <= budgetRevision || stopping.load(std::memory_order_acquire)) return;
+    budgetRevision = event.revision;
+    if (event.reclaimNeeded) {
+        pressureActive.store(true, std::memory_order_release);
+        for (const auto& session : *roster()) {
+            auto& impl = *session->m_impl;
+            if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
+                && impl.hasUnusedGrants.load(std::memory_order_acquire)) {
+                impl.pressureReclaimPending.store(true, std::memory_order_release);
+                impl.channel->wakeDuplex();
+            }
+        }
+    } else if (event.capacityAvailable || event.state == graphics_backend_detail::BudgetAdmissionState::Admissible) {
+        pressureActive.store(false, std::memory_order_release);
+        capacityRevision.fetch_add(1, std::memory_order_release);
+        for (const auto& session : *roster()) {
+            auto& impl = *session->m_impl;
+            if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
+                impl.pressureRecoveryPending.store(true, std::memory_order_release);
+                impl.topUpPending.store(true, std::memory_order_release);
+                impl.channel->wakeDuplex();
+            }
         }
     }
 }
@@ -3338,12 +3478,20 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
         }
         return reclaimRegistered.error();
     }
+    auto budgetRegistered = broker.setBudgetReclaimCallback(GraphicsSharedBroker::BudgetReclaimCallback{
+        shared, &HostShared::onBudgetEventThunk});
+    if (!budgetRegistered) {
+        if (error) *error = QStringLiteral("Broker rejected budget callback registration (%1).")
+            .arg(static_cast<int>(budgetRegistered.error()));
+        return budgetRegistered.error();
+    }
     return std::unique_ptr<GraphicsFramePlaneHost>(new GraphicsFramePlaneHost(
         broker,
         std::move(shared),
         std::move(registered).value(),
         std::move(capRegistered).value(),
-        std::move(reclaimRegistered).value()));
+        std::move(reclaimRegistered).value(),
+        std::move(budgetRegistered).value()));
 }
 
 GraphicsFramePlaneHost::GraphicsFramePlaneHost(
@@ -3351,12 +3499,14 @@ GraphicsFramePlaneHost::GraphicsFramePlaneHost(
     std::shared_ptr<HostShared> shared,
     GraphicsSharedBroker::BackingFreedRegistration freedRegistration,
     GraphicsSharedBroker::CapacityAvailableRegistration capacityRegistration,
-    GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration) noexcept
+    GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration,
+    GraphicsSharedBroker::CallbackRegistration budgetRegistration) noexcept
     : m_broker(broker)
     , m_shared(std::move(shared))
     , m_freedRegistration(std::move(freedRegistration))
     , m_capacityRegistration(std::move(capacityRegistration))
     , m_reclaimRegistration(std::move(reclaimRegistration))
+    , m_budgetRegistration(std::move(budgetRegistration))
 {
 }
 
@@ -3382,6 +3532,7 @@ void GraphicsFramePlaneHost::shutdown() noexcept
     m_freedRegistration.unregister();
     m_capacityRegistration.unregister();
     m_reclaimRegistration.unregister();
+    m_budgetRegistration.unregister();
     for (const auto& session : *sessions) {
         session->m_impl->requestStop();
     }

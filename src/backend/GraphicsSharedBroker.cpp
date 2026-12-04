@@ -1878,7 +1878,6 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
             if (shuttingDown || event.revision <= budgetRevision) return;
             budgetRevision = event.revision;
         }
-        if (event.reclaimNeeded)
         {
             auto reg = callbackSlots[static_cast<std::size_t>(CallbackSlotKind::BudgetReclaim)].acquire();
             if (reg && reg->budgetReclaimNotify) reg->budgetReclaimNotify(reg->context.get(), event);

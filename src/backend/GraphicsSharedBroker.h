@@ -652,7 +652,7 @@ public:
     [[nodiscard]] GraphicsBrokerResult<ReclaimNeededRegistration> setReclaimNeededCallback(
         ReclaimNeededCallback callback);
 
-    /** Observes budget shrink or blocked admission without requiring a waiting writer. */
+    /** Observes every revision-accepted budget event, including pressure and recovery, outside broker and arena locks. */
     [[nodiscard]] GraphicsBrokerResult<CallbackRegistration> setBudgetReclaimCallback(BudgetReclaimCallback callback);
 
     void shutdown() noexcept;

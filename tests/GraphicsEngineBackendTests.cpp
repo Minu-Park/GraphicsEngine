@@ -430,9 +430,9 @@ void adaptiveBrokerBudgetEventsWithoutBackings()
     }}).value();
     auto pressure = broker.setBudgetReclaimCallback({state, [](void* opaque, const auto& event) noexcept {
         auto& state = *static_cast<State*>(opaque);
-        assert(event.reclaimNeeded && event.revision > state.revision);
+        assert(event.revision > state.revision);
         state.revision = event.revision;
-        ++state.reclaim;
+        if (event.reclaimNeeded) ++state.reclaim;
     }}).value();
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
     assert(state->recoveries == 1U);

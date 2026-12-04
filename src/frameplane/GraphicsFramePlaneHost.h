@@ -406,7 +406,8 @@ private:
         std::shared_ptr<HostShared> shared,
         GraphicsSharedBroker::BackingFreedRegistration freedRegistration,
         GraphicsSharedBroker::CapacityAvailableRegistration capacityRegistration,
-        GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration) noexcept;
+        GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration,
+        GraphicsSharedBroker::CallbackRegistration budgetRegistration) noexcept;
 
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createReaderInvitationImpl(
         GraphicsPeerId peerId,
@@ -423,6 +424,7 @@ private:
     GraphicsSharedBroker::BackingFreedRegistration m_freedRegistration;
     GraphicsSharedBroker::CapacityAvailableRegistration m_capacityRegistration;
     GraphicsSharedBroker::ReclaimNeededRegistration m_reclaimRegistration;
+    GraphicsSharedBroker::CallbackRegistration m_budgetRegistration;
 };
 
 } // namespace GraphicsFramePlane

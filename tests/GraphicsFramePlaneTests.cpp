@@ -560,6 +560,7 @@ private slots:
     void publishBatchAtomicAndBadLeaseRejection();
     void demandV5Codec();
     void demandResultsAndSequenceValidation();
+    void demandCallbackRefusalResolvesSequence();
     void demandGrantPrecedesResult();
     void demandAllocationFailureIsTransient();
     void pendingDemandClosesWaiter();
@@ -3066,6 +3067,32 @@ void GraphicsFramePlaneTests::pendingDemandClosesWaiter()
     release.store(true, std::memory_order_release);
     QCOMPARE(ready, std::future_status::ready);
     QCOMPARE(waiter.get(), GraphicsCreditWaitStatus::Closed);
+}
+
+void GraphicsFramePlaneTests::demandCallbackRefusalResolvesSequence()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-demand-refusal", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::shared_ptr<GraphicsFramePlaneHostSession> hostSession;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t bytes, std::size_t alignment) {
+        (void)hostSession->refuseClass(bytes, alignment, QStringLiteral("unsupported"));
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1238U, producer, {}, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    hostSession = peer.acc.session;
+    QCOMPARE(peer.conn.session->waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+             GraphicsCreditWaitStatus::Refused);
+    QCOMPARE(peer.conn.session->classState(4096U, 64U), GraphicsClassState::Refused);
+    // A subsequent demand for another shape proves the matching result did not end the session.
+    QCOMPARE(peer.conn.session->waitForCredit(8192U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+             GraphicsCreditWaitStatus::Refused);
 }
 
 void GraphicsFramePlaneTests::demandAllocationFailureIsTransient()
