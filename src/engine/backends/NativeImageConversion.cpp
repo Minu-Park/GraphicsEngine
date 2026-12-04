@@ -1480,9 +1480,10 @@ QImage convertNativeTile(
 {
     if (plan.stage == ImageDisplayPlan::Stage::MonoWindow)
     {
+        // Tiles read the source rows in place, so they use the source's row
+        // reader. A narrow edge tile is no different from the full frame.
         const QRect rect = normalizedNativeTileRect(source, plan, sourceRect);
-        const Plan tilePlan = ImageDisplayPlan::forNativeMonoTile(plan, source.bitAlignment, rect.width());
-        return convertNativeMonoWindow(source, tilePlan, rect, presentationSize, maxWorkerThreads);
+        return convertNativeMonoWindow(source, plan, rect, presentationSize, maxWorkerThreads);
     }
 
     QImage image;

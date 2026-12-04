@@ -318,16 +318,4 @@ Plan forNativeDecode(Plan plan, const GraphicsImage& source,
     return plan;
 }
 
-Plan forNativeMonoTile(Plan plan, const GraphicsImageBitAlignment alignment, const int width)
-{
-    if (plan.monoRows == MonoRows::Packed && alignment != GraphicsImageBitAlignment::Packed)
-    {
-        // Padding in a short edge tile can complete its last word. Resolve
-        // alignment from that byte extent, as for any compact raster.
-        const auto rowBytes = (qint64(width) * plan.componentBits + 7) / 8;
-        plan.monoRows = packedMonoRows(alignment, rowBytes == qint64(width) * 2);
-    }
-    return plan;
-}
-
 }

@@ -1,6 +1,8 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/ImageDisplayTransform.h"
+#include "engine/backends/ImageHoverSampler.h"
 #include "engine/backends/NativeImageConversion.h"
+#include "engine/backends/NativePixelDecoding.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -317,10 +319,8 @@ private slots:
             << QByteArray("459414edd3414c0348bb595b09c37869c167c99d4521dd1643da1f7a76d0e3f3");
         QTest::newRow("12-msb") << Format::Mono12Packed << A::MostSignificant << 16 << 0
             << QByteArray("aaec2f53117af296111b0cf8d86e8ea5e473b69e2c94534f060c51db083e5f22");
-        QTest::newRow("12-lsb-packed-stride") << Format::Mono12Packed << A::LeastSignificant << 0 << 0
-            << QByteArray("03ec202105c448886155dd8f66c9b3fed80a5463d210c62aab42cac2ec8640cd");
-        QTest::newRow("12-msb-packed-stride") << Format::Mono12Packed << A::MostSignificant << 0 << 0
-            << QByteArray("130fdfe0d14a4109b5cac60fabff4abddedc59dff7d6c9f373287748e6c14c15");
+        // A packed stride with an LSB/MSB flag is covered by
+        // packedStrideEdgeTilesReadLikeFullFrameAndHover().
         QTest::newRow("12-packed-declared-10") << Format::Mono12Packed << A::Packed << 0 << 10
             << QByteArray("fa2efd66d17bf01fb3e21744d03202e5448df74331f138235b1772a8911677d1");
         QTest::newRow("16-container-declared-12") << Format::Mono16 << A::Packed << 0 << 12
@@ -367,15 +367,85 @@ private slots:
                     QCOMPARE(display.format(), QImage::Format_Grayscale8);
                     addRaster(hash, display);
                 }
-                if (alignment != GraphicsImageBitAlignment::Packed && !plan.tile.wordAligned)
-                {
-                    // A one-pixel edge tile rounds up to one complete word.
-                    const QRect edge(source.width - 1, 3, 1, 5);
-                    addRaster(hash, convertNativeTile(source, plan, edge, {}, view, 1));
-                }
             }
         }
         QCOMPARE(hash.result().toHex(), expectedHash);
+    }
+
+    void packedStrideEdgeTilesReadLikeFullFrameAndHover_data()
+    {
+        QTest::addColumn<Format>("format");
+        QTest::addColumn<GraphicsImageBitAlignment>("alignment");
+        QTest::addColumn<int>("width");
+        using A = GraphicsImageBitAlignment;
+        // Widths whose narrow right-edge tiles span exactly 2 bytes per pixel,
+        // which a byte-extent rule would mistake for 16-bit words.
+        for (const A alignment : {A::Packed, A::LeastSignificant, A::MostSignificant})
+        {
+            const char* name = alignment == A::Packed ? "packed"
+                : alignment == A::LeastSignificant ? "lsb" : "msb";
+            QTest::newRow(qPrintable(QStringLiteral("10-%1-w13").arg(name))) << Format::Mono10Packed << alignment << 13;
+            QTest::newRow(qPrintable(QStringLiteral("12-%1-w15").arg(name))) << Format::Mono12Packed << alignment << 15;
+            QTest::newRow(qPrintable(QStringLiteral("14-%1-w7").arg(name))) << Format::Mono14Packed << alignment << 7;
+        }
+    }
+
+    void packedStrideEdgeTilesReadLikeFullFrameAndHover()
+    {
+        QFETCH(Format, format);
+        QFETCH(GraphicsImageBitAlignment, alignment);
+        QFETCH(int, width);
+        const int bits = graphicsImagePixelFormatInfo(format).componentBits;
+        GraphicsImage source;
+        source.width = width;
+        source.height = 4;
+        source.pixelFormat = format;
+        source.bitAlignment = alignment;
+        // Minimal packed stride: a word-aligned reading is never possible.
+        source.stride = (width * bits + 7) / 8;
+        GraphicsFrameBuilder builder;
+        auto region = builder.reserve<std::uint8_t>(
+            source.stride * source.height, alignof(std::uint32_t)).value();
+        for (int i = 0; i < source.stride * source.height; ++i)
+            region.data()[i] = static_cast<std::uint8_t>(i * 97 + 41);
+        source.pixels = builder.seal(std::move(region));
+        QVERIFY(source.isValid());
+
+        for (const ImageColorView view : {ImageColorView{ColorLayerModel::Mono, 0, 16, 8, 0},
+                                          ImageColorView{ColorLayerModel::Mono, 0, 16, 8, 16}})
+        {
+            const Plan plan = resolve(source, view);
+            QCOMPARE(plan.stage, Stage::MonoWindow);
+            QVERIFY(!plan.tile.wordAligned);
+            QImage buffer;
+            ImageDisplayTransform transform;
+            transform.setNativeSourceImage(source, plan, buffer, {}, 1);
+            const QImage full = transform.displayImage();
+            QCOMPARE(full.size(), QSize(width, source.height));
+            const int shift = plan.view.monoShift;
+            const int mask = (1 << plan.view.monoWindowBits) - 1;
+            for (int edgeWidth = 1; edgeWidth <= 3; ++edgeWidth)
+            {
+                const QRect rect = normalizedNativeTileRect(
+                    source, plan, QRect(width - edgeWidth, 0, edgeWidth, source.height));
+                const QImage tile = convertNativeTile(source, plan, rect, {}, view, 1);
+                QCOMPARE(tile.size(), rect.size());
+                for (int y = rect.top(); y <= rect.bottom(); ++y)
+                {
+                    const auto* line = source.data() + static_cast<std::size_t>(y) * source.stride;
+                    for (int x = rect.left(); x <= rect.right(); ++x)
+                    {
+                        const unsigned code = NativePixelDecoding::readComponent(
+                            line, x, bits, GraphicsImageBitAlignment::Packed, false);
+                        const auto expected = static_cast<int>((code >> shift) & mask);
+                        QCOMPARE(int(full.constScanLine(y)[x]), expected);
+                        QCOMPARE(int(tile.constScanLine(y - rect.top())[x - rect.left()]), expected);
+                        QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(x, y)),
+                                 QString::number(code));
+                    }
+                }
+            }
+        }
     }
 
     void qimageMonoWindowRasterIdentity()

@@ -87,7 +87,4 @@ struct Plan
 [[nodiscard]] Plan forNativeDecode(Plan plan, const GraphicsImage& source,
                                    const QSize& presentationSize, quint8 rgbMask);
 
-/** Resolves the Mono row reader for the byte extent of an aligned tile. */
-[[nodiscard]] Plan forNativeMonoTile(Plan plan, GraphicsImageBitAlignment alignment, int width);
-
 }
