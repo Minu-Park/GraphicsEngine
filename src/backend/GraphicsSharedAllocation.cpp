@@ -72,7 +72,7 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
     const std::size_t alignment,
     const std::uint32_t generation,
     const std::thread::id reserveThread,
-    GraphicsFrameError* const commitmentFailure)
+    Ipc::SharedRegion::CreateFailure* const commitmentFailure)
 {
     if (generation == 0U || !canAllocateSize(bytes, alignment)) return nullptr;
     const std::size_t payloadOffset = computePayloadOffset(alignment);
@@ -89,10 +89,7 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
         const auto mapBytes = static_cast<qsizetype>(totalBytes);
         if (commitmentFailure)
         {
-            Ipc::SharedRegion::CreateFailure failure;
-            region = Ipc::SharedRegion::createCommitted(mapBytes, failure);
-            if (!region && failure == Ipc::SharedRegion::CreateFailure::Capacity)
-                *commitmentFailure = GraphicsFrameError::Capacity;
+            region = Ipc::SharedRegion::createCommitted(mapBytes, *commitmentFailure);
         }
         else
         {

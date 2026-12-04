@@ -22,7 +22,7 @@ namespace Ipc
 class GRAPHICSENGINELOCALIPC_EXPORT SharedRegion final
 {
 public:
-    enum class CreateFailure { Platform, Capacity };
+    enum class CreateFailure { Platform, Capacity, BackingStoreCapacity };
 
     /** Requires a platform-backed, fallible commitment before mapping access or descriptor transfer. */
     static std::shared_ptr<SharedRegion> createCommitted(

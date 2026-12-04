@@ -2499,6 +2499,8 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         : graphics_backend_detail::BrokerRegrantResult{Regrant::CandidateUnavailable};
 
     const bool usedRegrant = regrant.outcome == Regrant::Granted;
+    using CreateFailure = Ipc::SharedRegion::CreateFailure;
+    auto commitmentFailure = CreateFailure::Platform;
     GraphicsResult<graphics_backend_detail::BrokerAllocateResult> allocRes(GraphicsFrameError::Allocation);
     switch (regrant.outcome)
     {
@@ -2514,7 +2516,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
     case Regrant::CandidateUnavailable:
         allocRes = graphics_backend_detail::SharedArenaAccess::brokerAllocateShared(
             lockedArena, m_impl->brokerId, producerId, classBytes, classAlignment,
-            newAllocId, 1U, m_impl);
+            newAllocId, 1U, m_impl, &commitmentFailure);
         break;
     }
 
@@ -2604,7 +2606,8 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
             }
             else
             {
-                failError = mapArenaError(allocRes.error());
+                failError = commitmentFailure == CreateFailure::BackingStoreCapacity
+                    ? GraphicsLeaseError::BackingStoreCapacity : mapArenaError(allocRes.error());
             }
         };
 

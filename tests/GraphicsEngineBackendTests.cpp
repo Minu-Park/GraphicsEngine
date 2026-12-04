@@ -256,6 +256,35 @@ void adaptiveBudgetConstraintsAndLifecycle()
     assert(engine->stats().writableBytes == 1400U * 1024U);
 }
 
+void adaptiveLocalReusePreservesReservations()
+{
+    constexpr std::size_t reserve = 4U * kMiB;
+    constexpr std::size_t payload = 2U * kMiB;
+    constexpr std::size_t request = 1664U * 1024U;
+    const auto high = smallBudget(7U * kMiB);
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    SharedArenaAccess::sampleForTesting(*engine, high, BudgetClock::now());
+    auto reserved = engine->registerProducer({"reservation owner", reserve}).value();
+    auto producer = engine->registerProducer({"idle owner"}).value();
+    auto context = producer.context();
+
+    auto initial = context.allocate(payload, 64U).value();
+    const auto generation = initial.backing->generation();
+    initial = {};
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(5888U * 1024U), BudgetClock::now());
+    const auto shrunk = engine->stats();
+    // A fresh allocation of the request fits the floor, but reusing the entire backing does not.
+    assert(shrunk.globalBudgetBytes >= reserve + request && shrunk.globalBudgetBytes < reserve + payload);
+    assert(shrunk.idleBytes == payload);
+    assert(context.allocate(request, 64U).error() == GraphicsFrameError::Capacity);
+    assert(engine->stats().idleBytes == payload && engine->stats().writableBytes == 0U);
+
+    SharedArenaAccess::sampleForTesting(*engine, high, BudgetClock::now());
+    auto recovered = context.allocate(request, 64U).value();
+    assert(recovered.backing->capacity() == payload && recovered.backing->generation() == generation + 1U);
+    assert(engine->stats().managedBytes == payload);
+}
+
 void adaptiveGlobalCeilingClampsSampledBudget()
 {
     auto engine = SharedArenaAccess::createSampledTestEngine(kMiB);
@@ -464,8 +493,10 @@ void adaptiveSharedBackingCommitment()
 }
 
 #if defined(_WIN32) || defined(__linux__)
-void adaptiveStaleRegrantStopsAtTheIdleCandidate()
+void adaptiveDeniedRegrantStopsAtTheIdleCandidate()
 {
+    constexpr std::size_t reserve = kMiB;
+    constexpr std::size_t payload = 384U * 1024U;
     auto engine = SharedArenaAccess::createSampledTestEngine();
     auto producer = engine->registerProducer({"lazy idle"}).value();
     GraphicsSharedBroker broker(*engine);
@@ -476,17 +507,25 @@ void adaptiveStaleRegrantStopsAtTheIdleCandidate()
 
     const auto sample = smallBudget(2U * kMiB);
     SharedArenaAccess::sampleForTesting(*engine, sample, BudgetClock::now());
-    assert(broker.registerPeer(42U, 1U, producer, {{64U * 1024U, 64U, 1U}}));
-    const auto initial = broker.grantWriter(42U, 1U, 64U * 1024U, 64U).value();
+    auto reserved = engine->registerProducer({"reservation owner", reserve}).value();
+    assert(broker.registerPeer(42U, 1U, producer, {{payload, 64U, 1U}}));
+    const auto initial = broker.grantWriter(42U, 1U, payload, 64U).value();
     assert(broker.releaseLease(initial.leaseId, initial.generation, 42U, 1U));
-    assert(engine->stats().idleBytes == 64U * 1024U);
+    assert(engine->stats().idleBytes == payload);
 
     // Use the real monotonic freshness boundary. Idle still exists before the next sampler turn.
     std::this_thread::sleep_for(graphics_backend_detail::kBudgetSampleLifetime);
-    assert(broker.grantWriter(42U, 1U, 64U * 1024U, 64U).error() == GraphicsLeaseError::Capacity);
-    assert(*reclamations == 0U && engine->stats().idleBytes == 64U * 1024U);
+    assert(broker.grantWriter(42U, 1U, payload, 64U).error() == GraphicsLeaseError::Capacity);
+    assert(*reclamations == 0U && engine->stats().idleBytes == payload);
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(1280U * 1024U), BudgetClock::now());
+    const auto shrunk = engine->stats();
+    assert(shrunk.globalBudgetBytes >= reserve && shrunk.globalBudgetBytes < reserve + payload);
+    assert(broker.grantWriter(42U, 1U, payload, 64U).error() == GraphicsLeaseError::Capacity);
+    assert(*reclamations == 0U && engine->stats().idleBytes == payload);
+
     SharedArenaAccess::sampleForTesting(*engine, sample, BudgetClock::now());
-    const auto recovered = broker.grantWriter(42U, 1U, 64U * 1024U, 64U).value();
+    const auto recovered = broker.grantWriter(42U, 1U, payload, 64U).value();
     assert(recovered.allocationId == initial.allocationId && recovered.generation == initial.generation + 1U);
     assert(broker.releaseLease(recovered.leaseId, recovered.generation, 42U, 1U));
 }
@@ -506,41 +545,46 @@ void adaptiveBackingStoreExhaustion()
     assert(filler);
     auto engine = SharedArenaAccess::createSampledTestEngine();
     auto producer = engine->registerProducer({"isolated backing store"}).value();
-    auto arena = SharedArenaAccess::arenaOf(*engine).lock();
-    const auto broker = SharedArenaAccess::registerBroker(arena);
+    GraphicsSharedBroker broker(*engine);
+    constexpr std::size_t payloadBytes = 2U * kMiB;
+    constexpr GraphicsPeerId peerId = 42U;
+    const auto epoch = broker.allocateEpoch().value();
+    assert(broker.registerPeer(peerId, epoch, producer, {{payloadBytes, 64U, 1U}}));
+    const auto reclamations = std::make_shared<unsigned int>(0U);
+    auto reclaim = broker.setReclaimNeededCallback({reclamations, [](void* context, GraphicsReclaimRequest) noexcept {
+        ++*static_cast<unsigned int*>(context);
+    }}).value();
+
     const auto good = smallBudget(8U * kMiB);
     SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
-    auto grant = SharedArenaAccess::brokerAllocateShared(arena, broker, producer.id(), 2U * kMiB, 64U, 1U, 1U, {});
-    assert(grant.error() == GraphicsFrameError::Capacity);
+    assert(broker.grantWriter(peerId, epoch, payloadBytes, 64U).error() == GraphicsLeaseError::BackingStoreCapacity);
+    assert(*reclamations == 0U);
     assert(engine->stats().managedBytes == 0U && engine->stats().mappedRegions == 0U);
 
     filler.reset();
     SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
-    grant = SharedArenaAccess::brokerAllocateShared(arena, broker, producer.id(), 2U * kMiB, 64U, 2U, 1U, {});
-    assert(grant);
-    const auto* block = dynamic_cast<const GraphicsSharedAllocation*>(grant.value().allocationRef.get());
-    assert(block);
-    auto descriptor = block->exportWritableDescriptor();
+    const auto grant = broker.grantWriter(peerId, epoch, payloadBytes, 64U).value();
+    auto descriptor = broker.exportWritableDescriptor(grant.leaseId, grant.generation, peerId, epoch).value();
     assert(descriptor.valid());
     const auto child = fork();
     assert(child >= 0);
     if (child == 0)
     {
         alarm(5);
-        auto peer = Ipc::SharedRegion::open(std::move(descriptor), static_cast<qsizetype>(block->mappedBytes()), true);
+        auto peer = Ipc::SharedRegion::open(std::move(descriptor), static_cast<qsizetype>(grant.mappedBytes), true);
         if (!peer) _exit(2);
-        auto* payload = static_cast<volatile std::uint8_t*>(peer->data()) + block->payloadOffset();
-        for (std::size_t offset = 0; offset < block->capacity(); ++offset) payload[offset] = 37U;
-        _exit(payload[block->capacity() - 1U] == 37U ? 0 : 3);
+        auto* payload = static_cast<volatile std::uint8_t*>(peer->data()) + grant.payloadOffset;
+        for (std::size_t offset = 0; offset < payloadBytes; ++offset) payload[offset] = 37U;
+        _exit(payload[payloadBytes - 1U] == 37U ? 0 : 3);
     }
     int status = 0;
     assert(waitpid(child, &status, 0) == child);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    descriptor = {};
 
     // Retiring the issued writer must leave neither payload nor region charges.
-    auto retired = SharedArenaAccess::brokerUpdatePin(
-        arena, broker, 2U, 2U, false, false, true, std::move(grant.value().allocationRef));
-    retired.events.clear();
+    assert(broker.releaseLease(grant.leaseId, grant.generation, peerId, epoch));
+    producer = {};
     assert(engine->stats().managedBytes == 0U && engine->stats().mappedRegions == 0U);
 }
 #endif
@@ -2850,6 +2894,7 @@ int main()
     reservationChecksLiveChargeAndTrimsIdle();
     reservationTrimFreesBrokerBacking();
     adaptiveBudgetConstraintsAndLifecycle();
+    adaptiveLocalReusePreservesReservations();
     adaptiveGlobalCeilingClampsSampledBudget();
     adaptiveExternalAttributionAndRollback();
     adaptiveSamplerObservesInFlightFactory();
@@ -2858,7 +2903,7 @@ int main()
     adaptiveSharedBackingCommitment();
     adaptiveNativeSamplerSmoke();
 #if defined(_WIN32) || defined(__linux__)
-    adaptiveStaleRegrantStopsAtTheIdleCandidate();
+    adaptiveDeniedRegrantStopsAtTheIdleCandidate();
 #endif
 #if defined(__linux__)
     adaptiveBackingStoreExhaustion();

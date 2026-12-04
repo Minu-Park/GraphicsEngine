@@ -78,7 +78,9 @@ enum class GraphicsLeaseError : std::uint8_t
     EpochExhausted,
     WriterEpochConflict,
     OutstandingHolders,
-    CallbackAlreadySet
+    CallbackAlreadySet,
+    /** Transient exhaustion of the shared backing store, independent of the arena memory budget. */
+    BackingStoreCapacity
 };
 
 template <typename T>

@@ -219,7 +219,8 @@ std::shared_ptr<SharedRegion> SharedRegion::createInternal(
         } while (status != 0 && errno == EINTR);
         if (status != 0) {
             const auto code = errno;
-            if (code == ENOSPC || code == ENOMEM || code == EDQUOT) *commitment = CreateFailure::Capacity;
+            if (code == ENOSPC || code == EDQUOT) *commitment = CreateFailure::BackingStoreCapacity;
+            else if (code == ENOMEM) *commitment = CreateFailure::Capacity;
             const auto message = systemError(QStringLiteral("fallocate"));
             ::shm_unlink(name.constData());
             if (error) *error = message;

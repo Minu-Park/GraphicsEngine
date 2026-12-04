@@ -119,7 +119,8 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         std::size_t alignment,
         std::uint64_t allocationId,
         std::uint64_t pinEpoch,
-        std::weak_ptr<BrokerArenaObserver> observer);
+        std::weak_ptr<BrokerArenaObserver> observer,
+        Ipc::SharedRegion::CreateFailure* commitmentFailure = nullptr);
 
     [[nodiscard]] static BrokerRegrantResult brokerRegrantIdle(
         const std::shared_ptr<ManagedArena>& arena,
@@ -342,7 +343,7 @@ private:
         std::size_t alignment,
         std::uint32_t generation,
         std::thread::id reserveThread,
-        GraphicsFrameError* commitmentFailure = nullptr);
+        Ipc::SharedRegion::CreateFailure* commitmentFailure = nullptr);
 
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> bindReadOnlyImpl(
         const std::shared_ptr<PoolState>& pool,

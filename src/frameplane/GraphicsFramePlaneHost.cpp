@@ -386,7 +386,8 @@ struct GraphicsHostMaterializer::Impl
     [[nodiscard]] static GraphicsOfferStatus statusOfGrantError(const GraphicsLeaseError error) noexcept
     {
         switch (error) {
-        case GraphicsLeaseError::Capacity: return GraphicsOfferStatus::MaterializationCapacity;
+        case GraphicsLeaseError::Capacity:
+        case GraphicsLeaseError::BackingStoreCapacity: return GraphicsOfferStatus::MaterializationCapacity;
         case GraphicsLeaseError::Allocation: return GraphicsOfferStatus::MaterializationAllocation;
         default: return GraphicsOfferStatus::MaterializationRegistration;
         }
@@ -453,8 +454,9 @@ struct GraphicsHostMaterializer::Impl
         const std::size_t total = pad + extentBytes;
 
         auto grant = broker.grantWriterExact(peerId, epoch, total, alignment);
-        // Our own idle representations must not starve the budget: give them back before refusing.
-        while (!grant && grant.error() == GraphicsLeaseError::Capacity) {
+        // Giving back our idle representations can free arena capacity or shared backing storage.
+        while (!grant && (grant.error() == GraphicsLeaseError::Capacity
+                          || grant.error() == GraphicsLeaseError::BackingStoreCapacity)) {
             if (sweepLocked(false) == 0U && !evictLeastRecentlyUsedIdleLocked()) break;
             grant = broker.grantWriterExact(peerId, epoch, total, alignment);
         }

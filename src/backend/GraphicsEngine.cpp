@@ -251,7 +251,8 @@ public:
         std::size_t alignment,
         std::uint64_t allocationId,
         std::uint64_t pinEpoch,
-        std::weak_ptr<BrokerArenaObserver> observer);
+        std::weak_ptr<BrokerArenaObserver> observer,
+        Ipc::SharedRegion::CreateFailure& commitmentFailure);
     [[nodiscard]] BrokerRegrantResult brokerRegrantIdle(
         std::uint64_t brokerId,
         std::uint64_t allocationId,
@@ -386,6 +387,7 @@ private:
     [[nodiscard]] ManagedArenaBlock* popTrimmableOtherBlockLocked(ProducerRecord& producer) noexcept;
     [[nodiscard]] bool producerCommitmentsFitLocked(
         std::size_t remaining, std::uint64_t excludedId, bool irreducibleOnly) const noexcept;
+    [[nodiscard]] bool liveCommitmentsFitLocked(const ProducerRecord& requester, std::size_t bytes) const noexcept;
     [[nodiscard]] ManagedArenaBlock* popOtherIdleBlockLocked(std::uint64_t excludedId) noexcept;
     void eraseRetiredProducerIfEmptyLocked(std::unordered_map<std::uint64_t, ProducerRecord>::iterator it) noexcept;
     void rollbackWritableChargeLocked(std::uint64_t producerId, std::size_t bytes) noexcept;
@@ -399,7 +401,7 @@ private:
                                                std::size_t alignment) const noexcept;
     [[nodiscard]] bool admissionOpenLocked() const noexcept;
     [[nodiscard]] bool canCommitLocked(std::size_t footprint) const noexcept;
-    [[nodiscard]] bool canReuseLocked() const noexcept;
+    [[nodiscard]] bool canReuseLocked(const ProducerRecord& requester, std::size_t capacity) const noexcept;
     void accountCommitmentLocked(std::size_t footprint) noexcept;
     void commitBackingLocked(ManagedArenaBlock& block, const InFlightCreate& create) noexcept;
     void detachBackingLocked(ManagedArenaBlock& block) noexcept;
@@ -784,12 +786,12 @@ bool ManagedArena::canCommitLocked(const std::size_t footprint) const noexcept
         && footprint <= m_sampleRoom && footprint <= max - m_footprint;
 }
 
-bool ManagedArena::canReuseLocked() const noexcept
+bool ManagedArena::canReuseLocked(const ProducerRecord& requester, const std::size_t capacity) const noexcept
 {
     // Regranting lazy backing can still fault. Its full possible residency is
     // already withheld in the sample, so it does not debit that room a second time.
     return !m_adaptive || (admissionOpenLocked() && m_sampleCoversFootprint
-        && producerCommitmentsFitLocked(m_globalBudgetBytes, 0U, true));
+        && liveCommitmentsFitLocked(requester, capacity));
 }
 
 void ManagedArena::accountCommitmentLocked(const std::size_t footprint) noexcept
@@ -1449,6 +1451,16 @@ bool ManagedArena::producerCommitmentsFitLocked(
     return true;
 }
 
+bool ManagedArena::liveCommitmentsFitLocked(const ProducerRecord& requester, const std::size_t bytes) const noexcept
+{
+    const auto limit = std::min(m_globalBudgetBytes, requester.maxBytes.value_or(m_globalBudgetBytes));
+    const auto live = requester.activeNonIdleBytes();
+    if (live > limit || bytes > limit - live) return false;
+    const auto floor = std::max(live + bytes, requester.reservedBytes);
+    return floor <= m_globalBudgetBytes
+        && producerCommitmentsFitLocked(m_globalBudgetBytes - floor, requester.id, true);
+}
+
 ManagedArenaBlock* ManagedArena::popOtherIdleBlockLocked(const std::uint64_t excludedId) noexcept
 {
     for (auto& [id, producer] : m_producers)
@@ -1463,14 +1475,7 @@ bool ManagedArena::ensureCapacityLocked(
     ProducerRecord& requester, const std::size_t neededBytes, ManagedArenaBlock*& toFreeHead) noexcept
 {
     const std::size_t producerLimit = requester.maxBytes.value_or((std::numeric_limits<std::size_t>::max)());
-    const std::size_t requesterLive = requester.activeNonIdleBytes();
-    if (requesterLive > producerLimit || neededBytes > producerLimit - requesterLive) return false;
-    const std::size_t requesterFloor = std::max(requesterLive + neededBytes, requester.reservedBytes);
-    if (requesterFloor > m_globalBudgetBytes
-        || !producerCommitmentsFitLocked(m_globalBudgetBytes - requesterFloor, requester.id, true))
-    {
-        return false;
-    }
+    if (!liveCommitmentsFitLocked(requester, neededBytes)) return false;
 
     while (requester.managedBytes() > producerLimit - neededBytes)
     {
@@ -1560,9 +1565,9 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
 
         if (ManagedArenaBlock* reused = findReusableIdleLocked(producer, kind, bytes, alignment))
         {
-            if (!canReuseLocked()) return GraphicsFrameError::Capacity;
-            unlinkIdleLocked(producer, reused);
             const std::size_t capacity = reused->capacity();
+            if (!canReuseLocked(producer, capacity)) return GraphicsFrameError::Capacity;
+            unlinkIdleLocked(producer, reused);
             producer.idleBytes -= capacity;
             m_globalIdleBytes -= capacity;
             if (reused->isSharedBacking())
@@ -1604,14 +1609,14 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
     // Free trimmed idle blocks and allocate new backing storage outside the arena mutex.
     dispatchAndDestroyFreeChain(toFreeHead);
     ManagedArenaBlock* created = nullptr;
-    auto allocationError = GraphicsFrameError::Allocation;
+    auto commitmentFailure = Ipc::SharedRegion::CreateFailure::Platform;
     if (!shouldForceAllocationFailure())
     {
         if (kind == ManagedBackingKind::Shared)
         {
             created = GraphicsSharedAllocation::createForArena(
                 weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread,
-                m_adaptive ? &allocationError : nullptr);
+                m_adaptive ? &commitmentFailure : nullptr);
         }
         else
         {
@@ -1630,7 +1635,8 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
         if (created == nullptr)
         {
             rollbackWritableChargeLocked(producerId, bytes);
-            error = allocationError;
+            if (commitmentFailure != Ipc::SharedRegion::CreateFailure::Platform)
+                error = GraphicsFrameError::Capacity;
         }
         else if (m_shuttingDown)
         {
@@ -2334,7 +2340,8 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     const std::size_t alignment,
     const std::uint64_t allocationId,
     const std::uint64_t pinEpoch,
-    std::weak_ptr<BrokerArenaObserver> observer)
+    std::weak_ptr<BrokerArenaObserver> observer,
+    Ipc::SharedRegion::CreateFailure& commitmentFailure)
 {
     if (brokerId == 0U || allocationId == 0U || !GraphicsSharedAllocation::canAllocateSize(bytes, alignment))
     {
@@ -2392,12 +2399,11 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     dispatchAndDestroyFreeChain(toFreeHead);
 
     GraphicsSharedAllocation* created = nullptr;
-    auto allocationError = GraphicsFrameError::Allocation;
     if (!shouldForceAllocationFailure())
     {
         created = GraphicsSharedAllocation::createForArena(
             weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread,
-                m_adaptive ? &allocationError : nullptr);
+            m_adaptive ? &commitmentFailure : nullptr);
     }
 
     BrokerBlockMap::node_type brokerIndexNode;
@@ -2435,7 +2441,8 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
         if (created == nullptr)
         {
             rollbackWritableChargeLocked(producerId, bytes);
-            error = allocationError;
+            if (commitmentFailure != Ipc::SharedRegion::CreateFailure::Platform)
+                error = GraphicsFrameError::Capacity;
         }
         else if (m_shuttingDown)
         {
@@ -2532,10 +2539,10 @@ BrokerRegrantResult ManagedArena::brokerRegrantIdle(
         return {BrokerRegrantOutcome::Disconnected};
     }
 
-    if (!canReuseLocked()) return {BrokerRegrantOutcome::CommitmentDenied};
-
     ProducerRecord& producer = producerIt->second;
     const std::size_t capacity = block->capacity();
+    if (!canReuseLocked(producer, capacity)) return {BrokerRegrantOutcome::CommitmentDenied};
+
     const std::size_t mapped = block->mappedBytesForArena();
     unlinkIdleLocked(producer, block);
     producer.idleBytes -= capacity;
@@ -2885,11 +2892,15 @@ GraphicsResult<BrokerAllocateResult> SharedArenaAccess::brokerAllocateShared(
     const std::size_t alignment,
     const std::uint64_t allocationId,
     const std::uint64_t pinEpoch,
-    std::weak_ptr<BrokerArenaObserver> observer)
+    std::weak_ptr<BrokerArenaObserver> observer,
+    Ipc::SharedRegion::CreateFailure* const commitmentFailure)
 {
+    auto ignored = Ipc::SharedRegion::CreateFailure::Platform;
+    auto& failure = commitmentFailure ? *commitmentFailure : ignored;
+    failure = Ipc::SharedRegion::CreateFailure::Platform;
     if (!arena) return GraphicsFrameError::Disconnected;
     return arena->brokerAllocateShared(
-        brokerId, producerId, bytes, alignment, allocationId, pinEpoch, std::move(observer));
+        brokerId, producerId, bytes, alignment, allocationId, pinEpoch, std::move(observer), failure);
 }
 
 BrokerRegrantResult SharedArenaAccess::brokerRegrantIdle(
