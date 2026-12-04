@@ -547,6 +547,8 @@ private slots:
     void capacityDemandRefillsAfterReaderRelease();
     void grantedDemandThenSelfDependentWait();
     void idleCapacityDoesNotEndBudgetPressure();
+    void pressurePreservesReservedWriterUntilPublish();
+    void budgetRecoveryAfterSessionClose();
     void budgetPressureReclaimsAndRecoveryRefills();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
@@ -2579,6 +2581,60 @@ void GraphicsFramePlaneTests::topUpOnIdleFromAnotherSessionNeedsNoCreditRequest(
     QCOMPARE(broker.grantedCredits(200U, b.acc.session->epoch()), std::size_t{2U});
     QCOMPARE(b.conn.session->stats().creditRequests, std::uint64_t{0U});
     QCOMPARE(b.acc.session->stats().creditRequests, std::uint64_t{0U});
+}
+
+void GraphicsFramePlaneTests::budgetRecoveryAfterSessionClose()
+{
+    GraphicsEngine engine({256U});
+    auto producer = engine.registerProducer({"fp-closed-recovery", 0U, 256U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1305U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 1U; }));
+    GraphicsFrame held = makeFilledImageFrame(*peer.conn.session->context(), 0x62U);
+    QVERIFY(held.isValid());
+    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(100)), GraphicsCreditWaitStatus::Timeout);
+    peer.acc.session->close();
+    QVERIFY(waitUntil([&] { return peer.acc.session->hasEnded(); }));
+    held = {};
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.capacityAvailable = true;
+    broker.deliverBudgetEventForTesting(event);
+    QVERIFY(waitUntil([&] { return peer.conn.session->isClosed(); }));
+}
+
+void GraphicsFramePlaneTests::pressurePreservesReservedWriterUntilPublish()
+{
+    GraphicsEngine engine({512U});
+    auto producer = engine.registerProducer({"fp-pressure-reserved", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1304U, producer, {{256U, 64U, 2U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 2U; }));
+    GraphicsFrame held = makeFilledImageFrame(*peer.conn.session->context(), 0x61U);
+    QVERIFY(held.isValid());
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.reclaimNeeded = true;
+    broker.deliverBudgetEventForTesting(event);
+    QVERIFY(waitUntil([&] { return peer.conn.session->stats().reclaims > 0U && peer.conn.session->availableCredits() == 0U; }));
+    QCOMPARE(peer.conn.session->publish(held), GraphicsPublishResult::Sent);
+    held = {};
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U && peer.acc.session->stats().releases >= 1U; }));
+    QTest::qWait(300);
+    QCOMPARE(peer.conn.session->availableCredits(), std::size_t{0U});
 }
 
 void GraphicsFramePlaneTests::idleCapacityDoesNotEndBudgetPressure()
