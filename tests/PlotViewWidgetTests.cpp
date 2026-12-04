@@ -94,7 +94,12 @@ private slots:
         widget.resize(420, 320);
         AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
-        for (const auto& name : {QStringLiteral("Red"), QStringLiteral("Green"), QStringLiteral("Blue")}) {
+        // At 420 px the legend row is only about 160 px wide. Short names such
+        // as "Red Green Blue" sit at that threshold, so whether they wrap depends
+        // on the installed offscreen font. These names cannot share the narrow
+        // row with any font and still fit on one row at 1000 px.
+        for (const auto& name : {QStringLiteral("Red channel level"), QStringLiteral("Green channel level"),
+                                 QStringLiteral("Blue channel level")}) {
             AnalysisSeries series; series.name = name; series.x = {0, 1}; series.y = {1, 2};
             data.series.append(series);
         }
