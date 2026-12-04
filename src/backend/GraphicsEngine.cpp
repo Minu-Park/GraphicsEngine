@@ -195,6 +195,7 @@ public:
     void startSampler();
     void stopSampler() noexcept;
     void observeBudget(std::weak_ptr<BrokerArenaObserver> observer);
+    [[nodiscard]] std::optional<std::size_t> nativeBudgetForTesting() const noexcept;
     void applyMemorySample(const MemoryBudgetSample& sample, BudgetClock::time_point timestamp,
                            std::uint64_t revision, std::size_t charge, std::size_t footprint,
                            std::size_t reflectedSectionBytes, PressureReading pressureAtStart) noexcept;
@@ -833,6 +834,15 @@ void ManagedArena::releaseCommitment(
     if (destructionPending) m_destructionPendingBytes -= footprint;
     ++m_commitmentRevision;
     // Only a new OS reading can restore room.
+}
+
+std::optional<std::size_t> ManagedArena::nativeBudgetForTesting() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_pressureMonitor || m_budgetState == BudgetAdmissionState::Unavailable
+        || BudgetClock::now() - m_sampledAt >= kBudgetSampleLifetime)
+        return std::nullopt;
+    return admissionOpenLocked() ? m_globalBudgetBytes : 0U;
 }
 
 void ManagedArena::observeBudget(std::weak_ptr<BrokerArenaObserver> observer)
@@ -2802,6 +2812,11 @@ void SharedArenaAccess::sampleForTesting(
     void (*duringRead)(void*) noexcept, void* const context)
 {
     engine.m_arena->sampleMemory(&sample, capturedAt, duringRead, context);
+}
+
+std::optional<std::size_t> SharedArenaAccess::nativeBudgetForTesting(const GraphicsEngine& engine)
+{
+    return engine.m_arena->nativeBudgetForTesting();
 }
 
 void SharedArenaAccess::observeBudget(

@@ -94,28 +94,6 @@ void headlessConstruction()
     assert(stats.producers.empty());
 }
 
-void reservationChecksLiveChargeAndTrimsIdle()
-{
-    GraphicsEngine engine({1024U});
-    auto producer = engine.registerProducer({"uncapped"}).value();
-    assert(!engine.stats().producers.front().maxBytes);
-
-    {
-        auto live = producer.context().allocate(768U, 64U);
-        assert(live);
-        assert(engine.registerProducer({"reserved", 512U}).error() == GraphicsFrameError::Capacity);
-        assert(engine.stats().managedBytes == 768U);
-        assert(engine.stats().activeProducers == 1U);
-    }
-
-    assert(engine.stats().idleBytes == 768U);
-    auto reserved = engine.registerProducer({"reserved", 512U}).value();
-    assert(engine.stats().idleBytes == 0U);
-    assert(producer.context().allocate(513U, 64U).error() == GraphicsFrameError::Capacity);
-    auto allocation = reserved.context().allocate(1024U, 64U);
-    assert(allocation);
-}
-
 using graphics_backend_detail::BudgetClock;
 using graphics_backend_detail::MemoryBudgetSample;
 using graphics_backend_detail::MemoryPressure;
@@ -131,6 +109,38 @@ MemoryBudgetSample smallBudget(const std::size_t room, const MemoryPressure pres
     sample.count = 2U;
     sample.pressure = pressure;
     return sample;
+}
+
+void reservationChecksLiveChargeAndTrimsIdle()
+{
+    const auto verify = [](GraphicsEngine& engine, const bool adaptive) {
+        constexpr std::size_t quantum = 1024U;
+        auto producer = engine.registerProducer({"uncapped"}).value();
+        assert(!engine.stats().producers.front().maxBytes);
+
+        {
+            auto live = producer.context().allocate(768U * quantum, 64U);
+            assert(live);
+            assert(engine.registerProducer({"reserved", 512U * quantum}).error() == GraphicsFrameError::Capacity);
+            assert(engine.stats().managedBytes == 768U * quantum);
+            assert(engine.stats().activeProducers == 1U);
+        }
+
+        assert(engine.stats().idleBytes == 768U * quantum);
+        auto reserved = engine.registerProducer({"reserved", 512U * quantum}).value();
+        assert(engine.stats().idleBytes == 0U);
+        if (adaptive)
+            SharedArenaAccess::sampleForTesting(engine, smallBudget(1152U * quantum), BudgetClock::now());
+        assert(producer.context().allocate(641U * quantum, 64U).error() == GraphicsFrameError::Capacity);
+        assert(reserved.context().allocate(1024U * quantum, 64U));
+    };
+
+    GraphicsEngine fixed({1152U * 1024U});
+    verify(fixed, false);
+
+    auto adaptive = SharedArenaAccess::createSampledTestEngine();
+    SharedArenaAccess::sampleForTesting(*adaptive, smallBudget(1152U * 1024U), BudgetClock::now());
+    verify(*adaptive, true);
 }
 
 void adaptiveBudgetConstraintsAndLifecycle()
@@ -454,18 +464,32 @@ void adaptiveNativeSamplerSmoke()
     GraphicsEngine engine(GraphicsEngine::Config::adaptive());
     auto producer = engine.registerProducer({"native sampler"}).value();
     const auto deadline = BudgetClock::now() + std::chrono::seconds(5);
-    auto ceiling = engine.stats().globalBudgetBytes;
-    while (ceiling == 0U && BudgetClock::now() < deadline)
+    auto ceiling = SharedArenaAccess::nativeBudgetForTesting(engine);
+    while (!ceiling && BudgetClock::now() < deadline)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
-        ceiling = engine.stats().globalBudgetBytes;
+        ceiling = SharedArenaAccess::nativeBudgetForTesting(engine);
     }
-    std::printf("Native adaptive ceiling: %zu bytes\n", ceiling);
-    assert(ceiling != 0U);
+    assert(ceiling.has_value());
+
+    auto grant = producer.context().allocate(kMiB, 64U);
+    const auto after = SharedArenaAccess::nativeBudgetForTesting(engine);
+    std::printf("Native adaptive ceiling: %zu bytes. Heap grant: %s.\n",
+                *ceiling, grant ? "accepted" : "refused");
+    std::fflush(stdout);
+    if (grant)
     {
-        const auto grant = producer.context().allocate(kMiB, 64U);
-        assert(grant && engine.stats().commitmentBytes > kMiB);
+        assert(engine.stats().commitmentBytes > kMiB);
     }
+    else
+    {
+        assert(grant.error() == GraphicsFrameError::Capacity);
+        // A live commit/physical sample can legitimately block or shrink. Require
+        // a positive grant only when neither observation constrained the request.
+        assert(*ceiling < 2U * kMiB || !after || *after < 2U * kMiB);
+        assert(engine.stats().managedBytes == 0U && engine.stats().commitmentBytes == 0U);
+    }
+    grant = GraphicsFrameError::None;
     engine.beginShutdown();
     assert(producer.context().allocate(64U, 64U).error() == GraphicsFrameError::Disconnected);
 }

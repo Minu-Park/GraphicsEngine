@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <thread>
 
 class GraphicsEngine;
@@ -90,6 +91,8 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
     static void sampleForTesting(
         const GraphicsEngine& engine, const MemoryBudgetSample& sample, BudgetClock::time_point capturedAt,
         void (*duringRead)(void*) noexcept = nullptr, void* context = nullptr);
+    /** Returns no value until the native sampler has reconciled a fresh, valid reading. */
+    [[nodiscard]] static std::optional<std::size_t> nativeBudgetForTesting(const GraphicsEngine& engine);
     static void observeBudget(
         const std::shared_ptr<ManagedArena>& arena, std::weak_ptr<BrokerArenaObserver> observer);
 
