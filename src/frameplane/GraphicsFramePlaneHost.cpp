@@ -707,6 +707,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 auto cls = std::make_unique<ClassGrantState>();
                 cls->bytes = sortedCls.bytes;
                 cls->alignment = sortedCls.alignment;
+                cls->requested = sortedCls.slotCount;
                 cls->target = sortedCls.slotCount;
                 cls->poolSlots = sortedCls.slotCount;
                 cls->reclaimLink.bind(&outbox, cls.get(), OutboundKind::HostReclaim);
@@ -839,6 +840,8 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         std::size_t bytes = 0;
         std::size_t alignment = 0;
+        // Consumer baseline, independent of the effective grant target.
+        std::size_t requested = 0;
         std::size_t target = 0;
         // Highest target this class ever had; the grant-record pool and publish scratch are sized for it and never shrink.
         std::size_t poolSlots = 0;
@@ -1824,8 +1827,7 @@ struct GraphicsFramePlaneHostSession::Impl
         if (merged.empty()) {
             return false;
         }
-        if (exact ? !shared->broker.setClassTargets(peerId, epoch, merged)
-                  : !shared->broker.prepareClasses(peerId, epoch, merged)) {
+        if (!shared->broker.prepareClasses(peerId, epoch, merged)) {
             return false;
         }
 
@@ -1937,20 +1939,22 @@ struct GraphicsFramePlaneHostSession::Impl
             const GraphicsBackingClass& op = entry.cls;
             ClassGrantState* clsPtr = findExactClass(op.bytes, op.alignment);
             if (clsPtr != nullptr) {
-                if (op.slotCount > clsPtr->target) {
-                    if (op.slotCount > clsPtr->poolSlots) {
-                        addedGrants += (op.slotCount - clsPtr->poolSlots);
-                        clsPtr->poolSlots = op.slotCount;
+                clsPtr->requested = entry.exact ? op.slotCount : std::max(clsPtr->requested, op.slotCount);
+                if (clsPtr->requested > clsPtr->target) {
+                    if (clsPtr->requested > clsPtr->poolSlots) {
+                        addedGrants += (clsPtr->requested - clsPtr->poolSlots);
+                        clsPtr->poolSlots = clsPtr->requested;
                     }
-                    clsPtr->target = op.slotCount;
+                    clsPtr->target = clsPtr->requested;
                     // Raising again supersedes an earlier shrink: nothing is above the target any more.
                     clsPtr->shrinkReclaimRequested = 0U;
                     if (std::find(classesToTopUp.begin(), classesToTopUp.end(), clsPtr) == classesToTopUp.end()) {
                         classesToTopUp.push_back(clsPtr);
                     }
-                } else if (entry.exact && op.slotCount < clsPtr->target) {
+                } else if (entry.exact && clsPtr->requested < clsPtr->target
+                    && std::chrono::steady_clock::now() - clsPtr->lastDemand >= std::chrono::seconds(30)) {
                     // Never revokes anything here: the target only stops further grants above it.
-                    clsPtr->target = op.slotCount;
+                    clsPtr->target = clsPtr->requested;
                     if (clsPtr->target <= clsPtr->outstanding) setRetryEligible(*clsPtr, false);
                     lowered = true;
                 }
@@ -1958,6 +1962,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 auto newCls = std::make_unique<ClassGrantState>();
                 newCls->bytes = op.bytes;
                 newCls->alignment = op.alignment;
+                newCls->requested = op.slotCount;
                 newCls->target = op.slotCount;
                 newCls->poolSlots = op.slotCount;
                 clsPtr = newCls.get();
@@ -1970,6 +1975,8 @@ struct GraphicsFramePlaneHostSession::Impl
                 addedGrants += op.slotCount;
                 classesToTopUp.push_back(clsPtr);
             }
+            const GraphicsBackingClass effective{clsPtr->bytes, clsPtr->alignment, clsPtr->target};
+            if (!shared->broker.setClassTargets(peerId, epoch, {effective})) return false;
         }
         if (addedGrants > 0U) {
             allocateGrantChunk(addedGrants);
@@ -2001,6 +2008,46 @@ struct GraphicsFramePlaneHostSession::Impl
 
     std::uint64_t lastDemandSequence = 0;
 
+    /** Encodes a ClassUpdate for one class's current target and registers it as a pending, not yet committed, message. */
+    [[nodiscard]] PendingControlMessage* prepareClassUpdateMessage(const ClassGrantState& cls)
+    {
+        ClassUpdateMessage wireMsg;
+        wireMsg.classes.push_back(GraphicsBackingClass{cls.bytes, cls.alignment, cls.target});
+        const QByteArray wireBytes = encodeClassUpdate(wireMsg);
+        if (wireBytes.isEmpty()) return nullptr;
+        auto msg = std::make_unique<PendingControlMessage>();
+        msg->payload.assign(reinterpret_cast<const std::uint8_t*>(wireBytes.constData()),
+            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()) + wireBytes.size());
+        PendingControlMessage* const ptr = msg.get();
+        std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
+        auto inserted = pendingControlMessages.emplace(ptr, std::move(msg));
+        if (!inserted.second) return nullptr;
+        inserted.first->second->link.bind(&outbox, ptr, OutboundKind::HostClassUpdate);
+        return ptr;
+    }
+
+    /** Frees a message prepared by prepareClassUpdateMessage() whose link never committed. */
+    void discardUncommittedControlMessage(PendingControlMessage* const msg) noexcept
+    {
+        std::unique_ptr<PendingControlMessage> dropped;
+        {
+            std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            if (!msg->link.isIdle()) return; // Committed: completion frees it.
+            const auto it = pendingControlMessages.find(msg);
+            if (it == pendingControlMessages.end()) return;
+            dropped = std::move(it->second);
+            pendingControlMessages.erase(it);
+        }
+    }
+
+    /** Check existing representational bounds before expanding a class grant pool. */
+    [[nodiscard]] bool canGrowClassSlots(const ClassGrantState& cls, const std::size_t n) const noexcept
+    {
+        const auto max = (std::numeric_limits<std::size_t>::max)();
+        return n <= max - cls.target && n <= max - grantPoolSize;
+    }
+
     /** Runs one demand turn; later retry and growth policies belong at this seam. */
     ClassDemandOutcome runDemandTurn(const std::size_t bytes, const std::size_t alignment)
     {
@@ -2017,14 +2064,54 @@ struct GraphicsFramePlaneHostSession::Impl
         const auto now = std::chrono::steady_clock::now();
         cls->lastDemand = now;
         cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
+        const auto previousTarget = cls->target;
+        const bool growing = cls->outstanding >= cls->target;
+        if (growing) {
+            if (!canGrowClassSlots(*cls, 1U)) return ClassDemandOutcome::MetadataLimit;
+            ++cls->target;
+            const GraphicsBackingClass effective{cls->bytes, cls->alignment, cls->target};
+            const auto adjusted = shared->broker.setClassTargets(peerId, epoch, {effective});
+            if (!adjusted) {
+                cls->target = previousTarget;
+                const GraphicsLeaseError adjustError = adjusted.error();
+                if (adjustError == GraphicsLeaseError::Disconnected || adjustError == GraphicsLeaseError::WrongEpoch
+                    || adjustError == GraphicsLeaseError::WrongPeer) {
+                    return ClassDemandOutcome::Closed;
+                }
+                setRetryEligible(*cls, true);
+                return ClassDemandOutcome::Capacity;
+            }
+            if (cls->target > cls->poolSlots) {
+                allocateGrantChunk(1U);
+                ++cls->poolSlots;
+                std::size_t totalSlots = 0U;
+                for (const auto& item : classStates) totalSlots += item->poolSlots;
+                ensurePublishScratchForSlots(totalSlots);
+            }
+        }
         GraphicsLeaseError error = GraphicsLeaseError::Capacity;
         const auto before = grantsIssued;
+        // A growth grant needs the peer's wallet slot bound raised first: its ClassUpdate rides the grant's batch.
+        PendingControlMessage* growthUpdate = growing ? prepareClassUpdateMessage(*cls) : nullptr;
+        if (growing && growthUpdate == nullptr) {
+            cls->target = previousTarget;
+            const GraphicsBackingClass restored{cls->bytes, cls->alignment, previousTarget};
+            (void)shared->broker.setClassTargets(peerId, epoch, {restored});
+            return ClassDemandOutcome::MetadataLimit;
+        }
         // fromPreGrant marks a class with no credit as starved, so budget-full Capacity still raises a fairness Reclaim.
-        if (!topUpClass(*cls, true, false, &error, true)) return ClassDemandOutcome::Closed;
+        const bool toppedUp = topUpClass(*cls, true, false, &error, true, growthUpdate ? &growthUpdate->link : nullptr);
+        if (growthUpdate != nullptr) discardUncommittedControlMessage(growthUpdate);
+        if (!toppedUp) return ClassDemandOutcome::Closed;
         if (grantsIssued != before) {
             cls->allocationBackoff = std::chrono::milliseconds(0);
             setRetryEligible(*cls, cls->outstanding < cls->target);
             return ClassDemandOutcome::GrantScheduled;
+        }
+        if (growing) {
+            cls->target = previousTarget;
+            const GraphicsBackingClass effective{cls->bytes, cls->alignment, previousTarget};
+            if (!shared->broker.setClassTargets(peerId, epoch, {effective})) return ClassDemandOutcome::Closed;
         }
         if (shared->broker.classFeasibility(peerId, epoch, bytes, alignment) == GraphicsClassFeasibility::Unsupported)
             return ClassDemandOutcome::Unsupported;
@@ -2090,7 +2177,13 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     /** Tops up one class up to its target; Install precedes the Grant that first names a backing. */
-    [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish, GraphicsLeaseError* const lastError = nullptr, const bool explicitDemand = false)
+    /**
+     * @p leadLink, when given, is committed in the same outbox batch ahead of the first Install/Grant and only if at least
+     * one grant commits; a growth turn uses it so the peer's ClassUpdate raises its slot bound before the new credit lands.
+     */
+    [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish,
+        GraphicsLeaseError* const lastError = nullptr, const bool explicitDemand = false,
+        OutboundLink* const leadLink = nullptr)
     {
         // Under pressure automatic refill waits for recovery; an explicit demand may still try one grant.
         const bool underPressure = shared->pressureActive.load(std::memory_order_acquire);
@@ -2197,6 +2290,7 @@ struct GraphicsFramePlaneHostSession::Impl
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
             OutboundBatch batch;
+            if (leadLink != nullptr) batch.push(*leadLink);
             std::size_t addedDependents = 0;
             bool missingBacking = false;
             for (PendingGrant& pg : pendingGrantScratch) {

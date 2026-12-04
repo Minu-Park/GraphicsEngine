@@ -591,6 +591,8 @@ private slots:
     void peerRejectsUnexpectedDemandResults();
     void unrelatedClassUpdateKeepsDemandPending();
     void pressureDemandSchedulesAtMostOneGrant();
+    void demandGrowsAtTarget();
+    void demandGrowthCapacity();
     void budgetPressureReclaimsAndRecoveryRefills();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
@@ -2671,6 +2673,71 @@ void GraphicsFramePlaneTests::pressureDemandSchedulesAtMostOneGrant()
     QCOMPARE(grants, 1U);
 }
 
+void GraphicsFramePlaneTests::demandGrowsAtTarget()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"growth", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1451U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    Ipc::IpcChannel::Message message;
+    MessageType type{};
+    do {
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        QVERIFY(peekMessageType(message.payload, &type));
+    } while (type != MessageType::Grant);
+    QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
+    unsigned installs = 0, grants = 0;
+    bool resultSeen = false;
+    while (!resultSeen || grants == 0) {
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        QVERIFY(peekMessageType(message.payload, &type));
+        if (type == MessageType::Install) ++installs;
+        if (type == MessageType::Grant) ++grants;
+        if (type == MessageType::ClassDemandResult) {
+            ClassDemandResultMessage result;
+            QVERIFY(decodeClassDemandResult(message.payload, &result));
+            QCOMPARE(result.outcome, ClassDemandOutcome::GrantScheduled);
+            resultSeen = true;
+        }
+    }
+    QCOMPARE(installs, 1U);
+    QCOMPARE(grants, 1U);
+    QCOMPARE(broker.grantedCredits(1451U, raw.acc.session->epoch()), std::size_t{2U});
+}
+
+void GraphicsFramePlaneTests::demandGrowthCapacity()
+{
+    GraphicsEngine engine({256U});
+    auto producer = engine.registerProducer({"growth-capacity", 0U, 256U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1452U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    Ipc::IpcChannel::Message message;
+    MessageType type{};
+    do {
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        QVERIFY(peekMessageType(message.payload, &type));
+    } while (type != MessageType::Grant);
+    QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
+    ClassDemandResultMessage result;
+    do {
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+    } while (!decodeClassDemandResult(message.payload, &result));
+    QCOMPARE(result.outcome, ClassDemandOutcome::Capacity);
+    QCOMPARE(broker.grantedCredits(1452U, raw.acc.session->epoch()), std::size_t{1U});
+}
+
 void GraphicsFramePlaneTests::peerRejectsUnexpectedDemandResults()
 {
     for (const bool duplicate : {false, true}) {
@@ -3621,13 +3688,19 @@ void GraphicsFramePlaneTests::demandResultsAndSequenceValidation()
     QVERIFY(raw.ok);
     QVERIFY(raw.peer.pumpGrants(1U));
     for (std::uint64_t sequence = 1; sequence <= 2; ++sequence) {
+        // A demand on a class at its target grows it by one backing; growth traffic (ClassUpdate, Install, Grant)
+        // precedes the one result the sequence receives.
         QVERIFY(raw.peer.send(encodeClassDemand(ClassDemandMessage{256U, 64U, sequence})));
-        Ipc::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
         ClassDemandResultMessage result;
-        QVERIFY(decodeClassDemandResult(message.payload, &result));
+        bool received = false;
+        for (int i = 0; i < 8 && !received; ++i) {
+            Ipc::IpcChannel::Message message;
+            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+            received = decodeClassDemandResult(message.payload, &result);
+        }
+        QVERIFY(received);
         QCOMPARE(result.sequence, sequence);
-        QCOMPARE(result.outcome, ClassDemandOutcome::Capacity);
+        QCOMPARE(result.outcome, ClassDemandOutcome::GrantScheduled);
     }
     QVERIFY(raw.peer.send(encodeClassDemand(ClassDemandMessage{256U, 64U, 2U})));
     const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 1234U);
@@ -6161,6 +6234,10 @@ void GraphicsFramePlaneTests::creditProgressRefusesSelfDependentWaitsAndNeverBlo
     const auto warmElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - warmStart);
     QVERIFY2(warmElapsed.count() < 1000, "a warm reserve took a second");
 
+    // Growth is elastic now: make every new backing of this class fail so a demand ends with a no-growth result and the
+    // self-dependence and bounded-wait rules below are observable.
+    std::optional<graphics_backend_testing::ScopedSharedClassFailure> noGrowth;
+    noGrowth.emplace(256U);
     // Hold every credit of the class as this invocation's own unsubmitted outputs.
     GraphicsFrame two = makeFilledImageFrame(*session.context(), 0x22U);
     QVERIFY(two.isValid());
@@ -6178,6 +6255,7 @@ void GraphicsFramePlaneTests::creditProgressRefusesSelfDependentWaitsAndNeverBlo
     QCOMPARE(session.creditProgress(256U, 64U, 0U), GraphicsCreditProgress::WaitIndependent);
     QCOMPARE(session.waitForCredit(256U, 64U, Clock::now() + std::chrono::milliseconds(50), nullptr, 0U), GraphicsCreditWaitStatus::Timeout);
     QCOMPARE(session.creditProgress(256U, 64U, 1U), GraphicsCreditProgress::WaitIndependent); // one credit is someone else's
+    noGrowth.reset();
 
     // Publishing one output hands its credit to the host: an independent holder now exists, and waiting is meaningful.
     QCOMPARE(publishTxn(session, {&one}), GraphicsPublishResult::Sent);
