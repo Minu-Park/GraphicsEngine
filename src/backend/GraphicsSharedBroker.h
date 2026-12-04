@@ -205,6 +205,8 @@ struct GraphicsWriterGrant
     std::size_t mappedBytes = 0;
     std::size_t payloadOffset = 0;
     bool needsInstall = false;
+    /** The grant allocated a new backing rather than regranting an Idle one. */
+    bool newBacking = false;
 };
 
 struct GraphicsReaderLease
@@ -468,22 +470,19 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch);
 
+    /**
+     * Grants one writer backing of the class fitting (@p requestedBytes, @p alignment), regranting an Idle backing of the
+     * producer when one exists and otherwise allocating a new one. With @p reuseOnly it never allocates: when no Idle
+     * backing is available, or the candidate is lost before it is pinned, the grant fails with Capacity and nothing
+     * changes.
+     */
     [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> grantWriter(
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch,
         std::size_t requestedBytes,
-        std::size_t alignment);
+        std::size_t alignment,
+        bool reuseOnly = false);
 
-    /**
-     * True when the next grantWriter() for the class fitting (@p requestedBytes, @p alignment) of this writer epoch would
-     * regrant an Idle backing instead of allocating a new one. A snapshot: an Idle backing the arena evicts before the
-     * grant makes that grant allocate after all.
-     */
-    [[nodiscard]] bool hasIdleClassBacking(
-        GraphicsPeerId peerId,
-        GraphicsConnectionEpoch epoch,
-        std::size_t requestedBytes,
-        std::size_t alignment) const;
 
     [[nodiscard]] GraphicsBrokerResult<GraphicsWritableView> writableView(
         GraphicsLeaseId writerLeaseId,
@@ -701,7 +700,8 @@ private:
         GraphicsConnectionEpoch epoch,
         std::size_t requestedBytes,
         std::size_t alignment,
-        bool exact);
+        bool exact,
+        bool reuseOnly = false);
 
     [[nodiscard]] GraphicsBrokerResult<void> applyClassTargets(
         GraphicsPeerId peerId,

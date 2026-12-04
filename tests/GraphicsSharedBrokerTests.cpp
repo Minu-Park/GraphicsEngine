@@ -131,6 +131,7 @@ private slots:
     void writerRetentionBlocksRegrantUntilWriterReleases();
     void writableDescriptorExportIsBoundToTheActiveWriterLease();
     void closeEpochRequiresEveryHolderReleased();
+    void reuseOnlyGrantNeverAllocates();
     void freedBackingCallbackNamesInstalledPeers();
     void leaseRecordsStayBoundedAcrossAcquireReleaseCycles();
     void secondBackingFreedCallbackRefusedUntilOwnerClears();
@@ -1622,6 +1623,41 @@ void GraphicsEngineSharedBrokerTests::writableDescriptorExportIsBoundToTheActive
              GraphicsLeaseError::AlreadyReleased);
     bound = GraphicsFrameError::None;
     mapping = GraphicsFrameError::None;
+}
+
+void GraphicsEngineSharedBrokerTests::reuseOnlyGrantNeverAllocates()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"reuse-only", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    constexpr GraphicsPeerId kOtherWriter = 102;
+    const GraphicsConnectionEpoch epochA = 12001U;
+    const GraphicsConnectionEpoch epochB = 12002U;
+    QVERIFY(broker.registerPeer(kWriterPeer, epochA, producer, {{256U, 64U, 2U}}).hasValue());
+    QVERIFY(broker.registerPeer(kOtherWriter, epochB, producer, {{256U, 64U, 2U}}).hasValue());
+
+    // Nothing Idle: a reuse-only grant fails with Capacity and allocates nothing.
+    QCOMPARE(broker.grantWriter(kWriterPeer, epochA, 256U, 64U, true).error(), GraphicsLeaseError::Capacity);
+    QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
+
+    const GraphicsWriterGrant first = broker.grantWriter(kWriterPeer, epochA, 256U, 64U).value();
+    QVERIFY(first.newBacking);
+    QVERIFY(broker.releaseLease(first.leaseId, first.generation, kWriterPeer, epochA).hasValue());
+    QCOMPARE(broker.backingState(first.allocationId).value(), GraphicsBackingState::Idle);
+
+    // Two writers of the producer contend for the one Idle backing: the first regrants it, the second gets Capacity
+    // instead of a new backing.
+    const GraphicsWriterGrant reused = broker.grantWriter(kOtherWriter, epochB, 256U, 64U, true).value();
+    QCOMPARE(reused.allocationId, first.allocationId);
+    QVERIFY(!reused.newBacking);
+    QVERIFY(reused.needsInstall);
+    QCOMPARE(broker.grantWriter(kWriterPeer, epochA, 256U, 64U, true).error(), GraphicsLeaseError::Capacity);
+    QCOMPARE(engine.stats().managedBytes, std::size_t{256U});
+
+    // The refused reuse-only grants kept no slot: the class still admits its two ordinary grants.
+    QVERIFY(broker.grantWriter(kWriterPeer, epochA, 256U, 64U).hasValue());
+    QVERIFY(broker.grantWriter(kWriterPeer, epochA, 256U, 64U).hasValue());
+    QCOMPARE(broker.grantWriter(kWriterPeer, epochA, 256U, 64U).error(), GraphicsLeaseError::Capacity);
 }
 
 void GraphicsEngineSharedBrokerTests::closeEpochRequiresEveryHolderReleased()

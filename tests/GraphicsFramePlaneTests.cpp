@@ -204,6 +204,15 @@ std::uint64_t selfOsPid() noexcept
 #endif
 }
 
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+/** The most new backings the Host allocated between two of its pumps, including a turn its next pump has not closed. */
+unsigned maxNewBackingsBetweenPumps() noexcept
+{
+    return std::max(GraphicsFramePlaneTestProbe::maxNewBackingsPerTurn.load(),
+        GraphicsFramePlaneTestProbe::newBackingsSincePump.load());
+}
+#endif
+
 bool waitUntil(const std::function<bool()>& predicate, const int timeoutMs = 10000)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -2705,8 +2714,7 @@ void GraphicsFramePlaneTests::boundedBaselineWarmUp()
 #ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
     QSKIP("Requires frame-plane probes");
 #else
-    GraphicsFramePlaneTestProbe::warmUpCalls.store(0);
-    GraphicsFramePlaneTestProbe::warmUpMaxNew.store(0);
+    GraphicsFramePlaneTestProbe::resetNewBackingTurns();
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"warm-bound", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
@@ -2718,8 +2726,8 @@ void GraphicsFramePlaneTests::boundedBaselineWarmUp()
     auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
     QVERIFY(peer.acc && peer.conn);
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 10U; }));
-    QVERIFY(GraphicsFramePlaneTestProbe::warmUpCalls.load() >= 3U);
-    QCOMPARE(GraphicsFramePlaneTestProbe::warmUpMaxNew.load(), 4U);
+    QCOMPARE(maxNewBackingsBetweenPumps(), 4U);
+    QVERIFY(GraphicsFramePlaneTestProbe::newBackingTurns.load() >= 3U);
 #endif
 }
 
@@ -2728,8 +2736,7 @@ void GraphicsFramePlaneTests::newBackingBoundSpansClassesInOneTurn()
 #ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
     QSKIP("Requires frame-plane probes");
 #else
-    GraphicsFramePlaneTestProbe::warmUpCalls.store(0);
-    GraphicsFramePlaneTestProbe::warmUpMaxNew.store(0);
+    GraphicsFramePlaneTestProbe::resetNewBackingTurns();
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"turn-bound", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
@@ -2743,8 +2750,8 @@ void GraphicsFramePlaneTests::newBackingBoundSpansClassesInOneTurn()
     QVERIFY(peer.acc && peer.conn);
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 20U; }));
     // Both baselines share one bound per turn: 20 new backings need at least 5 turns of at most 4.
-    QCOMPARE(GraphicsFramePlaneTestProbe::warmUpMaxNew.load(), 4U);
-    QVERIFY(GraphicsFramePlaneTestProbe::warmUpCalls.load() >= 5U);
+    QCOMPARE(maxNewBackingsBetweenPumps(), 4U);
+    QVERIFY(GraphicsFramePlaneTestProbe::newBackingTurns.load() >= 5U);
 #endif
 }
 
@@ -2753,8 +2760,7 @@ void GraphicsFramePlaneTests::explicitDemandBelowBaselineIsBounded()
 #ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
     QSKIP("Requires frame-plane probes");
 #else
-    GraphicsFramePlaneTestProbe::warmUpCalls.store(0);
-    GraphicsFramePlaneTestProbe::warmUpMaxNew.store(0);
+    GraphicsFramePlaneTestProbe::resetNewBackingTurns();
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"demand-bound", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
@@ -2775,8 +2781,8 @@ void GraphicsFramePlaneTests::explicitDemandBelowBaselineIsBounded()
     QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
     QVERIFY(raw.peer.pumpGrants(10U));
     QCOMPARE(raw.peer.installs.size(), std::size_t{10U});
-    QCOMPARE(GraphicsFramePlaneTestProbe::warmUpMaxNew.load(), 4U);
-    QVERIFY(GraphicsFramePlaneTestProbe::warmUpCalls.load() >= 3U);
+    QCOMPARE(maxNewBackingsBetweenPumps(), 4U);
+    QVERIFY(GraphicsFramePlaneTestProbe::newBackingTurns.load() >= 3U);
     QVERIFY(!session->hasEnded());
 #endif
 }

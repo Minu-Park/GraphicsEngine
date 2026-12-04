@@ -2376,25 +2376,6 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
     return {};
 }
 
-bool GraphicsSharedBroker::hasIdleClassBacking(
-    const GraphicsPeerId peerId,
-    const GraphicsConnectionEpoch epoch,
-    const std::size_t requestedBytes,
-    const std::size_t alignment) const
-{
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    const auto epIt = m_impl->epochs.find(epoch);
-    if (m_impl->shuttingDown || epIt == m_impl->epochs.end() || epIt->second.peerId != peerId
-        || !epIt->second.isWriter || epIt->second.status != Impl::EpochStatus::Active)
-    {
-        return false;
-    }
-    const Impl::PeerEpochSession& session = epIt->second;
-    const std::size_t classIdx = m_impl->findClassIndexLocked(session, requestedBytes, alignment);
-    if (classIdx >= session.classes.size()) return false;
-    return m_impl->findIdleReusableBackingLocked(session, session.classes[classIdx].spec) != 0U;
-}
-
 GraphicsClassFeasibility GraphicsSharedBroker::classFeasibility(
     const GraphicsPeerId peerId,
     const GraphicsConnectionEpoch epoch,
@@ -2451,9 +2432,10 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
     const GraphicsPeerId peerId,
     const GraphicsConnectionEpoch epoch,
     const std::size_t requestedBytes,
-    const std::size_t alignment)
+    const std::size_t alignment,
+    const bool reuseOnly)
 {
-    return grantWriterImpl(peerId, epoch, requestedBytes, alignment, false);
+    return grantWriterImpl(peerId, epoch, requestedBytes, alignment, false, reuseOnly);
 }
 
 GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterExact(
@@ -2470,7 +2452,8 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
     const GraphicsConnectionEpoch epoch,
     const std::size_t requestedBytes,
     const std::size_t alignment,
-    const bool exact)
+    const bool exact,
+    const bool reuseOnly)
 {
     if (peerId == 0U || epoch == 0U || requestedBytes == 0U || !isPowerOfTwo(alignment))
     {
@@ -2524,6 +2507,11 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         }
 
         regrantCandidateId = m_impl->findIdleReusableBackingLocked(session, reuseClass, exact);
+        if (regrantCandidateId == 0U && reuseOnly)
+        {
+            if (!exact) --session.classes[m_impl->findClassIndexLocked(session, requestedBytes, alignment)].inFlightSlots;
+            return GraphicsLeaseError::Capacity;
+        }
         if (regrantCandidateId != 0U)
         {
             auto& candidate = *m_impl->backings.at(regrantCandidateId);
@@ -2555,6 +2543,12 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         allocRes = GraphicsFrameError::Disconnected;
         break;
     case Regrant::CandidateUnavailable:
+        if (reuseOnly)
+        {
+            // The candidate was lost before it was pinned; a reuse-only grant never falls back to a new backing.
+            allocRes = GraphicsFrameError::Capacity;
+            break;
+        }
         allocRes = graphics_backend_detail::SharedArenaAccess::brokerAllocateShared(
             lockedArena, m_impl->brokerId, producerId, classBytes, classAlignment,
             newAllocId, 1U, m_impl, &commitmentFailure);
@@ -2796,6 +2790,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
                     grant.mappedBytes = record->mappedBytes;
                     grant.payloadOffset = record->payloadOffset;
                     grant.needsInstall = true;
+                    grant.newBacking = true;
 
                     m_impl->linkLiveBackingLocked(record.get());
                     m_impl->backings.emplace(newAllocId, std::move(record));
@@ -2804,8 +2799,9 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         }
     }
 
+    // A reuse-only grant that found no Idle backing says nothing about the budget, so it never asks others to reclaim.
     const bool budgetFullCapacity = !allocRes && failError == GraphicsLeaseError::Capacity
-        && regrant.outcome != Regrant::CommitmentDenied;
+        && regrant.outcome != Regrant::CommitmentDenied && !reuseOnly;
     if (allocRes)
     {
         allocRes.value().events.clear();

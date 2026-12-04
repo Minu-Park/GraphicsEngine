@@ -1279,11 +1279,9 @@ struct GraphicsFramePlaneHostSession::Impl
 
         Ipc::IpcChannel::TxCursor activeTx;
         OutboundLink* startedLink = nullptr;
-        turnNewBackings = 0U;
         bool running = !outbox.hasStateViolation() && (!canWrite || preGrant());
 
         while (running) {
-            turnNewBackings = 0U;
             if (canWrite) {
                 const bool runTopUp = topUpPending.exchange(false, std::memory_order_acq_rel);
                 if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
@@ -1364,8 +1362,14 @@ struct GraphicsFramePlaneHostSession::Impl
             if (topUpPending.load(std::memory_order_acquire)) receiveSlice = 0;
             Ipc::IpcChannel::RxFrameView rx{};
             Ipc::IpcChannel::IpcFailure failure{};
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            GraphicsFramePlaneTestProbe::observePumpBoundary();
+#endif
             const auto events = channel->pumpDuplex(
                 startedLink != nullptr ? &activeTx : nullptr, &rx, {receiveSlice}, &failure);
+            // One pump is one I/O turn: the new-backing bound is shared by everything between two pumps, from the
+            // messages this pump delivers through the top-up that follows them (and by preGrant before the first pump).
+            turnNewBackings = 0U;
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
             GraphicsFramePlaneTestProbe::observeHostWrite(peerId,
                 startedLink && startedLink->kind == OutboundKind::HostFrame,
@@ -2330,8 +2334,9 @@ struct GraphicsFramePlaneHostSession::Impl
 
     /**
      * Tops up one class up to its target; Install precedes the Grant that first names a backing. New backings count
-     * against the per-turn bound kNewBackingsPerTurn shared by every class and caller of this I/O turn: once it is spent,
-     * the class keeps regranting Idle backings but defers allocation to the next turn (warmUpPending + topUpPending).
+     * against the per-turn bound kNewBackingsPerTurn shared by every class and caller between two pumps: once it is
+     * spent, the class asks the broker for reuse-only grants, so it keeps regranting Idle backings but never allocates,
+     * and defers the rest to the next turn (warmUpPending + topUpPending).
      * @p leadLink, when given, is committed in the same outbox batch ahead of the first Install/Grant and only if at least
      * one grant commits; a growth turn uses it so the peer's ClassUpdate raises its slot bound before the new credit lands,
      * and that one growth backing is exempt from the per-turn bound.
@@ -2380,13 +2385,14 @@ struct GraphicsFramePlaneHostSession::Impl
         const bool growthGrant = leadLink != nullptr;
         while (cls.outstanding + pendingGrantScratch.size() < cls.target
             && (!(explicitDemand && underPressure) || pendingGrantScratch.empty())) {
-            if (!growthGrant && turnNewBackings >= kNewBackingsPerTurn
-                && !shared->broker.hasIdleClassBacking(peerId, epoch, cls.bytes, cls.alignment)) {
+            // Once the bound is spent the broker may only regrant an Idle backing; it never falls back to a new one.
+            const bool reuseOnly = !growthGrant && turnNewBackings >= kNewBackingsPerTurn;
+            auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment, reuseOnly);
+            if (!granted && reuseOnly && granted.error() == GraphicsLeaseError::Capacity) {
                 cls.warmUpPending = true;
                 topUpPending.store(true, std::memory_order_release);
                 break;
             }
-            auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment);
             if (!granted) {
                 const GraphicsLeaseError error = granted.error();
                 if (lastError) *lastError = error;
@@ -2406,13 +2412,10 @@ struct GraphicsFramePlaneHostSession::Impl
                 break; // Capacity: stop granting this class for now
             }
             const GraphicsWriterGrant grant = granted.value();
-            if (grant.needsInstall) {
+            if (grant.newBacking) {
                 ++turnNewBackings;
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
-                if (turnNewBackings == 1U) GraphicsFramePlaneTestProbe::warmUpCalls.fetch_add(1U);
-                auto maximum = GraphicsFramePlaneTestProbe::warmUpMaxNew.load();
-                while (maximum < turnNewBackings && !GraphicsFramePlaneTestProbe::warmUpMaxNew.compare_exchange_weak(
-                    maximum, static_cast<unsigned>(turnNewBackings))) {}
+                GraphicsFramePlaneTestProbe::noteNewBacking();
 #endif
             }
 

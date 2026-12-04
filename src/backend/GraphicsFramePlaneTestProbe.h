@@ -12,8 +12,27 @@ inline std::atomic<bool> retryRegistrationGate{false};
 inline std::atomic<bool> retryRegistrationEntered{false};
 inline std::atomic<unsigned> retryRevisionRechecks{0};
 inline std::atomic<std::size_t> grantPoolHighWater{0};
-inline std::atomic<unsigned> warmUpCalls{0};
-inline std::atomic<unsigned> warmUpMaxNew{0};
+// New backings the Host allocated between two of its pumps, counted at the grant and closed at each pump, independent
+// of the Host's own per-turn counter: newBackingTurns counts the turns that allocated, maxNewBackingsPerTurn the most any
+// one turn allocated.
+inline std::atomic<unsigned> newBackingsSincePump{0};
+inline std::atomic<unsigned> newBackingTurns{0};
+inline std::atomic<unsigned> maxNewBackingsPerTurn{0};
+inline void noteNewBacking() noexcept { newBackingsSincePump.fetch_add(1U); }
+inline void observePumpBoundary() noexcept
+{
+    const unsigned turn = newBackingsSincePump.exchange(0U);
+    if (turn == 0U) return;
+    newBackingTurns.fetch_add(1U);
+    unsigned maximum = maxNewBackingsPerTurn.load();
+    while (maximum < turn && !maxNewBackingsPerTurn.compare_exchange_weak(maximum, turn)) {}
+}
+inline void resetNewBackingTurns() noexcept
+{
+    newBackingsSincePump.store(0U);
+    newBackingTurns.store(0U);
+    maxNewBackingsPerTurn.store(0U);
+}
 enum class Path {
     Retire,
     Release,
