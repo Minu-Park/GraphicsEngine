@@ -2828,6 +2828,7 @@ private slots:
     void hiddenViewerCommitsLatestDataAndRendersItOnReveal();
     void hiddenViewerCommitsOrderedTicketsInOrder();
     void hiddenViewerDefers3DConversionUntilReveal();
+    void hiddenViewerDropsQueuedDerivedBuilds();
     void hiddenViewerDefersLiveAnalysisUntilReveal();
     void hideReleasesLivePacingAfterCommit();
     void setFrameCallFormsCompile();
@@ -5576,6 +5577,57 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
     QTRY_VERIFY(engine.isVisible());
     QCoreApplication::processEvents();
     QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 2U);
+}
+
+// #783: a derived range build that is running or queued when the viewer hides is neither
+// continued nor uploaded while hidden; the reveal builds only the newest committed range.
+void GraphicsEngineFrameRoutingTests::hiddenViewerDropsQueuedDerivedBuilds()
+{
+    TabHostedViewer host;
+    GraphicsViewer& engine = *host.viewer;
+    QVERIFY(host.exposed());
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
+    engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 1)));
+    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
+    QTRY_VERIFY(!engine.derivedBuildInFlight());
+    const auto shownSource = engine.currentFrameView().rangeFrame;
+    QCOMPARE(engine.m_displayedDerivedSource, shownSource);
+
+    // Hold the single derived worker so range A stays running and range B stays queued.
+    QSemaphore entered, release;
+    auto blocker = QtConcurrent::run(&engine.m_derivedBuildPool, [&] {
+        entered.release(); release.acquire();
+    });
+    const bool started = entered.tryAcquire(1, 5000);
+    if (!started) release.release();
+    QVERIFY(started);
+    struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
+    engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 2)));
+    QVERIFY(engine.m_derivedBuildRunning);
+    engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 3)));
+    QVERIFY(engine.m_pendingDerivedBuild.has_value());
+    const auto runningStop = engine.m_derivedBuildCancellation;
+    QVERIFY(runningStop && !runningStop->load());
+
+    host.conceal();
+    QTRY_VERIFY(!engine.isVisible());
+    QVERIFY(!engine.m_pendingDerivedBuild.has_value());
+    QVERIFY(runningStop->load());
+    QVERIFY(engine.m_hiddenRenderPending);
+    engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 4)));
+    const auto newest = engine.currentFrameView().rangeFrame;
+    release.release();
+    // The stale running build finishes without starting the dropped one or uploading anything.
+    QTRY_VERIFY(!engine.derivedBuildInFlight());
+    QCoreApplication::processEvents();
+    QVERIFY(!engine.derivedBuildInFlight());
+    QCOMPARE(engine.m_displayedDerivedSource, shownSource);
+
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
+    QTRY_VERIFY(!engine.derivedBuildInFlight());
+    QTRY_COMPARE(engine.m_displayedDerivedSource, newest);
 }
 
 // #783: a Live ticket hidden during its analysis still commits once; automatic Live analysis then

@@ -137,14 +137,13 @@ static bool presentationOutcomeIsCounterOnly(const char* outcome, const char* re
         && QLatin1String(reason) == QLatin1String("latest-only-replaced-by-newer-frame"))
         return true;
     return QLatin1String(outcome) == QLatin1String("skipped")
-        && (QLatin1String(reason) == QLatin1String("target-hidden")
-            || QLatin1String(reason) == QLatin1String("live-presentation-invalidated-before-commit"));
+        && QLatin1String(reason) == QLatin1String("live-presentation-invalidated-before-commit");
 }
 
 /**
  * @brief Records a non-presented outcome that is not already a presentation counter.
  *
- * LatestOnly replacement and a hidden target stay in GraphicsPresentationStats.
+ * LatestOnly replacement stays in GraphicsPresentationStats.
  * Those samples are not operational log records.
  */
 const GraphicsFrame& representativeFrame(const graphics::presentation::PresentationItem& item)
@@ -1436,6 +1435,32 @@ void GraphicsViewer::cancelDerivedBuild()
     m_pendingDerivedBuild.reset();
     m_cachedSurfaceTopology.reset();
     m_displayedDerivedSource.reset();
+}
+
+void GraphicsViewer::deferDerivedBuildsWhileHidden()
+{
+    // A hidden viewer builds derived geometry only on reveal or an explicit request. Drop the
+    // queued build and make the running one stale so neither is converted further or uploaded;
+    // the cached topology and the displayed geometry stay for the reveal, which rebuilds the
+    // latest committed range once.
+    if (!derivedBuildInFlight()) return;
+    if (m_derivedBuildRunning)
+    {
+        m_derivedBuildCancelled = true;
+        if (m_derivedBuildCancellation)
+            m_derivedBuildCancellation->store(true, std::memory_order_relaxed);
+    }
+    ++m_derivedBuildGeneration;
+    if (m_pendingDerivedBuild)
+    {
+        m_vtkBackend->discardConversion(
+            m_pendingDerivedBuild->conversionRevision,
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+        qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-geometry reason=viewer-hidden generation="
+            << m_pendingDerivedBuild->generation;
+        m_pendingDerivedBuild.reset();
+    }
+    m_hiddenRenderPending = true;
 }
 
 bool GraphicsViewer::derivedBuildInFlight() const
@@ -2908,6 +2933,7 @@ void GraphicsViewer::hideEvent(QHideEvent* event)
 {
     QWidget::hideEvent(event);
     m_imageBackend->setPresentationSuspended(true);
+    if (!isVisible()) deferDerivedBuildsWhileHidden();
     // A committed Live ticket that waits for its paint observation cannot be painted now. Release
     // the render-paced scheduler instead of leaving it paused; the committed data and its terminal
     // receipt are unchanged, and a late observation is ignored by the work serial.
@@ -3756,7 +3782,11 @@ void GraphicsViewer::applyVisibleBackendPayload()
     // records one pending refresh: showEvent() renders the latest state once, so hidden commits
     // never build a render backlog.
     const bool render = isVisible() || m_materializingHiddenRender;
-    if (!render) m_hiddenRenderPending = true;
+    if (!render)
+    {
+        m_hiddenRenderPending = true;
+        deferDerivedBuildsWhileHidden();
+    }
     m_vtkBackend->setPreserveCameraOnHintChange(m_currentFrame->metadata().loadedFromFile);
     m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
                                           || m_displayMode == GraphicsDisplayMode::Range2D);

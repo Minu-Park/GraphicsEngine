@@ -630,6 +630,8 @@ private:
     void handleDerivedBuildFinished();
     /** Drops the pending build and makes any running build stale. */
     void cancelDerivedBuild();
+    /** @brief Drops queued and running derived builds of a hidden viewer and marks a reveal refresh. */
+    void deferDerivedBuildsWhileHidden();
     [[nodiscard]] bool derivedBuildInFlight() const;
     /** Hands parked completions to the current backend once no build is in flight. */
     void releaseDerivedBuildCompletions();

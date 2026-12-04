@@ -43,7 +43,8 @@ through the same claim and commit path as a visible one: one source revision, on
 resolution. Only render-dependent work waits. 2D pages keep their latest payload
 and dirty state without converting (`MultiSourceImageBackend` presentation is
 suspended); the 3D build and upload are skipped and one pending refresh is
-recorded; automatic Live analysis keeps `refreshPending`; a document view reset
+recorded, and a derived range build that is running or queued at the hide or a
+hidden commit is dropped instead of being converted or uploaded; automatic Live analysis keeps `refreshPending`; a document view reset
 waits. `showEvent()` renders the latest committed state once, presents only the
 2D pages that changed, resets a deferred document view and recalculates pending
 Live bindings once; it never resubmits, advances a revision or delivers another
