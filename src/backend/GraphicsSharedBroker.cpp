@@ -1381,7 +1381,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     {
         BackingFreed = 0,
         CapacityAvailable = 1,
-        ReclaimNeeded = 2
+        ReclaimNeeded = 2,
+        BudgetReclaim = 3
     };
 
     struct CallbackRecord final
@@ -1390,6 +1391,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         std::shared_ptr<void> context;
         void (*freedNotify)(void* context, GraphicsFreedBacking freed) noexcept = nullptr;
         void (*capacityNotify)(void* context) noexcept = nullptr;
+        void (*budgetReclaimNotify)(void*, const graphics_backend_detail::BrokerBudgetEvent&) noexcept = nullptr;
         void (*reclaimNotify)(void* context, GraphicsReclaimRequest request) noexcept = nullptr;
     };
 
@@ -1869,6 +1871,25 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         flushCreditAdjustments(lockedArena, freedBatch);
     }
 
+    void onArenaBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent& event) noexcept override
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (shuttingDown || event.revision <= budgetRevision) return;
+            budgetRevision = event.revision;
+        }
+        if (event.reclaimNeeded)
+        {
+            auto reg = callbackSlots[static_cast<std::size_t>(CallbackSlotKind::BudgetReclaim)].acquire();
+            if (reg && reg->budgetReclaimNotify) reg->budgetReclaimNotify(reg->context.get(), event);
+        }
+        if (event.capacityAvailable)
+        {
+            auto reg = callbackSlots[static_cast<std::size_t>(CallbackSlotKind::CapacityAvailable)].acquire();
+            if (reg && reg->capacityNotify) reg->capacityNotify(reg->context.get());
+        }
+    }
+
     void onArenaBackingEvent(
         const std::uint64_t allocationId,
         const graphics_backend_detail::BrokerArenaEventKind kind,
@@ -2084,12 +2105,14 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     LeaseMap leases;
     std::vector<LeaseMap::node_type> freeLeaseNodes;
 
-    std::array<CallbackSlot, 3> callbackSlots{};
+    std::uint64_t budgetRevision = 0;
+    std::array<CallbackSlot, 4> callbackSlots{};
 };
 
 GraphicsSharedBroker::GraphicsSharedBroker(GraphicsEngine& engine)
     : m_impl(std::make_shared<Impl>(graphics_backend_detail::SharedArenaAccess::arenaOf(engine)))
 {
+    graphics_backend_detail::SharedArenaAccess::observeBudget(m_impl->arena.lock(), m_impl);
 }
 
 GraphicsSharedBroker::~GraphicsSharedBroker()
@@ -2737,7 +2760,8 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         }
     }
 
-    const bool budgetFullCapacity = (!allocRes && failError == GraphicsLeaseError::Capacity);
+    const bool budgetFullCapacity = !allocRes && failError == GraphicsLeaseError::Capacity
+        && regrant.outcome != Regrant::CommitmentDenied;
     if (allocRes)
     {
         allocRes.value().events.clear();
@@ -3264,7 +3288,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
         if (!backing.readOnlyMap)
         {
             // One read-only mapping per backing serves every later view; a view is a new allocation object only.
-            const auto& region = shared->sharedRegion();
+            const auto* region = shared->sharedRegion();
             backing.readOnlyMap = region ? region->mapReadOnly(nullptr) : nullptr;
             if (!backing.readOnlyMap) return GraphicsLeaseError::Allocation;
         }
@@ -4200,6 +4224,19 @@ GraphicsSharedBroker::setReclaimNeededCallback(ReclaimNeededCallback callback)
     rec.context = std::move(callback.context);
     rec.reclaimNotify = callback.notify;
     auto id = m_impl->callbackSlots[slotIndex].registerRecord(std::move(rec));
+    if (!id) return id.error();
+    return CallbackRegistration(m_impl, slotIndex, id.value());
+}
+
+GraphicsBrokerResult<GraphicsSharedBroker::CallbackRegistration>
+GraphicsSharedBroker::setBudgetReclaimCallback(BudgetReclaimCallback callback)
+{
+    if (!callback) return GraphicsLeaseError::InvalidInput;
+    const auto slotIndex = static_cast<std::uint8_t>(Impl::CallbackSlotKind::BudgetReclaim);
+    Impl::CallbackRecord record;
+    record.context = std::move(callback.context);
+    record.budgetReclaimNotify = callback.notify;
+    auto id = m_impl->callbackSlots[slotIndex].registerRecord(std::move(record));
     if (!id) return id.error();
     return CallbackRegistration(m_impl, slotIndex, id.value());
 }

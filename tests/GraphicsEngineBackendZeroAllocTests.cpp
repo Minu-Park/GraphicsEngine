@@ -896,7 +896,9 @@ void runCapacityRefusalReleaseChainTests()
             graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
             assert(builder.adopt(std::move(values)).error() == GraphicsFrameError::Capacity);
         }
-        assert(counter.freeCount() == 1U);
+        // Metadata preflight may allocate a record. Its rollback and the evicted
+        // allocation must both be destroyed.
+        assert(counter.freeCount() == counter.count() + 1U);
     }
     assert(engine.stats().idleBytes == 256U && engine.stats().adoptedBytes == 0U);
 
@@ -910,7 +912,9 @@ void runCapacityRefusalReleaseChainTests()
             graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
             assert(builder.borrow<std::uint8_t>(backing, 0U, 16U).error() == GraphicsFrameError::Capacity);
         }
-        assert(counter.freeCount() == 1U);
+        // Metadata preflight may allocate a record. Its rollback and the evicted
+        // allocation must both be destroyed.
+        assert(counter.freeCount() == counter.count() + 1U);
     }
     assert(engine.stats().idleBytes == 256U && engine.stats().borrowedBytes == 0U);
 

@@ -236,10 +236,6 @@ protected:
     virtual ~GraphicsAllocation()
     {
         expireLife();
-        if (GraphicsAllocationAdmission* admission = m_admission.load(std::memory_order_acquire))
-        {
-            if (admission->release != nullptr) admission->release(admission);
-        }
     }
     /** Releases the storage and this control block in the creating module. */
     virtual void destroy() noexcept = 0;
@@ -346,7 +342,12 @@ private:
         {
             // The last holder is gone: this life ended even if the block is kept idle and regranted instead of freed.
             expireLife();
+            // The release callback may credit physical footprint. Move the record
+            // out before destruction and run it only after storage has been freed.
+            auto* admission = m_admission.load(std::memory_order_acquire);
+            if (admission) m_admission.store(nullptr, std::memory_order_release);
             destroy();
+            if (admission && admission->release) admission->release(admission);
         }
     }
     void expireLife() noexcept

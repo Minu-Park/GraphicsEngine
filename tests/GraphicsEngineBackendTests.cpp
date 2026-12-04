@@ -6,6 +6,7 @@
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
+#include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameBuilder.h"
 
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -27,6 +29,12 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__)
+#include <sys/statvfs.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 static_assert(!std::is_copy_constructible_v<GraphicsEngine>);
 static_assert(!std::is_move_constructible_v<GraphicsEngine>);
@@ -106,6 +114,332 @@ void reservationChecksLiveChargeAndTrimsIdle()
     auto allocation = reserved.context().allocate(1024U, 64U);
     assert(allocation);
 }
+
+using graphics_backend_detail::BudgetClock;
+using graphics_backend_detail::MemoryBudgetSample;
+using graphics_backend_detail::MemoryPressure;
+using graphics_backend_detail::SharedArenaAccess;
+
+constexpr std::size_t kMiB = 1024U * 1024U;
+
+MemoryBudgetSample smallBudget(const std::size_t room, const MemoryPressure pressure = MemoryPressure::Normal)
+{
+    MemoryBudgetSample sample;
+    sample.constraints[0] = {64U * kMiB, 32U * kMiB, false};
+    sample.constraints[1] = {16U * kMiB, 4U * kMiB + room, false};
+    sample.count = 2U;
+    sample.pressure = pressure;
+    return sample;
+}
+
+void adaptiveBudgetConstraintsAndLifecycle()
+{
+    using graphics_backend_detail::constraintAllowance;
+    constexpr auto max = (std::numeric_limits<std::size_t>::max)();
+    static_assert(constraintAllowance(max, max, max, max).ceiling == 0U);
+    static_assert(constraintAllowance(max, max, max / 2U, max / 2U).ceiling == max);
+    static_assert(constraintAllowance(3U, 0U, 4U, max).ceiling == 0U);
+    static_assert(constraintAllowance(max, 0U, max - 1U, 0U).ceiling == 1U);
+    static_assert(graphics_backend_detail::memoryHeadroom(16U * kMiB) == 4U * kMiB);
+
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto producer = engine->registerProducer({"startup"}).value();
+    auto allocate = [&](std::size_t bytes) { return producer.context().allocate(bytes, 64U); };
+    assert(engine->stats().globalBudgetBytes == 0U);
+    assert(allocate(64U).error() == GraphicsFrameError::Capacity);
+    assert(engine->registerProducer({"nonzero reserve", 1U}).error() == GraphicsFrameError::Capacity);
+
+    const auto good = smallBudget(2U * kMiB);
+    SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now() - std::chrono::seconds(4));
+    assert(allocate(64U).error() == GraphicsFrameError::Capacity);
+    SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes == 2U * kMiB);
+
+    // A payload equal to the ceiling still needs backing overhead.
+    assert(allocate(2U * kMiB).error() == GraphicsFrameError::Capacity);
+    auto held = allocate(1400U * 1024U);
+    assert(held);
+    assert(allocate(700U * 1024U).error() == GraphicsFrameError::Capacity);
+    assert(engine->stats().managedBytes == 1400U * 1024U);
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB, MemoryPressure::Warning),
+                                       BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes <= 2U * kMiB);
+    assert(allocate(700U * 1024U).error() == GraphicsFrameError::Capacity);
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB, MemoryPressure::Critical),
+                                       BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes == 0U);
+    assert(held && engine->stats().writableBytes == 1400U * 1024U);
+    assert(allocate(64U).error() == GraphicsFrameError::Capacity);
+    SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
+    assert(allocate(256U * 1024U));
+
+    // A backing that returns idle remains charged once when issued again.
+    const auto before = engine->stats().managedBytes;
+    assert(allocate(256U * 1024U));
+    assert(engine->stats().managedBytes == before);
+    // Blocking pressure trims idle backing while an issued writable backing stays valid.
+    SharedArenaAccess::sampleForTesting(*engine, {}, BudgetClock::now());
+    assert(engine->stats().idleBytes == 0U);
+    assert(engine->stats().writableBytes == 1400U * 1024U);
+}
+
+void adaptiveExternalAttributionAndRollback()
+{
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto producer = engine->registerProducer({"external"}).value();
+    auto localBacking = [] {
+        GraphicsFrameBuilder builder;
+        builder.addImage("external", makeMonoImage(builder, 64, 64, 17U));
+        auto frame = std::move(builder).publish().value();
+        return frame.images()[0].payload.pixels.allocation();
+    };
+    const auto first = localBacking();
+    const auto second = localBacking();
+    const std::array<const GraphicsAllocationRef*, 2> duplicate{&first, &first};
+    assert(producer.context().rebindExternal(duplicate.data(), duplicate.size()).error() == GraphicsFrameError::Capacity);
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
+    assert(producer.context().rebindExternal(duplicate.data(), duplicate.size()).value() == 4096U);
+    SharedArenaAccess::sampleForTesting(*engine, {}, BudgetClock::now());
+    assert(producer.context().rebindExternal(duplicate.data(), duplicate.size()).value() == 0U);
+    const std::array<const GraphicsAllocationRef*, 2> mixed{&first, &second};
+    assert(producer.context().rebindExternal(mixed.data(), mixed.size()).error() == GraphicsFrameError::Capacity);
+    assert(second->domainId() == 0U && engine->stats().managedBytes == 4096U);
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
+    {
+        graphics_backend_testing::ScopedAllocationFailure fault;
+        assert(producer.context().allocate(4096U, 64U).error() == GraphicsFrameError::Allocation);
+        assert(engine->stats().writableBytes == 0U && engine->stats().managedBytes == 4096U);
+    }
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
+    assert(producer.context().rebindExternal(mixed.data(), mixed.size()).value() == 4096U);
+}
+
+void adaptiveSamplerObservesInFlightFactory()
+{
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto producer = engine->registerProducer({"factory"}).value();
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(2U * kMiB), BudgetClock::now());
+    struct State
+    {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool entered = false;
+        bool resume = false;
+    } state;
+    auto factory = [](void* opaque) noexcept -> GraphicsAllocation* {
+        auto& state = *static_cast<State*>(opaque);
+        std::unique_lock<std::mutex> lock(state.mutex);
+        state.entered = true;
+        state.cv.notify_one();
+        state.cv.wait(lock, [&] { return state.resume; });
+        return nullptr;
+    };
+    std::thread worker([&] {
+        assert(producer.context().admitExternal(GraphicsAllocationOrigin::Adopted, kMiB, factory, &state).error()
+               == GraphicsFrameError::Allocation);
+    });
+    {
+        std::unique_lock<std::mutex> lock(state.mutex);
+        assert(state.cv.wait_for(lock, std::chrono::seconds(5), [&] { return state.entered; }));
+    }
+    assert(engine->stats().writableBytes == kMiB);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(2U * kMiB), BudgetClock::now());
+    assert(producer.context().allocate(kMiB, 64U).error() == GraphicsFrameError::Capacity);
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.resume = true;
+    }
+    state.cv.notify_one();
+    worker.join();
+    assert(engine->stats().managedBytes == 0U);
+    assert(producer.context().allocate(kMiB, 64U).error() == GraphicsFrameError::Capacity);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(2U * kMiB), BudgetClock::now());
+    assert(producer.context().allocate(kMiB, 64U));
+}
+
+void adaptiveSampleCannotReopenSpentRoom()
+{
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto producer = engine->registerProducer({"sample revision"}).value();
+    const auto initial = smallBudget(2U * kMiB);
+    SharedArenaAccess::sampleForTesting(*engine, initial, BudgetClock::now());
+    struct State
+    {
+        GraphicsFrameContext* context;
+        GraphicsResult<GraphicsAllocationSlice> allocation{GraphicsFrameError::Allocation};
+    } state{&producer.context()};
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB), BudgetClock::now(),
+        [](void* opaque) noexcept {
+            auto& state = *static_cast<State*>(opaque);
+            state.allocation = state.context->allocate(1536U * 1024U, 64U);
+        }, &state);
+    assert(state.allocation && engine->stats().globalBudgetBytes == 2U * kMiB);
+    assert(producer.context().allocate(kMiB, 64U).error() == GraphicsFrameError::Capacity);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB), BudgetClock::now());
+    assert(producer.context().allocate(kMiB, 64U));
+}
+
+void adaptiveBrokerBudgetEventsWithoutBackings()
+{
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    GraphicsSharedBroker broker(*engine);
+    struct State
+    {
+        GraphicsEngine* engine = nullptr;
+        unsigned int recoveries = 0;
+        unsigned int reclaim = 0;
+        std::uint64_t revision = 0;
+    };
+    const auto state = std::make_shared<State>();
+    state->engine = engine.get();
+    auto recovery = broker.setCapacityAvailableCallback({state, [](void* opaque) noexcept {
+        auto& state = *static_cast<State*>(opaque);
+        assert(state.engine->stats().globalBudgetBytes != 0U);
+        ++state.recoveries;
+    }}).value();
+    auto pressure = broker.setBudgetReclaimCallback({state, [](void* opaque, const auto& event) noexcept {
+        auto& state = *static_cast<State*>(opaque);
+        assert(event.reclaimNeeded && event.revision > state.revision);
+        state.revision = event.revision;
+        ++state.reclaim;
+    }}).value();
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
+    assert(state->recoveries == 1U);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
+    assert(state->recoveries == 1U && state->reclaim == 0U);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB, MemoryPressure::Critical), BudgetClock::now());
+    assert(state->recoveries == 1U && state->reclaim == 1U);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
+    assert(state->recoveries == 2U);
+    broker.shutdown();
+    SharedArenaAccess::sampleForTesting(*engine, {}, BudgetClock::now());
+    assert(state->reclaim == 1U);
+}
+
+void adaptiveSharedBackingCommitment()
+{
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto producer = engine->registerProducer({"adaptive shared"}).value();
+    auto arena = SharedArenaAccess::arenaOf(*engine).lock();
+    const auto broker = SharedArenaAccess::registerBroker(arena);
+    const auto producerId = producer.id();
+    const auto good = smallBudget(2U * kMiB);
+    SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
+    auto grant = SharedArenaAccess::brokerAllocateShared(arena, broker, producerId, kMiB, 64U, 1U, 1U, {});
+#if defined(__APPLE__)
+    // The adaptive path may not hand off a sparse macOS shared-memory object.
+    assert(grant.error() == GraphicsFrameError::Allocation);
+    assert(engine->stats().managedBytes == 0U && engine->stats().mappedRegions == 0U);
+#else
+    assert(grant);
+    auto idle = SharedArenaAccess::brokerUpdatePin(
+        arena, broker, 1U, 2U, false, false, false, std::move(grant.value().allocationRef));
+    assert(idle.outcome == graphics_backend_detail::BrokerPinOutcome::Idle);
+    assert(engine->stats().idleBytes == kMiB);
+
+    // Retire into a deferred batch. Logical charge disappears before the mapping closes.
+    auto retired = SharedArenaAccess::brokerUpdatePin(arena, broker, 1U, 3U, false, false, true, {});
+    assert(retired.outcome == graphics_backend_detail::BrokerPinOutcome::Freed && !retired.events.empty());
+    assert(engine->stats().managedBytes == 0U);
+    assert(engine->stats().destructionPendingBytes > kMiB);
+    auto batch = std::move(retired.events);
+    const auto tight = smallBudget(1536U * 1024U);
+    SharedArenaAccess::sampleForTesting(*engine, tight, BudgetClock::now());
+    assert(producer.context().allocate(kMiB, 64U).error() == GraphicsFrameError::Capacity);
+    batch.clear();
+    batch.clear();
+    assert(engine->stats().destructionPendingBytes == 0U);
+    assert(producer.context().allocate(kMiB, 64U).error() == GraphicsFrameError::Capacity);
+    SharedArenaAccess::sampleForTesting(*engine, tight, BudgetClock::now());
+    assert(producer.context().allocate(kMiB, 64U));
+#endif
+}
+
+#if defined(_WIN32) || defined(__linux__)
+void adaptiveStaleRegrantStopsAtTheIdleCandidate()
+{
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto producer = engine->registerProducer({"lazy idle"}).value();
+    GraphicsSharedBroker broker(*engine);
+    const auto reclamations = std::make_shared<unsigned int>(0U);
+    auto reclaim = broker.setReclaimNeededCallback({reclamations, [](void* context, GraphicsReclaimRequest) noexcept {
+        ++*static_cast<unsigned int*>(context);
+    }}).value();
+
+    const auto sample = smallBudget(2U * kMiB);
+    SharedArenaAccess::sampleForTesting(*engine, sample, BudgetClock::now());
+    assert(broker.registerPeer(42U, 1U, producer, {{64U * 1024U, 64U, 1U}}));
+    const auto initial = broker.grantWriter(42U, 1U, 64U * 1024U, 64U).value();
+    assert(broker.releaseLease(initial.leaseId, initial.generation, 42U, 1U));
+    assert(engine->stats().idleBytes == 64U * 1024U);
+
+    // Use the real monotonic freshness boundary. Idle still exists before the next sampler turn.
+    std::this_thread::sleep_for(graphics_backend_detail::kBudgetSampleLifetime);
+    assert(broker.grantWriter(42U, 1U, 64U * 1024U, 64U).error() == GraphicsLeaseError::Capacity);
+    assert(*reclamations == 0U && engine->stats().idleBytes == 64U * 1024U);
+    SharedArenaAccess::sampleForTesting(*engine, sample, BudgetClock::now());
+    const auto recovered = broker.grantWriter(42U, 1U, 64U * 1024U, 64U).value();
+    assert(recovered.allocationId == initial.allocationId && recovered.generation == initial.generation + 1U);
+    assert(broker.releaseLease(recovered.leaseId, recovered.generation, 42U, 1U));
+}
+#endif
+
+#if defined(__linux__)
+void adaptiveBackingStoreExhaustion()
+{
+    // Run only in a disposable mount namespace with a small tmpfs at /dev/shm.
+    if (!std::getenv("GRAPHICSENGINE_TEST_ISOLATED_SHM")) return;
+    struct statvfs filesystem {};
+    assert(statvfs("/dev/shm", &filesystem) == 0);
+    const auto extent = filesystem.f_bavail * static_cast<std::uint64_t>(filesystem.f_frsize);
+    assert(extent >= 4U * kMiB && extent <= 64U * kMiB);
+    Ipc::SharedRegion::CreateFailure failure;
+    auto filler = Ipc::SharedRegion::createCommitted(static_cast<qsizetype>(extent - kMiB), failure);
+    assert(filler);
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto producer = engine->registerProducer({"isolated backing store"}).value();
+    auto arena = SharedArenaAccess::arenaOf(*engine).lock();
+    const auto broker = SharedArenaAccess::registerBroker(arena);
+    const auto good = smallBudget(8U * kMiB);
+    SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
+    auto grant = SharedArenaAccess::brokerAllocateShared(arena, broker, producer.id(), 2U * kMiB, 64U, 1U, 1U, {});
+    assert(grant.error() == GraphicsFrameError::Capacity);
+    assert(engine->stats().managedBytes == 0U && engine->stats().mappedRegions == 0U);
+
+    filler.reset();
+    SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
+    grant = SharedArenaAccess::brokerAllocateShared(arena, broker, producer.id(), 2U * kMiB, 64U, 2U, 1U, {});
+    assert(grant);
+    const auto* block = dynamic_cast<const GraphicsSharedAllocation*>(grant.value().allocationRef.get());
+    assert(block);
+    auto descriptor = block->exportWritableDescriptor();
+    assert(descriptor.valid());
+    const auto child = fork();
+    assert(child >= 0);
+    if (child == 0)
+    {
+        alarm(5);
+        auto peer = Ipc::SharedRegion::open(std::move(descriptor), static_cast<qsizetype>(block->mappedBytes()), true);
+        if (!peer) _exit(2);
+        auto* payload = static_cast<volatile std::uint8_t*>(peer->data()) + block->payloadOffset();
+        for (std::size_t offset = 0; offset < block->capacity(); ++offset) payload[offset] = 37U;
+        _exit(payload[block->capacity() - 1U] == 37U ? 0 : 3);
+    }
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    // Retiring the issued writer must leave neither payload nor region charges.
+    auto retired = SharedArenaAccess::brokerUpdatePin(
+        arena, broker, 2U, 2U, false, false, true, std::move(grant.value().allocationRef));
+    retired.events.clear();
+    assert(engine->stats().managedBytes == 0U && engine->stats().mappedRegions == 0U);
+}
+#endif
 
 void localWorksWithNoEngine()
 {
@@ -2374,6 +2708,18 @@ int main()
 {
     headlessConstruction();
     reservationChecksLiveChargeAndTrimsIdle();
+    adaptiveBudgetConstraintsAndLifecycle();
+    adaptiveExternalAttributionAndRollback();
+    adaptiveSamplerObservesInFlightFactory();
+    adaptiveSampleCannotReopenSpentRoom();
+    adaptiveBrokerBudgetEventsWithoutBackings();
+    adaptiveSharedBackingCommitment();
+#if defined(_WIN32) || defined(__linux__)
+    adaptiveStaleRegrantStopsAtTheIdleCandidate();
+#endif
+#if defined(__linux__)
+    adaptiveBackingStoreExhaustion();
+#endif
     localWorksWithNoEngine();
     managedConstructionWithNoFallback();
     eachTypedError();

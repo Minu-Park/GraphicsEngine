@@ -22,6 +22,12 @@ namespace Ipc
 class GRAPHICSENGINELOCALIPC_EXPORT SharedRegion final
 {
 public:
+    enum class CreateFailure { Platform, Capacity };
+
+    /** Requires a platform-backed, fallible commitment before mapping access or descriptor transfer. */
+    static std::shared_ptr<SharedRegion> createCommitted(
+        qsizetype sizeBytes, CreateFailure& failure, QString* error = nullptr);
+
     static std::shared_ptr<SharedRegion> create(qsizetype sizeBytes, QString* error = nullptr);
     static std::shared_ptr<SharedRegion> open(RegionDescriptor descriptor, qsizetype sizeBytes,
                                               bool writable, QString* error = nullptr);
@@ -47,6 +53,8 @@ public:
 
 private:
     SharedRegion() = default;
+    static std::shared_ptr<SharedRegion> createInternal(
+        qsizetype sizeBytes, CreateFailure* commitment, QString* error);
     static std::shared_ptr<SharedRegion> openInternal(RegionDescriptor descriptor, qsizetype sizeBytes,
                                                       bool writable, bool requireReadOnlyDescriptor,
                                                       QString* error);

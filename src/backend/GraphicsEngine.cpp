@@ -15,6 +15,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -175,7 +176,7 @@ void BrokerArenaEventBatch::clear() noexcept
     {
         ManagedArenaBlock* next = cur->m_eventNext;
         cur->m_eventNext = nullptr;
-        cur->destroySelf();
+        cur->destroyAccounted();
         cur = next;
     }
 }
@@ -183,12 +184,25 @@ void BrokerArenaEventBatch::clear() noexcept
 class ManagedArena final : public std::enable_shared_from_this<ManagedArena>
 {
 public:
-    explicit ManagedArena(const std::size_t globalBudgetBytes) noexcept
-        : m_globalBudgetBytes(globalBudgetBytes)
+    explicit ManagedArena(const GraphicsEngine::Config config) noexcept
+        : m_adaptive(config.budgetMode == GraphicsEngine::Config::BudgetMode::Adaptive)
+        , m_pageSize(m_adaptive ? memoryPageSize() : 0U)
+        , m_globalBudgetBytes(m_adaptive ? 0U : config.globalBudgetBytes)
     {
     }
 
     ~ManagedArena() = default;
+    void startSampler();
+    void stopSampler() noexcept;
+    void observeBudget(std::weak_ptr<BrokerArenaObserver> observer);
+    void applyMemorySample(const MemoryBudgetSample& sample, BudgetClock::time_point timestamp,
+                           std::uint64_t revision, std::size_t charge, std::size_t footprint,
+                           std::size_t reflectedSectionBytes) noexcept;
+    void sampleMemory(const MemoryBudgetSample* injected = nullptr,
+                      BudgetClock::time_point injectedTimestamp = {},
+                      void (*duringRead)(void*) noexcept = nullptr, void* context = nullptr) noexcept;
+    void releaseCommitment(std::size_t footprint, std::size_t reflectedSectionBytes,
+                           bool destructionPending = false) noexcept;
 
     [[nodiscard]] GraphicsResult<std::pair<std::uint64_t, std::string>> registerProducer(
         GraphicsProducerConfig config);
@@ -224,7 +238,7 @@ public:
     [[nodiscard]] bool retireOrFree(ManagedArenaBlock* allocation) noexcept;
     void releaseExternal(
         std::uint64_t producerId, GraphicsAllocationOrigin origin, std::size_t bytes,
-        std::size_t mappedBytes, std::size_t mappedRegions) noexcept;
+        std::size_t mappedBytes, std::size_t mappedRegions, std::size_t footprint) noexcept;
 
     [[nodiscard]] std::uint64_t registerBroker() noexcept;
 
@@ -299,6 +313,9 @@ private:
     struct InFlightCreate
     {
         std::thread::id threadId;
+        std::size_t payloadBytes = 0;
+        std::size_t footprint = 0;
+        ManagedBackingKind kind = ManagedBackingKind::Heap;
         InFlightCreate* prev = nullptr;
         InFlightCreate* next = nullptr;
     };
@@ -359,7 +376,7 @@ private:
     void queueBrokerFreeLocked(ManagedArenaBlock* block) noexcept;
     void releaseQuarantineHeldLocked(ManagedArenaBlock* block) noexcept;
 
-    [[nodiscard]] ManagedArenaBlock* takeReusableIdleLocked(
+    [[nodiscard]] ManagedArenaBlock* findReusableIdleLocked(
         ProducerRecord& producer, ManagedBackingKind kind, std::size_t requestedBytes, std::size_t alignment) noexcept;
     [[nodiscard]] bool ensureCapacityLocked(
         ProducerRecord& requester, std::size_t neededBytes, ManagedArenaBlock*& toFreeHead) noexcept;
@@ -373,6 +390,39 @@ private:
     void addExternalChargeLocked(
         ProducerRecord& producer, GraphicsAllocationOrigin origin, std::size_t bytes,
         std::size_t mappedBytes, std::size_t mappedRegions) noexcept;
+
+    [[nodiscard]] std::size_t payloadChargeLocked() const noexcept;
+    [[nodiscard]] std::size_t roundedFootprint(std::size_t bytes, std::size_t overhead) const noexcept;
+    [[nodiscard]] std::size_t backingFootprint(ManagedBackingKind kind, std::size_t bytes,
+                                               std::size_t alignment) const noexcept;
+    [[nodiscard]] bool admissionOpenLocked() const noexcept;
+    [[nodiscard]] bool canCommitLocked(std::size_t footprint) const noexcept;
+    [[nodiscard]] bool canReuseLocked() const noexcept;
+    void accountCommitmentLocked(std::size_t footprint) noexcept;
+    void commitBackingLocked(ManagedArenaBlock& block, const InFlightCreate& create) noexcept;
+    void detachBackingLocked(ManagedArenaBlock& block) noexcept;
+    void runSampler() noexcept;
+
+    const bool m_adaptive;
+    const std::size_t m_pageSize;
+    // Distinct existing and pending-destruction footprint. It is released after the
+    // owning destructors run; eviction only moves the payload out of the arena charge.
+    std::size_t m_footprint = 0;
+    std::size_t m_reflectedSectionBytes = 0;
+    std::size_t m_destructionPendingBytes = 0;
+    std::uint64_t m_commitmentRevision = 0;
+    std::uint64_t m_budgetRevision = 0;
+    std::size_t m_sampleRoom = 0;
+    bool m_sampleCoversFootprint = false;
+    BudgetClock::time_point m_sampledAt{};
+    BudgetAdmissionState m_budgetState = BudgetAdmissionState::Unavailable;
+    MemoryPressure m_pressure = MemoryPressure::Normal;
+    using BudgetObservers = std::vector<std::weak_ptr<BrokerArenaObserver>>;
+    std::shared_ptr<const BudgetObservers> m_budgetObservers;
+    std::condition_variable m_samplerWake;
+    bool m_samplerStopping = false;
+    std::thread m_sampler;
+    const BudgetPressureMonitor* m_pressureMonitor = nullptr;
 
     const std::uint64_t m_domainId = gNextDomainId.fetch_add(1U, std::memory_order_relaxed);
     std::size_t m_globalBudgetBytes = 0;
@@ -475,7 +525,7 @@ private:
                 return;
             }
         }
-        destroySelf();
+        destroyAccounted();
     }
 
     std::size_t m_alignment = 0;
@@ -529,13 +579,16 @@ private:
         const std::size_t bytes = self->chargedBytes;
         const std::size_t extMapped = self->mappedBytes;
         const std::size_t extRegions = self->mappedRegions;
+        const auto footprint = self->footprint;
         delete self;
         if (auto locked = arenaWeak.lock())
         {
-            locked->releaseExternal(pid, orig, bytes, extMapped, extRegions);
+            locked->releaseExternal(pid, orig, bytes, extMapped, extRegions, footprint);
         }
     }
 
+    friend class ManagedArena;
+    std::size_t footprint = 0;
     std::weak_ptr<ManagedArena> arena;
     std::uint64_t producerId = 0;
     GraphicsAllocationOrigin origin = GraphicsAllocationOrigin::Borrowed;
@@ -665,6 +718,294 @@ private:
     ManagedBackingKind m_kind = ManagedBackingKind::Heap;
 };
 
+void ManagedArenaBlock::destroyAccounted() noexcept
+{
+    const auto footprint = m_commitmentBytes;
+    const auto section = m_reflectedSectionBytes;
+    const auto pending = m_destructionPending;
+    auto arena = footprint != 0U ? m_arena.lock() : nullptr;
+    destroySelf();
+    if (arena) arena->releaseCommitment(footprint, section, pending);
+}
+
+std::size_t ManagedArena::payloadChargeLocked() const noexcept
+{
+    return m_globalWritableBytes + m_globalPublishedBytes + m_globalIdleBytes
+        + m_globalQuarantinedBytes + m_globalAdoptedBytes + m_globalBorrowedBytes;
+}
+
+std::size_t ManagedArena::roundedFootprint(const std::size_t bytes, const std::size_t overhead) const noexcept
+{
+    if (!m_adaptive) return 0U;
+    const auto max = (std::numeric_limits<std::size_t>::max)();
+    if (m_pageSize == 0U || overhead > max - bytes) return 0U;
+    const auto extent = bytes + overhead;
+    const auto remainder = extent % m_pageSize;
+    const auto padding = remainder != 0U ? m_pageSize - remainder : 0U;
+    return padding <= max - extent ? extent + padding : 0U;
+}
+
+std::size_t ManagedArena::backingFootprint(
+    const ManagedBackingKind kind, const std::size_t bytes, const std::size_t alignment) const noexcept
+{
+    if (!m_adaptive) return 0U;
+    if (kind == ManagedBackingKind::Shared)
+        return roundedFootprint(GraphicsSharedAllocation::mappingSize(bytes, alignment), 0U);
+
+    // Charge for the aligned object/payload header, allocator metadata, and the
+    // leading alignment slack in addition to the page-rounded requested extent.
+    const auto effectiveAlignment = std::max(alignment, alignof(ManagedAllocation));
+    const auto header = graphics_allocation_detail::roundUp(sizeof(ManagedAllocation), effectiveAlignment);
+    const auto max = (std::numeric_limits<std::size_t>::max)();
+    if (effectiveAlignment > max - header || m_pageSize > max - header - effectiveAlignment) return 0U;
+    return roundedFootprint(bytes, header + effectiveAlignment + m_pageSize);
+}
+
+bool ManagedArena::admissionOpenLocked() const noexcept
+{
+    return !m_adaptive
+        || (m_budgetState == BudgetAdmissionState::Admissible
+            && BudgetClock::now() - m_sampledAt < kBudgetSampleLifetime
+            && (!m_pressureMonitor || m_pressureMonitor->pressure() != MemoryPressure::Critical));
+}
+
+bool ManagedArena::canCommitLocked(const std::size_t footprint) const noexcept
+{
+    if (!m_adaptive) return true;
+    const auto max = (std::numeric_limits<std::size_t>::max)();
+    return admissionOpenLocked() && footprint != 0U
+        && footprint <= m_sampleRoom && footprint <= max - m_footprint;
+}
+
+bool ManagedArena::canReuseLocked() const noexcept
+{
+    // Regranting lazy backing can still fault. Its full possible residency is
+    // already withheld in the sample, so it does not debit that room a second time.
+    return !m_adaptive || (admissionOpenLocked() && m_sampleCoversFootprint
+        && producerCommitmentsFitLocked(m_globalBudgetBytes, 0U, true));
+}
+
+void ManagedArena::accountCommitmentLocked(const std::size_t footprint) noexcept
+{
+    if (footprint == 0U) return;
+    m_footprint += footprint;
+    m_sampleRoom -= footprint;
+    ++m_commitmentRevision;
+}
+
+void ManagedArena::commitBackingLocked(ManagedArenaBlock& block, const InFlightCreate& create) noexcept
+{
+    block.m_commitmentBytes = create.footprint;
+#if defined(_WIN32)
+    if (create.footprint != 0U && create.kind == ManagedBackingKind::Shared)
+    {
+        // A completed paging-file section reserves system commit, while its pages
+        // may still fault into physical memory. Keep credit through actual close.
+        block.m_reflectedSectionBytes = create.footprint;
+        m_reflectedSectionBytes += create.footprint;
+    }
+#endif
+    if (create.footprint != 0U) ++m_commitmentRevision;
+}
+
+void ManagedArena::detachBackingLocked(ManagedArenaBlock& block) noexcept
+{
+    if (block.m_commitmentBytes == 0U || block.m_destructionPending) return;
+    block.m_destructionPending = true;
+    m_destructionPendingBytes += block.m_commitmentBytes;
+    // A concurrent OS read may already miss a section being closed. Until close
+    // completes, keep its whole footprint pending for each applicable constraint.
+    m_reflectedSectionBytes -= std::exchange(block.m_reflectedSectionBytes, 0U);
+    ++m_commitmentRevision;
+}
+
+void ManagedArena::releaseCommitment(
+    const std::size_t footprint, const std::size_t reflectedSectionBytes, const bool destructionPending) noexcept
+{
+    if (footprint == 0U) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_footprint -= footprint;
+    m_reflectedSectionBytes -= reflectedSectionBytes;
+    if (destructionPending) m_destructionPendingBytes -= footprint;
+    ++m_commitmentRevision;
+    // Only a new OS reading can restore room.
+}
+
+void ManagedArena::observeBudget(std::weak_ptr<BrokerArenaObserver> observer)
+{
+    if (!m_adaptive) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_shuttingDown) return;
+    auto observers = std::make_shared<BudgetObservers>();
+    if (m_budgetObservers)
+    {
+        for (const auto& current : *m_budgetObservers)
+            if (!current.expired()) observers->push_back(current);
+    }
+    observers->push_back(std::move(observer));
+    m_budgetObservers = std::move(observers);
+}
+
+void ManagedArena::startSampler()
+{
+    if (m_adaptive)
+        m_sampler = std::thread([self = shared_from_this()] { self->runSampler(); });
+}
+
+void ManagedArena::stopSampler() noexcept
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_samplerStopping = true;
+    }
+    m_samplerWake.notify_all();
+    if (!m_sampler.joinable()) return;
+    // A notification can release the last owner on the sampling thread itself.
+    if (m_sampler.get_id() == std::this_thread::get_id()) m_sampler.detach();
+    else m_sampler.join();
+}
+
+void ManagedArena::runSampler() noexcept
+{
+    BudgetPressureMonitor monitor;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_pressureMonitor = &monitor;
+    }
+    for (;;)
+    {
+        const auto next = BudgetClock::now() + kBudgetSamplePeriod;
+        sampleMemory();
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (m_samplerWake.wait_until(lock, next, [this] { return m_samplerStopping; }))
+        {
+            m_pressureMonitor = nullptr;
+            return;
+        }
+    }
+}
+
+void ManagedArena::sampleMemory(
+    const MemoryBudgetSample* const injected, const BudgetClock::time_point injectedTimestamp,
+    void (*duringRead)(void*) noexcept, void* const context) noexcept
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (!m_adaptive || m_shuttingDown || m_samplerStopping) return;
+    const auto revision = m_commitmentRevision;
+    const auto charge = payloadChargeLocked();
+    const auto footprint = m_footprint;
+    const auto reflected = m_reflectedSectionBytes;
+    const auto* monitor = m_pressureMonitor;
+    const auto timestamp = injected ? injectedTimestamp : BudgetClock::now();
+    lock.unlock();
+
+    if (duringRead) duringRead(context);
+    auto sample = injected ? *injected : readMemoryBudgetSample();
+    if (!injected && monitor) sample.pressure = monitor->pressure();
+    applyMemorySample(sample, timestamp, revision, charge, footprint, reflected);
+}
+
+void ManagedArena::applyMemorySample(
+    const MemoryBudgetSample& sample, const BudgetClock::time_point timestamp, const std::uint64_t revision,
+    const std::size_t charge, const std::size_t footprint, const std::size_t reflectedSectionBytes) noexcept
+{
+    ManagedArenaBlock* toFreeHead = nullptr;
+    BrokerBudgetEvent event;
+    std::shared_ptr<const BudgetObservers> observers;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_shuttingDown || m_samplerStopping || timestamp < m_sampledAt) return;
+        const auto now = BudgetClock::now();
+        const bool valid = timestamp <= now && now - timestamp < kBudgetSampleLifetime
+            && sample.count != 0U && sample.count <= sample.constraints.size();
+
+        // The native reading straddled an allocation, a detach, or a finish. Keep
+        // using the previously debited allowance until a stable sample or expiry.
+        if (revision != m_commitmentRevision && valid && sample.pressure != MemoryPressure::Critical
+            && admissionOpenLocked())
+            return;
+
+        auto ceiling = std::size_t{0};
+        auto room = std::size_t{0};
+        auto covers = false;
+        auto state = BudgetAdmissionState::Unavailable;
+        if (valid)
+        {
+            state = BudgetAdmissionState::Blocked;
+            if (sample.pressure != MemoryPressure::Critical && revision == m_commitmentRevision)
+            {
+                ceiling = room = (std::numeric_limits<std::size_t>::max)();
+                covers = true;
+                for (std::size_t i = 0; i < sample.count; ++i)
+                {
+                    const auto& constraint = sample.constraints[i];
+                    if (constraint.available > constraint.total)
+                    {
+                        ceiling = room = 0U;
+                        covers = false;
+                        state = BudgetAdmissionState::Unavailable;
+                        break;
+                    }
+                    const auto pending = footprint - (constraint.sectionCommit ? reflectedSectionBytes : 0U);
+                    const auto limit = constraintAllowance(
+                        charge, constraint.available, memoryHeadroom(constraint.total), pending);
+                    ceiling = std::min(ceiling, limit.ceiling);
+                    room = std::min(room, limit.room);
+                    covers = covers && limit.coversExistingFootprint;
+                }
+                if (sample.pressure == MemoryPressure::Warning)
+                {
+                    ceiling = std::min(ceiling, m_globalBudgetBytes);
+                    room = std::min(room, m_sampleRoom);
+                }
+                if (state != BudgetAdmissionState::Unavailable && ceiling != 0U && covers)
+                    state = BudgetAdmissionState::Admissible;
+            }
+        }
+
+        const bool wasOpen = admissionOpenLocked();
+        const bool open = state == BudgetAdmissionState::Admissible;
+        const auto oldCeiling = m_globalBudgetBytes;
+        const auto oldState = m_budgetState;
+        const auto oldRoom = m_sampleRoom;
+        const auto oldPressure = m_pressure;
+        m_globalBudgetBytes = ceiling;
+        m_sampleRoom = room;
+        m_sampleCoversFootprint = covers;
+        m_sampledAt = timestamp;
+        m_budgetState = state;
+        m_pressure = sample.pressure;
+        const bool available = open && (!wasOpen || ceiling > oldCeiling || (oldRoom == 0U && room != 0U));
+        const bool reclaim = ceiling < oldCeiling || (oldState != state && !open)
+            || (oldPressure != m_pressure && m_pressure != MemoryPressure::Normal);
+        if (oldCeiling != ceiling || oldState != state || oldPressure != m_pressure || available)
+        {
+            event = {++m_budgetRevision, oldCeiling, ceiling, oldState, state, m_pressure, available, reclaim};
+            observers = m_budgetObservers;
+        }
+
+        if (reclaim)
+        {
+            for (auto& [id, producer] : m_producers)
+            {
+                (void)id;
+                while ((!open || payloadChargeLocked() > ceiling) && producer.idleTail)
+                {
+                    auto* block = popLargestIdleBlockLocked(producer);
+                    queueBrokerFreeLocked(block);
+                    pushToFreeChain(toFreeHead, block);
+                }
+            }
+        }
+    }
+    if (observers)
+    {
+        for (const auto& weak : *observers)
+            if (auto observer = weak.lock()) observer->onArenaBudgetEvent(event);
+    }
+    dispatchAndDestroyFreeChain(toFreeHead);
+}
+
 void ManagedArena::linkWritableLocked(ManagedArenaBlock* const allocation) noexcept
 {
     allocation->m_inWritableList = true;
@@ -774,6 +1115,7 @@ void ManagedArena::unlinkIdleLocked(ProducerRecord& producer, ManagedArenaBlock*
 void ManagedArena::deductIdleBlockLocked(ProducerRecord& producer, ManagedArenaBlock* const block) noexcept
 {
     const std::size_t cap = block->capacity();
+    detachBackingLocked(*block);
     producer.idleBytes -= cap;
     m_globalIdleBytes -= cap;
     if (block->isSharedBacking())
@@ -841,7 +1183,7 @@ void ManagedArena::dispatchAndDestroyFreeChain(ManagedArenaBlock* head) noexcept
                     head->m_brokerArenaSeq);
             }
         }
-        head->destroySelf();
+        head->destroyAccounted();
         head = next;
     }
 }
@@ -877,6 +1219,7 @@ void ManagedArena::releaseQuarantineHeldLocked(ManagedArenaBlock* const block) n
     const auto it = m_producers.find(block->producerId());
     block->m_brokerQuarantineHeld = false;
     block->m_brokerQuarantined = false;
+    detachBackingLocked(*block);
     m_globalQuarantinedBytes -= bytes;
     if (it != m_producers.end()) it->second.quarantinedBytes -= bytes;
     if (block->isSharedBacking())
@@ -908,7 +1251,7 @@ GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProd
         }
 
         if (config.reservedBytes != 0U
-            && (config.reservedBytes > m_globalBudgetBytes
+            && (!admissionOpenLocked() || config.reservedBytes > m_globalBudgetBytes
                 || !producerCommitmentsFitLocked(m_globalBudgetBytes - config.reservedBytes, 0U, true)))
         {
             return GraphicsFrameError::Capacity;
@@ -1008,7 +1351,7 @@ bool ManagedArena::hasViewer(const std::uint64_t viewerId) const noexcept
     return !m_shuttingDown && m_viewers.find(viewerId) != m_viewers.end();
 }
 
-ManagedArenaBlock* ManagedArena::takeReusableIdleLocked(
+ManagedArenaBlock* ManagedArena::findReusableIdleLocked(
     ProducerRecord& producer, const ManagedBackingKind kind,
     const std::size_t requestedBytes, const std::size_t alignment) noexcept
 {
@@ -1025,7 +1368,6 @@ ManagedArenaBlock* ManagedArena::takeReusableIdleLocked(
             && cur->generation() < (std::numeric_limits<std::uint32_t>::max)()
             && reinterpret_cast<std::uintptr_t>(cur->base()) % alignment == 0U)
         {
-            unlinkIdleLocked(producer, cur);
             return cur;
         }
         cur = cur->m_next;
@@ -1178,7 +1520,8 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
 
     const std::thread::id callerThread = std::this_thread::get_id();
     ManagedArenaBlock* toFreeHead = nullptr;
-    InFlightCreate inFlight{callerThread};
+    const auto footprint = backingFootprint(kind, bytes, alignment);
+    InFlightCreate inFlight{callerThread, bytes, footprint, kind};
 
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -1189,8 +1532,10 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
 
         ProducerRecord& producer = producerIt->second;
 
-        if (ManagedArenaBlock* reused = takeReusableIdleLocked(producer, kind, bytes, alignment))
+        if (ManagedArenaBlock* reused = findReusableIdleLocked(producer, kind, bytes, alignment))
         {
+            if (!canReuseLocked()) return GraphicsFrameError::Capacity;
+            unlinkIdleLocked(producer, reused);
             const std::size_t capacity = reused->capacity();
             producer.idleBytes -= capacity;
             m_globalIdleBytes -= capacity;
@@ -1207,7 +1552,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
             return GraphicsAllocationRef::adoptNew(reused);
         }
 
-        if (!ensureCapacityLocked(producer, bytes, toFreeHead))
+        if (!canCommitLocked(footprint) || !ensureCapacityLocked(producer, bytes, toFreeHead))
         {
             // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
             for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
@@ -1226,18 +1571,21 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
 
         producer.writableBytes += bytes;
         m_globalWritableBytes += bytes;
+        accountCommitmentLocked(footprint);
         linkInFlightLocked(inFlight);
     }
 
     // Free trimmed idle blocks and allocate new backing storage outside the arena mutex.
     dispatchAndDestroyFreeChain(toFreeHead);
     ManagedArenaBlock* created = nullptr;
+    auto allocationError = GraphicsFrameError::Allocation;
     if (!shouldForceAllocationFailure())
     {
         if (kind == ManagedBackingKind::Shared)
         {
             created = GraphicsSharedAllocation::createForArena(
-                weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread);
+                weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread,
+                m_adaptive ? &allocationError : nullptr);
         }
         else
         {
@@ -1251,11 +1599,12 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         unlinkInFlightLocked(inFlight);
+        if (m_adaptive) ++m_commitmentRevision;
 
         if (created == nullptr)
         {
             rollbackWritableChargeLocked(producerId, bytes);
-            error = GraphicsFrameError::Allocation;
+            error = allocationError;
         }
         else if (m_shuttingDown)
         {
@@ -1280,16 +1629,23 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
                     ++producerIt->second.mappedRegions;
                     ++m_globalMappedRegions;
                 }
+                commitBackingLocked(*created, inFlight);
                 linkWritableLocked(created);
                 commitOk = true;
             }
+        }
+        if (!commitOk && created)
+        {
+            created->m_commitmentBytes = footprint;
+            detachBackingLocked(*created);
         }
         m_quiesceCv.notify_all();
     }
 
     if (!commitOk)
     {
-        if (created != nullptr) created->destroySelf();
+        if (created) created->destroyAccounted();
+        else releaseCommitment(footprint, 0U);
         return error;
     }
     return GraphicsAllocationRef::adoptNew(created);
@@ -1327,77 +1683,88 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         return GraphicsFrameError::InvalidInput;
     }
 
+    const auto footprint = roundedFootprint(bytes, m_pageSize);
     ManagedArenaBlock* toFreeHead = nullptr;
-    GraphicsResult<GraphicsAllocationRef> result(GraphicsFrameError::Disconnected);
+    InFlightCreate inFlight{std::this_thread::get_id(), bytes, footprint, ManagedBackingKind::Heap};
+    ManagedExternalAdmission* admission = nullptr;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
         if (m_shuttingDown) return GraphicsFrameError::Disconnected;
         const auto producerIt = m_producers.find(producerId);
         if (producerIt == m_producers.end() || !producerIt->second.active)
             return GraphicsFrameError::Disconnected;
+        if (!canCommitLocked(footprint)) return GraphicsFrameError::Capacity;
+
+        admission = shouldForceAllocationFailure() ? nullptr
+            : ManagedExternalAdmission::create(m_domainId, weak_from_this(), producerId, origin, bytes, 0U, 0U);
+        if (!admission) return GraphicsFrameError::Allocation;
 
         ProducerRecord& producer = producerIt->second;
-        if (!ensureCapacityLocked(producer, bytes, toFreeHead))
+        const bool fits = ensureCapacityLocked(producer, bytes, toFreeHead);
+        for (auto* block = toFreeHead; block != nullptr; block = block->m_next) queueBrokerFreeLocked(block);
+        if (!fits)
         {
-            // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
-            for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
-            {
-                queueBrokerFreeLocked(evicted);
-            }
+            admission->destroySelf();
             lock.unlock();
             dispatchAndDestroyFreeChain(toFreeHead);
             return GraphicsFrameError::Capacity;
         }
-        for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
-        {
-            queueBrokerFreeLocked(evicted);
-        }
 
-        ManagedExternalAdmission* admission = shouldForceAllocationFailure()
-            ? nullptr
-            : ManagedExternalAdmission::create(m_domainId, weak_from_this(), producerId, origin, bytes, 0U, 0U);
-        if (admission == nullptr)
-        {
-            result = GraphicsFrameError::Allocation;
-        }
-        else
-        {
-            GraphicsAllocation* innerRaw = factory(state);
-            if (innerRaw == nullptr)
-            {
-                admission->destroySelf();
-                result = GraphicsFrameError::Allocation;
-            }
-            else
-            {
-                GraphicsAllocationRef inner = GraphicsAllocationRef::adoptNew(innerRaw);
-                if (inner->origin() != origin || inner->capacity() != bytes
-                    || inner->state() != GraphicsAllocationState::Published
-                    || !ManagedAllocator::installAdmission(inner, admission))
-                {
-                    admission->destroySelf();
-                    result = GraphicsFrameError::InvalidInput;
-                }
-                else
-                {
-                    addExternalChargeLocked(producer, origin, bytes, 0U, 0U);
-                    result = std::move(inner);
-                }
-            }
-        }
+        producer.writableBytes += bytes;
+        m_globalWritableBytes += bytes;
+        accountCommitmentLocked(footprint);
+        linkInFlightLocked(inFlight);
     }
 
     dispatchAndDestroyFreeChain(toFreeHead);
-    return result;
+    auto inner = GraphicsAllocationRef::adoptNew(factory(state));
+    auto error = GraphicsFrameError::Allocation;
+    bool committed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto producerIt = m_producers.find(producerId);
+        if (m_shuttingDown || producerIt == m_producers.end() || !producerIt->second.active)
+        {
+            error = GraphicsFrameError::Disconnected;
+        }
+        else if (inner)
+        {
+            if (inner->origin() == origin && inner->capacity() == bytes
+                && inner->state() == GraphicsAllocationState::Published
+                && ManagedAllocator::installAdmission(inner, admission))
+            {
+                admission->footprint = footprint;
+                addExternalChargeLocked(producerIt->second, origin, bytes, 0U, 0U);
+                committed = true;
+            }
+            else
+            {
+                error = GraphicsFrameError::InvalidInput;
+            }
+        }
+        rollbackWritableChargeLocked(producerId, bytes);
+        if (m_adaptive) ++m_commitmentRevision;
+    }
+    if (!committed)
+    {
+        inner = {};
+        admission->destroySelf();
+        releaseCommitment(footprint, 0U);
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        unlinkInFlightLocked(inFlight);
+        m_quiesceCv.notify_all();
+    }
+    if (!committed) return error;
+    return inner;
 }
 
 GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     const std::uint64_t producerId, const GraphicsAllocationRef& allocation) noexcept
 {
     if (!allocation || !allocation->base() || allocation->capacity() == 0U
-        || allocation->state() != GraphicsAllocationState::Published
-        || (allocation->origin() != GraphicsAllocationOrigin::Adopted
-            && allocation->origin() != GraphicsAllocationOrigin::Borrowed))
+        || allocation->state() != GraphicsAllocationState::Published)
     {
         return GraphicsFrameError::InvalidInput;
     }
@@ -1416,54 +1783,47 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         {
             return allocation;
         }
-        if (existingDomain != 0U)
-        {
+        const GraphicsAllocationOrigin allocOrigin = allocation->origin();
+        if (existingDomain != 0U || (allocOrigin != GraphicsAllocationOrigin::Adopted
+            && (allocOrigin != GraphicsAllocationOrigin::Borrowed || !allocation->attributesWholeBlock())))
             return GraphicsFrameError::InvalidInput;
-        }
 
         const std::size_t bytes = allocation->capacity();
-        const GraphicsAllocationOrigin allocOrigin = allocation->origin();
         const auto* sharedExt = dynamic_cast<const GraphicsSharedAllocation*>(allocation.get());
         const std::size_t extMappedBytes = sharedExt != nullptr ? sharedExt->mappedBytes() : 0U;
         const std::size_t extMappedRegions = sharedExt != nullptr ? 1U : 0U;
 
-        ProducerRecord& producer = producerIt->second;
-        if (!ensureCapacityLocked(producer, bytes, toFreeHead))
-        {
-            // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
-            for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
-            {
-                queueBrokerFreeLocked(evicted);
-            }
-            lock.unlock();
-            dispatchAndDestroyFreeChain(toFreeHead);
-            return GraphicsFrameError::Capacity;
-        }
-        for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
-        {
-            queueBrokerFreeLocked(evicted);
-        }
+        const auto footprint = roundedFootprint(std::max(bytes, extMappedBytes), m_pageSize);
+        if (!canCommitLocked(footprint)) return GraphicsFrameError::Capacity;
 
-        ManagedExternalAdmission* admission = shouldForceAllocationFailure()
-            ? nullptr
-            : ManagedExternalAdmission::create(
-                m_domainId, weak_from_this(), producerId, allocOrigin, bytes,
-                extMappedBytes, extMappedRegions);
-        if (admission == nullptr)
-        {
-            result = GraphicsFrameError::Allocation;
-        }
-        else if (!ManagedAllocator::installAdmission(allocation, admission))
+        auto* admission = shouldForceAllocationFailure() ? nullptr
+            : ManagedExternalAdmission::create(m_domainId, weak_from_this(), producerId, allocOrigin,
+                                               bytes, extMappedBytes, extMappedRegions);
+        if (!admission) return GraphicsFrameError::Allocation;
+        if (!ManagedAllocator::claimAdmission(allocation))
         {
             admission->destroySelf();
-            result = (allocation->domainId() == m_domainId)
+            return allocation->domainId() == m_domainId
                 ? GraphicsResult<GraphicsAllocationRef>(allocation)
                 : GraphicsResult<GraphicsAllocationRef>(GraphicsFrameError::InvalidInput);
         }
+
+        ProducerRecord& producer = producerIt->second;
+        const bool fits = ensureCapacityLocked(producer, bytes, toFreeHead);
+        for (auto* block = toFreeHead; block != nullptr; block = block->m_next) queueBrokerFreeLocked(block);
+        if (fits)
+        {
+            admission->footprint = footprint;
+            accountCommitmentLocked(footprint);
+            addExternalChargeLocked(producer, allocOrigin, bytes, extMappedBytes, extMappedRegions);
+            ManagedAllocator::completeClaim(allocation, admission);
+            result = allocation;
+        }
         else
         {
-            addExternalChargeLocked(producer, allocOrigin, bytes, extMappedBytes, extMappedRegions);
-            result = allocation;
+            ManagedAllocator::abandonClaim(allocation);
+            admission->destroySelf();
+            result = GraphicsFrameError::Capacity;
         }
     }
 
@@ -1486,6 +1846,7 @@ GraphicsResult<std::size_t> ManagedArena::rebindExternal(
         std::size_t bytes = 0;
         std::size_t mappedBytes = 0;
         std::size_t mappedRegions = 0;
+        std::size_t footprint = 0;
     };
     std::array<Pending, kGraphicsImportMaxBackings> pending;
     std::size_t pendingCount = 0;
@@ -1501,27 +1862,30 @@ GraphicsResult<std::size_t> ManagedArena::rebindExternal(
 
         const std::size_t maxValue = (std::numeric_limits<std::size_t>::max)();
         std::size_t total = 0;
+        std::size_t totalFootprint = 0;
         for (std::size_t index = 0; index < count; ++index)
         {
+            if (!allocations[index]) return GraphicsFrameError::InvalidInput;
             const GraphicsAllocationRef& allocation = *allocations[index];
             if (!allocation || !allocation->base() || allocation->capacity() == 0U
                 || allocation->state() != GraphicsAllocationState::Published)
             {
                 return GraphicsFrameError::InvalidInput;
             }
+            const std::uint64_t existingDomain = allocation->domainId();
+            if (existingDomain == m_domainId) continue;
+            // A concurrent claim in another arena wins before this one mutates any backing.
+            if (existingDomain != 0U) return GraphicsFrameError::InvalidInput;
             const GraphicsAllocationOrigin origin = allocation->origin();
             if ((origin != GraphicsAllocationOrigin::LocalHeap && origin != GraphicsAllocationOrigin::Adopted
                  && origin != GraphicsAllocationOrigin::Borrowed)
                 || !allocation->attributesWholeBlock())
-            {
                 return GraphicsFrameError::InvalidInput;
-            }
-            const std::uint64_t existingDomain = allocation->domainId();
-            if (existingDomain == m_domainId) continue;
-            // The caller classified this backing as unclaimed; another domain claiming it since is a
-            // concurrent import of one backing into two engines, which the loser refuses.
-            if (existingDomain != 0U) return GraphicsFrameError::InvalidInput;
 
+            const auto end = pending.begin() + static_cast<std::ptrdiff_t>(pendingCount);
+            if (std::any_of(pending.begin(), end, [&](const Pending& entry) {
+                    return entry.allocation->get() == allocation.get();
+                })) continue;
             const std::size_t bytes = allocation->capacity();
             if (bytes > maxValue - total) return GraphicsFrameError::Capacity;
             total += bytes;
@@ -1534,62 +1898,55 @@ GraphicsResult<std::size_t> ManagedArena::rebindExternal(
             entry.bytes = bytes;
             entry.mappedBytes = sharedExt != nullptr ? sharedExt->mappedBytes() : 0U;
             entry.mappedRegions = sharedExt != nullptr ? 1U : 0U;
+            entry.footprint = roundedFootprint(std::max(bytes, entry.mappedBytes), m_pageSize);
+            if (m_adaptive && (entry.footprint == 0U || entry.footprint > maxValue - totalFootprint))
+                return GraphicsFrameError::Capacity;
+            totalFootprint += entry.footprint;
         }
         if (pendingCount == 0U) return std::size_t{0};
+        if (!canCommitLocked(totalFootprint)) return GraphicsFrameError::Capacity;
+
+        std::size_t created = 0;
+        for (; created < pendingCount; ++created)
+        {
+            Pending& entry = pending[created];
+            entry.admission = shouldForceAllocationFailure() ? nullptr
+                : ManagedExternalAdmission::create(m_domainId, weak_from_this(), producerId, entry.chargeOrigin,
+                                                   entry.bytes, entry.mappedBytes, entry.mappedRegions);
+            if (!entry.admission) break;
+        }
+
+        std::size_t claimed = 0;
+        if (created == pendingCount)
+        {
+            while (claimed < pendingCount && ManagedAllocator::claimAdmission(*pending[claimed].allocation))
+                ++claimed;
+        }
 
         ProducerRecord& producer = producerIt->second;
-        const bool fits = ensureCapacityLocked(producer, total, toFreeHead);
-        for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
+        if (claimed == pendingCount && ensureCapacityLocked(producer, total, toFreeHead))
         {
-            queueBrokerFreeLocked(evicted);
-        }
-        if (!fits)
-        {
-            result = GraphicsFrameError::Capacity;
+            accountCommitmentLocked(totalFootprint);
+            for (std::size_t index = 0; index < pendingCount; ++index)
+            {
+                const Pending& entry = pending[index];
+                entry.admission->footprint = entry.footprint;
+                addExternalChargeLocked(producer, entry.chargeOrigin, entry.bytes, entry.mappedBytes, entry.mappedRegions);
+                ManagedAllocator::completeClaim(*entry.allocation, entry.admission);
+            }
+            result = total;
         }
         else
         {
-            bool created = true;
-            for (std::size_t index = 0; index < pendingCount && created; ++index)
-            {
-                Pending& entry = pending[index];
-                entry.admission = shouldForceAllocationFailure()
-                    ? nullptr
-                    : ManagedExternalAdmission::create(
-                        m_domainId, weak_from_this(), producerId, entry.chargeOrigin, entry.bytes,
-                        entry.mappedBytes, entry.mappedRegions);
-                created = entry.admission != nullptr;
-            }
-            std::size_t claimed = 0;
-            if (created)
-            {
-                while (claimed < pendingCount && ManagedAllocator::claimAdmission(*pending[claimed].allocation))
-                {
-                    ++claimed;
-                }
-            }
-            if (created && claimed == pendingCount)
-            {
-                for (std::size_t index = 0; index < pendingCount; ++index)
-                {
-                    const Pending& entry = pending[index];
-                    ManagedAllocator::completeClaim(*entry.allocation, entry.admission);
-                    addExternalChargeLocked(
-                        producer, entry.chargeOrigin, entry.bytes, entry.mappedBytes, entry.mappedRegions);
-                }
-                result = total;
-            }
-            else
-            {
-                for (std::size_t index = 0; index < claimed; ++index)
-                    ManagedAllocator::abandonClaim(*pending[index].allocation);
-                for (std::size_t index = 0; index < pendingCount; ++index)
-                {
-                    if (pending[index].admission != nullptr) pending[index].admission->destroySelf();
-                }
-                result = created ? GraphicsFrameError::InvalidInput : GraphicsFrameError::Allocation;
-            }
+            for (std::size_t index = 0; index < claimed; ++index)
+                ManagedAllocator::abandonClaim(*pending[index].allocation);
+            for (std::size_t index = 0; index < created; ++index)
+                pending[index].admission->destroySelf();
+            if (created != pendingCount) result = GraphicsFrameError::Allocation;
+            else if (claimed != pendingCount) result = GraphicsFrameError::InvalidInput;
+            else result = GraphicsFrameError::Capacity;
         }
+        for (auto* block = toFreeHead; block != nullptr; block = block->m_next) queueBrokerFreeLocked(block);
     }
 
     dispatchAndDestroyFreeChain(toFreeHead);
@@ -1661,7 +2018,7 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
             }
 
             if (!allocation->m_brokerPinned && !allocation->m_brokerQuarantined && !allocation->m_brokerRetired
-                && !m_shuttingDown && it != m_producers.end() && it->second.active)
+                && !m_shuttingDown && admissionOpenLocked() && it != m_producers.end() && it->second.active)
             {
                 insertIdleSortedLocked(it->second, allocation);
                 it->second.idleBytes += bytes;
@@ -1708,6 +2065,7 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
                 {
                     eraseRetiredProducerIfEmptyLocked(it);
                 }
+                detachBackingLocked(*allocation);
                 keepAlive = false;
             }
         }
@@ -1726,7 +2084,7 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
                 if (it != m_producers.end()) it->second.publishedBytes -= bytes;
             }
 
-            if (!m_shuttingDown && it != m_producers.end() && it->second.active)
+            if (!m_shuttingDown && admissionOpenLocked() && it != m_producers.end() && it->second.active)
             {
                 insertIdleSortedLocked(it->second, allocation);
                 it->second.idleBytes += bytes;
@@ -1753,6 +2111,7 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
             {
                 eraseRetiredProducerIfEmptyLocked(it);
             }
+            detachBackingLocked(*allocation);
             return false;
         }
     }
@@ -1763,9 +2122,14 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
 
 void ManagedArena::releaseExternal(
     const std::uint64_t producerId, const GraphicsAllocationOrigin origin, const std::size_t bytes,
-    const std::size_t mappedBytes, const std::size_t mappedRegions) noexcept
+    const std::size_t mappedBytes, const std::size_t mappedRegions, const std::size_t footprint) noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (footprint != 0U)
+    {
+        m_footprint -= footprint;
+        ++m_commitmentRevision;
+    }
     if (origin == GraphicsAllocationOrigin::Adopted)
     {
         m_globalAdoptedBytes -= bytes;
@@ -1798,7 +2162,11 @@ GraphicsEngineStats ManagedArena::stats() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     GraphicsEngineStats out;
-    out.globalBudgetBytes = m_globalBudgetBytes;
+    out.globalBudgetBytes = m_adaptive && (BudgetClock::now() - m_sampledAt >= kBudgetSampleLifetime
+        || (m_pressureMonitor && m_pressureMonitor->pressure() == MemoryPressure::Critical))
+        ? 0U : m_globalBudgetBytes;
+    out.commitmentBytes = m_footprint;
+    out.destructionPendingBytes = m_destructionPendingBytes;
     out.writableBytes = m_globalWritableBytes;
     out.publishedBytes = m_globalPublishedBytes;
     out.idleBytes = m_globalIdleBytes;
@@ -1951,7 +2319,8 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
 
     const std::thread::id callerThread = std::this_thread::get_id();
     ManagedArenaBlock* toFreeHead = nullptr;
-    InFlightCreate inFlight{callerThread};
+    const auto footprint = backingFootprint(ManagedBackingKind::Shared, bytes, alignment);
+    InFlightCreate inFlight{callerThread, bytes, footprint, ManagedBackingKind::Shared};
 
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -1961,7 +2330,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
             return GraphicsFrameError::Disconnected;
 
         ProducerRecord& producer = producerIt->second;
-        if (!ensureCapacityLocked(producer, bytes, toFreeHead))
+        if (!canCommitLocked(footprint) || !ensureCapacityLocked(producer, bytes, toFreeHead))
         {
             // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
             for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
@@ -1989,16 +2358,19 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
 
         producer.writableBytes += bytes;
         m_globalWritableBytes += bytes;
+        accountCommitmentLocked(footprint);
         linkInFlightLocked(inFlight);
     }
 
     dispatchAndDestroyFreeChain(toFreeHead);
 
     GraphicsSharedAllocation* created = nullptr;
+    auto allocationError = GraphicsFrameError::Allocation;
     if (!shouldForceAllocationFailure())
     {
         created = GraphicsSharedAllocation::createForArena(
-            weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread);
+            weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread,
+                m_adaptive ? &allocationError : nullptr);
     }
 
     BrokerBlockMap::node_type brokerIndexNode;
@@ -2031,11 +2403,12 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         unlinkInFlightLocked(inFlight);
+        if (m_adaptive) ++m_commitmentRevision;
 
         if (created == nullptr)
         {
             rollbackWritableChargeLocked(producerId, bytes);
-            error = GraphicsFrameError::Allocation;
+            error = allocationError;
         }
         else if (m_shuttingDown)
         {
@@ -2082,17 +2455,24 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
                     created->m_brokerObserver = std::move(observer);
                     arenaSeq = created->m_brokerArenaSeq;
                     linkBrokerBlockLocked(created, std::move(brokerIndexNode));
-                    linkWritableLocked(created);
+                    commitBackingLocked(*created, inFlight);
+                linkWritableLocked(created);
                     commitOk = true;
                 }
             }
+        }
+        if (!commitOk && created)
+        {
+            created->m_commitmentBytes = footprint;
+            detachBackingLocked(*created);
         }
         m_quiesceCv.notify_all();
     }
 
     if (!commitOk)
     {
-        if (created != nullptr) created->destroySelf();
+        if (created) created->destroyAccounted();
+        else releaseCommitment(footprint, 0U);
         return error;
     }
 
@@ -2110,7 +2490,7 @@ BrokerRegrantResult ManagedArena::brokerRegrantIdle(
 
     auto* const block = dynamic_cast<GraphicsSharedAllocation*>(findBrokerBlockLocked(brokerId, allocationId));
     if (block == nullptr || !block->m_brokerManaged || !block->m_inIdleList || block->m_brokerPinned
-        || block->m_brokerQuarantined || block->m_brokerRetired)
+        || block->m_brokerQuarantined || block->m_brokerRetired || pinEpoch < block->m_brokerPinEpoch)
     {
         return {BrokerRegrantOutcome::CandidateUnavailable};
     }
@@ -2124,6 +2504,8 @@ BrokerRegrantResult ManagedArena::brokerRegrantIdle(
     {
         return {BrokerRegrantOutcome::Disconnected};
     }
+
+    if (!canReuseLocked()) return {BrokerRegrantOutcome::CommitmentDenied};
 
     ProducerRecord& producer = producerIt->second;
     const std::size_t capacity = block->capacity();
@@ -2400,6 +2782,24 @@ void ManagedArena::brokerAdjustGrantedCredits(const std::uint64_t producerId, co
     }
 }
 
+std::unique_ptr<GraphicsEngine> SharedArenaAccess::createSampledTestEngine()
+{
+    return std::unique_ptr<GraphicsEngine>(new GraphicsEngine(GraphicsEngine::Config::adaptive(), false));
+}
+
+void SharedArenaAccess::sampleForTesting(
+    const GraphicsEngine& engine, const MemoryBudgetSample& sample, const BudgetClock::time_point capturedAt,
+    void (*duringRead)(void*) noexcept, void* const context)
+{
+    engine.m_arena->sampleMemory(&sample, capturedAt, duringRead, context);
+}
+
+void SharedArenaAccess::observeBudget(
+    const std::shared_ptr<ManagedArena>& arena, std::weak_ptr<BrokerArenaObserver> observer)
+{
+    if (arena) arena->observeBudget(std::move(observer));
+}
+
 GraphicsResult<GraphicsAllocationRef> SharedArenaAccess::allocateShared(
     const GraphicsProducer& producer,
     const std::size_t bytes,
@@ -2662,14 +3062,24 @@ void GraphicsViewerRegistration::detach() noexcept
 }
 
 GraphicsEngine::GraphicsEngine(const Config config)
-    : m_arena(std::make_shared<graphics_backend_detail::ManagedArena>(config.globalBudgetBytes))
+    : GraphicsEngine(config, true)
 {
+}
+
+GraphicsEngine::GraphicsEngine(const Config config, const bool startNativeSampler)
+    : m_arena(std::make_shared<graphics_backend_detail::ManagedArena>(config))
+{
+    if (config.budgetMode == Config::BudgetMode::Fixed && config.globalBudgetBytes == 0U)
+        throw std::invalid_argument("A fixed GraphicsEngine budget must be positive.");
+    if (startNativeSampler) m_arena->startSampler();
 }
 
 GraphicsEngine::~GraphicsEngine()
 {
     if (m_arena)
     {
+        m_arena->beginShutdown();
+        m_arena->stopSampler();
         m_arena->shutdown();
         m_arena.reset();
     }

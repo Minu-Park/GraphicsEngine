@@ -106,6 +106,23 @@ Focused test targets are:
 - `GraphicsEngineAnalysisComparisonTests`
 - `GraphicsEngineVtkViewWidgetTests`
 
+The headless `GraphicsEngineBackendTests` cover injected adaptive budgets and the supported
+production shared allocation path. On Linux, run the backing-store exhaustion case in a
+disposable mount namespace with a fresh 8 MiB tmpfs over `/dev/shm`. For an environment
+that permits user and mount namespaces, run from the configured build tree with:
+
+```sh
+unshare --user --map-root-user --mount --propagation private sh -c '
+  mount -t tmpfs -o size=8m tmpfs /dev/shm &&
+  GRAPHICSENGINE_TEST_ISOLATED_SHM=1 ctest -R "^GraphicsEngineBackendTests$" --output-on-failure --timeout 30
+'
+```
+
+The case checks fallible exhaustion, released charges, and a successful retry followed
+by a peer-process write throughout the granted extent. The child has a five-second
+deadline. Run the ordinary test suite separately to check native shared-allocation and
+process behavior with the normal backing store.
+
 `GraphicsEngineLiveHarness` is a manual live-frame window built with these tests. It is not part of `ctest`. Run it on a native (non-offscreen) platform and record the platform, build type, and result for each scenario:
 
 | Scenario | Steps | Pass criteria |

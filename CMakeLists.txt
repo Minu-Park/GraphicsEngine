@@ -212,6 +212,7 @@ endif()
 
 add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE}
     src/backend/GraphicsEngine.cpp
+    src/backend/GraphicsMemoryBudget.cpp
     src/backend/GraphicsEngine.h
     src/backend/GraphicsOpenAddressedTable.h
     src/backend/GraphicsSharedAllocation.cpp
@@ -389,6 +390,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineBackendZeroAllocTests
         tests/GraphicsEngineBackendZeroAllocTests.cpp
         src/backend/GraphicsEngine.cpp
+        src/backend/GraphicsMemoryBudget.cpp
         src/backend/GraphicsEngine.h
         src/backend/GraphicsOpenAddressedTable.h
         src/backend/GraphicsSharedAllocation.cpp
@@ -537,6 +539,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         src/frameplane/GraphicsFramePlaneTypes.cpp
         src/frameplane/GraphicsPeerProcess.cpp
         src/backend/GraphicsEngine.cpp
+        src/backend/GraphicsMemoryBudget.cpp
         src/backend/GraphicsSharedAllocation.cpp
         src/backend/GraphicsSharedBroker.cpp
     )

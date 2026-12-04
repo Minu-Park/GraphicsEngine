@@ -140,10 +140,29 @@ RegionDescriptor duplicatePosixReadOnly(int sourceFd, qsizetype sizeBytes, QStri
 
 std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString* error)
 {
+    return createInternal(sizeBytes, nullptr, error);
+}
+
+std::shared_ptr<SharedRegion> SharedRegion::createCommitted(
+    qsizetype sizeBytes, CreateFailure& failure, QString* error)
+{
+    failure = CreateFailure::Platform;
+    return createInternal(sizeBytes, &failure, error);
+}
+
+std::shared_ptr<SharedRegion> SharedRegion::createInternal(
+    qsizetype sizeBytes, CreateFailure* commitment, QString* error)
+{
     if (!regionSizeIsSupported(sizeBytes)) {
         if (error) *error = QStringLiteral("The shared region size is outside the supported range.");
         return {};
     }
+#if !defined(Q_OS_WIN) && !defined(Q_OS_LINUX)
+    if (commitment) {
+        if (error) *error = QStringLiteral("This platform has no verified shared memory provisioning primitive.");
+        return {};
+    }
+#endif
     auto region = std::shared_ptr<SharedRegion>(new SharedRegion());
 #ifdef Q_OS_WIN
     const DWORD high = DWORD(quint64(sizeBytes) >> 32);
@@ -151,7 +170,10 @@ std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString*
     region->_descriptor = RegionDescriptor::adopt(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr,
         PAGE_READWRITE, high, low, nullptr), quint64(sizeBytes));
     if (!region->_descriptor.valid()) {
-        if (error) *error = win32Error(QStringLiteral("CreateFileMapping"), GetLastError());
+        const auto code = GetLastError();
+        if (commitment && (code == ERROR_COMMITMENT_LIMIT || code == ERROR_NOT_ENOUGH_MEMORY
+                           || code == ERROR_OUTOFMEMORY)) *commitment = CreateFailure::Capacity;
+        if (error) *error = win32Error(QStringLiteral("CreateFileMapping"), code);
         return {};
     }
     region->_readOnlyDescriptor = duplicateWindowsReadOnly(region->_descriptor.native(),
@@ -159,7 +181,10 @@ std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString*
     if (!region->_readOnlyDescriptor.valid()) return {};
     region->_data = MapViewOfFile(region->_descriptor.native(), FILE_MAP_WRITE, 0, 0, SIZE_T(sizeBytes));
     if (!region->_data) {
-        if (error) *error = win32Error(QStringLiteral("MapViewOfFile"), GetLastError());
+        const auto code = GetLastError();
+        if (commitment && (code == ERROR_COMMITMENT_LIMIT || code == ERROR_NOT_ENOUGH_MEMORY
+                           || code == ERROR_OUTOFMEMORY)) *commitment = CreateFailure::Capacity;
+        if (error) *error = win32Error(QStringLiteral("MapViewOfFile"), code);
         return {};
     }
 #else
@@ -186,6 +211,22 @@ std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString*
         if (error) *error = message;
         return {};
     }
+#ifdef Q_OS_LINUX
+    if (commitment) {
+        int status;
+        do {
+            status = ::fallocate(descriptor, 0, 0, off_t(sizeBytes));
+        } while (status != 0 && errno == EINTR);
+        if (status != 0) {
+            const auto code = errno;
+            if (code == ENOSPC || code == ENOMEM || code == EDQUOT) *commitment = CreateFailure::Capacity;
+            const auto message = systemError(QStringLiteral("fallocate"));
+            ::shm_unlink(name.constData());
+            if (error) *error = message;
+            return {};
+        }
+    }
+#endif
     // Open a separate read-only descriptor before unlinking the name so readers
     // never receive the writer's O_RDWR file description.
     const int readOnlyFd = ::shm_open(name.constData(), O_RDONLY, 0);

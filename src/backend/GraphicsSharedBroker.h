@@ -29,6 +29,7 @@
 #include <vector>
 
 class GraphicsFrame;
+namespace graphics_backend_detail { struct BrokerBudgetEvent; }
 
 using GraphicsPeerId = std::uint64_t;
 using GraphicsConnectionEpoch = std::uint64_t;
@@ -597,6 +598,13 @@ public:
         }
     };
 
+    struct BudgetReclaimCallback
+    {
+        std::shared_ptr<void> context;
+        void (*notify)(void*, const graphics_backend_detail::BrokerBudgetEvent&) noexcept = nullptr;
+        [[nodiscard]] explicit operator bool() const noexcept { return context != nullptr && notify != nullptr; }
+    };
+
     class GRAPHICSENGINEBACKEND_EXPORT CallbackRegistration final
     {
     public:
@@ -634,13 +642,16 @@ public:
     [[nodiscard]] GraphicsBrokerResult<BackingFreedRegistration> setBackingFreedCallback(
         BackingFreedCallback callback);
 
-    /** Observes arena transitions to Idle outside every broker and arena lock, coalesced per event batch. */
+    /** Observes idle capacity or adaptive budget recovery outside arena and broker locks. */
     [[nodiscard]] GraphicsBrokerResult<CapacityAvailableRegistration> setCapacityAvailableCallback(
         CapacityAvailableCallback callback);
 
     /** Observes budget-full writer grant Capacity refusals outside every broker and arena lock. */
     [[nodiscard]] GraphicsBrokerResult<ReclaimNeededRegistration> setReclaimNeededCallback(
         ReclaimNeededCallback callback);
+
+    /** Observes budget shrink or blocked admission without requiring a waiting writer. */
+    [[nodiscard]] GraphicsBrokerResult<CallbackRegistration> setBudgetReclaimCallback(BudgetReclaimCallback callback);
 
     void shutdown() noexcept;
 

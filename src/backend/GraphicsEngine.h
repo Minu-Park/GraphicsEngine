@@ -63,6 +63,10 @@ struct GraphicsProducerStats
 struct GraphicsEngineStats
 {
     std::size_t globalBudgetBytes = 0;
+    /** Conservative, page-rounded commitment tracked by the adaptive arena. */
+    std::size_t commitmentBytes = 0;
+    /** Commitment still withheld for detached blocks awaiting destruction. */
+    std::size_t destructionPendingBytes = 0;
     std::size_t writableBytes = 0;
     std::size_t publishedBytes = 0;
     std::size_t idleBytes = 0;
@@ -175,7 +179,12 @@ class GRAPHICSENGINEBACKEND_EXPORT GraphicsEngine final
 public:
     struct Config
     {
+        enum class BudgetMode : std::uint8_t { Fixed, Adaptive };
         std::size_t globalBudgetBytes = 0;
+        BudgetMode budgetMode = BudgetMode::Fixed;
+
+        /** Enables native memory sampling. The arena starts with zero available budget. */
+        [[nodiscard]] static Config adaptive() noexcept { return {0U, BudgetMode::Adaptive}; }
     };
 
     explicit GraphicsEngine(Config config);
@@ -207,6 +216,8 @@ public:
 
 private:
     friend struct graphics_backend_detail::SharedArenaAccess;
+
+    GraphicsEngine(Config config, bool startNativeSampler);
 
     std::shared_ptr<graphics_backend_detail::ManagedArena> m_arena;
 };

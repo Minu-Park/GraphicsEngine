@@ -85,6 +85,14 @@ struct BrokerPinResult final
 /** Backend-private seam for broker and internal tests; not part of the installed Engine SDK. */
 struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
 {
+    /** Drives the same sample/reconciliation path without a native sampler thread. */
+    [[nodiscard]] static std::unique_ptr<GraphicsEngine> createSampledTestEngine();
+    static void sampleForTesting(
+        const GraphicsEngine& engine, const MemoryBudgetSample& sample, BudgetClock::time_point capturedAt,
+        void (*duringRead)(void*) noexcept = nullptr, void* context = nullptr);
+    static void observeBudget(
+        const std::shared_ptr<ManagedArena>& arena, std::weak_ptr<BrokerArenaObserver> observer);
+
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> allocateShared(
         const GraphicsProducer& producer,
         std::size_t bytes,
@@ -308,7 +316,8 @@ public:
     [[nodiscard]] Ipc::RegionDescriptor exportReadOnlyDescriptor(QString* error = nullptr) const;
     /** Duplicates the writable descriptor; only the broker hands it to a lease's own peer and epoch. */
     [[nodiscard]] Ipc::RegionDescriptor exportWritableDescriptor(QString* error = nullptr) const;
-    [[nodiscard]] const std::shared_ptr<Ipc::SharedRegion>& sharedRegion() const noexcept { return m_region; }
+    /** Borrow the region while this backing is retained. */
+    [[nodiscard]] Ipc::SharedRegion* sharedRegion() const noexcept { return m_region.get(); }
 
 private:
     friend class graphics_backend_detail::ManagedArena;
@@ -318,6 +327,9 @@ private:
 
     struct PoolState;
 
+    /** Size of the validated mapping, including its generation header and alignment padding. */
+    [[nodiscard]] static std::size_t mappingSize(std::size_t bytes, std::size_t alignment) noexcept;
+
     [[nodiscard]] static GraphicsSharedAllocation* createForArena(
         std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
         std::uint64_t domainId,
@@ -325,7 +337,8 @@ private:
         std::size_t bytes,
         std::size_t alignment,
         std::uint32_t generation,
-        std::thread::id reserveThread);
+        std::thread::id reserveThread,
+        GraphicsFrameError* commitmentFailure = nullptr);
 
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> bindReadOnlyImpl(
         const std::shared_ptr<PoolState>& pool,

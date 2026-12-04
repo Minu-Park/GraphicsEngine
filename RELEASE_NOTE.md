@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in native adaptive memory admission to the headless engine. The arena keeps explicit reserves and retained frames while accounting for backing commitment, rejects growth without a fresh sample, and reports capacity recovery and pressure to the shared backing broker. Adaptive shared allocation requires fallible platform provisioning.
+
 - Managed producers may omit their independent byte cap. Explicit reservations account for existing live charges and reclaimable idle backing. Shared writer class feasibility uses the mapping bounds and producer cap, with arena capacity checked during the grant.
 
 - Display high-bit Mono images faster and use less memory by applying the display window directly to the source samples.

@@ -12,6 +12,7 @@
 
 #include "GraphicsEngineBackendExport.h"
 #include "engine/GraphicsAllocation.h"
+#include "backend/GraphicsMemoryBudget.h"
 
 #include <array>
 #include <cstddef>
@@ -47,10 +48,26 @@ struct BrokerArenaEvent final
     std::uint64_t arenaSeq = 0;
 };
 
+enum class BudgetAdmissionState : std::uint8_t { Unavailable, Blocked, Admissible };
+
+struct BrokerBudgetEvent final
+{
+    std::uint64_t revision = 0;
+    std::size_t previousCeiling = 0;
+    std::size_t ceiling = 0;
+    BudgetAdmissionState previousState = BudgetAdmissionState::Unavailable;
+    BudgetAdmissionState state = BudgetAdmissionState::Unavailable;
+    MemoryPressure pressure = MemoryPressure::Normal;
+    bool capacityAvailable = false;
+    bool reclaimNeeded = false;
+};
+
 class BrokerArenaObserver
 {
 public:
     virtual ~BrokerArenaObserver() = default;
+    /** Delivered outside the arena lock, on the budget sampler context. */
+    virtual void onArenaBudgetEvent(const BrokerBudgetEvent&) noexcept {}
     virtual void onArenaBackingEvent(
         std::uint64_t allocationId,
         BrokerArenaEventKind kind,
@@ -80,6 +97,10 @@ protected:
     }
 
     ~ManagedArenaBlock() override = default;
+
+    /** Holds its commitment through actual backing destruction, including deferred event batches. */
+    void destroyAccounted() noexcept;
+
 
     std::weak_ptr<ManagedArena> m_arena;
     std::uint64_t m_producerId = 0;
@@ -121,6 +142,9 @@ private:
     std::uint64_t m_brokerPinEpoch = 0;
     std::uint64_t m_brokerArenaSeq = 0;
     std::weak_ptr<BrokerArenaObserver> m_brokerObserver;
+    std::size_t m_commitmentBytes = 0;
+    std::size_t m_reflectedSectionBytes = 0;
+    bool m_destructionPending = false;
 };
 
 /**
