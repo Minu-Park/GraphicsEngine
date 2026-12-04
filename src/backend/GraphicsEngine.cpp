@@ -997,7 +997,10 @@ void ManagedArena::applyMemorySample(
         m_budgetState = state;
         m_pressure = latestPressure.pressure;
         m_sampleCriticalRevision = latestPressure.criticalRevision;
-        const bool available = open && (!wasOpen || ceiling > oldCeiling || (oldRoom == 0U && room != 0U));
+        // A configured ceiling can stay unchanged while native headroom again
+        // covers the overhead of a request that fits the payload ceiling.
+        const bool roomRecovered = room > oldRoom && (oldRoom == 0U || ceiling == m_adaptiveMaxBytes);
+        const bool available = open && (!wasOpen || ceiling > oldCeiling || roomRecovered);
         const bool reclaim = ceiling < oldCeiling || (oldState != state && !open)
             || (oldPressure != m_pressure && m_pressure != MemoryPressure::Normal);
         if (oldCeiling != ceiling || oldState != state || oldPressure != m_pressure || available)

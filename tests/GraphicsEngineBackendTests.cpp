@@ -200,8 +200,17 @@ void adaptiveGlobalCeilingClampsSampledBudget()
 {
     auto engine = SharedArenaAccess::createSampledTestEngine(kMiB);
     auto producer = engine->registerProducer({"capped adaptive"}).value();
+    GraphicsSharedBroker broker(*engine);
+    const auto wakes = std::make_shared<unsigned int>(0U);
+    auto registration = broker.setCapacityAvailableCallback({wakes, [](void* context) noexcept {
+        ++*static_cast<unsigned int*>(context);
+    }}).value();
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes == kMiB && *wakes == 1U);
+    assert(producer.context().allocate(kMiB, 64U).error() == GraphicsFrameError::Capacity);
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB), BudgetClock::now());
-    assert(engine->stats().globalBudgetBytes == kMiB);
+    assert(engine->stats().globalBudgetBytes == kMiB && *wakes == 2U);
     assert(!engine->stats().producers.front().maxBytes);
     auto live = producer.context().allocate(768U * 1024U, 64U);
     assert(live);
