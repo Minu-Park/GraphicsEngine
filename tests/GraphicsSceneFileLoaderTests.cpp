@@ -777,6 +777,7 @@ private slots:
     void rejectsTruncatedGraphicsFrame();
     void bayerFullFrameFastPathMatchesReferencePixels();
     void packedMonoFullFrameConversionMatchesReferencePixels();
+    void packedMonoOutputPoolKeepsOnlyAdaptiveBudget();
     void managedContextLoadsAllSupportedFormatsAndReleasesAccounting();
     void normalImageDecodeAllocatesOnceInDestinationContext();
     void admissionFailuresPropagateTypedErrorsWithoutUnmanagedFallback();
@@ -2683,6 +2684,65 @@ void GraphicsSceneFileLoaderTests::packedMonoFullFrameConversionMatchesReference
         packedRowBytes(64, 12), GraphicsImageBitAlignment::Packed, 101);
     const QImage recycled = convert(recycledSource);
     QVERIFY(comparePixels(recycled, referencePixels(recycledSource, 12, 64, 64)));
+}
+
+void GraphicsSceneFileLoaderTests::packedMonoOutputPoolKeepsOnlyAdaptiveBudget()
+{
+    const auto makeMono12 = [](const int width, const int height)
+    {
+        const std::size_t stride = (static_cast<std::size_t>(width) * 12U + 7U) / 8U;
+        auto bytes = std::make_shared<std::vector<std::uint8_t>>(
+            stride * static_cast<std::size_t>(height), std::uint8_t{0x5a});
+        GraphicsFrameBuilder builder;
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(
+            bytes, bytes->data(), bytes->size(), GraphicsBorrow::Immutable).value();
+        image.width = width;
+        image.height = height;
+        image.stride = static_cast<int>(stride);
+        image.bitsPerPixel = 12;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono12Packed;
+        image.bitAlignment = GraphicsImageBitAlignment::Packed;
+        image.frameSequence = 1;
+        return image;
+    };
+    const auto convert = [](const GraphicsImage& image)
+    {
+        QImage buffer;
+        return NativeImageConversion::convertGraphicsImageToQImage(
+            image, buffer, QSize(), 0, NativeImageConversion::kAllRgbChannels);
+    };
+    const auto freeBytes = []
+    {
+        return NativeImageConversion::pooledConversionOutputFreeBytes(
+            QImage::Format_Grayscale16);
+    };
+
+    // A repeated frame inside the adaptive budget reuses its released raster.
+    const GraphicsImage small = makeMono12(256, 256);
+    const std::size_t smallBytes = 256U * 2U * 256U;
+    const uchar* smallBits = nullptr;
+    {
+        const QImage first = convert(small);
+        QVERIFY(!first.isNull());
+        smallBits = first.constBits();
+    }
+    QCOMPARE(freeBytes(), smallBytes);
+    {
+        const QImage second = convert(small);
+        QCOMPARE(second.constBits(), smallBits);
+        QCOMPARE(freeBytes(), std::size_t{0});
+    }
+    QCOMPARE(freeBytes(), smallBytes);
+
+    // A one-off raster above the budget (4096 x 3100 x 2 bytes > 24 MiB) is
+    // freed with its last reference instead of being kept.
+    {
+        const QImage large = convert(makeMono12(4096, 3100));
+        QVERIFY(!large.isNull());
+        QCOMPARE(large.size(), QSize(4096, 3100));
+    }
+    QCOMPARE(freeBytes(), std::size_t{0});
 }
 
 namespace

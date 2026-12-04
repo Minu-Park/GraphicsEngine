@@ -307,7 +307,23 @@ private slots:
             {
                 if (!bayer)
                 {
-                    std::memset(bytes, 0xbb, side * side * 3 / 2);
+                    // Position-dependent 12-bit codes, so a misplaced tile or
+                    // readout cannot match the full-frame sample by accident.
+                    const auto code = [](const int x, const int y) {
+                        return static_cast<unsigned>((x * 37 + y * 101 + 0x123) & 0xFFF);
+                    };
+                    for (int y = 0; y < side; ++y)
+                    {
+                        std::uint8_t* row = bytes + static_cast<std::size_t>(y) * (side * 3 / 2);
+                        for (int x = 0; x < side; x += 2)
+                        {
+                            const unsigned first = code(x, y);
+                            const unsigned second = code(x + 1, y);
+                            row[x / 2 * 3] = static_cast<std::uint8_t>(first & 0xFF);
+                            row[x / 2 * 3 + 1] = static_cast<std::uint8_t>((first >> 8) | ((second & 0xF) << 4));
+                            row[x / 2 * 3 + 2] = static_cast<std::uint8_t>(second >> 4);
+                        }
+                    }
                     return;
                 }
                 for (int y = 0; y < side; ++y)
@@ -317,7 +333,7 @@ private slots:
         QSignalSpy hoverSpy(&backend, &ImageViewBackend::hoverInfoChanged);
         const QPoint sample(512, 512);
         const QString expected = bayer ? QStringLiteral("Raw R 120 | RGB 120 40 200")
-                                      : QStringLiteral("Mono 3003 (0BBB)");
+                                      : QStringLiteral("Mono 1315 (0523)");
         const auto hoverHasRawValue = [&] {
             sendMouseMove(view->viewport(), view->mapFromScene(QPointF(sample)));
             // Cocoa can deliver an actual pointer event while the test window
@@ -343,6 +359,8 @@ private slots:
         QTRY_VERIFY(backend.nativeTileDisplayed());
         const QRect tile = backend.displayedNativeTileRect();
         QVERIFY(tile.contains(sample));
+        // The alignment margin keeps 1:1 density: a 1:1 tile drops no samples.
+        QCOMPARE(backend.widget()->image().size(), tile.size());
         QCOMPARE(backend.widget()->image().pixelColor(sample - tile.topLeft()), fullPixel);
         hoverSpy.clear();
         QTRY_VERIFY(hoverHasRawValue());

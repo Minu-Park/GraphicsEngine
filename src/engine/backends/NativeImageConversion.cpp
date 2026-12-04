@@ -3,6 +3,7 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/ImageConversionPolicy.h"
 #include "engine/backends/ImageDisplayTransform.h"
+#include "engine/backends/ImageRenderingPolicy.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
 
@@ -72,7 +73,9 @@ struct ConversionOutputLease
 class ConversionOutputPool
 {
 public:
-    ConversionOutputPool()
+    /** @param maximumFreeBytes Upper bound of released bytes kept for reuse. */
+    explicit ConversionOutputPool(const std::size_t maximumFreeBytes)
+        : _maximumFreeBytes(maximumFreeBytes)
     {
         _free.reserve(kMaximumFreeBuffers);
     }
@@ -112,8 +115,8 @@ public:
         {
             std::lock_guard lock(_mutex);
             if (_key != key || _free.size() >= kMaximumFreeBuffers
-                || _freeBytes > kMaximumFreeBytes
-                || bytes.size() > kMaximumFreeBytes - _freeBytes)
+                || _freeBytes > _maximumFreeBytes
+                || bytes.size() > _maximumFreeBytes - _freeBytes)
             {
                 return;
             }
@@ -126,9 +129,15 @@ public:
         }
     }
 
+    [[nodiscard]] std::size_t freeBytes() noexcept
+    {
+        std::lock_guard lock(_mutex);
+        return _freeBytes;
+    }
+
 private:
     static constexpr std::size_t kMaximumFreeBuffers = 2U;
-    static constexpr std::size_t kMaximumFreeBytes = 384U * 1024U * 1024U;
+    const std::size_t _maximumFreeBytes;
     std::mutex _mutex;
     std::optional<ConversionOutputKey> _key;
     std::vector<std::vector<uchar>> _free;
@@ -138,6 +147,11 @@ private:
 /**
  * One static pool per output container, allocated once and never deleted: a
  * QImage cleanup can run during static teardown, after any owner is gone.
+ *
+ * The RGB888 pool keeps up to 384 MiB of released Bayer output. The
+ * Grayscale16 pool keeps released packed-Mono output only within the adaptive
+ * full-frame conversion budget, so a one-off full-resolution conversion (for
+ * example a save) frees its raster when the last reference goes away.
  */
 [[nodiscard]] ConversionOutputPool* conversionOutputPool(
     const ConversionOutputFormat format) noexcept
@@ -148,10 +162,11 @@ private:
             result{};
         try
         {
-            for (auto*& pool : result)
-            {
-                pool = new (std::nothrow) ConversionOutputPool;
-            }
+            result[static_cast<std::size_t>(ConversionOutputFormat::Rgb888)] =
+                new (std::nothrow) ConversionOutputPool(384U * 1024U * 1024U);
+            result[static_cast<std::size_t>(ConversionOutputFormat::Grayscale16)] =
+                new (std::nothrow) ConversionOutputPool(
+                    static_cast<std::size_t>(ImageRenderingPolicy::kConversionBudgetBytes));
         }
         catch (...)
         {
@@ -264,6 +279,16 @@ struct MonoOutputLayout
 
 namespace NativeImageConversion
 {
+
+std::size_t pooledConversionOutputFreeBytes(const QImage::Format format) noexcept
+{
+    ConversionOutputPool* pool = nullptr;
+    if (format == QImage::Format_RGB888)
+        pool = conversionOutputPool(ConversionOutputFormat::Rgb888);
+    else if (format == QImage::Format_Grayscale16)
+        pool = conversionOutputPool(ConversionOutputFormat::Grayscale16);
+    return pool != nullptr ? pool->freeBytes() : 0U;
+}
 
 std::optional<BayerOutputLayout> bayerOutputLayout(
     const int width, const int height) noexcept

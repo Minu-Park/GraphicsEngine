@@ -330,8 +330,9 @@ measured machines, so 8-bit Bayer uses full frames up to about 3.9 MP when the
 visible tile is large enough and packed Mono12 up to about 2.3 MP. Deep zoom and channel
 subsets use tiles. Other converted formats have no measured profile and use
 native tiles. A full-frame packed Mono conversion decodes whole little-endian
-pixel groups into a pooled Grayscale16 raster, mirroring how the 8-bit Bayer
-fast path reuses its RGB888 output.
+pixel groups into a pooled Grayscale16 raster. Its pool keeps released rasters
+only within the 24 MiB adaptive conversion budget, while the 8-bit Bayer RGB888
+pool keeps up to 384 MiB.
 
 The backend evaluates new source dimensions before installation and revisits
 the route on zoom, settled viewport resize, and color changes. A full-frame

@@ -52,6 +52,25 @@ using DiagnosticClock = std::chrono::steady_clock;
         return &ImageRenderingPolicy::kMono12Packed;
     return nullptr;
 }
+
+/**
+ * Scales the presentation size requested for @p visible to the aligned tile
+ * rect, so the alignment margin keeps the visible sample density. Bounding to
+ * the aligned size keeps a 1:1 tile pixel-exact instead of dropping samples.
+ */
+[[nodiscard]] QSize alignedTilePresentationSize(
+    const QSize& requested, const QRect& visible, const QRect& aligned)
+{
+    if (!visible.isValid() || !aligned.isValid())
+        return requested.boundedTo(aligned.size());
+    const auto scaled = [](const int size, const int alignedExtent, const int visibleExtent) {
+        return std::max(1, static_cast<int>(std::lround(
+            static_cast<double>(size) * alignedExtent / visibleExtent)));
+    };
+    return QSize(scaled(requested.width(), aligned.width(), visible.width()),
+                 scaled(requested.height(), aligned.height(), visible.height()))
+        .boundedTo(aligned.size());
+}
 }
 
 ImageViewBackend::ImageViewBackend(QWidget* parent)
@@ -357,7 +376,8 @@ ImageRenderingPolicy::Path ImageViewBackend::selectNativeRenderingPath()
         if (!viewport.viewportSize.isEmpty() && viewport.sourceRect.isValid())
         {
             const QRect aligned = normalizedNativeTileRect(source, viewport.sourceRect);
-            work.tileSize = viewport.presentationSize.boundedTo(aligned.size());
+            work.tileSize = alignedTilePresentationSize(
+                viewport.presentationSize, viewport.sourceRect, aligned);
         }
     }
     const Path path = choose(work);
@@ -505,7 +525,8 @@ void ImageViewBackend::requestNativeTile(
     }
     // Convert at most one output sample per aligned source pixel. Qt enlarges
     // the raster with nearest sampling; viewport zoom/DPR must not multiply tile storage.
-    request.presentationSize = presentationSize.boundedTo(request.sourceRect.size());
+    request.presentationSize = alignedTilePresentationSize(
+        presentationSize, sourceRect, request.sourceRect);
     request.colorView = m_colorView;
     request.colorView.scalarAutoRange=m_scalarWindow.scalarAutoRange;
     request.colorView.scalarMinimum=m_scalarWindow.scalarMinimum;

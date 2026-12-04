@@ -33,6 +33,9 @@ struct Profile
 inline constexpr Profile kBayer8{0.15, 0.217, 0.3396, 1.8009, 0.08616, 1.35, 1.30, false};
 inline constexpr Profile kMono12Packed{0.3314, 0.292, 0.2714, 2.4689, 0.20948, 2.10, 1.90, true};
 
+/** Storage budget for two frames of adaptive full-frame conversion output. */
+inline constexpr std::uint64_t kConversionBudgetBytes = 24ULL * 1024 * 1024;
+
 struct Work
 {
     QSize sourceSize;
@@ -58,13 +61,12 @@ struct Work
 
     // Budget two frames of conversion storage, including the 16-bit unpacked
     // source and 8-bit window for packed Mono. Qt rounds each row to 4 bytes.
-    constexpr std::uint64_t kConversionBudget = 24ULL * 1024 * 1024;
     const auto alignedRow = [](std::uint64_t bytes) { return (bytes + 3) & ~std::uint64_t{3}; };
     const auto width = std::uint64_t(size.width());
     const auto row = profile.unpackedMono
         ? alignedRow(width * 2) + alignedRow(width)
         : alignedRow(width * 3);
-    return std::uint64_t(size.height()) <= kConversionBudget / 2 / row
+    return std::uint64_t(size.height()) <= kConversionBudgetBytes / 2 / row
         && profile.guiSetupMs + profile.guiMsPerMegapixel * (double(pixels) / 1e6) <= 1.0;
 }
 

@@ -39,6 +39,15 @@ struct BayerOutputLayout
 [[nodiscard]] std::optional<BayerOutputLayout> bayerOutputLayout(
     int width, int height) noexcept;
 
+/**
+ * @brief Returns the released conversion-output bytes kept for reuse.
+ * @param format QImage::Format_RGB888 (Bayer output) or Format_Grayscale16
+ *        (packed Mono output); other formats report 0.
+ *
+ * Diagnostic for retention tests; product code does not read it.
+ */
+[[nodiscard]] std::size_t pooledConversionOutputFreeBytes(QImage::Format format) noexcept;
+
 /** @brief Component layout used to crop and convert native tiles. */
 struct NativeTileLayout
 {
