@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Display high-bit Mono images faster and use less memory by applying the display window directly to the source samples.
-- Hovering over a fit-sampled high-bit Mono view now shows the value of the original source pixel under the pointer.
+- Hovering over a native image now reads the original source pixel under the pointer in every presentation. Fit-sampled views no longer report a neighboring preview sample, and whole-image views of formats without an adaptive profile show the same native readout as zoomed tiles; for example, Bayer reports its raw CFA code with the demosaiced RGB.
 - 16-bit Mono sources that declare 8 or fewer significant bits now display at their real brightness instead of appearing almost black.
 
 - Fix the `.gfd` image payload alignment at 8 bytes on every platform through `GraphicsSceneFileIO::kPayloadAlignment`. The writer used `alignof(std::max_align_t)`, which is 16 on Linux, so a file saved there carried padding that Windows readers reject and differed from the Windows bytes. The format version is unchanged and Windows files are byte-identical. A reader now rejects an image blob whose padding is 8 or more, so files written by a 16-byte-aligned build must be saved again.
