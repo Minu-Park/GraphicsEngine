@@ -24,6 +24,7 @@
 #include <QPainterPath>
 #include <QFontMetricsF>
 #include <QStyleOptionGraphicsItem>
+#include <QHideEvent>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QString>
@@ -126,6 +127,14 @@ protected:
         }
         auto completed = contributionTracker.takeCompleted();
         if (!completed.empty()) PresentationTargetDispatcher::instance().enqueue(std::move(completed));
+        drainPresentationCompletions(m_presentationCompletions);
+    }
+
+    void hideEvent(QHideEvent* event) override
+    {
+        QGraphicsView::hideEvent(event);
+        // A hidden view does not paint: complete pending waiters now, exactly as a waiter that
+        // arrives while hidden completes at once (ImageViewWidget::whenPresented()).
         drainPresentationCompletions(m_presentationCompletions);
     }
 

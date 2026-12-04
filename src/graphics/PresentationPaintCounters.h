@@ -70,7 +70,6 @@ public:
         std::atomic<std::uint64_t> painted{0};
         std::atomic<std::uint64_t> rendered{0};
         std::atomic<std::uint64_t> superseded{0};
-        std::atomic<std::uint64_t> skippedHidden{0};
         std::atomic<std::uint64_t> cancelled{0};
         std::atomic<std::uint64_t> staleDiscarded{0};
     };
@@ -81,7 +80,6 @@ public:
         std::uint64_t painted = 0;
         std::uint64_t rendered = 0;
         std::uint64_t superseded = 0;
-        std::uint64_t skippedHidden = 0;
         std::uint64_t cancelled = 0;
         std::uint64_t staleDiscarded = 0;
     };
@@ -157,15 +155,6 @@ public:
         }
     }
 
-    void noteSourceSkippedHidden(const std::size_t slotIndex) noexcept
-    {
-        m_skippedHiddenFrames.fetch_add(1, std::memory_order_relaxed);
-        if (SourceCounters* counters = slotPtr(slotIndex))
-        {
-            counters->skippedHidden.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-
     void noteSourceCancelled(const std::size_t slotIndex) noexcept
     {
         if (SourceCounters* counters = slotPtr(slotIndex))
@@ -216,10 +205,6 @@ public:
     {
         return m_supersededFrames.load(std::memory_order_relaxed);
     }
-    [[nodiscard]] std::uint64_t skippedHiddenFrames() const noexcept
-    {
-        return m_skippedHiddenFrames.load(std::memory_order_relaxed);
-    }
     [[nodiscard]] std::uint64_t paintCalls() const noexcept
     {
         return m_paintCalls.load(std::memory_order_relaxed);
@@ -242,7 +227,6 @@ public:
                 counters->painted.load(std::memory_order_relaxed),
                 counters->rendered.load(std::memory_order_relaxed),
                 counters->superseded.load(std::memory_order_relaxed),
-                counters->skippedHidden.load(std::memory_order_relaxed),
                 counters->cancelled.load(std::memory_order_relaxed),
                 counters->staleDiscarded.load(std::memory_order_relaxed)
             });
@@ -254,7 +238,6 @@ public:
         m_paintedFrames.store(0, std::memory_order_relaxed);
         m_renderedFrames.store(0, std::memory_order_relaxed);
         m_supersededFrames.store(0, std::memory_order_relaxed);
-        m_skippedHiddenFrames.store(0, std::memory_order_relaxed);
         m_paintCalls.store(0, std::memory_order_relaxed);
         const std::size_t count = m_slotCount.load(std::memory_order_acquire);
         for (std::size_t index = 0; index < count; ++index)
@@ -264,7 +247,6 @@ public:
                 counters->painted.store(0, std::memory_order_relaxed);
                 counters->rendered.store(0, std::memory_order_relaxed);
                 counters->superseded.store(0, std::memory_order_relaxed);
-                counters->skippedHidden.store(0, std::memory_order_relaxed);
                 counters->cancelled.store(0, std::memory_order_relaxed);
                 counters->staleDiscarded.store(0, std::memory_order_relaxed);
             }
@@ -326,7 +308,6 @@ private:
     std::atomic<std::uint64_t> m_paintedFrames{0};
     std::atomic<std::uint64_t> m_renderedFrames{0};
     std::atomic<std::uint64_t> m_supersededFrames{0};
-    std::atomic<std::uint64_t> m_skippedHiddenFrames{0};
     std::atomic<std::uint64_t> m_paintCalls{0};
     std::atomic<std::size_t> m_slotCount{0};
     mutable std::mutex m_slotMutex;

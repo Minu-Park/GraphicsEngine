@@ -191,7 +191,7 @@ void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
         return;
     }
 
-    const bool deferred = m_presentationEnabled && std::any_of(m_sources.begin(), m_sources.end(), [this](const auto& entry) {
+    const bool deferred = presentationActive() && std::any_of(m_sources.begin(), m_sources.end(), [this](const auto& entry) {
         return entry.presentationDirty
             && (m_sourceLayout == GraphicsSourceLayout::Grid || entry.id == m_activeSourceId);
     });
@@ -335,14 +335,12 @@ void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
     {
         for (SourceEntry& entry : m_sources)
         {
-            applyLatestPayload(entry);
-            entry.presentationDirty = false;
+            if (applyLatestPayload(entry)) entry.presentationDirty = false;
         }
     }
     else
     {
-        applyLatestPayload(*activeEntry());
-        activeEntry()->presentationDirty = false;
+        if (applyLatestPayload(*activeEntry())) activeEntry()->presentationDirty = false;
         releaseInactiveImageBackends();
     }
     rebuildLayout();
@@ -576,6 +574,7 @@ void MultiSourceImageBackend::resetRangeDisplayState()
 
 void MultiSourceImageBackend::setColorView(const ImageColorView view)
 {
+    materializeActivePage();
     activeBackend()->setColorView(view);
     activeEntry()->colorView = activeBackend()->colorView();
 }
@@ -670,8 +669,9 @@ void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& op
     }
 }
 
-GraphicsSaveImageSource MultiSourceImageBackend::saveImageSource() const
+GraphicsSaveImageSource MultiSourceImageBackend::saveImageSource()
 {
+    materializeActivePage();
     return activeBackend()->saveImageSource();
 }
 
@@ -718,6 +718,7 @@ bool MultiSourceImageBackend::fitSamplingDisplayed() const noexcept
 QImage MultiSourceImageBackend::renderedSourceImage()
 {
     if (!m_presentationEnabled) applyLatestPayload(*activeEntry(), true);
+    else materializeActivePage();
     return activeBackend()->renderedSourceImage();
 }
 
@@ -737,8 +738,9 @@ qreal MultiSourceImageBackend::zoomPercent() const noexcept
     return activeBackend()->zoomPercent();
 }
 
-ImageViewWidget* MultiSourceImageBackend::widget() const noexcept
+ImageViewWidget* MultiSourceImageBackend::widget()
 {
+    materializeActivePage();
     return activeBackend()->widget();
 }
 
@@ -943,9 +945,14 @@ bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
         || entry.backend->hasDisplayableImage();
 }
 
-void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool force)
+bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool force)
 {
-    if (!m_presentationEnabled && !force) return;
+    if (!presentationActive() && !force)
+    {
+        // Not converted now: the page is presented when presentation is active again.
+        entry.presentationDirty = true;
+        return false;
+    }
     entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
     if (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
     {
@@ -967,6 +974,7 @@ void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     auto completions = std::move(entry.deferredCompletions);
     entry.deferredCompletions.clear();
     for (auto& completion : completions) entry.backend->whenPresented(std::move(completion));
+    return true;
 }
 
 void MultiSourceImageBackend::setPresentationEnabled(const bool enabled)
@@ -985,9 +993,45 @@ void MultiSourceImageBackend::setPresentationEnabled(const bool enabled)
     }
 }
 
+void MultiSourceImageBackend::setPresentationSuspended(const bool suspended)
+{
+    if (m_presentationSuspended == suspended) return;
+    m_presentationSuspended = suspended;
+    if (suspended)
+    {
+        // A hidden viewer does not wait for paint: complete pending waiters on the timer, as a
+        // mode switch does, and keep dirty pages for the resume.
+        if (!m_presentationCompletions.empty()
+            || std::any_of(m_sources.begin(), m_sources.end(), [](const auto& entry) {
+                return !entry.deferredCompletions.empty();
+            }))
+            m_presentationTimer->start(0);
+        return;
+    }
+    if (!m_presentationEnabled) return; // A mode switch back to 2D presents every page.
+    const bool pending = std::any_of(m_sources.begin(), m_sources.end(), [this](const auto& entry) {
+        return entry.presentationDirty
+            && (m_sourceLayout == GraphicsSourceLayout::Grid || entry.id == m_activeSourceId);
+    });
+    // A reveal is one event, not a frame cadence: present now, as a first activation does, so an
+    // explicit request right after the reveal sees the latest page.
+    if (pending) presentPendingImages();
+}
+
+void MultiSourceImageBackend::materializeActivePage()
+{
+    // Only a 2D page deferred by a hidden viewer is materialized; a visible page or a page disabled
+    // by a 3D mode keeps its own presentation path.
+    if (!m_presentationEnabled || !m_presentationSuspended) return;
+    SourceEntry& entry = *activeEntry();
+    if (!entry.presentationDirty) return;
+    (void)applyLatestPayload(entry, true);
+    entry.presentationDirty = false;
+}
+
 void MultiSourceImageBackend::schedulePresentation()
 {
-    if (!m_presentationEnabled) return;
+    if (!presentationActive()) return;
     if (!m_displayOptions.limitToMonitorRefresh)
     {
         presentPendingImages();
@@ -1001,9 +1045,9 @@ void MultiSourceImageBackend::schedulePresentation()
 
 void MultiSourceImageBackend::presentPendingImages()
 {
-    if (!m_presentationEnabled)
+    if (!presentationActive())
     {
-        // Preserve timer-delivered completion for work admitted before a mode switch.
+        // Preserve timer-delivered completion for work admitted before a mode switch or a hide.
         completePendingPresentations({});
         return;
     }
@@ -1028,7 +1072,7 @@ void MultiSourceImageBackend::presentPendingImages()
             entry.backend->prioritizePendingSource();
             continue;
         }
-        applyLatestPayload(entry);
+        if (!applyLatestPayload(entry)) continue;
         entry.presentationDirty = false;
         didPresentActiveImage = didPresentActiveImage || entry.id == m_activeSourceId;
     }
@@ -1389,8 +1433,7 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
     {
         previousEntry->backend->clearData();
     }
-    applyLatestPayload(*entry);
-    entry->presentationDirty = false;
+    if (applyLatestPayload(*entry)) entry->presentationDirty = false;
     rebuildLayout();
     synchronizeActiveActions();
     emit activeSourceChanged(activeSource());
@@ -1407,7 +1450,7 @@ void MultiSourceImageBackend::notePendingPayloadDropped(
         && entry.sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex
         && entry.presentationDirty
         && hadValidPayload
-        && m_presentationEnabled
+        && presentationActive()
         && (m_sourceLayout == GraphicsSourceLayout::Grid || entry.id == m_activeSourceId))
     {
         m_paintCounters->noteSourceOutcome(entry.sourceSlotIndex, outcome);

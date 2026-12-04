@@ -34,7 +34,37 @@ This does not add an ingress queue or defer admission. Render completion
 continues through the selected backend's existing completion path. Hidden 2D
 sources retain native/range payloads without running display conversion; return
 to 2D applies the latest snapshot, and explicit image export materializes it on
-demand. Settings controls and consumer setters share one settings snapshot
+demand.
+
+Visibility never decides admission or commit. A hidden viewer (never shown, or
+hidden through a parent such as an inactive tab) commits every accepted frame
+through the same claim and commit path as a visible one: one source revision, one
+`Applied` receipt, current source snapshots, selection, page filters and mode
+resolution. Only render-dependent work waits. 2D pages keep their latest payload
+and dirty state without converting (`MultiSourceImageBackend` presentation is
+suspended); the 3D build and upload are skipped and one pending refresh is
+recorded; automatic Live analysis keeps `refreshPending`; a document view reset
+waits. `showEvent()` renders the latest committed state once, presents only the
+2D pages that changed, resets a deferred document view and recalculates pending
+Live bindings once; it never resubmits, advances a revision or delivers another
+receipt, and a reveal without hidden commits does nothing. Repeated hidden
+commits therefore keep no render backlog: only the current root is pending, and
+the backend keeps the previously rendered content until the reveal. Explicit
+requests (view state, color view, 2D zoom/fit/center, 3D camera commands, view
+reset, ROI commands and saves) materialize on demand what the reveal would render:
+the active 2D page, the deferred 3D payload in a 3D mode and a pending document
+reset. Internal resets (document commit, projection) still wait for the reveal. `hideEvent()` suspends 2D presentation
+and ends a committed Live ticket that still waits for its paint observation, so
+the render-paced scheduler resumes instead of waiting for a paint that cannot
+happen while hidden. A Live ticket that is still being calculated commits when
+it completes, even if the viewer was hidden meanwhile; a result made obsolete by
+an ROI, unit or Live edit is discarded instead of being recalculated while hidden.
+`Applied`, `presented`, `primaryFrameCommitted` and `fileFrameDisplayed` report
+data commits, not paint; exact paint and render outcomes stay with
+`presentationTarget()` and `observePresentation()`, which report `SkippedHidden`
+for a hidden target.
+
+Settings controls and consumer setters share one settings snapshot
 application; unchanged color policies do not reset FirstFrame ranges or rescan
 3D scalars. Input cadence uses the same source-key resolver in 2D and 3D.
 
@@ -119,7 +149,7 @@ IDs retain quadratic comparisons over normally small resource collections.
 - `GraphicsImageWriter.h`/`writeGraphicsImage()`: the one-copy path from a device buffer into a `GraphicsImage`. Plain copy, row-wise 16/32-bit byte-order swap, 16-bit mono shift, and 16-to-8-bit clamp write caller-provided storage or ordinary memory once. `writeGraphicsImageWithFailure()` validates the output layout before requesting destination storage and reports either the failed rule or an empty storage callback result. Consumers with borrowed storage can call `GraphicsImageValidation::layoutFailure()` for the layout part of `isValid()` and check their storage pointer separately. The validation reports fixed codes without formatting or copying diagnostic data.
 - `RangeFrame`: organized range values, optional auxiliary channels, invalid semantics, and physical calibration metadata.
 - `PointCloudData` and `SurfaceMeshData`: owned 3D geometry.
-- `GraphicsSubmitOptions` (`GraphicsViewerTypes.h`): an optional `GraphicsSourceBinding` (null selects the implicit source), an optional expected `GraphicsSourceRevision`, an optional route token and an optional `onOutcome` observer. `setFrame()` returns a `GraphicsSubmitResult` with a typed status and, for an admitted request, a `GraphicsFrameTicket`; every admitted ticket receives exactly one `GraphicsFrameEvent` (`Applied`, `Superseded`, `SkippedHidden`, `Cancelled`, `StaleBinding`, `StaleRoute` or `RevisionConflict`), and only `Applied` carries the committed revision and root.
+- `GraphicsSubmitOptions` (`GraphicsViewerTypes.h`): an optional `GraphicsSourceBinding` (null selects the implicit source), an optional expected `GraphicsSourceRevision`, an optional route token and an optional `onOutcome` observer. `setFrame()` returns a `GraphicsSubmitResult` with a typed status and, for an admitted request, a `GraphicsFrameTicket`; every admitted ticket receives exactly one `GraphicsFrameEvent` (`Applied`, `Superseded`, `Cancelled`, `StaleBinding`, `StaleRoute` or `RevisionConflict`), and only `Applied` carries the committed revision and root. `Applied` means the data commit, also for a hidden viewer.
 - Source-aware ingress is `setFrame(frame, {binding})`. Each registered source owns one GUI slot (binding, descriptor, committed revision, immutable root, stable counter slot and installed pages); a commit replaces only the changed source, retains the qualified selection when its resource is still present and otherwise selects the first compatible resource of that source. Resource IDs are never rewritten: resources are qualified by their source, and the opaque page IDs of the image backend are separate from resource identity.
 - `sourceBinding(id)` resolves a registered source ID on the GUI thread; `sources()` copies the registered topology. `setSources()` replaces the topology and gives every slot a fresh incarnation, so every older binding becomes stale even for an identical ID.
 - Admission lanes: the configured policy (`GraphicsDisplayOptions::presentation`) selects LatestOnly or Ordered for live input. A conditional request (`expectedRevision`), a file or projection document transaction and a request on an active stepped route (`setSteppedRoute()`) take the non-coalescing Ordered lane. There is no producer policy argument and no wait-for-paint call; a producer observes `onOutcome` and, for an exact paint or render, `presentationTarget()` plus `observePresentation()`.

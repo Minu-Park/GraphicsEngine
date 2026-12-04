@@ -226,8 +226,6 @@ public:
 
     /** Records one GUI application outcome in the shared statistics. */
     void recordApplied(bool presented);
-    /** Records an admission skipped at GUI application because the viewer target is hidden. */
-    void recordSkippedHidden(std::uint32_t slot = 0);
     /** Records a binding or route invalidated before GUI application. */
     void recordStaleDiscarded(std::uint32_t slot = 0);
     /** Records an in-flight (already dequeued) frame invalidated by clear/shutdown. */

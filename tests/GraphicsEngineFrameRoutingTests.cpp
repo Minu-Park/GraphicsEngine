@@ -114,8 +114,8 @@ struct FrameInput
     std::string sourceId;
     std::optional<GraphicsPresentationRouteToken> routeToken;
     std::uint64_t frameSequence = 0;
-    /** Runs on the GUI thread for an applied frame or a hidden-view skip. */
-    std::function<void()> onAppliedOrSkippedHidden;
+    /** Runs on the GUI thread for an applied (committed) frame, visible or hidden. */
+    std::function<void()> onApplied;
     /** Runs on the GUI thread only for an applied frame of a visible viewer. */
     std::function<void()> onAppliedAndVisible;
     /** Runs once with the ticket's terminal outcome (GUI thread, or the shutdown caller). */
@@ -253,7 +253,7 @@ GraphicsSourceBinding unregisteredBinding()
  *
  * `Lane::Configured` models a producer: from the GUI thread the frame is handed to a short-lived
  * producer thread so it enters through the queued worker path (wake, Live pairing, LatestOnly
- * coalescing, hidden-view skip), exactly like a host sink. A GUI-thread `setFrame()` applies before
+ * coalescing), exactly like a host sink. A GUI-thread `setFrame()` applies before
  * return and has its own coverage (`guiSetFrame*`). The hand-off is limited to a LatestOnly
  * configuration, whose admission never waits for a FIFO credit.
  */
@@ -282,13 +282,11 @@ bool submitFrame(GraphicsViewer& viewer, FrameInput&& frame, const Lane policy)
         viewer.setSteppedRoute(*binding, *options.routeToken, true);
     }
     const QPointer<GraphicsViewer> guard(&viewer);
-    options.onOutcome = [guard, applied = std::move(frame.onAppliedOrSkippedHidden), presented = std::move(frame.onAppliedAndVisible),
+    options.onOutcome = [guard, applied = std::move(frame.onApplied), presented = std::move(frame.onAppliedAndVisible),
                          terminal = std::move(frame.onTerminal)](const GraphicsFrameEvent& event)
     {
         if (event.outcome == GraphicsFrameOutcome::Applied && guard && guard->isVisible() && presented) presented();
-        if ((event.outcome == GraphicsFrameOutcome::Applied || event.outcome == GraphicsFrameOutcome::SkippedHidden)
-            && applied)
-            applied();
+        if (event.outcome == GraphicsFrameOutcome::Applied && applied) applied();
         if (terminal) terminal(event.outcome);
     };
     return viewer.setFrame(std::move(frame.payload), std::move(options)).admitted();
@@ -485,7 +483,7 @@ GraphicsFrame frameForMask(const int mask)
 
 FrameInput presentationFor(
     const std::uint64_t index,
-    std::function<void()> onAppliedOrSkippedHidden = {},
+    std::function<void()> onApplied = {},
     std::string sourceId = {})
 {
     FrameInput presentation;
@@ -494,7 +492,7 @@ FrameInput presentationFor(
         builder.content().metadata.frameIndex = index;
     });
     presentation.sourceId = std::move(sourceId);
-    presentation.onAppliedOrSkippedHidden = std::move(onAppliedOrSkippedHidden);
+    presentation.onApplied = std::move(onApplied);
     return presentation;
 }
 
@@ -1759,6 +1757,10 @@ private slots:
         for (const QString& path : {vti, vts, gfd, png, obj})
         {
             GraphicsViewer engine(GraphicsFrameContext::local());
+            // A hidden viewer defers its 3D build; show it so the surface is rendered.
+            engine.resize(640, 480);
+            engine.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&engine));
             engine.loadFile(path);
             QTRY_VERIFY(activeRoot(engine).isValid());
             QVERIFY(activeRoot(engine).metadata().loadedFromFile);
@@ -1775,7 +1777,7 @@ private slots:
             auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
             window->SetSize(640, 480);
             // The projection matrix depends on the viewport aspect and is built at
-            // render start; these hidden views never render, so drive that hook.
+            // render start; pin the aspect and drive that hook so it is deterministic.
             window->InvokeEvent(vtkCommand::StartEvent);
             auto* renderer = window->GetRenderers()->GetFirstRenderer();
             const auto project = [renderer](double x, double y, double z) {
@@ -1909,6 +1911,9 @@ private slots:
         for (const QString& path : {vti, vts})
         {
             GraphicsViewer engine(GraphicsFrameContext::local());
+            engine.resize(640, 480);
+            engine.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&engine));
             engine.loadFile(path);
             QTRY_VERIFY(activeRoot(engine).isValid());
             // No 2D mode and no Surface3D pass: point cloud is the first 3D view.
@@ -1950,6 +1955,9 @@ private slots:
         QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
 
         GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.loadFile(vti);
         QTRY_VERIFY(activeRoot(engine).isValid());
         QVERIFY(activeRoot(engine).metadata().loadedFromFile);
@@ -2026,6 +2034,9 @@ private slots:
         GraphicsFrame frame = std::move(builder).publish().value();
 
         GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* view = engine.findChild<VtkViewWidget*>();
@@ -2139,7 +2150,10 @@ private slots:
         builder.content().pointClouds.front().descriptor.sourceGridResourceId = "first";
         builder.content().metadata.loadedFromFile = true;
         GraphicsFrame frame = std::move(builder).publish().value();
-        GraphicsViewer engine(GraphicsFrameContext::local()); engine.setFrame(std::move(frame));
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480); engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        engine.setFrame(std::move(frame));
         QVERIFY(selectResourceById(engine, "mesh"));
         auto* view = engine.findChild<VtkViewWidget*>(); QVERIFY(view);
         QTRY_VERIFY(view->currentPolyData());
@@ -2174,6 +2188,9 @@ private slots:
             builder.content().metadata.loadedFromFile = true;
         });
         GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(std::move(frame));
         const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
         engine.setDisplayMode(mode);
@@ -2247,6 +2264,9 @@ private slots:
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
 
         GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.loadFile(gfd);
         QTRY_VERIFY(activeRoot(engine).isValid());
         QCOMPARE(activeRoot(engine).ranges().front().initialView.has_value(), hasHint);
@@ -2313,6 +2333,9 @@ private slots:
         });
 
         GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(std::move(frame));
         auto* view = engine.findChild<VtkViewWidget*>();
         QVERIFY(view);
@@ -2386,6 +2409,9 @@ private slots:
         builder.content().metadata.loadedFromFile = true;
         GraphicsFrame frame = std::move(builder).publish().value();
         GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* view = engine.findChild<VtkViewWidget*>();
@@ -2799,7 +2825,11 @@ private slots:
     void displayOptionsCarryPresentationConfig();
     void invalidPresentationConfigKeepsPrevious();
     void configStateReadbackAnyThread();
-    void hiddenViewAdmitsAndSkips();
+    void hiddenViewerCommitsLatestDataAndRendersItOnReveal();
+    void hiddenViewerCommitsOrderedTicketsInOrder();
+    void hiddenViewerDefers3DConversionUntilReveal();
+    void hiddenViewerDefersLiveAnalysisUntilReveal();
+    void hideReleasesLivePacingAfterCommit();
     void setFrameCallFormsCompile();
     void orderedAndLatestAlternateWakes();
     void primaryChangesForNamedSourceAndSelection();
@@ -2839,7 +2869,7 @@ private slots:
     void revisionReplacedBeforePaintCountsSuperseded();
     void twelveSourcesLatestOnlyPaintOnceAfterOnePaint();
     void mixedSceneMapsResourceIdsToProducerSources();
-    void hiddenSkipCancelStaleAndResetObservationCounters();
+    void hiddenCommitCancelStaleAndResetObservationCounters();
 
 private:
     void useCapacityOne(GraphicsViewer& engine);
@@ -2892,13 +2922,13 @@ void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPaire
     input.payload = frame(99);
     if (largeCallback)
     {
-        input.onAppliedOrSkippedHidden = [observe, padding = std::array<std::uint64_t, 8>{}]
+        input.onApplied = [observe, padding = std::array<std::uint64_t, 8>{}]
         {
             Q_UNUSED(padding);
             observe();
         };
     }
-    else input.onAppliedOrSkippedHidden = observe;
+    else input.onApplied = observe;
     QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
     QTRY_VERIFY(!observations.empty() && !engine.m_livePresentationWork);
     QCOMPARE(observations.size(), std::size_t(1));
@@ -2964,7 +2994,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
             builder.revise(frame(value));
             builder.content().metadata.frameIndex = index;
         });
-        input.onAppliedOrSkippedHidden = [&engine, value]()
+        input.onApplied = [&engine, value]()
         {
             for (const auto& binding : engine.m_liveAnalysisBindings)
                 if (binding.live && binding.plot)
@@ -3106,7 +3136,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
         const double value = root.metadata().frameIndex;
         FrameInput input;
         input.payload = std::move(root);
-        input.onAppliedOrSkippedHidden = [&engine, value]()
+        input.onApplied = [&engine, value]()
         {
             for (const auto& binding : engine.m_liveAnalysisBindings)
             {
@@ -3192,7 +3222,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
     std::atomic<bool> done{false}, accepted{false};
     bool pairObserved = false;
     auto input = incoming();
-    input.onAppliedOrSkippedHidden = [&]()
+    input.onApplied = [&]()
     {
         pairObserved = plot->analysisData().statistics.front().mean == 99.0;
         QVERIFY(!done.load());
@@ -3342,7 +3372,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
         FrameInput input;
         input.sourceId = source;
         input.payload = frame(value);
-        input.onAppliedOrSkippedHidden = [&, source = QString::fromUtf8(source), value]()
+        input.onApplied = [&, source = QString::fromUtf8(source), value]()
         {
             order.push_back(source + QString::number(value));
             for (const auto& binding : engine.m_liveAnalysisBindings)
@@ -3373,7 +3403,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
             FrameInput input;
             input.sourceId = "a";
             input.payload = frame(value);
-            input.onAppliedOrSkippedHidden = [&, value]() { order.push_back(QStringLiteral("a") + QString::number(value)); };
+            input.onApplied = [&, value]() { order.push_back(QStringLiteral("a") + QString::number(value)); };
             if (!submitFrame(engine, std::move(input), Lane::Ordered)) return;
         }
         orderedDone = true;
@@ -3431,7 +3461,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndepende
     for (auto& binding : engine.m_liveAnalysisBindings)
         if (binding.sourceId == b) binding.refreshPending = true;
     bool applied = false;
-    input.onAppliedOrSkippedHidden = [&] { applied = true; };
+    input.onApplied = [&] { applied = true; };
     auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
     QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
     QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
@@ -3450,6 +3480,10 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndepende
 void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChangingIngress()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
+    // A hidden viewer suspends 2D presentation; show it so pacing drives real presentations.
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
     QVERIFY(backend != nullptr);
     QImage pixels(4, 4, QImage::Format_Grayscale8);
@@ -3915,6 +3949,10 @@ void GraphicsEngineFrameRoutingTests::declaredStorageAccountsCapacityAndOverflow
 void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
+    // The raw backend reports the displayed page state only while the viewer is shown.
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     QImage pixels(4, 4, QImage::Format_Grayscale16);
     pixels.fill(0x1234);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameBuilder& builder) {
@@ -4055,12 +4093,12 @@ void GraphicsEngineFrameRoutingTests::latestOnlyWorkerStressAccountsEveryInput()
 
 namespace
 {
-FrameInput sourceFrame(const char* sourceId, std::function<void()> onAppliedOrSkippedHidden = {})
+FrameInput sourceFrame(const char* sourceId, std::function<void()> onApplied = {})
 {
     FrameInput frame;
     frame.payload = frameForMask(1);
     frame.sourceId = sourceId;
-    frame.onAppliedOrSkippedHidden = std::move(onAppliedOrSkippedHidden);
+    frame.onApplied = std::move(onApplied);
     return frame;
 }
 
@@ -4243,7 +4281,7 @@ void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransitio
     int callbacks = 0;
     FrameInput frame;
     frame.payload = makeFrame(20);
-    frame.onAppliedOrSkippedHidden = [&] { ++callbacks; };
+    frame.onApplied = [&] { ++callbacks; };
     QVERIFY(submitFrame(viewer, std::move(frame), Lane::Configured));
     QTRY_VERIFY(viewer.m_livePresentationWork != nullptr);
     QVERIFY(viewer.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
@@ -4474,12 +4512,12 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
 }
 
 // GE-38: frames dropped by source re-registration and clear are counted as
-// cancelled, frames for a hidden engine as skipped, and no dropped frame is
-// counted as stale.
+// cancelled, a frame for a hidden engine is committed (presented) like a visible
+// one, and no dropped frame is counted as stale.
 // Run 2 retains coherent terminal outcome statistics.
 void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
 {
-    GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown: applied frames are skipped.
+    GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown: frames still commit.
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
     QVERIFY(submitFrame(engine, sourceFrame("a"), Lane::Configured));
     QVERIFY(submitFrame(engine, sourceFrame("b"), Lane::Configured));
@@ -4501,13 +4539,21 @@ void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
     // Clear is a GUI control intent now (no queued clear API): it takes effect on the next loop pass.
     QTRY_COMPARE(engine.presentationStats().cancelled, std::uint64_t(3U));
 
-    // A frame that reaches the hidden engine is skipped, not presented.
-    QVERIFY(submitFrame(engine, sourceFrame("a"), Lane::Configured));
-    QTRY_COMPARE(engine.presentationStats().skipped, std::uint64_t(1U));
+    // A frame that reaches the hidden engine is committed: terminal Applied, counted as
+    // presented, never skipped. Visibility defers only rendering.
+    std::optional<GraphicsFrameOutcome> hiddenOutcome;
+    FrameInput hidden = sourceFrame("a");
+    hidden.onTerminal = [&hiddenOutcome](GraphicsFrameOutcome outcome) { hiddenOutcome = outcome; };
+    QVERIFY(submitFrame(engine, std::move(hidden), Lane::Configured));
+    QTRY_COMPARE(engine.presentationStats().presented, std::uint64_t(1U));
+    QTRY_VERIFY(hiddenOutcome.has_value());
+    QCOMPARE(*hiddenOutcome, GraphicsFrameOutcome::Applied);
+    QVERIFY(!engine.isVisible());
     QCoreApplication::processEvents();
 
     stats = engine.presentationStats();
-    QCOMPARE(stats.presented, std::uint64_t(0U));
+    QCOMPARE(stats.presented, std::uint64_t(1U));
+    QCOMPARE(stats.skipped, std::uint64_t(0U));
     QCOMPARE(stats.staleDiscarded, std::uint64_t(0U));
     QCOMPARE(stats.queueDepth, std::uint64_t(0U));
     QVERIFY(accountsEveryInput(stats));
@@ -4560,7 +4606,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
         FrameInput strict;
         strict.payload = frame(11);
         if (action.endsWith("hook-clear"))
-            strict.onAppliedOrSkippedHidden = [target]() { target->clearData(); };
+            strict.onApplied = [target]() { target->clearData(); };
         strict.onTerminal = [&](GraphicsFrameOutcome outcome)
         {
             accepted = outcome == GraphicsFrameOutcome::Applied;
@@ -4580,7 +4626,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
     engine->m_presentationScheduler->pause();
     FrameInput ordered;
     ordered.payload = frame(22);
-    ordered.onAppliedOrSkippedHidden = [&]() { guiApplied = true; };
+    ordered.onApplied = [&]() { guiApplied = true; };
     QVERIFY(submitFrame(*engine, std::move(ordered), Lane::Ordered));
     QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(2));
     QVERIFY(!guiApplied);
@@ -4624,7 +4670,7 @@ void GraphicsEngineFrameRoutingTests::guiOrderedSubmissionKeepsFifoOrder()
     {
         FrameInput frame;
         frame.payload = frameForMask(1);
-        frame.onAppliedOrSkippedHidden = [&order, name]() { order.push_back(name); };
+        frame.onApplied = [&order, name]() { order.push_back(name); };
         return frame;
     };
 
@@ -4756,11 +4802,11 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
     QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), qsizetype(1));
     engine.handleLivePlotModeRequested(engine.m_liveAnalysisBindings.front().plot, true);
     const auto presentation = [&frame](
-        const std::uint64_t index, std::function<void()> onAppliedOrSkippedHidden = {})
+        const std::uint64_t index, std::function<void()> onApplied = {})
     {
         FrameInput input;
         input.payload = frame(index);
-        input.onAppliedOrSkippedHidden = std::move(onAppliedOrSkippedHidden);
+        input.onApplied = std::move(onApplied);
         return input;
     };
 
@@ -5270,32 +5316,375 @@ void GraphicsEngineFrameRoutingTests::configStateReadbackAnyThread()
 
 // WP-G3: a hidden view admits a worker setFrame and counts the queued frame as
 // skipped when the GUI applies it.
-void GraphicsEngineFrameRoutingTests::hiddenViewAdmitsAndSkips()
+namespace
 {
-    GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown.
-    GraphicsSubmitResult result;
-    bool presented = false;
-    bool terminal = false;
-    std::thread producer([&engine, &result, &presented, &terminal]()
+/**
+ * Hosts a viewer on the second page of a real tab widget. The first page is current, so the viewer
+ * is hidden through its parent exactly like an inactive output tab.
+ */
+struct TabHostedViewer
+{
+    QTabWidget tabs;
+    GraphicsViewer* viewer = nullptr;
+
+    TabHostedViewer()
     {
-        GraphicsSubmitOptions options;
-        options.onOutcome = [&presented, &terminal](const GraphicsFrameEvent& event)
+        tabs.addTab(new QWidget, QStringLiteral("Other"));
+        viewer = new GraphicsViewer(GraphicsFrameContext::local());
+        tabs.addTab(viewer, QStringLiteral("Viewer"));
+        GraphicsDisplayOptions options = viewer->displayOptions();
+        options.limitToMonitorRefresh = false;
+        viewer->setDisplayOptions(options);
+        tabs.resize(720, 520);
+        tabs.show();
+    }
+    bool exposed() { return QTest::qWaitForWindowExposed(&tabs); }
+    void reveal() { tabs.setCurrentIndex(1); }
+    void conceal() { tabs.setCurrentIndex(0); }
+};
+
+GraphicsFrame solidColorFrame(const QColor& color, const std::uint64_t index)
+{
+    QImage pixels(32, 24, QImage::Format_RGB888);
+    pixels.fill(color);
+    return singleImageFrame("image", pixels, "Image", {}, index);
+}
+
+/** The display image of the active 2D page; null when that page was never converted. */
+QImage displayedActivePage(GraphicsViewer& engine)
+{
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    if (backend == nullptr) return {};
+    const QString page = backend->activeSource();
+    for (auto* candidate : backend->findChildren<ImageViewBackend*>())
+        if (candidate->property("graphicsSourceId").toString() == page) return candidate->widget()->image();
+    return {};
+}
+
+QColor displayedActiveColor(GraphicsViewer& engine)
+{
+    const QImage image = displayedActivePage(engine);
+    return image.isNull() ? QColor() : image.pixelColor(image.width() / 2, image.height() / 2);
+}
+
+/** The first RGB pixel of the active committed root (RGB888 fixtures). */
+QColor rootColor(const GraphicsViewer& engine)
+{
+    const GraphicsFrame& root = activeRoot(engine);
+    if (root.images().empty()) return {};
+    const GraphicsImage& image = root.images().front().payload;
+    const auto* pixel = reinterpret_cast<const std::uint8_t*>(image.pixels.data());
+    return pixel == nullptr ? QColor() : QColor(pixel[0], pixel[1], pixel[2]);
+}
+} // namespace
+
+// #783: a hidden viewer commits accepted data exactly as a visible one does, renders nothing while
+// hidden, and renders its latest committed root once when shown, without a new submission.
+void GraphicsEngineFrameRoutingTests::hiddenViewerCommitsLatestDataAndRendersItOnReveal()
+{
+    TabHostedViewer host;
+    GraphicsViewer& engine = *host.viewer;
+    QVERIFY(host.exposed());
+    QVERIFY(!engine.isVisible());
+
+    std::mutex mutex;
+    std::vector<std::pair<GraphicsFrameOutcome, std::uint64_t>> events;
+    const auto observe = [&](const GraphicsFrameEvent& event)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.emplace_back(event.outcome, event.root != nullptr ? event.root->metadata().frameIndex : 0U);
+    };
+    const auto eventCount = [&]() { std::lock_guard<std::mutex> lock(mutex); return events.size(); };
+    const auto appliedCount = [&]()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return std::count_if(events.begin(), events.end(), [](const auto& event) {
+            return event.first == GraphicsFrameOutcome::Applied;
+        });
+    };
+
+    // A1/A2/A3 from a producer thread under the default LatestOnly policy.
+    std::vector<GraphicsFrame> frames;
+    frames.push_back(solidColorFrame(Qt::red, 1U));
+    frames.push_back(solidColorFrame(Qt::green, 2U));
+    frames.push_back(solidColorFrame(Qt::blue, 3U));
+    std::thread producer([&]()
+    {
+        for (GraphicsFrame& frame : frames)
         {
-            if (event.outcome == GraphicsFrameOutcome::Applied) presented = true;
-            if (event.outcome == GraphicsFrameOutcome::Applied || event.outcome == GraphicsFrameOutcome::SkippedHidden)
-                terminal = true;
-        };
-        result = engine.setFrame(presentationFor(9U).payload, std::move(options));
+            GraphicsSubmitOptions options;
+            options.onOutcome = observe;
+            QVERIFY(engine.setFrame(std::move(frame), std::move(options)).admitted());
+        }
     });
     producer.join();
-    QVERIFY(result.admitted());
-    QTRY_COMPARE_WITH_TIMEOUT(engine.presentationStats().skipped, std::uint64_t(1U), 2000);
-    const auto stats = engine.presentationStats();
-    QCOMPARE(stats.input, std::uint64_t(1U));
-    QCOMPARE(stats.presented, std::uint64_t(0U));
-    QCOMPARE(stats.queueDepth, std::uint64_t(0U));
-    QVERIFY(terminal);
-    QVERIFY(!presented);
+    QTRY_COMPARE(eventCount(), std::size_t(3U));
+    QTRY_COMPARE(engine.presentationStats().queueDepth, std::uint64_t(0U));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& event : events)
+            QVERIFY(event.first == GraphicsFrameOutcome::Applied || event.first == GraphicsFrameOutcome::Superseded);
+        const auto lastApplied = std::find_if(events.rbegin(), events.rend(), [](const auto& event) {
+            return event.first == GraphicsFrameOutcome::Applied;
+        });
+        QVERIFY(lastApplied != events.rend());
+        QCOMPARE(lastApplied->second, std::uint64_t(3U));
+    }
+
+    // Hidden: the canonical root and revision are A3, and no 2D conversion ran.
+    const auto hiddenSnapshot = engine.activeSourceSnapshot();
+    QVERIFY(hiddenSnapshot.has_value());
+    QCOMPARE(hiddenSnapshot->root->metadata().frameIndex, std::uint64_t(3U));
+    QCOMPARE(rootColor(engine), QColor(Qt::blue));
+    QVERIFY(displayedActivePage(engine).isNull());
+    const auto hiddenStats = engine.presentationStats();
+    QCOMPARE(hiddenStats.skipped, std::uint64_t(0U));
+    QCOMPARE(hiddenStats.presented, std::uint64_t(appliedCount()));
+    QCOMPARE(hiddenStats.painted, std::uint64_t(0U));
+
+    // Reveal renders A3 from the committed root: no submission, revision or receipt is added.
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
+    QTRY_COMPARE(displayedActiveColor(engine), QColor(Qt::blue));
+    QCOMPARE(engine.activeSourceSnapshot()->revision, hiddenSnapshot->revision);
+    QCOMPARE(engine.presentationStats().input, hiddenStats.input);
+    QCOMPARE(engine.presentationStats().presented, hiddenStats.presented);
+    QCOMPARE(eventCount(), std::size_t(3U));
+
+    // A GUI-direct submission follows the same contract: committed at once, rendered on reveal.
+    host.conceal();
+    QTRY_VERIFY(!engine.isVisible());
+    GraphicsSubmitOptions direct;
+    direct.onOutcome = observe;
+    QVERIFY(engine.setFrame(solidColorFrame(Qt::yellow, 4U), std::move(direct)).admitted());
+    QCOMPARE(eventCount(), std::size_t(4U));
+    QCOMPARE(appliedCount(), std::ptrdiff_t(hiddenStats.presented + 1U));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(4U));
+    QVERIFY(engine.activeSourceSnapshot()->revision.revision > hiddenSnapshot->revision.revision);
+    QCOMPARE(displayedActiveColor(engine), QColor(Qt::blue));
+    host.reveal();
+    QTRY_COMPARE(displayedActiveColor(engine), QColor(Qt::yellow));
+
+    // Fences ignore visibility: a stale expected revision is still refused while hidden.
+    host.conceal();
+    QTRY_VERIFY(!engine.isVisible());
+    GraphicsSubmitOptions conditional;
+    conditional.expectedRevision = hiddenSnapshot->revision;
+    QCOMPARE(engine.setFrame(solidColorFrame(Qt::cyan, 5U), std::move(conditional)).status,
+             GraphicsSubmitStatus::RevisionConflict);
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(4U));
+
+    // A clear while hidden is never undone by the reveal.
+    engine.clearData();
+    QVERIFY(!activeRoot(engine).isValid());
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
+    QCoreApplication::processEvents();
+    QVERIFY(!activeRoot(engine).isValid());
+    QVERIFY(displayedActivePage(engine).isNull());
+}
+
+// #783: Ordered tickets keep their order and one terminal outcome each while the viewer is hidden.
+void GraphicsEngineFrameRoutingTests::hiddenViewerCommitsOrderedTicketsInOrder()
+{
+    TabHostedViewer host;
+    GraphicsViewer& engine = *host.viewer;
+    QVERIFY(host.exposed());
+    QVERIFY(!engine.isVisible());
+    std::mutex mutex;
+    std::vector<std::pair<GraphicsFrameOutcome, std::uint64_t>> events;
+    std::vector<GraphicsFrame> frames;
+    for (std::uint64_t index = 1; index <= 4; ++index)
+        frames.push_back(solidColorFrame(QColor(int(index) * 40, 0, 0), index));
+    std::thread producer([&]()
+    {
+        for (GraphicsFrame& frame : frames)
+        {
+            FrameInput input;
+            input.payload = std::move(frame);
+            input.onTerminal = [&, index = input.payload.metadata().frameIndex](GraphicsFrameOutcome outcome)
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                events.emplace_back(outcome, index);
+            };
+            QVERIFY(submitFrame(engine, std::move(input), Lane::Ordered));
+        }
+    });
+    QTRY_VERIFY([&]() { std::lock_guard<std::mutex> lock(mutex); return events.size() == 4U; }());
+    producer.join();
+    for (std::size_t index = 0; index < events.size(); ++index)
+    {
+        QCOMPARE(events[index].first, GraphicsFrameOutcome::Applied);
+        QCOMPARE(events[index].second, std::uint64_t(index + 1U));
+    }
+    QCOMPARE(engine.presentationStats().presented, std::uint64_t(4U));
+    QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(0U));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(4U));
+}
+
+// #783: 3D conversion is deferred while hidden and runs once, for the latest root, on reveal.
+void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal()
+{
+    TabHostedViewer host;
+    GraphicsViewer& engine = *host.viewer;
+    QVERIFY(host.exposed());
+    const auto cloudFrame = [](const float x) {
+        return buildFrame([x](GraphicsFrameBuilder& builder) {
+            PointCloudData cloud;
+            cloud.xyz = copySpan(builder, {x, 0.0F, 0.0F, x + 1.0F, 0.0F, 0.0F, x, 1.0F, 0.0F});
+            builder.addPointCloud("cloud", std::move(cloud), "Cloud");
+        });
+    };
+    auto* vtk = engine.findChild<VtkViewWidget*>();
+    QVERIFY(vtk);
+    const std::uint64_t serialBefore = engine.m_vtkBackend->targetSerial();
+    engine.setFrame(cloudFrame(10.0F));
+    QVERIFY(submitFrame(engine, FrameInput{cloudFrame(20.0F)}, Lane::Configured));
+    QTRY_COMPARE(activeRoot(engine).pointClouds().front().payload.xyz[0], 20.0F);
+    engine.setFrame(cloudFrame(30.0F));
+    // Mode resolution follows the committed scene while hidden; the VTK build does not.
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore);
+    QVERIFY(engine.m_hiddenRenderPending);
+    QVERIFY(!vtk->currentPolyData() || vtk->currentPolyData()->GetNumberOfPoints() == 0);
+
+    host.reveal();
+    QTRY_VERIFY(!engine.m_hiddenRenderPending);
+    QTRY_VERIFY(vtk->currentPolyData() != nullptr && vtk->currentPolyData()->GetNumberOfPoints() == 3);
+    QCOMPARE(vtk->currentPolyData()->GetBounds()[0], 30.0);
+    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 1U);
+    // Hiding and showing again without a new commit does not rebuild the geometry.
+    host.conceal();
+    QTRY_VERIFY(!engine.isVisible());
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
+    QCoreApplication::processEvents();
+    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 1U);
+
+    // An explicit view query on a hidden viewer renders the deferred latest state once, so camera
+    // commands act on the committed geometry; the later reveal does not build it again.
+    host.conceal();
+    QTRY_VERIFY(!engine.isVisible());
+    engine.setFrame(cloudFrame(40.0F));
+    QVERIFY(engine.m_hiddenRenderPending);
+    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 1U);
+    QVERIFY(engine.viewState().camera3D.has_value());
+    QVERIFY(!engine.m_hiddenRenderPending);
+    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 2U);
+    QCOMPARE(vtk->currentPolyData()->GetBounds()[0], 40.0);
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
+    QCoreApplication::processEvents();
+    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 2U);
+}
+
+// #783: a Live ticket hidden during its analysis still commits once; automatic Live analysis then
+// waits while hidden and recalculates once on the latest data at reveal.
+void GraphicsEngineFrameRoutingTests::hiddenViewerDefersLiveAnalysisUntilReveal()
+{
+    TabHostedViewer host;
+    GraphicsViewer& engine = *host.viewer;
+    QVERIFY(host.exposed());
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
+    const auto grayFrame = [](const int value, const std::uint64_t index) {
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(value);
+        return singleImageFrame("image", pixels, {}, {}, index);
+    };
+    engine.setFrame(grayFrame(10, 0U));
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.width = request.region.height = 32;
+    request.region.center = QPointF(15.5, 15.5);
+    engine.showAnalysisFromRequest(request);
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 1);
+    auto* plot = engine.m_liveAnalysisBindings.front().plot.data();
+    engine.handleLivePlotModeRequested(plot, true);
+    const auto mean = [&]() { return plot->analysisData().statistics.front().mean; };
+
+    // 1. Hidden while the paired analysis runs: the still-valid ticket commits with its own result.
+    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(120); });
+    std::atomic<bool> done{false};
+    std::atomic<int> outcome{-1};
+    FrameInput paired;
+    paired.payload = grayFrame(99, 99U);
+    paired.onTerminal = [&](GraphicsFrameOutcome value) { outcome = int(value); done = true; };
+    std::thread producer([&]() { (void)submitFrame(engine, std::move(paired), Lane::Ordered); });
+    auto join = qScopeGuard([&] { engine.beginPresentationShutdown(); if (producer.joinable()) producer.join(); });
+    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+    host.conceal();
+    QVERIFY(!engine.isVisible());
+    QTRY_VERIFY(done.load());
+    QCOMPARE(outcome.load(), int(GraphicsFrameOutcome::Applied));
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(99U));
+    QCOMPARE(mean(), 99.0);
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    producer.join();
+
+    // 2. Hidden commits leave automatic Live analysis pending instead of computing it per frame.
+    QVERIFY(submitFrame(engine, FrameInput{grayFrame(50, 50U)}, Lane::Configured));
+    QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(50U));
+    engine.setFrame(grayFrame(60, 60U));
+    QCOMPARE(mean(), 99.0);
+    QVERIFY(engine.m_liveAnalysisBindings.front().live);
+    QVERIFY(engine.m_liveAnalysisBindings.front().refreshPending);
+
+    // 3. Reveal recalculates once on the latest committed root.
+    host.reveal();
+    QTRY_COMPARE(mean(), 60.0);
+    QVERIFY(!engine.m_liveAnalysisBindings.front().refreshPending);
+    QVERIFY(engine.m_liveAnalysisBindings.front().live);
+}
+
+// #783: hiding a viewer whose committed Live ticket still waits for its paint observation releases
+// the render-paced scheduler, so later frames commit while it is hidden.
+void GraphicsEngineFrameRoutingTests::hideReleasesLivePacingAfterCommit()
+{
+    TabHostedViewer host;
+    GraphicsViewer& engine = *host.viewer;
+    QVERIFY(host.exposed());
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
+    const auto grayFrame = [](const int value, const std::uint64_t index) {
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(value);
+        return singleImageFrame("image", pixels, {}, {}, index);
+    };
+    engine.setFrame(grayFrame(10, 0U));
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.width = request.region.height = 32;
+    request.region.center = QPointF(15.5, 15.5);
+    engine.showAnalysisFromRequest(request);
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 1);
+    engine.handleLivePlotModeRequested(engine.m_liveAnalysisBindings.front().plot.data(), true);
+
+    // The commit receipt disables painting, so the pacing observation of this commit stays pending.
+    std::atomic<int> applied{0};
+    FrameInput paced;
+    paced.payload = grayFrame(77, 77U);
+    paced.onApplied = [&]() { ++applied; engine.setUpdatesEnabled(false); };
+    QVERIFY(submitFrame(engine, std::move(paced), Lane::Configured));
+    QTRY_COMPARE(applied.load(), 1);
+    QTest::qWait(50);
+    QVERIFY(engine.m_livePresentationWork != nullptr);
+    QVERIFY(!engine.m_livePresentationResumeTimer->isActive());
+
+    // The next frame is admitted but waits behind the paced commit.
+    QVERIFY(submitFrame(engine, FrameInput{grayFrame(78, 78U)}, Lane::Configured));
+    QTest::qWait(50);
+    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(77U));
+
+    host.conceal();
+    QVERIFY(!engine.m_livePresentationWork);
+    QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(78U));
+    QCOMPARE(applied.load(), 1);
+    engine.setUpdatesEnabled(true);
+    host.reveal();
+    QTRY_VERIFY(engine.isVisible());
 }
 
 // WP-G3: every documented call form compiles against the single ingress.
@@ -5377,7 +5766,7 @@ void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
     QVERIFY2(latestApplied > 0U, "LatestOnly submissions never applied.");
 }
 
-// WP-G0: onAppliedOrSkippedHidden runs on the GUI thread after the primary setter has applied
+// WP-G0: onApplied runs on the GUI thread after the primary setter has applied
 // and before the ticket reaches its Applied terminal event.
 void GraphicsEngineFrameRoutingTests::primaryChangesForNamedSourceAndSelection()
 {
@@ -6026,13 +6415,16 @@ void GraphicsEngineFrameRoutingTests::logsOperationalPresentationDrops()
     }
     QVERIFY(logged("source-not-registered"));
     QVERIFY(logged("slot=65535"));
-    // A worker frame reaches a hidden viewer through the wake and is skipped there.
+    // A worker frame reaches a hidden viewer through the wake and is committed there:
+    // hidden visibility is not a presentation drop, so it is neither skipped nor logged.
     std::thread hiddenProducer([&engine] {
         (void)submitFrame(engine, sourceFrame("heli"), Lane::Configured);
     });
     hiddenProducer.join();
-    QTRY_COMPARE(engine.presentationStats().skipped, std::uint64_t{1});
-    QVERIFY(!logged("reason=target-hidden"));
+    QTRY_COMPARE(engine.presentationStats().presented, std::uint64_t{1});
+    QCOMPARE(engine.presentationStats().skipped, std::uint64_t{0});
+    QVERIFY(!logged("target-hidden"));
+    QVERIFY(!logged("outcome=skipped"));
     engine.show();
     auto invalid = sourceFrame("heli");
     invalid.payload = {};
@@ -6354,6 +6746,10 @@ void GraphicsEngineFrameRoutingTests::derivedModesShareOneWorkerAndLatestPending
 {
     QSemaphore entered, release;
     GraphicsViewer engine(GraphicsFrameContext::local());
+    // A hidden viewer defers derived builds; show it so mode changes start them.
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     // Keep the existing single worker occupied so mode-change interleaving is deterministic.
     auto blocker = QtConcurrent::run(&engine.m_derivedBuildPool, [&] {
         entered.release(); release.acquire();
@@ -6452,6 +6848,9 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestructi
     const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
         QVERIFY(engine.setDisplayModeInternal(mode, true));
         QVERIFY(engine.derivedBuildInFlight());
@@ -6469,6 +6868,9 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestructi
     std::shared_ptr<std::atomic<bool>> stopped;
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
         QVERIFY(engine.setDisplayModeInternal(mode, true));
         QVERIFY(engine.derivedBuildInFlight());
@@ -6623,7 +7025,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
     bool applied = false;
     FrameInput input;
     input.payload = frame(50);
-    input.onAppliedOrSkippedHidden = [&] { applied = true; };
+    input.onApplied = [&] { applied = true; };
     QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
     QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     QVERIFY(!applied);
@@ -6723,6 +7125,10 @@ void GraphicsEngineFrameRoutingTests::measureTableLifecycleRemovesBindings()
 void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometryWithoutGrowingResultHistory()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
+    // Automatic Live recalculation waits while hidden; show the viewer so it runs per frame.
+    engine.resize(900, 600);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     const auto imageFrame = [](const int width, const int height, const int value)
     {
         QImage pixels(width, height, QImage::Format_Grayscale8);
@@ -7091,6 +7497,9 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
 void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildOneSurface()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     const auto makeFrame = [] {
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(10);
         return singleImageFrame("image", pixels);
@@ -7128,6 +7537,10 @@ void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildO
 void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCadence()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
+    // Shown, so the deferred 2D conversion is caused by the 3D mode rather than visibility.
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     QVERIFY(engine.setSources({{0U, "camera", "Camera"}}));
     const auto makeFrame = [](int value) {
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(value);
@@ -7184,6 +7597,9 @@ void GraphicsEngineFrameRoutingTests::appearanceSettingsPreserveRangeFirstFrame(
 void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameReplacement()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
     const auto imageFrame = [](int value, bool color = false) {
         QImage pixels(4, 3, color ? QImage::Format_RGB888 : QImage::Format_Grayscale8);
@@ -7244,6 +7660,10 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
         builder.addImage("large.scalar", image, "Large scalar");
     });
     GraphicsViewer engine(GraphicsFrameContext::local());
+    // A hidden viewer defers the 3D build; show it so the surface geometry is built.
+    engine.resize(900, 650);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     engine.setFrame(frame);
     QVERIFY(engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
@@ -7258,9 +7678,6 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
              frame.images().front().payload.pixels.allocation());
     QVERIFY(activeRoot(engine).ranges().empty());
     if (QGuiApplication::platformName() != "offscreen") {
-        engine.resize(900, 650);
-        engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
         QVERIFY(widget->isVisible());
         QSignalSpy rendered(widget, &VtkViewWidget::renderFinished);
         bool completed = false;
@@ -7307,6 +7724,9 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     const GraphicsFrame finiteFrame = frameFor(finite);
     const GraphicsFrame emptyFrame = frameFor(empty);
     GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
     engine.setFrame(finiteFrame);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     auto* backend = engine.findChild<VtkViewBackend*>(); QVERIFY(backend);
@@ -8306,24 +8726,27 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
     QVERIFY(!hasSourceStatsEntry(stats, "source.1:a/rng"));
 }
 
-void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCounters()
+void GraphicsEngineFrameRoutingTests::hiddenCommitCancelStaleAndResetObservationCounters()
 {
-    // 1. Hidden viewer skips admitted presentation per source and globally.
+    // 1. A hidden viewer commits an admitted worker frame: counted as presented (committed), never
+    //    skipped, and never painted while hidden.
     {
         GraphicsViewer hiddenViewer(GraphicsFrameContext::local());
         QVERIFY(hiddenViewer.setSources({{0U, "a", "A"}}));
         hiddenViewer.resetPresentationStats();
-        // A worker frame reaches a hidden viewer through the wake and is skipped there.
         std::thread hiddenProducer([&hiddenViewer] {
             (void)submitFrame(hiddenViewer, sourceFrame("a"), Lane::Configured);
         });
         hiddenProducer.join();
-        QTRY_COMPARE(hiddenViewer.presentationStats().skipped, std::uint64_t(1U));
+        QTRY_COMPARE(hiddenViewer.presentationStats().presented, std::uint64_t(1U));
         const auto stats = hiddenViewer.presentationStats();
-        QCOMPARE(stats.skippedHidden, std::uint64_t(1U));
-        const auto a = findSourceStats(stats, "a");
-        QCOMPARE(a.skippedHidden, std::uint64_t(1U));
-        QCOMPARE(a.painted, std::uint64_t(0U));
+        QCOMPARE(stats.skipped, std::uint64_t(0U));
+        QCOMPARE(stats.painted, std::uint64_t(0U));
+        QCOMPARE(findSourceStats(stats, "a").painted, std::uint64_t(0U));
+        const auto binding = hiddenViewer.sourceBinding("a");
+        QVERIFY(binding.has_value());
+        const auto snapshot = hiddenViewer.sourceSnapshot(*binding);
+        QVERIFY(snapshot.has_value() && snapshot->root != nullptr && snapshot->root->isValid());
     }
 
     // 2. Queued ingress cancel, installed-unpainted clear cancel, route stale, and resetStats().
@@ -8376,14 +8799,12 @@ void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCo
     QCOMPARE(resetStats.rendered, std::uint64_t(0U));
     QCOMPARE(resetStats.paintCalls, std::uint64_t(0U));
     QCOMPARE(resetStats.superseded, std::uint64_t(0U));
-    QCOMPARE(resetStats.skippedHidden, std::uint64_t(0U));
     QCOMPARE(resetStats.cancelled, std::uint64_t(0U));
     QCOMPARE(resetStats.staleDiscarded, std::uint64_t(0U));
     const auto aReset = findSourceStats(resetStats, "a");
     QCOMPARE(aReset.painted, std::uint64_t(0U));
     QCOMPARE(aReset.rendered, std::uint64_t(0U));
     QCOMPARE(aReset.superseded, std::uint64_t(0U));
-    QCOMPARE(aReset.skippedHidden, std::uint64_t(0U));
     QCOMPARE(aReset.cancelled, std::uint64_t(0U));
     QCOMPARE(aReset.staleDiscarded, std::uint64_t(0U));
 

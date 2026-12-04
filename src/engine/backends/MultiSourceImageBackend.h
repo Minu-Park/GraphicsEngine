@@ -71,6 +71,19 @@ public:
     void setSourceControlsSuppressed(bool suppressed);
     /** @brief Retains current sources while suspending hidden display conversion. */
     void setPresentationEnabled(bool enabled);
+    /**
+     * @brief Suspends display conversion while the owning viewer is hidden.
+     *
+     * Payloads, page order and selection keep updating; only conversion is deferred. Resuming
+     * presents each visible page that changed while suspended, once, and nothing else.
+     */
+    void setPresentationSuspended(bool suspended);
+    /**
+     * @brief Applies the active 2D page's latest payload now when a hidden viewer deferred it.
+     *
+     * For explicit commands, queries and exports only, never per frame.
+     */
+    void materializeActivePage();
     /** @brief Filters visible pages by payload kind without discarding retained resources. */
     void setRangeSourcesVisible(bool ranges);
     /** Pre-registers stable source order and titles before payload arrival. */
@@ -112,7 +125,8 @@ public:
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
-    [[nodiscard]] GraphicsSaveImageSource saveImageSource() const;
+    /** Save source of the active page; materializes its latest payload when presentation is deferred. */
+    [[nodiscard]] GraphicsSaveImageSource saveImageSource();
 
     [[nodiscard]] QString statusSummary() const;
     [[nodiscard]] ImageColorView colorView() const noexcept;
@@ -138,7 +152,8 @@ public:
     [[nodiscard]] std::optional<RangeFrameChannel> analysisRangeChannel() const noexcept;
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
-    [[nodiscard]] ImageViewWidget* widget() const noexcept;
+    /** The active page's view for an explicit command; materializes the page if its presentation is deferred. */
+    [[nodiscard]] ImageViewWidget* widget();
     /** Enables bounded conversion and paint timing on every source backend. */
     void setDiagnosticsEnabled(bool enabled);
     /** Returns the active source backend timing summary. */
@@ -209,7 +224,9 @@ private:
     QVector<SourceEntry*> displayableSources();
     QVector<const SourceEntry*> displayableSources() const;
     [[nodiscard]] bool isDisplayable(const SourceEntry& entry) const;
-    void applyLatestPayload(SourceEntry& entry, bool force = false);
+    /** Applies the entry's latest payload; returns false and keeps it dirty while presentation is off. */
+    bool applyLatestPayload(SourceEntry& entry, bool force = false);
+    [[nodiscard]] bool presentationActive() const noexcept { return m_presentationEnabled && !m_presentationSuspended; }
     void schedulePresentation();
     void presentPendingImages();
     [[nodiscard]] int presentationIntervalMs() const;
@@ -245,6 +262,7 @@ private:
     bool m_sourceControlsAllowed = true;
     bool m_sourceControlsSuppressed = false;
     bool m_presentationEnabled = true;
+    bool m_presentationSuspended = false;
     bool m_hasMultipleSources = false;
     bool m_sourceUpdateActive = false;
     bool m_diagnosticsEnabled = false;

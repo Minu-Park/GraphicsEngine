@@ -122,7 +122,6 @@ enum class GraphicsFrameOutcome
 {
     Applied,
     Superseded,
-    SkippedHidden,
     Cancelled,
     StaleBinding,
     StaleRoute,
@@ -132,6 +131,8 @@ enum class GraphicsFrameOutcome
 /**
  * Terminal receipt of an admitted ticket. `committed` and `root` are set for
  * `Applied` only and name the exact committed source revision and immutable root.
+ * `Applied` is a data commit, not a paint: a hidden viewer commits the same way and
+ * renders its current root when it is shown again.
  */
 struct GraphicsFrameEvent
 {
@@ -150,7 +151,7 @@ struct GraphicsFrameEvent
  * one-shot lane. `routeToken` invalidates a producer that was replaced.
  *
  * `onOutcome` runs once per admitted ticket and never for a refusal. It runs on
- * the GUI thread for an apply, a skip or a GUI clear, and on the displacing
+ * the GUI thread for an apply, a commit rejection or a GUI clear, and on the displacing
  * ingress thread for a `Superseded` ticket displaced from a worker call, and on
  * the shutdown caller for a worker shutdown cancellation. A worker-thread
  * handler must not touch widgets.

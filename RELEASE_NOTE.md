@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A hidden `GraphicsViewer` (never shown, or hidden through a parent such as an inactive tab) now commits every accepted frame exactly like a visible one and renders its latest committed state once when it is shown, without a new submission (breaking change). Its source snapshots, revisions, selection and `Applied` receipts stay current while hidden; 2D conversion, the 3D build, automatic Live analysis and a document view reset wait for the reveal, and explicit view-state, color, zoom, 3D camera, view reset, ROI and save requests materialize on demand what the reveal would render (the active 2D page, the deferred 3D payload and a pending document reset). `GraphicsFrameOutcome::SkippedHidden` and the global and per-source `skippedHidden` presentation counters are removed; exact paint observation still reports `GraphicsRenderResult::SkippedHidden` for a hidden target.
+- A 2D image view that is hidden before it paints now completes its pending presentation waiters at once, as a waiter that arrives while it is hidden already did, instead of keeping them until its next paint.
 - Display high-bit Mono images faster and use less memory by applying the display window directly to the source samples.
 - Hovering over a native image now reads the original source pixel under the pointer in every presentation. Fit-sampled views no longer report a neighboring preview sample, and whole-image views of formats without an adaptive profile show the same native readout as zoomed tiles; for example, Bayer reports its raw CFA code with the demosaiced RGB.
 - 16-bit Mono sources that declare 8 or fewer significant bits now display at their real brightness instead of appearing almost black.

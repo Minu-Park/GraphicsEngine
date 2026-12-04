@@ -331,6 +331,7 @@ public:
 
     /**
      * @brief Resets the active backend's camera (3D) or zoom and fit state (2D).
+     * @note On a hidden viewer this first renders the latest committed state, as viewState() does.
      */
     void resetView();
 
@@ -352,7 +353,10 @@ public:
     /** @brief Returns the RangeFrame channel shown by the 2D range view. */
     [[nodiscard]] RangeFrameChannel activeChannel() const noexcept;
 
-    /** @brief Copies GUI-thread view selection and availability from the actual selected scene aliases. */
+    /** @brief Copies GUI-thread view selection and availability from the actual selected scene aliases.
+     * @note On a hidden viewer an explicit query first renders the deferred latest committed state
+     *       (active 2D page, 3D payload, pending reset); hidden commits alone never render.
+     */
     [[nodiscard]] GraphicsViewState viewState() const;
     /** @brief Runs the existing accepted-source analysis and publishes an immutable result.
      * @note GUI-thread synchronous calculation; no new workers or automatic live recalculation.
@@ -426,9 +430,9 @@ public:
     bool setSourceLayout(GraphicsSourceLayout layout);
 
 signals:
-    /** Reports the committed scene of a file that was successfully displayed, after all state is visible. */
+    /** Reports the committed scene of a successfully opened file after its data commit; a hidden viewer renders it when shown. */
     void fileFrameDisplayed(GraphicsSceneSnapshot scene);
-    /** Posted after the transaction that replaced the primary source, changed the active selection or cleared the scene. */
+    /** Emitted after the data transaction that replaced the primary source, changed the active selection or cleared the scene; not a paint signal. */
     void primaryFrameCommitted(GraphicsPrimaryCommit commit);
     /** A user chose Open and the committed file contains explicit 3D geometry without a range; names its committed revision. */
     void rangeProjectionRequested(GraphicsSourceRevision revision);
@@ -472,6 +476,10 @@ signals:
 
 protected:
     bool event(QEvent* event) override;
+    /** Renders the latest committed state once if work was deferred while hidden. */
+    void showEvent(QShowEvent* event) override;
+    /** Stops render work and releases render-paced scheduling; committed data is kept. */
+    void hideEvent(QHideEvent* event) override;
 
 private:
     struct LiveAnalysisBinding;
@@ -670,6 +678,10 @@ private:
     void refreshVisibleBackend();
     /** @brief Pushes the current scene payload into the visible backend. */
     void applyVisibleBackendPayload();
+    /** @brief Resets now when visible; otherwise once the viewer is shown or explicitly queried. */
+    void requestViewReset();
+    /** @brief Renders deferred hidden state for an explicit view query or command; no-op when visible. */
+    void materializeHiddenPresentation();
     /** @brief Rebuilds mode actions, toolbar, status, and viewport-only visibility. */
     void refreshPresentationChrome();
     void applyViewportOnlyVisibility();
@@ -914,6 +926,12 @@ private:
     int m_displayUpdateDepth = 0;
     bool m_flushingDisplayUpdate = false;
     bool m_displayPayloadPending = false;
+    // A payload applied while hidden deferred its 3D build: showEvent() renders the latest state once.
+    bool m_hiddenRenderPending = false;
+    // A document committed while hidden resets the view against the payload rendered at reveal.
+    bool m_resetViewPending = false;
+    // Set while an explicit query renders the deferred hidden payload.
+    bool m_materializingHiddenRender = false;
     bool m_displayChromePending = false;
     bool m_displayReconcilePending = false;
     // A user-selected mode is retained across complete frame replacements.
