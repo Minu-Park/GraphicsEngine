@@ -2,7 +2,11 @@
 #include <cstddef>
 #include <cstdint>
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+#include <atomic>
 namespace GraphicsFramePlaneTestProbe {
+inline std::atomic<int> shrinkIdleMilliseconds{30000};
+inline std::atomic<unsigned> warmUpCalls{0};
+inline std::atomic<unsigned> warmUpMaxNew{0};
 enum class Path {
     Retire,
     Release,

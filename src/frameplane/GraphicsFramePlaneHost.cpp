@@ -855,6 +855,7 @@ struct GraphicsFramePlaneHostSession::Impl
         std::chrono::milliseconds allocationBackoff{0};
         std::chrono::steady_clock::time_point lastDemand{};
         bool publishTopUpPending = false;
+        bool warmUpPending = false;
         OutboundLink reclaimLink;
         std::uint64_t reclaimCount = 0;
     };
@@ -1267,10 +1268,12 @@ struct GraphicsFramePlaneHostSession::Impl
 
         while (running) {
             if (canWrite) {
+                const bool runTopUp = topUpPending.exchange(false, std::memory_order_acq_rel);
                 if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
                     running = processPendingClassUpdates();
                     if (!running) break;
                 }
+                if (!shrinkIdleClasses()) { running = false; break; }
                 if (pressureReclaimPending.exchange(false, std::memory_order_acq_rel)
                     || reclaimPending.exchange(false, std::memory_order_acq_rel)) {
                     running = processReclaimPending();
@@ -1281,14 +1284,19 @@ struct GraphicsFramePlaneHostSession::Impl
                     running = reclaimShrinkExcess();
                     if (!running) break;
                 }
-                if (topUpPending.exchange(false, std::memory_order_acq_rel)) {
+                if (runTopUp) {
                     if (retireDebt.load(std::memory_order_acquire)) {
                         retireExcessBackings();
                     }
                     if (pressureRecoveryPending.exchange(false, std::memory_order_acq_rel)) {
                         for (const auto& cls : classStates) {
-                            if (!topUpClass(*cls, false, false)) { running = false; break; }
+                            cls->warmUpPending = true;
                         }
+                    }
+                    for (const auto& cls : classStates) {
+                        if (!cls->warmUpPending) continue;
+                        cls->warmUpPending = false;
+                        if (!topUpClass(*cls, false, false, nullptr, false, nullptr, true)) { running = false; break; }
                     }
                     if (running) running = topUpStarvedClasses() && retryClasses();
                     if (!running) break;
@@ -1309,6 +1317,16 @@ struct GraphicsFramePlaneHostSession::Impl
             int receiveSlice = kReceiveSliceMs;
             const auto now = std::chrono::steady_clock::now();
             for (const auto& cls : classStates) {
+                if (cls->target > cls->requested) {
+                    const auto delay = shared->pressureActive.load(std::memory_order_acquire)
+                        ? std::chrono::milliseconds(1000) : shrinkIdleDelay();
+                    const auto deadline = cls->lastDemand + delay;
+                    if (now >= deadline) receiveSlice = 0;
+                    else {
+                        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+                        receiveSlice = std::min(receiveSlice, static_cast<int>(ms + 1));
+                    }
+                }
                 if (!cls->retryEligible) continue;
                 if (now - cls->lastDemand >= std::chrono::seconds(30)) {
                     setRetryEligible(*cls, false);
@@ -1634,7 +1652,7 @@ struct GraphicsFramePlaneHostSession::Impl
             cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
             const auto before = grantsIssued;
             GraphicsLeaseError error = GraphicsLeaseError::Capacity;
-            if (!topUpClass(*cls, false, false, &error)) return false;
+            if (!topUpClass(*cls, false, false, &error, false, nullptr, true)) return false;
             if (grantsIssued != before) cls->allocationBackoff = std::chrono::milliseconds(0);
             if (cls->outstanding >= cls->target) {
                 setRetryEligible(*cls, false);
@@ -1657,7 +1675,7 @@ struct GraphicsFramePlaneHostSession::Impl
     [[nodiscard]] bool preGrant()
     {
         for (const auto& cls : classStates) {
-            if (!topUpClass(*cls, true, false)) {
+            if (!topUpClass(*cls, true, false, nullptr, false, nullptr, true)) {
                 return false;
             }
         }
@@ -1667,7 +1685,7 @@ struct GraphicsFramePlaneHostSession::Impl
     [[nodiscard]] bool topUpStarvedClasses()
     {
         for (const auto& cls : classStates) {
-            if (cls->starved && !cls->retryEligible && !topUpClass(*cls, false, false)) {
+            if (cls->starved && !cls->retryEligible && !topUpClass(*cls, false, false, nullptr, false, nullptr, true)) {
                 return false;
             }
         }
@@ -1952,7 +1970,7 @@ struct GraphicsFramePlaneHostSession::Impl
                         classesToTopUp.push_back(clsPtr);
                     }
                 } else if (entry.exact && clsPtr->requested < clsPtr->target
-                    && std::chrono::steady_clock::now() - clsPtr->lastDemand >= std::chrono::seconds(30)) {
+                    && std::chrono::steady_clock::now() - clsPtr->lastDemand >= shrinkIdleDelay()) {
                     // Never revokes anything here: the target only stops further grants above it.
                     clsPtr->target = clsPtr->requested;
                     if (clsPtr->target <= clsPtr->outstanding) setRetryEligible(*clsPtr, false);
@@ -1988,7 +2006,7 @@ struct GraphicsFramePlaneHostSession::Impl
         ensurePublishScratchForSlots(totalSlots);
         for (ClassGrantState* const clsPtr : classesToTopUp) {
             if (clsPtr->bytes == demandBytes && clsPtr->alignment == demandAlignment) continue;
-            if (!topUpClass(*clsPtr, true, false)) {
+            if (!topUpClass(*clsPtr, true, false, nullptr, false, nullptr, true)) {
                 return false;
             }
         }
@@ -2007,6 +2025,35 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     std::uint64_t lastDemandSequence = 0;
+
+    [[nodiscard]] static std::chrono::milliseconds shrinkIdleDelay() noexcept
+    {
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        return std::chrono::milliseconds(GraphicsFramePlaneTestProbe::shrinkIdleMilliseconds.load());
+#else
+        return std::chrono::seconds(30);
+#endif
+    }
+
+    [[nodiscard]] bool shrinkIdleClasses()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        const auto delay = shared->pressureActive.load(std::memory_order_acquire)
+            ? std::chrono::milliseconds(1000) : shrinkIdleDelay();
+        bool lowered = false;
+        for (const auto& cls : classStates) {
+            if (cls->target <= cls->requested || now - cls->lastDemand < delay) continue;
+            const GraphicsBackingClass effective{cls->bytes, cls->alignment, cls->requested};
+            if (!shared->broker.setClassTargets(peerId, epoch, {effective})) return false;
+            cls->target = cls->requested;
+            if (cls->target <= cls->outstanding) setRetryEligible(*cls, false);
+            lowered = true;
+        }
+        if (!lowered) return true;
+        if (!reclaimShrinkExcess()) return false;
+        retireExcessBackings();
+        return true;
+    }
 
     /** Encodes a ClassUpdate for one class's current target and registers it as a pending, not yet committed, message. */
     [[nodiscard]] PendingControlMessage* prepareClassUpdateMessage(const ClassGrantState& cls)
@@ -2183,7 +2230,7 @@ struct GraphicsFramePlaneHostSession::Impl
      */
     [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish,
         GraphicsLeaseError* const lastError = nullptr, const bool explicitDemand = false,
-        OutboundLink* const leadLink = nullptr)
+        OutboundLink* const leadLink = nullptr, const bool warmUp = false)
     {
         // Under pressure automatic refill waits for recovery; an explicit demand may still try one grant.
         const bool underPressure = shared->pressureActive.load(std::memory_order_acquire);
@@ -2220,6 +2267,7 @@ struct GraphicsFramePlaneHostSession::Impl
             pendingGrantScratch.clear();
         });
 
+        std::size_t newBackings = 0U;
         while (cls.outstanding + pendingGrantScratch.size() < cls.target
             && (!(explicitDemand && underPressure) || pendingGrantScratch.empty())) {
             auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment);
@@ -2242,6 +2290,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 break; // Capacity: stop granting this class for now
             }
             const GraphicsWriterGrant grant = granted.value();
+            if (grant.needsInstall) ++newBackings;
 
             std::unique_ptr<InstalledBacking> newBacking;
             if (grant.needsInstall) {
@@ -2279,7 +2328,20 @@ struct GraphicsFramePlaneHostSession::Impl
             grantRec->mappedBytes = grant.mappedBytes;
             grantRec->payloadOffset = grant.payloadOffset;
             pendingGrantScratch.push_back(PendingGrant{grantRec, std::move(newBacking), grant.allocationId});
+            if (warmUp && newBackings == 4U && cls.outstanding + pendingGrantScratch.size() < cls.target) {
+                cls.warmUpPending = true;
+                topUpPending.store(true, std::memory_order_release);
+                break;
+            }
         }
+
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        if (warmUp && newBackings != 0U) {
+            GraphicsFramePlaneTestProbe::warmUpCalls.fetch_add(1U);
+            auto maximum = GraphicsFramePlaneTestProbe::warmUpMaxNew.load();
+            while (maximum < newBackings && !GraphicsFramePlaneTestProbe::warmUpMaxNew.compare_exchange_weak(maximum, static_cast<unsigned>(newBackings))) {}
+        }
+#endif
 
         if (pendingGrantScratch.empty()) {
             return true;
@@ -3480,9 +3542,9 @@ void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent&
         pressureActive.store(true, std::memory_order_release);
         for (const auto& session : *roster()) {
             auto& impl = *session->m_impl;
-            if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
-                && impl.hasUnusedGrants.load(std::memory_order_acquire)) {
-                impl.pressureReclaimPending.store(true, std::memory_order_release);
+            if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
+                if (impl.hasUnusedGrants.load(std::memory_order_acquire))
+                    impl.pressureReclaimPending.store(true, std::memory_order_release);
                 impl.channel->wakeDuplex();
             }
         }
