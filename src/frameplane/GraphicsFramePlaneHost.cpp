@@ -703,6 +703,8 @@ struct GraphicsFramePlaneHostSession::Impl
                 });
             classStates.reserve(sortedClasses.size());
             for (const GraphicsBackingClass& sortedCls : sortedClasses) {
+                declaredClasses.push_back(DeclaredClass{ShapeKey{sortedCls.bytes, sortedCls.alignment}, sortedCls.slotCount});
+                declaredSlotTotal += sortedCls.slotCount;
                 auto cls = std::make_unique<ClassGrantState>();
                 cls->bytes = sortedCls.bytes;
                 cls->alignment = sortedCls.alignment;
@@ -917,6 +919,19 @@ struct GraphicsFramePlaneHostSession::Impl
     std::mutex classControlMutex;
     std::vector<ClassOp> pendingClassOps;
     std::vector<ShapeKey> refusedShapes;
+    /**
+     * Writer-slot high-water this epoch has admitted per shape (invitation classes, consumer prepareClasses /
+     * setClassTargets raises and demand growth), and their sum. Never lowered before teardown; stays within
+     * kMaxBackingClasses shapes and kMaxWriterSlots slots so peer-advertised metadata stays bounded. Guarded by
+     * classControlMutex.
+     */
+    struct DeclaredClass final
+    {
+        ShapeKey key;
+        std::size_t slotCount = 0;
+    };
+    std::vector<DeclaredClass> declaredClasses;
+    std::size_t declaredSlotTotal = 0;
     std::atomic<bool> classUpdatePending{false};
 
     std::mutex controlMessagesMutex;
@@ -1838,6 +1853,21 @@ struct GraphicsFramePlaneHostSession::Impl
             anyRefused = true;
             it = merged.erase(it);
         }
+        {
+            // Metadata bounds: clamp a raise to the aggregate writer-slot bound and refuse a shape past the class bound,
+            // per class and without a refusal latch, before the ClassUpdate tells the peer.
+            std::lock_guard<std::mutex> clsLock(classControlMutex);
+            for (auto it = merged.begin(); it != merged.end();) {
+                const std::size_t admitted = admitDeclaredSlotsLocked(ShapeKey{it->bytes, it->alignment}, it->slotCount);
+                if (admitted == 0U) {
+                    anyRefused = true;
+                    it = merged.erase(it);
+                    continue;
+                }
+                it->slotCount = admitted;
+                ++it;
+            }
+        }
         if (merged.empty()) {
             return false;
         }
@@ -2070,15 +2100,63 @@ struct GraphicsFramePlaneHostSession::Impl
         }
     }
 
-    /** Check existing representational bounds before expanding a class grant pool. */
-    [[nodiscard]] bool canGrowClassSlots(const ClassGrantState& cls, const std::size_t n) const noexcept
+    /**
+     * Admits @p wanted writer slots for one shape against the epoch's declared metadata bounds (classControlMutex held).
+     * Returns the slot count to use: @p wanted when it fits, a smaller count when the aggregate bound clamps a raise, and
+     * 0 when a new shape would exceed kMaxBackingClasses or no slot is left for it. A lower request never shrinks the
+     * declared high-water.
+     */
+    [[nodiscard]] std::size_t admitDeclaredSlotsLocked(const ShapeKey key, const std::size_t wanted) noexcept
     {
-        std::size_t total = 0U;
-        for (const auto& item : classStates) {
-            if (item->target > kMaxWriterSlots - total) return false;
-            total += item->target;
+        for (DeclaredClass& declared : declaredClasses) {
+            if (!(declared.key == key)) continue;
+            if (wanted <= declared.slotCount) return wanted;
+            const std::size_t extra = std::min(wanted - declared.slotCount, kMaxWriterSlots - declaredSlotTotal);
+            declared.slotCount += extra;
+            declaredSlotTotal += extra;
+            return declared.slotCount;
         }
-        return n <= kMaxWriterSlots - total && n <= kMaxWriterSlots - cls.target;
+        if (declaredClasses.size() >= kMaxBackingClasses) return 0U;
+        const std::size_t admitted = std::min(wanted, kMaxWriterSlots - declaredSlotTotal);
+        if (admitted == 0U) return 0U;
+        declaredClasses.push_back(DeclaredClass{key, admitted});
+        declaredSlotTotal += admitted;
+        return admitted;
+    }
+
+    /**
+     * Admits raising the class's effective target by @p n within the declared metadata bounds and records the raised
+     * high-water; returns false, leaving the bounds unchanged, when the raise would exceed them.
+     */
+    [[nodiscard]] bool canGrowClassSlots(const ClassGrantState& cls, const std::size_t n)
+    {
+        std::lock_guard<std::mutex> clsLock(classControlMutex);
+        if (n > kMaxWriterSlots - cls.target) return false;
+        const ShapeKey key{cls.bytes, cls.alignment};
+        const std::size_t wanted = cls.target + n;
+        std::size_t declaredSlots = 0U;
+        bool known = false;
+        for (const DeclaredClass& declared : declaredClasses) {
+            if (declared.key == key) {
+                declaredSlots = declared.slotCount;
+                known = true;
+                break;
+            }
+        }
+        if (!known && declaredClasses.size() >= kMaxBackingClasses) return false;
+        if (wanted > declaredSlots && wanted - declaredSlots > kMaxWriterSlots - declaredSlotTotal) return false;
+        return admitDeclaredSlotsLocked(key, wanted) == wanted;
+    }
+
+    /** True when the epoch already declared kMaxBackingClasses shapes and @p key is not one of them. */
+    [[nodiscard]] bool shapeBoundReached(const ShapeKey key)
+    {
+        std::lock_guard<std::mutex> clsLock(classControlMutex);
+        if (declaredClasses.size() < kMaxBackingClasses) return false;
+        for (const DeclaredClass& declared : declaredClasses) {
+            if (declared.key == key) return false;
+        }
+        return true;
     }
 
     /** Runs one demand turn; later retry and growth policies belong at this seam. */
@@ -2093,7 +2171,8 @@ struct GraphicsFramePlaneHostSession::Impl
         if (ended.load(std::memory_order_acquire) || shared->stopping.load(std::memory_order_acquire))
             return ClassDemandOutcome::Closed;
         ClassGrantState* const cls = findExactClass(bytes, alignment);
-        if (!cls) return ClassDemandOutcome::Capacity;
+        if (!cls) return shapeBoundReached(ShapeKey{bytes, alignment})
+            ? ClassDemandOutcome::MetadataLimit : ClassDemandOutcome::Capacity;
         const auto now = std::chrono::steady_clock::now();
         cls->lastDemand = now;
         cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
@@ -3681,6 +3760,22 @@ void GraphicsFramePlaneHost::shutdown() noexcept
     }
 }
 
+namespace {
+
+/** True when invitation classes fit the per-epoch bounds of kMaxBackingClasses shapes and kMaxWriterSlots writer slots. */
+[[nodiscard]] bool invitationClassesWithinBounds(const std::vector<GraphicsBackingClass>& classes) noexcept
+{
+    if (classes.size() > kMaxBackingClasses) return false;
+    std::size_t total = 0U;
+    for (const GraphicsBackingClass& cls : classes) {
+        if (cls.slotCount > kMaxWriterSlots - total) return false;
+        total += cls.slotCount;
+    }
+    return true;
+}
+
+} // namespace
+
 std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createProducerInvitation(
     const GraphicsPeerId peerId,
     const GraphicsProducer& producer,
@@ -3689,6 +3784,10 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createProducerIn
 {
     if (peerId == 0U || !producer.isActive()) {
         if (error) *error = QStringLiteral("Invalid producer invitation parameters.");
+        return nullptr;
+    }
+    if (!invitationClassesWithinBounds(classes)) {
+        if (error) *error = QStringLiteral("Invitation classes exceed the per-epoch metadata bounds.");
         return nullptr;
     }
     std::array<std::uint8_t, kNonceBytes> nonce{};
@@ -3711,6 +3810,10 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReadWriteI
 {
     if (peerId == 0U || !producer.isActive()) {
         if (error) *error = QStringLiteral("Invalid read-write invitation parameters.");
+        return nullptr;
+    }
+    if (!invitationClassesWithinBounds(classes)) {
+        if (error) *error = QStringLiteral("Invitation classes exceed the per-epoch metadata bounds.");
         return nullptr;
     }
     std::array<std::uint8_t, kNonceBytes> nonce{};

@@ -593,6 +593,9 @@ private slots:
     void pressureDemandSchedulesAtMostOneGrant();
     void demandGrowsAtTarget();
     void demandGrowthCapacity();
+    void demandAtShapeLimit();
+    void consumerClassesClampToSlotBound();
+    void consumerShapeBeyondLimitIsRefused();
     void boundedBaselineWarmUp();
     void grantPoolTracksAdmittedWork();
     void idleGrowthShrinks();
@@ -2818,6 +2821,94 @@ void GraphicsFramePlaneTests::demandGrowthCapacity()
     } while (!decodeClassDemandResult(message.payload, &result));
     QCOMPARE(result.outcome, ClassDemandOutcome::Capacity);
     QCOMPARE(broker.grantedCredits(1452U, raw.acc.session->epoch()), std::size_t{1U});
+}
+
+void GraphicsFramePlaneTests::demandAtShapeLimit()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"shape-limit", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    std::vector<GraphicsBackingClass> classes;
+    for (std::size_t i = 1; i <= kMaxBackingClasses; ++i) classes.push_back({i * 64U, 64U, 1U});
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1455U, producer, classes, &error);
+    QVERIFY(invitation != nullptr);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    QVERIFY(raw.peer.pumpGrants(1U));
+    QVERIFY(raw.peer.send(encodeClassDemand({(kMaxBackingClasses + 1U) * 64U, 64U, 1U})));
+    Ipc::IpcChannel::Message message;
+    ClassDemandResultMessage result;
+    do {
+        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+    } while (!decodeClassDemandResult(message.payload, &result));
+    QCOMPARE(result.outcome, ClassDemandOutcome::MetadataLimit);
+    QVERIFY(!raw.acc.session->hasEnded());
+}
+
+void GraphicsFramePlaneTests::consumerClassesClampToSlotBound()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"slot-bound", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    QString error;
+    QVERIFY(host.value()->createProducerInvitation(1456U, producer, {{64U, 64U, kMaxWriterSlots + 1U}}, &error)
+        == nullptr);
+    auto invitation = host.value()->createProducerInvitation(1456U, producer, {{64U, 64U, 4000U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    const GraphicsBackingClass grown[] = {{64U, 64U, 4090U}, {128U, 64U, 200U}};
+    QVERIFY(peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(grown, 2U)));
+    const auto slotsOf = [&](const std::size_t bytes) {
+        for (const GraphicsBackingClass& cls : peer.conn.session->classes()) {
+            if (cls.bytes == bytes) return cls.slotCount;
+        }
+        return std::size_t{0U};
+    };
+    QVERIFY(waitUntil([&] { return slotsOf(128U) != 0U; }));
+    QCOMPARE(slotsOf(64U), std::size_t{4090U});
+    QCOMPARE(slotsOf(128U), kMaxWriterSlots - 4090U);
+    // A lower target never frees declared metadata, so a raise above the remaining slots is still clamped.
+    const GraphicsBackingClass lowered{64U, 64U, 1U};
+    QVERIFY(peer.acc.session->setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U)));
+    const GraphicsBackingClass raised{128U, 64U, 300U};
+    QVERIFY(peer.acc.session->setClassTargets(Span<const GraphicsBackingClass>(&raised, 1U)));
+    QTest::qWait(50);
+    QCOMPARE(slotsOf(128U), kMaxWriterSlots - 4090U);
+    QVERIFY(!peer.acc.session->hasEnded());
+}
+
+void GraphicsFramePlaneTests::consumerShapeBeyondLimitIsRefused()
+{
+    GraphicsEngine engine({8U * 1024U * 1024U});
+    auto producer = engine.registerProducer({"shape-bound", 0U, 8U * 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    std::vector<GraphicsBackingClass> classes;
+    for (std::size_t i = 1; i < kMaxBackingClasses; ++i) classes.push_back({i * 64U, 64U, 1U});
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1457U, producer, classes, &error);
+    QVERIFY(invitation != nullptr);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    const GraphicsBackingClass last{kMaxBackingClasses * 64U, 64U, 1U};
+    QVERIFY(peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&last, 1U)));
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCreditsFor(last.bytes, last.alignment) > 0U; }));
+    const GraphicsBackingClass beyond{(kMaxBackingClasses + 1U) * 64U, 64U, 1U};
+    QVERIFY(!peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&beyond, 1U)));
+    QCOMPARE(peer.conn.session->classes().size(), kMaxBackingClasses);
+    QVERIFY(peer.conn.session->classState(beyond.bytes, beyond.alignment) != GraphicsClassState::Refused);
+    // Earlier classes keep granting: a raise of an existing shape still reaches the peer.
+    const GraphicsBackingClass raised{64U, 64U, 2U};
+    QVERIFY(peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&raised, 1U)));
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCreditsFor(64U, 64U) >= 2U; }));
+    QVERIFY(!peer.acc.session->hasEnded());
 }
 
 void GraphicsFramePlaneTests::peerRejectsUnexpectedDemandResults()

@@ -203,7 +203,10 @@ public:
     /**
      * Adds new classes or raises slotCount on existing classes for a live producer session. Never shrinks
      * existing slot counts (use setClassTargets() for that). Notifies the peer via ClassUpdate and runs grant top-up
-     * for new/grown capacity.
+     * for new/grown capacity. Per-epoch metadata bounds apply per class: a raise is clamped so the slot high-water of
+     * all classes stays within kMaxWriterSlots, and a new shape beyond kMaxBackingClasses (or with no slot left) is
+     * refused without a ClassRefused latch; the other classes are unaffected and the call returns false only when no
+     * class remains. setClassTargets() applies the same bounds.
      */
     [[nodiscard]] bool prepareClasses(Span<const GraphicsBackingClass> classes);
 
@@ -351,6 +354,10 @@ public:
 
     [[nodiscard]] GraphicsSharedBroker& broker() noexcept { return m_broker; }
 
+    /**
+     * Returns nullptr when @p classes exceed the per-epoch metadata bounds (more than kMaxBackingClasses classes or a
+     * slotCount sum above kMaxWriterSlots); the same applies to createReadWriteInvitation().
+     */
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createProducerInvitation(
         GraphicsPeerId peerId,
         const GraphicsProducer& producer,
