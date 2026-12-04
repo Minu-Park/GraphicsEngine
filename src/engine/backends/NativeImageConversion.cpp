@@ -1322,11 +1322,6 @@ QImage convertGraphicsImageToQImage(
     }
 }
 
-QRect normalizedNativeTileRect(const GraphicsImage& source, const QRect rect)
-{
-    return normalizedNativeTileRect(source, ImageDisplayPlan::resolve(source, {}), rect);
-}
-
 QRect normalizedNativeTileRect(const GraphicsImage& source, const Plan& plan, QRect rect)
 {
     const auto& layout = plan.tile;
@@ -1510,15 +1505,12 @@ QImage convertBayerTile(
         rect.translated(-expanded.topLeft()));
 }
 
-namespace
-{
-QImage convertTile(
+QImage convertNativeTile(
     const GraphicsImage& source,
     const Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
     const ImageColorView& colorView,
-    const quint8 monoSourceBits,
     const int maxWorkerThreads)
 {
     QImage image;
@@ -1556,40 +1548,8 @@ QImage convertTile(
         return image; // The tile decoder already applied its RGB write mask.
 
     ImageDisplayTransform transform;
-    if (monoSourceBits == plan.monoSourceBits)
-        transform.setSourceImage(image, plan);
-    else
-    {
-        transform.setSourceImage(image, monoSourceBits);
-        transform.setView(colorView);
-    }
+    transform.setSourceImage(image, plan);
     return transform.displayImage();
-}
-}
-
-QImage convertNativeTile(
-    const GraphicsImage& source,
-    const QRect& sourceRect,
-    const QSize& presentationSize,
-    const ImageColorView& colorView,
-    const quint8 monoSourceBits,
-    const int maxWorkerThreads)
-{
-    const Plan plan = ImageDisplayPlan::resolve(source, colorView, presentationSize);
-    return convertTile(source, plan, sourceRect, presentationSize, colorView,
-                       monoSourceBits, maxWorkerThreads);
-}
-
-QImage convertNativeTile(
-    const GraphicsImage& source,
-    const Plan& plan,
-    const QRect& sourceRect,
-    const QSize& presentationSize,
-    const ImageColorView& colorView,
-    const int maxWorkerThreads)
-{
-    return convertTile(source, plan, sourceRect, presentationSize, colorView,
-                       plan.monoSourceBits, maxWorkerThreads);
 }
 
 QString graphicsImageFormatName(const GraphicsImagePixelFormat format)

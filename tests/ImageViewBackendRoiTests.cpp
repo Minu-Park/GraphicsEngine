@@ -682,7 +682,10 @@ private slots:
         const QImage converted = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize(3, 2));
         QVERIFY(!converted.isNull());
         const ImageColorView redOnly{ColorLayerModel::RGB, 0x01U};
-        const QImage tile = NativeImageConversion::convertNativeTile(image, QRect(0, 0, 3, 2), QSize(3, 2), redOnly, 0, 0);
+        const QSize tileSize(3, 2);
+        const auto plan = ImageDisplayPlan::resolve(image, redOnly, tileSize);
+        const QImage tile = NativeImageConversion::convertNativeTile(
+            image, plan, QRect(QPoint(), tileSize), tileSize, redOnly, 0);
         QVERIFY(!tile.isNull());
         for (int x = 0; x < 3; ++x)
         {
@@ -1223,14 +1226,15 @@ private slots:
         const auto expected = [&](QPoint p) {
             return QString("Raw %1 %2").arg(phase[(p.y() % 2) * 2 + p.x() % 2]).arg(expectedCode(p.x(), p.y()));
         };
+        const auto plan = ImageDisplayPlan::resolve(source, {});
         for (int y = 0; y < source.height; ++y)
             for (int x = 0; x < source.width; ++x) {
                 const QPoint p(x, y);
-                QCOMPARE(ImageHoverSampler::nativePixelValueText(source, p), expected(p));
-                QVERIFY(ImageHoverSampler::nativeHoverText(source, p).contains(expected(p)));
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, p), expected(p));
+                QVERIFY(ImageHoverSampler::nativeHoverText(source, plan, p).contains(expected(p)));
             }
-        QVERIFY(ImageHoverSampler::nativePixelValueText(source, QPoint(-1, 0)).isEmpty());
-        QVERIFY(ImageHoverSampler::nativePixelValueText(source, QPoint(7, 0)).isEmpty());
+        QVERIFY(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(-1, 0)).isEmpty());
+        QVERIFY(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(7, 0)).isEmpty());
 
         // An odd requested ROI keeps the source CFA phase and code after tile alignment.
         QObject context;
@@ -1244,9 +1248,9 @@ private slots:
             }, []() {}, []() {});
         NativeTileScheduler::Request request;
         request.source = source;
-        request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
+        request.plan = plan;
         const QRect roi(1, 1, 3, 3);
-        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, roi);
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, plan, roi);
         request.presentationSize = request.sourceRect.size();
         request.capturePixelValues = true;
         scheduler.request(request, request.sourceRect, false);
@@ -1276,16 +1280,19 @@ private slots:
         auto mono = makeNativeImage(GraphicsImagePixelFormat::Mono16, 2, 2);
         const quint16 code = 54321;
         std::memcpy(const_cast<std::uint8_t*>(mono.data()), &code, sizeof(code));
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(mono, QPoint(0, 0)), QString("54321"));
+        const auto monoPlan = ImageDisplayPlan::resolve(mono, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(mono, monoPlan, QPoint(0, 0)), QString("54321"));
         auto scalar = makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 2, 2);
         const float value = -123.456F;
         std::memcpy(const_cast<std::uint8_t*>(scalar.data()), &value, sizeof(value));
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalar, QPoint(0, 0)), QString("-123.5"));
+        const auto scalarPlan = ImageDisplayPlan::resolve(scalar, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalar, scalarPlan, QPoint(0, 0)), QString("-123.5"));
         const float invalid = std::numeric_limits<float>::quiet_NaN();
         std::memcpy(const_cast<std::uint8_t*>(scalar.data()), &invalid, sizeof(invalid));
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalar, QPoint(0, 0)), QString::fromUtf8("—"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalar, scalarPlan, QPoint(0, 0)), QString::fromUtf8("—"));
         const auto rgb = makeSolidRgba32(2, 2, 17, 123, 231);
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(rgb, QPoint(0, 0)), QString("R 17\nG 123\nB 231"));
+        const auto rgbPlan = ImageDisplayPlan::resolve(rgb, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(rgb, rgbPlan, QPoint(0, 0)), QString("R 17\nG 123\nB 231"));
         RangeFrame range;
         range.width = range.height = 2;
         range.zValues = makeSpan<float>({2, 0, 4, 5});
@@ -3308,7 +3315,7 @@ private slots:
             NativeTileScheduler::Request request;
             request.source = source;
             request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
-            request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, rect);
+            request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, request.plan, rect);
             request.presentationSize = request.sourceRect.size();
             request.sourceSerial = 1U;
             return request;

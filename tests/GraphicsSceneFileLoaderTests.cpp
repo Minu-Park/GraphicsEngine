@@ -2229,13 +2229,14 @@ void GraphicsSceneFileLoaderTests::scalarWindowsUseFullSourceAndHoverOriginalVal
     const auto display=NativeImageConversion::convertGraphicsImageToQImage(image,buffer,QSize());
     QCOMPARE(display.pixelColor(0,0).value(),0); QCOMPARE(display.pixelColor(1,0).value(),128);
     QCOMPARE(display.pixelColor(2,0).value(),255); QCOMPARE(display.pixelColor(3,0).value(),0);
-    const auto tile=NativeImageConversion::convertNativeTile(image,QRect(1,0,1,1),QSize(),{},0,1);
+    const auto plan = ImageDisplayPlan::resolve(image, {});
+    const auto tile = NativeImageConversion::convertNativeTile(image, plan, QRect(1, 0, 1, 1), {}, {}, 1);
     QCOMPARE(tile.pixelColor(0,0).value(),128); // Crop must not acquire its own range.
     ImageColorView window; window.scalarAutoRange=false; window.scalarMinimum=-20; window.scalarMaximum=20;
     const auto fixed=NativeImageConversion::convertGraphicsImageToQImage(image,buffer,QSize(),1,0x07,window);
     QCOMPARE(fixed.pixelColor(0,0).value(),64); QCOMPARE(fixed.pixelColor(2,0).value(),191);
-    QVERIFY(ImageHoverSampler::nativeHoverText(image,QPoint(0,0)).contains("-10"));
-    QVERIFY(ImageHoverSampler::nativeHoverText(image,QPoint(3,0)).contains("--"));
+    QVERIFY(ImageHoverSampler::nativeHoverText(image, plan, QPoint(0, 0)).contains("-10"));
+    QVERIFY(ImageHoverSampler::nativeHoverText(image, plan, QPoint(3, 0)).contains("--"));
     RangeFrame range; range.width=2; range.height=1; range.zValues=makeSpan<float>({1,std::numeric_limits<float>::quiet_NaN()});
     QVERIFY(range.rangeSampleIsValid(0)); QVERIFY(!range.rangeSampleIsValid(1)); range.validMask=makeSpan<std::uint8_t>({1,1}); QVERIFY(!range.rangeSampleIsValid(1));
 }

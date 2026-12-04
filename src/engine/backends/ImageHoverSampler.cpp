@@ -57,11 +57,6 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
 
 namespace ImageHoverSampler
 {
-QString nativePixelValueText(const GraphicsImage& image, const QPoint& pixel)
-{
-    return nativePixelValueText(image, ImageDisplayPlan::resolve(image, {}), pixel);
-}
-
 QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
     if (!image.isValid() || pixel.x() < 0 || pixel.y() < 0
@@ -103,11 +98,6 @@ QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel cha
     if (!std::isfinite(physical)) return QString::fromUtf8("—");
     const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
     return QString::number(physical, 'g', 4) + (symbol.isEmpty() ? QString() : QStringLiteral("\n") + symbol);
-}
-
-QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
-{
-    return nativeHoverText(image, ImageDisplayPlan::resolve(image, {}), pixel);
 }
 
 QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)

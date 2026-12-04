@@ -87,7 +87,6 @@ struct BayerOutputLayout
  * @return The clipped, aligned rectangle, or an empty rectangle when the
  *         format has no tile path or the request misses the frame.
  */
-[[nodiscard]] QRect normalizedNativeTileRect(const GraphicsImage& source, QRect rect);
 [[nodiscard]] QRect normalizedNativeTileRect(
     const GraphicsImage& source, const ImageDisplayPlan::Plan& plan, QRect rect);
 
@@ -110,18 +109,6 @@ struct BayerOutputLayout
     const QSize& presentationSize,
     int maxWorkerThreads,
     quint8 rgbMask);
-
-/**
- * @brief Converts one native tile and applies the color view.
- * @param monoSourceBits Mono window source width, from declaredMonoSourceBitsFor().
- */
-[[nodiscard]] QImage convertNativeTile(
-    const GraphicsImage& source,
-    const QRect& sourceRect,
-    const QSize& presentationSize,
-    const ImageColorView& colorView,
-    quint8 monoSourceBits,
-    int maxWorkerThreads);
 
 /** @brief Converts and transforms a native tile using the captured source plan. */
 [[nodiscard]] QImage convertNativeTile(
