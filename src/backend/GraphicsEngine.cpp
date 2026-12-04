@@ -1,5 +1,6 @@
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedAllocation.h"
+#include "backend/GraphicsSharedBroker.h"
 #include "backend/ManagedArenaBlock.h"
 
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
@@ -235,7 +236,7 @@ public:
         std::uint64_t allocationId,
         std::uint64_t pinEpoch,
         std::weak_ptr<BrokerArenaObserver> observer);
-    [[nodiscard]] GraphicsResult<BrokerAllocateResult> brokerRegrantIdle(
+    [[nodiscard]] BrokerRegrantResult brokerRegrantIdle(
         std::uint64_t brokerId,
         std::uint64_t allocationId,
         std::uint64_t pinEpoch) noexcept;
@@ -257,8 +258,7 @@ public:
         std::uint64_t allocationId,
         std::uint32_t expectedGeneration) const noexcept;
     void brokerAdjustGrantedCredits(std::uint64_t producerId, std::ptrdiff_t delta) noexcept;
-    /** False when a block of this size can never be admitted for the producer, whatever else is released. */
-    [[nodiscard]] bool producerCanEverAdmit(std::uint64_t producerId, std::size_t bytes) const noexcept;
+    [[nodiscard]] GraphicsClassFeasibility producerClassFeasibility(std::uint64_t producerId, std::size_t bytes) const noexcept;
 
     [[nodiscard]] GraphicsEngineStats stats() const;
     void beginShutdown() noexcept;
@@ -308,7 +308,7 @@ private:
         std::uint64_t id = 0;
         std::string name;
         std::size_t reservedBytes = 0;
-        std::size_t maxBytes = 0;
+        std::optional<std::size_t> maxBytes;
         bool active = true;
 
         std::size_t writableBytes = 0;
@@ -365,7 +365,9 @@ private:
         ProducerRecord& requester, std::size_t neededBytes, ManagedArenaBlock*& toFreeHead) noexcept;
     [[nodiscard]] ManagedArenaBlock* popLargestIdleBlockLocked(ProducerRecord& producer) noexcept;
     [[nodiscard]] ManagedArenaBlock* popTrimmableOtherBlockLocked(ProducerRecord& producer) noexcept;
-    [[nodiscard]] std::size_t computeOtherCommittedLocked(std::uint64_t requesterId) const noexcept;
+    [[nodiscard]] bool producerCommitmentsFitLocked(
+        std::size_t remaining, std::uint64_t excludedId, bool irreducibleOnly) const noexcept;
+    [[nodiscard]] ManagedArenaBlock* popOtherIdleBlockLocked(std::uint64_t excludedId) noexcept;
     void eraseRetiredProducerIfEmptyLocked(std::unordered_map<std::uint64_t, ProducerRecord>::iterator it) noexcept;
     void rollbackWritableChargeLocked(std::uint64_t producerId, std::size_t bytes) noexcept;
     void addExternalChargeLocked(
@@ -381,7 +383,6 @@ private:
     std::uint64_t m_nextProducerId = 1;
     std::uint64_t m_nextViewerId = 1;
     std::uint64_t m_nextBrokerId = 1;
-    std::size_t m_totalReservedBytes = 0;
     std::size_t m_activeProducers = 0;
 
     std::size_t m_globalWritableBytes = 0;
@@ -552,6 +553,9 @@ public:
         : m_arena(std::move(arena)), m_producerId(producerId), m_domainId(domainId), m_kind(kind)
     {
     }
+
+    /** Binds a preallocated context before it is handed to a registered producer. */
+    void bindProducer(const std::uint64_t producerId) noexcept { m_producerId = producerId; }
 
     [[nodiscard]] static bool installAdmission(const GraphicsAllocationRef& allocation,
                                                ManagedExternalAdmission* const admission) noexcept
@@ -892,31 +896,59 @@ void ManagedArena::releaseQuarantineHeldLocked(ManagedArenaBlock* const block) n
 
 GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProducer(GraphicsProducerConfig config)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_shuttingDown) return GraphicsFrameError::Disconnected;
-    if (config.name.empty() || config.maxBytes == 0U || config.reservedBytes > config.maxBytes)
-        return GraphicsFrameError::InvalidInput;
-    if (config.reservedBytes > m_globalBudgetBytes
-        || config.reservedBytes > m_globalBudgetBytes - m_totalReservedBytes)
-        return GraphicsFrameError::Capacity;
+    ManagedArenaBlock* toFreeHead = nullptr;
+    std::uint64_t id = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_shuttingDown) return GraphicsFrameError::Disconnected;
+        if (config.name.empty()
+            || (config.maxBytes && (*config.maxBytes == 0U || config.reservedBytes > *config.maxBytes)))
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
 
-    const std::uint64_t id = m_nextProducerId++;
-    try
-    {
-        ProducerRecord record;
-        record.id = id;
-        record.name = config.name;
-        record.reservedBytes = config.reservedBytes;
-        record.maxBytes = config.maxBytes;
-        record.active = true;
-        m_producers.emplace(id, std::move(record));
+        if (config.reservedBytes != 0U
+            && (config.reservedBytes > m_globalBudgetBytes
+                || !producerCommitmentsFitLocked(m_globalBudgetBytes - config.reservedBytes, 0U, true)))
+        {
+            return GraphicsFrameError::Capacity;
+        }
+
+        if (m_nextProducerId == 0U) return GraphicsFrameError::Allocation;
+        id = m_nextProducerId++;
+        try
+        {
+            ProducerRecord record;
+            record.id = id;
+            record.name = config.name;
+            record.reservedBytes = config.reservedBytes;
+            record.maxBytes = config.maxBytes;
+            m_producers.emplace(id, std::move(record));
+        }
+        catch (const std::bad_alloc&)
+        {
+            return GraphicsFrameError::Allocation;
+        }
+
+        if (config.reservedBytes != 0U)
+        {
+            const std::size_t remaining = m_globalBudgetBytes - config.reservedBytes;
+            while (!producerCommitmentsFitLocked(remaining, id, false))
+            {
+                auto* block = popOtherIdleBlockLocked(id);
+                if (block == nullptr)
+                {
+                    m_producers.erase(id);
+                    id = 0U;
+                    break;
+                }
+                pushToFreeChain(toFreeHead, block);
+            }
+        }
+        if (id != 0U) ++m_activeProducers;
     }
-    catch (const std::bad_alloc&)
-    {
-        return GraphicsFrameError::Allocation;
-    }
-    m_totalReservedBytes += config.reservedBytes;
-    ++m_activeProducers;
+    dispatchAndDestroyFreeChain(toFreeHead);
+    if (id == 0U) return GraphicsFrameError::Capacity;
     return std::pair<std::uint64_t, std::string>{id, std::move(config.name)};
 }
 
@@ -932,7 +964,6 @@ void ManagedArena::unregisterProducer(const std::uint64_t producerId) noexcept
         {
             producer.active = false;
             if (m_activeProducers > 0U) --m_activeProducers;
-            m_totalReservedBytes -= producer.reservedBytes;
             producer.reservedBytes = 0;
         }
         while (producer.idleHead != nullptr)
@@ -1036,63 +1067,63 @@ ManagedArenaBlock* ManagedArena::popTrimmableOtherBlockLocked(ProducerRecord& pr
     return smallest;
 }
 
-std::size_t ManagedArena::computeOtherCommittedLocked(const std::uint64_t requesterId) const noexcept
+bool ManagedArena::producerCommitmentsFitLocked(
+    std::size_t remaining, const std::uint64_t excludedId, const bool irreducibleOnly) const noexcept
 {
-    std::size_t sum = 0;
     for (const auto& [id, producer] : m_producers)
     {
-        if (id == requesterId) continue;
-        sum += std::max(producer.managedBytes(), producer.active ? producer.reservedBytes : std::size_t{0});
+        if (id == excludedId) continue;
+        const std::size_t charged = irreducibleOnly ? producer.activeNonIdleBytes() : producer.managedBytes();
+        const std::size_t commitment = std::max(charged, producer.active ? producer.reservedBytes : std::size_t{0});
+        if (commitment > remaining) return false;
+        remaining -= commitment;
     }
-    return sum;
+    return true;
+}
+
+ManagedArenaBlock* ManagedArena::popOtherIdleBlockLocked(const std::uint64_t excludedId) noexcept
+{
+    for (auto& [id, producer] : m_producers)
+    {
+        if (id == excludedId) continue;
+        if (auto* block = popTrimmableOtherBlockLocked(producer)) return block;
+    }
+    return nullptr;
 }
 
 bool ManagedArena::ensureCapacityLocked(
     ProducerRecord& requester, const std::size_t neededBytes, ManagedArenaBlock*& toFreeHead) noexcept
 {
-    const std::size_t maxValue = (std::numeric_limits<std::size_t>::max)();
-    const std::size_t requesterIrreducible = requester.activeNonIdleBytes();
-    if (neededBytes > requester.maxBytes || neededBytes > maxValue - requesterIrreducible) return false;
-    const std::size_t requesterNewMin = requesterIrreducible + neededBytes;
-    if (requesterNewMin > requester.maxBytes || requesterNewMin > m_globalBudgetBytes) return false;
-
-    std::size_t otherIrreducibleFloor = 0;
-    for (const auto& [id, producer] : m_producers)
+    const std::size_t producerLimit = requester.maxBytes.value_or((std::numeric_limits<std::size_t>::max)());
+    const std::size_t requesterLive = requester.activeNonIdleBytes();
+    if (requesterLive > producerLimit || neededBytes > producerLimit - requesterLive) return false;
+    const std::size_t requesterFloor = std::max(requesterLive + neededBytes, requester.reservedBytes);
+    if (requesterFloor > m_globalBudgetBytes
+        || !producerCommitmentsFitLocked(m_globalBudgetBytes - requesterFloor, requester.id, true))
     {
-        if (id == requester.id) continue;
-        const std::size_t floor = std::max(producer.activeNonIdleBytes(),
-                                           producer.active ? producer.reservedBytes : std::size_t{0});
-        if (floor > maxValue - otherIrreducibleFloor) return false;
-        otherIrreducibleFloor += floor;
+        return false;
     }
-    if (otherIrreducibleFloor > m_globalBudgetBytes - requesterNewMin) return false;
 
-    while (requester.managedBytes() + neededBytes > requester.maxBytes)
+    while (requester.managedBytes() > producerLimit - neededBytes)
     {
         ManagedArenaBlock* block = popLargestIdleBlockLocked(requester);
         if (block == nullptr) return false;
         pushToFreeChain(toFreeHead, block);
     }
 
-    while (requester.managedBytes() + neededBytes + computeOtherCommittedLocked(requester.id) > m_globalBudgetBytes)
+    for (;;)
     {
-        bool trimmedOther = false;
-        for (auto& [id, producer] : m_producers)
+        const std::size_t requesterCharge = std::max(requester.managedBytes() + neededBytes, requester.reservedBytes);
+        if (requesterCharge <= m_globalBudgetBytes
+            && producerCommitmentsFitLocked(m_globalBudgetBytes - requesterCharge, requester.id, false))
         {
-            if (id == requester.id) continue;
-            if (ManagedArenaBlock* block = popTrimmableOtherBlockLocked(producer))
-            {
-                pushToFreeChain(toFreeHead, block);
-                trimmedOther = true;
-                break;
-            }
+            break;
         }
-        if (!trimmedOther)
-        {
-            ManagedArenaBlock* block = popLargestIdleBlockLocked(requester);
-            if (block == nullptr) return false;
-            pushToFreeChain(toFreeHead, block);
-        }
+
+        ManagedArenaBlock* block = popOtherIdleBlockLocked(requester.id);
+        if (block == nullptr) block = popLargestIdleBlockLocked(requester);
+        if (block == nullptr) return false;
+        pushToFreeChain(toFreeHead, block);
     }
     // Test hook: refuse after the evictions above, the state a refusal leaves behind once blocks were queued.
     if (shouldForceCapacityRefusal()) return false;
@@ -1840,7 +1871,6 @@ void ManagedArena::shutdown() noexcept
 
         m_viewers.clear();
         m_activeProducers = 0;
-        m_totalReservedBytes = 0;
         m_globalGrantedCredits = 0;
 
         for (auto& [id, producer] : m_producers)
@@ -2069,30 +2099,30 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     return BrokerAllocateResult{GraphicsAllocationRef::adoptNew(created), arenaSeq, std::move(events)};
 }
 
-GraphicsResult<BrokerAllocateResult> ManagedArena::brokerRegrantIdle(
+BrokerRegrantResult ManagedArena::brokerRegrantIdle(
     const std::uint64_t brokerId,
     const std::uint64_t allocationId,
     const std::uint64_t pinEpoch) noexcept
 {
-    if (brokerId == 0U || allocationId == 0U) return GraphicsFrameError::InvalidInput;
+    if (brokerId == 0U || allocationId == 0U) return {BrokerRegrantOutcome::CandidateUnavailable};
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_shuttingDown) return GraphicsFrameError::Disconnected;
+    if (m_shuttingDown) return {BrokerRegrantOutcome::Disconnected};
 
     auto* const block = dynamic_cast<GraphicsSharedAllocation*>(findBrokerBlockLocked(brokerId, allocationId));
     if (block == nullptr || !block->m_brokerManaged || !block->m_inIdleList || block->m_brokerPinned
         || block->m_brokerQuarantined || block->m_brokerRetired)
     {
-        return GraphicsFrameError::InvalidInput;
+        return {BrokerRegrantOutcome::CandidateUnavailable};
     }
     if (block->generation() >= (std::numeric_limits<std::uint32_t>::max)())
     {
-        return GraphicsFrameError::Capacity;
+        return {BrokerRegrantOutcome::CandidateUnavailable};
     }
 
     const auto producerIt = m_producers.find(block->producerId());
     if (producerIt == m_producers.end() || !producerIt->second.active)
     {
-        return GraphicsFrameError::Disconnected;
+        return {BrokerRegrantOutcome::Disconnected};
     }
 
     ProducerRecord& producer = producerIt->second;
@@ -2112,7 +2142,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerRegrantIdle(
     const std::uint64_t seq = ++block->m_brokerArenaSeq;
     linkWritableLocked(block);
 
-    return BrokerAllocateResult{GraphicsAllocationRef::adoptNew(block), seq, {}};
+    return {BrokerRegrantOutcome::Granted, {GraphicsAllocationRef::adoptNew(block), seq, {}}};
 }
 
 BrokerPinRetainResult ManagedArena::brokerPinAndRetain(
@@ -2332,12 +2362,14 @@ GraphicsResult<Ipc::RegionDescriptor> ManagedArena::brokerExportReadOnlyDescript
     return desc;
 }
 
-bool ManagedArena::producerCanEverAdmit(const std::uint64_t producerId, const std::size_t bytes) const noexcept
+GraphicsClassFeasibility ManagedArena::producerClassFeasibility(const std::uint64_t producerId, const std::size_t bytes) const noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto it = m_producers.find(producerId);
-    if (it == m_producers.end() || !it->second.active) return false;
-    return bytes <= it->second.maxBytes && bytes <= m_globalBudgetBytes;
+    if (m_shuttingDown || it == m_producers.end() || !it->second.active)
+        return GraphicsClassFeasibility::Disconnected;
+    return bytes == 0U || (it->second.maxBytes && bytes > *it->second.maxBytes)
+        ? GraphicsClassFeasibility::Unsupported : GraphicsClassFeasibility::Supported;
 }
 
 void ManagedArena::brokerAdjustGrantedCredits(const std::uint64_t producerId, const std::ptrdiff_t delta) noexcept
@@ -2427,13 +2459,13 @@ GraphicsResult<BrokerAllocateResult> SharedArenaAccess::brokerAllocateShared(
         brokerId, producerId, bytes, alignment, allocationId, pinEpoch, std::move(observer));
 }
 
-GraphicsResult<BrokerAllocateResult> SharedArenaAccess::brokerRegrantIdle(
+BrokerRegrantResult SharedArenaAccess::brokerRegrantIdle(
     const std::shared_ptr<ManagedArena>& arena,
     const std::uint64_t brokerId,
     const std::uint64_t allocationId,
     const std::uint64_t pinEpoch) noexcept
 {
-    if (!arena) return GraphicsFrameError::Disconnected;
+    if (!arena) return {BrokerRegrantOutcome::Disconnected};
     return arena->brokerRegrantIdle(brokerId, allocationId, pinEpoch);
 }
 
@@ -2485,12 +2517,13 @@ void SharedArenaAccess::brokerAdjustGrantedCredits(
     if (arena) arena->brokerAdjustGrantedCredits(producerId, delta);
 }
 
-bool SharedArenaAccess::producerCanEverAdmit(
+GraphicsClassFeasibility SharedArenaAccess::producerClassFeasibility(
     const std::shared_ptr<ManagedArena>& arena,
     const std::uint64_t producerId,
     const std::size_t bytes) noexcept
 {
-    return arena && arena->producerCanEverAdmit(producerId, bytes);
+    return arena ? arena->producerClassFeasibility(producerId, bytes)
+                 : GraphicsClassFeasibility::Disconnected;
 }
 
 bool shouldForceAllocationFailure() noexcept
@@ -2644,15 +2677,24 @@ GraphicsEngine::~GraphicsEngine()
 
 GraphicsResult<GraphicsProducer> GraphicsEngine::registerProducer(GraphicsProducerConfig config)
 {
+    std::shared_ptr<graphics_backend_detail::ManagedAllocator> allocator;
+    std::shared_ptr<GraphicsFrameContentPool> contentPool;
+    try
+    {
+        allocator = std::make_shared<graphics_backend_detail::ManagedAllocator>(m_arena, 0U, m_arena->domainId());
+        contentPool = GraphicsFrameContentPool::create(GraphicsFrameContext::kLocalContentPoolCapacity);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsFrameError::Allocation;
+    }
+
     auto registered = m_arena->registerProducer(std::move(config));
     if (!registered) return registered.error();
     auto [id, name] = std::move(registered).value();
-    auto allocator = std::make_shared<graphics_backend_detail::ManagedAllocator>(
-        m_arena, id, m_arena->domainId());
-    GraphicsFrameContext context(
-        std::move(allocator),
-        GraphicsFrameContentPool::create(GraphicsFrameContext::kLocalContentPoolCapacity));
-    return GraphicsProducer(id, std::move(name), m_arena, std::move(context));
+    allocator->bindProducer(id);
+    return GraphicsProducer(
+        id, std::move(name), m_arena, GraphicsFrameContext(std::move(allocator), std::move(contentPool)));
 }
 
 GraphicsViewerRegistration GraphicsEngine::attachViewer(GraphicsViewerInfo info)

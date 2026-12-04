@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Managed producers may omit their independent byte cap. Explicit reservations account for existing live charges and reclaimable idle backing. Shared writer class feasibility uses the mapping bounds and producer cap, with arena capacity checked during the grant.
+
 - Display high-bit Mono images faster and use less memory by applying the display window directly to the source samples.
 - Hovering over a native image now reads the original source pixel under the pointer in every presentation. Fit-sampled views no longer report a neighboring preview sample, and whole-image views of formats without an adaptive profile show the same native readout as zoomed tiles; for example, Bayer reports its raw CFA code with the demosaiced RGB.
 - 16-bit Mono sources that declare 8 or fewer significant bits now display at their real brightness instead of appearing almost black.

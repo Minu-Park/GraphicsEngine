@@ -2331,23 +2331,32 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
     return {};
 }
 
-bool GraphicsSharedBroker::canEverGrantClass(
+GraphicsClassFeasibility GraphicsSharedBroker::classFeasibility(
     const GraphicsPeerId peerId,
     const GraphicsConnectionEpoch epoch,
     const std::size_t bytes,
     const std::size_t alignment) const
 {
-    if (!GraphicsSharedAllocation::canAllocateSize(bytes, alignment)) return false;
     auto lockedArena = m_impl->arena.lock();
-    if (!lockedArena) return true;
+    if (!lockedArena) return GraphicsClassFeasibility::Disconnected;
     std::uint64_t producerId = 0;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         const auto epIt = m_impl->epochs.find(epoch);
-        if (epIt == m_impl->epochs.end() || epIt->second.peerId != peerId || !epIt->second.isWriter) return true;
+        if (m_impl->shuttingDown || epIt == m_impl->epochs.end()
+            || epIt->second.peerId != peerId || !epIt->second.isWriter
+            || epIt->second.status != Impl::EpochStatus::Active)
+        {
+            return GraphicsClassFeasibility::Disconnected;
+        }
         producerId = epIt->second.producerId;
     }
-    return graphics_backend_detail::SharedArenaAccess::producerCanEverAdmit(lockedArena, producerId, bytes);
+
+    const auto feasibility = graphics_backend_detail::SharedArenaAccess::producerClassFeasibility(
+        lockedArena, producerId, bytes);
+    if (feasibility == GraphicsClassFeasibility::Disconnected) return feasibility;
+    return GraphicsSharedAllocation::canAllocateSize(bytes, alignment)
+        ? feasibility : GraphicsClassFeasibility::Unsupported;
 }
 
 GraphicsBrokerResult<void> GraphicsSharedBroker::registerReaderPeer(
@@ -2460,29 +2469,30 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         newAllocId = m_impl->nextAllocationId++;
     }
 
-    bool usedRegrant = false;
+    using Regrant = graphics_backend_detail::BrokerRegrantOutcome;
+    auto regrant = regrantCandidateId != 0U
+        ? graphics_backend_detail::SharedArenaAccess::brokerRegrantIdle(
+            lockedArena, m_impl->brokerId, regrantCandidateId, regrantPinEpoch)
+        : graphics_backend_detail::BrokerRegrantResult{Regrant::CandidateUnavailable};
+
+    const bool usedRegrant = regrant.outcome == Regrant::Granted;
     GraphicsResult<graphics_backend_detail::BrokerAllocateResult> allocRes(GraphicsFrameError::Allocation);
-
-    if (regrantCandidateId != 0U)
+    switch (regrant.outcome)
     {
-        auto regrantRes = graphics_backend_detail::SharedArenaAccess::brokerRegrantIdle(
-            lockedArena, m_impl->brokerId, regrantCandidateId, regrantPinEpoch);
-        if (regrantRes)
-        {
-            usedRegrant = true;
-            allocRes = std::move(regrantRes);
-        }
-        else if (regrantRes.error() == GraphicsFrameError::Disconnected)
-        {
-            allocRes = regrantRes.error();
-        }
-    }
-
-    if (!usedRegrant && allocRes.error() != GraphicsFrameError::Disconnected)
-    {
+    case Regrant::Granted:
+        allocRes = std::move(regrant.grant);
+        break;
+    case Regrant::CommitmentDenied:
+        allocRes = GraphicsFrameError::Capacity;
+        break;
+    case Regrant::Disconnected:
+        allocRes = GraphicsFrameError::Disconnected;
+        break;
+    case Regrant::CandidateUnavailable:
         allocRes = graphics_backend_detail::SharedArenaAccess::brokerAllocateShared(
             lockedArena, m_impl->brokerId, producerId, classBytes, classAlignment,
             newAllocId, 1U, m_impl);
+        break;
     }
 
     GraphicsWriterGrant grant;

@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,8 @@ struct GraphicsProducerConfig
 {
     std::string name;
     std::size_t reservedBytes = 0;
-    std::size_t maxBytes = 0;
+    /** Independent hard cap. An absent cap follows arena admission; an explicit zero is invalid. */
+    std::optional<std::size_t> maxBytes;
 };
 
 struct GraphicsViewerInfo
@@ -41,7 +43,8 @@ struct GraphicsProducerStats
     std::uint64_t id = 0;
     std::string name;
     std::size_t reservedBytes = 0;
-    std::size_t maxBytes = 0;
+    /** Configured hard cap, or no value when only arena admission applies. */
+    std::optional<std::size_t> maxBytes;
     std::size_t writableBytes = 0;
     std::size_t publishedBytes = 0;
     std::size_t idleBytes = 0;

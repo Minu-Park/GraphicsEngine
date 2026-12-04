@@ -32,6 +32,7 @@ class GraphicsEngine;
 class GraphicsProducer;
 class GraphicsSharedBroker;
 class GraphicsSharedAllocationPool;
+enum class GraphicsClassFeasibility : std::uint8_t;
 
 namespace graphics_backend_detail {
 
@@ -50,6 +51,21 @@ struct BrokerAllocateResult final
     GraphicsAllocationRef allocationRef;
     std::uint64_t arenaSeq = 0;
     BrokerArenaEventBatch events;
+};
+
+/** Whether a failed idle regrant may proceed to normal fresh allocation admission. */
+enum class BrokerRegrantOutcome : std::uint8_t
+{
+    Granted,
+    CandidateUnavailable,
+    CommitmentDenied,
+    Disconnected
+};
+
+struct BrokerRegrantResult final
+{
+    BrokerRegrantOutcome outcome;
+    BrokerAllocateResult grant{};
 };
 
 struct BrokerPinRetainResult final
@@ -93,7 +109,7 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         std::uint64_t pinEpoch,
         std::weak_ptr<BrokerArenaObserver> observer);
 
-    [[nodiscard]] static GraphicsResult<BrokerAllocateResult> brokerRegrantIdle(
+    [[nodiscard]] static BrokerRegrantResult brokerRegrantIdle(
         const std::shared_ptr<ManagedArena>& arena,
         std::uint64_t brokerId,
         std::uint64_t allocationId,
@@ -127,7 +143,7 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         std::uint64_t producerId,
         std::ptrdiff_t delta) noexcept;
 
-    [[nodiscard]] static bool producerCanEverAdmit(
+    [[nodiscard]] static GraphicsClassFeasibility producerClassFeasibility(
         const std::shared_ptr<ManagedArena>& arena,
         std::uint64_t producerId,
         std::size_t bytes) noexcept;

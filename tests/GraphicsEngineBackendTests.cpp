@@ -85,6 +85,28 @@ void headlessConstruction()
     assert(stats.producers.empty());
 }
 
+void reservationChecksLiveChargeAndTrimsIdle()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"uncapped"}).value();
+    assert(!engine.stats().producers.front().maxBytes);
+
+    {
+        auto live = producer.context().allocate(768U, 64U);
+        assert(live);
+        assert(engine.registerProducer({"reserved", 512U}).error() == GraphicsFrameError::Capacity);
+        assert(engine.stats().managedBytes == 768U);
+        assert(engine.stats().activeProducers == 1U);
+    }
+
+    assert(engine.stats().idleBytes == 768U);
+    auto reserved = engine.registerProducer({"reserved", 512U}).value();
+    assert(engine.stats().idleBytes == 0U);
+    assert(producer.context().allocate(513U, 64U).error() == GraphicsFrameError::Capacity);
+    auto allocation = reserved.context().allocate(1024U, 64U);
+    assert(allocation);
+}
+
 void localWorksWithNoEngine()
 {
     GraphicsFrameBuilder builder;
@@ -2351,6 +2373,7 @@ void importFrameConcurrentClaimsStayAllOrNothing()
 int main()
 {
     headlessConstruction();
+    reservationChecksLiveChargeAndTrimsIdle();
     localWorksWithNoEngine();
     managedConstructionWithNoFallback();
     eachTypedError();

@@ -35,6 +35,14 @@ using GraphicsConnectionEpoch = std::uint64_t;
 using GraphicsAllocationId = std::uint64_t;
 using GraphicsLeaseId = std::uint64_t;
 
+/** Structural backing feasibility for a current writer epoch. */
+enum class GraphicsClassFeasibility : std::uint8_t
+{
+    Supported,
+    Unsupported,
+    Disconnected
+};
+
 enum class GraphicsLeaseRole : std::uint8_t
 {
     Writer = 1,
@@ -421,11 +429,10 @@ public:
         GraphicsConnectionEpoch epoch);
 
     /**
-     * False when the class can never be backed for this writer peer: its size exceeds the
-     * producer or global budget, or the platform cannot express such a mapping. A class that
-     * only lacks budget right now (other holders may release it) still reports true.
+     * Checks mapping shape and the producer's optional independent cap. Arena budget and pressure
+     * are checked at grant time. An inactive writer epoch reports Disconnected.
      */
-    [[nodiscard]] bool canEverGrantClass(
+    [[nodiscard]] GraphicsClassFeasibility classFeasibility(
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch,
         std::size_t bytes,
