@@ -15,18 +15,34 @@
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 namespace {
 std::atomic<std::size_t> gFailSharedPayloadBytes{0U};
+using SharedFailureKind = graphics_backend_testing::ScopedSharedClassFailure::Kind;
+std::atomic<SharedFailureKind> gFailSharedKind{SharedFailureKind::Allocation};
 }
 namespace graphics_backend_testing {
-ScopedSharedClassFailure::ScopedSharedClassFailure(const std::size_t payloadBytes) noexcept
-    : m_previous(gFailSharedPayloadBytes.exchange(payloadBytes))
+ScopedSharedClassFailure::ScopedSharedClassFailure(const std::size_t payloadBytes, const Kind kind) noexcept
+    : m_previous(gFailSharedPayloadBytes.exchange(payloadBytes)), m_previousKind(gFailSharedKind.exchange(kind))
 {
 }
 ScopedSharedClassFailure::~ScopedSharedClassFailure()
 {
+    gFailSharedKind.store(m_previousKind);
     gFailSharedPayloadBytes.store(m_previous);
 }
 } // namespace graphics_backend_testing
 #endif
+
+namespace graphics_backend_detail {
+bool forcedBackingStoreFailure(const std::size_t payloadBytes) noexcept
+{
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+    return payloadBytes != 0U && payloadBytes == gFailSharedPayloadBytes.load()
+        && gFailSharedKind.load() == SharedFailureKind::BackingStoreCapacity;
+#else
+    (void)payloadBytes;
+    return false;
+#endif
+}
+} // namespace graphics_backend_detail
 
 namespace {
 

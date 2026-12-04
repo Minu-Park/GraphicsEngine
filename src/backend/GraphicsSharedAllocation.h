@@ -163,6 +163,11 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
 };
 
 [[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT bool shouldForceAllocationFailure() noexcept;
+/**
+ * Test builds only: true when the scoped shared class failure for @p payloadBytes reports backing-store exhaustion, so
+ * the arena reports it as a commitment failure in every budget mode. Always false without the backend test hooks.
+ */
+[[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT bool forcedBackingStoreFailure(std::size_t payloadBytes) noexcept;
 
 } // namespace graphics_backend_detail
 

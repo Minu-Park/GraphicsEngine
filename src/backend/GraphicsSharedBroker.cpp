@@ -2364,6 +2364,25 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
     return {};
 }
 
+bool GraphicsSharedBroker::hasIdleClassBacking(
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    const std::size_t requestedBytes,
+    const std::size_t alignment) const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto epIt = m_impl->epochs.find(epoch);
+    if (m_impl->shuttingDown || epIt == m_impl->epochs.end() || epIt->second.peerId != peerId
+        || !epIt->second.isWriter || epIt->second.status != Impl::EpochStatus::Active)
+    {
+        return false;
+    }
+    const Impl::PeerEpochSession& session = epIt->second;
+    const std::size_t classIdx = m_impl->findClassIndexLocked(session, requestedBytes, alignment);
+    if (classIdx >= session.classes.size()) return false;
+    return m_impl->findIdleReusableBackingLocked(session, session.classes[classIdx].spec) != 0U;
+}
+
 GraphicsClassFeasibility GraphicsSharedBroker::classFeasibility(
     const GraphicsPeerId peerId,
     const GraphicsConnectionEpoch epoch,

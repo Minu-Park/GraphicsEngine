@@ -40,6 +40,8 @@ constexpr quint8 kDescriptorFlag = 0x01;
 // One read must fit the framer's bound for an incomplete frame plus one chunk.
 constexpr int kReadChunkBytes = int(Ipc::MessageFramer::readChunkBytes);
 constexpr qsizetype kSendChunkBytes = 32 * 1024;
+// Retry interval after macOS refuses a descriptor attachment for lack of receive room (EMSGSIZE).
+constexpr qint64 kDescriptorRoomRetryMs = 1;
 constexpr qint64 kSendTimeoutMs = 30000;
 constexpr int kPeerConnectTimeoutMs = 10000;
 
@@ -2119,6 +2121,7 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
     QDeadlineTimer callTimer(deadline.timeoutMs < 0 ? -1 : deadline.timeoutMs);
     bool socketReadReady = true;
     bool socketWriteReady = true;
+    bool descriptorRoomWait = false;
 
     auto finishClose = [&]() -> DuplexEvents {
         _impl->writePendingForTest.store(false, std::memory_order_release);
@@ -2332,6 +2335,16 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
                 _impl->writePendingForTest.store(true, std::memory_order_release);
                 return StepResult::Pending;
             }
+#ifdef Q_OS_MACOS
+            // macOS reports EMSGSIZE instead of EAGAIN when the receive side has no room for a descriptor attachment.
+            // Poll readiness cannot signal that room, so the retry waits a short fixed interval instead of POLLOUT.
+            if (err == EMSGSIZE && msg.msg_control != nullptr) {
+                socketWriteReady = false;
+                descriptorRoomWait = true;
+                _impl->writePendingForTest.store(true, std::memory_order_release);
+                return StepResult::Pending;
+            }
+#endif
             _impl->writePendingForTest.store(false, std::memory_order_release);
             const bool peerClosed = _impl->closed.load(std::memory_order_acquire)
                 || err == EPIPE || err == ECONNRESET || err == ESHUTDOWN || err == EBADF;
@@ -2476,7 +2489,9 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             && !_impl->eofObserved && !_impl->hasCompleteDuplexFrame()) {
             fds[2].events |= POLLIN;
         }
-        if (hasOutboundWork && !tx->complete()) {
+        if (descriptorRoomWait) {
+            waitMs = (waitMs < 0) ? kDescriptorRoomRetryMs : std::min<qint64>(waitMs, kDescriptorRoomRetryMs);
+        } else if (hasOutboundWork && !tx->complete()) {
             fds[2].events |= POLLOUT;
         }
         const nfds_t nfds = (fds[2].events != 0) ? 3 : 2;
@@ -2491,6 +2506,10 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             const int err = errno;
             if (failure) *failure = {IpcFailure::Kind::SystemError, quint32(err), "poll"};
             return finishError();
+        }
+        if (descriptorRoomWait) {
+            descriptorRoomWait = false;
+            socketWriteReady = true;
         }
         if (_impl->closed.load(std::memory_order_acquire) || (fds[0].revents != 0)) {
             return finishClose();

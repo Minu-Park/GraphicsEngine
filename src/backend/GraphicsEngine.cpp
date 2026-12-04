@@ -2404,6 +2404,8 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
         created = GraphicsSharedAllocation::createForArena(
             weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread,
             m_adaptive ? &commitmentFailure : nullptr);
+        if (created == nullptr && forcedBackingStoreFailure(bytes))
+            commitmentFailure = Ipc::SharedRegion::CreateFailure::BackingStoreCapacity;
     }
 
     BrokerBlockMap::node_type brokerIndexNode;

@@ -456,6 +456,17 @@ public:
         std::size_t requestedBytes,
         std::size_t alignment);
 
+    /**
+     * True when the next grantWriter() for the class fitting (@p requestedBytes, @p alignment) of this writer epoch would
+     * regrant an Idle backing instead of allocating a new one. A snapshot: an Idle backing the arena evicts before the
+     * grant makes that grant allocate after all.
+     */
+    [[nodiscard]] bool hasIdleClassBacking(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        std::size_t requestedBytes,
+        std::size_t alignment) const;
+
     [[nodiscard]] GraphicsBrokerResult<GraphicsWritableView> writableView(
         GraphicsLeaseId writerLeaseId,
         std::uint32_t expectedGeneration,

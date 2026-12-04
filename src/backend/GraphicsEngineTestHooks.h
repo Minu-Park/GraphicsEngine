@@ -47,13 +47,17 @@ private:
 class GRAPHICSENGINEBACKEND_EXPORT ScopedSharedClassFailure final
 {
 public:
-    explicit ScopedSharedClassFailure(std::size_t payloadBytes) noexcept;
+    /** Selects the injected shared backing failure. */
+    enum class Kind { Allocation, BackingStoreCapacity };
+    /** Injects the selected failure for the lifetime of this guard. */
+    explicit ScopedSharedClassFailure(std::size_t payloadBytes, Kind kind = Kind::Allocation) noexcept;
     ~ScopedSharedClassFailure();
     ScopedSharedClassFailure(const ScopedSharedClassFailure&) = delete;
     ScopedSharedClassFailure& operator=(const ScopedSharedClassFailure&) = delete;
 
 private:
     std::size_t m_previous = 0;
+    Kind m_previousKind = Kind::Allocation;
 };
 
 /**

@@ -25,6 +25,8 @@ namespace {
 
 // Receive slice of the I/O loop. close() and wakeDuplex() wake a blocked pumpDuplex at once, so this only bounds idle wakeups.
 constexpr int kReceiveSliceMs = 60000;
+/** New backings (grants that need an Install) one Host I/O turn may allocate across all classes and callers. */
+constexpr std::size_t kNewBackingsPerTurn = 4U;
 // High-bit namespace so host-assigned session domainIds never collide across hosts or with GraphicsEngine's domainIds.
 std::atomic<std::uint64_t> gNextSessionDomainId{1U};
 
@@ -948,6 +950,8 @@ struct GraphicsFramePlaneHostSession::Impl
     GrantRecord* grantFreeHead = nullptr;
     std::vector<PendingGrant> pendingGrantScratch;
     std::size_t starvedClassCount = 0;
+    /** New backings any top-up allocated in the current I/O turn (I/O thread only); see kNewBackingsPerTurn. */
+    std::size_t turnNewBackings = 0;
     std::uint64_t grantsIssued = 0;
     std::uint64_t peerGrantsReceived = 0;
     std::atomic<bool> topUpPending{false};
@@ -1275,9 +1279,11 @@ struct GraphicsFramePlaneHostSession::Impl
 
         Ipc::IpcChannel::TxCursor activeTx;
         OutboundLink* startedLink = nullptr;
+        turnNewBackings = 0U;
         bool running = !outbox.hasStateViolation() && (!canWrite || preGrant());
 
         while (running) {
+            turnNewBackings = 0U;
             if (canWrite) {
                 const bool runTopUp = topUpPending.exchange(false, std::memory_order_acq_rel);
                 if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
@@ -1307,7 +1313,7 @@ struct GraphicsFramePlaneHostSession::Impl
                     for (const auto& cls : classStates) {
                         if (!cls->warmUpPending) continue;
                         cls->warmUpPending = false;
-                        if (!topUpClass(*cls, false, false, nullptr, false, nullptr, true)) { running = false; break; }
+                        if (!topUpClass(*cls, false, false)) { running = false; break; }
                     }
                     if (running) running = topUpStarvedClasses() && retryClasses();
                     if (!running) break;
@@ -1677,12 +1683,12 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
 #endif
-            if (!topUpClass(*cls, false, false, &error, false, nullptr, true)) return false;
+            if (!topUpClass(*cls, false, false, &error)) return false;
             if (grantsIssued != before) cls->allocationBackoff = std::chrono::milliseconds(0);
             if (cls->outstanding >= cls->target) {
                 setRetryEligible(*cls, false);
             } else {
-                if (error == GraphicsLeaseError::Allocation) {
+                if (error == GraphicsLeaseError::Allocation || error == GraphicsLeaseError::BackingStoreCapacity) {
                     cls->allocationBackoff = cls->allocationBackoff.count() == 0 ? std::chrono::milliseconds(250)
                         : std::min(cls->allocationBackoff * 2, std::chrono::milliseconds(1000));
                     cls->retryNotBefore = now + cls->allocationBackoff;
@@ -1700,7 +1706,7 @@ struct GraphicsFramePlaneHostSession::Impl
     [[nodiscard]] bool preGrant()
     {
         for (const auto& cls : classStates) {
-            if (!topUpClass(*cls, true, false, nullptr, false, nullptr, true)) {
+            if (!topUpClass(*cls, true, false)) {
                 return false;
             }
         }
@@ -1710,7 +1716,7 @@ struct GraphicsFramePlaneHostSession::Impl
     [[nodiscard]] bool topUpStarvedClasses()
     {
         for (const auto& cls : classStates) {
-            if (cls->starved && !cls->retryEligible && !topUpClass(*cls, false, false, nullptr, false, nullptr, true)) {
+            if (cls->starved && !cls->retryEligible && !topUpClass(*cls, false, false)) {
                 return false;
             }
         }
@@ -2038,7 +2044,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         for (ClassGrantState* const clsPtr : classesToTopUp) {
             if (clsPtr->bytes == demandBytes && clsPtr->alignment == demandAlignment) continue;
-            if (!topUpClass(*clsPtr, true, false, nullptr, false, nullptr, true)) {
+            if (!topUpClass(*clsPtr, true, false)) {
                 return false;
             }
         }
@@ -2233,6 +2239,11 @@ struct GraphicsFramePlaneHostSession::Impl
             if (growing) ++cls->grown;
             cls->allocationBackoff = std::chrono::milliseconds(0);
             setRetryEligible(*cls, cls->outstanding < cls->target);
+            if (cls->retryEligible && (error == GraphicsLeaseError::Allocation
+                    || error == GraphicsLeaseError::BackingStoreCapacity)) {
+                cls->allocationBackoff = std::chrono::milliseconds(250);
+                cls->retryNotBefore = now + cls->allocationBackoff;
+            }
             return ClassDemandOutcome::GrantScheduled;
         }
         if (growing) {
@@ -2249,7 +2260,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
 #endif
         setRetryEligible(*cls, true);
-        if (error == GraphicsLeaseError::Allocation) {
+        if (error == GraphicsLeaseError::Allocation || error == GraphicsLeaseError::BackingStoreCapacity) {
             cls->allocationBackoff = cls->allocationBackoff.count() == 0 ? std::chrono::milliseconds(250)
                 : std::min(cls->allocationBackoff * 2, std::chrono::milliseconds(1000));
             cls->retryNotBefore = now + cls->allocationBackoff;
@@ -2313,14 +2324,17 @@ struct GraphicsFramePlaneHostSession::Impl
         return sendDemandResult(ClassDemandResultMessage{demand.bytes, demand.alignment, demand.sequence, outcome});
     }
 
-    /** Tops up one class up to its target; Install precedes the Grant that first names a backing. */
     /**
+     * Tops up one class up to its target; Install precedes the Grant that first names a backing. New backings count
+     * against the per-turn bound kNewBackingsPerTurn shared by every class and caller of this I/O turn: once it is spent,
+     * the class keeps regranting Idle backings but defers allocation to the next turn (warmUpPending + topUpPending).
      * @p leadLink, when given, is committed in the same outbox batch ahead of the first Install/Grant and only if at least
-     * one grant commits; a growth turn uses it so the peer's ClassUpdate raises its slot bound before the new credit lands.
+     * one grant commits; a growth turn uses it so the peer's ClassUpdate raises its slot bound before the new credit lands,
+     * and that one growth backing is exempt from the per-turn bound.
      */
     [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish,
         GraphicsLeaseError* const lastError = nullptr, const bool explicitDemand = false,
-        OutboundLink* const leadLink = nullptr, const bool warmUp = false)
+        OutboundLink* const leadLink = nullptr)
     {
         // Under pressure automatic refill waits for recovery; an explicit demand may still try one grant.
         const bool underPressure = shared->pressureActive.load(std::memory_order_acquire);
@@ -2357,9 +2371,17 @@ struct GraphicsFramePlaneHostSession::Impl
             pendingGrantScratch.clear();
         });
 
-        std::size_t newBackings = 0U;
+        // The one growth backing of a demand at target is exempt from the per-turn bound; everything else that would
+        // allocate waits for the next turn once the bound is spent, while regrants of Idle backings continue.
+        const bool growthGrant = leadLink != nullptr;
         while (cls.outstanding + pendingGrantScratch.size() < cls.target
             && (!(explicitDemand && underPressure) || pendingGrantScratch.empty())) {
+            if (!growthGrant && turnNewBackings >= kNewBackingsPerTurn
+                && !shared->broker.hasIdleClassBacking(peerId, epoch, cls.bytes, cls.alignment)) {
+                cls.warmUpPending = true;
+                topUpPending.store(true, std::memory_order_release);
+                break;
+            }
             auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment);
             if (!granted) {
                 const GraphicsLeaseError error = granted.error();
@@ -2380,7 +2402,15 @@ struct GraphicsFramePlaneHostSession::Impl
                 break; // Capacity: stop granting this class for now
             }
             const GraphicsWriterGrant grant = granted.value();
-            if (grant.needsInstall) ++newBackings;
+            if (grant.needsInstall) {
+                ++turnNewBackings;
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+                if (turnNewBackings == 1U) GraphicsFramePlaneTestProbe::warmUpCalls.fetch_add(1U);
+                auto maximum = GraphicsFramePlaneTestProbe::warmUpMaxNew.load();
+                while (maximum < turnNewBackings && !GraphicsFramePlaneTestProbe::warmUpMaxNew.compare_exchange_weak(
+                    maximum, static_cast<unsigned>(turnNewBackings))) {}
+#endif
+            }
 
             std::unique_ptr<InstalledBacking> newBacking;
             if (grant.needsInstall) {
@@ -2423,20 +2453,7 @@ struct GraphicsFramePlaneHostSession::Impl
             grantRec->mappedBytes = grant.mappedBytes;
             grantRec->payloadOffset = grant.payloadOffset;
             pendingGrantScratch.push_back(PendingGrant{grantRec, std::move(newBacking), grant.allocationId});
-            if (warmUp && newBackings == 4U && cls.outstanding + pendingGrantScratch.size() < cls.target) {
-                cls.warmUpPending = true;
-                topUpPending.store(true, std::memory_order_release);
-                break;
-            }
         }
-
-#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
-        if (warmUp && newBackings != 0U) {
-            GraphicsFramePlaneTestProbe::warmUpCalls.fetch_add(1U);
-            auto maximum = GraphicsFramePlaneTestProbe::warmUpMaxNew.load();
-            while (maximum < newBackings && !GraphicsFramePlaneTestProbe::warmUpMaxNew.compare_exchange_weak(maximum, static_cast<unsigned>(newBackings))) {}
-        }
-#endif
 
         if (pendingGrantScratch.empty()) {
             return true;
