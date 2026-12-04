@@ -51,6 +51,7 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 }
 }
 #include <QEvent>
+#include <QHideEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -62,6 +63,7 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 #include <QSplitter>
 #include <QStatusBar>
 #include <QScopeGuard>
+#include <QShowEvent>
 #include <QSurfaceFormat>
 #include <QThread>
 #include <QTimer>
@@ -135,14 +137,13 @@ static bool presentationOutcomeIsCounterOnly(const char* outcome, const char* re
         && QLatin1String(reason) == QLatin1String("latest-only-replaced-by-newer-frame"))
         return true;
     return QLatin1String(outcome) == QLatin1String("skipped")
-        && (QLatin1String(reason) == QLatin1String("target-hidden")
-            || QLatin1String(reason) == QLatin1String("live-presentation-invalidated-before-commit"));
+        && QLatin1String(reason) == QLatin1String("live-presentation-invalidated-before-commit");
 }
 
 /**
  * @brief Records a non-presented outcome that is not already a presentation counter.
  *
- * LatestOnly replacement and a hidden target stay in GraphicsPresentationStats.
+ * LatestOnly replacement stays in GraphicsPresentationStats.
  * Those samples are not operational log records.
  */
 const GraphicsFrame& representativeFrame(const graphics::presentation::PresentationItem& item)
@@ -296,6 +297,8 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         m_slots.push_back(std::move(implicit));
     }
     m_imageBackend->setPaintCounters(m_paintCounters);
+    // A new viewer is hidden: 2D pages keep their payloads without converting until it is shown.
+    m_imageBackend->setPresentationSuspended(true);
     m_vtkBackend->setPaintCounters(m_paintCounters);
     m_settingsPanel = new GraphicsSettingsPanel(m_displayOptions,
                                                  rangeDisplayOptions(),
@@ -1133,7 +1136,7 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
                         // The post-projection selection, Reset and file origin are fenced by this ticket.
                         (void)self->setActiveFrameResource(GraphicsResourceKey{event.committed->source, rangeId});
                         if (!self) return;
-                        self->resetView();
+                        self->requestViewReset();
                         if (fileOrigin)
                         {
                             self->m_fileOrigin = event.committed;
@@ -1432,6 +1435,32 @@ void GraphicsViewer::cancelDerivedBuild()
     m_pendingDerivedBuild.reset();
     m_cachedSurfaceTopology.reset();
     m_displayedDerivedSource.reset();
+}
+
+void GraphicsViewer::deferDerivedBuildsWhileHidden()
+{
+    // A hidden viewer builds derived geometry only on reveal or an explicit request. Drop the
+    // queued build and make the running one stale so neither is converted further or uploaded;
+    // the cached topology and the displayed geometry stay for the reveal, which rebuilds the
+    // latest committed range once.
+    if (!derivedBuildInFlight()) return;
+    if (m_derivedBuildRunning)
+    {
+        m_derivedBuildCancelled = true;
+        if (m_derivedBuildCancellation)
+            m_derivedBuildCancellation->store(true, std::memory_order_relaxed);
+    }
+    ++m_derivedBuildGeneration;
+    if (m_pendingDerivedBuild)
+    {
+        m_vtkBackend->discardConversion(
+            m_pendingDerivedBuild->conversionRevision,
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+        qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-geometry reason=viewer-hidden generation="
+            << m_pendingDerivedBuild->generation;
+        m_pendingDerivedBuild.reset();
+    }
+    m_hiddenRenderPending = true;
 }
 
 bool GraphicsViewer::derivedBuildInFlight() const
@@ -2160,22 +2189,14 @@ void GraphicsViewer::claimItem(SchedulerItem&& item, const bool allowAsync, cons
             break;
         case GraphicsFrameOutcome::Applied:
         case GraphicsFrameOutcome::Superseded:
-        case GraphicsFrameOutcome::SkippedHidden:
             break;
         }
         m_presentationScheduler->releaseInFlight(item.admissionSequence);
         deliverOutcome(item, *fence);
         return;
     }
-    if (!direct && !isVisible())
-    {
-        m_presentationScheduler->recordSkippedHidden(slot);
-        logPresentationDrop(item, "skipped", "target-hidden");
-        m_presentationScheduler->releaseInFlight(item.admissionSequence);
-        m_presentationScheduler->recordApplied(false);
-        deliverOutcome(item, GraphicsFrameOutcome::SkippedHidden);
-        return;
-    }
+    // Visibility never decides admission or commit: a hidden viewer commits the same data and
+    // defers only its rendering and automatic render-dependent analysis until it is shown.
     if (allowAsync && !direct && startLivePresentation(item)) return;
     const QPointer<GraphicsViewer> self(this);
     CommitReceipt receipt = commitItem(item);
@@ -2212,15 +2233,17 @@ GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
     m_presentationScheduler->recordApplied(receipt.applied);
     if (receipt.applied && isDocument)
     {
-        // The whole scene is visible now: reset the view and record the exact file origin.
-        resetView();
+        // The whole scene is committed: reset the view and record the exact file origin. A hidden
+        // viewer resets once it is shown, against the payload it renders then.
+        requestViewReset();
         if (!self) return receipt;
         m_fileOrigin = receipt.committed;
     }
     if (receipt.applied && m_hasActiveSource && m_currentFrame != rootBefore
         && (isDocument || m_activeSlot == slotIndex))
     {
-        // Posted after the transaction: the display update has been flushed.
+        // Emitted after the data transaction. It reports the committed root, not a paint: a hidden
+        // viewer renders that root only when it is shown again.
         GraphicsPrimaryCommit commit;
         commit.change = GraphicsPrimaryChange::Replaced;
         const SourceSlot& active = m_slots[m_activeSlot];
@@ -2755,11 +2778,12 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
             if (job.diagnosticEpoch == m_diagnosticEpoch) m_diagnosticLiveAnalysis.add(job.cpuWallUs);
     // Re-validate every fence at the commit point; clear, re-registration, route and revision may have moved.
     const std::optional<GraphicsFrameOutcome> fence = commitFenceOutcome(work.item);
+    // Visibility is not a fence: a ticket that is still valid commits even if the viewer was hidden
+    // while its analysis ran.
     const bool cancelled = fence == GraphicsFrameOutcome::Cancelled || work.epoch != m_livePresentationEpoch;
-    if (cancelled || fence.has_value() || !isVisible())
+    if (cancelled || fence.has_value())
     {
-        const GraphicsFrameOutcome outcome = cancelled ? GraphicsFrameOutcome::Cancelled
-            : (fence.has_value() ? *fence : GraphicsFrameOutcome::SkippedHidden);
+        const GraphicsFrameOutcome outcome = cancelled ? GraphicsFrameOutcome::Cancelled : *fence;
         const std::uint32_t slot = work.item.request.source.slot;
         m_presentationScheduler->releaseAnalysis(*work.root);
         work.item.request.frame = std::move(*work.root);
@@ -2775,31 +2799,32 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
         case GraphicsFrameOutcome::RevisionConflict:
             m_presentationScheduler->recordRevisionConflict(slot);
             break;
-        case GraphicsFrameOutcome::SkippedHidden:
-            m_presentationScheduler->recordSkippedHidden(slot);
-            m_presentationScheduler->recordApplied(false);
-            break;
         case GraphicsFrameOutcome::Applied:
         case GraphicsFrameOutcome::Superseded:
             break;
         }
-        logPresentationDrop(work.item, outcome == GraphicsFrameOutcome::Cancelled ? "cancelled"
-                                : (outcome == GraphicsFrameOutcome::SkippedHidden ? "skipped" : "stale-discarded"),
+        logPresentationDrop(work.item, outcome == GraphicsFrameOutcome::Cancelled ? "cancelled" : "stale-discarded",
                             "live-presentation-invalidated-before-commit");
         work.applied = true; // The terminal outcome is already recorded.
         m_presentationScheduler->releaseInFlight(work.item.admissionSequence);
         const auto serial = work.serial;
         SchedulerItem done = std::move(work.item);
-        deliverOutcome(done, outcome); // A hidden target still reports its skip to side outputs.
+        deliverOutcome(done, outcome);
         if (m_livePresentationWork && m_livePresentationWork->serial == serial)
-            finishLivePresentation(outcome == GraphicsFrameOutcome::SkippedHidden);
+            finishLivePresentation(false);
         return;
     }
     if (work.revision != m_livePresentationRevision)
     {
-        // ROI/unit/Live edits must not publish results for an obsolete request.
-        calculateLivePresentation();
-        return;
+        // ROI/unit/Live edits must not publish results for an obsolete request. A visible viewer
+        // recalculates for the current request; a hidden one discards the obsolete results and
+        // commits the frame, and the bindings this commit marks stay pending until it is shown.
+        if (isVisible())
+        {
+            calculateLivePresentation();
+            return;
+        }
+        jobs.clear();
     }
 
     m_presentationScheduler->releaseAnalysis(*work.root);
@@ -2887,6 +2912,33 @@ void GraphicsViewer::finishLivePresentation(const bool /*accepted*/)
     m_livePresentationResumeTimer->stop();
     m_livePresentationWork.reset();
     m_presentationScheduler->resume();
+}
+
+void GraphicsViewer::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    // Render the latest committed state once: no resubmission, revision or terminal receipt.
+    // Each step can change visibility or destroy the viewer through a notification.
+    const QPointer<GraphicsViewer> self(this);
+    m_imageBackend->setPresentationSuspended(false);
+    if (!self || !isVisible()) return;
+    if (std::exchange(m_hiddenRenderPending, false)) requestDisplayRefresh(false, false);
+    if (!self || !isVisible()) return;
+    if (std::exchange(m_resetViewPending, false)) resetView();
+    if (!self || !isVisible()) return;
+    flushLiveAnalysis();
+}
+
+void GraphicsViewer::hideEvent(QHideEvent* event)
+{
+    QWidget::hideEvent(event);
+    m_imageBackend->setPresentationSuspended(true);
+    if (!isVisible()) deferDerivedBuildsWhileHidden();
+    // A committed Live ticket that waits for its paint observation cannot be painted now. Release
+    // the render-paced scheduler instead of leaving it paused; the committed data and its terminal
+    // receipt are unchanged, and a late observation is ignored by the work serial.
+    if (m_livePresentationWork && m_livePresentationWork->applied && !m_livePresentationResumeTimer->isActive())
+        finishLivePresentation(true);
 }
 
 bool GraphicsViewer::event(QEvent* event)
@@ -2983,6 +3035,8 @@ void GraphicsViewer::setColorView(const ImageColorView view)
 {
     if (m_displayMode == GraphicsDisplayMode::Image2D && m_imageBackend->hasAnyDisplayableImage())
     {
+        // Compare against the latest committed page, also while presentation is deferred.
+        m_imageBackend->materializeActivePage();
         if (ColorLayerCatalog::sameView(m_imageBackend->colorView(), view))
         {
             return;
@@ -3102,6 +3156,9 @@ void GraphicsViewer::resetScenePayload()
 GraphicsViewState GraphicsViewer::viewState() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    // An explicit query reports the latest committed page and camera, also while presentation is
+    // deferred. Materializing is a view-state change, not a logical one, so the query stays const.
+    const_cast<GraphicsViewer*>(this)->materializeHiddenPresentation();
     GraphicsViewState state;
     state.mode = m_displayMode;
     state.preferredMode = m_displayModePreference;
@@ -3239,8 +3296,32 @@ bool GraphicsViewer::setSourceLayout(const GraphicsSourceLayout layout)
     return true;
 }
 
+void GraphicsViewer::requestViewReset()
+{
+    if (isVisible()) resetView();
+    else m_resetViewPending = true;
+}
+
+void GraphicsViewer::materializeHiddenPresentation()
+{
+    // An explicit view query or command on a hidden viewer needs the state showEvent() would render:
+    // build the deferred 3D payload once, materialize the active 2D page and apply a pending reset.
+    // Hidden commits alone still never render.
+    if (isVisible() || m_flushingDisplayUpdate || m_displayUpdateDepth != 0) return;
+    if ((m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+        && std::exchange(m_hiddenRenderPending, false))
+    {
+        m_materializingHiddenRender = true;
+        const auto restore = qScopeGuard([this] { m_materializingHiddenRender = false; });
+        requestDisplayRefresh(false, false);
+    }
+    m_imageBackend->materializeActivePage();
+    if (std::exchange(m_resetViewPending, false)) resetView();
+}
+
 void GraphicsViewer::resetView()
 {
+    materializeHiddenPresentation();
     logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         || m_displayMode == GraphicsDisplayMode::PointCloud3D)
@@ -3696,6 +3777,16 @@ std::uint64_t GraphicsViewer::submitVtkConversionForResource()
 
 void GraphicsViewer::applyVisibleBackendPayload()
 {
+    // Backend selection, page filters and mode state follow every commit. A hidden viewer defers
+    // only the 3D build and upload (2D pages defer their own conversion while suspended) and
+    // records one pending refresh: showEvent() renders the latest state once, so hidden commits
+    // never build a render backlog.
+    const bool render = isVisible() || m_materializingHiddenRender;
+    if (!render)
+    {
+        m_hiddenRenderPending = true;
+        deferDerivedBuildsWhileHidden();
+    }
     m_vtkBackend->setPreserveCameraOnHintChange(m_currentFrame->metadata().loadedFromFile);
     m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
                                           || m_displayMode == GraphicsDisplayMode::Range2D);
@@ -3703,7 +3794,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
     const bool rangeSurface = surfaceSource == SurfaceDisplaySource::RangeFrame;
     // Resolve against the established camera before replacing the displayed payload.
-    m_vtkBackend->setScreenProjection(resolveScreenProjection());
+    if (render) m_vtkBackend->setScreenProjection(resolveScreenProjection());
     const bool rangeCloud = m_displayMode == GraphicsDisplayMode::PointCloud3D
         && !m_pointCloudData && currentFrameView().canDerivePointCloud();
     const auto kind = rangeSurface ? DerivedGeometryKind::Surface : DerivedGeometryKind::PointCloud;
@@ -3749,6 +3840,17 @@ void GraphicsViewer::applyVisibleBackendPayload()
         {
             m_imageBackend->setRangeSourcesVisible(false);
             m_imageBackend->setActiveSource(activeImagePageId());
+        }
+        if (surfaceSource == SurfaceDisplaySource::None)
+        {
+            m_vtkBackend->clearData();
+        }
+        else if (!render)
+        {
+            // Deferred until shown; the previous geometry stays in the hidden VTK view.
+        }
+        else if (surfaceSource == SurfaceDisplaySource::ScalarImage)
+        {
             m_vtkBackend->setInitialViewHint(std::nullopt);
             beginVtkRenderTask(tr("Building image surface..."));
             m_vtkBackend->setScalarImage(
@@ -3772,28 +3874,28 @@ void GraphicsViewer::applyVisibleBackendPayload()
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             applyDerivedRange(DerivedGeometryKind::Surface);
         }
-        else if (surfaceSource == SurfaceDisplaySource::None)
-        {
-            m_vtkBackend->clearData();
-        }
         break;
     }
 
     case GraphicsDisplayMode::PointCloud3D:
         m_imageBackend->setSourceControlsAllowed(false);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
-        if (m_pointCloudData != nullptr)
+        if (m_pointCloudData == nullptr && !currentFrameView().canDerivePointCloud())
+        {
+            m_vtkBackend->clearData();
+        }
+        else if (!render)
+        {
+            // Deferred until shown; the previous geometry stays in the hidden VTK view.
+        }
+        else if (m_pointCloudData != nullptr)
         {
             m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
             presentPointCloud(*m_pointCloudData);
         }
-        else if (currentFrameView().canDerivePointCloud())
-        {
-            applyPointCloudFromRangeFrame();
-        }
         else
         {
-            m_vtkBackend->clearData();
+            applyPointCloudFromRangeFrame();
         }
         break;
     }
@@ -4943,6 +5045,13 @@ void GraphicsViewer::setLiveAnalysisMaxHz(int maxHz)
 
 void GraphicsViewer::flushLiveAnalysis()
 {
+    // Automatic Live analysis follows what the viewer renders. While hidden, bindings keep
+    // refreshPending and showEvent() recalculates them once on the latest committed data.
+    if (!isVisible())
+    {
+        refreshLiveAnalysisAvailability();
+        return;
+    }
     for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
     {
         if (!binding.refreshPending) continue;

@@ -1409,7 +1409,6 @@ GraphicsPresentationStats PresentationScheduler::stats() const
     result.peakRetainedBytes = m_ledger.peakRetainedBytes();
     result.oldestPendingAgeNs = oldestPendingAgeLocked();
     result.superseded = m_paintCounters->supersededFrames();
-    result.skippedHidden = m_paintCounters->skippedHiddenFrames();
     result.perSource = m_perSource;
     std::vector<graphics::PresentationPaintCounters::SourceSnapshot> slotSnapshots;
     m_paintCounters->snapshotSources(slotSnapshots);
@@ -1419,7 +1418,7 @@ GraphicsPresentationStats PresentationScheduler::stats() const
             [&](const auto& source) { return source.sourceId == slot.sourceId; });
         if (it == result.perSource.end())
         {
-            if (!(slot.painted || slot.rendered || slot.superseded || slot.skippedHidden || slot.cancelled || slot.staleDiscarded))
+            if (!(slot.painted || slot.rendered || slot.superseded || slot.cancelled || slot.staleDiscarded))
                 continue;
             result.perSource.push_back({slot.sourceId});
             it = std::prev(result.perSource.end());
@@ -1427,7 +1426,6 @@ GraphicsPresentationStats PresentationScheduler::stats() const
         it->painted = slot.painted;
         it->rendered = slot.rendered;
         it->superseded = slot.superseded;
-        it->skippedHidden = slot.skippedHidden;
         it->cancelled = slot.cancelled;
         it->staleDiscarded = slot.staleDiscarded;
     }
@@ -1499,12 +1497,6 @@ void PresentationScheduler::recordApplied(const bool presented)
 {
     Lock lock(*this);
     ++(presented ? m_stats.presented : m_stats.skipped);
-}
-
-void PresentationScheduler::recordSkippedHidden(const std::uint32_t slot)
-{
-    Lock lock(*this);
-    m_paintCounters->noteSourceSkippedHidden(counterSlotLocked(slot));
 }
 
 void PresentationScheduler::recordStaleDiscarded(const std::uint32_t slot)

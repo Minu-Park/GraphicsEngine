@@ -133,7 +133,7 @@ process behavior with the normal backing store.
 | 12 MP range stream | Run from a Release build. Switch between Range2D, Surface3D, and PointCloud3D, and rotate or hover the 3D view while frames continue. | No crash, stale geometry, or NaN band left behind. Every 10th frame the moving NaN band leaves a hole in the surface. Surface3D stays interactive. PointCloud3D stays interactive while the cloud builds on a worker; the previous cloud remains until the next one is ready, and switching into PointCloud3D shows "Building point cloud..." only until the first cloud appears (`GE-39`). |
 | Point cloud restart | Select FirstFrame color range, start, stop, and start again at least twice. | Each start re-pins the color range to the new Z offset instead of saturating. |
 | Offset-origin point cloud | In PointCloud3D, zoom in and rotate while frames continue, first with Point Cloud > Recenter coordinates off, then on, then off again. | Off: the points shake while the camera moves. On: the shaking stops and the camera does not jump. Each switch takes effect without restarting the stream. |
-| LatestOnly fast + slow | Run for at least 10 s, then Stop. | `slow presented` tracks `slow submitted` at 2 Hz. After Stop, `submitted` equals presented + skipped + coalesced + stale + cancelled. Hidden-view `skipped` accounting is covered by `GraphicsEngineFrameRoutingTests`. |
+| LatestOnly fast + slow | Run for at least 10 s, then Stop. | `slow presented` tracks `slow submitted` at 2 Hz. After Stop, `submitted` equals presented + skipped + coalesced + stale + cancelled. A hidden viewer counts its commits as presented; `GraphicsEngineFrameRoutingTests` covers hidden commits. |
 
 Build `GraphicsEngineLiveHarness` in a Release tree before judging frame rate or responsiveness; an unoptimized test tree (empty `CMAKE_BUILD_TYPE`) is only valid for functional checks.
 
@@ -396,7 +396,10 @@ The unified ingress regressions are `setFrameUsesConfiguredPolicy`,
 `guiSetFrameRejectedWhilePausedFull`, `guiSetFrameAppliesPastWaitingWorkerTicket`,
 `setFrameCallFormsCompile`, `guiSetFrameCountsInStats`,
 `displayOptionsCarryPresentationConfig`, `invalidPresentationConfigKeepsPrevious`,
-`configStateReadbackAnyThread` and `hiddenViewAdmitsAndSkips`.
+`configStateReadbackAnyThread`. The hidden-viewer contract is covered by
+`hiddenViewerCommitsLatestDataAndRendersItOnReveal`,
+`hiddenViewerCommitsOrderedTicketsInOrder`, `hiddenViewerDefers3DConversionUntilReveal`,
+`hiddenViewerDefersLiveAnalysisUntilReveal` and `hideReleasesLivePacingAfterCommit`.
 `GraphicsEnginePresentationSchedulerTests` adds `guiSnapshotDrainIsBounded`,
 `guiNeverJumpsQueuedWorkerItems`, `configuredGuiSyncRejectsOnlyAboveCeiling`,
 `configuredGuiDrainsPastWaitingTicket` and `fencedGuiOrderedRejectsBehindWaitingTicket`
@@ -481,21 +484,19 @@ Per-source observations use producer identities, not resource or page ids. A rev
 | Global rendered | Completed VTK renders with newly installed content; also included in global painted. | `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets`; `GraphicsViewer` 3D offscreen render remains unpinned. |
 | Global paintCalls | Every image-view paint and completed VTK render, including unchanged repaints. | `paintedFramesCountOncePerPresentedRevision` |
 | Global superseded | Conversions or installed revisions superseded or coalesced before completion. | `revisionReplacedBeforePaintCountsSuperseded` |
-| Global skippedHidden | Admissions skipped during GUI application because the viewer is hidden. | `hiddenSkipCancelStaleAndResetObservationCounters` |
 | Per-source painted | New image content painted on a target for the contributing producer; an unchanged repaint does not increment it. | `sourcePaintedOncePerRevision`, `twelveSourcesLatestOnlyPaintOnceAfterOnePaint`, `mixedSceneMapsResourceIdsToProducerSources` |
 | Per-source rendered | New VTK content rendered on a target for the contributing producer. | `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` |
 | Per-source superseded | Submitted conversions, queued visible payloads or installed revisions replaced before completion. | `revisionReplacedBeforePaintCountsSuperseded`; `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` |
-| Per-source skippedHidden | Admissions skipped during GUI application because the viewer is hidden. | `hiddenSkipCancelStaleAndResetObservationCounters` |
-| Per-source cancelled | Submissions or queued/in-flight conversions dropped by clear, re-registration or shutdown; pending paint contributions cleared also count. | `hiddenSkipCancelStaleAndResetObservationCounters` and `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` pin clear; other paths unpinned. |
-| Per-source staleDiscarded | Submissions or conversions discarded due to stale route, revision, mode, viewport or display options. | `hiddenSkipCancelStaleAndResetObservationCounters` pins route; other paths unpinned. |
+| Per-source cancelled | Submissions or queued/in-flight conversions dropped by clear, re-registration or shutdown; pending paint contributions cleared also count. | `hiddenCommitCancelStaleAndResetObservationCounters` and `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` pin clear; other paths unpinned. |
+| Per-source staleDiscarded | Submissions or conversions discarded due to stale route, revision, mode, viewport or display options. | `hiddenCommitCancelStaleAndResetObservationCounters` pins route; other paths unpinned. |
 
-`warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent` compares the C++ allocations of repeated warmed GUI admit-and-apply cycles through the scheduler (implicit source, bound source, and a pointer-sized terminal observer must allocate the same); `targetReceiptEnqueueDoesNotAllocate` pins the receipt enqueue. `warmedContributionPathDoesNotAllocate` counts C++ allocations in the warmed contribution tracker submit, install and paint-completion sequence for 12 registered sources; it does not measure Qt painting, conversion or allocations inside shared libraries. `unboundedObservationSlotsNeverCapOrMove` checks stable source slots through 320 registrations. `resetPresentationStats` resets the observation counters and preserves slot identity; `hiddenSkipCancelStaleAndResetObservationCounters` checks the zero values.
+`warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent` compares the C++ allocations of repeated warmed GUI admit-and-apply cycles through the scheduler (implicit source, bound source, and a pointer-sized terminal observer must allocate the same); `targetReceiptEnqueueDoesNotAllocate` pins the receipt enqueue. `warmedContributionPathDoesNotAllocate` counts C++ allocations in the warmed contribution tracker submit, install and paint-completion sequence for 12 registered sources; it does not measure Qt painting, conversion or allocations inside shared libraries. `unboundedObservationSlotsNeverCapOrMove` checks stable source slots through 320 registrations. `resetPresentationStats` resets the observation counters and preserves slot identity; `hiddenCommitCancelStaleAndResetObservationCounters` checks the zero values.
 
 | Current public entry point | Characterization evidence |
 |---|---|
 | Constructor and context | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange`, `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown` |
 | Producer admission, inspection and viewer registration | `GraphicsEngineBackendTests::eachTypedError`, `sharedAllocationLifecycleAndReadOnlyViews`, `sharedFramesAcrossTwoViewers` |
-| `setFrame` | `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `setFrameUsesConfiguredPolicy`, `hiddenViewAdmitsAndSkips` |
+| `setFrame` | `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `setFrameUsesConfiguredPolicy`, `hiddenViewerCommitsLatestDataAndRendersItOnReveal` |
 | `setFrame` with a source binding | `presentsMixedSourceFrames`, `clearBarrierCancelsClaimedOldWorkOnly`, `terminalHandlerCanDestroyViewer`, `GraphicsEnginePresentationSchedulerTests::warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent` |
 | Named single-image sources | `buildsThreeIndependentPreviewSources` |
 | Ordered and LatestOnly admission | `guiOrderedSubmissionKeepsFifoOrder`, `coalescesLatestFramesPerSource` |

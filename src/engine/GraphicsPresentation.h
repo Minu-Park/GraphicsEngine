@@ -89,8 +89,6 @@ struct GraphicsSourcePresentationStats
      * revisions for this source replaced before paint or render completion.
      */
     std::uint64_t superseded = 0;
-    /** Submissions for this source skipped at GUI application because the GraphicsViewer target is hidden. */
-    std::uint64_t skippedHidden = 0;
     /** Submissions or queued/in-flight conversions for this source dropped by clear, re-registration, or shutdown. */
     std::uint64_t cancelled = 0;
     /** Submissions or conversions for this source discarded because binding, route, revision, mode, viewport, or display options became stale. */
@@ -113,13 +111,13 @@ struct GraphicsPresentationStats
     std::uint64_t input = 0;
     /** LatestOnly frames replaced by a newer frame from the same source. */
     std::uint64_t coalesced = 0;
-    /** Frames applied to the visible view. */
+    /** Frames committed to the viewer's source data, visible or hidden; not a paint count. */
     std::uint64_t presented = 0;
     /** Frames whose producer route was invalidated before GUI application. */
     std::uint64_t staleDiscarded = 0;
     /** Pending frames dropped by clear, source re-registration, or shutdown. */
     std::uint64_t cancelled = 0;
-    /** Frames reaching the GUI that were not applied: hidden target or rejected payload. */
+    /** Frames reaching the GUI commit point that were not applied because the payload was rejected. */
     std::uint64_t skipped = 0;
     /** Frames currently pending in the Ordered and LatestOnly slots. */
     std::uint64_t queueDepth = 0;
@@ -167,8 +165,6 @@ struct GraphicsPresentationStats
     std::uint64_t rendered = 0;
     /** Observation only. Conversions or installed revisions superseded/coalesced before paint or render completion. */
     std::uint64_t superseded = 0;
-    /** Observation only. Admissions skipped at GUI application while the viewer target is hidden. */
-    std::uint64_t skippedHidden = 0;
     /** Observation only. Every image-view paint and completed VTK render, including repaints. */
     std::uint64_t paintCalls = 0;
 };
