@@ -1919,6 +1919,7 @@ struct GraphicsFramePlaneHostSession::Impl
             if (!ended.load(std::memory_order_acquire)) {
                 const ShapeKey key{bytes, alignment};
                 if (std::find(refusedShapes.begin(), refusedShapes.end(), key) == refusedShapes.end()) {
+                    if (refusedShapes.size() >= kMaxBackingClasses) return false;
                     refusedShapes.push_back(key);
                 }
                 std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
@@ -2091,8 +2092,12 @@ struct GraphicsFramePlaneHostSession::Impl
     /** Check existing representational bounds before expanding a class grant pool. */
     [[nodiscard]] bool canGrowClassSlots(const ClassGrantState& cls, const std::size_t n) const noexcept
     {
-        const auto max = (std::numeric_limits<std::size_t>::max)();
-        return n <= max - cls.target && n <= max - grantPoolSize;
+        std::size_t total = 0U;
+        for (const auto& item : classStates) {
+            if (item->target > kMaxWriterSlots - total) return false;
+            total += item->target;
+        }
+        return n <= kMaxWriterSlots - total && n <= kMaxWriterSlots - cls.target;
     }
 
     /** Runs one demand turn; later retry and growth policies belong at this seam. */

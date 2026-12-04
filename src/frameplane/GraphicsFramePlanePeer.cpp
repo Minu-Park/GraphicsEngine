@@ -996,6 +996,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 return true; // Coalesced: already one in-flight demand for this shape.
             }
             if (entry == nullptr) {
+                if (demandEntries.size() >= kMaxBackingClasses) return false;
                 auto newEntry = std::make_unique<ClassDemandEntry>();
                 newEntry->bytes = bytes;
                 newEntry->alignment = alignment;
@@ -2211,9 +2212,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
         const auto bytes = static_cast<std::size_t>(refused.bytes);
         const auto alignment = static_cast<std::size_t>(refused.alignment);
-        if (wallet) {
-            wallet->markClassRefused(bytes, alignment);
-        }
+        bool overflow = false;
         {
             std::lock_guard<std::mutex> clsLock(classStateMutex);
             bool found = false;
@@ -2225,9 +2224,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 }
             }
             if (!found) {
-                refusedClasses.push_back(ClassRefusalEntry{bytes, alignment, reasonStr});
+                if (refusedClasses.size() >= kMaxBackingClasses) overflow = true;
+                else refusedClasses.push_back(ClassRefusalEntry{bytes, alignment, reasonStr});
             }
         }
+        if (overflow) return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Too many refused classes."));
+        if (wallet) wallet->markClassRefused(bytes, alignment);
         notifyWaiters();
         return true;
     }

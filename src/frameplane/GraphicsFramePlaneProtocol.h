@@ -18,6 +18,8 @@ inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
 inline constexpr std::uint32_t kProtocolVersion = 5u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
+/** Highest aggregate effective writer-slot target one producer epoch may reach across all of its classes. */
+inline constexpr std::size_t kMaxWriterSlots = 4096u;
 inline constexpr std::size_t kMaxRouteBytes = 4096u;
 
 /**
