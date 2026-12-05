@@ -3069,6 +3069,11 @@ void GraphicsFramePlaneTests::demandWithPublishedBacking_data()
 void GraphicsFramePlaneTests::demandWithPublishedBacking()
 {
     QFETCH(bool, retainPublished);
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    // The shrink timing (and its assertion below) exists only in the probe build; reporting a
+    // pass without it would claim coverage that never ran.
+    QSKIP("Requires frame-plane probes");
+#endif
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
     GraphicsFramePlaneTestProbe::shrinkIdleMilliseconds.store(1500);
     const auto reset = qScopeGuard([] { GraphicsFramePlaneTestProbe::shrinkIdleMilliseconds.store(30000); });
@@ -5764,7 +5769,9 @@ void GraphicsFramePlaneTests::waitForCreditReportsReliedDemand()
 
 void GraphicsFramePlaneTests::waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket()
 {
-#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-waited-ticket", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
