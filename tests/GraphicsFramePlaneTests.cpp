@@ -685,6 +685,7 @@ private slots:
     void classControlCompletesPerClass();
     void classSnapshotOmitsUnavailableGlobalBudget();
     void classControlFailureAfterApplyReportsPreviousApplied();
+    void declarationLimitPartialRemembersRequest();
     void demandObservationsCarryDecidingOwnerEvidence();
     void budgetObservationBurstCoalescesOnSessionIo();
     void deactivationAndCutoffRejectStaleDemand();
@@ -3629,6 +3630,56 @@ void GraphicsFramePlaneTests::classControlFailureAfterApplyReportsPreviousApplie
     QCOMPARE(snapshot->effectiveSlots, std::size_t{1U});
     QCOMPARE(snapshot->requestedSlots, std::size_t{3U});
 #endif
+}
+
+void GraphicsFramePlaneTests::declarationLimitPartialRemembersRequest()
+{
+    using Kind = GraphicsClassControlOp::Kind;
+    GraphicsEngine engine({64U * 1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-decl-limit", 0U, 64U * 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    ClassControlObserver controls;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassControl = [&](const GraphicsClassControlResult& result) { controls.add(result); };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    // Fill the 256-shape declaration bound with the invitation classes.
+    std::vector<GraphicsBackingClass> classes;
+    classes.reserve(kMaxBackingClasses);
+    for (std::size_t i = 0; i < kMaxBackingClasses; ++i)
+        classes.push_back({256U + i * 64U, 64U, 1U});
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, classes, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.acc.session;
+
+    // An inactive fence record for an undeclared shape, then a positive target for it: the
+    // declaration limit refuses it as Partial, and the snapshot must remember the request
+    // exactly like the admitted==0 Partial path does.
+    const GraphicsClassControlOp deactivate{1024U * 1024U, 64U, Kind::Deactivate, 0U};
+    QVERIFY(session.submitClassControl({&deactivate, 1U}) != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 1U; }));
+    QCOMPARE(controls.copy().back().outcome, GraphicsClassControlOutcome::Deactivated);
+    const auto fenced = session.classSnapshot(1024U * 1024U, 64U);
+    QVERIFY(fenced);
+    QCOMPARE(fenced->requestedSlots, std::size_t{0U});
+
+    const GraphicsClassControlOp raise{1024U * 1024U, 64U, Kind::SetTarget, 3U};
+    QVERIFY(session.submitClassControl({&raise, 1U}) != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 2U; }));
+    const auto results = controls.copy();
+    const auto& result = results.back();
+    QCOMPARE(result.outcome, GraphicsClassControlOutcome::Partial);
+    QCOMPARE(result.reason, GraphicsClassControlReason::MetadataLimit);
+    QCOMPARE(result.appliedSlots, std::size_t{0U});
+    const auto snapshot = session.classSnapshot(1024U * 1024U, 64U);
+    QVERIFY(snapshot);
+    QCOMPARE(snapshot->requestedSlots, std::size_t{3U});
+    QCOMPARE(snapshot->appliedSlots, std::size_t{0U});
 }
 
 void GraphicsFramePlaneTests::deactivationAndCutoffRejectStaleDemand()

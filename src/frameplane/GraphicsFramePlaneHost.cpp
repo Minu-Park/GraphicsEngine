@@ -2158,10 +2158,14 @@ struct GraphicsFramePlaneHostSession::Impl
             std::lock_guard<std::mutex> lock(classControlMutex);
             const auto declared = std::find_if(declaredClasses.begin(), declaredClasses.end(),
                 [&](const auto& item) { return item.key == key; });
-            if (declared == declaredClasses.end() && declaredClasses.size() == kMaxBackingClasses)
-                return resolve(Outcome::Partial, Reason::MetadataLimit);
-            const std::size_t existing = declared == declaredClasses.end() ? 0U : declared->slotCount;
-            admitted = std::min(wanted, existing + (kMaxWriterSlots - declaredSlotTotal));
+            if (declared == declaredClasses.end() && declaredClasses.size() == kMaxBackingClasses) {
+                // Declaration limit: fall through to the admitted==0 Partial below so the
+                // request is remembered in the snapshot exactly like that path.
+                admitted = 0U;
+            } else {
+                const std::size_t existing = declared == declaredClasses.end() ? 0U : declared->slotCount;
+                admitted = std::min(wanted, existing + (kMaxWriterSlots - declaredSlotTotal));
+            }
         }
         if (!deactivate && admitted == 0U) {
             if (cls) rememberRequest(*cls);
