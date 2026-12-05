@@ -71,6 +71,31 @@ struct GraphicsClassDemandObservation
 };
 
 /**
+ * The exact class demand one `waitForCredit()` call based its outcome on.
+ *
+ * A wait sends at most one demand of its own, but it may instead coalesce onto a demand another thread already
+ * queued or sent, or find an already resolved no-growth result still current for its reservation. This reference
+ * names the sequence captured at that decision point inside the wait, under the class-state lock, so a concurrent
+ * demand for the same class, a later demand, or a token fence after the wait cannot change which sequence the
+ * wait relied on. `demandSequence` zero means the wait based its outcome on no demand (for example it returned
+ * Ready at entry, was cancelled first, or the class was refused). `demandOutcome` is present only when that
+ * sequence had already resolved when the wait returned; a still pending sequence reports no outcome. Joining this
+ * reference to the host observation with the same peer, epoch, exact class, sequence and outcome therefore proves
+ * the deciding owner recorded that decision for this wait, and proves nothing otherwise.
+ */
+struct GraphicsCreditWaitDemand final
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    std::size_t bytes = 0;
+    std::size_t alignment = 0;
+    std::uint64_t demandSequence = 0;
+    std::optional<ClassDemandOutcome> demandOutcome;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return demandSequence != 0U; }
+};
+
+/**
  * PROPOSAL (D3, not a decided value): the most transaction outbox records a session keeps. A record lives from the moment a
  * publication transaction is accepted until its message has been written to the channel. Evidence for this value is in the
  * S4a-3 report; the bound is a typed refusal (GraphicsPublishResult::OutboxFull), never a growing queue.
@@ -198,20 +223,28 @@ public:
      * Producer only: blocks until a credit is available for (bytes, alignment), refused, cancelled, closed, timed out, or
      * self-dependent. With no free credit it sends one class demand unless one is pending or a no-growth result still
      * applies to the current reservation; it never re-asks inside one wait.
+     *
+     * When @p waitedDemand is given it always receives the exact demand this wait based its outcome on (see
+     * GraphicsCreditWaitDemand): a zero sequence when the wait relied on no demand. The reference is captured inside
+     * the wait, so reading classDemandObservation() after the wait returns is never a substitute: another thread can
+     * queue or resolve a later demand for the same class in between, and a queued demand may not have been assigned
+     * a sequence yet. Passing no pointer keeps the wait exactly as before.
      */
     [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
         std::size_t bytes,
         std::size_t alignment,
         std::chrono::steady_clock::time_point deadline,
         const std::atomic<bool>* cancel = nullptr,
-        std::size_t provisionalHeld = 0);
+        std::size_t provisionalHeld = 0,
+        GraphicsCreditWaitDemand* waitedDemand = nullptr);
 
     /** Same wait using a token captured before the caller checked its run cancellation flag. */
     [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
         const GraphicsClassDemandToken& token,
         std::chrono::steady_clock::time_point deadline,
         const std::atomic<bool>* cancel = nullptr,
-        std::size_t provisionalHeld = 0);
+        std::size_t provisionalHeld = 0,
+        GraphicsCreditWaitDemand* waitedDemand = nullptr);
 
     /**
      * What the class of (bytes, alignment) can prove about future credits given @p provisionalHeld credits of that shape the

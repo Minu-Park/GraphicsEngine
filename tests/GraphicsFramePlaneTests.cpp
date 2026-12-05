@@ -725,6 +725,7 @@ private slots:
     void ungrantableClassIsRefusedPerClassAndOthersKeepWorking();
     void largeClassIsGrantedUnderBudgetWhenLargeMemoryIsEnabled();
     void waitForCreditAndTypedErrors();
+    void waitForCreditReportsReliedDemand();
     void frameSourceSingleCreditSuballocationAndOverflow();
     void installMappingFailureSetsMappingFailed();
     void loweringTheTargetReturnsIdleCreditsAndFreesTheirBacking();
@@ -5511,6 +5512,110 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
              GraphicsCreditWaitStatus::Closed);
     closer.join();
     QCOMPARE(session.frameSource().beginFrame(256U).error(), GraphicsFrameError::Disconnected);
+}
+
+void GraphicsFramePlaneTests::waitForCreditReportsReliedDemand()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-waited-demand", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    ResourceObserver observations;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onResourceObservation = [&](const GraphicsFrameResourceObservation& value) { observations.add(value); };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+
+    QString err;
+    auto inv = host.createProducerInvitation(100U, producer, {}, &err);
+    QVERIFY2(inv != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *inv, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+    const auto now = [] { return std::chrono::steady_clock::now(); };
+
+    // A wait cancelled before it queues anything, and a wait on an empty token, base their outcome on no demand.
+    {
+        GraphicsCreditWaitDemand waited;
+        std::atomic<bool> cancel{true};
+        QCOMPARE(session.waitForCredit(256U, 64U, now() + std::chrono::seconds(5), &cancel, 0U, &waited),
+            GraphicsCreditWaitStatus::Cancelled);
+        QCOMPARE(waited.demandSequence, std::uint64_t{0});
+        QVERIFY(!waited.demandOutcome);
+        const GraphicsClassDemandToken empty;
+        QCOMPARE(session.waitForCredit(empty, now() + std::chrono::seconds(5), nullptr, 0U, &waited),
+            GraphicsCreditWaitStatus::InvalidInput);
+        QCOMPARE(waited.demandSequence, std::uint64_t{0});
+    }
+
+    // Two concurrent waits for one class coalesce onto a single demand: each reports that very sequence, and it is
+    // the sequence the host observation carries for the same peer, epoch, exact class and outcome.
+    GraphicsCreditWaitDemand waitedA;
+    GraphicsCreditWaitDemand waitedB;
+    GraphicsCreditWaitStatus statusA = GraphicsCreditWaitStatus::Ready;
+    GraphicsCreditWaitStatus statusB = GraphicsCreditWaitStatus::Ready;
+    std::thread waiterA([&] {
+        statusA = session.waitForCredit(256U, 64U, now() + std::chrono::milliseconds(600), nullptr, 0U, &waitedA);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::thread waiterB([&] {
+        statusB = session.waitForCredit(256U, 64U, now() + std::chrono::milliseconds(600), nullptr, 0U, &waitedB);
+    });
+    waiterA.join();
+    waiterB.join();
+    QCOMPARE(statusA, GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(statusB, GraphicsCreditWaitStatus::Timeout);
+    QVERIFY(waitedA.demandSequence != 0U);
+    QCOMPARE(waitedB.demandSequence, waitedA.demandSequence);
+    QCOMPARE(waitedA.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+    QCOMPARE(waitedB.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+    QCOMPARE(waitedA.peerId, session.peerId());
+    QCOMPARE(waitedA.epoch, session.epoch());
+    QCOMPARE(waitedA.bytes, std::size_t{256});
+    QCOMPARE(waitedA.alignment, std::size_t{64});
+    const auto sequence = waitedA.demandSequence;
+    QVERIFY(waitUntil([&] { return observations.demand(sequence).has_value(); }));
+    const auto decision = observations.demand(sequence);
+    QVERIFY(decision);
+    QCOMPARE(decision->peerId, waitedA.peerId);
+    QCOMPARE(decision->epoch, waitedA.epoch);
+    QCOMPARE(decision->bytes, std::optional<std::size_t>{waitedA.bytes});
+    QCOMPARE(decision->alignment, std::optional<std::size_t>{waitedA.alignment});
+    QCOMPARE(decision->demandOutcome, waitedA.demandOutcome);
+
+    // A further wait finds that resolved no-growth result still current for its reservation: it sends no demand
+    // (no later host observation exists) and reports the sequence it actually relied on.
+    {
+        GraphicsCreditWaitDemand waited;
+        QCOMPARE(session.waitForCredit(256U, 64U, now() + std::chrono::milliseconds(150), nullptr, 0U, &waited),
+            GraphicsCreditWaitStatus::Timeout);
+        QCOMPARE(waited.demandSequence, sequence);
+        QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+        QVERIFY(!observations.demand(sequence + 1U).has_value());
+    }
+
+    // After a fence the next wait queues its own demand and reports that new sequence, matched by its observation.
+    QVERIFY(session.fenceClassDemand(256U, 64U).has_value());
+    {
+        GraphicsCreditWaitDemand waited;
+        QCOMPARE(session.waitForCredit(256U, 64U, now() + std::chrono::milliseconds(400), nullptr, 0U, &waited),
+            GraphicsCreditWaitStatus::Timeout);
+        QCOMPARE(waited.demandSequence, sequence + 1U);
+        QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+        QVERIFY(waitUntil([&] { return observations.demand(sequence + 1U).has_value(); }));
+    }
+
+    // A wait that finds a credit already available relies on no demand.
+    {
+        const GraphicsBackingClass cls{512U, 64U, 1U};
+        QVERIFY(prod.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U)));
+        QVERIFY(waitUntil([&] { return session.availableCreditsFor(512U, 64U) == 1U; }));
+        GraphicsCreditWaitDemand waited;
+        QCOMPARE(session.waitForCredit(512U, 64U, now() + std::chrono::seconds(5), nullptr, 0U, &waited),
+            GraphicsCreditWaitStatus::Ready);
+        QCOMPARE(waited.demandSequence, std::uint64_t{0});
+        QVERIFY(!waited.demandOutcome);
+    }
 }
 
 void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()

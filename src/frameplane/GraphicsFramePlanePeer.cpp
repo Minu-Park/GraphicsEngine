@@ -1203,27 +1203,65 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         const std::uint64_t generation,
         const std::chrono::steady_clock::time_point deadline,
         const std::atomic<bool>* const cancel,
-        const std::size_t provisionalHeld)
+        const std::size_t provisionalHeld,
+        GraphicsCreditWaitDemand* const waitedDemand)
     {
         const auto bytes = entry.bytes;
         const auto alignment = entry.alignment;
+        // The demand this wait relies on, captured only at this wait's own decision points under classStateMutex:
+        // coalescing onto a queued or pending demand, finding a current no-growth result, or queueing its own
+        // demand. A sequence another thread assigns later for the same class never replaces it once captured,
+        // except that a coalesced wait whose relied-on pending demand resolves no-growth under a changed
+        // reservation queues its own demand below and relies on that instead, mirroring the needsDemand rule.
+        GraphicsCreditWaitDemand relied{peerId, epoch, bytes, alignment, 0U, std::nullopt};
+        bool relying = false;
+        const auto refreshRelied = [&] {
+            if (waitedDemand == nullptr) return;
+            std::lock_guard<std::mutex> lock(classStateMutex);
+            if ((entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending) != generation) return;
+            if (relied.demandSequence == 0U) {
+                if (!relying) return;
+                if (entry.pendingSequence != 0U && entry.pendingGeneration == generation) {
+                    relied.demandSequence = entry.pendingSequence;
+                    relied.demandOutcome = std::nullopt;
+                } else if (entry.pendingSequence == 0U && entry.queuedGeneration == 0U
+                    && entry.pendingGeneration == generation && entry.lastResolvedSequence != 0U) {
+                    // The queued demand was already assigned and resolved between two refreshes. Assignment
+                    // cleared queuedGeneration, so this resolved sequence is that demand, never an older one
+                    // (which would still have queuedGeneration == generation here).
+                    relied.demandSequence = entry.lastResolvedSequence;
+                    relied.demandOutcome = entry.lastOutcome;
+                }
+                return;
+            }
+            if (entry.pendingGeneration == generation
+                && entry.lastResolvedSequence == relied.demandSequence) {
+                relied.demandOutcome = entry.lastOutcome;
+            }
+        };
+        const auto finish = [&](const GraphicsCreditWaitStatus status) {
+            refreshRelied();
+            if (waitedDemand != nullptr) *waitedDemand = relied;
+            return status;
+        };
         bool requested = false;
         std::unique_lock<std::mutex> waitLock(creditWaitMutex);
         for (;;) {
             if (cancel != nullptr && cancel->load(std::memory_order_acquire)) {
-                return GraphicsCreditWaitStatus::Cancelled;
+                return finish(GraphicsCreditWaitStatus::Cancelled);
             }
             if (closed.load(std::memory_order_acquire)) {
-                return GraphicsCreditWaitStatus::Closed;
+                return finish(GraphicsCreditWaitStatus::Closed);
             }
             if ((entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending) != generation)
-                return GraphicsCreditWaitStatus::Cancelled;
+                return finish(GraphicsCreditWaitStatus::Cancelled);
+            refreshRelied();
             const GraphicsClassState st = classState(bytes, alignment);
             if (st == GraphicsClassState::Refused) {
-                return GraphicsCreditWaitStatus::Refused;
+                return finish(GraphicsCreditWaitStatus::Refused);
             }
             if (wallet->availableCreditsFor(bytes, alignment) > 0U) {
-                return GraphicsCreditWaitStatus::Ready;
+                return finish(GraphicsCreditWaitStatus::Ready);
             }
             if (!requested) {
                 const auto releases = wallet->probeClass(bytes, alignment).reservationReleases;
@@ -1233,6 +1271,19 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     needsDemand = entry.queuedGeneration != generation
                         && (entry.pendingSequence == 0U || entry.pendingGeneration != generation)
                         && !noGrowthCurrent(entry, releases);
+                    if (waitedDemand != nullptr && !needsDemand) {
+                        relying = true;
+                        if (entry.pendingSequence != 0U && entry.pendingGeneration == generation) {
+                            relied.demandSequence = entry.pendingSequence;
+                            relied.demandOutcome = std::nullopt;
+                        } else if (entry.queuedGeneration == generation) {
+                            relied.demandSequence = 0U;
+                            relied.demandOutcome = std::nullopt;
+                        } else {
+                            relied.demandSequence = entry.lastResolvedSequence;
+                            relied.demandOutcome = entry.lastOutcome;
+                        }
+                    }
                 }
                 if (needsDemand) {
                     // Queueing can race a fence. Drop the wait lock and validate the token under the sequence lock.
@@ -1241,20 +1292,27 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     GraphicsFramePlaneTestProbe::waitColdDemandGate();
 #endif
                     const auto status = queueDemand(entry, generation, &requested);
-                    if (status == GraphicsClassDemandStatus::Cancelled) return GraphicsCreditWaitStatus::Cancelled;
-                    if (status == GraphicsClassDemandStatus::Closed) return GraphicsCreditWaitStatus::Closed;
-                    if (status == GraphicsClassDemandStatus::Refused) return GraphicsCreditWaitStatus::Refused;
+                    if (status == GraphicsClassDemandStatus::Cancelled) return finish(GraphicsCreditWaitStatus::Cancelled);
+                    if (status == GraphicsClassDemandStatus::Closed) return finish(GraphicsCreditWaitStatus::Closed);
+                    if (status == GraphicsClassDemandStatus::Refused) return finish(GraphicsCreditWaitStatus::Refused);
+                    if (requested) {
+                        // This wait queued its own demand; it relies on that demand alone, whose sequence the
+                        // I/O thread has not assigned yet. The previous resolved sequence is not its decision.
+                        relying = true;
+                        relied.demandSequence = 0U;
+                        relied.demandOutcome = std::nullopt;
+                    }
                     waitLock.lock();
                     continue; // Recheck wallet and fence before sleeping after dropping the wait lock.
                 }
             }
             if (provisionalHeld != 0U
                 && creditProgress(bytes, alignment, provisionalHeld) == GraphicsCreditProgress::SelfDependent) {
-                return GraphicsCreditWaitStatus::SelfDependent;
+                return finish(GraphicsCreditWaitStatus::SelfDependent);
             }
             const auto now = std::chrono::steady_clock::now();
             if (now >= deadline) {
-                return GraphicsCreditWaitStatus::Timeout;
+                return finish(GraphicsCreditWaitStatus::Timeout);
             }
             auto sliceUntil = deadline;
             if (cancel != nullptr) {
@@ -2784,22 +2842,38 @@ GraphicsCreditWaitStatus GraphicsFramePlanePeerSession::waitForCredit(
     const std::size_t alignment,
     const std::chrono::steady_clock::time_point deadline,
     const std::atomic<bool>* const cancel,
-    const std::size_t provisionalHeld)
+    const std::size_t provisionalHeld,
+    GraphicsCreditWaitDemand* const waitedDemand)
 {
-    return waitForCredit(captureClassDemand(bytes, alignment), deadline, cancel, provisionalHeld);
+    return waitForCredit(captureClassDemand(bytes, alignment), deadline, cancel, provisionalHeld, waitedDemand);
 }
 
 GraphicsCreditWaitStatus GraphicsFramePlanePeerSession::waitForCredit(
     const GraphicsClassDemandToken& token,
     const std::chrono::steady_clock::time_point deadline,
     const std::atomic<bool>* const cancel,
-    const std::size_t provisionalHeld)
+    const std::size_t provisionalHeld,
+    GraphicsCreditWaitDemand* const waitedDemand)
 {
-    if (cancel && cancel->load(std::memory_order_acquire)) return GraphicsCreditWaitStatus::Cancelled;
-    if (isClosed()) return GraphicsCreditWaitStatus::Closed;
-    if (!token || !token.belongsTo(m_core)) return GraphicsCreditWaitStatus::InvalidInput;
+    const auto clearWaited = [&] {
+        if (waitedDemand != nullptr) {
+            *waitedDemand = {m_core->peerId, m_core->epoch, 0U, 0U, 0U, std::nullopt};
+        }
+    };
+    if (cancel && cancel->load(std::memory_order_acquire)) {
+        clearWaited();
+        return GraphicsCreditWaitStatus::Cancelled;
+    }
+    if (isClosed()) {
+        clearWaited();
+        return GraphicsCreditWaitStatus::Closed;
+    }
+    if (!token || !token.belongsTo(m_core)) {
+        clearWaited();
+        return GraphicsCreditWaitStatus::InvalidInput;
+    }
     return m_core->waitForCredit(*static_cast<Core::ClassDemandEntry*>(token.m_entry),
-        token.m_generation, deadline, cancel, provisionalHeld);
+        token.m_generation, deadline, cancel, provisionalHeld, waitedDemand);
 }
 
 void GraphicsFramePlanePeerSession::notifyCreditWaiters() noexcept

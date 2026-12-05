@@ -6,6 +6,7 @@
 - Frame-plane demand can grow an exact writer class when retained published backings occupy all its slots. Released backings are reusable within the existing target.
 - Bound GraphicsViewer settings expose an explicit frame-capacity Apply action and ordered, scoped resource readback.
 - Frame-plane resource observations carry exact demand/control identities and copied decision evidence. Deactivation fences include the last received demand sequence and preserve declaration capacity for unused shapes.
+- `GraphicsFramePlanePeerSession::waitForCredit()` can report the exact demand a wait based its outcome on (`GraphicsCreditWaitDemand` out-parameter: peer, epoch, exact class, sequence and outcome when resolved), including a demand the wait coalesced onto or a still-current no-growth result, and sequence zero when it relied on no demand. Consumers can join that reference to the host resource observation with the same identity to prove which decision a failed wait relied on, instead of reading the latest class state after the wait. No wire change; the warm-miss path is unchanged.
 
 - Frame-plane writer classes report ordered, per-class control completions and scoped allocation snapshots. Classes can deactivate and reactivate in one epoch, preserving live leases and fencing stale demands. Warm misses coalesce on the peer I/O thread with a per-class cadence.
 
