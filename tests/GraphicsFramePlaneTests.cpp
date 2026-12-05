@@ -735,6 +735,10 @@ private slots:
     void frameSourceSingleCreditSuballocationAndOverflow();
     void installMappingFailureIsPerClassProvisioningFailure();
     void installMappingFailureLeavesOtherClassesWorking();
+    void installFailureWaitReportsPlatformAllocation();
+    void installFailureNoGrowthUntilReservationSerialChanges();
+    void installFailureRetireClearsRecordForReuse();
+    void installFailureFenceClearsUntilNewFailure();
     void loweringTheTargetReturnsIdleCreditsAndFreesTheirBacking();
     void inUseCreditAtLoweringIsRetiredAfterItsLastReleaseAndNeverRegranted();
     void producerKeepsTheTargetCreditsInSteadyStateAfterLowering();
@@ -6201,6 +6205,393 @@ void GraphicsFramePlaneTests::installMappingFailureLeavesOtherClassesWorking()
     QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
     QVERIFY(publishWhenCredited(session, 0x5CU, 512U));
     QVERIFY(waitUntil([&] { return observer.frameCount() == 2U; }));
+}
+
+void GraphicsFramePlaneTests::installFailureWaitReportsPlatformAllocation()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    // The host resolved the demand as GrantScheduled, but the install for that class then failed
+    // to map on this peer. A wait that relies on the resolved demand must report the effective
+    // outcome PlatformAllocation (not the host's GrantScheduled) for that very sequence: downstream
+    // consumers turn this outcome into resource incidents.
+    RawHostPeer raw;
+    QVERIFY(raw.connect());
+    auto& session = *raw.peer.session;
+    QString error;
+    auto region = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(region != nullptr, qPrintable(error));
+
+    const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
+        for (;;) {
+            Ipc::IpcChannel::Message message;
+            QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+            ClassDemandMessage demand;
+            if (!decodeClassDemand(message.payload, &demand)) continue;
+            QCOMPARE(demand.sequence, expectedSequence);
+            QCOMPARE(demand.bytes, std::uint64_t{512U});
+            QCOMPARE(demand.alignment, std::uint64_t{64U});
+            return;
+        }
+    };
+    const auto sendInstall = [&](const GraphicsAllocationId allocationId) {
+        InstallMessage install;
+        install.allocationId = allocationId;
+        install.access = GraphicsBackingAccess::Writable;
+        install.mappedBytes = 4096U;
+        install.payloadOffset = 64U;
+        install.payloadCapacity = 512U;
+        install.alignment = 64U;
+        const Ipc::RegionDescriptor descriptor = region->exportWritableDescriptor(&error);
+        QVERIFY(descriptor.valid());
+        QVERIFY2(raw.channel->sendWithDescriptor(encodeInstall(install), descriptor, &error), qPrintable(error));
+    };
+    const auto failInstall = [&](const GraphicsAllocationId allocationId, const std::uint64_t expectedFailures) {
+        const graphics_backend_testing::ScopedMapBackingFailure failFirst512(512U, 1U);
+        sendInstall(allocationId);
+        QVERIFY(waitUntil([&] { return session.stats().installFailures == expectedFailures; }));
+    };
+
+    QVERIFY(session.demandClass(512U, 64U));
+    receiveDemand(1U);
+    QVERIFY(raw.channel->send(encodeClassDemandResult({512U, 64U, 1U, ClassDemandOutcome::GrantScheduled}), &error));
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->resolvedSequence == 1U && observation->pendingSequence == 0U;
+    }));
+
+    failInstall(10U, 1U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 1U
+            && observation->provisioningEvidence.has_value()
+            && observation->resolvedOutcome
+                == std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation};
+    }));
+    QVERIFY(!session.isClosed());
+
+    // No credit ever arrives, yet the wait based its outcome on sequence 1: it must carry the
+    // provisioning failure as that demand's effective outcome.
+    GraphicsCreditWaitDemand waited;
+    QCOMPARE(session.waitForCredit(512U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(400),
+                 nullptr, 0U, &waited),
+        GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(waited.demandSequence, std::uint64_t{1U});
+    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation});
+    QCOMPARE(waited.peerId, session.peerId());
+    QCOMPARE(waited.epoch, session.epoch());
+    QCOMPARE(waited.bytes, std::size_t{512U});
+    QCOMPARE(waited.alignment, std::size_t{64U});
+    QVERIFY(!session.isClosed());
+#endif
+}
+
+void GraphicsFramePlaneTests::installFailureNoGrowthUntilReservationSerialChanges()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    // A current provisioning failure counts as a no-growth outcome even when the host answered
+    // GrantScheduled: while the admission generation and reservation serial are unchanged it
+    // suppresses a new demand and makes a wait holding every credit SelfDependent. Submitting a
+    // reserved credit of the class changes the serial, so the next wait demands again.
+    RawHostPeer raw;
+    QVERIFY(raw.connect());
+    auto& session = *raw.peer.session;
+    QString error;
+    auto region = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(region != nullptr, qPrintable(error));
+
+    const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
+        for (;;) {
+            Ipc::IpcChannel::Message message;
+            QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+            ClassDemandMessage demand;
+            if (!decodeClassDemand(message.payload, &demand)) continue;
+            QCOMPARE(demand.sequence, expectedSequence);
+            QCOMPARE(demand.bytes, std::uint64_t{512U});
+            QCOMPARE(demand.alignment, std::uint64_t{64U});
+            return;
+        }
+    };
+    const auto sendInstall = [&](const GraphicsAllocationId allocationId) {
+        InstallMessage install;
+        install.allocationId = allocationId;
+        install.access = GraphicsBackingAccess::Writable;
+        install.mappedBytes = 4096U;
+        install.payloadOffset = 64U;
+        install.payloadCapacity = 512U;
+        install.alignment = 64U;
+        const Ipc::RegionDescriptor descriptor = region->exportWritableDescriptor(&error);
+        QVERIFY(descriptor.valid());
+        QVERIFY2(raw.channel->sendWithDescriptor(encodeInstall(install), descriptor, &error), qPrintable(error));
+    };
+    const auto sendGrant = [&](const GraphicsAllocationId allocationId, const GraphicsLeaseId leaseId,
+                               const std::uint32_t generation) {
+        GrantMessage grant;
+        grant.allocationId = allocationId;
+        grant.leaseId = leaseId;
+        grant.generation = generation;
+        grant.classBytes = 512U;
+        grant.alignment = 64U;
+        grant.mappedBytes = 4096U;
+        grant.payloadOffset = 64U;
+        QVERIFY2(raw.channel->send(encodeGrant(grant), &error), qPrintable(error));
+    };
+
+    QVERIFY(raw.channel->send(encodeClassUpdate({{{512U, 64U, 2U}}}), &error));
+    QVERIFY(waitUntil([&] { return session.classState(512U, 64U) == GraphicsClassState::Cold; }));
+    sendInstall(11U);
+    sendInstall(12U);
+    sendGrant(11U, 601U, 1U);
+    sendGrant(12U, 602U, 2U);
+    QVERIFY(waitUntil([&] { return session.availableCreditsFor(512U, 64U) == 2U; }));
+
+    QVERIFY(session.demandClass(512U, 64U));
+    receiveDemand(1U);
+    QVERIFY(raw.channel->send(encodeClassDemandResult({512U, 64U, 1U, ClassDemandOutcome::GrantScheduled}), &error));
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->resolvedSequence == 1U && observation->pendingSequence == 0U;
+    }));
+
+    {
+        const graphics_backend_testing::ScopedMapBackingFailure failFirst512(512U, 1U);
+        sendInstall(10U);
+        QVERIFY(waitUntil([&] { return session.stats().installFailures == 1U; }));
+    }
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 1U;
+    }));
+
+    // Hold every credit of the class as this invocation's own unsubmitted outputs.
+    GraphicsFrame heldA = makeFilledImageFrame(*session.context(), 0x61U, 512U);
+    GraphicsFrame heldB = makeFilledImageFrame(*session.context(), 0x62U, 512U);
+    QVERIFY(heldA.isValid());
+    QVERIFY(heldB.isValid());
+    QCOMPARE(session.availableCreditsFor(512U, 64U), std::size_t{0U});
+
+    // Still the same generation and reservation serial: the provisioning failure is the current
+    // no-growth result, so a wait holding all credits cannot end before this invocation finishes.
+    QCOMPARE(session.creditProgress(512U, 64U, 2U), GraphicsCreditProgress::SelfDependent);
+    GraphicsCreditWaitDemand waited;
+    QCOMPARE(session.waitForCredit(512U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500),
+                 nullptr, 2U, &waited),
+        GraphicsCreditWaitStatus::SelfDependent);
+    QCOMPARE(waited.demandSequence, std::uint64_t{1U});
+    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation});
+
+    // Submitting both reserved credits changes the reservation serial: the failure no longer
+    // describes the current reservation, so the next wait queues and relies on a fresh demand.
+    QCOMPARE(session.publish(heldA), GraphicsPublishResult::Sent);
+    QCOMPARE(session.publish(heldB), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return session.stats().frames == 2U; }));
+
+    GraphicsCreditWaitDemand waitedAfterSerial;
+    GraphicsCreditWaitStatus statusAfterSerial = GraphicsCreditWaitStatus::Ready;
+    std::thread waiter([&] {
+        statusAfterSerial = session.waitForCredit(512U, 64U,
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(1200), nullptr, 0U, &waitedAfterSerial);
+    });
+    receiveDemand(2U);
+    QVERIFY(raw.channel->send(encodeClassDemandResult({512U, 64U, 2U, ClassDemandOutcome::Capacity}), &error));
+    waiter.join();
+    QCOMPARE(statusAfterSerial, GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(waitedAfterSerial.demandSequence, std::uint64_t{2U});
+    QCOMPARE(waitedAfterSerial.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+    QVERIFY(!session.isClosed());
+#endif
+}
+
+void GraphicsFramePlaneTests::installFailureRetireClearsRecordForReuse()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    // Retire clears a failed backing's record: its class accounting drops, the same allocation id
+    // can be installed again, and a Retire after that second install is the last valid one (the
+    // next names nothing installed and ends the session as UnknownBacking).
+    RawHostPeer raw;
+    QVERIFY(raw.connect());
+    auto& session = *raw.peer.session;
+    QString error;
+    auto region = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(region != nullptr, qPrintable(error));
+
+    const auto sendInstall = [&](const GraphicsAllocationId allocationId) {
+        InstallMessage install;
+        install.allocationId = allocationId;
+        install.access = GraphicsBackingAccess::Writable;
+        install.mappedBytes = 4096U;
+        install.payloadOffset = 64U;
+        install.payloadCapacity = 512U;
+        install.alignment = 64U;
+        const Ipc::RegionDescriptor descriptor = region->exportWritableDescriptor(&error);
+        QVERIFY(descriptor.valid());
+        QVERIFY2(raw.channel->sendWithDescriptor(encodeInstall(install), descriptor, &error), qPrintable(error));
+    };
+    const auto sendRetire = [&](const GraphicsAllocationId allocationId) {
+        RetireMessage retire;
+        retire.allocationId = allocationId;
+        retire.access = GraphicsBackingAccess::Writable;
+        QVERIFY2(raw.channel->send(encodeRetire(retire), &error), qPrintable(error));
+    };
+
+    {
+        const graphics_backend_testing::ScopedMapBackingFailure failFirst512(512U, 1U);
+        sendInstall(10U);
+        QVERIFY(waitUntil([&] { return session.stats().installFailures == 1U; }));
+    }
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 1U
+            && observation->provisioningEvidence.has_value();
+    }));
+    QCOMPARE(session.stats().mappedBackings, std::size_t{0U});
+    QVERIFY(!session.isClosed());
+
+    sendRetire(10U);
+    QVERIFY(waitUntil([&] { return session.stats().retires == 1U; }));
+    {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        QVERIFY(observation.has_value());
+        QCOMPARE(observation->provisioningFailedBackings, std::size_t{0U});
+        QVERIFY(!observation->provisioningEvidence.has_value());
+    }
+    QVERIFY(!session.isClosed());
+
+    // The record is gone, so the same id installs cleanly now that the probe scope has ended.
+    sendInstall(10U);
+    QVERIFY(waitUntil([&] {
+        return session.stats().mappedBackings == 1U && session.stats().installs == 1U;
+    }));
+    QCOMPARE(session.stats().installFailures, std::uint64_t{1U});
+    QVERIFY(!session.isClosed());
+
+    sendRetire(10U);
+    QVERIFY(waitUntil([&] {
+        return session.stats().retires == 2U && session.stats().mappedBackings == 0U;
+    }));
+    QVERIFY(!session.isClosed());
+
+    // Nothing of this id remains installed or failed: this Retire is an UnknownBacking failure.
+    sendRetire(10U);
+    QVERIFY(waitUntil([&] { return session.isClosed(); }));
+    QVERIFY(waitUntil([&] {
+        std::lock_guard<std::mutex> lock(raw.mutex);
+        return raw.ended.has_value();
+    }));
+    {
+        std::lock_guard<std::mutex> lock(raw.mutex);
+        QCOMPARE(raw.ended->reason, GraphicsSessionEndReason::ProtocolError);
+        QCOMPARE(raw.ended->protocolError, GraphicsProtocolError::UnknownBacking);
+    }
+#endif
+}
+
+void GraphicsFramePlaneTests::installFailureFenceClearsUntilNewFailure()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    // Fencing starts a new admission generation with no provisioning-failure claim: the class
+    // reports the host's last outcome again and demands afresh, until a new failed install
+    // re-records the failure under the new generation (the old failed backings stay counted).
+    RawHostPeer raw;
+    QVERIFY(raw.connect());
+    auto& session = *raw.peer.session;
+    QString error;
+    auto region = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(region != nullptr, qPrintable(error));
+
+    const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
+        for (;;) {
+            Ipc::IpcChannel::Message message;
+            QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+            ClassDemandMessage demand;
+            if (!decodeClassDemand(message.payload, &demand)) continue;
+            QCOMPARE(demand.sequence, expectedSequence);
+            QCOMPARE(demand.bytes, std::uint64_t{512U});
+            QCOMPARE(demand.alignment, std::uint64_t{64U});
+            return;
+        }
+    };
+    const auto sendInstall = [&](const GraphicsAllocationId allocationId) {
+        InstallMessage install;
+        install.allocationId = allocationId;
+        install.access = GraphicsBackingAccess::Writable;
+        install.mappedBytes = 4096U;
+        install.payloadOffset = 64U;
+        install.payloadCapacity = 512U;
+        install.alignment = 64U;
+        const Ipc::RegionDescriptor descriptor = region->exportWritableDescriptor(&error);
+        QVERIFY(descriptor.valid());
+        QVERIFY2(raw.channel->sendWithDescriptor(encodeInstall(install), descriptor, &error), qPrintable(error));
+    };
+    const auto failInstall = [&](const GraphicsAllocationId allocationId, const std::uint64_t expectedFailures) {
+        const graphics_backend_testing::ScopedMapBackingFailure failFirst512(512U, 1U);
+        sendInstall(allocationId);
+        QVERIFY(waitUntil([&] { return session.stats().installFailures == expectedFailures; }));
+    };
+
+    QVERIFY(session.demandClass(512U, 64U));
+    receiveDemand(1U);
+    QVERIFY(raw.channel->send(encodeClassDemandResult({512U, 64U, 1U, ClassDemandOutcome::GrantScheduled}), &error));
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->resolvedSequence == 1U && observation->pendingSequence == 0U;
+    }));
+
+    failInstall(10U, 1U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 1U
+            && observation->provisioningEvidence.has_value()
+            && observation->resolvedOutcome
+                == std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation};
+    }));
+
+    // The fence a consumer installs before Deactivate/reactivation clears the claim at once.
+    QVERIFY(session.fenceClassDemand(512U, 64U).has_value());
+    {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        QVERIFY(observation.has_value());
+        QCOMPARE(observation->resolvedSequence, std::uint64_t{1U});
+        QCOMPARE(observation->resolvedOutcome,
+            std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled});
+        QCOMPARE(observation->provisioningFailedBackings, std::size_t{0U});
+        QVERIFY(!observation->provisioningEvidence.has_value());
+    }
+
+    // The new generation demands afresh instead of relying on the fenced run's resolved demand.
+    GraphicsCreditWaitDemand waited;
+    GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Ready;
+    std::thread waiter([&] {
+        status = session.waitForCredit(512U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(1200),
+            nullptr, 0U, &waited);
+    });
+    receiveDemand(2U);
+    QVERIFY(raw.channel->send(encodeClassDemandResult({512U, 64U, 2U, ClassDemandOutcome::Capacity}), &error));
+    waiter.join();
+    QCOMPARE(status, GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(waited.demandSequence, std::uint64_t{2U});
+    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+
+    // A new failure under the new generation re-records the claim; the fenced backing stays counted.
+    failInstall(11U, 2U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 2U
+            && observation->provisioningEvidence.has_value()
+            && observation->provisioningEvidence->component == GraphicsResourceComponent::Peer
+            && observation->provisioningEvidence->cause == GraphicsResourceCause::PlatformAllocation
+            && observation->resolvedOutcome
+                == std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation};
+    }));
+    QVERIFY(!session.isClosed());
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------------------------
