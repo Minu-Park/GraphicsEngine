@@ -731,6 +731,7 @@ private slots:
     void waitForCreditReportsReliedDemand();
     void waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket();
     void waitForCreditRefusedReportsNoDemand();
+    void waitForCreditReportsResolvedDemandWhileLaterDemandPending();
     void frameSourceSingleCreditSuballocationAndOverflow();
     void installMappingFailureIsPerClassProvisioningFailure();
     void installMappingFailureLeavesOtherClassesWorking();
@@ -5877,6 +5878,74 @@ void GraphicsFramePlaneTests::waitForCreditRefusedReportsNoDemand()
     QCOMPARE(status, GraphicsCreditWaitStatus::Refused);
     QCOMPARE(waited.demandSequence, std::uint64_t{0});
     QVERIFY(!waited.demandOutcome);
+#endif
+}
+
+void GraphicsFramePlaneTests::waitForCreditReportsResolvedDemandWhileLaterDemandPending()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    // Mutation-audit staging for refreshRelied's pending branch: waiter A relies on its own
+    // demand (ticket T1). While A is frozen before its next refresh, seq1 resolves Capacity
+    // (lastResolvedTicket=T1) and a later demand B is assigned seq2 and stays pending
+    // (pendingTicket=T2). Releasing A must report its resolved seq1/Capacity; the pending
+    // branch must not adopt seq2 (which a `pendingTicket != reliedTicket` mutant would).
+    RawHostPeer raw;
+    QVERIFY(raw.connect());
+    auto& session = *raw.peer.session;
+    const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
+        QString error;
+        Ipc::IpcChannel::Message message;
+        QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        ClassDemandMessage demand;
+        QVERIFY(decodeClassDemand(message.payload, &demand));
+        QCOMPARE(demand.sequence, expectedSequence);
+        QCOMPARE(demand.bytes, std::uint64_t{256U});
+        QCOMPARE(demand.alignment, std::uint64_t{64U});
+    };
+    const auto sendCapacityResult = [&](const std::uint64_t sequence) {
+        QString error;
+        const ClassDemandResultMessage result{256U, 64U, sequence, ClassDemandOutcome::Capacity};
+        QVERIFY2(raw.channel->send(encodeClassDemandResult(result), &error), qPrintable(error));
+    };
+
+    GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
+    GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(1);
+    const auto releaseGate = qScopeGuard([] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
+    });
+    GraphicsCreditWaitDemand waited;
+    GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Ready;
+    std::thread waiter([&] {
+        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500),
+            nullptr, 0U, &waited);
+    });
+
+    // A queues seq1 and freezes at its second loop-top refresh; resolve seq1 as Capacity.
+    QVERIFY(waitUntil([] { return GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load(); }));
+    receiveDemand(1U);
+    sendCapacityResult(1U);
+    QVERIFY(waitUntil([&] {
+        const auto state = session.classDemandObservation(256U, 64U);
+        return state && state->resolvedSequence == 1U && state->pendingSequence == 0U;
+    }));
+
+    // B's demand becomes seq2 and stays pending: its result is held back (never sent).
+    QVERIFY(session.demandClass(256U, 64U));
+    receiveDemand(2U);
+    QVERIFY(waitUntil([&] {
+        const auto state = session.classDemandObservation(256U, 64U);
+        return state && state->pendingSequence == 2U;
+    }));
+
+    // Release A: it times out (no credit ever arrives) and must report seq1/Capacity.
+    GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+    waiter.join();
+    QCOMPARE(status, GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(waited.demandSequence, std::uint64_t{1U});
+    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
 #endif
 }
 
