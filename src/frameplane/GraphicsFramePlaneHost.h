@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace GraphicsFramePlane {
@@ -166,6 +167,80 @@ struct GraphicsMaterializedBacking
     std::size_t copiedBytes = 0;
 };
 
+/** An operation on one exact backing class, serialized with demand and grant processing. */
+struct GraphicsClassControlOp
+{
+    enum class Kind : std::uint8_t { SetTarget, Raise, Deactivate };
+    std::size_t bytes = 0;
+    std::size_t alignment = 0;
+    Kind kind = Kind::SetTarget;
+    /** Positive baseline for SetTarget/Raise, zero for Deactivate. */
+    std::size_t slotCount = 0;
+    /** Inclusive Peer admission fence. Reactivation requires a cutoff at least as recent as deactivation. */
+    std::uint64_t demandCutoff = 0;
+};
+
+/** Terminal I/O-side disposition of one control operation. */
+enum class GraphicsClassControlOutcome : std::uint8_t
+{
+    Applied,
+    Partial,
+    Unsupported,
+    TransientFailure,
+    Invalid,
+    Stale,
+    Closed,
+    Deactivated
+};
+
+/** Machine-readable detail for a control outcome. */
+enum class GraphicsClassControlReason : std::uint8_t
+{
+    None,
+    MetadataLimit,
+    StructuralLimit,
+    BrokerFailure,
+    InvalidOperation,
+    Refused,
+    Inactive,
+    EpochClosed
+};
+
+/** One operation's result, delivered in submission and batch order. */
+struct GraphicsClassControlResult
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    std::size_t bytes = 0;
+    std::size_t alignment = 0;
+    std::uint64_t controlRevision = 0;
+    std::size_t requestedSlots = 0;
+    std::size_t previousAppliedSlots = 0;
+    std::size_t appliedSlots = 0;
+    GraphicsClassControlOutcome outcome = GraphicsClassControlOutcome::Closed;
+    GraphicsClassControlReason reason = GraphicsClassControlReason::EpochClosed;
+};
+
+/** Copied observation of one exact writer class. Counts include live retained and quarantined backings. */
+struct GraphicsClassControlSnapshot
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    std::size_t bytes = 0;
+    std::size_t alignment = 0;
+    std::size_t requestedSlots = 0;
+    std::size_t appliedSlots = 0;
+    std::size_t effectiveSlots = 0;
+    bool active = false;
+    std::size_t allocatedBackings = 0;
+    /** Remote wallet readiness is unavailable to the host. */
+    std::optional<std::size_t> availableBackings;
+    std::uint64_t controlRevision = 0;
+    std::uint64_t observationRevision = 0;
+    std::optional<std::size_t> globalMemoryBudgetBytes;
+    std::optional<std::size_t> globalManagedBytes;
+};
+
 /** Consumer callbacks; all run on the reporting session's I/O thread. */
 struct GraphicsFramePlaneHostCallbacks
 {
@@ -179,6 +254,8 @@ struct GraphicsFramePlaneHostCallbacks
     /** A producer demanded backing capacity for (bytes, alignment); coalesced to at most one in-flight per shape. */
     std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment)> onClassDemand;
     std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
+    /** Reports the terminal result of each accepted control op after I/O-side application. */
+    std::function<void(const GraphicsClassControlResult& result)> onClassControl;
 };
 
 /** One accepted peer. The host keeps it registered until the session has ended and a later accept() or shutdown(). */
@@ -201,26 +278,20 @@ public:
     [[nodiscard]] bool isEpochDead() const noexcept;
 
     /**
-     * Adds new classes or raises slotCount on existing classes for a live producer session. Never shrinks
-     * existing slot counts (use setClassTargets() for that). Notifies the peer via ClassUpdate and runs grant top-up
-     * for new/grown capacity. Per-epoch metadata bounds apply per class: a raise is clamped so the slot high-water of
-     * all classes stays within kMaxWriterSlots, and a new shape beyond kMaxBackingClasses (or with no slot left) is
-     * refused without a ClassRefused latch; the other classes are unaffected and the call returns false only when no
-     * class remains. setClassTargets() applies the same bounds.
+     * Queues a batch on the producer I/O thread and returns its nonzero session-local revision.
+     * Zero means the batch was not accepted. Each accepted operation completes via onClassControl,
+     * including pending operations when the session closes. A positive SetTarget can reactivate a class.
      */
+    [[nodiscard]] std::uint64_t submitClassControl(Span<const GraphicsClassControlOp> ops);
+
+    /** Copies the latest control and allocation observation for an exact class, or returns empty if undeclared. */
+    [[nodiscard]] std::optional<GraphicsClassControlSnapshot> classSnapshot(
+        std::size_t bytes, std::size_t alignment) const;
+
+    /** Queues a growth-only batch. True means accepted for processing. Use submitClassControl for outcomes. */
     [[nodiscard]] bool prepareClasses(Span<const GraphicsBackingClass> classes);
 
-    /**
-     * Sets the slotCount of each class exactly for a live producer session: new classes are added, a higher slotCount
-     * grows like prepareClasses(), and a lower one (at least 1; dropping a class is not supported) shrinks the class to
-     * that target. Credits the producer holds idle above the target are returned through Reclaim and their backing is
-     * freed; a credit in use is retired when its last lease releases instead of being re-granted, and a live allocation
-     * or a credit being written is never revoked. All retirement runs on the session's I/O thread, never on a
-     * frame-release thread. Raising the target later regrows through the normal path, also while retirements are
-     * pending. The peer keeps its larger wallet capacity; it simply receives no grants above the target. Calls for one
-     * session must be serialized by the consumer, as the last call wins. Slots a class demand grew above the baseline
-     * within the last idle window are kept until that window passes; see GraphicsFramePlaneStats::retiredCredits.
-     */
+    /** Queues a positive baseline batch. True means accepted for processing. Use submitClassControl for outcomes. */
     [[nodiscard]] bool setClassTargets(Span<const GraphicsBackingClass> classes);
 
     /**

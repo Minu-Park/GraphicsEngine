@@ -35,6 +35,8 @@ class GraphicsSharedBroker;
 class GraphicsSharedAllocationPool;
 enum class GraphicsClassFeasibility : std::uint8_t;
 
+struct GraphicsEngineStats;
+
 namespace graphics_backend_detail {
 
 class ManagedArena;
@@ -155,6 +157,9 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         const std::shared_ptr<ManagedArena>& arena,
         std::uint64_t producerId,
         std::ptrdiff_t delta) noexcept;
+
+    /** Copies the arena's current accounting under its stats lock. */
+    [[nodiscard]] static GraphicsEngineStats globalStats(const std::shared_ptr<ManagedArena>& arena);
 
     [[nodiscard]] static GraphicsClassFeasibility producerClassFeasibility(
         const std::shared_ptr<ManagedArena>& arena,

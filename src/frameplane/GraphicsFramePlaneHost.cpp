@@ -704,6 +704,8 @@ struct GraphicsFramePlaneHostSession::Impl
                     return a.bytes != b.bytes ? a.bytes < b.bytes : a.alignment < b.alignment;
                 });
             classStates.reserve(sortedClasses.size());
+            declaredClasses.reserve(sortedClasses.size());
+            classSnapshots.reserve(sortedClasses.size());
             for (const GraphicsBackingClass& sortedCls : sortedClasses) {
                 declaredClasses.push_back(DeclaredClass{ShapeKey{sortedCls.bytes, sortedCls.alignment}, sortedCls.slotCount});
                 declaredSlotTotal += sortedCls.slotCount;
@@ -712,6 +714,8 @@ struct GraphicsFramePlaneHostSession::Impl
                 cls->alignment = sortedCls.alignment;
                 cls->requested = sortedCls.slotCount;
                 cls->target = sortedCls.slotCount;
+                cls->requestedAggregate = sortedCls.slotCount;
+                updateClassSnapshot(*cls);
                 cls->reclaimLink.bind(&outbox, cls.get(), OutboundKind::HostReclaim);
                 classStates.push_back(std::move(cls));
             }
@@ -842,6 +846,10 @@ struct GraphicsFramePlaneHostSession::Impl
         // Consumer baseline, independent of the effective grant target.
         std::size_t requested = 0;
         std::size_t target = 0;
+        std::size_t requestedAggregate = 0;
+        std::uint64_t controlRevision = 0;
+        std::uint64_t demandCutoff = 0;
+        bool active = true;
         // Slots demand growth added above the baseline (never more than target - requested). Only these wait out the
         // idle window; a consumer lowering its baseline drops the rest of the excess at once.
         std::size_t grown = 0;
@@ -860,11 +868,10 @@ struct GraphicsFramePlaneHostSession::Impl
         std::uint64_t reclaimCount = 0;
     };
 
-    /** One queued class request: exact sets the target (raise or lower), otherwise it only raises. */
     struct ClassOp final
     {
-        GraphicsBackingClass cls;
-        bool exact = false;
+        GraphicsClassControlOp op;
+        std::uint64_t revision = 0;
     };
 
     struct GrantRecord final
@@ -923,6 +930,11 @@ struct GraphicsFramePlaneHostSession::Impl
 
     std::mutex classControlMutex;
     std::vector<ClassOp> pendingClassOps;
+    std::uint64_t nextControlRevision = 1; // classControlMutex
+
+    mutable std::mutex classSnapshotMutex;
+    std::vector<GraphicsClassControlSnapshot> classSnapshots;
+    mutable std::uint64_t observationRevision = 0; // classSnapshotMutex
     std::vector<ShapeKey> refusedShapes;
     /**
      * Writer-slot high-water this epoch has admitted per shape (invitation classes, consumer prepareClasses /
@@ -1305,7 +1317,7 @@ struct GraphicsFramePlaneHostSession::Impl
                     }
                     if (pressureRecoveryPending.exchange(false, std::memory_order_acq_rel)) {
                         for (const auto& cls : classStates) {
-                            cls->warmUpPending = true;
+                            cls->warmUpPending = cls->active;
                         }
                     }
                     for (const auto& cls : classStates) {
@@ -1569,7 +1581,7 @@ struct GraphicsFramePlaneHostSession::Impl
         const std::size_t bytes, const std::size_t alignment) const noexcept
     {
         for (const auto& cls : classStates) {
-            if (cls->bytes >= bytes && cls->alignment >= alignment) {
+            if (cls->active && cls->bytes >= bytes && cls->alignment >= alignment) {
                 return cls.get();
             }
         }
@@ -1797,7 +1809,7 @@ struct GraphicsFramePlaneHostSession::Impl
             return protocolFail(GraphicsProtocolError::OutboundStateViolation,
                 QStringLiteral("Outbound link state violation on shrink reclaim."));
         }
-        return true;
+        return status == Outbox::CommitStatus::Committed;
     }
 
     /**
@@ -1831,117 +1843,84 @@ struct GraphicsFramePlaneHostSession::Impl
         }
     }
 
-    [[nodiscard]] bool prepareClasses(const Span<const GraphicsBackingClass> incoming, const bool exact)
+    [[nodiscard]] std::uint64_t submitClassControl(const Span<const GraphicsClassControlOp> ops)
     {
-        if (!canWrite || incoming.empty() || ended.load(std::memory_order_acquire)) {
-            return false;
-        }
-        std::vector<GraphicsBackingClass> merged;
-        merged.reserve(incoming.size());
-        for (const GraphicsBackingClass& cls : incoming) {
-            if (cls.bytes == 0U || cls.alignment == 0U
-                || (cls.alignment & (cls.alignment - 1U)) != 0U || cls.slotCount == 0U) {
-                return false;
-            }
-            bool found = false;
-            for (GraphicsBackingClass& existing : merged) {
-                if (existing.bytes == cls.bytes && existing.alignment == cls.alignment) {
-                    if (cls.slotCount > existing.slotCount) {
-                        existing.slotCount = cls.slotCount;
-                    }
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                merged.push_back(cls);
-            }
-        }
+        if (!canWrite || ops.empty()) return 0U;
+        std::uint64_t revision = 0U;
         {
-            std::lock_guard<std::mutex> clsLock(classControlMutex);
-            if (ended.load(std::memory_order_acquire)) return false;
-            for (const GraphicsBackingClass& cls : merged) {
-                const ShapeKey key{cls.bytes, cls.alignment};
-                if (std::find(refusedShapes.begin(), refusedShapes.end(), key) != refusedShapes.end()) {
-                    return false;
-                }
+            std::lock_guard<std::mutex> lock(classControlMutex);
+            if (ended.load(std::memory_order_acquire) || localClose.load(std::memory_order_acquire)
+                || nextControlRevision == 0U || ops.size() > pendingClassOps.max_size() - pendingClassOps.size()) {
+                return 0U;
             }
-        }
-        // A class that can never be backed is refused up front, per class; the others are still prepared.
-        bool anyRefused = false;
-        for (auto it = merged.begin(); it != merged.end();) {
-            const auto feasibility = shared->broker.classFeasibility(peerId, epoch, it->bytes, it->alignment);
-            if (feasibility == GraphicsClassFeasibility::Disconnected) return false;
-            if (feasibility == GraphicsClassFeasibility::Supported) {
-                ++it;
-                continue;
+            try {
+                pendingClassOps.reserve(pendingClassOps.size() + ops.size());
+            } catch (const std::bad_alloc&) {
+                return 0U;
             }
-            (void)refuseClass(it->bytes, it->alignment,
-                QStringLiteral("The class exceeds the producer cap or the platform mapping bound."));
-            anyRefused = true;
-            it = merged.erase(it);
+            revision = nextControlRevision++;
+            for (const auto& op : ops) pendingClassOps.push_back(ClassOp{op, revision});
+            classUpdatePending.store(true, std::memory_order_release);
         }
-        {
-            // Metadata bounds: clamp a raise to the aggregate writer-slot bound and refuse a shape past the class bound,
-            // per class and without a refusal latch, before the ClassUpdate tells the peer.
-            std::lock_guard<std::mutex> clsLock(classControlMutex);
-            for (auto it = merged.begin(); it != merged.end();) {
-                const std::size_t admitted = admitDeclaredSlotsLocked(ShapeKey{it->bytes, it->alignment}, it->slotCount);
-                if (admitted == 0U) {
-                    anyRefused = true;
-                    it = merged.erase(it);
-                    continue;
-                }
-                it->slotCount = admitted;
-                ++it;
-            }
-        }
-        if (merged.empty()) {
-            return false;
-        }
-        if (!shared->broker.prepareClasses(peerId, epoch, merged)) {
-            return false;
-        }
+        channel->wakeDuplex();
+        return revision;
+    }
 
-        ClassUpdateMessage wireMsg;
-        wireMsg.classes = merged;
-        QByteArray wireBytes = encodeClassUpdate(wireMsg);
-        if (wireBytes.isEmpty()) {
-            return false;
-        }
-
-        auto msg = std::make_unique<PendingControlMessage>();
-        msg->payload.assign(
-            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()),
-            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()) + wireBytes.size());
-        PendingControlMessage* const msgPtr = msg.get();
-
-        bool shouldWake = false;
-        bool committed = false;
-        {
-            std::lock_guard<std::mutex> clsLock(classControlMutex);
-            if (!ended.load(std::memory_order_acquire)) {
-                std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
-                auto inserted = pendingControlMessages.emplace(msgPtr, std::move(msg));
-                if (inserted.second) {
-                    inserted.first->second->link.bind(&outbox, msgPtr, OutboundKind::HostClassUpdate);
-                    std::lock_guard<std::mutex> outLock(outbox.mutex());
-                    OutboundBatch batch;
-                    batch.push(inserted.first->second->link);
-                    if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
-                        committed = true;
-                        for (const GraphicsBackingClass& c : merged) {
-                            pendingClassOps.push_back(ClassOp{c, exact});
-                        }
-                        classUpdatePending.store(true, std::memory_order_release);
-                    } else {
-                        pendingControlMessages.erase(inserted.first);
-                    }
-                }
+    [[nodiscard]] bool queuePositiveTargets(const Span<const GraphicsBackingClass> classes, const bool exact)
+    {
+        std::vector<GraphicsClassControlOp> ops;
+        ops.reserve(classes.size());
+        for (const auto& cls : classes) {
+            if (cls.slotCount == 0U || cls.bytes == 0U || cls.alignment == 0U
+                || (cls.alignment & (cls.alignment - 1U)) != 0U) return false;
+            const auto duplicate = std::find_if(ops.begin(), ops.end(), [&](const auto& op) {
+                return op.bytes == cls.bytes && op.alignment == cls.alignment;
+            });
+            if (duplicate != ops.end()) {
+                duplicate->slotCount = std::max(duplicate->slotCount, cls.slotCount);
+            } else {
+                ops.push_back({cls.bytes, cls.alignment, exact ? GraphicsClassControlOp::Kind::SetTarget
+                    : GraphicsClassControlOp::Kind::Raise, cls.slotCount, 0U});
             }
         }
-        outbox.wakeOutsideLock(shouldWake);
-        return committed && !anyRefused;
+        return submitClassControl(Span<const GraphicsClassControlOp>(ops.data(), ops.size())) != 0U;
+    }
+
+    void updateClassSnapshot(const ClassGrantState& cls)
+    {
+        std::lock_guard<std::mutex> lock(classSnapshotMutex);
+        const auto it = std::find_if(classSnapshots.begin(), classSnapshots.end(), [&](const auto& snapshot) {
+            return snapshot.bytes == cls.bytes && snapshot.alignment == cls.alignment;
+        });
+        auto& snapshot = it == classSnapshots.end() ? classSnapshots.emplace_back() : *it;
+        snapshot.peerId = peerId;
+        snapshot.epoch = epoch;
+        snapshot.bytes = cls.bytes;
+        snapshot.alignment = cls.alignment;
+        snapshot.requestedSlots = cls.requestedAggregate;
+        snapshot.appliedSlots = cls.requested;
+        snapshot.effectiveSlots = cls.target;
+        snapshot.active = cls.active;
+        snapshot.controlRevision = cls.controlRevision;
+    }
+
+    [[nodiscard]] std::optional<GraphicsClassControlSnapshot> classSnapshot(
+        const std::size_t bytes, const std::size_t alignment) const
+    {
+        std::lock_guard<std::mutex> lock(classSnapshotMutex);
+        const auto it = std::find_if(classSnapshots.begin(), classSnapshots.end(), [&](const auto& snapshot) {
+            return snapshot.bytes == bytes && snapshot.alignment == alignment;
+        });
+        if (it == classSnapshots.end() || observationRevision == (std::numeric_limits<std::uint64_t>::max)())
+            return std::nullopt;
+        auto snapshot = *it;
+        snapshot.allocatedBackings = shared->broker.classBackingCount(peerId, epoch, bytes, alignment);
+        if (const auto stats = shared->broker.globalArenaStats()) {
+            snapshot.globalMemoryBudgetBytes = stats->globalBudgetBytes;
+            snapshot.globalManagedBytes = stats->managedBytes;
+        }
+        snapshot.observationRevision = ++observationRevision;
+        return snapshot;
     }
 
     [[nodiscard]] bool refuseClass(
@@ -1995,79 +1974,215 @@ struct GraphicsFramePlaneHostSession::Impl
         return committed;
     }
 
-    [[nodiscard]] bool processPendingClassUpdates(const std::size_t demandBytes = 0U, const std::size_t demandAlignment = 0U)
+    [[nodiscard]] bool isRefusedShape(const ShapeKey key)
+    {
+        std::lock_guard<std::mutex> lock(classControlMutex);
+        return std::find(refusedShapes.begin(), refusedShapes.end(), key) != refusedShapes.end();
+    }
+
+    void reportClassControl(const GraphicsClassControlResult& result)
+    {
+        if (shared->callbacks.onClassControl) shared->callbacks.onClassControl(result);
+    }
+
+    [[nodiscard]] GraphicsClassControlResult classControlResult(const ClassOp& entry) const
+    {
+        const auto* cls = findExactClass(entry.op.bytes, entry.op.alignment);
+        const std::size_t previous = cls ? cls->requested : 0U;
+        return {peerId, epoch, entry.op.bytes, entry.op.alignment, entry.revision,
+            entry.op.slotCount, previous, previous};
+    }
+
+    [[nodiscard]] bool applyClassControl(const ClassOp& entry, GraphicsClassControlResult& result,
+        const std::size_t demandBytes, const std::size_t demandAlignment, const std::uint64_t demandSequence)
+    {
+        using Kind = GraphicsClassControlOp::Kind;
+        using Outcome = GraphicsClassControlOutcome;
+        using Reason = GraphicsClassControlReason;
+        const auto& op = entry.op;
+        const ShapeKey key{op.bytes, op.alignment};
+        const bool deactivate = op.kind == Kind::Deactivate;
+        const auto resolve = [&](const Outcome outcome, const Reason reason) {
+            result.outcome = outcome;
+            result.reason = reason;
+            return outcome != Outcome::Closed;
+        };
+        if (localClose.load(std::memory_order_acquire) || channel->isClosed()
+            || shared->stopping.load(std::memory_order_acquire)) return false;
+        if (op.bytes == 0U || op.alignment == 0U || (op.alignment & (op.alignment - 1U)) != 0U
+            || (op.kind != Kind::SetTarget && op.kind != Kind::Raise && !deactivate)
+            || (deactivate ? op.slotCount != 0U : op.slotCount == 0U)) {
+            return resolve(Outcome::Invalid, Reason::InvalidOperation);
+        }
+
+        ClassGrantState* cls = findExactClass(op.bytes, op.alignment);
+        if (!deactivate) {
+            if (cls && !cls->active
+                && (op.kind != Kind::SetTarget || entry.revision <= cls->controlRevision
+                    || op.demandCutoff < cls->demandCutoff))
+                return resolve(Outcome::Stale, Reason::Inactive);
+            const auto feasibility = shared->broker.classFeasibility(peerId, epoch, op.bytes, op.alignment);
+            if (feasibility == GraphicsClassFeasibility::Disconnected) return false;
+            if (feasibility == GraphicsClassFeasibility::Unsupported) {
+                if ((!cls || cls->active) && !isRefusedShape(key)) {
+                    (void)refuseClass(op.bytes, op.alignment,
+                        QStringLiteral("The class exceeds the producer cap or the platform mapping bound."));
+                }
+                return resolve(Outcome::Unsupported, Reason::StructuralLimit);
+            }
+            if (isRefusedShape(key)) return resolve(Outcome::Invalid, Reason::Refused);
+        }
+
+        const auto rememberRequest = [&](ClassGrantState& state) {
+            state.requestedAggregate = op.slotCount;
+            state.controlRevision = entry.revision;
+            updateClassSnapshot(state);
+        };
+        const std::size_t previous = result.previousAppliedSlots;
+        const std::size_t wanted = op.kind == Kind::Raise ? std::max(previous, op.slotCount) : op.slotCount;
+        std::size_t admitted = 0U;
+        {
+            std::lock_guard<std::mutex> lock(classControlMutex);
+            const auto declared = std::find_if(declaredClasses.begin(), declaredClasses.end(),
+                [&](const auto& item) { return item.key == key; });
+            if (declared == declaredClasses.end() && declaredClasses.size() == kMaxBackingClasses)
+                return resolve(Outcome::Partial, Reason::MetadataLimit);
+            const std::size_t existing = declared == declaredClasses.end() ? 0U : declared->slotCount;
+            admitted = std::min(wanted, existing + (kMaxWriterSlots - declaredSlotTotal));
+        }
+        if (!deactivate && admitted == 0U) {
+            if (cls) rememberRequest(*cls);
+            return resolve(Outcome::Partial, Reason::MetadataLimit);
+        }
+
+        const std::size_t oldTarget = cls ? cls->target : 0U;
+        std::size_t target = admitted;
+        std::size_t grown = 0U;
+        if (!deactivate && cls && cls->active && admitted <= oldTarget) {
+            const bool recentDemand = std::chrono::steady_clock::now() - cls->lastDemand < shrinkIdleDelay();
+            grown = recentDemand ? std::min(cls->grown, oldTarget - admitted) : 0U;
+            target = op.kind == Kind::Raise ? oldTarget : admitted + grown;
+        }
+
+        std::unique_ptr<ClassGrantState> newClass;
+        PendingControlMessage* update = nullptr;
+        const auto discardUpdate = qScopeGuard([&] { if (update) discardUncommittedControlMessage(update); });
+        try {
+            if (!cls) {
+                // Reserve all records before touching the broker. Their sizes only grow on successful controls.
+                if (classStates.size() == classStates.capacity()) {
+                    const auto capacity = std::min(kMaxBackingClasses, classStates.size() * 2U + 1U);
+                    {
+                        std::lock_guard<std::mutex> lock(classControlMutex);
+                        declaredClasses.reserve(capacity);
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(classSnapshotMutex);
+                        classSnapshots.reserve(capacity);
+                    }
+                    classStates.reserve(capacity);
+                }
+                newClass = std::make_unique<ClassGrantState>();
+                newClass->bytes = op.bytes;
+                newClass->alignment = op.alignment;
+                newClass->reclaimLink.bind(&outbox, newClass.get(), OutboundKind::HostReclaim);
+            }
+            if (!deactivate) {
+                update = prepareClassUpdateMessage({op.bytes, op.alignment, target});
+                if (!update) return false;
+            }
+            const auto adjusted = shared->broker.setClassTargets(peerId, epoch, {{op.bytes, op.alignment, target}});
+            if (!adjusted) {
+                if (adjusted.error() == GraphicsLeaseError::Allocation) {
+                    if (cls) rememberRequest(*cls);
+                    return resolve(Outcome::TransientFailure, Reason::BrokerFailure);
+                }
+                return false;
+            }
+        } catch (const std::bad_alloc&) {
+            if (cls) rememberRequest(*cls);
+            return resolve(Outcome::TransientFailure, Reason::BrokerFailure);
+        }
+
+        if (update) {
+            bool wake = false;
+            Outbox::CommitStatus status;
+            {
+                std::lock_guard<std::mutex> lock(outbox.mutex());
+                OutboundBatch batch;
+                batch.push(update->link);
+                status = outbox.commitLocked(batch, &wake);
+            }
+            if (status != Outbox::CommitStatus::Committed) return false;
+            update = nullptr; // The outbox owns the committed link.
+            outbox.wakeOutsideLock(wake);
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(classControlMutex);
+            (void)admitDeclaredSlotsLocked(key, admitted);
+        }
+        if (newClass) {
+            cls = newClass.get();
+            classStates.push_back(std::move(newClass));
+            std::sort(classStates.begin(), classStates.end(), [](const auto& a, const auto& b) {
+                return a->bytes != b->bytes ? a->bytes < b->bytes : a->alignment < b->alignment;
+            });
+        }
+        cls->requested = admitted;
+        cls->target = target;
+        cls->grown = grown;
+        cls->active = !deactivate;
+        cls->demandCutoff = std::max(cls->demandCutoff, op.demandCutoff);
+        if (deactivate) {
+            setClassStarved(*cls, false);
+            setRetryEligible(*cls, false);
+            cls->retryNotBefore = {};
+            cls->allocationBackoff = {};
+            cls->lastDemand = {};
+            cls->observedCapacityRevision = 0U;
+            cls->publishTopUpPending = false;
+            cls->warmUpPending = false;
+        } else if (target > oldTarget) {
+            cls->shrinkReclaimRequested = 0U;
+        } else if (target <= cls->outstanding) {
+            setRetryEligible(*cls, false);
+        }
+        rememberRequest(*cls);
+        result.appliedSlots = admitted;
+
+        if (target < oldTarget && !reclaimShrinkExcess()) return false;
+        if (target < oldTarget || retireDebt.load(std::memory_order_acquire)) retireExcessBackings();
+        const bool demandWillTopUp = op.bytes == demandBytes && op.alignment == demandAlignment
+            && demandSequence > cls->demandCutoff;
+        if (!deactivate && target > oldTarget && !demandWillTopUp && !topUpClass(*cls, true, false)) return false;
+        if (channel->isClosed()) return false;
+        if (deactivate) return resolve(Outcome::Deactivated, Reason::None);
+        if (admitted < wanted) return resolve(Outcome::Partial, Reason::MetadataLimit);
+        return resolve(Outcome::Applied, Reason::None);
+    }
+
+    [[nodiscard]] bool processPendingClassUpdates(const std::size_t demandBytes = 0U,
+        const std::size_t demandAlignment = 0U, const std::uint64_t demandSequence = 0U)
     {
         std::vector<ClassOp> ops;
         {
-            std::lock_guard<std::mutex> clsLock(classControlMutex);
+            std::lock_guard<std::mutex> lock(classControlMutex);
             ops.swap(pendingClassOps);
         }
-        if (ops.empty()) return true;
-
-        std::vector<ClassGrantState*> classesToTopUp;
-        classesToTopUp.reserve(ops.size());
-        bool lowered = false;
-        for (const ClassOp& entry : ops) {
-            const GraphicsBackingClass& op = entry.cls;
-            ClassGrantState* clsPtr = findExactClass(op.bytes, op.alignment);
-            if (clsPtr != nullptr) {
-                clsPtr->requested = entry.exact ? op.slotCount : std::max(clsPtr->requested, op.slotCount);
-                if (clsPtr->requested > clsPtr->target) {
-                    clsPtr->target = clsPtr->requested;
-                    clsPtr->grown = 0U;
-                    // Raising again supersedes an earlier shrink: nothing is above the target any more.
-                    clsPtr->shrinkReclaimRequested = 0U;
-                    if (std::find(classesToTopUp.begin(), classesToTopUp.end(), clsPtr) == classesToTopUp.end()) {
-                        classesToTopUp.push_back(clsPtr);
-                    }
-                } else {
-                    // Demand growth within the idle window survives a lower baseline; the baseline excess does not.
-                    const bool recentDemand = std::chrono::steady_clock::now() - clsPtr->lastDemand < shrinkIdleDelay();
-                    clsPtr->grown = recentDemand ? std::min(clsPtr->grown, clsPtr->target - clsPtr->requested) : 0U;
-                    const std::size_t lowerTo = clsPtr->requested + clsPtr->grown;
-                    if (entry.exact && lowerTo < clsPtr->target) {
-                        // Never revokes anything here: the target only stops further grants above it.
-                        clsPtr->target = lowerTo;
-                        if (clsPtr->target <= clsPtr->outstanding) setRetryEligible(*clsPtr, false);
-                        lowered = true;
-                    }
-                }
-            } else {
-                auto newCls = std::make_unique<ClassGrantState>();
-                newCls->bytes = op.bytes;
-                newCls->alignment = op.alignment;
-                newCls->requested = op.slotCount;
-                newCls->target = op.slotCount;
-                clsPtr = newCls.get();
-                clsPtr->reclaimLink.bind(&outbox, clsPtr, OutboundKind::HostReclaim);
-                classStates.push_back(std::move(newCls));
-                std::sort(classStates.begin(), classStates.end(),
-                    [](const std::unique_ptr<ClassGrantState>& a, const std::unique_ptr<ClassGrantState>& b) {
-                        return a->bytes != b->bytes ? a->bytes < b->bytes : a->alignment < b->alignment;
-                    });
-                classesToTopUp.push_back(clsPtr);
+        bool running = true;
+        for (const auto& entry : ops) {
+            auto result = classControlResult(entry);
+            if (running && !applyClassControl(entry, result, demandBytes, demandAlignment, demandSequence)) {
+                const auto reason = channel->isClosed() || shared->stopping.load(std::memory_order_acquire)
+                    ? closedReason() : GraphicsSessionEndReason::ChannelError;
+                running = fail(reason, GraphicsProtocolError::None,
+                    QStringLiteral("The class control could not commit coherently."));
+                requestClose();
             }
-            const GraphicsBackingClass effective{clsPtr->bytes, clsPtr->alignment, clsPtr->target};
-            if (!shared->broker.setClassTargets(peerId, epoch, {effective})) return false;
+            reportClassControl(result);
         }
-        for (ClassGrantState* const clsPtr : classesToTopUp) {
-            if (clsPtr->bytes == demandBytes && clsPtr->alignment == demandAlignment) continue;
-            if (!topUpClass(*clsPtr, true, false)) {
-                return false;
-            }
-        }
-        if (lowered) {
-            // Idle credits the producer holds go back through Reclaim; idle backings above the target are freed now,
-            // the ones in use when their last lease releases. Both run here, on the I/O thread.
-            if (!reclaimShrinkExcess()) {
-                return false;
-            }
-            retireExcessBackings();
-        } else if (retireDebt.load(std::memory_order_acquire)) {
-            // A raise may have absorbed part of the debt; recount so the flag does not outlive it.
-            retireExcessBackings();
-        }
-        return true;
+        return running;
     }
 
     std::uint64_t lastDemandSequence = 0;
@@ -2093,6 +2208,7 @@ struct GraphicsFramePlaneHostSession::Impl
             if (!shared->broker.setClassTargets(peerId, epoch, {effective})) return false;
             cls->target = cls->requested;
             cls->grown = 0U;
+            updateClassSnapshot(*cls);
             if (cls->target <= cls->outstanding) setRetryEligible(*cls, false);
             lowered = true;
         }
@@ -2103,10 +2219,10 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     /** Encodes a ClassUpdate for one class's current target and registers it as a pending, not yet committed, message. */
-    [[nodiscard]] PendingControlMessage* prepareClassUpdateMessage(const ClassGrantState& cls)
+    [[nodiscard]] PendingControlMessage* prepareClassUpdateMessage(const GraphicsBackingClass& cls)
     {
         ClassUpdateMessage wireMsg;
-        wireMsg.classes.push_back(GraphicsBackingClass{cls.bytes, cls.alignment, cls.target});
+        wireMsg.classes.push_back(cls);
         const QByteArray wireBytes = encodeClassUpdate(wireMsg);
         if (wireBytes.isEmpty()) return nullptr;
         auto msg = std::make_unique<PendingControlMessage>();
@@ -2153,7 +2269,6 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         if (declaredClasses.size() >= kMaxBackingClasses) return 0U;
         const std::size_t admitted = std::min(wanted, kMaxWriterSlots - declaredSlotTotal);
-        if (admitted == 0U) return 0U;
         declaredClasses.push_back(DeclaredClass{key, admitted});
         declaredSlotTotal += admitted;
         return admitted;
@@ -2183,31 +2298,33 @@ struct GraphicsFramePlaneHostSession::Impl
         return admitDeclaredSlotsLocked(key, wanted) == wanted;
     }
 
-    /** True when the epoch already declared kMaxBackingClasses shapes and @p key is not one of them. */
-    [[nodiscard]] bool shapeBoundReached(const ShapeKey key)
+    /** Discovery requires room for both the shape and its minimum baseline. */
+    [[nodiscard]] bool discoveryCanDeclare(const ShapeKey key)
     {
-        std::lock_guard<std::mutex> clsLock(classControlMutex);
-        if (declaredClasses.size() < kMaxBackingClasses) return false;
-        for (const DeclaredClass& declared : declaredClasses) {
-            if (declared.key == key) return false;
+        std::lock_guard<std::mutex> lock(classControlMutex);
+        for (const auto& declared : declaredClasses) {
+            if (declared.key == key && declared.slotCount != 0U) return true;
         }
-        return true;
+        return declaredClasses.size() < kMaxBackingClasses && declaredSlotTotal < kMaxWriterSlots;
     }
 
-    /** Runs one demand turn; later retry and growth policies belong at this seam. */
-    ClassDemandOutcome runDemandTurn(const std::size_t bytes, const std::size_t alignment)
+    [[nodiscard]] bool demandFenced(
+        const std::size_t bytes, const std::size_t alignment, const std::uint64_t sequence) const noexcept
     {
-        {
-            std::lock_guard<std::mutex> lock(classControlMutex);
-            const ShapeKey key{bytes, alignment};
-            if (std::find(refusedShapes.begin(), refusedShapes.end(), key) != refusedShapes.end())
-                return ClassDemandOutcome::Unsupported;
-        }
+        const auto* cls = findExactClass(bytes, alignment);
+        return cls && (!cls->active || sequence <= cls->demandCutoff);
+    }
+
+    /** Runs one demand turn after checking the current class admission state. */
+    ClassDemandOutcome runDemandTurn(const std::size_t bytes, const std::size_t alignment, const std::uint64_t sequence)
+    {
+        if (demandFenced(bytes, alignment, sequence)) return ClassDemandOutcome::Capacity;
+        if (isRefusedShape({bytes, alignment})) return ClassDemandOutcome::Unsupported;
         if (ended.load(std::memory_order_acquire) || shared->stopping.load(std::memory_order_acquire))
             return ClassDemandOutcome::Closed;
         ClassGrantState* const cls = findExactClass(bytes, alignment);
-        if (!cls) return shapeBoundReached(ShapeKey{bytes, alignment})
-            ? ClassDemandOutcome::MetadataLimit : ClassDemandOutcome::Capacity;
+        if (!cls) return discoveryCanDeclare({bytes, alignment})
+            ? ClassDemandOutcome::Capacity : ClassDemandOutcome::MetadataLimit;
         const auto now = std::chrono::steady_clock::now();
         cls->lastDemand = now;
         cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
@@ -2232,11 +2349,11 @@ struct GraphicsFramePlaneHostSession::Impl
         GraphicsLeaseError error = GraphicsLeaseError::Capacity;
         const auto before = grantsIssued;
         // A growth grant needs the peer's wallet slot bound raised first: its ClassUpdate rides the grant's batch.
-        PendingControlMessage* growthUpdate = growing ? prepareClassUpdateMessage(*cls) : nullptr;
+        PendingControlMessage* growthUpdate = growing ? prepareClassUpdateMessage({cls->bytes, cls->alignment, cls->target}) : nullptr;
         if (growing && growthUpdate == nullptr) {
             cls->target = previousTarget;
             const GraphicsBackingClass restored{cls->bytes, cls->alignment, previousTarget};
-            (void)shared->broker.setClassTargets(peerId, epoch, {restored});
+            if (!shared->broker.setClassTargets(peerId, epoch, {restored})) return ClassDemandOutcome::Closed;
             return ClassDemandOutcome::MetadataLimit;
         }
         // fromPreGrant marks a class with no credit as starved, so budget-full Capacity still raises a fairness Reclaim.
@@ -2244,7 +2361,10 @@ struct GraphicsFramePlaneHostSession::Impl
         if (growthUpdate != nullptr) discardUncommittedControlMessage(growthUpdate);
         if (!toppedUp) return ClassDemandOutcome::Closed;
         if (grantsIssued != before) {
-            if (growing) ++cls->grown;
+            if (growing) {
+                ++cls->grown;
+                updateClassSnapshot(*cls);
+            }
             cls->allocationBackoff = std::chrono::milliseconds(0);
             setRetryEligible(*cls, cls->outstanding < cls->target);
             if (cls->retryEligible && (error == GraphicsLeaseError::Allocation
@@ -2324,11 +2444,19 @@ struct GraphicsFramePlaneHostSession::Impl
         lastDemandSequence = demand.sequence;
         const auto bytes = static_cast<std::size_t>(demand.bytes);
         const auto alignment = static_cast<std::size_t>(demand.alignment);
-        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onClassDemand) {
+        if (classUpdatePending.exchange(false, std::memory_order_acq_rel)
+            && !processPendingClassUpdates(bytes, alignment, demand.sequence)) return false;
+        if (!demandFenced(bytes, alignment, demand.sequence) && !isRefusedShape({bytes, alignment})
+            && (findExactClass(bytes, alignment) || discoveryCanDeclare({bytes, alignment}))
+            && !shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onClassDemand) {
             shared->callbacks.onClassDemand(peerId, epoch, bytes, alignment);
         }
-        if (classUpdatePending.exchange(false, std::memory_order_acq_rel) && !processPendingClassUpdates(bytes, alignment)) return false;
-        const auto outcome = runDemandTurn(bytes, alignment);
+        if (classUpdatePending.exchange(false, std::memory_order_acq_rel)
+            && !processPendingClassUpdates(bytes, alignment, demand.sequence)) return false;
+        const auto outcome = runDemandTurn(bytes, alignment, demand.sequence);
+        if (outcome == ClassDemandOutcome::Closed)
+            return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
+                QStringLiteral("Class demand lost the writer epoch."));
         return sendDemandResult(ClassDemandResultMessage{demand.bytes, demand.alignment, demand.sequence, outcome});
     }
 
@@ -2345,6 +2473,7 @@ struct GraphicsFramePlaneHostSession::Impl
         GraphicsLeaseError* const lastError = nullptr, const bool explicitDemand = false,
         OutboundLink* const leadLink = nullptr)
     {
+        if (!cls.active || cls.target == 0U) return true;
         // Under pressure automatic refill waits for recovery; an explicit demand may still try one grant.
         const bool underPressure = shared->pressureActive.load(std::memory_order_acquire);
         if (!explicitDemand && underPressure) return true;
@@ -2404,7 +2533,6 @@ struct GraphicsFramePlaneHostSession::Impl
                 if (cls.outstanding == 0U && pendingGrantScratch.empty()
                     && shared->broker.classFeasibility(peerId, epoch, cls.bytes, cls.alignment)
                         == GraphicsClassFeasibility::Unsupported) {
-                    cls.target = 0U;
                     setClassStarved(cls, false);
                     (void)refuseClass(cls.bytes, cls.alignment,
                         QStringLiteral("The class exceeds the producer cap or the platform mapping bound."));
@@ -2551,9 +2679,11 @@ struct GraphicsFramePlaneHostSession::Impl
 #endif
         constexpr auto kMax = static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
         if (request.requestedBytes > kMax || request.alignment > kMax) return true; // no class can fit it
-        ClassGrantState* const cls = findFittingClass(
-            static_cast<std::size_t>(request.requestedBytes),
-            static_cast<std::size_t>(request.alignment));
+        const auto bytes = static_cast<std::size_t>(request.requestedBytes);
+        const auto alignment = static_cast<std::size_t>(request.alignment);
+        auto* cls = findExactClass(bytes, alignment);
+        if (cls && !cls->active) return true;
+        if (!cls) cls = findFittingClass(bytes, alignment);
         if (cls == nullptr) return true;
         setClassStarved(*cls, true);
         return topUpClass(*cls, false, false);
@@ -2700,7 +2830,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 if (cls.outstanding > 0U) {
                     --cls.outstanding;
                 }
-                cls.publishTopUpPending = true;
+                cls.publishTopUpPending = cls.active;
             }
         }
         syncHasUnusedGrants();
@@ -3488,7 +3618,13 @@ struct GraphicsFramePlaneHostSession::Impl
             std::lock_guard<std::mutex> lock(readerMutex);
             readerLeases.clear();
         }
-        ended.store(true, std::memory_order_release);
+        std::vector<ClassOp> abandoned;
+        {
+            std::lock_guard<std::mutex> lock(classControlMutex);
+            ended.store(true, std::memory_order_release);
+            abandoned.swap(pendingClassOps);
+        }
+        for (const auto& entry : abandoned) reportClassControl(classControlResult(entry));
 
         GraphicsSessionEvent event;
         event.kind = GraphicsSessionEvent::Kind::Ended;
@@ -3541,14 +3677,25 @@ GraphicsPeerRole GraphicsFramePlaneHostSession::role() const noexcept { return m
 const GraphicsPeerProcess& GraphicsFramePlaneHostSession::peerProcess() const noexcept { return *m_impl->process; }
 bool GraphicsFramePlaneHostSession::hasEnded() const noexcept { return m_impl->ended.load(std::memory_order_acquire); }
 bool GraphicsFramePlaneHostSession::isEpochDead() const noexcept { return m_impl->epochDead.load(std::memory_order_acquire); }
+std::uint64_t GraphicsFramePlaneHostSession::submitClassControl(const Span<const GraphicsClassControlOp> ops)
+{
+    return m_impl->submitClassControl(ops);
+}
+
+std::optional<GraphicsClassControlSnapshot> GraphicsFramePlaneHostSession::classSnapshot(
+    const std::size_t bytes, const std::size_t alignment) const
+{
+    return m_impl->classSnapshot(bytes, alignment);
+}
+
 bool GraphicsFramePlaneHostSession::prepareClasses(const Span<const GraphicsBackingClass> classes)
 {
-    return m_impl->prepareClasses(classes, false);
+    return m_impl->queuePositiveTargets(classes, false);
 }
 
 bool GraphicsFramePlaneHostSession::setClassTargets(const Span<const GraphicsBackingClass> classes)
 {
-    return m_impl->prepareClasses(classes, true);
+    return m_impl->queuePositiveTargets(classes, true);
 }
 
 bool GraphicsFramePlaneHostSession::refuseClass(

@@ -342,6 +342,10 @@ public:
     /** Reserves one whole-frame credit from the smallest prepared class with bytes >= @p sampleBytes. */
     [[nodiscard]] GraphicsResult<GraphicsAllocationSlice> reserveFrameCredit(std::size_t sampleBytes) noexcept;
 
+    /** Reserves a whole-frame credit with optional legacy credit-request notification on a miss. */
+    [[nodiscard]] GraphicsResult<GraphicsAllocationSlice> reserveFrameCredit(
+        std::size_t sampleBytes, bool requestOnMiss) noexcept;
+
     /** Returns available pre-granted credits across all classes or for the smallest fitting class. */
     [[nodiscard]] std::size_t availableCredits() const noexcept;
     [[nodiscard]] std::size_t availableCreditsFor(std::size_t bytes, std::size_t alignment) const noexcept;
@@ -428,7 +432,7 @@ public:
 
     /**
      * Adds new classes or sets the slotCount of existing classes on an active writer peer exactly, raising or
-     * lowering it (a slotCount is at least 1). Lowering only refuses new grants above the target: a backing in use
+     * lowering it (zero makes the exact class inactive). Lowering only refuses new grants above the target: a backing in use
      * is never touched. Call retireExcessBackings() afterwards to free the idle backings above the target.
      */
     [[nodiscard]] GraphicsBrokerResult<void> setClassTargets(
@@ -455,6 +459,13 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch,
         bool allIdle = false);
+
+    /** Counts distinct live writer backings last assigned to this exact peer, epoch and class. */
+    [[nodiscard]] std::size_t classBackingCount(
+        GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment) const;
+
+    /** Copies authoritative global arena accounting when the arena still exists. */
+    [[nodiscard]] std::optional<GraphicsEngineStats> globalArenaStats() const;
 
     /**
      * Checks mapping shape and the producer's optional independent cap. Arena budget and pressure

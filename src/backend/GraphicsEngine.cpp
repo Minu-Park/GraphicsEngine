@@ -277,7 +277,7 @@ public:
     void brokerAdjustGrantedCredits(std::uint64_t producerId, std::ptrdiff_t delta) noexcept;
     [[nodiscard]] GraphicsClassFeasibility producerClassFeasibility(std::uint64_t producerId, std::size_t bytes) const noexcept;
 
-    [[nodiscard]] GraphicsEngineStats stats() const;
+    [[nodiscard]] GraphicsEngineStats stats(bool includeProducers = true) const;
     void beginShutdown() noexcept;
     void shutdown() noexcept;
 
@@ -2190,7 +2190,7 @@ void ManagedArena::releaseExternal(
     }
 }
 
-GraphicsEngineStats ManagedArena::stats() const
+GraphicsEngineStats ManagedArena::stats(const bool includeProducers) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     GraphicsEngineStats out;
@@ -2215,6 +2215,7 @@ GraphicsEngineStats ManagedArena::stats() const
     out.activeProducers = m_activeProducers;
     out.attachedViewers = m_viewers.size();
     out.imports = m_globalImports;
+    if (!includeProducers) return out;
     out.producers.reserve(m_producers.size());
     for (const auto& [id, producer] : m_producers)
     {
@@ -2961,6 +2962,11 @@ void SharedArenaAccess::brokerAdjustGrantedCredits(
     const std::ptrdiff_t delta) noexcept
 {
     if (arena) arena->brokerAdjustGrantedCredits(producerId, delta);
+}
+
+GraphicsEngineStats SharedArenaAccess::globalStats(const std::shared_ptr<ManagedArena>& arena)
+{
+    return arena->stats(false);
 }
 
 GraphicsClassFeasibility SharedArenaAccess::producerClassFeasibility(

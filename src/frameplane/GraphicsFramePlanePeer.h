@@ -28,9 +28,35 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace GraphicsFramePlane {
+
+/**
+ * A copyable admission token for one exact class and generation of a peer session.
+ * Capture it on the control or cold path before checking the caller's cancellation flag.
+ */
+class GraphicsClassDemandToken final
+{
+public:
+    [[nodiscard]] explicit operator bool() const noexcept { return m_generation != 0U; }
+
+private:
+    friend class GraphicsFramePlanePeerSession;
+    template <class T>
+    [[nodiscard]] bool belongsTo(const std::shared_ptr<T>& session) const noexcept
+    {
+        return !m_session.owner_before(session) && !session.owner_before(m_session);
+    }
+
+    std::weak_ptr<const void> m_session;
+    void* m_entry = nullptr;
+    std::uint64_t m_generation = 0;
+};
+
+/** Local disposition of a cold demand. Queued includes coalescing with an existing demand. */
+enum class GraphicsClassDemandStatus : std::uint8_t { Queued, Cancelled, Closed, Refused, Invalid };
 
 /**
  * PROPOSAL (D3, not a decided value): the most transaction outbox records a session keeps. A record lives from the moment a
@@ -114,6 +140,12 @@ public:
     [[nodiscard]] GraphicsFrameContext* context() noexcept;
     /** Producer only: whole-frame single-credit context source. */
     [[nodiscard]] GraphicsFrameContextSource& frameSource() noexcept;
+
+    /**
+     * Reserves a whole-frame context from available credits with automatic credit requests disabled.
+     * A warm caller can use signalWarmMiss() for the prepared class when this returns NoReadyCredit.
+     */
+    [[nodiscard]] GraphicsResult<GraphicsFrameContext> tryBeginFrame(std::size_t sampleBytes) noexcept;
     /** Producer only: credits currently in the wallet, summed over classes. */
     [[nodiscard]] std::size_t availableCredits() const noexcept;
     /** Producer only: ready credits currently fitting (bytes, alignment). */
@@ -123,6 +155,25 @@ public:
     [[nodiscard]] GraphicsClassState classState(std::size_t bytes, std::size_t alignment) const noexcept;
     /** Producer only: refusal reason string if (bytes, alignment) was refused by the host. */
     [[nodiscard]] QString classRefusalReason(std::size_t bytes, std::size_t alignment) const;
+
+    /** Gets the current admission token for an exact class, or an empty token if unavailable. Cold path only. */
+    [[nodiscard]] GraphicsClassDemandToken captureClassDemand(std::size_t bytes, std::size_t alignment);
+
+    /**
+     * Invalidates old admission tokens and clears the warm signal for an exact class. Returns the last demand
+     * sequence assigned on this session, including queued wire sends, or empty if the fence could not be installed.
+     * Fence before acknowledging a stop and pass the cutoff to the host before resuming admission.
+     */
+    [[nodiscard]] std::optional<std::uint64_t> fenceClassDemand(std::size_t bytes, std::size_t alignment);
+
+    /**
+     * Signals a warm miss for a prepared class. A token captured for the current run may be reused.
+     * Performs bounded atomic operations and wakes I/O on the transition to pending.
+     */
+    void signalWarmMiss(const GraphicsClassDemandToken& token) noexcept;
+
+    /** Queues a cold demand for I/O assignment, conditional on the token still being current. */
+    [[nodiscard]] GraphicsClassDemandStatus demandClass(const GraphicsClassDemandToken& token);
 
     /** Producer only: asks the host to prepare or grow a class for (bytes, alignment); coalesced to <=1 in flight per shape. */
     bool demandClass(std::size_t bytes, std::size_t alignment);
@@ -135,6 +186,13 @@ public:
     [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
         std::size_t bytes,
         std::size_t alignment,
+        std::chrono::steady_clock::time_point deadline,
+        const std::atomic<bool>* cancel = nullptr,
+        std::size_t provisionalHeld = 0);
+
+    /** Same wait using a token captured before the caller checked its run cancellation flag. */
+    [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
+        const GraphicsClassDemandToken& token,
         std::chrono::steady_clock::time_point deadline,
         const std::atomic<bool>* cancel = nullptr,
         std::size_t provisionalHeld = 0);

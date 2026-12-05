@@ -526,7 +526,8 @@ struct GraphicsSharedCreditWallet::Impl final
         GraphicsConnectionEpoch& outEpoch,
         std::size_t& outReqBytes,
         std::size_t& outReqAlign,
-        CreditSlot*& outBadSlot) noexcept
+        CreditSlot*& outBadSlot,
+        const bool requestOnMiss = true) noexcept
     {
         auto& bucket = buckets[bucketIndex];
         if (bucket.freeCredits.empty())
@@ -555,7 +556,7 @@ struct GraphicsSharedCreditWallet::Impl final
             linkReservedLocked(slot);
             return GraphicsAllocationSlice{std::move(handed), 0U, sliceBytes};
         }
-        if (requestCallback)
+        if (requestOnMiss && requestCallback)
         {
             ++asyncRequests;
             outHasCallback = true;
@@ -960,6 +961,12 @@ bool GraphicsSharedCreditWallet::depositCredit(
 GraphicsResult<GraphicsAllocationSlice> GraphicsSharedCreditWallet::reserveFrameCredit(
     const std::size_t sampleBytes) noexcept
 {
+    return reserveFrameCredit(sampleBytes, true);
+}
+
+GraphicsResult<GraphicsAllocationSlice> GraphicsSharedCreditWallet::reserveFrameCredit(
+    const std::size_t sampleBytes, const bool requestOnMiss) noexcept
+{
     if (sampleBytes == 0U) return GraphicsFrameError::InvalidInput;
     auto impl = m_impl;
     if (!impl) return GraphicsFrameError::Disconnected;
@@ -988,7 +995,7 @@ GraphicsResult<GraphicsAllocationSlice> GraphicsSharedCreditWallet::reserveFrame
             {
                 const std::size_t capBytes = impl->buckets[bucketIndex].spec.bytes;
                 result = impl->reserveFromBucketLocked(
-                    bucketIndex, capBytes, hasCallback, peer, epoch, reqBytes, reqAlign, badSlot);
+                    bucketIndex, capBytes, hasCallback, peer, epoch, reqBytes, reqAlign, badSlot, requestOnMiss);
             }
             else if (impl->isRefusedBytesLocked(sampleBytes))
             {
@@ -1939,11 +1946,15 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     }
 
     [[nodiscard]] std::size_t findClassIndexLocked(
-        const PeerEpochSession& session, const std::size_t bytes, const std::size_t alignment) const noexcept
+        const PeerEpochSession& session, const std::size_t bytes, const std::size_t alignment,
+        const bool exact = false) const noexcept
     {
         for (std::size_t i = 0; i < session.classes.size(); ++i)
         {
-            if (session.classes[i].spec.bytes >= bytes && session.classes[i].spec.alignment >= alignment)
+            const auto& spec = session.classes[i].spec;
+            const bool matches = spec.bytes == bytes && spec.alignment == alignment;
+            const bool fitsActive = !exact && spec.slotCount != 0U && spec.bytes >= bytes && spec.alignment >= alignment;
+            if (matches || fitsActive)
             {
                 return i;
             }
@@ -2309,7 +2320,9 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
     }
     for (const auto& cls : classes)
     {
-        if (!isValidBackingClass(cls)) return GraphicsLeaseError::InvalidInput;
+        const bool inactive = allowLower && cls.slotCount == 0U
+            && cls.bytes != 0U && cls.alignment != 0U && (cls.alignment & (cls.alignment - 1U)) == 0U;
+        if (!inactive && !isValidBackingClass(cls)) return GraphicsLeaseError::InvalidInput;
     }
     std::sort(classes.begin(), classes.end(),
               [](const GraphicsBackingClass& a, const GraphicsBackingClass& b) {
@@ -2337,30 +2350,42 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
     if (!session.isWriter) return GraphicsLeaseError::InvalidInput;
     if (session.status != Impl::EpochStatus::Active) return GraphicsLeaseError::Disconnected;
 
-    std::vector<Impl::ClassSlotState> merged = session.classes;
-    for (const auto& cls : classes)
+    // Deactivation of an existing record needs no allocation and leaves outstanding slot counters intact.
+    if (classes.size() == 1U && classes.front().slotCount == 0U)
     {
-        bool found = false;
-        for (auto& existing : merged)
+        const auto& cls = classes.front();
+        for (auto& existing : session.classes)
         {
             if (existing.spec.bytes == cls.bytes && existing.spec.alignment == cls.alignment)
             {
-                if (cls.slotCount > existing.spec.slotCount)
-                {
-                    existing.spec.slotCount = cls.slotCount;
-                }
-                else if (allowLower)
-                {
-                    existing.spec.slotCount = cls.slotCount;
-                }
-                found = true;
-                break;
+                existing.spec.slotCount = 0U;
+                return {};
             }
         }
-        if (!found)
+    }
+
+    std::vector<Impl::ClassSlotState> merged;
+    try
+    {
+        merged = session.classes;
+        for (const auto& cls : classes)
         {
-            merged.push_back(Impl::ClassSlotState{cls, 0U, 0U});
+            const auto it = std::find_if(merged.begin(), merged.end(), [&](const Impl::ClassSlotState& existing) {
+                return existing.spec.bytes == cls.bytes && existing.spec.alignment == cls.alignment;
+            });
+            if (it == merged.end())
+            {
+                merged.push_back(Impl::ClassSlotState{cls, 0U, 0U});
+            }
+            else if (allowLower || cls.slotCount > it->spec.slotCount)
+            {
+                it->spec.slotCount = cls.slotCount;
+            }
         }
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsLeaseError::Allocation;
     }
     std::sort(merged.begin(), merged.end(),
               [](const Impl::ClassSlotState& a, const Impl::ClassSlotState& b) {
@@ -2374,6 +2399,32 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
     session.classes = std::move(merged);
     (void)m_impl->localViewPool.warmup(std::max<std::size_t>(m_impl->leases.bucket_count() * 2U + 4U, 16U));
     return {};
+}
+
+std::size_t GraphicsSharedBroker::classBackingCount(
+    const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch,
+    const std::size_t bytes, const std::size_t alignment) const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    std::size_t count = 0U;
+    for (const auto& [id, backing] : m_impl->backings)
+    {
+        (void)id;
+        if (!backing->exactGrant && backing->slotOwnerPeerId == peerId && backing->slotOwnerEpoch == epoch
+            && backing->classBytes == bytes && backing->classAlignment == alignment
+            && backing->state != GraphicsBackingState::Freed)
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::optional<GraphicsEngineStats> GraphicsSharedBroker::globalArenaStats() const
+{
+    auto arena = m_impl->arena.lock();
+    if (!arena) return std::nullopt;
+    return graphics_backend_detail::SharedArenaAccess::globalStats(arena);
 }
 
 GraphicsClassFeasibility GraphicsSharedBroker::classFeasibility(
@@ -2589,7 +2640,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         auto rollbackUnusedAllocationLocked = [&](const GraphicsLeaseError reason) {
             if (!exact && epIt != m_impl->epochs.end())
             {
-                const std::size_t idx = m_impl->findClassIndexLocked(epIt->second, classBytes, classAlignment);
+                const std::size_t idx = m_impl->findClassIndexLocked(epIt->second, classBytes, classAlignment, true);
                 if (idx < epIt->second.classes.size() && epIt->second.classes[idx].inFlightSlots > 0U)
                 {
                     --epIt->second.classes[idx].inFlightSlots;
@@ -2646,9 +2697,12 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
             }
         };
 
-        if (!allocRes || !sessionActive)
+        const bool classInactive = sessionActive && !exact
+            && epIt->second.classes[m_impl->findClassIndexLocked(
+                epIt->second, classBytes, classAlignment, true)].spec.slotCount == 0U;
+        if (!allocRes || !sessionActive || classInactive)
         {
-            rollbackUnusedAllocationLocked(GraphicsLeaseError::Disconnected);
+            rollbackUnusedAllocationLocked(classInactive ? GraphicsLeaseError::Capacity : GraphicsLeaseError::Disconnected);
         }
         else
         {
@@ -2657,7 +2711,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
             Impl::ClassSlotState* clsStatePtr = nullptr;
             if (!exact)
             {
-                const std::size_t idx = m_impl->findClassIndexLocked(epIt->second, classBytes, classAlignment);
+                const std::size_t idx = m_impl->findClassIndexLocked(epIt->second, classBytes, classAlignment, true);
                 clsStatePtr = &epIt->second.classes[idx];
             }
 
@@ -3680,6 +3734,7 @@ GraphicsBrokerResult<GraphicsClassRetireResult> GraphicsSharedBroker::retireExce
                 (void)allocId;
                 const Impl::BackingRecord& backing = *backingPtr;
                 if (backing.producerId == session.producerId
+                    && (cls.spec.slotCount != 0U || backing.slotOwnerEpoch == epoch)
                     && backing.classBytes == cls.spec.bytes
                     && backing.classAlignment == cls.spec.alignment
                     && backing.state != GraphicsBackingState::Freed
@@ -3696,6 +3751,7 @@ GraphicsBrokerResult<GraphicsClassRetireResult> GraphicsSharedBroker::retireExce
                 if (excess == 0U) break;
                 Impl::BackingRecord& backing = *backingPtr;
                 if (backing.producerId == session.producerId
+                    && (cls.spec.slotCount != 0U || backing.slotOwnerEpoch == epoch)
                     && backing.classBytes == cls.spec.bytes
                     && backing.classAlignment == cls.spec.alignment
                     && backing.state == GraphicsBackingState::Idle

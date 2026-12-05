@@ -409,6 +409,24 @@ bool publishWhenCredited(GraphicsFramePlanePeerSession& session, const std::uint
     return session.publish(frame) == GraphicsPublishResult::Sent;
 }
 
+struct ClassControlObserver
+{
+    std::mutex mutex;
+    std::vector<GraphicsClassControlResult> results;
+
+    void add(const GraphicsClassControlResult& result)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        results.push_back(result);
+    }
+
+    [[nodiscard]] std::vector<GraphicsClassControlResult> copy()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return results;
+    }
+};
+
 /** A hand-driven peer that speaks the protocol directly, for hostile-message tests. */
 struct RawPeer
 {
@@ -620,6 +638,11 @@ private slots:
     void demandAtShapeLimit();
     void consumerClassesClampToSlotBound();
     void consumerShapeBeyondLimitIsRefused();
+    void classControlCompletesPerClass();
+    void deactivationAndCutoffRejectStaleDemand();
+    void deactivationPreservesWritingAndRetainedBackings();
+    void coldAdmissionFenceCancelsPausedCall();
+    void warmMissSignalCoalescesWithoutLockOrAllocation();
     void boundedBaselineWarmUp();
     void newBackingBoundSpansClassesInOneTurn();
     void explicitDemandBelowBaselineIsBounded();
@@ -3061,7 +3084,10 @@ void GraphicsFramePlaneTests::consumerShapeBeyondLimitIsRefused()
     GraphicsEngine engine({8U * 1024U * 1024U});
     auto producer = engine.registerProducer({"shape-bound", 0U, 8U * 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
-    auto host = GraphicsFramePlaneHost::create(broker, {});
+    ClassControlObserver controls;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassControl = [&](const auto& result) { controls.add(result); };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(host.hasValue());
     std::vector<GraphicsBackingClass> classes;
     for (std::size_t i = 1; i < kMaxBackingClasses; ++i) classes.push_back({i * 64U, 64U, 1U});
@@ -3074,7 +3100,15 @@ void GraphicsFramePlaneTests::consumerShapeBeyondLimitIsRefused()
     QVERIFY(peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&last, 1U)));
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCreditsFor(last.bytes, last.alignment) > 0U; }));
     const GraphicsBackingClass beyond{(kMaxBackingClasses + 1U) * 64U, 64U, 1U};
-    QVERIFY(!peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&beyond, 1U)));
+    const GraphicsClassControlOp op{beyond.bytes, beyond.alignment, GraphicsClassControlOp::Kind::Raise, beyond.slotCount};
+    const auto revision = peer.acc.session->submitClassControl({&op, 1U});
+    QVERIFY(revision != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 2U; }));
+    const auto result = controls.copy().back();
+    QCOMPARE(result.controlRevision, revision);
+    QCOMPARE(result.outcome, GraphicsClassControlOutcome::Partial);
+    QCOMPARE(result.reason, GraphicsClassControlReason::MetadataLimit);
+    QCOMPARE(result.appliedSlots, std::size_t{0U});
     QCOMPARE(peer.conn.session->classes().size(), kMaxBackingClasses);
     QVERIFY(peer.conn.session->classState(beyond.bytes, beyond.alignment) != GraphicsClassState::Refused);
     // Earlier classes keep granting: a raise of an existing shape still reaches the peer.
@@ -3082,6 +3116,433 @@ void GraphicsFramePlaneTests::consumerShapeBeyondLimitIsRefused()
     QVERIFY(peer.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&raised, 1U)));
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCreditsFor(64U, 64U) >= 2U; }));
     QVERIFY(!peer.acc.session->hasEnded());
+}
+
+void GraphicsFramePlaneTests::classControlCompletesPerClass()
+{
+    using Kind = GraphicsClassControlOp::Kind;
+    using Outcome = GraphicsClassControlOutcome;
+    GraphicsEngine engine({32U * 1024U});
+    auto producer = engine.registerProducer({"class-control", 0U}).value();
+    GraphicsSharedBroker broker(engine);
+    ClassControlObserver controls;
+    std::optional<graphics_backend_testing::ScopedAllocationFailure> failure;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassControl = [&](const auto& result) {
+        // Scope the backend fault to the next operation on this I/O thread.
+        if (result.outcome == Outcome::Invalid) failure.emplace();
+        else if (failure) failure.reset();
+        controls.add(result);
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    auto invitation = host.value()->createProducerInvitation(1740U, producer,
+        {{256U, 64U, 1U}, {512U, 64U, 1U}, {1024U, 64U, 2U}, {65536U, 64U, kMaxWriterSlots - 9U}});
+    QVERIFY(invitation);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    const auto& session = *peer.acc.session;
+
+    const auto initial = session.classSnapshot(1024U, 64U);
+    QVERIFY(initial);
+    const auto huge = (std::numeric_limits<std::size_t>::max)();
+    const GraphicsClassControlOp ops[] = {
+        {256U, 64U, Kind::SetTarget, 3U},
+        {512U, 64U, Kind::Raise, huge},
+        {1024U, 64U, Kind::SetTarget, 0U},
+        {1024U, 64U, Kind::SetTarget, 1U},
+        {2048U, 64U, Kind::SetTarget, 1U},
+    };
+    const auto first = peer.acc.session->submitClassControl({ops, 5U});
+    QVERIFY(first != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 5U; }));
+    const auto results = controls.copy();
+    for (std::size_t i = 0U; i < results.size(); ++i) {
+        QCOMPARE(results[i].peerId, session.peerId());
+        QCOMPARE(results[i].epoch, session.epoch());
+        QCOMPARE(results[i].bytes, ops[i].bytes);
+        QCOMPARE(results[i].alignment, ops[i].alignment);
+        QCOMPARE(results[i].controlRevision, first);
+        QCOMPARE(results[i].requestedSlots, ops[i].slotCount);
+    }
+    QCOMPARE(results[0].outcome, Outcome::Applied);
+    QCOMPARE(results[0].previousAppliedSlots, std::size_t{1U});
+    QCOMPARE(results[0].appliedSlots, std::size_t{3U});
+    QCOMPARE(results[1].outcome, Outcome::Partial);
+    QCOMPARE(results[1].reason, GraphicsClassControlReason::MetadataLimit);
+    QCOMPARE(results[1].previousAppliedSlots, std::size_t{1U});
+    QCOMPARE(results[1].appliedSlots, std::size_t{4U});
+    QCOMPARE(results[2].outcome, Outcome::Invalid);
+    QCOMPARE(results[2].previousAppliedSlots, std::size_t{2U});
+    QCOMPARE(results[2].appliedSlots, std::size_t{2U});
+    QCOMPARE(results[3].outcome, Outcome::TransientFailure);
+    QCOMPARE(results[3].reason, GraphicsClassControlReason::BrokerFailure);
+    QCOMPARE(results[3].previousAppliedSlots, std::size_t{2U});
+    QCOMPARE(results[3].appliedSlots, std::size_t{2U});
+    QCOMPARE(results[4].outcome, Outcome::Partial);
+    QCOMPARE(results[4].appliedSlots, std::size_t{0U});
+    QVERIFY(!session.classSnapshot(2048U, 64U));
+
+    const auto preserved = session.classSnapshot(1024U, 64U);
+    QVERIFY(preserved && preserved->active);
+    QCOMPARE(preserved->effectiveSlots, initial->effectiveSlots);
+    QCOMPARE(preserved->appliedSlots, initial->appliedSlots);
+    QCOMPARE(preserved->requestedSlots, std::size_t{1U});
+    QVERIFY(preserved->observationRevision > initial->observationRevision);
+    const auto clamped = session.classSnapshot(512U, 64U);
+    QVERIFY(clamped && clamped->active);
+    QCOMPARE(clamped->requestedSlots, huge);
+    QCOMPARE(clamped->appliedSlots, std::size_t{4U});
+    QCOMPARE(clamped->effectiveSlots, std::size_t{4U});
+    QCOMPARE(clamped->controlRevision, first);
+    QVERIFY(clamped->observationRevision > preserved->observationRevision);
+    QVERIFY(!clamped->availableBackings);
+    QCOMPARE(clamped->globalMemoryBudgetBytes, std::optional<std::size_t>{32U * 1024U});
+
+    // Deactivation cannot return metadata to the epoch budget. The other class stays intact.
+    const GraphicsClassControlOp next[] = {{512U, 64U, Kind::Deactivate}, ops[4]};
+    const auto second = peer.acc.session->submitClassControl({next, 2U});
+    QVERIFY(second > first);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 7U; }));
+    const auto stopped = session.classSnapshot(512U, 64U);
+    QVERIFY(stopped && !stopped->active);
+    QCOMPARE(stopped->controlRevision, second);
+    QCOMPARE(stopped->appliedSlots, std::size_t{0U});
+    QCOMPARE(stopped->effectiveSlots, std::size_t{0U});
+    QCOMPARE(controls.copy()[5].outcome, Outcome::Deactivated);
+    QCOMPARE(controls.copy()[6].outcome, Outcome::Partial);
+    QCOMPARE(controls.copy()[6].appliedSlots, std::size_t{0U});
+}
+
+void GraphicsFramePlaneTests::deactivationAndCutoffRejectStaleDemand()
+{
+    using Kind = GraphicsClassControlOp::Kind;
+    using Outcome = GraphicsClassControlOutcome;
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fenced-demand", 0U}).value();
+    GraphicsSharedBroker broker(engine);
+    ClassControlObserver controls;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    std::atomic<unsigned> demandCallbacks{0};
+    callbacks.onClassControl = [&](const auto& result) { controls.add(result); };
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t, std::size_t) {
+        demandCallbacks.fetch_add(1U);
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    auto invitation = host.value()->createProducerInvitation(1741U, producer, {{256U, 64U, 1U}});
+    QVERIFY(invitation);
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    auto& session = *raw.acc.session;
+    QVERIFY(raw.peer.pumpGrants(1U));
+
+    QString error;
+    const auto demand = [&](const std::uint64_t sequence, const ClassDemandOutcome expected,
+                            const std::size_t expectedGrants, const std::size_t bytes = 256U) {
+        QVERIFY(raw.peer.send(encodeClassDemand({bytes, 64U, sequence})));
+        std::size_t grants = 0U;
+        for (;;) {
+            Ipc::IpcChannel::Message message;
+            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+            ClassDemandResultMessage result;
+            if (decodeClassDemandResult(message.payload, &result)) {
+                QCOMPARE(result.sequence, sequence);
+                QCOMPARE(result.outcome, expected);
+                QCOMPARE(result.bytes, static_cast<std::uint64_t>(bytes));
+                QCOMPARE(grants, expectedGrants);
+                return;
+            }
+            GrantMessage grant;
+            if (decodeGrant(message.payload, &grant)) ++grants;
+        }
+    };
+    demand(1U, ClassDemandOutcome::GrantScheduled, 1U);
+    const auto grown = session.classSnapshot(256U, 64U);
+    QVERIFY(grown);
+    QCOMPARE(grown->effectiveSlots, std::size_t{2U});
+    QCOMPARE(grown->allocatedBackings, std::size_t{2U});
+
+    const GraphicsClassControlOp stop[] = {
+        {256U, 64U, Kind::Deactivate, 0U, 4U},
+        {512U, 64U, Kind::Deactivate, 0U, 4U},
+        {256U, 64U, Kind::Raise, 32U}
+    };
+    QVERIFY(session.submitClassControl({stop, 3U}) != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 3U; }));
+    QCOMPARE(controls.copy()[0].outcome, Outcome::Deactivated);
+    QCOMPARE(controls.copy()[2].outcome, Outcome::Stale);
+    QCOMPARE(controls.copy()[0].previousAppliedSlots, std::size_t{1U});
+    const auto stopped = session.classSnapshot(256U, 64U);
+    QVERIFY(stopped && !stopped->active);
+    QCOMPARE(stopped->appliedSlots, std::size_t{0U});
+    QCOMPARE(stopped->effectiveSlots, std::size_t{0U});
+    const auto blocked = broker.grantWriter(session.peerId(), session.epoch(), 256U, 64U);
+    QVERIFY(!blocked);
+    QCOMPARE(blocked.error(), GraphicsLeaseError::Capacity);
+    demand(2U, ClassDemandOutcome::Capacity, 0U);
+    demand(3U, ClassDemandOutcome::Capacity, 0U, 512U);
+    QCOMPARE(demandCallbacks.load(), 1U);
+
+    const GraphicsClassControlOp staleStart{256U, 64U, Kind::SetTarget, 2U, 3U};
+    QVERIFY(session.submitClassControl({&staleStart, 1U}) != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 4U; }));
+    QCOMPARE(controls.copy().back().outcome, Outcome::Stale);
+    QVERIFY(!session.classSnapshot(256U, 64U)->active);
+
+    // The old granted credits are still held by the raw peer. At target a fresh demand can grow, but the cutoff cannot.
+    const GraphicsClassControlOp start{256U, 64U, Kind::SetTarget, 2U, 4U};
+    QVERIFY(session.submitClassControl({&start, 1U}) != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 5U; }));
+    QCOMPARE(controls.copy()[4].outcome, Outcome::Applied);
+    demand(4U, ClassDemandOutcome::Capacity, 0U);
+    QCOMPARE(demandCallbacks.load(), 1U);
+    const auto restarted = session.classSnapshot(256U, 64U);
+    QVERIFY(restarted && restarted->active);
+    QCOMPARE(restarted->effectiveSlots, std::size_t{2U});
+    demand(5U, ClassDemandOutcome::GrantScheduled, 1U);
+    QCOMPARE(demandCallbacks.load(), 2U);
+    QCOMPARE(session.classSnapshot(256U, 64U)->effectiveSlots, std::size_t{3U});
+    // A different active shape registers its retry timer under an allocation failure.
+    const GraphicsClassControlOp activateOther{512U, 64U, Kind::SetTarget, 1U, 4U};
+    const GraphicsClassControlOp stopOther{512U, 64U, Kind::Deactivate, 0U, 6U};
+    {
+        const graphics_backend_testing::ScopedSharedClassFailure failBacking(512U);
+        QVERIFY(session.submitClassControl({&activateOther, 1U}) != 0U);
+        QVERIFY(waitUntil([&] { return controls.copy().size() == 6U; }));
+        demand(6U, ClassDemandOutcome::PlatformAllocation, 0U, 512U);
+        QVERIFY(session.submitClassControl({&stopOther, 1U}) != 0U);
+        QVERIFY(waitUntil([&] { return controls.copy().size() == 7U; }));
+        QCOMPARE(controls.copy().back().outcome, Outcome::Deactivated);
+    }
+
+    // Budget recovery drives the normal refill path; pass the armed allocation retry deadline as well.
+    graphics_backend_detail::BrokerBudgetEvent recovery;
+    recovery.revision = 1000000U;
+    recovery.reclaimNeeded = true;
+    broker.deliverBudgetEventForTesting(recovery);
+    recovery.revision++;
+    recovery.reclaimNeeded = false;
+    recovery.capacityAvailable = true;
+    broker.deliverBudgetEventForTesting(recovery);
+    auto quietUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    while (std::chrono::steady_clock::now() < quietUntil) {
+        Ipc::IpcChannel::Message message;
+        const auto status = raw.peer.channel->receive(&message, 400, &error);
+        if (status == Ipc::IpcChannel::ReceiveStatus::Timeout) break;
+        QCOMPARE(status, Ipc::IpcChannel::ReceiveStatus::Message);
+        MessageType type{};
+        QVERIFY(peekMessageType(message.payload, &type));
+        QVERIFY(type == MessageType::Reclaim);
+    }
+    QCOMPARE(session.classSnapshot(512U, 64U)->allocatedBackings, std::size_t{0U});
+    QCOMPARE(session.stats().grants, std::uint64_t{3U});
+    QVERIFY(!session.hasEnded());
+}
+
+void GraphicsFramePlaneTests::deactivationPreservesWritingAndRetainedBackings()
+{
+    using Kind = GraphicsClassControlOp::Kind;
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"deactivation-retains-leases", 0U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    ClassControlObserver controls;
+    auto callbacks = observer.callbacks();
+    callbacks.onClassControl = [&](const auto& result) { controls.add(result); };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    auto invitation = host.value()->createProducerInvitation(1742U, producer, {{256U, 64U, 4U}});
+    QVERIFY(invitation);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    auto& session = *peer.acc.session;
+    auto& worker = *peer.conn.session;
+    QVERIFY(waitUntil([&] { return worker.availableCredits() == 4U; }));
+    auto retained = makeFilledImageFrame(*worker.context(), 0x5AU);
+    auto writing = makeFilledImageFrame(*worker.context(), 0xB4U);
+    QVERIFY(retained.isValid() && writing.isValid());
+    QCOMPARE(worker.publish(retained), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+
+    const auto cutoff = worker.fenceClassDemand(256U, 64U);
+    QVERIFY(cutoff);
+    const GraphicsClassControlOp stop{256U, 64U, Kind::Deactivate, 0U, *cutoff};
+    QVERIFY(session.submitClassControl({&stop, 1U}) != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 1U; }));
+    QCOMPARE(controls.copy().front().outcome, GraphicsClassControlOutcome::Deactivated);
+    QVERIFY(waitUntil([&] {
+        const auto snapshot = session.classSnapshot(256U, 64U);
+        return snapshot && snapshot->allocatedBackings == 2U && worker.availableCredits() == 0U;
+    }));
+    const auto during = session.classSnapshot(256U, 64U);
+    QVERIFY(during && !during->active);
+    QCOMPARE(during->globalManagedBytes, std::optional<std::size_t>{engine.stats().managedBytes});
+    const auto grantsAtStop = session.stats().grants;
+    QCOMPARE(retained.images()[0].payload.pixels[255], std::uint8_t{0x5AU});
+    QCOMPARE(writing.images()[0].payload.pixels[255], std::uint8_t{0xB4U});
+
+    // Publishing a pre-stop writer and releasing the retained backing both exercise automatic refill wakes.
+    QCOMPARE(worker.publish(writing), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 2U; }));
+    retained = {};
+    writing = {};
+    QVERIFY(waitUntil([&] {
+        const auto snapshot = session.classSnapshot(256U, 64U);
+        return snapshot && snapshot->allocatedBackings == 0U;
+    }));
+    graphics_backend_detail::BrokerBudgetEvent recovery;
+    recovery.revision = 1000000U;
+    broker.deliverBudgetEventForTesting(recovery);
+    const GraphicsClassControlOp marker{256U, 64U, Kind::Raise, 8U};
+    QVERIFY(session.submitClassControl({&marker, 1U}) != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 2U; }));
+    QCOMPARE(controls.copy().back().outcome, GraphicsClassControlOutcome::Stale);
+    QCOMPARE(session.stats().grants, grantsAtStop);
+    QCOMPARE(worker.availableCredits(), std::size_t{0U});
+    const auto denied = broker.grantWriter(session.peerId(), session.epoch(), 256U, 64U);
+    QVERIFY(!denied);
+    QCOMPARE(denied.error(), GraphicsLeaseError::Capacity);
+    QVERIFY(!worker.isClosed());
+}
+
+void GraphicsFramePlaneTests::coldAdmissionFenceCancelsPausedCall()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires the cold demand admission gate");
+#else
+    using Kind = GraphicsClassControlOp::Kind;
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"paused-cold-admission", 0U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::atomic<unsigned> demands{0U};
+    std::atomic<bool> markerReceived{false};
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, const std::size_t bytes, std::size_t) {
+        if (bytes == 256U) ++demands;
+        if (bytes == 512U) markerReceived.store(true);
+    };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    auto invitation = host.value()->createProducerInvitation(1743U, producer, {{256U, 64U, 1U}});
+    QVERIFY(invitation);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    auto& worker = *peer.conn.session;
+    auto& session = *peer.acc.session;
+    QVERIFY(waitUntil([&] { return worker.availableCredits() == 1U; }));
+    auto oldWriting = makeFilledImageFrame(*worker.context(), 0x11U);
+    QVERIFY(oldWriting.isValid());
+    const auto oldToken = worker.captureClassDemand(256U, 64U);
+    QVERIFY(oldToken);
+    std::atomic<bool> cancel{false};
+    GraphicsFramePlaneTestProbe::coldDemandEntered.store(false);
+    GraphicsFramePlaneTestProbe::coldDemandGate.store(true);
+    auto oldCall = std::async(std::launch::async, [&] {
+        return worker.waitForCredit(oldToken, std::chrono::steady_clock::now() + std::chrono::seconds(10), &cancel);
+    });
+    const auto releaseGate = qScopeGuard([] { GraphicsFramePlaneTestProbe::coldDemandGate.store(false); });
+    QVERIFY(waitUntil([] { return GraphicsFramePlaneTestProbe::coldDemandEntered.load(); }));
+
+    cancel.store(true);
+    const auto cutoff = worker.fenceClassDemand(256U, 64U);
+    QVERIFY(cutoff);
+    QCOMPARE(*cutoff, std::uint64_t{0U});
+    const GraphicsClassControlOp stop{256U, 64U, Kind::Deactivate, 0U, *cutoff};
+    const auto stopRevision = session.submitClassControl({&stop, 1U});
+    QVERIFY(stopRevision != 0U);
+    const GraphicsClassControlOp start{256U, 64U, Kind::SetTarget, 2U, *cutoff};
+    const auto revision = session.submitClassControl({&start, 1U});
+    QVERIFY(revision > stopRevision);
+    QVERIFY(waitUntil([&] {
+        const auto snapshot = session.classSnapshot(256U, 64U);
+        return snapshot && snapshot->controlRevision == revision && snapshot->active && snapshot->appliedSlots == 2U
+            && worker.availableCredits() == 1U;
+    }));
+    GraphicsFramePlaneTestProbe::coldDemandGate.store(false);
+    QCOMPARE(oldCall.get(), GraphicsCreditWaitStatus::Cancelled);
+    QCOMPARE(worker.demandClass(oldToken), GraphicsClassDemandStatus::Cancelled);
+    // A marker demand crosses the same FIFO. It prevents a second fence from masking an old queued issuance.
+    QVERIFY(worker.demandClass(512U, 64U));
+    QVERIFY(waitUntil([&] { return markerReceived.load(); }));
+    const auto after = worker.fenceClassDemand(256U, 64U);
+    QCOMPARE(after, std::optional<std::uint64_t>{*cutoff + 1U});
+    QCOMPARE(demands.load(), 0U);
+
+    auto newWriting = makeFilledImageFrame(*worker.context(), 0x22U);
+    QVERIFY(newWriting.isValid());
+    const auto newToken = worker.captureClassDemand(256U, 64U);
+    QCOMPARE(worker.waitForCredit(newToken, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+        GraphicsCreditWaitStatus::Ready);
+    QCOMPARE(demands.load(), 1U);
+#endif
+}
+
+void GraphicsFramePlaneTests::warmMissSignalCoalescesWithoutLockOrAllocation()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires the allocation counter and class lock gate");
+#else
+    RawHostPeer raw;
+    QVERIFY(raw.connect());
+    QString error;
+    QVERIFY(raw.channel->send(encodeClassUpdate({{{4096U, 64U, 1U}}}), &error));
+    auto& worker = *raw.peer.session;
+    QVERIFY(waitUntil([&] { return worker.classState(4096U, 64U) == GraphicsClassState::Cold; }));
+    const auto token = worker.captureClassDemand(4096U, 64U);
+    QVERIFY(token);
+    const auto missed = worker.tryBeginFrame(4096U);
+    QVERIFY(!missed);
+    QCOMPARE(missed.error(), GraphicsFrameError::NoReadyCredit);
+    GraphicsFramePlaneTestProbe::demandScanEntered.store(false);
+    GraphicsFramePlaneTestProbe::demandScanGate.store(true);
+
+    // Wake the peer so its I/O thread holds the same class lock as cold demand admission.
+    auto gate = qScopeGuard([] { GraphicsFramePlaneTestProbe::demandScanGate.store(false); });
+    QVERIFY(worker.fenceClassDemand(8192U, 64U));
+    QVERIFY(waitUntil([] { return GraphicsFramePlaneTestProbe::demandScanEntered.load(); }));
+    auto signalResult = std::async(std::launch::async, [&] {
+        framePlaneNewCount = 0U;
+        countFramePlaneNew = true;
+        for (unsigned i = 0U; i < 2000U; ++i) worker.signalWarmMiss(token);
+        countFramePlaneNew = false;
+        return framePlaneNewCount;
+    });
+    const bool lockIndependent = signalResult.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    GraphicsFramePlaneTestProbe::demandScanGate.store(false);
+    QVERIFY(lockIndependent);
+    QCOMPARE(signalResult.get(), std::size_t{0U});
+
+    Ipc::IpcChannel::Message message;
+    ClassDemandMessage demand;
+    const auto readDemand = [&] {
+        return raw.channel->receive(&message, 5000, &error) == Ipc::IpcChannel::ReceiveStatus::Message
+            && decodeClassDemand(message.payload, &demand);
+    };
+    QVERIFY(readDemand());
+    QCOMPARE(demand.sequence, std::uint64_t{1U});
+    const auto firstRead = std::chrono::steady_clock::now();
+    QVERIFY(raw.channel->send(encodeClassDemandResult({4096U, 64U, 1U, ClassDemandOutcome::Capacity}), &error));
+    for (unsigned i = 0U; i < 2000U; ++i) worker.signalWarmMiss(token);
+    QVERIFY(readDemand());
+    // Use a lower bound with transport/scheduling slack. A fast reply must not start a per-frame demand loop.
+    QVERIFY(std::chrono::steady_clock::now() - firstRead >= std::chrono::milliseconds(200));
+    QCOMPARE(demand.sequence, std::uint64_t{2U});
+    worker.signalWarmMiss(token);
+    const auto cutoff = worker.fenceClassDemand(4096U, 64U);
+    QVERIFY(cutoff);
+    QCOMPARE(*cutoff, std::uint64_t{2U});
+    worker.signalWarmMiss(token);
+    QVERIFY(raw.channel->send(encodeClassDemandResult({4096U, 64U, 2U, ClassDemandOutcome::Capacity}), &error));
+
+    // A different class still progresses, and seeing its exact next sequence also proves the old signal was cleared.
+    const auto other = worker.captureClassDemand(8192U, 64U);
+    QCOMPARE(worker.demandClass(other), GraphicsClassDemandStatus::Queued);
+    QVERIFY(readDemand());
+    QCOMPARE(demand.bytes, std::uint64_t{8192U});
+    QCOMPARE(demand.sequence, std::uint64_t{3U});
+    QCOMPARE(raw.channel->receive(&message, 300, &error), Ipc::IpcChannel::ReceiveStatus::Timeout);
+#endif
 }
 
 void GraphicsFramePlaneTests::peerRejectsUnexpectedDemandResults()
@@ -4450,7 +4911,9 @@ void GraphicsFramePlaneTests::liveClassDemandPrepareClassesAndRefuse()
     std::vector<GraphicsFrame> hostFrames;
     std::shared_ptr<GraphicsFramePlaneHostSession> hostSessionRef;
 
+    ClassControlObserver controls;
     GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassControl = [&](const auto& result) { controls.add(result); };
     callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
         std::lock_guard<std::mutex> lock(mutex);
         for (const GraphicsFrame& f : batch) {
@@ -4527,8 +4990,15 @@ void GraphicsFramePlaneTests::liveClassDemandPrepareClassesAndRefuse()
     QVERIFY(waitUntil([&] { return session.classState(8192U, 64U) == GraphicsClassState::Refused; }));
     QCOMPARE(session.classRefusalReason(8192U, 64U), QStringLiteral("policy limit"));
     QVERIFY(!session.demandClass(8192U, 64U));
-    const GraphicsBackingClass rejectedPrep{8192U, 64U, 1U};
-    QVERIFY(!hostSessionRef->prepareClasses(Span<const GraphicsBackingClass>(&rejectedPrep, 1U)));
+    const GraphicsClassControlOp rejectedPrep{8192U, 64U, GraphicsClassControlOp::Kind::Raise, 1U};
+    const auto revision = hostSessionRef->submitClassControl({&rejectedPrep, 1U});
+    QVERIFY(revision != 0U);
+    QVERIFY(waitUntil([&] {
+        const auto results = controls.copy();
+        return !results.empty() && results.back().controlRevision == revision;
+    }));
+    QCOMPARE(controls.copy().back().outcome, GraphicsClassControlOutcome::Invalid);
+    QCOMPARE(controls.copy().back().reason, GraphicsClassControlReason::Refused);
 }
 
 void GraphicsFramePlaneTests::ungrantableClassIsRefusedPerClassAndOthersKeepWorking()
@@ -4536,7 +5006,10 @@ void GraphicsFramePlaneTests::ungrantableClassIsRefusedPerClassAndOthersKeepWork
     GraphicsEngine engine({4U * 1024U * 1024U});
     auto producer = engine.registerProducer({"fp-ungrantable", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
-    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    ClassControlObserver controls;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassControl = [&](const auto& result) { controls.add(result); };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
     auto& host = *hostHolder.value();
 
@@ -4551,8 +5024,18 @@ void GraphicsFramePlaneTests::ungrantableClassIsRefusedPerClassAndOthersKeepWork
     // Over budget: larger than the producer maximum, so no release can ever make it fit.
     constexpr std::size_t kTooLarge = 2U * 1024U * 1024U;
     QVERIFY(session.demandClass(kTooLarge, 64U));
-    const GraphicsBackingClass both[] = {{kTooLarge, 64U, 1U}, {1024U, 64U, 2U}};
-    QVERIFY(!hostSession.prepareClasses(Span<const GraphicsBackingClass>(both, 2U)));
+    const GraphicsClassControlOp both[] = {
+        {kTooLarge, 64U, GraphicsClassControlOp::Kind::Raise, 1U},
+        {1024U, 64U, GraphicsClassControlOp::Kind::Raise, 2U}};
+    const auto revision = hostSession.submitClassControl({both, 2U});
+    QVERIFY(revision != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 2U; }));
+    const auto results = controls.copy();
+    QCOMPARE(results[0].controlRevision, revision);
+    QCOMPARE(results[0].outcome, GraphicsClassControlOutcome::Unsupported);
+    QCOMPARE(results[1].controlRevision, revision);
+    QCOMPARE(results[1].outcome, GraphicsClassControlOutcome::Applied);
+    QCOMPARE(results[1].appliedSlots, std::size_t{2U});
     QVERIFY(waitUntil([&] { return session.classState(kTooLarge, 64U) == GraphicsClassState::Refused; }));
     QVERIFY(!session.classRefusalReason(kTooLarge, 64U).isEmpty());
     QCOMPARE(session.waitForCredit(kTooLarge, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),

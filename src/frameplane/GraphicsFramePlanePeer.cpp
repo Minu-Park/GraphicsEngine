@@ -36,6 +36,11 @@ namespace {
 
 constexpr int kReceiveSliceMs = 60000;
 constexpr int kGracefulGoodbyeTimeoutMs = 5000;
+// Warm growth uses the initial allocation retry cadence; fast replies cannot bypass it.
+constexpr auto kWarmDemandInterval = std::chrono::milliseconds(250);
+constexpr std::uint64_t kWarmDemandPending = 1U;
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free && std::atomic<bool>::is_always_lock_free,
+    "Warm demand signaling must be lock-free.");
 // A failed reserve() asks the host for a credit; at most one request per class per interval goes out.
 constexpr std::int64_t kMinCreditRequestIntervalNs = 1000000;
 // Producer frames are bounded by granted credits; the headroom covers slots still returning on a releasing thread.
@@ -453,7 +458,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         , frameScopePool(std::make_shared<FrameScopePoolState>())
         , frameSourceImpl(this)
     {
-        rebuildSortedClassesAndSlotsLocked();
+        rebuildSortedClassesLocked();
         goodbyeLink.bind(&outbox, this, OutboundKind::PeerGoodbye);
         outbox.setHooks(Outbox::Hooks{&Core::wakeThunk, this});
 
@@ -491,22 +496,23 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         GraphicsSharedAllocation::SharedLayout layout;
     };
 
-    struct CreditClassSlot final
-    {
-        std::size_t bytes = 0;
-        std::size_t alignment = 0;
-        OutboundLink link;
-        bool pending = false;
-        std::int64_t lastRequestNs = 0;
-    };
-
     struct ClassDemandEntry final
     {
         std::size_t bytes = 0;
         std::size_t alignment = 0;
         OutboundLink link;
+        OutboundLink creditRequestLink;
+        std::int64_t lastCreditRequestNs = 0;
+        bool creditRequestPending = false;
+        bool declared = false;
+        // The low bit means a warm miss is pending; only the generation changes at an admission fence.
+        std::atomic<std::uint64_t> admission{2U};
+        std::atomic<bool> prepared{false};
+        std::uint64_t queuedGeneration = 0;
+        std::uint64_t pendingGeneration = 0;
         std::uint64_t pendingSequence = 0;
         std::uint64_t lastResolvedSequence = 0;
+        std::chrono::steady_clock::time_point nextWarmDemand{};
         ClassDemandOutcome lastOutcome = ClassDemandOutcome::Closed;
         // Wallet reservationReleases when the pending or last demand was sent. A no-growth outcome only describes the
         // attempt that observed it: once a reserved credit of the class is submitted or dropped, it no longer applies.
@@ -518,6 +524,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     [[nodiscard]] static bool noGrowthCurrent(const ClassDemandEntry& entry, const std::uint64_t releases) noexcept
     {
         return entry.pendingSequence == 0U && entry.lastResolvedSequence != 0U
+            && entry.pendingGeneration == (entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending)
             && entry.lastOutcome != ClassDemandOutcome::GrantScheduled && entry.demandReleaseSerial == releases;
     }
 
@@ -576,6 +583,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginFrame(
             const std::size_t sampleBytes) noexcept override
         {
+            return beginFrame(sampleBytes, true);
+        }
+
+        [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginFrame(
+            const std::size_t sampleBytes, const bool requestOnMiss) noexcept
+        {
             FRAMEPLANE_TEST_PROBE(FrameSourceBegin);
             if (!m_core || !m_core->canWrite || !m_core->wallet
                 || m_core->closed.load(std::memory_order_acquire)) {
@@ -584,7 +597,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             if (sampleBytes == 0U) {
                 return GraphicsFrameError::InvalidInput;
             }
-            auto reserved = m_core->wallet->reserveFrameCredit(sampleBytes);
+            auto reserved = m_core->wallet->reserveFrameCredit(sampleBytes, requestOnMiss);
             if (!reserved) {
                 return reserved.error();
             }
@@ -634,9 +647,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     mutable std::mutex classStateMutex;
     std::vector<GraphicsBackingClass> classes;
     std::vector<GraphicsBackingClass> sortedClasses;
-    std::vector<std::unique_ptr<CreditClassSlot>> creditSlots;
+    // Declared classes share their stable records with demand admission. Cold discovery retains its separate bound.
     std::vector<std::unique_ptr<ClassDemandEntry>> demandEntries;
+    std::size_t undeclaredDemandEntries = 0;
     std::uint64_t nextDemandSequence = 1;
+    std::atomic<bool> demandWorkPending{false};
+    std::chrono::steady_clock::time_point warmDemandDeadline = std::chrono::steady_clock::time_point::max();
     std::vector<ClassRefusalEntry> refusedClasses;
 
     mutable std::mutex creditWaitMutex;
@@ -744,28 +760,15 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         refs.clear();
     }
 
-    void rebuildSortedClassesAndSlotsLocked()
+    void rebuildSortedClassesLocked()
     {
         sortedClasses = classes;
         std::sort(sortedClasses.begin(), sortedClasses.end(),
             [](const GraphicsBackingClass& a, const GraphicsBackingClass& b) {
                 return a.bytes != b.bytes ? a.bytes < b.bytes : a.alignment < b.alignment;
             });
-        for (const GraphicsBackingClass& cls : sortedClasses) {
-            bool exists = false;
-            for (const auto& existingSlot : creditSlots) {
-                if (existingSlot->bytes == cls.bytes && existingSlot->alignment == cls.alignment) {
-                    exists = true;
-                    break;
-                }
-            }
-            if (!exists) {
-                auto slot = std::make_unique<CreditClassSlot>();
-                slot->bytes = cls.bytes;
-                slot->alignment = cls.alignment;
-                slot->link.bind(&outbox, slot.get(), OutboundKind::PeerCreditRequest);
-                creditSlots.push_back(std::move(slot));
-            }
+        for (const auto& cls : sortedClasses) {
+            (void)ensureDemandEntry(cls.bytes, cls.alignment, true);
         }
     }
 
@@ -943,87 +946,181 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         bool shouldWake = false;
         {
             std::lock_guard<std::mutex> clsLock(classStateMutex);
-            CreditClassSlot* bestSlot = nullptr;
-            for (const GraphicsBackingClass& cls : sortedClasses) {
+            ClassDemandEntry* bestSlot = nullptr;
+            for (const auto& cls : sortedClasses) {
                 if (cls.bytes >= bytes && cls.alignment >= alignment) {
-                    for (const auto& candidate : creditSlots) {
-                        if (candidate->bytes == cls.bytes && candidate->alignment == cls.alignment) {
-                            bestSlot = candidate.get();
-                            break;
-                        }
-                    }
+                    bestSlot = findDemandEntry(cls.bytes, cls.alignment);
                     break;
                 }
             }
             if (bestSlot == nullptr) return;
             std::lock_guard<std::mutex> lock(outbox.mutex());
-            if (bestSlot->pending || outbox.isClosedLocked()) return;
+            if (bestSlot->creditRequestPending || outbox.isClosedLocked()) return;
             const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (now - bestSlot->lastRequestNs < kMinCreditRequestIntervalNs) {
+            if (now - bestSlot->lastCreditRequestNs < kMinCreditRequestIntervalNs) {
                 return;
             }
             OutboundBatch batch;
-            batch.push(bestSlot->link);
+            batch.push(bestSlot->creditRequestLink);
             if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
-                bestSlot->pending = true;
-                bestSlot->lastRequestNs = now;
+                bestSlot->creditRequestPending = true;
+                bestSlot->lastCreditRequestNs = now;
             }
         }
         outbox.wakeOutsideLock(shouldWake);
     }
 
-    [[nodiscard]] bool demandClass(const std::size_t bytes, const std::size_t alignment)
+    [[nodiscard]] ClassDemandEntry* findDemandEntry(
+        const std::size_t bytes, const std::size_t alignment) const noexcept
     {
-        if (!canWrite || bytes == 0U || alignment == 0U
-            || (alignment & (alignment - 1U)) != 0U || closed.load(std::memory_order_acquire)) {
-            return false;
+        for (const auto& entry : demandEntries) {
+            if (entry->bytes == bytes && entry->alignment == alignment) return entry.get();
         }
-        bool shouldWake = false;
-        bool result = false;
-        // Snapshot before classStateMutex: a release racing the send at most makes the outcome stale one demand early.
-        const std::uint64_t releases = wallet ? wallet->probeClass(bytes, alignment).reservationReleases : 0U;
+        return nullptr;
+    }
+
+    [[nodiscard]] ClassDemandEntry* ensureDemandEntry(
+        const std::size_t bytes, const std::size_t alignment, const bool declared = false)
+    {
+        if (auto* entry = findDemandEntry(bytes, alignment)) {
+            if (declared && !entry->declared) {
+                entry->declared = true;
+                entry->prepared.store(!isRefusedClass(bytes, alignment), std::memory_order_release);
+                --undeclaredDemandEntries;
+            }
+            return entry;
+        }
+        if (!declared && undeclaredDemandEntries >= kMaxBackingClasses) return nullptr;
+
+        auto item = std::make_unique<ClassDemandEntry>();
+        auto* entry = item.get();
+        entry->bytes = bytes;
+        entry->alignment = alignment;
+        entry->declared = declared;
+        entry->prepared.store(declared && !isRefusedClass(bytes, alignment), std::memory_order_relaxed);
+        entry->link.bind(&outbox, entry, OutboundKind::PeerClassDemand);
+        entry->creditRequestLink.bind(&outbox, entry, OutboundKind::PeerCreditRequest);
+        demandEntries.push_back(std::move(item));
+        if (!declared) ++undeclaredDemandEntries;
+        return entry;
+    }
+
+    [[nodiscard]] bool isRefusedClass(const std::size_t bytes, const std::size_t alignment) const noexcept
+    {
+        return std::any_of(refusedClasses.begin(), refusedClasses.end(), [&](const auto& ref) {
+            return ref.bytes == bytes && ref.alignment == alignment;
+        });
+    }
+
+    [[nodiscard]] static bool validDemandShape(const std::size_t bytes, const std::size_t alignment) noexcept
+    {
+        return bytes != 0U && alignment != 0U && (alignment & (alignment - 1U)) == 0U;
+    }
+
+    [[nodiscard]] std::optional<std::uint64_t> fenceClassDemand(const std::size_t bytes, const std::size_t alignment)
+    {
+        if (!canWrite || !validDemandShape(bytes, alignment)) return std::nullopt;
+        std::uint64_t cutoff;
+        try {
+            std::lock_guard<std::mutex> lock(classStateMutex);
+            if (closed.load(std::memory_order_acquire)) return std::nullopt;
+            auto* entry = ensureDemandEntry(bytes, alignment);
+            if (!entry) return std::nullopt;
+            const auto generation = entry->admission.load(std::memory_order_relaxed) & ~kWarmDemandPending;
+            if (generation == 0U || generation > (std::numeric_limits<std::uint64_t>::max)() - 2U)
+                return std::nullopt;
+            entry->admission.store(generation + 2U, std::memory_order_release);
+            entry->queuedGeneration = 0U;
+            cutoff = nextDemandSequence == 0U ? (std::numeric_limits<std::uint64_t>::max)() : nextDemandSequence - 1U;
+        } catch (const std::bad_alloc&) {
+            return std::nullopt;
+        }
+        // I/O wakes blocked waits after the fence. The ACK itself never waits for a cold caller to resume.
+        demandWorkPending.store(true, std::memory_order_release);
+        channel->wakeDuplex();
+        return cutoff;
+    }
+
+    void signalWarmMiss(ClassDemandEntry& entry, std::uint64_t generation) noexcept
+    {
+        if (!entry.prepared.load(std::memory_order_acquire)) return;
+        if (entry.admission.compare_exchange_strong(generation, generation | kWarmDemandPending,
+                std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            demandWorkPending.store(true, std::memory_order_release);
+            channel->wakeDuplex();
+        }
+    }
+
+    [[nodiscard]] GraphicsClassDemandStatus queueDemand(
+        ClassDemandEntry& entry, const std::uint64_t generation, bool* const newlyQueued = nullptr)
+    {
+        using Status = GraphicsClassDemandStatus;
         {
-            std::lock_guard<std::mutex> clsLock(classStateMutex);
-            if (closed.load(std::memory_order_acquire)) return false;
-            for (const auto& ref : refusedClasses) {
-                if (ref.bytes == bytes && ref.alignment == alignment) {
-                    return false;
+            std::lock_guard<std::mutex> lock(classStateMutex);
+            if (closed.load(std::memory_order_acquire) || goodbyeStarted.load(std::memory_order_acquire)
+                || nextDemandSequence == 0U) return Status::Closed;
+            if ((entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending) != generation)
+                return Status::Cancelled;
+            if (isRefusedClass(entry.bytes, entry.alignment)) return Status::Refused;
+            if (entry.queuedGeneration == generation
+                || (entry.pendingSequence != 0U && entry.pendingGeneration == generation)) return Status::Queued;
+            entry.queuedGeneration = generation;
+            if (newlyQueued) *newlyQueued = true;
+        }
+        demandWorkPending.store(true, std::memory_order_release);
+        channel->wakeDuplex();
+        return Status::Queued;
+    }
+
+    void serviceClassDemands()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (!demandWorkPending.exchange(false, std::memory_order_acq_rel) && now < warmDemandDeadline) return;
+        warmDemandDeadline = std::chrono::steady_clock::time_point::max();
+        if (goodbyeStarted.load(std::memory_order_acquire) || closed.load(std::memory_order_acquire)) return;
+
+        bool wake = false;
+        {
+            std::lock_guard<std::mutex> lock(classStateMutex);
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            GraphicsFramePlaneTestProbe::waitDemandScanGate();
+#endif
+            if (nextDemandSequence == 0U) return;
+            for (const auto& ptr : demandEntries) {
+                auto& entry = *ptr;
+                const auto admission = entry.admission.load(std::memory_order_acquire);
+                const auto generation = admission & ~kWarmDemandPending;
+                const bool cold = entry.queuedGeneration != 0U && entry.queuedGeneration == generation;
+                const bool warm = (admission & kWarmDemandPending) != 0U;
+                if ((!cold && !warm) || entry.pendingSequence != 0U || entry.linkInFlight) continue;
+                if (!cold && now < entry.nextWarmDemand) {
+                    warmDemandDeadline = std::min(warmDemandDeadline, entry.nextWarmDemand);
+                    continue;
                 }
-            }
-            ClassDemandEntry* entry = nullptr;
-            for (const auto& existing : demandEntries) {
-                if (existing->bytes == bytes && existing->alignment == alignment) {
-                    entry = existing.get();
-                    break;
-                }
-            }
-            if (entry != nullptr && entry->pendingSequence != 0U) {
-                return true; // Coalesced: already one in-flight demand for this shape.
-            }
-            if (entry == nullptr) {
-                if (demandEntries.size() >= kMaxBackingClasses) return false;
-                auto newEntry = std::make_unique<ClassDemandEntry>();
-                newEntry->bytes = bytes;
-                newEntry->alignment = alignment;
-                entry = newEntry.get();
-                entry->link.bind(&outbox, entry, OutboundKind::PeerClassDemand);
-                demandEntries.push_back(std::move(newEntry));
-            }
-            std::lock_guard<std::mutex> outLock(outbox.mutex());
-            if (nextDemandSequence != 0U && !outbox.isClosedLocked() && !entry->linkInFlight && entry->link.isIdle()) {
+                const auto probe = wallet->probeClass(entry.bytes, entry.alignment);
+                const bool refused = probe.refused || isRefusedClass(entry.bytes, entry.alignment);
+                entry.admission.fetch_and(~kWarmDemandPending, std::memory_order_acq_rel);
+                entry.queuedGeneration = 0U;
+                if (refused || (!cold && (!probe.prepared || probe.freeCredits != 0U))) continue;
+
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
                 OutboundBatch batch;
-                batch.push(entry->link);
+                batch.push(entry.link);
+                bool shouldWake = false;
                 if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
-                    entry->pendingSequence = nextDemandSequence++;
-                    entry->demandReleaseSerial = releases;
-                    entry->linkInFlight = true;
-                    result = true;
+                    entry.pendingSequence = nextDemandSequence++;
+                    entry.pendingGeneration = generation;
+                    entry.demandReleaseSerial = probe.reservationReleases;
+                    entry.linkInFlight = true;
+                    if (!cold) entry.nextWarmDemand = now + kWarmDemandInterval;
+                    wake = wake || shouldWake;
+                    if (nextDemandSequence == 0U) break;
                 }
             }
         }
-        outbox.wakeOutsideLock(shouldWake);
-        return result;
+        outbox.wakeOutsideLock(wake);
+        notifyWaiters();
     }
 
     [[nodiscard]] GraphicsClassState classState(
@@ -1049,7 +1146,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return GraphicsClassState::Cold;
         }
         for (const auto& entry : demandEntries) {
-            if (entry->bytes == bytes && entry->alignment == alignment && entry->pendingSequence != 0U) {
+            if (entry->bytes == bytes && entry->alignment == alignment
+                && (entry->pendingSequence != 0U || entry->queuedGeneration != 0U)) {
                 return GraphicsClassState::Demanded;
             }
         }
@@ -1101,16 +1199,15 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     }
 
     [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
-        const std::size_t bytes,
-        const std::size_t alignment,
+        ClassDemandEntry& entry,
+        const std::uint64_t generation,
         const std::chrono::steady_clock::time_point deadline,
         const std::atomic<bool>* const cancel,
         const std::size_t provisionalHeld)
     {
-        if (!canWrite || !wallet || bytes == 0U || alignment == 0U
-            || (alignment & (alignment - 1U)) != 0U) {
-            return GraphicsCreditWaitStatus::InvalidInput;
-        }
+        const auto bytes = entry.bytes;
+        const auto alignment = entry.alignment;
+        bool requested = false;
         std::unique_lock<std::mutex> waitLock(creditWaitMutex);
         for (;;) {
             if (cancel != nullptr && cancel->load(std::memory_order_acquire)) {
@@ -1119,6 +1216,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             if (closed.load(std::memory_order_acquire)) {
                 return GraphicsCreditWaitStatus::Closed;
             }
+            if ((entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending) != generation)
+                return GraphicsCreditWaitStatus::Cancelled;
             const GraphicsClassState st = classState(bytes, alignment);
             if (st == GraphicsClassState::Refused) {
                 return GraphicsCreditWaitStatus::Refused;
@@ -1126,19 +1225,29 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             if (wallet->availableCreditsFor(bytes, alignment) > 0U) {
                 return GraphicsCreditWaitStatus::Ready;
             }
-            bool demandNeeded = true;
-            {
-                const std::uint64_t releases = wallet->probeClass(bytes, alignment).reservationReleases;
-                std::lock_guard<std::mutex> lock(classStateMutex);
-                for (const auto& entry : demandEntries) {
-                    if (entry->bytes == bytes && entry->alignment == alignment) {
-                        // One demand per attempt: a current no-growth outcome is not re-asked inside this wait.
-                        demandNeeded = entry->pendingSequence == 0U && !noGrowthCurrent(*entry, releases);
-                        break;
-                    }
+            if (!requested) {
+                const auto releases = wallet->probeClass(bytes, alignment).reservationReleases;
+                bool needsDemand;
+                {
+                    std::lock_guard<std::mutex> lock(classStateMutex);
+                    needsDemand = entry.queuedGeneration != generation
+                        && (entry.pendingSequence == 0U || entry.pendingGeneration != generation)
+                        && !noGrowthCurrent(entry, releases);
+                }
+                if (needsDemand) {
+                    // Queueing can race a fence. Drop the wait lock and validate the token under the sequence lock.
+                    waitLock.unlock();
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+                    GraphicsFramePlaneTestProbe::waitColdDemandGate();
+#endif
+                    const auto status = queueDemand(entry, generation, &requested);
+                    if (status == GraphicsClassDemandStatus::Cancelled) return GraphicsCreditWaitStatus::Cancelled;
+                    if (status == GraphicsClassDemandStatus::Closed) return GraphicsCreditWaitStatus::Closed;
+                    if (status == GraphicsClassDemandStatus::Refused) return GraphicsCreditWaitStatus::Refused;
+                    waitLock.lock();
+                    continue; // Recheck wallet and fence before sleeping after dropping the wait lock.
                 }
             }
-            if (demandNeeded) (void)demandClass(bytes, alignment);
             if (provisionalHeld != 0U
                 && creditProgress(bytes, alignment, provisionalHeld) == GraphicsCreditProgress::SelfDependent) {
                 return GraphicsCreditWaitStatus::SelfDependent;
@@ -1630,6 +1739,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         {
             std::lock_guard<std::mutex> lock(classStateMutex);
             for (const auto& entry : demandEntries) {
+                entry->admission.store(0U, std::memory_order_release);
+                entry->queuedGeneration = 0U;
                 if (entry->pendingSequence != 0U) {
                     entry->lastResolvedSequence = entry->pendingSequence;
                     entry->pendingSequence = 0U;
@@ -1689,7 +1800,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         tx.reset();
         switch (link.kind) {
         case OutboundKind::PeerCreditRequest: {
-            const auto* const slot = static_cast<const CreditClassSlot*>(link.record);
+            const auto* const slot = static_cast<const ClassDemandEntry*>(link.record);
             const std::size_t wireBytes = encodeCreditRequestInline(
                 controlTxBuffer.data(), slot->bytes, slot->alignment);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
@@ -1743,12 +1854,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     {
         switch (link.kind) {
         case OutboundKind::PeerCreditRequest: {
-            auto* const slot = static_cast<CreditClassSlot*>(link.record);
+            auto* const slot = static_cast<ClassDemandEntry*>(link.record);
             {
                 std::lock_guard<std::mutex> clsLock(classStateMutex);
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
                 outbox.completeLocked(link);
-                slot->pending = false;
+                slot->creditRequestPending = false;
             }
             statCreditRequests.fetch_add(1U, std::memory_order_relaxed);
             break;
@@ -1855,10 +1966,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 detached->batchNext = nullptr;
                 detached = nxt;
             }
-            for (const auto& slot : creditSlots) {
-                slot->pending = false;
-            }
             for (const auto& entry : demandEntries) {
+                entry->creditRequestPending = false;
                 entry->linkInFlight = false;
             }
             droppedLeases.swap(leaseRecords);
@@ -1895,6 +2004,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     QStringLiteral("Outbound link state violation."));
                 break;
             }
+            if (canWrite) serviceClassDemands();
             if (startedLink == nullptr) {
                 startedLink = outbox.startNext();
                 if (startedLink != nullptr) {
@@ -1903,6 +2013,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
 
             Ipc::IpcChannel::DuplexDeadline deadline{kReceiveSliceMs};
+            if (warmDemandDeadline != std::chrono::steady_clock::time_point::max()) {
+                const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+                    warmDemandDeadline - std::chrono::steady_clock::now()).count();
+                deadline.timeoutMs = static_cast<int>(std::clamp<std::int64_t>(remaining, 0, kReceiveSliceMs));
+            }
             if (goodbyeWritten && startedLink == nullptr) {
                 const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     goodbyeDeadline - std::chrono::steady_clock::now()).count();
@@ -1910,7 +2025,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     running = fail(GraphicsSessionEndReason::CleanGoodbye, GraphicsProtocolError::None);
                     break;
                 }
-                deadline.timeoutMs = std::min(kReceiveSliceMs, static_cast<int>(remainingMs));
+                deadline.timeoutMs = std::min(deadline.timeoutMs, static_cast<int>(remainingMs));
             }
 
             Ipc::IpcChannel::RxFrameView rx{};
@@ -2190,7 +2305,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     classes.push_back(incoming);
                 }
             }
-            rebuildSortedClassesAndSlotsLocked();
+            rebuildSortedClassesLocked();
         }
         // Metadata only: the pools grow when backings are installed (growWriterPools).
         notifyWaiters();
@@ -2211,6 +2326,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     entry->pendingSequence = 0;
                     entry->lastResolvedSequence = result.sequence;
                     entry->lastOutcome = result.outcome;
+                    if (entry->queuedGeneration != 0U
+                        || (entry->admission.load(std::memory_order_acquire) & kWarmDemandPending) != 0U)
+                        demandWorkPending.store(true, std::memory_order_release);
                     matched = true;
                     break;
                 }
@@ -2240,6 +2358,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             std::lock_guard<std::mutex> clsLock(classStateMutex);
             bool found = false;
             const QString reasonStr = QString::fromStdString(refused.reason);
+            if (auto* entry = findDemandEntry(bytes, alignment)) {
+                entry->prepared.store(false, std::memory_order_release);
+                entry->admission.fetch_and(~kWarmDemandPending, std::memory_order_acq_rel);
+                entry->queuedGeneration = 0U;
+            }
             for (auto& existing : refusedClasses) {
                 if (existing.bytes == bytes && existing.alignment == alignment) {
                     found = true;
@@ -2573,6 +2696,11 @@ GraphicsFrameContextSource& GraphicsFramePlanePeerSession::frameSource() noexcep
     return m_core->frameSourceImpl;
 }
 
+GraphicsResult<GraphicsFrameContext> GraphicsFramePlanePeerSession::tryBeginFrame(const std::size_t sampleBytes) noexcept
+{
+    return m_core->frameSourceImpl.beginFrame(sampleBytes, false);
+}
+
 std::size_t GraphicsFramePlanePeerSession::availableCredits() const noexcept
 {
     return m_core->wallet ? m_core->wallet->availableCredits() : 0U;
@@ -2596,9 +2724,47 @@ QString GraphicsFramePlanePeerSession::classRefusalReason(
     return m_core->classRefusalReason(bytes, alignment);
 }
 
+GraphicsClassDemandToken GraphicsFramePlanePeerSession::captureClassDemand(
+    const std::size_t bytes, const std::size_t alignment)
+{
+    GraphicsClassDemandToken token;
+    if (!m_core->canWrite || !Core::validDemandShape(bytes, alignment)) return token;
+    std::lock_guard<std::mutex> lock(m_core->classStateMutex);
+    if (isClosed() || m_core->goodbyeStarted.load(std::memory_order_acquire)) return token;
+    try {
+        if (auto* entry = m_core->ensureDemandEntry(bytes, alignment)) {
+            token.m_session = m_core;
+            token.m_entry = entry;
+            token.m_generation = entry->admission.load(std::memory_order_acquire) & ~kWarmDemandPending;
+        }
+        return token;
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
+}
+
+std::optional<std::uint64_t> GraphicsFramePlanePeerSession::fenceClassDemand(
+    const std::size_t bytes, const std::size_t alignment)
+{
+    return m_core->fenceClassDemand(bytes, alignment);
+}
+
+void GraphicsFramePlanePeerSession::signalWarmMiss(const GraphicsClassDemandToken& token) noexcept
+{
+    if (token && token.belongsTo(m_core))
+        m_core->signalWarmMiss(*static_cast<Core::ClassDemandEntry*>(token.m_entry), token.m_generation);
+}
+
+GraphicsClassDemandStatus GraphicsFramePlanePeerSession::demandClass(const GraphicsClassDemandToken& token)
+{
+    if (isClosed()) return GraphicsClassDemandStatus::Closed;
+    if (!token || !token.belongsTo(m_core)) return GraphicsClassDemandStatus::Invalid;
+    return m_core->queueDemand(*static_cast<Core::ClassDemandEntry*>(token.m_entry), token.m_generation);
+}
+
 bool GraphicsFramePlanePeerSession::demandClass(const std::size_t bytes, const std::size_t alignment)
 {
-    return m_core->demandClass(bytes, alignment);
+    return demandClass(captureClassDemand(bytes, alignment)) == GraphicsClassDemandStatus::Queued;
 }
 
 GraphicsCreditWaitStatus GraphicsFramePlanePeerSession::waitForCredit(
@@ -2608,7 +2774,20 @@ GraphicsCreditWaitStatus GraphicsFramePlanePeerSession::waitForCredit(
     const std::atomic<bool>* const cancel,
     const std::size_t provisionalHeld)
 {
-    return m_core->waitForCredit(bytes, alignment, deadline, cancel, provisionalHeld);
+    return waitForCredit(captureClassDemand(bytes, alignment), deadline, cancel, provisionalHeld);
+}
+
+GraphicsCreditWaitStatus GraphicsFramePlanePeerSession::waitForCredit(
+    const GraphicsClassDemandToken& token,
+    const std::chrono::steady_clock::time_point deadline,
+    const std::atomic<bool>* const cancel,
+    const std::size_t provisionalHeld)
+{
+    if (cancel && cancel->load(std::memory_order_acquire)) return GraphicsCreditWaitStatus::Cancelled;
+    if (isClosed()) return GraphicsCreditWaitStatus::Closed;
+    if (!token || !token.belongsTo(m_core)) return GraphicsCreditWaitStatus::InvalidInput;
+    return m_core->waitForCredit(*static_cast<Core::ClassDemandEntry*>(token.m_entry),
+        token.m_generation, deadline, cancel, provisionalHeld);
 }
 
 void GraphicsFramePlanePeerSession::notifyCreditWaiters() noexcept

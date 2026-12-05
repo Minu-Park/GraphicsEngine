@@ -3,11 +3,28 @@
 #include <cstdint>
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
 #include <atomic>
+#include <thread>
 namespace GraphicsFramePlaneTestProbe {
 inline std::atomic<int> shrinkIdleMilliseconds{30000};
 inline std::atomic<std::size_t> retryProbeBytes{0};
 inline std::atomic<unsigned> retryAttemptCount{0};
 inline std::atomic<std::int64_t> retryAttemptNs[8]{};
+inline std::atomic<bool> demandScanGate{false};
+inline std::atomic<bool> demandScanEntered{false};
+inline void waitDemandScanGate() noexcept
+{
+    if (!demandScanGate.load()) return;
+    demandScanEntered.store(true);
+    while (demandScanGate.load()) std::this_thread::yield();
+}
+inline std::atomic<bool> coldDemandGate{false};
+inline std::atomic<bool> coldDemandEntered{false};
+inline void waitColdDemandGate() noexcept
+{
+    if (!coldDemandGate.load()) return;
+    coldDemandEntered.store(true);
+    while (coldDemandGate.load()) std::this_thread::yield();
+}
 inline std::atomic<bool> retryRegistrationGate{false};
 inline std::atomic<bool> retryRegistrationEntered{false};
 inline std::atomic<unsigned> retryRevisionRechecks{0};
