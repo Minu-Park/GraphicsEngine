@@ -1305,6 +1305,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         };
         const auto finish = [&](const GraphicsCreditWaitStatus status) {
             refreshRelied();
+            if (status == GraphicsCreditWaitStatus::Refused) {
+                // The header promises sequence zero when the class was refused: a demand this
+                // wait coalesced onto (pending or resolved) is not its deciding demand then.
+                relied.demandSequence = 0U;
+                relied.demandOutcome = std::nullopt;
+            }
             if (waitedDemand != nullptr) *waitedDemand = relied;
             return status;
         };

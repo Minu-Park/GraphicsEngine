@@ -730,6 +730,7 @@ private slots:
     void waitForCreditAndTypedErrors();
     void waitForCreditReportsReliedDemand();
     void waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket();
+    void waitForCreditRefusedReportsNoDemand();
     void frameSourceSingleCreditSuballocationAndOverflow();
     void installMappingFailureIsPerClassProvisioningFailure();
     void installMappingFailureLeavesOtherClassesWorking();
@@ -5821,6 +5822,59 @@ void GraphicsFramePlaneTests::waitForCreditDoesNotAdoptLaterDemandAfterSupersede
     GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
     waiter.join();
     QCOMPARE(status, GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(waited.demandSequence, std::uint64_t{0});
+    QVERIFY(!waited.demandOutcome);
+#endif
+}
+
+void GraphicsFramePlaneTests::waitForCreditRefusedReportsNoDemand()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-wait-refused", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    QString err;
+    auto inv = host.createProducerInvitation(100U, producer, {}, &err);
+    QVERIFY2(inv != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *inv, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+    auto& hostSession = *prod.acc.session;
+
+    // Resolve one demand first, so a wait coalesces onto its resolved no-growth result.
+    QVERIFY(session.demandClass(256U, 64U));
+    QVERIFY(waitUntil([&] {
+        const auto state = session.classDemandObservation(256U, 64U);
+        return state && state->resolvedSequence == 1U && state->pendingSequence == 0U;
+    }));
+
+    // Freeze the waiter at its second loop-top refresh (after it captured reliance on sequence 1
+    // and slept), wake it once with a second resolved demand, then refuse the class while it is
+    // frozen. A Refused wait must report no demand sequence, as the header promises.
+    GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
+    GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(1);
+    const auto releaseGate = qScopeGuard([] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
+    });
+    GraphicsCreditWaitDemand waited;
+    GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Ready;
+    std::thread waiter([&] {
+        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(10),
+            nullptr, 0U, &waited);
+    });
+    QVERIFY(session.demandClass(256U, 64U));
+    QVERIFY(waitUntil([] { return GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load(); }));
+    QVERIFY(hostSession.refuseClass(256U, 64U, QStringLiteral("test refusal")));
+    GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+    waiter.join();
+    QCOMPARE(status, GraphicsCreditWaitStatus::Refused);
     QCOMPARE(waited.demandSequence, std::uint64_t{0});
     QVERIFY(!waited.demandOutcome);
 #endif
