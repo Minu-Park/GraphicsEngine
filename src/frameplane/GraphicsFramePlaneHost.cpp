@@ -2252,6 +2252,10 @@ struct GraphicsFramePlaneHostSession::Impl
                 return a->bytes != b->bytes ? a->bytes < b->bytes : a->alignment < b->alignment;
             });
         }
+        const std::size_t previousRequested = cls->requested;
+        const std::size_t previousGrown = cls->grown;
+        const bool previousActive = cls->active;
+        const std::uint64_t previousCutoff = cls->demandCutoff;
         cls->requested = admitted;
         cls->target = target;
         cls->grown = grown;
@@ -2276,13 +2280,35 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         rememberRequest(*cls);
         result.appliedSlots = admitted;
+        // A failure below ends the session, but the operation must still report (and snapshot)
+        // the previously applied value, never the new one it failed to commit coherently. The
+        // remembered request (requestedAggregate/controlRevision) stays, as on the broker
+        // TransientFailure path above.
+        const auto rollbackApplied = [&] {
+            cls->requested = previousRequested;
+            cls->target = oldTarget;
+            cls->grown = previousGrown;
+            cls->active = previousActive;
+            cls->demandCutoff = previousCutoff;
+            result.appliedSlots = previous;
+            updateClassSnapshot(*cls);
+        };
 
-        if (target < oldTarget && !reclaimShrinkExcess()) return false;
+        if (target < oldTarget && !reclaimShrinkExcess()) {
+            rollbackApplied();
+            return resolve(Outcome::Closed, Reason::EpochClosed);
+        }
         if (target < oldTarget || retireDebt.load(std::memory_order_acquire)) retireExcessBackings();
         const bool demandWillTopUp = op.bytes == demandBytes && op.alignment == demandAlignment
             && demandSequence > cls->demandCutoff;
-        if (!deactivate && target > oldTarget && !demandWillTopUp && !topUpClass(*cls, true, false)) return false;
-        if (channel->isClosed()) return false;
+        if (!deactivate && target > oldTarget && !demandWillTopUp && !topUpClass(*cls, true, false)) {
+            rollbackApplied();
+            return resolve(Outcome::Closed, Reason::EpochClosed);
+        }
+        if (channel->isClosed()) {
+            rollbackApplied();
+            return resolve(Outcome::Closed, Reason::EpochClosed);
+        }
         if (deactivate) return resolve(Outcome::Deactivated, Reason::None);
         if (admitted < wanted) return resolve(Outcome::Partial, Reason::MetadataLimit);
         return resolve(Outcome::Applied, Reason::None);
@@ -2626,6 +2652,9 @@ struct GraphicsFramePlaneHostSession::Impl
         GraphicsLeaseError* const lastError = nullptr, const bool explicitDemand = false,
         OutboundLink* const leadLink = nullptr, GraphicsResourceEvidence* const demandEvidence = nullptr)
     {
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        if (FRAMEPLANE_TEST_FAULT(HostTopUp)) return false;
+#endif
         if (!cls.active || cls.target == 0U) return true;
         // Under pressure automatic refill waits for recovery; an explicit demand may still try one grant.
         const bool underPressure = shared->pressureActive.load(std::memory_order_acquire);

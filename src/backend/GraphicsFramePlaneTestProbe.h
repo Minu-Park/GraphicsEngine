@@ -103,7 +103,9 @@ enum class Fault {
     /** Host: securing a local reference to one referenced backing. */
     HostRetain,
     /** Host: the commit point, just before the transaction would become visible to the product callback. */
-    HostCommit
+    HostCommit,
+    /** Host: the next top-up grant attempt fails after a class-control operation already applied its target. */
+    HostTopUp
 };
 bool injectFault(Fault) noexcept;
 void begin(Path) noexcept;

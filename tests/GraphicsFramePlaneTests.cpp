@@ -684,6 +684,7 @@ private slots:
     void consumerShapeBeyondLimitIsRefused();
     void classControlCompletesPerClass();
     void classSnapshotOmitsUnavailableGlobalBudget();
+    void classControlFailureAfterApplyReportsPreviousApplied();
     void demandObservationsCarryDecidingOwnerEvidence();
     void budgetObservationBurstCoalescesOnSessionIo();
     void deactivationAndCutoffRejectStaleDemand();
@@ -3584,6 +3585,50 @@ void GraphicsFramePlaneTests::classSnapshotOmitsUnavailableGlobalBudget()
     QVERIFY(unavailable);
     QVERIFY(!unavailable->globalMemoryBudgetBytes.has_value());
     QVERIFY(unavailable->globalManagedBytes.has_value());
+}
+
+void GraphicsFramePlaneTests::classControlFailureAfterApplyReportsPreviousApplied()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    using Kind = GraphicsClassControlOp::Kind;
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-control-fail", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    ClassControlObserver controls;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onClassControl = [&](const GraphicsClassControlResult& result) { controls.add(result); };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.acc.session;
+    QVERIFY(waitUntil([&] { return prod.conn.session->availableCreditsFor(256U, 64U) == 1U; }));
+
+    // The grow operation applies its target and requested snapshot first; the injected top-up
+    // failure then fails the operation. The reported result and the snapshot must keep the
+    // previously applied value (1), never the new one (3), even though the session ends.
+    armedFramePlaneFault.store(static_cast<int>(GraphicsFramePlaneTestProbe::Fault::HostTopUp));
+    const GraphicsClassControlOp grow{256U, 64U, Kind::SetTarget, 3U};
+    QVERIFY(session.submitClassControl({&grow, 1U}) != 0U);
+    QVERIFY(waitUntil([&] { return controls.copy().size() == 1U; }));
+    const auto result = controls.copy().front();
+    QCOMPARE(result.outcome, GraphicsClassControlOutcome::Closed);
+    QCOMPARE(result.previousAppliedSlots, std::size_t{1U});
+    QCOMPARE(result.appliedSlots, std::size_t{1U});
+    QVERIFY(waitUntil([&] { return session.hasEnded(); }));
+    const auto snapshot = session.classSnapshot(256U, 64U);
+    QVERIFY(snapshot);
+    QCOMPARE(snapshot->appliedSlots, std::size_t{1U});
+    QCOMPARE(snapshot->effectiveSlots, std::size_t{1U});
+    QCOMPARE(snapshot->requestedSlots, std::size_t{3U});
+#endif
 }
 
 void GraphicsFramePlaneTests::deactivationAndCutoffRejectStaleDemand()
