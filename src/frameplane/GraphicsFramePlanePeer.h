@@ -68,6 +68,14 @@ struct GraphicsClassDemandObservation
     std::uint64_t pendingSequence = 0;
     std::uint64_t resolvedSequence = 0;
     std::optional<ClassDemandOutcome> resolvedOutcome;
+    /**
+     * Peer-local provisioning evidence: present while installed backings of this class could not be
+     * mapped on this peer. `resolvedOutcome` then reports PlatformAllocation for the class instead of
+     * the host's demand outcome, and `provisioningFailedBackings` counts the affected writable
+     * backings currently held failed by this peer.
+     */
+    std::optional<GraphicsResourceEvidence> provisioningEvidence;
+    std::size_t provisioningFailedBackings = 0;
 };
 
 /**
@@ -115,6 +123,13 @@ struct GraphicsPeerOptions
     std::function<void(GraphicsFrameBatchView batch)> onFrame;
     /** The session ended. Runs on the I/O thread. */
     std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
+    /**
+     * Optional sink for peer-local resource decisions, delivered on the I/O thread outside owner
+     * locks. Currently reported for `GraphicsResourceTransition::InstallFailed`: one installed
+     * backing could not be mapped, so its class carries a typed provisioning failure while the
+     * session and every other class keep working. Unset costs nothing.
+     */
+    std::function<void(const GraphicsFrameResourceObservation& observation)> onResourceObservation;
 };
 
 enum class GraphicsPublishResult : std::uint8_t

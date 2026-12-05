@@ -88,47 +88,6 @@ private:
     bool m_consumed = false;
 };
 
-/** Names one targeted offer of a session; ids are never reused within the session. */
-using GraphicsOfferId = std::uint64_t;
-
-/** Typed outcome of a targeted offer; an Enqueued offer is accepted for sending, not received. */
-enum class GraphicsOfferStatus : std::uint8_t
-{
-    Enqueued = 0,
-    /** The session has no Read capability. */
-    NotReader,
-    SessionEnded,
-    /** No frames, more frames than a message carries, an empty or malformed frame, a span outside its backing, no storage at all, or more distinct backings than one import handles. */
-    InvalidFrame,
-    /** The correlation bytes exceed kMaxRouteBytes. */
-    CorrelationTooLarge,
-    /** A backing of a frame is still Writable. */
-    NotPublished,
-    /** A broker-visible backing is no longer Published or Shared at the frame's generation. */
-    StaleBacking,
-    /** A backing is not broker-visible and the caller gave no materializer. */
-    NeedsMaterialization,
-    /** Materialization needs more than the producer or global budget can give. */
-    MaterializationCapacity,
-    /** The materializer's host peer is not registered, active or is the wrong epoch. */
-    MaterializationRegistration,
-    /** The destination storage could not be allocated or mapped. */
-    MaterializationAllocation,
-    /** The destination could not be written or sealed. */
-    MaterializationCopy,
-    /** The broker or channel refused the offer. */
-    Refused
-};
-
-struct GraphicsOfferResult
-{
-    GraphicsOfferStatus status = GraphicsOfferStatus::Refused;
-    /** Nonzero only for an Enqueued offer. */
-    GraphicsOfferId offerId = 0;
-
-    [[nodiscard]] bool enqueued() const noexcept { return status == GraphicsOfferStatus::Enqueued; }
-};
-
 /**
  * Counters of one host materializer. Every number is cumulative except the live* ones, which describe what the
  * materializer holds right now.
@@ -180,19 +139,6 @@ struct GraphicsClassControlOp
     std::uint64_t demandCutoff = 0;
 };
 
-/** Terminal I/O-side disposition of one control operation. */
-enum class GraphicsClassControlOutcome : std::uint8_t
-{
-    Applied,
-    Partial,
-    Unsupported,
-    TransientFailure,
-    Invalid,
-    Stale,
-    Closed,
-    Deactivated
-};
-
 /** Machine-readable detail for a control outcome. */
 enum class GraphicsClassControlReason : std::uint8_t
 {
@@ -239,37 +185,6 @@ struct GraphicsClassControlSnapshot
     std::uint64_t observationRevision = 0;
     std::optional<std::size_t> globalMemoryBudgetBytes;
     std::optional<std::size_t> globalManagedBytes;
-};
-
-/** The decision reported by a frame resource observation. */
-enum class GraphicsResourceTransition : std::uint8_t
-{
-    DemandResult,
-    ClassControl,
-    PressureEntered,
-    PressureExited,
-    RefillSuppressed,
-    RefillFailed,
-    MaterializationFailed
-};
-
-/** Copied resource decision. A sequence or control revision is meaningful in the specified peer and epoch. */
-struct GraphicsFrameResourceObservation
-{
-    GraphicsResourceTransition transition = GraphicsResourceTransition::DemandResult;
-    GraphicsResourceEvidence evidence;
-    GraphicsPeerId peerId = 0;
-    GraphicsConnectionEpoch epoch = 0;
-    /** Exact class shape, absent for materialization outside writer classes. */
-    std::optional<std::size_t> bytes;
-    std::optional<std::size_t> alignment;
-    std::optional<std::uint64_t> demandSequence;
-    std::optional<std::uint64_t> controlRevision;
-    std::optional<ClassDemandOutcome> demandOutcome;
-    std::optional<GraphicsClassControlOutcome> controlOutcome;
-    std::optional<GraphicsOfferStatus> materializationOutcome;
-    std::optional<std::size_t> appliedSlots;
-    std::optional<std::size_t> effectiveSlots;
 };
 
 /** Consumer callbacks; all run on the reporting session's I/O thread. */

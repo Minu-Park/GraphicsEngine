@@ -17,6 +17,16 @@ namespace {
 std::atomic<std::size_t> gFailSharedPayloadBytes{0U};
 using SharedFailureKind = graphics_backend_testing::ScopedSharedClassFailure::Kind;
 std::atomic<SharedFailureKind> gFailSharedKind{SharedFailureKind::Allocation};
+std::atomic<std::size_t> gFailMapPayloadBytes{0U};
+std::atomic<std::size_t> gFailMapNth{0U};
+std::atomic<std::size_t> gFailMapCalls{0U};
+[[nodiscard]] bool shouldFailMapBackingForTest(const std::size_t payloadBytes) noexcept
+{
+    if (payloadBytes == 0U || payloadBytes != gFailMapPayloadBytes.load()) return false;
+    const std::size_t nth = gFailMapNth.load();
+    if (nth == 0U) return false;
+    return gFailMapCalls.fetch_add(1U) + 1U == nth;
+}
 }
 namespace graphics_backend_testing {
 ScopedSharedClassFailure::ScopedSharedClassFailure(const std::size_t payloadBytes, const Kind kind) noexcept
@@ -27,6 +37,17 @@ ScopedSharedClassFailure::~ScopedSharedClassFailure()
 {
     gFailSharedKind.store(m_previousKind);
     gFailSharedPayloadBytes.store(m_previous);
+}
+ScopedMapBackingFailure::ScopedMapBackingFailure(const std::size_t payloadBytes, const std::size_t nthCall) noexcept
+    : m_previousPayloadBytes(gFailMapPayloadBytes.exchange(payloadBytes)), m_previousNthCall(gFailMapNth.exchange(nthCall))
+{
+    gFailMapCalls.store(0U);
+}
+ScopedMapBackingFailure::~ScopedMapBackingFailure()
+{
+    gFailMapNth.store(m_previousNthCall);
+    gFailMapPayloadBytes.store(m_previousPayloadBytes);
+    gFailMapCalls.store(0U);
 }
 } // namespace graphics_backend_testing
 #endif
@@ -185,6 +206,9 @@ GraphicsResult<std::shared_ptr<Ipc::SharedRegion>> GraphicsSharedAllocation::map
         return GraphicsFrameError::InvalidInput;
     }
     if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+    if (shouldFailMapBackingForTest(layout.payloadCapacity)) return GraphicsFrameError::Allocation;
+#endif
 
     std::shared_ptr<Ipc::SharedRegion> region;
     try
@@ -197,7 +221,10 @@ GraphicsResult<std::shared_ptr<Ipc::SharedRegion>> GraphicsSharedAllocation::map
     {
         return GraphicsFrameError::Allocation;
     }
-    if (!region || region->isWritable() != writable || region->constData() == nullptr
+    // The layout and descriptor size were validated above, so a failed open is a platform mapping
+    // failure (for example descriptor or mapping exhaustion), not invalid input.
+    if (!region) return GraphicsFrameError::Allocation;
+    if (region->isWritable() != writable || region->constData() == nullptr
         || (writable && region->data() == nullptr) || (!writable && region->data() != nullptr))
     {
         return GraphicsFrameError::InvalidInput;

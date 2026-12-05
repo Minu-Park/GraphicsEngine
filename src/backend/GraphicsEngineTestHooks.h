@@ -61,6 +61,25 @@ private:
 };
 
 /**
+ * Makes the Nth mapBacking() call for one payload size fail with Allocation on every thread until it goes out of
+ * scope (later calls for that size succeed), so a peer install mapping failure is deterministic without exhausting
+ * real OS resources. Other sizes are unaffected.
+ */
+class GRAPHICSENGINEBACKEND_EXPORT ScopedMapBackingFailure final
+{
+public:
+    /** Injects the failure for the lifetime of this guard. */
+    ScopedMapBackingFailure(std::size_t payloadBytes, std::size_t nthCall) noexcept;
+    ~ScopedMapBackingFailure();
+    ScopedMapBackingFailure(const ScopedMapBackingFailure&) = delete;
+    ScopedMapBackingFailure& operator=(const ScopedMapBackingFailure&) = delete;
+
+private:
+    std::size_t m_previousPayloadBytes = 0;
+    std::size_t m_previousNthCall = 0;
+};
+
+/**
  * Makes the broker refuse writableView() (View) or publish() (Publish) with Allocation on every thread until it goes out
  * of scope, so the failure handling of a host copy into a granted backing is reachable. Other stages are unaffected.
  */

@@ -27,7 +27,7 @@ struct SharedArenaAccess;
 }
 
 /** Owner of a frame resource decision. */
-enum class GraphicsResourceComponent : std::uint8_t { Host, Broker, Arena };
+enum class GraphicsResourceComponent : std::uint8_t { Host, Broker, Arena, Peer };
 
 /** Cause established by the owner of a decision. */
 enum class GraphicsResourceCause : std::uint8_t

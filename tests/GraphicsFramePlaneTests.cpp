@@ -728,7 +728,8 @@ private slots:
     void waitForCreditReportsReliedDemand();
     void waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket();
     void frameSourceSingleCreditSuballocationAndOverflow();
-    void installMappingFailureSetsMappingFailed();
+    void installMappingFailureIsPerClassProvisioningFailure();
+    void installMappingFailureLeavesOtherClassesWorking();
     void loweringTheTargetReturnsIdleCreditsAndFreesTheirBacking();
     void inUseCreditAtLoweringIsRetiredAfterItsLastReleaseAndNeverRegranted();
     void producerKeepsTheTargetCreditsInSteadyStateAfterLowering();
@@ -5737,7 +5738,7 @@ void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()
     QVERIFY(waitUntil([&] { return hostObserver.frameCount() == 1U; }));
 }
 
-void GraphicsFramePlaneTests::installMappingFailureSetsMappingFailed()
+void GraphicsFramePlaneTests::installMappingFailureIsPerClassProvisioningFailure()
 {
     GraphicsEngine engine({4096U});
     auto producer = engine.registerProducer({"fp-mapfail", 0U, 4096U}).value();
@@ -5749,12 +5750,18 @@ void GraphicsFramePlaneTests::installMappingFailureSetsMappingFailed()
     QString err;
     std::mutex eventMutex;
     std::optional<GraphicsSessionEvent> readerEnded;
+    std::mutex observationMutex;
+    std::vector<GraphicsFrameResourceObservation> peerObservations;
     GraphicsPeerOptions opts;
     opts.onSessionEvent = [&](const GraphicsSessionEvent& ev) {
         if (ev.kind == GraphicsSessionEvent::Kind::Ended) {
             std::lock_guard<std::mutex> lock(eventMutex);
             readerEnded = ev;
         }
+    };
+    opts.onResourceObservation = [&](const GraphicsFrameResourceObservation& observation) {
+        std::lock_guard<std::mutex> lock(observationMutex);
+        peerObservations.push_back(observation);
     };
     // Drive the reader session with a fake host sending an Install whose mappedBytes exceeds the region size.
     auto hostChan = Ipc::IpcChannel::createHost(&err);
@@ -5794,14 +5801,134 @@ void GraphicsFramePlaneTests::installMappingFailureSetsMappingFailed()
     badInstall.alignment = 64U;
     QVERIFY(hostChan->sendReadOnlyDescriptor(encodeInstall(badInstall), desc, &err));
 
+    // One unmappable backing is a typed per-class provisioning failure, not session death: the
+    // session stays alive, the backing is not counted as mapped, and the failure is reported with
+    // peer/platform-allocation evidence for its exact class.
     QVERIFY(waitUntil([&] {
-        std::lock_guard<std::mutex> lock(eventMutex);
-        return readerEnded.has_value();
+        return connectRes.has_value() && *connectRes
+            && connectRes->session->stats().installFailures == 1U;
     }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    QVERIFY(!connectRes->session->isClosed());
     {
         std::lock_guard<std::mutex> lock(eventMutex);
-        QCOMPARE(readerEnded->reason, GraphicsSessionEndReason::MappingFailed);
+        QVERIFY(!readerEnded.has_value());
     }
+    QCOMPARE(connectRes->session->stats().installs, std::uint64_t{0U});
+    QCOMPARE(connectRes->session->stats().mappedBackings, std::size_t{0U});
+    {
+        std::lock_guard<std::mutex> lock(observationMutex);
+        QCOMPARE(peerObservations.size(), std::size_t{1U});
+        const auto& observation = peerObservations.front();
+        QCOMPARE(observation.transition, GraphicsResourceTransition::InstallFailed);
+        QCOMPARE(observation.evidence.component, GraphicsResourceComponent::Peer);
+        QCOMPARE(observation.evidence.cause, GraphicsResourceCause::PlatformAllocation);
+        QCOMPARE(observation.bytes, std::optional<std::size_t>{256U});
+        QCOMPARE(observation.alignment, std::optional<std::size_t>{64U});
+        QCOMPARE(observation.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation});
+    }
+
+    // A later good install still works on the same session.
+    InstallMessage goodInstall;
+    goodInstall.allocationId = 2U;
+    goodInstall.mappedBytes = 4096U;
+    goodInstall.payloadOffset = 64U;
+    goodInstall.payloadCapacity = 256U;
+    goodInstall.alignment = 64U;
+    Ipc::RegionDescriptor goodDesc = region->exportReadOnlyDescriptor(&err);
+    QVERIFY(goodDesc.valid());
+    QVERIFY(hostChan->sendReadOnlyDescriptor(encodeInstall(goodInstall), goodDesc, &err));
+    QVERIFY(waitUntil([&] { return connectRes->session->stats().mappedBackings == 1U; }));
+    QVERIFY(!connectRes->session->isClosed());
+}
+
+void GraphicsFramePlaneTests::installMappingFailureLeavesOtherClassesWorking()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-mapfail-peer", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::mutex observationMutex;
+    std::vector<GraphicsFrameResourceObservation> peerObservations;
+    GraphicsPeerOptions peerOptions;
+    peerOptions.onResourceObservation = [&](const GraphicsFrameResourceObservation& observation) {
+        std::lock_guard<std::mutex> lock(observationMutex);
+        peerObservations.push_back(observation);
+    };
+
+    // The second 512-byte backing the peer is asked to map fails deterministically; every other
+    // mapping (including the first 512-byte backing and both 256-byte backings) succeeds.
+    const graphics_backend_testing::ScopedMapBackingFailure failSecond512(512U, 2U);
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 2U}, {512U, 64U, 2U}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer, peerOptions);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *prod.acc.session;
+
+    QVERIFY(waitUntil([&] {
+        return session.stats().installFailures == 1U && session.stats().mappedBackings == 3U
+            && session.availableCreditsFor(256U, 64U) == 2U
+            && session.availableCreditsFor(512U, 64U) == 1U;
+    }));
+    // The session survives on both sides; the failed backing is counted nowhere on the peer.
+    QVERIFY(!session.isClosed());
+    QVERIFY(!hostSession.hasEnded());
+    QCOMPARE(session.stats().installs, std::uint64_t{3U});
+
+    // The failed class reports a typed provisioning failure through its demand observation.
+    QVERIFY(session.demandClass(512U, 64U));
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->pendingSequence == 0U
+            && observation->resolvedOutcome
+                == std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation}
+            && observation->provisioningEvidence
+            && observation->provisioningEvidence->component == GraphicsResourceComponent::Peer
+            && observation->provisioningEvidence->cause == GraphicsResourceCause::PlatformAllocation;
+    }));
+    {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        QVERIFY(observation.has_value());
+        QCOMPARE(observation->provisioningFailedBackings, std::size_t{1U});
+    }
+    {
+        std::lock_guard<std::mutex> lock(observationMutex);
+        QCOMPARE(peerObservations.size(), std::size_t{1U});
+        const auto& failure = peerObservations.front();
+        QCOMPARE(failure.transition, GraphicsResourceTransition::InstallFailed);
+        QCOMPARE(failure.bytes, std::optional<std::size_t>{512U});
+        QCOMPARE(failure.alignment, std::optional<std::size_t>{64U});
+        QCOMPARE(failure.evidence.component, GraphicsResourceComponent::Peer);
+        QCOMPARE(failure.evidence.cause, GraphicsResourceCause::PlatformAllocation);
+        QCOMPARE(failure.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation});
+    }
+
+    // No retry churn for the failed backing: the host never reinstalls it, its lease stays
+    // outstanding and charged host-side, and the one demand above produced at most the single
+    // E2 growth backing for the class (which maps fine). After settling, nothing moves again.
+    QVERIFY(waitUntil([&] { return session.stats().mappedBackings == 4U; }));
+    QCOMPARE(session.availableCreditsFor(512U, 64U), 2U);
+    const std::uint64_t installsAfterDemand = hostSession.stats().installs;
+    QVERIFY(installsAfterDemand == 4U || installsAfterDemand == 5U);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    QCOMPARE(hostSession.stats().installs, installsAfterDemand);
+    QCOMPARE(session.stats().installFailures, std::uint64_t{1U});
+    QCOMPARE(session.classDemandObservation(512U, 64U)->provisioningFailedBackings, std::size_t{1U});
+    QVERIFY(!session.isClosed());
+    QVERIFY(!hostSession.hasEnded());
+
+    // The other class keeps working end to end, and the failed class's one successfully mapped
+    // credit is still usable.
+    QVERIFY(publishWhenCredited(session, 0x5BU, 256U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    QVERIFY(publishWhenCredited(session, 0x5CU, 512U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 2U; }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

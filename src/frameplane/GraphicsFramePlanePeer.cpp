@@ -19,6 +19,7 @@
 #include <new>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -526,14 +527,42 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         // attempt that observed it: once a reserved credit of the class is submitted or dropped, it no longer applies.
         std::uint64_t demandReleaseSerial = 0;
         bool linkInFlight = false;
+        // Peer-local provisioning failure: at least one installed writable backing of this class could not be
+        // mapped here. Scoped to the admission generation and wallet reservation serial recorded at the first
+        // failure, exactly like a host no-growth outcome, so retries follow the same eligibility rules.
+        bool provisioningFailed = false;
+        GraphicsResourceEvidence provisioningEvidence{};
+        std::uint64_t provisioningFailureGeneration = 0;
+        std::uint64_t provisioningFailureSerial = 0;
+        std::size_t provisioningFailedBackings = 0;
     };
+
+    /** True when @p entry's peer-local provisioning failure still describes the current reservation (classStateMutex held). */
+    [[nodiscard]] static bool provisioningFailureCurrent(const ClassDemandEntry& entry,
+        const std::uint64_t releases) noexcept
+    {
+        return entry.provisioningFailed && entry.provisioningFailureGeneration != 0U
+            && entry.provisioningFailureGeneration
+                == (entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending)
+            && entry.provisioningFailureSerial == releases;
+    }
+
+    /** The outcome a demand on @p entry effectively resolved with: a current provisioning failure replaces the host's. */
+    [[nodiscard]] static ClassDemandOutcome effectiveOutcome(const ClassDemandEntry& entry,
+        const std::uint64_t releases) noexcept
+    {
+        return provisioningFailureCurrent(entry, releases) ? ClassDemandOutcome::PlatformAllocation
+                                                           : entry.lastOutcome;
+    }
 
     /** True when @p entry holds a no-growth outcome that still describes the current reservation (classStateMutex held). */
     [[nodiscard]] static bool noGrowthCurrent(const ClassDemandEntry& entry, const std::uint64_t releases) noexcept
     {
         return entry.pendingSequence == 0U && entry.lastResolvedSequence != 0U
             && entry.pendingGeneration == (entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending)
-            && entry.lastOutcome != ClassDemandOutcome::GrantScheduled && entry.demandReleaseSerial == releases;
+            && (entry.lastOutcome != ClassDemandOutcome::GrantScheduled
+                || provisioningFailureCurrent(entry, releases))
+            && entry.demandReleaseSerial == releases;
     }
 
     struct ClassRefusalEntry final
@@ -721,6 +750,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     // backing offered back for reading is mapped separately, read-only, in `readInstalls`. A Reader never gets the writable one.
     std::unordered_map<GraphicsAllocationId, Installed> installs;
     std::unordered_map<GraphicsAllocationId, Installed> readInstalls;
+    // Backings whose Install could not be mapped here, per access right: allocationId -> (class bytes, alignment).
+    // Grants and frames naming them are dropped without ending the session; a Retire clears the record. Bounded by
+    // the epoch's writer-slot and broker lease accounting, never by caller demand.
+    std::unordered_map<GraphicsAllocationId, std::pair<std::size_t, std::size_t>> failedWritableInstalls;
+    std::unordered_map<GraphicsAllocationId, std::pair<std::size_t, std::size_t>> failedReadInstalls;
 
     // I/O thread only.
     std::array<char, kMaxControlWireBytes> controlTxBuffer{};
@@ -733,6 +767,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     QString endDetail;
 
     std::atomic<std::uint64_t> statInstalls{0};
+    std::atomic<std::uint64_t> statInstallFailures{0};
     std::atomic<std::uint64_t> statRetires{0};
     std::atomic<std::uint64_t> statGrants{0};
     std::atomic<std::uint64_t> statCreditRequests{0};
@@ -1041,6 +1076,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             entry->admission.store(generation + 2U, std::memory_order_release);
             entry->queuedGeneration = 0U;
             entry->queuedTicket = 0U;
+            // A fenced run starts with no provisioning-failure claim; a later failed install re-records it
+            // under the new generation. The failed backings themselves stay recorded until Retire.
+            entry->provisioningFailed = false;
+            entry->provisioningEvidence = {};
+            entry->provisioningFailureGeneration = 0U;
             cutoff = nextDemandSequence == 0U ? (std::numeric_limits<std::uint64_t>::max)() : nextDemandSequence - 1U;
         } catch (const std::bad_alloc&) {
             return std::nullopt;
@@ -1123,7 +1163,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 entry.admission.fetch_and(~kWarmDemandPending, std::memory_order_acq_rel);
                 entry.queuedGeneration = 0U;
                 entry.queuedTicket = 0U;
-                if (refused || (!cold && (!probe.prepared || probe.freeCredits != 0U))) continue;
+                if (refused
+                    || (!cold && (!probe.prepared || probe.freeCredits != 0U
+                        || provisioningFailureCurrent(entry, probe.reservationReleases)))) continue;
 
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
                 OutboundBatch batch;
@@ -1247,6 +1289,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         std::uint64_t reliedTicket = 0;
         const auto refreshRelied = [&] {
             if (waitedDemand == nullptr || !relying || reliedTicket == 0U) return;
+            const auto releases = wallet->probeClass(bytes, alignment).reservationReleases;
             std::lock_guard<std::mutex> lock(classStateMutex);
             if ((entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending) != generation) return;
             if (entry.pendingTicket == reliedTicket && entry.pendingSequence != 0U
@@ -1255,7 +1298,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 relied.demandOutcome = std::nullopt;
             } else if (entry.lastResolvedTicket == reliedTicket) {
                 relied.demandSequence = entry.lastResolvedSequence;
-                relied.demandOutcome = entry.lastOutcome;
+                // A current peer-local provisioning failure replaces the host outcome for this wait:
+                // the host scheduled grants whose backings this peer could not map.
+                relied.demandOutcome = effectiveOutcome(entry, releases);
             }
         };
         const auto finish = [&](const GraphicsCreditWaitStatus status) {
@@ -1312,7 +1357,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                         } else {
                             reliedTicket = entry.lastResolvedTicket;
                             relied.demandSequence = entry.lastResolvedSequence;
-                            relied.demandOutcome = entry.lastOutcome;
+                            relied.demandOutcome = effectiveOutcome(entry, releases);
                         }
                     }
                 }
@@ -2204,6 +2249,68 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             QStringLiteral("Message type %1 is not valid here.").arg(static_cast<int>(type)));
     }
 
+    /**
+     * Records one backing that could not be mapped here as a typed per-class provisioning failure. The session,
+     * every other class and every other route keep working: a later Grant or Frame naming the backing is dropped,
+     * the host lease stays outstanding and charged on both sides (so the target stays bounded and nothing retries
+     * the same backing), and the class carries PlatformAllocation evidence scoped like a host no-growth outcome.
+     * I/O thread only.
+     */
+    void recordInstallProvisioningFailure(const GraphicsAllocationId allocationId, const bool writable,
+        const std::size_t bytes, const std::size_t alignment)
+    {
+        statInstallFailures.fetch_add(1U, std::memory_order_relaxed);
+        bool inserted = false;
+        {
+            std::lock_guard<std::mutex> lock(installMutex);
+            inserted = writable ? failedWritableInstalls.try_emplace(allocationId, bytes, alignment).second
+                                : failedReadInstalls.try_emplace(allocationId, bytes, alignment).second;
+        }
+        std::uint64_t pendingSequence = 0;
+        if (writable && wallet) {
+            try {
+                std::lock_guard<std::mutex> lock(classStateMutex);
+                if (inserted) {
+                    bool declared = false;
+                    for (const GraphicsBackingClass& cls : classes) {
+                        if (cls.bytes == bytes && cls.alignment == alignment) {
+                            declared = true;
+                            break;
+                        }
+                    }
+                    if (ClassDemandEntry* entry = ensureDemandEntry(bytes, alignment, declared)) {
+                        ++entry->provisioningFailedBackings;
+                        if (!entry->provisioningFailed) {
+                            entry->provisioningFailed = true;
+                            entry->provisioningEvidence = {GraphicsResourceComponent::Peer,
+                                GraphicsResourceCause::PlatformAllocation};
+                            entry->provisioningFailureGeneration =
+                                entry->admission.load(std::memory_order_acquire) & ~kWarmDemandPending;
+                            entry->provisioningFailureSerial =
+                                wallet->probeClass(bytes, alignment).reservationReleases;
+                        }
+                        pendingSequence = entry->pendingSequence;
+                    }
+                }
+            } catch (const std::bad_alloc&) {
+            }
+        }
+        if (options.onResourceObservation) {
+            GraphicsFrameResourceObservation observation;
+            observation.transition = GraphicsResourceTransition::InstallFailed;
+            observation.evidence = {GraphicsResourceComponent::Peer,
+                GraphicsResourceCause::PlatformAllocation};
+            observation.peerId = peerId;
+            observation.epoch = epoch;
+            observation.bytes = bytes;
+            observation.alignment = alignment;
+            if (pendingSequence != 0U) observation.demandSequence = pendingSequence;
+            observation.demandOutcome = ClassDemandOutcome::PlatformAllocation;
+            options.onResourceObservation(observation);
+        }
+        notifyWaiters();
+    }
+
     bool handleInstall(Ipc::IpcChannel::RxFrameView& rx, const QByteArray& payload)
     {
         if (!rx.descriptor.has_value()) {
@@ -2233,13 +2340,24 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 return protocolFail(GraphicsProtocolError::InstallRejected,
                     QStringLiteral("Backing %1 is installed twice.").arg(install.allocationId));
             }
+            const bool alreadyFailed = writable
+                ? failedWritableInstalls.count(install.allocationId) != 0U
+                : failedReadInstalls.count(install.allocationId) != 0U;
+            if (alreadyFailed) {
+                rx.descriptor.reset();
+                return true; // this backing already carries its provisioning failure; drop the repeat
+            }
         }
         // The one map this backing will ever need on this peer for this access right. Its writability is the Install's
         // access right and nothing else; the descriptor the host sent carries the same right, so the OS enforces it.
         auto mapping = GraphicsSharedAllocation::mapBacking(std::move(*rx.descriptor), layout, writable);
         if (!mapping) {
-            return fail(GraphicsSessionEndReason::MappingFailed, GraphicsProtocolError::InstallRejected,
-                QStringLiteral("The region could not be mapped."));
+            // Layout and access were validated above, so this is a platform mapping failure of this one backing:
+            // a typed per-class provisioning failure, never the end of the session or of any other class.
+            recordInstallProvisioningFailure(install.allocationId, writable,
+                static_cast<std::size_t>(install.payloadCapacity),
+                static_cast<std::size_t>(install.alignment));
+            return true;
         }
         std::size_t writableInstalls = 0U;
         {
@@ -2286,16 +2404,37 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Retire."));
         }
         Installed dropped; // unmapped after the lock is released, once no local holder remains
+        bool failedRetired = false;
+        std::pair<std::size_t, std::size_t> failedClass{0U, 0U};
         {
             std::lock_guard<std::mutex> lock(installMutex);
             auto& table = retire.access == GraphicsBackingAccess::Writable ? installs : readInstalls;
             const auto it = table.find(retire.allocationId);
             if (it == table.end()) {
-                return protocolFail(GraphicsProtocolError::UnknownBacking,
-                    QStringLiteral("Retire names backing %1, which is not installed.").arg(retire.allocationId));
+                auto& failedTable = retire.access == GraphicsBackingAccess::Writable
+                    ? failedWritableInstalls : failedReadInstalls;
+                const auto failedIt = failedTable.find(retire.allocationId);
+                if (failedIt == failedTable.end()) {
+                    return protocolFail(GraphicsProtocolError::UnknownBacking,
+                        QStringLiteral("Retire names backing %1, which is not installed.").arg(retire.allocationId));
+                }
+                failedClass = failedIt->second;
+                failedTable.erase(failedIt);
+                failedRetired = true;
+            } else {
+                dropped = std::move(it->second);
+                table.erase(it);
             }
-            dropped = std::move(it->second);
-            table.erase(it);
+        }
+        if (failedRetired && retire.access == GraphicsBackingAccess::Writable && wallet) {
+            std::lock_guard<std::mutex> lock(classStateMutex);
+            if (ClassDemandEntry* entry = findDemandEntry(failedClass.first, failedClass.second)) {
+                if (entry->provisioningFailedBackings > 0U) --entry->provisioningFailedBackings;
+                if (entry->provisioningFailedBackings == 0U) {
+                    entry->provisioningFailed = false;
+                    entry->provisioningEvidence = {};
+                }
+            }
         }
         statRetires.fetch_add(1U, std::memory_order_relaxed);
         return true;
@@ -2316,6 +2455,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             std::lock_guard<std::mutex> lock(installMutex);
             const auto it = installs.find(grant.allocationId);
             if (it == installs.end()) {
+                if (failedWritableInstalls.count(grant.allocationId) != 0U) {
+                    // The backing could not be mapped here: deposit nothing and count nothing as
+                    // received, so the host releases this never-received grant at Goodbye. The lease
+                    // stays outstanding and charged until then; the target stays bounded and the
+                    // same backing is never retried in a loop.
+                    return true;
+                }
                 return protocolFail(GraphicsProtocolError::UnknownBacking,
                     QStringLiteral("Grant names backing %1, which is not installed.").arg(grant.allocationId));
             }
@@ -2624,6 +2770,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             for (const FrameLeaseEntry& entry : readerLeasesScratch) {
                 const auto it = readInstalls.find(entry.allocationId);
                 if (it == readInstalls.end()) {
+                    if (failedReadInstalls.count(entry.allocationId) != 0U) {
+                        // This backing could not be mapped read-only here: drop the whole batch (no
+                        // lease record is inserted, nothing is delivered) and keep the session alive.
+                        // The host reader lease stays outstanding until the backing retires.
+                        return true;
+                    }
                     return protocolFail(GraphicsProtocolError::UnknownBacking,
                         QStringLiteral("Frame names backing %1, which is not installed read-only.").arg(entry.allocationId));
                 }
@@ -2829,10 +2981,21 @@ std::optional<GraphicsClassDemandObservation> GraphicsFramePlanePeerSession::cla
     std::lock_guard<std::mutex> lock(m_core->classStateMutex);
     const auto* entry = m_core->findDemandEntry(bytes, alignment);
     if (!entry) return std::nullopt;
-    const auto outcome = entry->lastResolvedSequence == 0U
-        ? std::nullopt : std::optional<ClassDemandOutcome>{entry->lastOutcome};
-    return GraphicsClassDemandObservation{m_core->peerId, m_core->epoch, bytes, alignment,
-        entry->pendingSequence, entry->lastResolvedSequence, outcome};
+    GraphicsClassDemandObservation observation{m_core->peerId, m_core->epoch, bytes, alignment,
+        entry->pendingSequence, entry->lastResolvedSequence, std::nullopt};
+    if (entry->lastResolvedSequence != 0U) {
+        observation.resolvedOutcome = entry->lastOutcome;
+        if (entry->provisioningFailed && entry->pendingSequence == 0U) {
+            // The host's grants for this class could not be mapped here: the class's effective
+            // terminal outcome is the peer-local provisioning failure, whatever the host replied.
+            observation.resolvedOutcome = ClassDemandOutcome::PlatformAllocation;
+        }
+    }
+    if (entry->provisioningFailed) {
+        observation.provisioningEvidence = entry->provisioningEvidence;
+        observation.provisioningFailedBackings = entry->provisioningFailedBackings;
+    }
+    return observation;
 }
 
 GraphicsClassDemandToken GraphicsFramePlanePeerSession::captureClassDemand(
@@ -2932,6 +3095,7 @@ GraphicsFramePlaneStats GraphicsFramePlanePeerSession::stats() const
 {
     GraphicsFramePlaneStats stats;
     stats.installs = m_core->statInstalls.load(std::memory_order_relaxed);
+    stats.installFailures = m_core->statInstallFailures.load(std::memory_order_relaxed);
     stats.retires = m_core->statRetires.load(std::memory_order_relaxed);
     stats.grants = m_core->statGrants.load(std::memory_order_relaxed);
     stats.creditRequests = m_core->statCreditRequests.load(std::memory_order_relaxed);
