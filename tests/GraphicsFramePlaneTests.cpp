@@ -5626,6 +5626,9 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         cancel.store(true, std::memory_order_release);
     });
+    const auto joinCanceller = qScopeGuard([&] {
+        if (canceller.joinable()) canceller.join();
+    });
     QCOMPARE(session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(2), &cancel),
              GraphicsCreditWaitStatus::Cancelled);
     canceller.join();
@@ -5635,6 +5638,9 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         const GraphicsBackingClass cls{256U, 64U, 1U};
         (void)prod.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U));
+    });
+    const auto joinGranter = qScopeGuard([&] {
+        if (granter.joinable()) granter.join();
     });
     QCOMPARE(session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
              GraphicsCreditWaitStatus::Ready);
@@ -5654,6 +5660,9 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         (void)prod.acc.session->refuseClass(4096U, 64U, QStringLiteral("denied"));
     });
+    const auto joinRefuser = qScopeGuard([&] {
+        if (refuser.joinable()) refuser.join();
+    });
     QCOMPARE(session.waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
              GraphicsCreditWaitStatus::Refused);
     refuser.join();
@@ -5663,6 +5672,9 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
     std::thread closer([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         session.close();
+    });
+    const auto joinCloser = qScopeGuard([&] {
+        if (closer.joinable()) closer.join();
     });
     QCOMPARE(session.waitForCredit(1024U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
              GraphicsCreditWaitStatus::Closed);
@@ -6161,6 +6173,9 @@ void GraphicsFramePlaneTests::installMappingFailureIsPerClassProvisioningFailure
     std::thread peerThread([&] {
         connectRes.emplace(GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::Reader, std::move(opts)));
     });
+    const auto joinPeerThread = qScopeGuard([&] {
+        if (peerThread.joinable()) peerThread.join();
+    });
     QVERIFY(hostChan->waitForPeer(QCoreApplication::applicationPid(), 10000, &err));
     Ipc::IpcChannel::Message helloMsg;
     QCOMPARE(hostChan->receive(&helloMsg, 10000, &err), Ipc::IpcChannel::ReceiveStatus::Message);
@@ -6505,6 +6520,9 @@ void GraphicsFramePlaneTests::installFailureNoGrowthUntilReservationSerialChange
     std::thread waiter([&] {
         statusAfterSerial = session.waitForCredit(512U, 64U,
             std::chrono::steady_clock::now() + std::chrono::milliseconds(1200), nullptr, 0U, &waitedAfterSerial);
+    });
+    const auto joinWaiter = qScopeGuard([&] {
+        if (waiter.joinable()) waiter.join();
     });
     receiveDemand(2U);
     QVERIFY(raw.channel->send(encodeClassDemandResult({512U, 64U, 2U, ClassDemandOutcome::Capacity}), &error));
