@@ -167,7 +167,13 @@ struct GraphicsClassControlResult
     GraphicsClassControlReason reason = GraphicsClassControlReason::EpochClosed;
 };
 
-/** Copied observation of one exact writer class. Counts include live retained and quarantined backings. */
+/**
+ * Copied observation of one exact writer class. Counts include live retained and quarantined backings.
+ * The fields are not one atomic instant: requested/applied/effective/active/controlRevision are copied
+ * from the state recorded at the last control update, while `allocatedBackings` (and the global arena
+ * values) are sampled live when `classSnapshot()` runs, so a backing allocated or freed after that
+ * control update is reflected in `allocatedBackings` but not in the copied control fields.
+ */
 struct GraphicsClassControlSnapshot
 {
     GraphicsPeerId peerId = 0;
@@ -178,6 +184,7 @@ struct GraphicsClassControlSnapshot
     std::size_t appliedSlots = 0;
     std::size_t effectiveSlots = 0;
     bool active = false;
+    /** Live Broker backing count sampled at snapshot time; may be newer than the copied control fields above. */
     std::size_t allocatedBackings = 0;
     /** Remote wallet readiness is unavailable to the host. */
     std::optional<std::size_t> availableBackings;
