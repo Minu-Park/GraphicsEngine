@@ -2420,6 +2420,24 @@ std::size_t GraphicsSharedBroker::classBackingCount(
     return count;
 }
 
+bool GraphicsSharedBroker::writerClassSlotsFull(
+    const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch,
+    const std::size_t bytes, const std::size_t alignment) const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto epIt = m_impl->epochs.find(epoch);
+    if (m_impl->shuttingDown || epIt == m_impl->epochs.end() || epIt->second.peerId != peerId
+        || !epIt->second.isWriter || epIt->second.status != Impl::EpochStatus::Active)
+    {
+        return false;
+    }
+    const auto& session = epIt->second;
+    const auto index = m_impl->findClassIndexLocked(session, bytes, alignment, true);
+    if (index == session.classes.size()) return false;
+    const auto& cls = session.classes[index];
+    return cls.spec.slotCount != 0U && cls.inFlightSlots >= cls.spec.slotCount;
+}
+
 std::optional<GraphicsEngineStats> GraphicsSharedBroker::globalArenaStats() const
 {
     auto arena = m_impl->arena.lock();

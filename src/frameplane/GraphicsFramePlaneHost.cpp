@@ -2456,7 +2456,7 @@ struct GraphicsFramePlaneHostSession::Impl
         cls->lastDemand = now;
         cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
         const auto previousTarget = cls->target;
-        const bool growing = cls->outstanding >= cls->target;
+        const bool growing = shared->broker.writerClassSlotsFull(peerId, epoch, bytes, alignment);
         if (growing) {
             if (!canGrowClassSlots(*cls, 1U)) return metadataLimit();
             ++cls->target;
@@ -2673,11 +2673,11 @@ struct GraphicsFramePlaneHostSession::Impl
             pendingGrantScratch.clear();
         });
 
-        // The one growth backing of a demand at target is exempt from the per-turn bound; everything else that would
-        // allocate waits for the next turn once the bound is spent, while regrants of Idle backings continue.
+        // Only the one growth grant is exempt from the per-turn bound, even if an older backing becomes idle
+        // during this turn. Other top-ups can still regrant Idle backings once the bound is spent.
         const bool growthGrant = leadLink != nullptr;
         while (cls.outstanding + pendingGrantScratch.size() < cls.target
-            && (!(explicitDemand && underPressure) || pendingGrantScratch.empty())) {
+            && (!(growthGrant || (explicitDemand && underPressure)) || pendingGrantScratch.empty())) {
             // Once the bound is spent the broker may only regrant an Idle backing; it never falls back to a new one.
             const bool reuseOnly = !growthGrant && turnNewBackings >= kNewBackingsPerTurn;
             GraphicsResourceEvidence evidence;

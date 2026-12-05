@@ -675,6 +675,9 @@ private slots:
     void unrelatedClassUpdateKeepsDemandPending();
     void pressureDemandSchedulesAtMostOneGrant();
     void demandGrowsAtTarget();
+    void demandWithPublishedBacking_data();
+    void demandWithPublishedBacking();
+    void publishedBackingGrowthRespectsBudgetAndReclaims();
     void demandGrowthCapacity();
     void demandAtShapeLimit();
     void consumerClassesClampToSlotBound();
@@ -3048,6 +3051,103 @@ void GraphicsFramePlaneTests::demandGrowsAtTarget()
     QCOMPARE(installs, 1U);
     QCOMPARE(grants, 1U);
     QCOMPARE(broker.grantedCredits(1451U, raw.acc.session->epoch()), std::size_t{2U});
+}
+
+void GraphicsFramePlaneTests::demandWithPublishedBacking_data()
+{
+    QTest::addColumn<bool>("retainPublished");
+    QTest::newRow("retained-grows-and-shrinks") << true;
+    QTest::newRow("released-reuses") << false;
+}
+
+void GraphicsFramePlaneTests::demandWithPublishedBacking()
+{
+    QFETCH(bool, retainPublished);
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    GraphicsFramePlaneTestProbe::shrinkIdleMilliseconds.store(1500);
+    const auto reset = qScopeGuard([] { GraphicsFramePlaneTestProbe::shrinkIdleMilliseconds.store(30000); });
+#endif
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"published-growth", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = true;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1453U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto prod = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& peer = *prod.conn.session;
+    QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
+    QVERIFY(publishWhenCredited(peer, 0x31U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U && prod.acc.session->stats().releases == 1U; }));
+    QCOMPARE(broker.grantedCredits(1453U, prod.acc.session->epoch()), std::size_t{0U});
+    if (!retainPublished) {
+        observer.dropRetainedFrames();
+        QVERIFY(waitUntil([&] {
+            const auto state = broker.backingState(1U);
+            return state.hasValue() && state.value() == GraphicsBackingState::Idle;
+        }));
+    }
+
+    QVERIFY(peer.demandClass(256U, 64U));
+    QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
+    const auto snapshot = prod.acc.session->classSnapshot(256U, 64U);
+    QVERIFY(snapshot);
+    QCOMPARE(snapshot->appliedSlots, std::size_t{1U});
+    QCOMPARE(snapshot->effectiveSlots, retainPublished ? 2U : 1U);
+    QCOMPARE(prod.acc.session->stats().installs, retainPublished ? 2U : 1U);
+    if (retainPublished) {
+        QCOMPARE(observer.retainedFrame(0).images()[0].payload.pixels[0], std::uint8_t{0x31U});
+        observer.dropRetainedFrames();
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        QVERIFY(waitUntil([&] {
+            const auto current = prod.acc.session->classSnapshot(256U, 64U);
+            return current && current->effectiveSlots == 1U && engine.stats().managedBytes == 256U;
+        }));
+#endif
+    }
+}
+
+void GraphicsFramePlaneTests::publishedBackingGrowthRespectsBudgetAndReclaims()
+{
+    GraphicsEngine engine({512U});
+    auto holderProducer = engine.registerProducer({"published-growth", 0U, 512U}).value();
+    auto idleProducer = engine.registerProducer({"idle-credit", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = true;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto idleInvitation = host.value()->createProducerInvitation(1461U, idleProducer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(idleInvitation != nullptr);
+    auto idle = connectPeer(*host.value(), *idleInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(idle.acc && idle.conn);
+    QVERIFY(waitUntil([&] { return idle.conn.session->availableCreditsFor(256U, 64U) == 1U; }));
+
+    auto holderInvitation = host.value()->createProducerInvitation(1462U, holderProducer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(holderInvitation != nullptr);
+    auto holder = connectPeer(*host.value(), *holderInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(holder.acc && holder.conn);
+    auto& peer = *holder.conn.session;
+    QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
+    QVERIFY(publishWhenCredited(peer, 0x42U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U && holder.acc.session->stats().releases == 1U; }));
+
+    QVERIFY(peer.demandClass(256U, 64U));
+    QVERIFY(waitUntil([&] {
+        const auto demand = peer.classDemandObservation(256U, 64U);
+        return demand && demand->resolvedSequence == 1U && demand->resolvedOutcome == ClassDemandOutcome::Capacity;
+    }));
+    const auto snapshot = holder.acc.session->classSnapshot(256U, 64U);
+    QVERIFY(snapshot);
+    QCOMPARE(snapshot->effectiveSlots, std::size_t{1U});
+    QCOMPARE(peer.availableCreditsFor(256U, 64U), std::size_t{0U});
+    QVERIFY(waitUntil([&] { return idle.conn.session->stats().reclaims > 0U; }));
+    QCOMPARE(observer.retainedFrame(0).images()[0].payload.pixels[0], std::uint8_t{0x42U});
 }
 
 void GraphicsFramePlaneTests::demandGrowthCapacity()

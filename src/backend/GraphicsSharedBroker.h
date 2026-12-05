@@ -464,6 +464,13 @@ public:
     [[nodiscard]] std::size_t classBackingCount(
         GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment) const;
 
+    /**
+     * Reports whether an active exact writer class has reached its slot limit, including published
+     * backings that cannot yet be regranted. Idle backings do not occupy a slot.
+     */
+    [[nodiscard]] bool writerClassSlotsFull(
+        GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment) const;
+
     /** Copies authoritative global arena accounting when the arena still exists. */
     [[nodiscard]] std::optional<GraphicsEngineStats> globalArenaStats() const;
 

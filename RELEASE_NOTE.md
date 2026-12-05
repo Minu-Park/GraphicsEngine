@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Frame-plane demand can grow an exact writer class when retained published backings occupy all its slots. Released backings are reusable within the existing target.
 - Bound GraphicsViewer settings expose an explicit frame-capacity Apply action and ordered, scoped resource readback.
 - Frame-plane resource observations carry exact demand/control identities and copied decision evidence. Deactivation fences include the last received demand sequence and preserve declaration capacity for unused shapes.
 
