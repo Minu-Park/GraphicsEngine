@@ -2724,6 +2724,18 @@ QString GraphicsFramePlanePeerSession::classRefusalReason(
     return m_core->classRefusalReason(bytes, alignment);
 }
 
+std::optional<GraphicsClassDemandObservation> GraphicsFramePlanePeerSession::classDemandObservation(
+    const std::size_t bytes, const std::size_t alignment) const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_core->classStateMutex);
+    const auto* entry = m_core->findDemandEntry(bytes, alignment);
+    if (!entry) return std::nullopt;
+    const auto outcome = entry->lastResolvedSequence == 0U
+        ? std::nullopt : std::optional<ClassDemandOutcome>{entry->lastOutcome};
+    return GraphicsClassDemandObservation{m_core->peerId, m_core->epoch, bytes, alignment,
+        entry->pendingSequence, entry->lastResolvedSequence, outcome};
+}
+
 GraphicsClassDemandToken GraphicsFramePlanePeerSession::captureClassDemand(
     const std::size_t bytes, const std::size_t alignment)
 {

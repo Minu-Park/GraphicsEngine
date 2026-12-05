@@ -13,6 +13,7 @@
 #include "engine/GraphicsFrameContext.h"
 #include "engine/GraphicsFrameImport.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -24,6 +25,39 @@ namespace graphics_backend_detail {
 class ManagedArena;
 struct SharedArenaAccess;
 }
+
+/** Owner of a frame resource decision. */
+enum class GraphicsResourceComponent : std::uint8_t { Host, Broker, Arena };
+
+/** Cause established by the owner of a decision. */
+enum class GraphicsResourceCause : std::uint8_t
+{
+    Unknown,
+    SystemHeadroomPressure,
+    ConfiguredLimit,
+    RetainedBackingShortage,
+    PlatformAllocation,
+    MetadataExhaustion,
+    InternalFailure
+};
+
+/** Native budget sample used by an arena decision. The timestamp uses the local steady clock. */
+struct GraphicsResourceSample
+{
+    bool valid = false;
+    std::chrono::steady_clock::time_point capturedAt{};
+    std::uint64_t revision = 0;
+};
+
+/** Copied evidence from the deciding owner. Fixed budgets have no native sample. */
+struct GraphicsResourceEvidence
+{
+    GraphicsResourceComponent component = GraphicsResourceComponent::Host;
+    GraphicsResourceCause cause = GraphicsResourceCause::Unknown;
+    std::optional<GraphicsResourceSample> sample;
+    std::optional<std::size_t> globalMemoryBudgetBytes;
+    std::optional<std::size_t> globalManagedBytes;
+};
 
 struct GraphicsProducerConfig
 {

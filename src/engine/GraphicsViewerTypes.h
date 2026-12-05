@@ -26,6 +26,31 @@
 #include <string>
 #include <vector>
 
+/** Acquisition capacity requested by an explicit settings Apply. Revisions are scoped to a binding. */
+struct GraphicsFrameResourceRequest
+{
+    std::uint32_t requestedFrameCapacity = 16;
+    std::uint64_t requestRevision = 0;
+    std::uint64_t bindingGeneration = 0;
+    std::optional<std::uint64_t> peerEpoch;
+};
+
+/** A copied frame resource observation supplied by the acquisition binding owner. */
+struct GraphicsFrameResourceSnapshot
+{
+    std::uint64_t requestRevision = 0;
+    std::uint64_t bindingGeneration = 0;
+    std::optional<std::uint64_t> peerEpoch;
+    std::uint64_t observationRevision = 0;
+    /** UTF-8 label for the scope of the frame capacity and buffer counts. */
+    std::string scopeLabel;
+    std::optional<std::uint64_t> effectiveFrameCapacity;
+    std::optional<std::uint64_t> allocatedBuffers;
+    std::optional<std::uint64_t> availableBuffers;
+    std::optional<std::uint64_t> globalMemoryBudgetBytes;
+    std::optional<std::uint64_t> allocatedMemoryBytes;
+};
+
 /**
  * Identity of one registered source for the lifetime of one topology.
  *

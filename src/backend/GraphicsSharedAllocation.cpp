@@ -88,7 +88,7 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
     const std::size_t alignment,
     const std::uint32_t generation,
     const std::thread::id reserveThread,
-    Ipc::SharedRegion::CreateFailure* const commitmentFailure)
+    Ipc::SharedRegion::CreateFailure* const commitmentFailure, bool* const platformFailure)
 {
     if (generation == 0U || !canAllocateSize(bytes, alignment)) return nullptr;
     const std::size_t payloadOffset = computePayloadOffset(alignment);
@@ -96,7 +96,11 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
     if (totalBytes > kMaxMappableBytes) return nullptr;
     if (graphics_backend_detail::shouldForceAllocationFailure()) return nullptr;
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
-    if (bytes == gFailSharedPayloadBytes.load()) return nullptr;
+    if (bytes == gFailSharedPayloadBytes.load())
+    {
+        if (platformFailure) *platformFailure = true;
+        return nullptr;
+    }
 #endif
 
     std::shared_ptr<Ipc::SharedRegion> region;
@@ -116,11 +120,19 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
     {
         return nullptr;
     }
-    if (!region || !region->isWritable() || region->data() == nullptr) return nullptr;
+    if (!region || !region->isWritable() || region->data() == nullptr)
+    {
+        if (platformFailure) *platformFailure = true;
+        return nullptr;
+    }
 
     auto* const baseBytes = static_cast<std::byte*>(region->data());
     auto* const payloadBase = baseBytes + payloadOffset;
-    if (reinterpret_cast<std::uintptr_t>(payloadBase) % alignment != 0U) return nullptr;
+    if (reinterpret_cast<std::uintptr_t>(payloadBase) % alignment != 0U)
+    {
+        if (platformFailure) *platformFailure = true;
+        return nullptr;
+    }
 
     ::new (region->data()) SharedHeader{};
 

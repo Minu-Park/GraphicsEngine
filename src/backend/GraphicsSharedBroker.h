@@ -495,6 +495,11 @@ public:
         bool reuseOnly = false);
 
 
+    /** Same class grant with optional copied evidence from the owner of a refusal. */
+    [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> grantWriter(
+        GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t requestedBytes,
+        std::size_t alignment, bool reuseOnly, GraphicsResourceEvidence* evidence);
+
     [[nodiscard]] GraphicsBrokerResult<GraphicsWritableView> writableView(
         GraphicsLeaseId writerLeaseId,
         std::uint32_t expectedGeneration,
@@ -515,6 +520,11 @@ public:
         GraphicsConnectionEpoch epoch,
         std::size_t bytes,
         std::size_t alignment);
+
+    /** Same materializer grant with optional copied evidence from the owner of a refusal. */
+    [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> grantWriterExact(
+        GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes,
+        std::size_t alignment, GraphicsResourceEvidence* evidence);
 
     /**
      * Identifies @p allocation as a host-local read-only view this broker created (see createLocalReaderView()) of a
@@ -712,7 +722,8 @@ private:
         std::size_t requestedBytes,
         std::size_t alignment,
         bool exact,
-        bool reuseOnly = false);
+        bool reuseOnly = false,
+        GraphicsResourceEvidence* evidence = nullptr);
 
     [[nodiscard]] GraphicsBrokerResult<void> applyClassTargets(
         GraphicsPeerId peerId,

@@ -364,6 +364,9 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                 m_settingsPanel->setPresentationConfigState(presentationConfigState());
             });
 
+    connect(m_settingsPanel, &GraphicsSettingsPanel::frameResourceRequestApplied,
+        this, &GraphicsViewer::frameResourceRequestApplied);
+
     connect(m_settingsPanel, &GraphicsSettingsPanel::presentationStatsResetRequested, this, [this]()
     {
         resetPresentationStats();
@@ -757,6 +760,17 @@ void GraphicsViewer::exitIngressCall(const bool workerCall) const
         --m_activeIngressCalls;
     }
     m_ingressCallsChanged.notify_all();
+}
+
+void GraphicsViewer::setFrameResourceBinding(const bool applicable, const std::uint64_t bindingGeneration,
+    const std::optional<std::uint64_t> peerEpoch, const std::uint32_t initialCapacity)
+{
+    m_settingsPanel->setFrameResourceBinding(applicable, bindingGeneration, peerEpoch, initialCapacity);
+}
+
+bool GraphicsViewer::setFrameResourceSnapshot(const GraphicsFrameResourceSnapshot& snapshot)
+{
+    return m_settingsPanel->setFrameResourceSnapshot(snapshot);
 }
 
 void GraphicsViewer::setSettingsPanelVisible(const bool visible)

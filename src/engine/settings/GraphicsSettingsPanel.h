@@ -3,6 +3,7 @@
 #include "GraphicsEnginePresentationExport.h"
 
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/GraphicsViewerTypes.h"
 #include "engine/GraphicsPresentation.h"
 #include "engine/GraphicsPresentationConfig.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -14,6 +15,8 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
+class QLineEdit;
+class QPushButton;
 class QSpinBox;
 class QTabWidget;
 class QTableWidget;
@@ -48,7 +51,16 @@ public:
      */
     void setPresentationConfigState(const GraphicsPresentationConfigState& state);
 
+    /** Sets acquisition applicability and seeds the requested capacity when the binding identity changes. GUI thread. */
+    void setFrameResourceBinding(bool applicable, std::uint64_t bindingGeneration,
+        std::optional<std::uint64_t> peerEpoch, std::uint32_t initialCapacity = 16U);
+
+    /** Applies a copied observation for the current binding and request if its observation revision is newer. */
+    bool setFrameResourceSnapshot(const GraphicsFrameResourceSnapshot& snapshot);
+
 signals:
+    /** Emitted once for a changed capacity committed by the Frame resources Apply button. */
+    void frameResourceRequestApplied(GraphicsFrameResourceRequest request);
     void settingsApplied(GraphicsDisplayOptions displayOptions,
                           RangeImageDisplayOptions rangeOptions,
                           SurfaceRenderOptions surfaceOptions,
@@ -83,7 +95,9 @@ private:
     void updateMappingControls(const MappingControls& controls) const;
     void populateRainbowRangeControls();
     void updateRainbowRangeEnabled() const;
-    void applySettings();
+    QWidget* createFrameResourcesSection(QWidget* parent);
+    void refreshFrameResourceReadback();
+    void applySettings(bool applyFrameResources = false);
     /** Loads the presentation controls from the stored display options without applying. */
     void populatePresentationControls();
     /** Reads the presentation controls into `presentation` without changing other fields. */
@@ -95,6 +109,21 @@ private:
     RangeImageDisplayOptions m_rangeOptions;
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_pointCloudOptions;
+
+    GraphicsFrameResourceRequest m_frameResourceRequest;
+    std::optional<GraphicsFrameResourceSnapshot> m_frameResourceSnapshot;
+    bool m_frameResourcesApplicable = false;
+    QLineEdit* m_requestedFrameCapacity = nullptr;
+    QPushButton* m_applyFrameResources = nullptr;
+    QLabel* m_frameResourceValidation = nullptr;
+    QWidget* m_frameResourceReadback = nullptr;
+    QLabel* m_frameResourceNotApplicable = nullptr;
+    QLabel* m_frameResourceScope = nullptr;
+    QLabel* m_effectiveFrameCapacity = nullptr;
+    QLabel* m_allocatedFrameBuffers = nullptr;
+    QLabel* m_availableFrameBuffers = nullptr;
+    QLabel* m_globalFrameBudget = nullptr;
+    QLabel* m_globalFrameCharge = nullptr;
 
     QComboBox* m_lengthDisplayUnit = nullptr;
     QCheckBox* m_limitToMonitorRefresh = nullptr;

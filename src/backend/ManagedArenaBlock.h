@@ -10,6 +10,7 @@
  * while keeping their idle reuse pools strictly segregated by BackingKind.
  */
 
+#include "backend/GraphicsEngine.h"
 #include "GraphicsEngineBackendExport.h"
 #include "engine/GraphicsAllocation.h"
 #include "backend/GraphicsMemoryBudget.h"
@@ -60,6 +61,7 @@ struct BrokerBudgetEvent final
     MemoryPressure pressure = MemoryPressure::Normal;
     bool capacityAvailable = false;
     bool reclaimNeeded = false;
+    GraphicsResourceEvidence evidence;
 };
 
 class BrokerArenaObserver

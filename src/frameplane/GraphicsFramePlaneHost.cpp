@@ -90,6 +90,7 @@ struct HostShared
     mutable std::atomic<std::uint64_t> capacityRevision{0};
     std::mutex budgetEventMutex;
     std::uint64_t budgetRevision = 0;
+    graphics_backend_detail::BrokerBudgetEvent lastBudgetEvent; // budgetEventMutex
     std::atomic<bool> pressureActive{false};
     GraphicsSharedBroker& broker;
     const GraphicsFramePlaneHostCallbacks callbacks;
@@ -421,7 +422,7 @@ struct GraphicsHostMaterializer::Impl
         const std::uintptr_t first,
         const std::uintptr_t last,
         const std::size_t alignment,
-        Placed* const placed)
+        Placed* const placed, GraphicsResourceEvidence* const evidence)
     {
         const GraphicsAllocation* const allocation = source.get();
         const std::size_t extentOffset = static_cast<std::size_t>(first - reinterpret_cast<std::uintptr_t>(allocation->base()));
@@ -462,12 +463,12 @@ struct GraphicsHostMaterializer::Impl
         }
         const std::size_t total = pad + extentBytes;
 
-        auto grant = broker.grantWriterExact(peerId, epoch, total, alignment);
+        auto grant = broker.grantWriterExact(peerId, epoch, total, alignment, evidence);
         // Giving back our idle representations can free arena capacity or shared backing storage.
         while (!grant && (grant.error() == GraphicsLeaseError::Capacity
                           || grant.error() == GraphicsLeaseError::BackingStoreCapacity)) {
             if (sweepLocked(false) == 0U && !evictLeastRecentlyUsedIdleLocked()) break;
-            grant = broker.grantWriterExact(peerId, epoch, total, alignment);
+            grant = broker.grantWriterExact(peerId, epoch, total, alignment, evidence);
         }
         if (!grant) {
             const GraphicsOfferStatus status = statusOfGrantError(grant.error());
@@ -476,6 +477,7 @@ struct GraphicsHostMaterializer::Impl
         }
         const GraphicsWriterGrant lease = grant.value();
         const auto failAfterGrant = [&](const GraphicsOfferStatus status) {
+            if (evidence) *evidence = {GraphicsResourceComponent::Host, GraphicsResourceCause::InternalFailure};
             (void)broker.releaseLease(lease.leaseId, lease.generation, peerId, epoch);
             countRefusal(status);
             return status;
@@ -839,6 +841,9 @@ struct GraphicsFramePlaneHostSession::Impl
         OutboundLink retireLink;
     };
 
+    static constexpr auto kResourceCauseCount = static_cast<std::size_t>(GraphicsResourceCause::InternalFailure) + 1U;
+    static constexpr auto kResourceObservationInterval = std::chrono::milliseconds(250);
+
     struct ClassGrantState final
     {
         std::size_t bytes = 0;
@@ -850,6 +855,9 @@ struct GraphicsFramePlaneHostSession::Impl
         std::uint64_t controlRevision = 0;
         std::uint64_t demandCutoff = 0;
         bool active = true;
+        bool declared = true;
+        std::array<std::chrono::steady_clock::time_point, kResourceCauseCount> nextRefillObservation{};
+        std::optional<GraphicsResourceCause> lastRefillSuppressed;
         // Slots demand growth added above the baseline (never more than target - requested). Only these wait out the
         // idle window; a consumer lowering its baseline drops the rest of the excess at once.
         std::size_t grown = 0;
@@ -956,6 +964,16 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // Producer I/O thread grant pool and credit state (stable addresses across prepareClasses growth).
     std::vector<std::unique_ptr<ClassGrantState>> classStates;
+    // An inactive discovery fence can precede any declaration. Bound these records separately from v5 metadata.
+    std::size_t undeclaredClassFences = 0;
+    std::atomic<bool> budgetObservationPending{false};
+    bool observedPressureActive = false;
+    GraphicsResourceCause observedPressureCause = GraphicsResourceCause::Unknown;
+    // A bounded mailbox for failures from materialization on an offer caller. Each cause keeps its latest value.
+    std::mutex materializationObservationMutex;
+    std::array<std::chrono::steady_clock::time_point, kResourceCauseCount> nextMaterializationObservation{};
+    std::array<std::optional<GraphicsFrameResourceObservation>, kResourceCauseCount> materializationObservations;
+    std::atomic<bool> materializationObservationPending{false};
     std::vector<std::unique_ptr<GrantRecord[]>> grantChunks;
     std::vector<GrantRecord*> allGrantRecords;
     std::size_t grantPoolSize = 0;
@@ -1294,6 +1312,7 @@ struct GraphicsFramePlaneHostSession::Impl
         bool running = !outbox.hasStateViolation() && (!canWrite || preGrant());
 
         while (running) {
+            deliverPendingResourceObservations();
             if (canWrite) {
                 const bool runTopUp = topUpPending.exchange(false, std::memory_order_acq_rel);
                 if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
@@ -1980,9 +1999,97 @@ struct GraphicsFramePlaneHostSession::Impl
         return std::find(refusedShapes.begin(), refusedShapes.end(), key) != refusedShapes.end();
     }
 
+    [[nodiscard]] GraphicsFrameResourceObservation classResourceObservation(
+        const GraphicsResourceTransition transition, const std::size_t bytes,
+        const std::size_t alignment, const GraphicsResourceEvidence& evidence = {}) const
+    {
+        GraphicsFrameResourceObservation observation;
+        observation.transition = transition;
+        observation.evidence = evidence;
+        observation.peerId = peerId;
+        observation.epoch = epoch;
+        observation.bytes = bytes;
+        observation.alignment = alignment;
+        if (const auto* cls = findExactClass(bytes, alignment)) {
+            observation.appliedSlots = cls->requested;
+            observation.effectiveSlots = cls->target;
+        }
+        return observation;
+    }
+
+    void reportResourceObservation(const GraphicsFrameResourceObservation& observation)
+    {
+        if (shared->callbacks.onResourceObservation) shared->callbacks.onResourceObservation(observation);
+    }
+
     void reportClassControl(const GraphicsClassControlResult& result)
     {
         if (shared->callbacks.onClassControl) shared->callbacks.onClassControl(result);
+        if (!shared->callbacks.onResourceObservation) return;
+        GraphicsResourceEvidence evidence;
+        if (result.reason == GraphicsClassControlReason::MetadataLimit) {
+            evidence.cause = GraphicsResourceCause::MetadataExhaustion;
+        } else if (result.reason == GraphicsClassControlReason::BrokerFailure) {
+            evidence.component = GraphicsResourceComponent::Broker;
+            evidence.cause = GraphicsResourceCause::InternalFailure;
+        } else if (result.outcome == GraphicsClassControlOutcome::Closed && protocolError != GraphicsProtocolError::None) {
+            evidence.cause = GraphicsResourceCause::InternalFailure;
+        }
+        auto observation = classResourceObservation(GraphicsResourceTransition::ClassControl,
+            result.bytes, result.alignment, evidence);
+        observation.controlRevision = result.controlRevision;
+        observation.controlOutcome = result.outcome;
+        observation.appliedSlots = result.appliedSlots;
+        reportResourceObservation(observation);
+    }
+
+    void queueMaterializationObservation(const GraphicsFrameResourceObservation& observation)
+    {
+        const auto cause = static_cast<std::size_t>(observation.evidence.cause);
+        {
+            std::lock_guard<std::mutex> lock(materializationObservationMutex);
+            materializationObservations[cause] = observation;
+        }
+        if (!materializationObservationPending.exchange(true, std::memory_order_acq_rel)) channel->wakeDuplex();
+    }
+
+    void deliverPendingResourceObservations()
+    {
+        if (!shared->callbacks.onResourceObservation) return;
+        if (budgetObservationPending.exchange(false, std::memory_order_acq_rel)) {
+            bool active;
+            GraphicsResourceEvidence evidence;
+            {
+                std::lock_guard<std::mutex> lock(shared->budgetEventMutex);
+                active = shared->pressureActive.load(std::memory_order_acquire);
+                evidence = shared->lastBudgetEvent.evidence;
+            }
+            if (active != observedPressureActive || (active && evidence.cause != observedPressureCause)) {
+                observedPressureActive = active;
+                observedPressureCause = evidence.cause;
+                for (const auto& cls : classStates) {
+                    cls->lastRefillSuppressed.reset();
+                    if (!cls->active) continue;
+                    reportResourceObservation(classResourceObservation(active ? GraphicsResourceTransition::PressureEntered
+                        : GraphicsResourceTransition::PressureExited, cls->bytes, cls->alignment, evidence));
+                }
+            }
+        }
+        if (materializationObservationPending.exchange(false, std::memory_order_acq_rel)) {
+            decltype(materializationObservations) pending;
+            {
+                std::lock_guard<std::mutex> lock(materializationObservationMutex);
+                pending.swap(materializationObservations);
+            }
+            for (const auto& observation : pending) {
+                if (!observation) continue;
+                const auto index = static_cast<std::size_t>(observation->evidence.cause);
+                const auto now = std::chrono::steady_clock::now();
+                if (now < nextMaterializationObservation[index]) continue;
+                nextMaterializationObservation[index] = now + kResourceObservationInterval;
+                reportResourceObservation(*observation);
+            }
+        }
     }
 
     [[nodiscard]] GraphicsClassControlResult classControlResult(const ClassOp& entry) const
@@ -2016,6 +2123,8 @@ struct GraphicsFramePlaneHostSession::Impl
         }
 
         ClassGrantState* cls = findExactClass(op.bytes, op.alignment);
+        if (deactivate && !cls && undeclaredClassFences == kMaxBackingClasses)
+            return resolve(Outcome::Partial, Reason::MetadataLimit);
         if (!deactivate) {
             if (cls && !cls->active
                 && (op.kind != Kind::SetTarget || entry.revision <= cls->controlRevision
@@ -2041,7 +2150,7 @@ struct GraphicsFramePlaneHostSession::Impl
         const std::size_t previous = result.previousAppliedSlots;
         const std::size_t wanted = op.kind == Kind::Raise ? std::max(previous, op.slotCount) : op.slotCount;
         std::size_t admitted = 0U;
-        {
+        if (!deactivate) {
             std::lock_guard<std::mutex> lock(classControlMutex);
             const auto declared = std::find_if(declaredClasses.begin(), declaredClasses.end(),
                 [&](const auto& item) { return item.key == key; });
@@ -2071,11 +2180,7 @@ struct GraphicsFramePlaneHostSession::Impl
             if (!cls) {
                 // Reserve all records before touching the broker. Their sizes only grow on successful controls.
                 if (classStates.size() == classStates.capacity()) {
-                    const auto capacity = std::min(kMaxBackingClasses, classStates.size() * 2U + 1U);
-                    {
-                        std::lock_guard<std::mutex> lock(classControlMutex);
-                        declaredClasses.reserve(capacity);
-                    }
+                    const auto capacity = std::min(2U * kMaxBackingClasses, classStates.size() * 2U + 1U);
                     {
                         std::lock_guard<std::mutex> lock(classSnapshotMutex);
                         classSnapshots.reserve(capacity);
@@ -2088,16 +2193,24 @@ struct GraphicsFramePlaneHostSession::Impl
                 newClass->reclaimLink.bind(&outbox, newClass.get(), OutboundKind::HostReclaim);
             }
             if (!deactivate) {
+                {
+                    std::lock_guard<std::mutex> lock(classControlMutex);
+                    if (declaredClasses.size() == declaredClasses.capacity() && (!cls || !cls->declared)) {
+                        declaredClasses.reserve(std::min(kMaxBackingClasses, declaredClasses.size() * 2U + 1U));
+                    }
+                }
                 update = prepareClassUpdateMessage({op.bytes, op.alignment, target});
                 if (!update) return false;
             }
-            const auto adjusted = shared->broker.setClassTargets(peerId, epoch, {{op.bytes, op.alignment, target}});
-            if (!adjusted) {
-                if (adjusted.error() == GraphicsLeaseError::Allocation) {
-                    if (cls) rememberRequest(*cls);
-                    return resolve(Outcome::TransientFailure, Reason::BrokerFailure);
+            if (!deactivate || (cls && cls->declared)) {
+                const auto adjusted = shared->broker.setClassTargets(peerId, epoch, {{op.bytes, op.alignment, target}});
+                if (!adjusted) {
+                    if (adjusted.error() == GraphicsLeaseError::Allocation) {
+                        if (cls) rememberRequest(*cls);
+                        return resolve(Outcome::TransientFailure, Reason::BrokerFailure);
+                    }
+                    return false;
                 }
-                return false;
             }
         } catch (const std::bad_alloc&) {
             if (cls) rememberRequest(*cls);
@@ -2118,11 +2231,17 @@ struct GraphicsFramePlaneHostSession::Impl
             outbox.wakeOutsideLock(wake);
         }
 
-        {
+        if (!deactivate) {
             std::lock_guard<std::mutex> lock(classControlMutex);
             (void)admitDeclaredSlotsLocked(key, admitted);
+            if (cls && !cls->declared) {
+                cls->declared = true;
+                --undeclaredClassFences;
+            }
         }
         if (newClass) {
+            newClass->declared = !deactivate;
+            if (deactivate) ++undeclaredClassFences;
             cls = newClass.get();
             classStates.push_back(std::move(newClass));
             std::sort(classStates.begin(), classStates.end(), [](const auto& a, const auto& b) {
@@ -2135,6 +2254,7 @@ struct GraphicsFramePlaneHostSession::Impl
         cls->active = !deactivate;
         cls->demandCutoff = std::max(cls->demandCutoff, op.demandCutoff);
         if (deactivate) {
+            cls->demandCutoff = std::max(cls->demandCutoff, lastDemandSequence);
             setClassStarved(*cls, false);
             setRetryEligible(*cls, false);
             cls->retryNotBefore = {};
@@ -2143,6 +2263,8 @@ struct GraphicsFramePlaneHostSession::Impl
             cls->observedCapacityRevision = 0U;
             cls->publishTopUpPending = false;
             cls->warmUpPending = false;
+            cls->nextRefillObservation = {};
+            cls->lastRefillSuppressed.reset();
         } else if (target > oldTarget) {
             cls->shrinkReclaimRequested = 0U;
         } else if (target <= cls->outstanding) {
@@ -2269,6 +2391,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         if (declaredClasses.size() >= kMaxBackingClasses) return 0U;
         const std::size_t admitted = std::min(wanted, kMaxWriterSlots - declaredSlotTotal);
+        if (admitted == 0U) return 0U;
         declaredClasses.push_back(DeclaredClass{key, admitted});
         declaredSlotTotal += admitted;
         return admitted;
@@ -2316,22 +2439,26 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     /** Runs one demand turn after checking the current class admission state. */
-    ClassDemandOutcome runDemandTurn(const std::size_t bytes, const std::size_t alignment, const std::uint64_t sequence)
+    ClassDemandOutcome runDemandTurn(const std::size_t bytes, const std::size_t alignment, const std::uint64_t sequence,
+        GraphicsResourceEvidence& evidence)
     {
         if (demandFenced(bytes, alignment, sequence)) return ClassDemandOutcome::Capacity;
         if (isRefusedShape({bytes, alignment})) return ClassDemandOutcome::Unsupported;
         if (ended.load(std::memory_order_acquire) || shared->stopping.load(std::memory_order_acquire))
             return ClassDemandOutcome::Closed;
         ClassGrantState* const cls = findExactClass(bytes, alignment);
-        if (!cls) return discoveryCanDeclare({bytes, alignment})
-            ? ClassDemandOutcome::Capacity : ClassDemandOutcome::MetadataLimit;
+        const auto metadataLimit = [&] {
+            evidence = {GraphicsResourceComponent::Host, GraphicsResourceCause::MetadataExhaustion};
+            return ClassDemandOutcome::MetadataLimit;
+        };
+        if (!cls) return discoveryCanDeclare({bytes, alignment}) ? ClassDemandOutcome::Capacity : metadataLimit();
         const auto now = std::chrono::steady_clock::now();
         cls->lastDemand = now;
         cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
         const auto previousTarget = cls->target;
         const bool growing = cls->outstanding >= cls->target;
         if (growing) {
-            if (!canGrowClassSlots(*cls, 1U)) return ClassDemandOutcome::MetadataLimit;
+            if (!canGrowClassSlots(*cls, 1U)) return metadataLimit();
             ++cls->target;
             const GraphicsBackingClass effective{cls->bytes, cls->alignment, cls->target};
             const auto adjusted = shared->broker.setClassTargets(peerId, epoch, {effective});
@@ -2342,6 +2469,7 @@ struct GraphicsFramePlaneHostSession::Impl
                     || adjustError == GraphicsLeaseError::WrongPeer) {
                     return ClassDemandOutcome::Closed;
                 }
+                evidence = {GraphicsResourceComponent::Broker, GraphicsResourceCause::InternalFailure};
                 setRetryEligible(*cls, true);
                 return ClassDemandOutcome::Capacity;
             }
@@ -2354,13 +2482,20 @@ struct GraphicsFramePlaneHostSession::Impl
             cls->target = previousTarget;
             const GraphicsBackingClass restored{cls->bytes, cls->alignment, previousTarget};
             if (!shared->broker.setClassTargets(peerId, epoch, {restored})) return ClassDemandOutcome::Closed;
+            evidence.cause = GraphicsResourceCause::InternalFailure;
             return ClassDemandOutcome::MetadataLimit;
         }
         // fromPreGrant marks a class with no credit as starved, so budget-full Capacity still raises a fairness Reclaim.
-        const bool toppedUp = topUpClass(*cls, true, false, &error, true, growthUpdate ? &growthUpdate->link : nullptr);
+        const bool toppedUp = topUpClass(*cls, true, false, &error, true,
+            growthUpdate ? &growthUpdate->link : nullptr, &evidence);
         if (growthUpdate != nullptr) discardUncommittedControlMessage(growthUpdate);
-        if (!toppedUp) return ClassDemandOutcome::Closed;
+        if (!toppedUp) {
+            if (protocolError != GraphicsProtocolError::None)
+                evidence = {GraphicsResourceComponent::Host, GraphicsResourceCause::InternalFailure};
+            return ClassDemandOutcome::Closed;
+        }
         if (grantsIssued != before) {
+            evidence = {};
             if (growing) {
                 ++cls->grown;
                 updateClassSnapshot(*cls);
@@ -2453,11 +2588,25 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         if (classUpdatePending.exchange(false, std::memory_order_acq_rel)
             && !processPendingClassUpdates(bytes, alignment, demand.sequence)) return false;
-        const auto outcome = runDemandTurn(bytes, alignment, demand.sequence);
+        GraphicsResourceEvidence evidence;
+        const auto outcome = runDemandTurn(bytes, alignment, demand.sequence, evidence);
+        const bool sent = outcome != ClassDemandOutcome::Closed
+            && sendDemandResult(ClassDemandResultMessage{demand.bytes, demand.alignment, demand.sequence, outcome});
+        if (shared->callbacks.onResourceObservation) {
+            if (!sent) {
+                const bool protocolFailure = protocolError != GraphicsProtocolError::None || outbox.hasStateViolation();
+                evidence = {GraphicsResourceComponent::Host,
+                    protocolFailure ? GraphicsResourceCause::InternalFailure : GraphicsResourceCause::Unknown};
+            }
+            auto observation = classResourceObservation(GraphicsResourceTransition::DemandResult, bytes, alignment, evidence);
+            observation.demandSequence = demand.sequence;
+            observation.demandOutcome = sent ? outcome : ClassDemandOutcome::Closed;
+            reportResourceObservation(observation);
+        }
         if (outcome == ClassDemandOutcome::Closed)
             return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
                 QStringLiteral("Class demand lost the writer epoch."));
-        return sendDemandResult(ClassDemandResultMessage{demand.bytes, demand.alignment, demand.sequence, outcome});
+        return sent;
     }
 
     /**
@@ -2471,12 +2620,27 @@ struct GraphicsFramePlaneHostSession::Impl
      */
     [[nodiscard]] bool topUpClass(ClassGrantState& cls, const bool fromPreGrant, const bool fromPublish,
         GraphicsLeaseError* const lastError = nullptr, const bool explicitDemand = false,
-        OutboundLink* const leadLink = nullptr)
+        OutboundLink* const leadLink = nullptr, GraphicsResourceEvidence* const demandEvidence = nullptr)
     {
         if (!cls.active || cls.target == 0U) return true;
         // Under pressure automatic refill waits for recovery; an explicit demand may still try one grant.
         const bool underPressure = shared->pressureActive.load(std::memory_order_acquire);
-        if (!explicitDemand && underPressure) return true;
+        if (!explicitDemand && underPressure) {
+            if (shared->callbacks.onResourceObservation && cls.outstanding < cls.target) {
+                GraphicsResourceEvidence evidence;
+                {
+                    std::lock_guard<std::mutex> lock(shared->budgetEventMutex);
+                    if (shared->pressureActive.load(std::memory_order_acquire)) evidence = shared->lastBudgetEvent.evidence;
+                }
+                if (cls.lastRefillSuppressed != evidence.cause) {
+                    cls.lastRefillSuppressed = evidence.cause;
+                    evidence.component = GraphicsResourceComponent::Host;
+                    reportResourceObservation(classResourceObservation(GraphicsResourceTransition::RefillSuppressed,
+                        cls.bytes, cls.alignment, evidence));
+                }
+            }
+            return true;
+        }
         if (cls.starved && cls.outstanding > 0U) {
             setClassStarved(cls, false);
         }
@@ -2516,7 +2680,9 @@ struct GraphicsFramePlaneHostSession::Impl
             && (!(explicitDemand && underPressure) || pendingGrantScratch.empty())) {
             // Once the bound is spent the broker may only regrant an Idle backing; it never falls back to a new one.
             const bool reuseOnly = !growthGrant && turnNewBackings >= kNewBackingsPerTurn;
-            auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment, reuseOnly);
+            GraphicsResourceEvidence evidence;
+            auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment, reuseOnly,
+                shared->callbacks.onResourceObservation ? &evidence : nullptr);
             if (!granted && reuseOnly && granted.error() == GraphicsLeaseError::Capacity) {
                 cls.warmUpPending = true;
                 topUpPending.store(true, std::memory_order_release);
@@ -2525,6 +2691,18 @@ struct GraphicsFramePlaneHostSession::Impl
             if (!granted) {
                 const GraphicsLeaseError error = granted.error();
                 if (lastError) *lastError = error;
+                if (demandEvidence) *demandEvidence = evidence;
+                // Normal slot turnover may ask for a top-up before a prior lease releases.
+                if (!explicitDemand && shared->callbacks.onResourceObservation
+                    && evidence.cause != GraphicsResourceCause::Unknown) {
+                    const auto index = static_cast<std::size_t>(evidence.cause);
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now >= cls.nextRefillObservation[index]) {
+                        cls.nextRefillObservation[index] = now + kResourceObservationInterval;
+                        reportResourceObservation(classResourceObservation(GraphicsResourceTransition::RefillFailed,
+                            cls.bytes, cls.alignment, evidence));
+                    }
+                }
                 if (error == GraphicsLeaseError::Disconnected || error == GraphicsLeaseError::WrongEpoch
                     || error == GraphicsLeaseError::WrongPeer) {
                     fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, leaseErrorText(error));
@@ -3288,6 +3466,11 @@ struct GraphicsFramePlaneHostSession::Impl
             return {Status::MaterializationRegistration, 0U};
         }
 
+        std::optional<GraphicsFrameResourceObservation> resourceFailure;
+        const auto reportFailure = qScopeGuard([&] {
+            if (resourceFailure) queueMaterializationObservation(*resourceFailure);
+        });
+
         // Order: this session's offer mutex, then the materializer's mutex (held through the enqueue so no one evicts a
         // representation between its placement and its Reader lease), then the transaction mutex inside enqueueOffer.
         std::lock_guard<std::mutex> offerLock(offerMutex);
@@ -3348,8 +3531,18 @@ struct GraphicsFramePlaneHostSession::Impl
                 OfferEntry& entry = table.entries[i];
                 if (entry.direct) continue;
                 GraphicsHostMaterializer::Impl::Placed placed;
-                const Status status = materialized.materializeLocked(*entry.ref, entry.first, entry.last, entry.alignment, &placed);
+                GraphicsResourceEvidence evidence;
+                const Status status = materialized.materializeLocked(*entry.ref, entry.first, entry.last,
+                    entry.alignment, &placed, shared->callbacks.onResourceObservation ? &evidence : nullptr);
                 if (status != Status::Enqueued) {
+                    if (shared->callbacks.onResourceObservation) {
+                        auto& observation = resourceFailure.emplace();
+                        observation.transition = GraphicsResourceTransition::MaterializationFailed;
+                        observation.evidence = evidence;
+                        observation.peerId = materialized.peerId;
+                        observation.epoch = materialized.epoch;
+                        observation.materializationOutcome = status;
+                    }
                     return {status, 0U};
                 }
                 entry.allocationId = placed.allocationId;
@@ -3804,11 +3997,16 @@ void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent&
     std::lock_guard<std::mutex> lock(budgetEventMutex);
     if (event.revision <= budgetRevision || stopping.load(std::memory_order_acquire)) return;
     budgetRevision = event.revision;
+    if (event.reclaimNeeded || event.capacityAvailable
+        || event.state == graphics_backend_detail::BudgetAdmissionState::Admissible) {
+        lastBudgetEvent = event;
+    }
     if (event.reclaimNeeded) {
         pressureActive.store(true, std::memory_order_release);
         for (const auto& session : *roster()) {
             auto& impl = *session->m_impl;
             if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
+                if (callbacks.onResourceObservation) impl.budgetObservationPending.store(true, std::memory_order_release);
                 if (impl.hasUnusedGrants.load(std::memory_order_acquire))
                     impl.pressureReclaimPending.store(true, std::memory_order_release);
                 // Free the idle backings already cached, and keep freeing the ones Reclaim returns while pressure lasts.
@@ -3823,6 +4021,7 @@ void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent&
         for (const auto& session : *roster()) {
             auto& impl = *session->m_impl;
             if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
+                if (callbacks.onResourceObservation) impl.budgetObservationPending.store(true, std::memory_order_release);
                 impl.pressureRecoveryPending.store(true, std::memory_order_release);
                 impl.topUpPending.store(true, std::memory_order_release);
                 impl.channel->wakeDuplex();

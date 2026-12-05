@@ -58,6 +58,18 @@ private:
 /** Local disposition of a cold demand. Queued includes coalescing with an existing demand. */
 enum class GraphicsClassDemandStatus : std::uint8_t { Queued, Cancelled, Closed, Refused, Invalid };
 
+/** Copied demand state for one exact peer class. Zero sequence means absent. */
+struct GraphicsClassDemandObservation
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    std::size_t bytes = 0;
+    std::size_t alignment = 0;
+    std::uint64_t pendingSequence = 0;
+    std::uint64_t resolvedSequence = 0;
+    std::optional<ClassDemandOutcome> resolvedOutcome;
+};
+
 /**
  * PROPOSAL (D3, not a decided value): the most transaction outbox records a session keeps. A record lives from the moment a
  * publication transaction is accepted until its message has been written to the channel. Evidence for this value is in the
@@ -155,6 +167,10 @@ public:
     [[nodiscard]] GraphicsClassState classState(std::size_t bytes, std::size_t alignment) const noexcept;
     /** Producer only: refusal reason string if (bytes, alignment) was refused by the host. */
     [[nodiscard]] QString classRefusalReason(std::size_t bytes, std::size_t alignment) const;
+
+    /** Copies the latest known demand state for the exact class without allocating. Diagnostic path only. */
+    [[nodiscard]] std::optional<GraphicsClassDemandObservation> classDemandObservation(
+        std::size_t bytes, std::size_t alignment) const noexcept;
 
     /** Gets the current admission token for an exact class, or an empty token if unavailable. Cold path only. */
     [[nodiscard]] GraphicsClassDemandToken captureClassDemand(std::size_t bytes, std::size_t alignment);

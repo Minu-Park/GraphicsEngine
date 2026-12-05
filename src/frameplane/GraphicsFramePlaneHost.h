@@ -176,7 +176,7 @@ struct GraphicsClassControlOp
     Kind kind = Kind::SetTarget;
     /** Positive baseline for SetTarget/Raise, zero for Deactivate. */
     std::size_t slotCount = 0;
-    /** Inclusive Peer admission fence. Reactivation requires a cutoff at least as recent as deactivation. */
+    /** Inclusive Peer admission fence. Reactivation must cover sequences the host had received by deactivation. */
     std::uint64_t demandCutoff = 0;
 };
 
@@ -241,6 +241,37 @@ struct GraphicsClassControlSnapshot
     std::optional<std::size_t> globalManagedBytes;
 };
 
+/** The decision reported by a frame resource observation. */
+enum class GraphicsResourceTransition : std::uint8_t
+{
+    DemandResult,
+    ClassControl,
+    PressureEntered,
+    PressureExited,
+    RefillSuppressed,
+    RefillFailed,
+    MaterializationFailed
+};
+
+/** Copied resource decision. A sequence or control revision is meaningful in the specified peer and epoch. */
+struct GraphicsFrameResourceObservation
+{
+    GraphicsResourceTransition transition = GraphicsResourceTransition::DemandResult;
+    GraphicsResourceEvidence evidence;
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    /** Exact class shape, absent for materialization outside writer classes. */
+    std::optional<std::size_t> bytes;
+    std::optional<std::size_t> alignment;
+    std::optional<std::uint64_t> demandSequence;
+    std::optional<std::uint64_t> controlRevision;
+    std::optional<ClassDemandOutcome> demandOutcome;
+    std::optional<GraphicsClassControlOutcome> controlOutcome;
+    std::optional<GraphicsOfferStatus> materializationOutcome;
+    std::optional<std::size_t> appliedSlots;
+    std::optional<std::size_t> effectiveSlots;
+};
+
 /** Consumer callbacks; all run on the reporting session's I/O thread. */
 struct GraphicsFramePlaneHostCallbacks
 {
@@ -256,6 +287,8 @@ struct GraphicsFramePlaneHostCallbacks
     std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
     /** Reports the terminal result of each accepted control op after I/O-side application. */
     std::function<void(const GraphicsClassControlResult& result)> onClassControl;
+    /** Optional sink for class resource decisions, delivered on the session I/O thread outside owner locks. */
+    std::function<void(const GraphicsFrameResourceObservation& observation)> onResourceObservation;
 };
 
 /** One accepted peer. The host keeps it registered until the session has ended and a later accept() or shutdown(). */
@@ -284,7 +317,7 @@ public:
      */
     [[nodiscard]] std::uint64_t submitClassControl(Span<const GraphicsClassControlOp> ops);
 
-    /** Copies the latest control and allocation observation for an exact class, or returns empty if undeclared. */
+    /** Copies the latest control and allocation observation for an exact class, or returns empty if the class has no control or declaration record. */
     [[nodiscard]] std::optional<GraphicsClassControlSnapshot> classSnapshot(
         std::size_t bytes, std::size_t alignment) const;
 

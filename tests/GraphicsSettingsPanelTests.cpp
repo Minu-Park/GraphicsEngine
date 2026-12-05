@@ -1,3 +1,4 @@
+#include "engine/GraphicsViewer.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 
 #ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
@@ -24,6 +25,8 @@
 #include <QToolButton>
 #include <QtTest/QtTest>
 
+#include <limits>
+
 namespace {
 /** Saves a review capture when GE_SETTINGS_CAPTURE_DIR is set. */
 void captureForReview(QWidget& widget, const QString& name)
@@ -46,6 +49,99 @@ private slots:
 #ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
         if (!qEnvironmentVariableIsSet("GE_SETTINGS_PLAIN_QT")) Resources::installResources(*qApp);
 #endif
+    }
+
+    void frameResourceApplyAndObservationOrdering()
+    {
+        auto context = GraphicsFrameContext::local();
+        GraphicsViewer viewer(context);
+        auto* panelWidget = viewer.findChild<GraphicsSettingsPanel*>();
+        QVERIFY(panelWidget);
+        auto& panel = *panelWidget;
+        auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
+        auto* apply = panel.findChild<QPushButton*>("GraphicsSettingsApplyFrameResources");
+        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsEffectiveFrameCapacity");
+        auto* available = panel.findChild<QLabel*>("GraphicsSettingsAvailableFrameBuffers");
+        auto* budget = panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameBudget");
+        auto* invalid = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceValidation");
+        auto* readback = panel.findChild<QWidget*>("GraphicsSettingsFrameResourceReadback");
+        auto* monitor = panel.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh");
+        QVERIFY(requested && apply && effective && available && budget && invalid && readback && monitor);
+
+        std::vector<GraphicsFrameResourceRequest> requests;
+        connect(&viewer, &GraphicsViewer::frameResourceRequestApplied, &panel,
+                [&](const auto& value) { requests.push_back(value); });
+        QCOMPARE(requested->text(), QStringLiteral("16"));
+        QVERIFY(!requested->isEnabled() && !apply->isEnabled() && !readback->isEnabled());
+        apply->click();
+        QVERIFY(requests.empty());
+
+        viewer.setFrameResourceBinding(true, 7U, 3U);
+        panel.showGeneralPage();
+        QVERIFY(requested->isEnabled() && apply->isEnabled());
+        for (const auto* value : {"0", "4294967296", "12.5", "-8", " 2", "not a number"})
+        {
+            requested->setText(QString::fromLatin1(value));
+            apply->click();
+            QVERIFY(!invalid->isHidden());
+            QVERIFY(requests.empty());
+        }
+        requested->setText(QStringLiteral("24"));
+        monitor->toggle();
+        QVERIFY(requests.empty());
+        apply->click();
+        QCOMPARE(requests.size(), std::size_t{1});
+        QCOMPARE(requests.back().requestedFrameCapacity, std::uint32_t{24});
+        QCOMPARE(requests.back().requestRevision, std::uint64_t{1});
+        QCOMPARE(requests.back().bindingGeneration, std::uint64_t{7});
+        QCOMPARE(requests.back().peerEpoch, std::optional<std::uint64_t>{3U});
+        apply->click();
+        QCOMPARE(requests.size(), std::size_t{1});
+
+        GraphicsFrameResourceSnapshot snapshot{1U, 7U, 3U, 2U};
+        snapshot.scopeLabel = "Capture";
+        snapshot.effectiveFrameCapacity = 20U;
+        snapshot.allocatedBuffers = 12U;
+        QVERIFY(viewer.setFrameResourceSnapshot(snapshot));
+        QCOMPARE(requested->text(), QStringLiteral("24"));
+        QCOMPARE(effective->text(), QStringLiteral("20"));
+        QCOMPARE(available->text(), QStringLiteral("Unavailable"));
+        QCOMPARE(budget->text(), QStringLiteral("Unavailable"));
+
+        auto older = snapshot;
+        older.observationRevision = 1U;
+        older.effectiveFrameCapacity = 99U;
+        QVERIFY(!viewer.setFrameResourceSnapshot(older));
+        QCOMPARE(effective->text(), QStringLiteral("20"));
+        requested->setText(QStringLiteral("8"));
+        apply->click();
+        QCOMPARE(requests.size(), std::size_t{2});
+        QCOMPARE(requests.back().requestRevision, std::uint64_t{2});
+        QCOMPARE(requests.back().requestedFrameCapacity, std::uint32_t{8});
+        QCOMPARE(effective->text(), QStringLiteral("Unavailable"));
+        QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
+        snapshot.requestRevision = 2U;
+        snapshot.observationRevision = 3U;
+        snapshot.effectiveFrameCapacity = 4U;
+        QVERIFY(viewer.setFrameResourceSnapshot(snapshot));
+        QCOMPARE(effective->text(), QStringLiteral("4"));
+        snapshot.observationRevision++;
+        snapshot.bindingGeneration++;
+        QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
+        --snapshot.bindingGeneration;
+        snapshot.peerEpoch = 4U;
+        QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
+        QCOMPARE(requested->text(), QStringLiteral("8"));
+
+        requested->setText(QStringLiteral("4294967295"));
+        apply->click();
+        QCOMPARE(requests.size(), std::size_t{3});
+        QCOMPARE(requests.back().requestedFrameCapacity, (std::numeric_limits<std::uint32_t>::max)());
+        viewer.setFrameResourceBinding(false, 8U, std::nullopt);
+        apply->click();
+        QCOMPARE(requests.size(), std::size_t{3});
+        QVERIFY(!requested->isEnabled() && !readback->isEnabled());
+        QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
     }
 
     void settingsEditorsExposeSupportedContractBounds()
@@ -151,6 +247,8 @@ private slots:
         tabs->setCurrentIndex(1);
         QTest::qWait(100);
         if (!captureDir.isEmpty()) QVERIFY(panel.grab().save(captureDir + "/color-manual.png"));
+        panel.setFrameResourceBinding(true, 1U, std::nullopt);
+        QVERIFY(panel.setFrameResourceSnapshot({0U, 1U, std::nullopt, 1U, "Acquisition", 20U, 12U}));
         for (int width : {288, 480}) {
             panel.resize(width, 640);
             for (int index = 0; index < tabs->count(); ++index) {
@@ -532,7 +630,7 @@ private slots:
         const QStringList categories = {"General", "Color", "Surface", "Point Cloud", "Diagnostics"};
         const QStringList pages = {"General", "Color", "Surface", "PointCloud", "Diagnostics"};
         const QList<QStringList> sections = {
-            {"Presentation", "MeasurementUnit"},
+            {"Presentation", "FrameResources", "MeasurementUnit"},
             {"ColorMapping", "ImageScalarRange", "RainbowRange"},
             {"SurfaceRendering"}, {"PointCloudRendering"}, {"PresentationDiagnostics"}
         };

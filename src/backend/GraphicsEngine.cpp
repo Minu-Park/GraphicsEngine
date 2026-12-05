@@ -252,11 +252,11 @@ public:
         std::uint64_t allocationId,
         std::uint64_t pinEpoch,
         std::weak_ptr<BrokerArenaObserver> observer,
-        Ipc::SharedRegion::CreateFailure& commitmentFailure);
+        Ipc::SharedRegion::CreateFailure& commitmentFailure, GraphicsResourceEvidence* evidence);
     [[nodiscard]] BrokerRegrantResult brokerRegrantIdle(
         std::uint64_t brokerId,
         std::uint64_t allocationId,
-        std::uint64_t pinEpoch) noexcept;
+        std::uint64_t pinEpoch, GraphicsResourceEvidence* evidence) noexcept;
     [[nodiscard]] BrokerPinRetainResult brokerPinAndRetain(
         std::uint64_t brokerId,
         std::uint64_t allocationId,
@@ -395,6 +395,10 @@ private:
         ProducerRecord& producer, GraphicsAllocationOrigin origin, std::size_t bytes,
         std::size_t mappedBytes, std::size_t mappedRegions) noexcept;
 
+    [[nodiscard]] bool resourceSampleValidLocked() const noexcept;
+    [[nodiscard]] GraphicsResourceEvidence resourceEvidenceLocked(GraphicsResourceCause cause) const noexcept;
+    [[nodiscard]] GraphicsResourceCause capacityCauseLocked(
+        const ProducerRecord& producer, std::size_t bytes, std::size_t footprint) const noexcept;
     [[nodiscard]] std::size_t payloadChargeLocked() const noexcept;
     [[nodiscard]] std::size_t roundedFootprint(std::size_t bytes, std::size_t overhead) const noexcept;
     [[nodiscard]] std::size_t backingFootprint(ManagedBackingKind kind, std::size_t bytes,
@@ -417,6 +421,7 @@ private:
     std::size_t m_destructionPendingBytes = 0;
     std::uint64_t m_commitmentRevision = 0;
     std::uint64_t m_budgetRevision = 0;
+    std::uint64_t m_resourceSampleRevision = 0;
     std::size_t m_sampleRoom = 0;
     bool m_sampleCoversFootprint = false;
     BudgetClock::time_point m_sampledAt{};
@@ -778,6 +783,47 @@ bool ManagedArena::admissionOpenLocked() const noexcept
         && pressure.criticalRevision == m_sampleCriticalRevision;
 }
 
+bool ManagedArena::resourceSampleValidLocked() const noexcept
+{
+    if (!m_adaptive || m_budgetState == BudgetAdmissionState::Unavailable
+        || BudgetClock::now() - m_sampledAt >= kBudgetSampleLifetime) return false;
+    return !m_pressureMonitor || m_pressureMonitor->reading().criticalRevision == m_sampleCriticalRevision;
+}
+
+GraphicsResourceEvidence ManagedArena::resourceEvidenceLocked(const GraphicsResourceCause cause) const noexcept
+{
+    GraphicsResourceEvidence evidence{GraphicsResourceComponent::Arena, cause};
+    const bool valid = resourceSampleValidLocked();
+    if (m_adaptive) evidence.sample = GraphicsResourceSample{valid, m_sampledAt, m_resourceSampleRevision};
+    if (!m_adaptive || valid) evidence.globalMemoryBudgetBytes = m_globalBudgetBytes;
+    evidence.globalManagedBytes = payloadChargeLocked();
+    return evidence;
+}
+
+GraphicsResourceCause ManagedArena::capacityCauseLocked(
+    const ProducerRecord& producer, const std::size_t bytes, const std::size_t footprint) const noexcept
+{
+    using Cause = GraphicsResourceCause;
+    if ((producer.maxBytes && bytes > *producer.maxBytes)
+        || bytes > (m_adaptive ? m_adaptiveMaxBytes : m_globalBudgetBytes)) return Cause::ConfiguredLimit;
+
+    const bool valid = resourceSampleValidLocked();
+    const bool critical = m_pressureMonitor ? m_pressureMonitor->reading().pressure == MemoryPressure::Critical
+                                           : valid && m_pressure == MemoryPressure::Critical;
+    if (critical || (valid && (!m_sampleCoversFootprint || footprint > m_sampleRoom
+        || (bytes > m_globalBudgetBytes && m_globalBudgetBytes < m_adaptiveMaxBytes)))) {
+        return Cause::SystemHeadroomPressure;
+    }
+
+    // Attribute retention only if published/quarantined bytes on their own block an otherwise fitting payload.
+    if ((!m_adaptive || valid) && bytes <= m_globalBudgetBytes) {
+        const auto afterPublished = m_globalBudgetBytes - std::min(m_globalBudgetBytes, m_globalPublishedBytes);
+        const auto afterQuarantine = afterPublished - std::min(afterPublished, m_globalQuarantinedBytes);
+        if (bytes > afterQuarantine) return Cause::RetainedBackingShortage;
+    }
+    return Cause::Unknown;
+}
+
 bool ManagedArena::canCommitLocked(const std::size_t footprint) const noexcept
 {
     if (!m_adaptive) return true;
@@ -996,6 +1042,7 @@ void ManagedArena::applyMemorySample(
         m_sampleRoom = room;
         m_sampleCoversFootprint = covers;
         m_sampledAt = timestamp;
+        ++m_resourceSampleRevision;
         m_budgetState = state;
         m_pressure = latestPressure.pressure;
         m_sampleCriticalRevision = latestPressure.criticalRevision;
@@ -1008,6 +1055,11 @@ void ManagedArena::applyMemorySample(
         if (oldCeiling != ceiling || oldState != state || oldPressure != m_pressure || available)
         {
             event = {++m_budgetRevision, oldCeiling, ceiling, oldState, state, m_pressure, available, reclaim};
+            const bool nativePressure = latestPressure.pressure == MemoryPressure::Critical
+                || (resourceSampleValidLocked() && reclaim && (ceiling < oldCeiling
+                    || !covers || latestPressure.pressure == MemoryPressure::Warning));
+            event.evidence = resourceEvidenceLocked(nativePressure
+                ? GraphicsResourceCause::SystemHeadroomPressure : GraphicsResourceCause::Unknown);
             observers = m_budgetObservers;
         }
 
@@ -2342,7 +2394,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     const std::uint64_t allocationId,
     const std::uint64_t pinEpoch,
     std::weak_ptr<BrokerArenaObserver> observer,
-    Ipc::SharedRegion::CreateFailure& commitmentFailure)
+    Ipc::SharedRegion::CreateFailure& commitmentFailure, GraphicsResourceEvidence* const evidence)
 {
     if (brokerId == 0U || allocationId == 0U || !GraphicsSharedAllocation::canAllocateSize(bytes, alignment))
     {
@@ -2367,6 +2419,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
         ProducerRecord& producer = producerIt->second;
         if (!canCommitLocked(footprint) || !ensureCapacityLocked(producer, bytes, toFreeHead))
         {
+            if (evidence) *evidence = resourceEvidenceLocked(capacityCauseLocked(producer, bytes, footprint));
             // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
             for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
             {
@@ -2400,11 +2453,12 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     dispatchAndDestroyFreeChain(toFreeHead);
 
     GraphicsSharedAllocation* created = nullptr;
+    bool platformFailure = false;
     if (!shouldForceAllocationFailure())
     {
         created = GraphicsSharedAllocation::createForArena(
             weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread,
-            m_adaptive ? &commitmentFailure : nullptr);
+            m_adaptive ? &commitmentFailure : nullptr, &platformFailure);
         if (created == nullptr && forcedBackingStoreFailure(bytes))
             commitmentFailure = Ipc::SharedRegion::CreateFailure::BackingStoreCapacity;
     }
@@ -2443,6 +2497,8 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
 
         if (created == nullptr)
         {
+            if (evidence) *evidence = resourceEvidenceLocked(platformFailure
+                ? GraphicsResourceCause::PlatformAllocation : GraphicsResourceCause::InternalFailure);
             rollbackWritableChargeLocked(producerId, bytes);
             if (commitmentFailure != Ipc::SharedRegion::CreateFailure::Platform)
                 error = GraphicsFrameError::Capacity;
@@ -2470,6 +2526,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
                 }
                 catch (const std::bad_alloc&)
                 {
+                    if (evidence) *evidence = resourceEvidenceLocked(GraphicsResourceCause::InternalFailure);
                     rollbackWritableChargeLocked(producerId, bytes);
                     error = GraphicsFrameError::Allocation;
                 }
@@ -2519,7 +2576,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
 BrokerRegrantResult ManagedArena::brokerRegrantIdle(
     const std::uint64_t brokerId,
     const std::uint64_t allocationId,
-    const std::uint64_t pinEpoch) noexcept
+    const std::uint64_t pinEpoch, GraphicsResourceEvidence* const evidence) noexcept
 {
     if (brokerId == 0U || allocationId == 0U) return {BrokerRegrantOutcome::CandidateUnavailable};
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -2544,7 +2601,10 @@ BrokerRegrantResult ManagedArena::brokerRegrantIdle(
 
     ProducerRecord& producer = producerIt->second;
     const std::size_t capacity = block->capacity();
-    if (!canReuseLocked(producer, capacity)) return {BrokerRegrantOutcome::CommitmentDenied};
+    if (!canReuseLocked(producer, capacity)) {
+        if (evidence) *evidence = resourceEvidenceLocked(capacityCauseLocked(producer, capacity, 0U));
+        return {BrokerRegrantOutcome::CommitmentDenied};
+    }
 
     const std::size_t mapped = block->mappedBytesForArena();
     unlinkIdleLocked(producer, block);
@@ -2896,24 +2956,24 @@ GraphicsResult<BrokerAllocateResult> SharedArenaAccess::brokerAllocateShared(
     const std::uint64_t allocationId,
     const std::uint64_t pinEpoch,
     std::weak_ptr<BrokerArenaObserver> observer,
-    Ipc::SharedRegion::CreateFailure* const commitmentFailure)
+    Ipc::SharedRegion::CreateFailure* const commitmentFailure, GraphicsResourceEvidence* const evidence)
 {
     auto ignored = Ipc::SharedRegion::CreateFailure::Platform;
     auto& failure = commitmentFailure ? *commitmentFailure : ignored;
     failure = Ipc::SharedRegion::CreateFailure::Platform;
     if (!arena) return GraphicsFrameError::Disconnected;
     return arena->brokerAllocateShared(
-        brokerId, producerId, bytes, alignment, allocationId, pinEpoch, std::move(observer), failure);
+        brokerId, producerId, bytes, alignment, allocationId, pinEpoch, std::move(observer), failure, evidence);
 }
 
 BrokerRegrantResult SharedArenaAccess::brokerRegrantIdle(
     const std::shared_ptr<ManagedArena>& arena,
     const std::uint64_t brokerId,
     const std::uint64_t allocationId,
-    const std::uint64_t pinEpoch) noexcept
+    const std::uint64_t pinEpoch, GraphicsResourceEvidence* const evidence) noexcept
 {
     if (!arena) return {BrokerRegrantOutcome::Disconnected};
-    return arena->brokerRegrantIdle(brokerId, allocationId, pinEpoch);
+    return arena->brokerRegrantIdle(brokerId, allocationId, pinEpoch, evidence);
 }
 
 BrokerPinRetainResult SharedArenaAccess::brokerPinAndRetain(

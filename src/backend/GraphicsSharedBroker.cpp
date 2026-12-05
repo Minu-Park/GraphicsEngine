@@ -2486,7 +2486,14 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
     const std::size_t alignment,
     const bool reuseOnly)
 {
-    return grantWriterImpl(peerId, epoch, requestedBytes, alignment, false, reuseOnly);
+    return grantWriter(peerId, epoch, requestedBytes, alignment, reuseOnly, nullptr);
+}
+
+GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
+    const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, const std::size_t requestedBytes,
+    const std::size_t alignment, const bool reuseOnly, GraphicsResourceEvidence* const evidence)
+{
+    return grantWriterImpl(peerId, epoch, requestedBytes, alignment, false, reuseOnly, evidence);
 }
 
 GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterExact(
@@ -2495,7 +2502,14 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterExact
     const std::size_t bytes,
     const std::size_t alignment)
 {
-    return grantWriterImpl(peerId, epoch, bytes, alignment, true);
+    return grantWriterExact(peerId, epoch, bytes, alignment, nullptr);
+}
+
+GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterExact(
+    const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, const std::size_t bytes,
+    const std::size_t alignment, GraphicsResourceEvidence* const evidence)
+{
+    return grantWriterImpl(peerId, epoch, bytes, alignment, true, false, evidence);
 }
 
 GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
@@ -2504,8 +2518,10 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
     const std::size_t requestedBytes,
     const std::size_t alignment,
     const bool exact,
-    const bool reuseOnly)
+    const bool reuseOnly,
+    GraphicsResourceEvidence* const evidence)
 {
+    if (evidence) *evidence = {GraphicsResourceComponent::Broker};
     if (peerId == 0U || epoch == 0U || requestedBytes == 0U || !isPowerOfTwo(alignment))
     {
         return GraphicsLeaseError::InvalidInput;
@@ -2575,7 +2591,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
     using Regrant = graphics_backend_detail::BrokerRegrantOutcome;
     auto regrant = regrantCandidateId != 0U
         ? graphics_backend_detail::SharedArenaAccess::brokerRegrantIdle(
-            lockedArena, m_impl->brokerId, regrantCandidateId, regrantPinEpoch)
+            lockedArena, m_impl->brokerId, regrantCandidateId, regrantPinEpoch, evidence)
         : graphics_backend_detail::BrokerRegrantResult{Regrant::CandidateUnavailable};
 
     const bool usedRegrant = regrant.outcome == Regrant::Granted;
@@ -2602,7 +2618,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         }
         allocRes = graphics_backend_detail::SharedArenaAccess::brokerAllocateShared(
             lockedArena, m_impl->brokerId, producerId, classBytes, classAlignment,
-            newAllocId, 1U, m_impl, &commitmentFailure);
+            newAllocId, 1U, m_impl, &commitmentFailure, evidence);
         break;
     }
 
@@ -2886,6 +2902,8 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
 
     if (failError != GraphicsLeaseError::None)
     {
+        if (evidence && allocRes && failError == GraphicsLeaseError::Allocation)
+            *evidence = {GraphicsResourceComponent::Broker, GraphicsResourceCause::InternalFailure};
         return failError;
     }
     return grant;

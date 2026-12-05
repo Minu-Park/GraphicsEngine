@@ -429,6 +429,13 @@ public:
     /** @brief Changes Tabs/Grid only when the existing multiple-source control is available. */
     bool setSourceLayout(GraphicsSourceLayout layout);
 
+    /** Sets the consumer-owned acquisition binding and its initial request. GUI thread only. */
+    void setFrameResourceBinding(bool applicable, std::uint64_t bindingGeneration,
+        std::optional<std::uint64_t> peerEpoch, std::uint32_t initialCapacity = 16U);
+
+    /** Updates resource readback if the observation matches the current binding and request. GUI thread only. */
+    bool setFrameResourceSnapshot(const GraphicsFrameResourceSnapshot& snapshot);
+
 signals:
     /** Reports the committed scene of a successfully opened file after its data commit; a hidden viewer renders it when shown. */
     void fileFrameDisplayed(GraphicsSceneSnapshot scene);
@@ -443,6 +450,8 @@ signals:
      *          programmatic setDisplayOptions() calls do not emit this signal.
      */
     void displayOptionsApplied(GraphicsDisplayOptions options);
+    /** Reports a changed acquisition capacity committed through the settings Apply action. */
+    void frameResourceRequestApplied(GraphicsFrameResourceRequest request);
     void displayModeChanged(GraphicsDisplayMode mode);
     void longTaskStarted(const QString& text);
     void longTaskFinished();

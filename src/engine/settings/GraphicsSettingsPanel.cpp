@@ -19,11 +19,13 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QHeaderView>
+#include <QThread>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <climits>
+#include <limits>
 #include <cstdint>
 
 namespace
@@ -602,6 +604,125 @@ void GraphicsSettingsPanel::updatePresentationControls()
     }
 }
 
+void GraphicsSettingsPanel::setFrameResourceBinding(
+    const bool applicable, const std::uint64_t bindingGeneration, const std::optional<std::uint64_t> peerEpoch,
+    const std::uint32_t initialCapacity)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (m_frameResourcesApplicable == applicable && m_frameResourceRequest.bindingGeneration == bindingGeneration
+        && m_frameResourceRequest.peerEpoch == peerEpoch)
+    {
+        return;
+    }
+    m_frameResourcesApplicable = applicable;
+    m_frameResourceRequest = {initialCapacity == 0U ? 16U : initialCapacity, 0U, bindingGeneration, peerEpoch};
+    m_frameResourceSnapshot.reset();
+    m_requestedFrameCapacity->setText(QString::number(m_frameResourceRequest.requestedFrameCapacity));
+    m_requestedFrameCapacity->setEnabled(applicable);
+    m_applyFrameResources->setEnabled(applicable);
+    m_frameResourceValidation->hide();
+    refreshFrameResourceReadback();
+}
+
+bool GraphicsSettingsPanel::setFrameResourceSnapshot(const GraphicsFrameResourceSnapshot& snapshot)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (!m_frameResourcesApplicable || snapshot.bindingGeneration != m_frameResourceRequest.bindingGeneration
+        || snapshot.peerEpoch != m_frameResourceRequest.peerEpoch
+        || snapshot.requestRevision != m_frameResourceRequest.requestRevision
+        || (m_frameResourceSnapshot && snapshot.observationRevision <= m_frameResourceSnapshot->observationRevision))
+    {
+        return false;
+    }
+    m_frameResourceSnapshot = snapshot;
+    refreshFrameResourceReadback();
+    return true;
+}
+
+void GraphicsSettingsPanel::refreshFrameResourceReadback()
+{
+    m_frameResourceNotApplicable->setVisible(!m_frameResourcesApplicable);
+    m_frameResourceReadback->setVisible(m_frameResourcesApplicable);
+    m_frameResourceReadback->setEnabled(m_frameResourcesApplicable);
+
+    const GraphicsFrameResourceSnapshot empty;
+    const auto& snapshot = m_frameResourceSnapshot ? *m_frameResourceSnapshot : empty;
+    const QString unavailable = tr("Unavailable");
+    const auto count = [&unavailable](const std::optional<std::uint64_t> value) {
+        return value ? QString::number(*value) : unavailable;
+    };
+    const auto bytes = [this, &unavailable](const std::optional<std::uint64_t> value) {
+        return value ? tr("%L1 bytes").arg(static_cast<qulonglong>(*value)) : unavailable;
+    };
+    m_frameResourceScope->setText(snapshot.scopeLabel.empty() ? unavailable : QString::fromStdString(snapshot.scopeLabel));
+    m_effectiveFrameCapacity->setText(count(snapshot.effectiveFrameCapacity));
+    m_allocatedFrameBuffers->setText(count(snapshot.allocatedBuffers));
+    m_availableFrameBuffers->setText(count(snapshot.availableBuffers));
+    m_globalFrameBudget->setText(bytes(snapshot.globalMemoryBudgetBytes));
+    m_globalFrameCharge->setText(bytes(snapshot.allocatedMemoryBytes));
+}
+
+QWidget* GraphicsSettingsPanel::createFrameResourcesSection(QWidget* parent)
+{
+    auto* section = new QGroupBox(tr("Frame resources"), parent);
+    section->setObjectName(QStringLiteral("GraphicsSettingsFrameResources"));
+    auto* layout = createSectionLayout(section);
+    auto* form = new QFormLayout;
+    configureFormLayout(form);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    layout->addLayout(form);
+
+    m_requestedFrameCapacity = new QLineEdit(QString::number(m_frameResourceRequest.requestedFrameCapacity), section);
+    m_requestedFrameCapacity->setObjectName(QStringLiteral("GraphicsSettingsRequestedFrameCapacity"));
+    m_requestedFrameCapacity->setInputMethodHints(Qt::ImhDigitsOnly);
+    m_requestedFrameCapacity->setEnabled(false);
+    form->addRow(tr("Requested Frame Capacity"), m_requestedFrameCapacity);
+
+    m_applyFrameResources = new QPushButton(tr("Apply"), section);
+    m_applyFrameResources->setObjectName(QStringLiteral("GraphicsSettingsApplyFrameResources"));
+    m_applyFrameResources->setEnabled(false);
+    form->addRow(QString(), m_applyFrameResources);
+    connect(m_applyFrameResources, &QPushButton::clicked, this, [this] { applySettings(true); });
+
+    m_frameResourceValidation = new QLabel(tr("Enter a whole number from 1 to 4294967295."), section);
+    m_frameResourceValidation->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceValidation"));
+    m_frameResourceValidation->setProperty("textRole", "error");
+    m_frameResourceValidation->setWordWrap(true);
+    m_frameResourceValidation->hide();
+    layout->addWidget(m_frameResourceValidation);
+    connect(m_requestedFrameCapacity, &QLineEdit::textEdited, m_frameResourceValidation, &QWidget::hide);
+
+    m_frameResourceNotApplicable = new QLabel(tr("Not applicable"), section);
+    m_frameResourceNotApplicable->setProperty("textRole", "caption");
+    layout->addWidget(m_frameResourceNotApplicable);
+
+    m_frameResourceReadback = new QWidget(section);
+    m_frameResourceReadback->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceReadback"));
+    auto* readback = new QFormLayout;
+    configureFormLayout(readback);
+    readback->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    createSectionLayout(m_frameResourceReadback)->addLayout(readback);
+    const auto addReadback = [&](const QString& name, const QString& label) {
+        auto* value = new QLabel(m_frameResourceReadback);
+        value->setObjectName(name);
+        value->setTextFormat(Qt::PlainText);
+        value->setWordWrap(true);
+        value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        readback->addRow(label, value);
+        return value;
+    };
+    m_frameResourceScope = addReadback(QStringLiteral("GraphicsSettingsFrameResourceScope"), tr("Scope"));
+    m_effectiveFrameCapacity = addReadback(QStringLiteral("GraphicsSettingsEffectiveFrameCapacity"), tr("Effective capacity"));
+    m_allocatedFrameBuffers = addReadback(QStringLiteral("GraphicsSettingsAllocatedFrameBuffers"), tr("Allocated buffers"));
+    m_availableFrameBuffers = addReadback(QStringLiteral("GraphicsSettingsAvailableFrameBuffers"), tr("Available buffers"));
+    m_globalFrameBudget = addReadback(QStringLiteral("GraphicsSettingsGlobalFrameBudget"), tr("Global memory budget"));
+    m_globalFrameCharge = addReadback(QStringLiteral("GraphicsSettingsGlobalFrameCharge"), tr("Global allocated memory"));
+    layout->addWidget(m_frameResourceReadback);
+    refreshFrameResourceReadback();
+    return section;
+}
+
 QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
 {
     auto* page = new QWidget(parent);
@@ -716,6 +837,7 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
                 this, [this](const QString&) { updatePresentationControls(); });
     populatePresentationControls();
     layout->addWidget(presentationSection);
+    layout->addWidget(createFrameResourcesSection(page));
 
     auto* measurementSection = new QGroupBox(tr("Measurement unit"), page);
     measurementSection->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnit"));
@@ -1177,10 +1299,35 @@ void GraphicsSettingsPanel::updateRainbowRangeEnabled() const
     }
 }
 
-void GraphicsSettingsPanel::applySettings()
+void GraphicsSettingsPanel::applySettings(const bool applyFrameResources)
 {
     if (m_updatingControls)
     {
+        return;
+    }
+
+    if (applyFrameResources)
+    {
+        if (!m_frameResourcesApplicable) return;
+        const auto text = m_requestedFrameCapacity->text();
+        const bool decimal = !text.isEmpty() && std::all_of(text.begin(), text.end(), [](const QChar digit) {
+            return digit >= u'0' && digit <= u'9';
+        });
+        bool converted = false;
+        const auto capacity = text.toULongLong(&converted, 10);
+        const bool valid = decimal && converted && capacity > 0U
+            && capacity <= (std::numeric_limits<std::uint32_t>::max)();
+        m_frameResourceValidation->setVisible(!valid);
+        if (!valid || capacity == m_frameResourceRequest.requestedFrameCapacity
+            || m_frameResourceRequest.requestRevision == (std::numeric_limits<std::uint64_t>::max)())
+        {
+            return;
+        }
+        m_frameResourceRequest.requestedFrameCapacity = static_cast<std::uint32_t>(capacity);
+        ++m_frameResourceRequest.requestRevision;
+        m_frameResourceSnapshot.reset();
+        refreshFrameResourceReadback();
+        emit frameResourceRequestApplied(m_frameResourceRequest);
         return;
     }
 

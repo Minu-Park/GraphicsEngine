@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Bound GraphicsViewer settings expose an explicit frame-capacity Apply action and ordered, scoped resource readback.
+- Frame-plane resource observations carry exact demand/control identities and copied decision evidence. Deactivation fences include the last received demand sequence and preserve declaration capacity for unused shapes.
+
 - Frame-plane writer classes report ordered, per-class control completions and scoped allocation snapshots. Classes can deactivate and reactivate in one epoch, preserving live leases and fencing stale demands. Warm misses coalesce on the peer I/O thread with a per-class cadence.
 
 - Frame plane wire v5 reports a terminal result for each sequenced class demand and keeps allocation failures transient. Recoverable shortages retry after capacity returns, and allocation and backing-store failures also retry on a bounded backoff. Budget pressure reclaims idle grants and frees the returned backings. Class demand can grow supply beyond its requested baseline; the Host allocates at most four new backings between two channel pumps across all classes, reusing only idle backings once that bound is spent, and demand growth shrinks back to the baseline after an idle window, while a consumer lowering its baseline still shrinks the baseline excess at once. A no-growth result applies only to the attempt that observed it, so a later attempt on the same shape asks again. Each peer epoch is limited to 256 class shapes and 4096 writer slots: invitations beyond them are refused, consumer class raises are clamped or refused per class, and demand growth reports a metadata limit. Host grant metadata grows with admitted work, and class declarations no longer reserve peer pools, wallet credit storage or broker lease nodes: they grow with the backings actually installed and granted. On macOS a descriptor send that finds no receive room is retried instead of ending the session.
