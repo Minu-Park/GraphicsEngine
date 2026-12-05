@@ -534,7 +534,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         GraphicsResourceEvidence provisioningEvidence{};
         std::uint64_t provisioningFailureGeneration = 0;
         std::uint64_t provisioningFailureSerial = 0;
+        // All failed writable backings currently held for this class, independent of the claim above:
+        // a fence clears the claim but not this count, which drops only when a failed backing retires.
         std::size_t provisioningFailedBackings = 0;
+        // Failed writable backings belonging to the current claim (its own failures): a Retire of one
+        // of these decrements it, a Retire of a backing fenced out of the claim does not. The claim
+        // ends when this reaches zero, or at a fence, whichever comes first.
+        std::size_t provisioningClaimBackings = 0;
     };
 
     /** True when @p entry's peer-local provisioning failure still describes the current reservation (classStateMutex held). */
@@ -703,7 +709,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::atomic<bool> localClose{false};
 
     // Lock order: publishMutex -> classStateMutex -> leaseIndexMutex -> outbox.mutex().
-    // Never hold installMutex inside outbox.mutex(). waitForCredit() takes
+    // Never hold installMutex inside outbox.mutex(). installMutex is a leaf: it is taken inside
+    // classStateMutex only to stamp a failed writable backing's failure generation, and no holder
+    // of installMutex takes classStateMutex while holding it. waitForCredit() takes
     // creditWaitMutex -> classStateMutex -> wallet mutex, so notifyWaiters() must be called
     // with no other peer lock held.
     Outbox outbox;
@@ -753,7 +761,16 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     // Backings whose Install could not be mapped here, per access right: allocationId -> (class bytes, alignment).
     // Grants and frames naming them are dropped without ending the session; a Retire clears the record. Bounded by
     // the epoch's writer-slot and broker lease accounting, never by caller demand.
-    std::unordered_map<GraphicsAllocationId, std::pair<std::size_t, std::size_t>> failedWritableInstalls;
+    // A writable failure also carries the admission generation at which it was recorded (zero when the failure
+    // was never accounted to a class entry), so a Retire can tell a backing belonging to the current
+    // provisioning-failure claim from one a fence already removed from it.
+    struct FailedWritableInstall final
+    {
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+        std::uint64_t failureGeneration = 0;
+    };
+    std::unordered_map<GraphicsAllocationId, FailedWritableInstall> failedWritableInstalls;
     std::unordered_map<GraphicsAllocationId, std::pair<std::size_t, std::size_t>> failedReadInstalls;
 
     // I/O thread only.
@@ -1077,10 +1094,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             entry->queuedGeneration = 0U;
             entry->queuedTicket = 0U;
             // A fenced run starts with no provisioning-failure claim; a later failed install re-records it
-            // under the new generation. The failed backings themselves stay recorded until Retire.
+            // under the new generation. The failed backings themselves stay recorded (and counted) until
+            // Retire, but none of them belongs to the fenced-out claim any more.
             entry->provisioningFailed = false;
             entry->provisioningEvidence = {};
             entry->provisioningFailureGeneration = 0U;
+            entry->provisioningFailureSerial = 0U;
+            entry->provisioningClaimBackings = 0U;
             cutoff = nextDemandSequence == 0U ? (std::numeric_limits<std::uint64_t>::max)() : nextDemandSequence - 1U;
         } catch (const std::bad_alloc&) {
             return std::nullopt;
@@ -1275,15 +1295,17 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     {
         const auto bytes = entry.bytes;
         const auto alignment = entry.alignment;
-        // The demand this wait relies on, identified by the per-entry ticket taken at this wait's own decision
-        // points under classStateMutex: coalescing onto a queued or pending demand (its ticket), finding a
-        // current no-growth result (that result's ticket), or queueing its own demand (the returned ticket).
-        // The ticket is carried through assignment and resolution, so a sequence is recorded only when the
-        // pending or resolved ticket is this wait's own. A later demand of the same generation carries a new
-        // ticket and can never be adopted: if this wait's demand was assigned and superseded before it could be
-        // observed, it reports sequence zero (unknown). The one legitimate switch is the wait's own: a coalesced
-        // wait whose relied-on pending demand resolves no-growth under a changed reservation queues its own
-        // demand below and relies on that ticket instead, mirroring the needsDemand rule.
+        // The demand this wait relies on, identified by a per-entry ticket taken at this wait's own decision
+        // points under classStateMutex. Until this wait queues a demand of its own, the relied-on demand is
+        // the one currently standing in for its demand: the class's current pending or queued demand (its
+        // ticket), or its current no-growth result (that result's ticket). That reliance is re-evaluated on
+        // every wake while the wait has queued nothing of its own, so a later demand queued by another
+        // thread in the meantime becomes the relied-on demand: it is the demand whose pending state kept
+        // this wait from queueing, and whose outcome explains the wait's result. Once this wait queues its
+        // own demand, only that ticket counts from then on: a later demand carries a different ticket and
+        // is never adopted, so a wait whose own ticketed demand was assigned and superseded before it
+        // could be observed reports sequence zero (unknown). The switch to its own ticket happens where
+        // the needsDemand rule below queues this wait's demand for itself, mirroring that rule.
         GraphicsCreditWaitDemand relied{peerId, epoch, bytes, alignment, 0U, std::nullopt};
         bool relying = false;
         std::uint64_t reliedTicket = 0;
@@ -1380,9 +1402,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     if (status == GraphicsClassDemandStatus::Closed) return finish(GraphicsCreditWaitStatus::Closed);
                     if (status == GraphicsClassDemandStatus::Refused) return finish(GraphicsCreditWaitStatus::Refused);
                     if (waitedDemand != nullptr) {
-                        // This wait queued its own demand, or coalesced onto the demand already queued or
-                        // pending: either way it relies on that ticket alone, whose sequence the I/O thread may
-                        // not have assigned yet. The previous resolved sequence is not its decision.
+                        // This wait queued its own demand (requested, so only that ticket counts from now
+                        // on), or coalesced onto the demand already queued or pending in the race with
+                        // queueDemand (requested stays false, so the stand-in reliance above still applies
+                        // on later wakes). Either way it relies on that ticket now, whose sequence the I/O
+                        // thread may not have assigned yet. The previous resolved sequence is not its decision.
                         relying = true;
                         reliedTicket = queuedTicket;
                         relied.demandSequence = 0U;
@@ -2269,8 +2293,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         bool inserted = false;
         {
             std::lock_guard<std::mutex> lock(installMutex);
-            inserted = writable ? failedWritableInstalls.try_emplace(allocationId, bytes, alignment).second
-                                : failedReadInstalls.try_emplace(allocationId, bytes, alignment).second;
+            if (writable) {
+                inserted = failedWritableInstalls.try_emplace(
+                    allocationId, FailedWritableInstall{bytes, alignment, 0U}).second;
+            } else {
+                inserted = failedReadInstalls.try_emplace(allocationId, bytes, alignment).second;
+            }
         }
         std::uint64_t pendingSequence = 0;
         if (writable && wallet) {
@@ -2285,15 +2313,28 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                         }
                     }
                     if (ClassDemandEntry* entry = ensureDemandEntry(bytes, alignment, declared)) {
+                        const std::uint64_t failureGeneration =
+                            entry->admission.load(std::memory_order_acquire) & ~kWarmDemandPending;
+                        {
+                            // Stamp this backing with its failure generation, under the class lock that
+                            // serializes it against a fence, so its Retire later decrements exactly the
+                            // claim (if any) this failure belongs to.
+                            std::lock_guard<std::mutex> installLock(installMutex);
+                            const auto failedIt = failedWritableInstalls.find(allocationId);
+                            if (failedIt != failedWritableInstalls.end())
+                                failedIt->second.failureGeneration = failureGeneration;
+                        }
                         ++entry->provisioningFailedBackings;
                         if (!entry->provisioningFailed) {
                             entry->provisioningFailed = true;
                             entry->provisioningEvidence = {GraphicsResourceComponent::Peer,
                                 GraphicsResourceCause::PlatformAllocation};
-                            entry->provisioningFailureGeneration =
-                                entry->admission.load(std::memory_order_acquire) & ~kWarmDemandPending;
+                            entry->provisioningFailureGeneration = failureGeneration;
                             entry->provisioningFailureSerial =
                                 wallet->probeClass(bytes, alignment).reservationReleases;
+                            entry->provisioningClaimBackings = 1U;
+                        } else {
+                            ++entry->provisioningClaimBackings;
                         }
                         pendingSequence = entry->pendingSequence;
                     }
@@ -2412,20 +2453,30 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         Installed dropped; // unmapped after the lock is released, once no local holder remains
         bool failedRetired = false;
         std::pair<std::size_t, std::size_t> failedClass{0U, 0U};
+        std::uint64_t failedGeneration = 0U; // writable failures only: generation this failure was recorded under
         {
             std::lock_guard<std::mutex> lock(installMutex);
             auto& table = retire.access == GraphicsBackingAccess::Writable ? installs : readInstalls;
             const auto it = table.find(retire.allocationId);
             if (it == table.end()) {
-                auto& failedTable = retire.access == GraphicsBackingAccess::Writable
-                    ? failedWritableInstalls : failedReadInstalls;
-                const auto failedIt = failedTable.find(retire.allocationId);
-                if (failedIt == failedTable.end()) {
-                    return protocolFail(GraphicsProtocolError::UnknownBacking,
-                        QStringLiteral("Retire names backing %1, which is not installed.").arg(retire.allocationId));
+                if (retire.access == GraphicsBackingAccess::Writable) {
+                    const auto failedIt = failedWritableInstalls.find(retire.allocationId);
+                    if (failedIt == failedWritableInstalls.end()) {
+                        return protocolFail(GraphicsProtocolError::UnknownBacking,
+                            QStringLiteral("Retire names backing %1, which is not installed.").arg(retire.allocationId));
+                    }
+                    failedClass = {failedIt->second.bytes, failedIt->second.alignment};
+                    failedGeneration = failedIt->second.failureGeneration;
+                    failedWritableInstalls.erase(failedIt);
+                } else {
+                    const auto failedIt = failedReadInstalls.find(retire.allocationId);
+                    if (failedIt == failedReadInstalls.end()) {
+                        return protocolFail(GraphicsProtocolError::UnknownBacking,
+                            QStringLiteral("Retire names backing %1, which is not installed.").arg(retire.allocationId));
+                    }
+                    failedClass = failedIt->second;
+                    failedReadInstalls.erase(failedIt);
                 }
-                failedClass = failedIt->second;
-                failedTable.erase(failedIt);
                 failedRetired = true;
             } else {
                 dropped = std::move(it->second);
@@ -2435,10 +2486,21 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         if (failedRetired && retire.access == GraphicsBackingAccess::Writable && wallet) {
             std::lock_guard<std::mutex> lock(classStateMutex);
             if (ClassDemandEntry* entry = findDemandEntry(failedClass.first, failedClass.second)) {
-                if (entry->provisioningFailedBackings > 0U) --entry->provisioningFailedBackings;
-                if (entry->provisioningFailedBackings == 0U) {
-                    entry->provisioningFailed = false;
-                    entry->provisioningEvidence = {};
+                // A zero generation was never accounted to this entry, so it decrements nothing. Any
+                // other retired failure drops the held-failed count, while the claim drops only when
+                // this backing is one of the claim's own failures and the last of them retires: a
+                // backing fenced out of the claim leaves a later claim standing.
+                if (failedGeneration != 0U) {
+                    if (entry->provisioningFailedBackings > 0U) --entry->provisioningFailedBackings;
+                    if (entry->provisioningFailed
+                        && entry->provisioningFailureGeneration == failedGeneration
+                        && entry->provisioningClaimBackings > 0U
+                        && --entry->provisioningClaimBackings == 0U) {
+                        entry->provisioningFailed = false;
+                        entry->provisioningEvidence = {};
+                        entry->provisioningFailureGeneration = 0U;
+                        entry->provisioningFailureSerial = 0U;
+                    }
                 }
             }
         }
@@ -2997,9 +3059,11 @@ std::optional<GraphicsClassDemandObservation> GraphicsFramePlanePeerSession::cla
             observation.resolvedOutcome = ClassDemandOutcome::PlatformAllocation;
         }
     }
+    // The held-failed count is reported whether or not a claim stands: a fence clears the claim
+    // (and with it the evidence and the outcome replacement above) but not the count.
+    observation.provisioningFailedBackings = entry->provisioningFailedBackings;
     if (entry->provisioningFailed) {
         observation.provisioningEvidence = entry->provisioningEvidence;
-        observation.provisioningFailedBackings = entry->provisioningFailedBackings;
     }
     return observation;
 }

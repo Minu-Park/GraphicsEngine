@@ -69,10 +69,13 @@ struct GraphicsClassDemandObservation
     std::uint64_t resolvedSequence = 0;
     std::optional<ClassDemandOutcome> resolvedOutcome;
     /**
-     * Peer-local provisioning evidence: present while installed backings of this class could not be
-     * mapped on this peer. `resolvedOutcome` then reports PlatformAllocation for the class instead of
-     * the host's demand outcome, and `provisioningFailedBackings` counts the affected writable
-     * backings currently held failed by this peer.
+     * Peer-local provisioning evidence: present while this class carries a current provisioning-failure
+     * claim for installed backings that could not be mapped on this peer. `resolvedOutcome` then reports
+     * PlatformAllocation for the class instead of the host's demand outcome. Independently of that claim,
+     * `provisioningFailedBackings` always counts the affected writable backings currently held failed by
+     * this peer for this class, including backings whose failure a fence removed from the claim; the count
+     * drops only when such a backing is retired. The claim itself ends at a fence or when all of its own
+     * failed backings have been retired, whichever comes first, even if older fenced-out failures remain.
      */
     std::optional<GraphicsResourceEvidence> provisioningEvidence;
     std::size_t provisioningFailedBackings = 0;
@@ -82,14 +85,18 @@ struct GraphicsClassDemandObservation
  * The exact class demand one `waitForCredit()` call based its outcome on.
  *
  * A wait sends at most one demand of its own, but it may instead coalesce onto a demand another thread already
- * queued or sent, or find an already resolved no-growth result still current for its reservation. This reference
- * names the sequence captured at that decision point inside the wait, under the class-state lock, identified by
- * the per-class queue ticket the wait took there and carried through assignment and resolution. A concurrent
- * demand for the same class, a later demand of the same generation, or a token fence after the wait therefore
- * cannot change which sequence the wait relied on: a later demand carries a different ticket, and a wait whose
- * ticketed demand was assigned and superseded before it could be observed reports sequence zero instead of
- * adopting the later demand. `demandSequence` zero means the wait based its outcome on no demand (for example it
- * returned Ready at entry, was cancelled first, or the class was refused) or that its demand went unobserved.
+ * queued or sent, or find an already resolved no-growth result still current for its reservation. Until the
+ * wait queues a demand of its own, it relies on the class's current stand-in for its demand -- the current
+ * pending or queued demand, or the current no-growth result -- re-evaluated each time it wakes, under the
+ * class-state lock and identified by that demand's per-class queue ticket, carried through assignment and
+ * resolution. A later demand queued by another thread before this wait queues its own therefore becomes the
+ * relied-on demand: it is the demand whose pending state kept this wait from queueing, and whose outcome
+ * explains a failed wait. Once the wait queues its own demand, only that ticket counts: no later demand and
+ * no token fence can change which sequence the wait relied on, a later demand carries a different ticket,
+ * and a wait whose own ticketed demand was assigned and superseded before it could be observed reports
+ * sequence zero instead of adopting the later demand. `demandSequence` zero means the wait based its outcome
+ * on no demand (for example it returned Ready at entry, was cancelled first, or the class was refused) or
+ * that its demand went unobserved.
  * `demandOutcome` is present only when that sequence had already resolved when the wait returned; a still pending
  * sequence reports no outcome. Joining this reference to the host observation with the same peer, epoch, exact
  * class, sequence and outcome therefore proves the deciding owner recorded that decision for this wait, and
@@ -244,10 +251,13 @@ public:
      * applies to the current reservation; it never re-asks inside one wait.
      *
      * When @p waitedDemand is given it always receives the exact demand this wait based its outcome on (see
-     * GraphicsCreditWaitDemand): a zero sequence when the wait relied on no demand. The reference is captured inside
-     * the wait, so reading classDemandObservation() after the wait returns is never a substitute: another thread can
-     * queue or resolve a later demand for the same class in between, and a queued demand may not have been assigned
-     * a sequence yet. Passing no pointer keeps the wait exactly as before.
+     * GraphicsCreditWaitDemand): a zero sequence when the wait relied on no demand. Until this wait queues a
+     * demand of its own, that is the class's current pending or queued demand or its current no-growth
+     * result, re-evaluated each time the wait wakes; once the wait queues its own demand, only that demand
+     * counts. The reference is captured inside the wait, so reading classDemandObservation() after the wait
+     * returns is never a substitute: another thread can queue or resolve a later demand for the same class
+     * in between, and a queued demand may not have been assigned a sequence yet. Passing no pointer keeps
+     * the wait exactly as before.
      */
     [[nodiscard]] GraphicsCreditWaitStatus waitForCredit(
         std::size_t bytes,

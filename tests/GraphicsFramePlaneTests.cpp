@@ -732,6 +732,7 @@ private slots:
     void waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket();
     void waitForCreditRefusedReportsNoDemand();
     void waitForCreditReportsResolvedDemandWhileLaterDemandPending();
+    void waitForCreditRecapturesStandInDemandBeforeQueueingOwn();
     void frameSourceSingleCreditSuballocationAndOverflow();
     void installMappingFailureIsPerClassProvisioningFailure();
     void installMappingFailureLeavesOtherClassesWorking();
@@ -5953,6 +5954,90 @@ void GraphicsFramePlaneTests::waitForCreditReportsResolvedDemandWhileLaterDemand
 #endif
 }
 
+void GraphicsFramePlaneTests::waitForCreditRecapturesStandInDemandBeforeQueueingOwn()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    // A wait that has queued no demand of its own relies on the class's current stand-in demand,
+    // re-evaluated on each wake. Staging: the main thread's demand is seq1 pending, so the waiter
+    // coalesces onto it (requested stays false) and sleeps; a nudge wakes it into its second
+    // loop-top refresh gate, where it freezes before re-evaluating. While frozen, seq1 resolves
+    // Capacity and a later demand from another thread becomes seq2 pending. On release the
+    // waiter re-evaluates: seq2 is now the demand standing in for its own, so seq2 -- not the
+    // seq1 it first captured -- is the sequence it reports when it times out. (Pinning the
+    // relied ticket to the first capture would report seq1 here.) Once a wait queues its own
+    // demand this re-capture stops; that case is pinned by
+    // waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket above.
+    RawHostPeer raw;
+    QVERIFY(raw.connect());
+    auto& session = *raw.peer.session;
+    QString error;
+    const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
+        Ipc::IpcChannel::Message message;
+        QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+        ClassDemandMessage demand;
+        QVERIFY(decodeClassDemand(message.payload, &demand));
+        QCOMPARE(demand.sequence, expectedSequence);
+        QCOMPARE(demand.bytes, std::uint64_t{256U});
+        QCOMPARE(demand.alignment, std::uint64_t{64U});
+    };
+    const auto sendCapacityResult = [&](const std::uint64_t sequence) {
+        const ClassDemandResultMessage result{256U, 64U, sequence, ClassDemandOutcome::Capacity};
+        QVERIFY2(raw.channel->send(encodeClassDemandResult(result), &error), qPrintable(error));
+    };
+
+    QVERIFY(session.demandClass(256U, 64U));
+    receiveDemand(1U);
+
+    GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
+    GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(1);
+    const auto releaseGate = qScopeGuard([] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
+    });
+    GraphicsCreditWaitDemand waited;
+    GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Ready;
+    std::thread waiter([&] {
+        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(2500),
+            nullptr, 0U, &waited);
+    });
+
+    // Wake the waiter until it freezes at its second loop-top refresh gate: notifications sent
+    // before its first capture (onto seq1 pending) are lost harmlessly, and the first one after
+    // that capture wakes it into the gate, still before any re-evaluation.
+    for (int attempt = 0; attempt < 1000
+        && !GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load(); ++attempt) {
+        session.notifyCreditWaiters();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    QVERIFY(GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load());
+
+    // Seq1 resolves Capacity while the waiter is frozen before re-evaluating.
+    sendCapacityResult(1U);
+    QVERIFY(waitUntil([&] {
+        const auto state = session.classDemandObservation(256U, 64U);
+        return state && state->resolvedSequence == 1U && state->pendingSequence == 0U;
+    }));
+
+    // A later demand queued by another thread becomes seq2 and stays pending (result held back).
+    QVERIFY(session.demandClass(256U, 64U));
+    receiveDemand(2U);
+    QVERIFY(waitUntil([&] {
+        const auto state = session.classDemandObservation(256U, 64U);
+        return state && state->pendingSequence == 2U && state->resolvedSequence == 1U;
+    }));
+
+    // Release the waiter and resolve seq2: re-evaluation on wake makes seq2 its relied-on demand.
+    GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+    sendCapacityResult(2U);
+    waiter.join();
+    QCOMPARE(status, GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(waited.demandSequence, std::uint64_t{2U});
+    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+#endif
+}
+
 void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()
 {
     GraphicsEngine engine({1024U * 1024U});
@@ -6498,7 +6583,8 @@ void GraphicsFramePlaneTests::installFailureFenceClearsUntilNewFailure()
 #else
     // Fencing starts a new admission generation with no provisioning-failure claim: the class
     // reports the host's last outcome again and demands afresh, until a new failed install
-    // re-records the failure under the new generation (the old failed backings stay counted).
+    // re-records the failure under the new generation. The old failed backings stay counted in
+    // provisioningFailedBackings throughout, even while no claim stands.
     RawHostPeer raw;
     QVERIFY(raw.connect());
     auto& session = *raw.peer.session;
@@ -6553,7 +6639,8 @@ void GraphicsFramePlaneTests::installFailureFenceClearsUntilNewFailure()
                 == std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation};
     }));
 
-    // The fence a consumer installs before Deactivate/reactivation clears the claim at once.
+    // The fence a consumer installs before Deactivate/reactivation clears the claim at once: the
+    // evidence and the outcome replacement go, but the fenced backing stays counted until Retire.
     QVERIFY(session.fenceClassDemand(512U, 64U).has_value());
     {
         const auto observation = session.classDemandObservation(512U, 64U);
@@ -6561,7 +6648,7 @@ void GraphicsFramePlaneTests::installFailureFenceClearsUntilNewFailure()
         QCOMPARE(observation->resolvedSequence, std::uint64_t{1U});
         QCOMPARE(observation->resolvedOutcome,
             std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled});
-        QCOMPARE(observation->provisioningFailedBackings, std::size_t{0U});
+        QCOMPARE(observation->provisioningFailedBackings, std::size_t{1U});
         QVERIFY(!observation->provisioningEvidence.has_value());
     }
 
@@ -6589,6 +6676,82 @@ void GraphicsFramePlaneTests::installFailureFenceClearsUntilNewFailure()
             && observation->provisioningEvidence->cause == GraphicsResourceCause::PlatformAllocation
             && observation->resolvedOutcome
                 == std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation};
+    }));
+    QVERIFY(!session.isClosed());
+
+    const auto sendRetire = [&](const GraphicsAllocationId allocationId) {
+        RetireMessage retire;
+        retire.allocationId = allocationId;
+        retire.access = GraphicsBackingAccess::Writable;
+        QVERIFY2(raw.channel->send(encodeRetire(retire), &error), qPrintable(error));
+    };
+
+    // Retiring the new claim's own backing ends the claim even though the fenced-out backing 10
+    // remains held and counted: the count drops to 1, the evidence goes, and the host outcome shows.
+    sendRetire(11U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 1U
+            && !observation->provisioningEvidence.has_value()
+            && observation->resolvedOutcome
+                == std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity};
+    }));
+
+    // A second cycle pins the opposite retire order: two failures under one claim, a fence, then a
+    // new failure under the next claim. Retiring a fenced-out backing must not end the new claim,
+    // and retiring the new claim's own backing must end it while fenced-out backings remain counted.
+    failInstall(12U, 3U);
+    failInstall(13U, 4U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 3U
+            && observation->provisioningEvidence.has_value();
+    }));
+    QVERIFY(session.fenceClassDemand(512U, 64U).has_value());
+    {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        QVERIFY(observation.has_value());
+        QCOMPARE(observation->provisioningFailedBackings, std::size_t{3U});
+        QVERIFY(!observation->provisioningEvidence.has_value());
+    }
+    failInstall(14U, 5U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 4U
+            && observation->provisioningEvidence.has_value()
+            && observation->resolvedOutcome
+                == std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation};
+    }));
+
+    sendRetire(12U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 3U
+            && observation->provisioningEvidence.has_value()
+            && observation->resolvedOutcome
+                == std::optional<ClassDemandOutcome>{ClassDemandOutcome::PlatformAllocation};
+    }));
+
+    sendRetire(14U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 2U
+            && !observation->provisioningEvidence.has_value()
+            && observation->resolvedOutcome
+                == std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity};
+    }));
+
+    sendRetire(13U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 1U
+            && !observation->provisioningEvidence.has_value();
+    }));
+    sendRetire(10U);
+    QVERIFY(waitUntil([&] {
+        const auto observation = session.classDemandObservation(512U, 64U);
+        return observation && observation->provisioningFailedBackings == 0U
+            && !observation->provisioningEvidence.has_value();
     }));
     QVERIFY(!session.isClosed());
 #endif
