@@ -75,13 +75,17 @@ struct GraphicsClassDemandObservation
  *
  * A wait sends at most one demand of its own, but it may instead coalesce onto a demand another thread already
  * queued or sent, or find an already resolved no-growth result still current for its reservation. This reference
- * names the sequence captured at that decision point inside the wait, under the class-state lock, so a concurrent
- * demand for the same class, a later demand, or a token fence after the wait cannot change which sequence the
- * wait relied on. `demandSequence` zero means the wait based its outcome on no demand (for example it returned
- * Ready at entry, was cancelled first, or the class was refused). `demandOutcome` is present only when that
- * sequence had already resolved when the wait returned; a still pending sequence reports no outcome. Joining this
- * reference to the host observation with the same peer, epoch, exact class, sequence and outcome therefore proves
- * the deciding owner recorded that decision for this wait, and proves nothing otherwise.
+ * names the sequence captured at that decision point inside the wait, under the class-state lock, identified by
+ * the per-class queue ticket the wait took there and carried through assignment and resolution. A concurrent
+ * demand for the same class, a later demand of the same generation, or a token fence after the wait therefore
+ * cannot change which sequence the wait relied on: a later demand carries a different ticket, and a wait whose
+ * ticketed demand was assigned and superseded before it could be observed reports sequence zero instead of
+ * adopting the later demand. `demandSequence` zero means the wait based its outcome on no demand (for example it
+ * returned Ready at entry, was cancelled first, or the class was refused) or that its demand went unobserved.
+ * `demandOutcome` is present only when that sequence had already resolved when the wait returned; a still pending
+ * sequence reports no outcome. Joining this reference to the host observation with the same peer, epoch, exact
+ * class, sequence and outcome therefore proves the deciding owner recorded that decision for this wait, and
+ * proves nothing otherwise.
  */
 struct GraphicsCreditWaitDemand final
 {

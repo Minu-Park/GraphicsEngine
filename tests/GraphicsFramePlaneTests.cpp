@@ -726,6 +726,7 @@ private slots:
     void largeClassIsGrantedUnderBudgetWhenLargeMemoryIsEnabled();
     void waitForCreditAndTypedErrors();
     void waitForCreditReportsReliedDemand();
+    void waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket();
     void frameSourceSingleCreditSuballocationAndOverflow();
     void installMappingFailureSetsMappingFailed();
     void loweringTheTargetReturnsIdleCreditsAndFreesTheirBacking();
@@ -5616,6 +5617,63 @@ void GraphicsFramePlaneTests::waitForCreditReportsReliedDemand()
         QCOMPARE(waited.demandSequence, std::uint64_t{0});
         QVERIFY(!waited.demandOutcome);
     }
+}
+
+void GraphicsFramePlaneTests::waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket()
+{
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-waited-ticket", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    ResourceObserver observations;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onResourceObservation = [&](const GraphicsFrameResourceObservation& value) { observations.add(value); };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+
+    QString err;
+    auto inv = host.createProducerInvitation(100U, producer, {}, &err);
+    QVERIFY2(inv != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *inv, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+    const auto resolvedSequence = [&] {
+        const auto state = session.classDemandObservation(256U, 64U);
+        return state ? state->resolvedSequence : std::uint64_t{0};
+    };
+
+    // Stage the interleaving deterministically. The refresh gate lets the waiting thread pass its first loop-top
+    // check (which queues its own demand) and freezes it before the next refresh, so it cannot observe its own
+    // demand's assignment. While it is frozen, its demand is assigned and resolves, then a second thread's demand
+    // for the same class and generation is assigned and resolves in front of it. Releasing the gate must not let
+    // the frozen wait adopt the later demand: its ticket was superseded unseen, so it reports no sequence.
+    const auto laterToken = session.captureClassDemand(256U, 64U);
+    QVERIFY(laterToken);
+    GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
+    GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(1);
+    const auto releaseGate = qScopeGuard([] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
+    });
+    GraphicsCreditWaitDemand waited;
+    GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Ready;
+    std::thread waiter([&] {
+        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500),
+            nullptr, 0U, &waited);
+    });
+    QVERIFY(waitUntil([] { return GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load(); }));
+    QVERIFY(waitUntil([&] { return resolvedSequence() == 1U; }));
+    QVERIFY(session.demandClass(laterToken) == GraphicsClassDemandStatus::Queued);
+    QVERIFY(waitUntil([&] { return resolvedSequence() == 2U; }));
+    QVERIFY(waitUntil([&] { return observations.demand(1U).has_value() && observations.demand(2U).has_value(); }));
+
+    GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+    waiter.join();
+    QCOMPARE(status, GraphicsCreditWaitStatus::Timeout);
+    QCOMPARE(waited.demandSequence, std::uint64_t{0});
+    QVERIFY(!waited.demandOutcome);
+#endif
 }
 
 void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()

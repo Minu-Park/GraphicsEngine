@@ -25,6 +25,23 @@ inline void waitColdDemandGate() noexcept
     coldDemandEntered.store(true);
     while (coldDemandGate.load()) std::this_thread::yield();
 }
+// Pass-counted staging gate at the top of a credit wait's loop, before it refreshes the demand it relies on.
+// A negative count disarms the gate; each positive count lets one pass continue, and at zero the calling wait
+// spins until disarmed. Tests arm exactly the passes that precede the iteration they want to freeze, so the
+// freeze is deterministic without holding the wait lock (the caller drops it around this gate).
+inline std::atomic<int> creditWaitRefreshPasses{-1};
+inline std::atomic<bool> creditWaitRefreshEntered{false};
+inline void waitCreditWaitRefreshGate() noexcept
+{
+    const int passes = creditWaitRefreshPasses.load();
+    if (passes < 0) return;
+    if (passes > 0) {
+        creditWaitRefreshPasses.fetch_sub(1);
+        return;
+    }
+    creditWaitRefreshEntered.store(true);
+    while (creditWaitRefreshPasses.load() == 0) std::this_thread::yield();
+}
 inline std::atomic<bool> retryRegistrationGate{false};
 inline std::atomic<bool> retryRegistrationEntered{false};
 inline std::atomic<unsigned> retryRevisionRechecks{0};

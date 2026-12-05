@@ -512,6 +512,14 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         std::uint64_t pendingGeneration = 0;
         std::uint64_t pendingSequence = 0;
         std::uint64_t lastResolvedSequence = 0;
+        // Per-entry demand identity, assigned under classStateMutex when a demand is queued (a warm-only demand
+        // takes one at assignment). Zero means none; the counter skips zero on wrap. A wait matches its relied-on
+        // demand by ticket, never by generation alone: a later demand of the same generation carries a new ticket,
+        // so a superseded wait that never saw its sequence reports none instead of adopting the later demand.
+        std::uint64_t nextDemandTicket = 1;
+        std::uint64_t queuedTicket = 0;
+        std::uint64_t pendingTicket = 0;
+        std::uint64_t lastResolvedTicket = 0;
         std::chrono::steady_clock::time_point nextWarmDemand{};
         ClassDemandOutcome lastOutcome = ClassDemandOutcome::Closed;
         // Wallet reservationReleases when the pending or last demand was sent. A no-growth outcome only describes the
@@ -1032,6 +1040,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 return std::nullopt;
             entry->admission.store(generation + 2U, std::memory_order_release);
             entry->queuedGeneration = 0U;
+            entry->queuedTicket = 0U;
             cutoff = nextDemandSequence == 0U ? (std::numeric_limits<std::uint64_t>::max)() : nextDemandSequence - 1U;
         } catch (const std::bad_alloc&) {
             return std::nullopt;
@@ -1053,7 +1062,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     }
 
     [[nodiscard]] GraphicsClassDemandStatus queueDemand(
-        ClassDemandEntry& entry, const std::uint64_t generation, bool* const newlyQueued = nullptr)
+        ClassDemandEntry& entry, const std::uint64_t generation, bool* const newlyQueued = nullptr,
+        std::uint64_t* const queuedTicketOut = nullptr)
     {
         using Status = GraphicsClassDemandStatus;
         {
@@ -1064,8 +1074,17 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 return Status::Cancelled;
             if (isRefusedClass(entry.bytes, entry.alignment)) return Status::Refused;
             if (entry.queuedGeneration == generation
-                || (entry.pendingSequence != 0U && entry.pendingGeneration == generation)) return Status::Queued;
+                || (entry.pendingSequence != 0U && entry.pendingGeneration == generation)) {
+                if (queuedTicketOut != nullptr) {
+                    *queuedTicketOut = entry.pendingSequence != 0U && entry.pendingGeneration == generation
+                        ? entry.pendingTicket : entry.queuedTicket;
+                }
+                return Status::Queued;
+            }
             entry.queuedGeneration = generation;
+            entry.queuedTicket = entry.nextDemandTicket++;
+            if (entry.nextDemandTicket == 0U) entry.nextDemandTicket = 1U;
+            if (queuedTicketOut != nullptr) *queuedTicketOut = entry.queuedTicket;
             if (newlyQueued) *newlyQueued = true;
         }
         demandWorkPending.store(true, std::memory_order_release);
@@ -1100,8 +1119,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 }
                 const auto probe = wallet->probeClass(entry.bytes, entry.alignment);
                 const bool refused = probe.refused || isRefusedClass(entry.bytes, entry.alignment);
+                const std::uint64_t demandTicket = entry.queuedTicket;
                 entry.admission.fetch_and(~kWarmDemandPending, std::memory_order_acq_rel);
                 entry.queuedGeneration = 0U;
+                entry.queuedTicket = 0U;
                 if (refused || (!cold && (!probe.prepared || probe.freeCredits != 0U))) continue;
 
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
@@ -1111,6 +1132,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
                     entry.pendingSequence = nextDemandSequence++;
                     entry.pendingGeneration = generation;
+                    // The queued demand carries its ticket into the pending state; a warm-only demand takes a
+                    // fresh ticket here so every pending sequence is ticketed exactly once.
+                    entry.pendingTicket = demandTicket != 0U ? demandTicket : entry.nextDemandTicket++;
+                    if (demandTicket == 0U && entry.nextDemandTicket == 0U) entry.nextDemandTicket = 1U;
                     entry.demandReleaseSerial = probe.reservationReleases;
                     entry.linkInFlight = true;
                     if (!cold) entry.nextWarmDemand = now + kWarmDemandInterval;
@@ -1208,34 +1233,28 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     {
         const auto bytes = entry.bytes;
         const auto alignment = entry.alignment;
-        // The demand this wait relies on, captured only at this wait's own decision points under classStateMutex:
-        // coalescing onto a queued or pending demand, finding a current no-growth result, or queueing its own
-        // demand. A sequence another thread assigns later for the same class never replaces it once captured,
-        // except that a coalesced wait whose relied-on pending demand resolves no-growth under a changed
-        // reservation queues its own demand below and relies on that instead, mirroring the needsDemand rule.
+        // The demand this wait relies on, identified by the per-entry ticket taken at this wait's own decision
+        // points under classStateMutex: coalescing onto a queued or pending demand (its ticket), finding a
+        // current no-growth result (that result's ticket), or queueing its own demand (the returned ticket).
+        // The ticket is carried through assignment and resolution, so a sequence is recorded only when the
+        // pending or resolved ticket is this wait's own. A later demand of the same generation carries a new
+        // ticket and can never be adopted: if this wait's demand was assigned and superseded before it could be
+        // observed, it reports sequence zero (unknown). The one legitimate switch is the wait's own: a coalesced
+        // wait whose relied-on pending demand resolves no-growth under a changed reservation queues its own
+        // demand below and relies on that ticket instead, mirroring the needsDemand rule.
         GraphicsCreditWaitDemand relied{peerId, epoch, bytes, alignment, 0U, std::nullopt};
         bool relying = false;
+        std::uint64_t reliedTicket = 0;
         const auto refreshRelied = [&] {
-            if (waitedDemand == nullptr) return;
+            if (waitedDemand == nullptr || !relying || reliedTicket == 0U) return;
             std::lock_guard<std::mutex> lock(classStateMutex);
             if ((entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending) != generation) return;
-            if (relied.demandSequence == 0U) {
-                if (!relying) return;
-                if (entry.pendingSequence != 0U && entry.pendingGeneration == generation) {
-                    relied.demandSequence = entry.pendingSequence;
-                    relied.demandOutcome = std::nullopt;
-                } else if (entry.pendingSequence == 0U && entry.queuedGeneration == 0U
-                    && entry.pendingGeneration == generation && entry.lastResolvedSequence != 0U) {
-                    // The queued demand was already assigned and resolved between two refreshes. Assignment
-                    // cleared queuedGeneration, so this resolved sequence is that demand, never an older one
-                    // (which would still have queuedGeneration == generation here).
-                    relied.demandSequence = entry.lastResolvedSequence;
-                    relied.demandOutcome = entry.lastOutcome;
-                }
-                return;
-            }
-            if (entry.pendingGeneration == generation
-                && entry.lastResolvedSequence == relied.demandSequence) {
+            if (entry.pendingTicket == reliedTicket && entry.pendingSequence != 0U
+                && entry.pendingGeneration == generation) {
+                relied.demandSequence = entry.pendingSequence;
+                relied.demandOutcome = std::nullopt;
+            } else if (entry.lastResolvedTicket == reliedTicket) {
+                relied.demandSequence = entry.lastResolvedSequence;
                 relied.demandOutcome = entry.lastOutcome;
             }
         };
@@ -1255,6 +1274,15 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
             if ((entry.admission.load(std::memory_order_acquire) & ~kWarmDemandPending) != generation)
                 return finish(GraphicsCreditWaitStatus::Cancelled);
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            {
+                // Staging gate for tests: freeze this wait before its reliance refresh, without holding the wait
+                // lock the I/O thread needs to assign and resolve the demands being staged around it.
+                waitLock.unlock();
+                GraphicsFramePlaneTestProbe::waitCreditWaitRefreshGate();
+                waitLock.lock();
+            }
+#endif
             refreshRelied();
             const GraphicsClassState st = classState(bytes, alignment);
             if (st == GraphicsClassState::Refused) {
@@ -1274,12 +1302,15 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     if (waitedDemand != nullptr && !needsDemand) {
                         relying = true;
                         if (entry.pendingSequence != 0U && entry.pendingGeneration == generation) {
+                            reliedTicket = entry.pendingTicket;
                             relied.demandSequence = entry.pendingSequence;
                             relied.demandOutcome = std::nullopt;
                         } else if (entry.queuedGeneration == generation) {
+                            reliedTicket = entry.queuedTicket;
                             relied.demandSequence = 0U;
                             relied.demandOutcome = std::nullopt;
                         } else {
+                            reliedTicket = entry.lastResolvedTicket;
                             relied.demandSequence = entry.lastResolvedSequence;
                             relied.demandOutcome = entry.lastOutcome;
                         }
@@ -1291,14 +1322,18 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
                     GraphicsFramePlaneTestProbe::waitColdDemandGate();
 #endif
-                    const auto status = queueDemand(entry, generation, &requested);
+                    std::uint64_t queuedTicket = 0;
+                    const auto status = queueDemand(entry, generation, &requested,
+                        waitedDemand != nullptr ? &queuedTicket : nullptr);
                     if (status == GraphicsClassDemandStatus::Cancelled) return finish(GraphicsCreditWaitStatus::Cancelled);
                     if (status == GraphicsClassDemandStatus::Closed) return finish(GraphicsCreditWaitStatus::Closed);
                     if (status == GraphicsClassDemandStatus::Refused) return finish(GraphicsCreditWaitStatus::Refused);
-                    if (requested) {
-                        // This wait queued its own demand; it relies on that demand alone, whose sequence the
-                        // I/O thread has not assigned yet. The previous resolved sequence is not its decision.
+                    if (waitedDemand != nullptr) {
+                        // This wait queued its own demand, or coalesced onto the demand already queued or
+                        // pending: either way it relies on that ticket alone, whose sequence the I/O thread may
+                        // not have assigned yet. The previous resolved sequence is not its decision.
                         relying = true;
+                        reliedTicket = queuedTicket;
                         relied.demandSequence = 0U;
                         relied.demandOutcome = std::nullopt;
                     }
@@ -1799,9 +1834,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             for (const auto& entry : demandEntries) {
                 entry->admission.store(0U, std::memory_order_release);
                 entry->queuedGeneration = 0U;
+                entry->queuedTicket = 0U;
                 if (entry->pendingSequence != 0U) {
                     entry->lastResolvedSequence = entry->pendingSequence;
+                    entry->lastResolvedTicket = entry->pendingTicket;
                     entry->pendingSequence = 0U;
+                    entry->pendingTicket = 0U;
                     entry->lastOutcome = ClassDemandOutcome::Closed;
                 }
             }
@@ -2381,6 +2419,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             for (const auto& entry : demandEntries) {
                 if (entry->bytes == result.bytes && entry->alignment == result.alignment
                     && entry->pendingSequence == result.sequence) {
+                    entry->lastResolvedTicket = entry->pendingTicket;
+                    entry->pendingTicket = 0U;
                     entry->pendingSequence = 0;
                     entry->lastResolvedSequence = result.sequence;
                     entry->lastOutcome = result.outcome;
@@ -2420,6 +2460,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 entry->prepared.store(false, std::memory_order_release);
                 entry->admission.fetch_and(~kWarmDemandPending, std::memory_order_acq_rel);
                 entry->queuedGeneration = 0U;
+                entry->queuedTicket = 0U;
             }
             for (auto& existing : refusedClasses) {
                 if (existing.bytes == bytes && existing.alignment == alignment) {
