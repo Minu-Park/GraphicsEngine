@@ -5819,6 +5819,11 @@ void GraphicsFramePlaneTests::waitForCreditDoesNotAdoptLaterDemandAfterSupersede
         status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500),
             nullptr, 0U, &waited);
     });
+    // On an early test failure, release the gate and join, so a joinable thread is never destroyed.
+    const auto joinWaiter = qScopeGuard([&] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        if (waiter.joinable()) waiter.join();
+    });
     QVERIFY(waitUntil([] { return GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load(); }));
     QVERIFY(waitUntil([&] { return resolvedSequence() == 1U; }));
     QVERIFY(session.demandClass(laterToken) == GraphicsClassDemandStatus::Queued);
@@ -5861,8 +5866,8 @@ void GraphicsFramePlaneTests::waitForCreditRefusedReportsNoDemand()
     }));
 
     // Freeze the waiter at its second loop-top refresh (after it captured reliance on sequence 1
-    // and slept), wake it once with a second resolved demand, then refuse the class while it is
-    // frozen. A Refused wait must report no demand sequence, as the header promises.
+    // and slept), then refuse the class while it is frozen. A Refused wait must report no demand
+    // sequence, as the header promises.
     GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.store(false);
     GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(1);
     const auto releaseGate = qScopeGuard([] {
@@ -5875,8 +5880,19 @@ void GraphicsFramePlaneTests::waitForCreditRefusedReportsNoDemand()
         status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(10),
             nullptr, 0U, &waited);
     });
-    QVERIFY(session.demandClass(256U, 64U));
-    QVERIFY(waitUntil([] { return GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load(); }));
+    // On an early test failure, release the gate and join, so a joinable thread is never destroyed.
+    const auto joinWaiter = qScopeGuard([&] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        if (waiter.joinable()) waiter.join();
+    });
+    // Wake the waiter until it freezes at its second loop-top refresh gate. The thread may start late (it does
+    // on Windows), so a single wake can arrive before its first capture and be lost harmlessly; keep waking.
+    for (int attempt = 0; attempt < 1000
+        && !GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load(); ++attempt) {
+        session.notifyCreditWaiters();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    QVERIFY(GraphicsFramePlaneTestProbe::creditWaitRefreshEntered.load());
     QVERIFY(hostSession.refuseClass(256U, 64U, QStringLiteral("test refusal")));
     GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
     waiter.join();
@@ -5926,6 +5942,11 @@ void GraphicsFramePlaneTests::waitForCreditReportsResolvedDemandWhileLaterDemand
     std::thread waiter([&] {
         status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500),
             nullptr, 0U, &waited);
+    });
+    // On an early test failure, release the gate and join, so a joinable thread is never destroyed.
+    const auto joinWaiter = qScopeGuard([&] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        if (waiter.joinable()) waiter.join();
     });
 
     // A queues seq1 and freezes at its second loop-top refresh; resolve seq1 as Capacity.
@@ -6001,6 +6022,11 @@ void GraphicsFramePlaneTests::waitForCreditRecapturesStandInDemandBeforeQueueing
     std::thread waiter([&] {
         status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(2500),
             nullptr, 0U, &waited);
+    });
+    // On an early test failure, release the gate and join, so a joinable thread is never destroyed.
+    const auto joinWaiter = qScopeGuard([&] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        if (waiter.joinable()) waiter.join();
     });
 
     // Wake the waiter until it freezes at its second loop-top refresh gate: notifications sent
@@ -6658,6 +6684,11 @@ void GraphicsFramePlaneTests::installFailureFenceClearsUntilNewFailure()
     std::thread waiter([&] {
         status = session.waitForCredit(512U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(1200),
             nullptr, 0U, &waited);
+    });
+    // On an early test failure, release the gate and join, so a joinable thread is never destroyed.
+    const auto joinWaiter = qScopeGuard([&] {
+        GraphicsFramePlaneTestProbe::creditWaitRefreshPasses.store(-1);
+        if (waiter.joinable()) waiter.join();
     });
     receiveDemand(2U);
     QVERIFY(raw.channel->send(encodeClassDemandResult({512U, 64U, 2U, ClassDemandOutcome::Capacity}), &error));
