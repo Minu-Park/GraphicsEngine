@@ -279,17 +279,21 @@ std::shared_ptr<SharedRegion> SharedRegion::openInternal(RegionDescriptor descri
     auto region = std::shared_ptr<SharedRegion>(new SharedRegion());
     region->_descriptor = std::move(descriptor);
 #ifdef Q_OS_WIN
-    Q_UNUSED(requireReadOnlyDescriptor);
     region->_data = MapViewOfFile(region->_descriptor.native(),
         writable ? FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, SIZE_T(sizeBytes));
     if (!region->_data) {
         if (error) *error = win32Error(QStringLiteral("MapViewOfFile"), GetLastError());
         return {};
     }
-    if (!writable) {
-        region->_readOnlyDescriptor = duplicateWindowsReadOnly(region->_descriptor.native(),
-            quint64(sizeBytes), error);
-        if (!region->_readOnlyDescriptor.valid()) return {};
+    // The mapping pins the section object, so after the map exists a writable opened region
+    // retains no handle (reset() closes owned handles only; a borrowed descriptor is unwrapped,
+    // never closed under its owner). A read-only opened region instead keeps its received
+    // handle as its read-only descriptor (moved, never duplicated): exactly one handle, so
+    // readOnlyDescriptor() and re-export keep working for local reader views.
+    if (requireReadOnlyDescriptor) {
+        region->_readOnlyDescriptor = std::move(region->_descriptor);
+    } else {
+        region->_descriptor.reset();
     }
 #else
     if (!validatePosixDescriptor(region->_descriptor.native(), sizeBytes,
@@ -303,10 +307,16 @@ std::shared_ptr<SharedRegion> SharedRegion::openInternal(RegionDescriptor descri
         if (error) *error = systemError(QStringLiteral("mmap"));
         return {};
     }
+    // The mapping pins the shared-memory object, so after the map exists a writable opened
+    // region retains no file descriptor (reset() closes owned descriptors only; a borrowed
+    // descriptor is unwrapped, never closed under its owner). A read-only opened region instead
+    // keeps its received descriptor as its read-only descriptor (moved, never duplicated):
+    // exactly one descriptor, so readOnlyDescriptor() and re-export keep working for local
+    // reader views.
     if (requireReadOnlyDescriptor) {
-        region->_readOnlyDescriptor = duplicatePosixReadOnly(region->_descriptor.native(),
-            sizeBytes, error);
-        if (!region->_readOnlyDescriptor.valid()) return {};
+        region->_readOnlyDescriptor = std::move(region->_descriptor);
+    } else {
+        region->_descriptor.reset();
     }
 #endif
     region->_size = sizeBytes;

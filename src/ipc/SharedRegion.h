@@ -15,9 +15,21 @@ namespace Ipc
  *
  * Windows creates an unnamed file mapping; POSIX creates a short-named shared
  * memory object, opens a separate read-only descriptor before unlinking, and
- * unlinks the name before any descriptor leaves this object. The writable
- * descriptor is kept for writer grants; `readOnlyDescriptor()` and
- * `exportReadOnlyDescriptor()` expose a rights-restricted reader capability.
+ * unlinks the name before any descriptor leaves this object. A region created
+ * here keeps its writable descriptor for writer grants and its read-only
+ * descriptor for `readOnlyDescriptor()` / `exportReadOnlyDescriptor()`, the
+ * rights-restricted reader capability: the creator must retain both because
+ * exports can be requested at any later grant or offer.
+ *
+ * A region opened from a received descriptor (`open()` / `openReadOnly()`)
+ * retains no writable descriptor: once the mapping exists it pins the
+ * object, so an owned writable descriptor is closed immediately and
+ * `descriptor()` reports none. A read-only opened region keeps exactly its
+ * received descriptor as its `readOnlyDescriptor()` (moved, never
+ * duplicated), so local reader views keep a valid rights-restricted
+ * descriptor at one descriptor (POSIX) or handle (Windows) per backing
+ * instead of two. Producer backings therefore install without holding any
+ * descriptor for the region's lifetime.
  */
 class GRAPHICSENGINELOCALIPC_EXPORT SharedRegion final
 {

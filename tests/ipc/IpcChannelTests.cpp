@@ -27,6 +27,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -83,6 +84,7 @@ private slots:
     void descriptorRoundTrip();
     void sharedRegionDescriptorRoundTrip();
     void sharedRegionReleasesDescriptors();
+    void openedRegionsReleaseDescriptors();
     void readOnlyMappingRejectsStore();
     void readOnlyCapabilityRefusesWritableRemap();
     void peerDeathDetected();
@@ -454,6 +456,87 @@ void IpcChannelTests::sharedRegionReleasesDescriptors()
 
     QVERIFY(!Ipc::SharedRegion::open(Ipc::RegionDescriptor(), 4096, false, &error));
     QVERIFY(!error.isEmpty());
+}
+
+void IpcChannelTests::openedRegionsReleaseDescriptors()
+{
+    // A writable opened region must retain no descriptor: the mapping pins the object, so the
+    // received descriptor is closed as soon as the map exists. A read-only opened region keeps
+    // exactly its received descriptor (moved, never duplicated), so local reader views keep a
+    // valid read-only descriptor at one per region instead of two.
+    QString error;
+    auto creator = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(creator, qPrintable(error));
+    std::memset(creator->data(), 0x5a, 4096);
+    {
+        auto exported = creator->exportReadOnlyDescriptor(&error);
+        QVERIFY2(exported.valid(), qPrintable(error));
+        auto warmup = Ipc::SharedRegion::openReadOnly(std::move(exported), 4096, &error);
+        QVERIFY2(warmup, qPrintable(error));
+    }
+    const auto baseline = IpcTestSupport::openHandleCount();
+    std::vector<std::shared_ptr<Ipc::SharedRegion>> opened;
+    opened.reserve(160);
+    for (int i = 0; i < 128; ++i) {
+        auto exported = creator->exportReadOnlyDescriptor(&error);
+        QVERIFY2(exported.valid(), qPrintable(error));
+        auto region = Ipc::SharedRegion::openReadOnly(std::move(exported), 4096, &error);
+        QVERIFY2(region, qPrintable(error));
+        // A read-only opened region keeps exactly its received descriptor (moved, not duplicated).
+        QVERIFY(!region->descriptor().valid());
+        QVERIFY(region->readOnlyDescriptor().valid());
+        QCOMPARE(std::memcmp(region->constData(), creator->constData(), 4096), 0);
+        opened.push_back(std::move(region));
+    }
+    for (int i = 0; i < 32; ++i) {
+        auto exported = creator->exportWritableDescriptor(&error);
+        QVERIFY2(exported.valid(), qPrintable(error));
+        auto region = Ipc::SharedRegion::open(std::move(exported), 4096, true, &error);
+        QVERIFY2(region, qPrintable(error));
+        // A writable opened region retains no descriptor at all.
+        QVERIFY(!region->descriptor().valid());
+        QVERIFY(!region->readOnlyDescriptor().valid());
+        QCOMPARE(std::memcmp(region->constData(), creator->constData(), 4096), 0);
+        opened.push_back(std::move(region));
+    }
+    const auto after = IpcTestSupport::openHandleCount();
+    // 128 read-only regions retain one descriptor each; the 32 writable regions retain none.
+    // (Before the fix the read-only regions retained two descriptors each.)
+    QVERIFY2(after <= baseline + 128 + 4,
+        qPrintable(QStringLiteral("Opened regions retained descriptors: %1 -> %2")
+            .arg(baseline).arg(after)));
+
+#ifndef Q_OS_WIN
+    // The producer-peer shape at epoch scale: 4096 writable mappings held at once. Under a lowered
+    // soft descriptor limit this only works when writable opened regions retain no descriptor (the
+    // pre-fix one-per-region retention exhausts a 1024 limit near 1000 regions, and the peer died
+    // installing frame-plane backings the same way). A channel-level variant cannot prove this
+    // in-process: host creator retention (two descriptors per backing, needed for later exports)
+    // shares the same per-process budget.
+    opened.clear();
+    struct rlimit saved {};
+    QVERIFY2(::getrlimit(RLIMIT_NOFILE, &saved) == 0, "getrlimit failed");
+    struct rlimit lowered = saved;
+    lowered.rlim_cur = std::min<rlim_t>(saved.rlim_cur, 1024);
+    QVERIFY2(::setrlimit(RLIMIT_NOFILE, &lowered) == 0, "setrlimit failed");
+    const auto restoreLimit = qScopeGuard([&saved] { ::setrlimit(RLIMIT_NOFILE, &saved); });
+    opened.reserve(4096);
+    for (int i = 0; i < 4096; ++i) {
+        auto exported = creator->exportWritableDescriptor(&error);
+        QVERIFY2(exported.valid(), qPrintable(error));
+        auto region = Ipc::SharedRegion::open(std::move(exported), 4096, true, &error);
+        QVERIFY2(region, qPrintable(error));
+        QVERIFY(!region->descriptor().valid());
+        opened.push_back(std::move(region));
+    }
+    QCOMPARE(opened.size(), std::size_t{4096U});
+    QCOMPARE(std::memcmp(opened.front()->constData(), creator->constData(), 4096), 0);
+    QCOMPARE(std::memcmp(opened.back()->constData(), creator->constData(), 4096), 0);
+    const auto limitedAfter = IpcTestSupport::openHandleCount();
+    QVERIFY2(limitedAfter <= baseline + 4,
+        qPrintable(QStringLiteral("4096 opened regions retained descriptors: %1 -> %2")
+            .arg(baseline).arg(limitedAfter)));
+#endif
 }
 
 void IpcChannelTests::readOnlyMappingRejectsStore()
