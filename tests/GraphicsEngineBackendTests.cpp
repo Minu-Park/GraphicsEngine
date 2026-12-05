@@ -453,6 +453,38 @@ void adaptiveBrokerBudgetEventsWithoutBackings()
     assert(state->reclaim == 1U);
 }
 
+void adaptiveSupportMatchesSharedProvisioning()
+{
+    using Support = GraphicsEngine::AdaptiveSupport;
+    const auto support = GraphicsEngine::adaptiveSupport();
+    assert(support == GraphicsEngine::adaptiveSupport());
+#if defined(_WIN32)
+    assert(support == Support::Supported);
+#elif defined(__APPLE__)
+    assert(support == Support::Unsupported);
+#else
+    assert(support == Support::Unvalidated);
+#endif
+
+    // The query must agree with what the adaptive shared path actually does: the platform that reports
+    // Unsupported fails closed, and one that reports Supported provisions.
+    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto producer = engine->registerProducer({"adaptive support"}).value();
+    auto arena = SharedArenaAccess::arenaOf(*engine).lock();
+    const auto broker = SharedArenaAccess::registerBroker(arena);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(2U * kMiB), BudgetClock::now());
+    auto grant = SharedArenaAccess::brokerAllocateShared(arena, broker, producer.id(), kMiB, 64U, 1U, 1U, {});
+    if (support == Support::Unsupported)
+    {
+        assert(grant.error() == GraphicsFrameError::Allocation);
+    }
+    else if (support == Support::Supported)
+    {
+        assert(grant);
+    }
+    // Unvalidated promises nothing about the platform, so the grant is not asserted either way.
+}
+
 void adaptiveSharedBackingCommitment()
 {
     auto engine = SharedArenaAccess::createSampledTestEngine();
@@ -2900,6 +2932,7 @@ int main()
     adaptiveSamplerObservesInFlightFactory();
     adaptiveSampleCannotReopenSpentRoom();
     adaptiveBrokerBudgetEventsWithoutBackings();
+    adaptiveSupportMatchesSharedProvisioning();
     adaptiveSharedBackingCommitment();
     adaptiveNativeSamplerSmoke();
 #if defined(_WIN32) || defined(__linux__)

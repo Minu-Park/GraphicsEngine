@@ -3173,6 +3173,17 @@ void GraphicsViewerRegistration::detach() noexcept
     m_arena.reset();
 }
 
+GraphicsEngine::AdaptiveSupport GraphicsEngine::adaptiveSupport() noexcept
+{
+#if defined(_WIN32)
+    return AdaptiveSupport::Supported;
+#elif defined(__APPLE__)
+    return AdaptiveSupport::Unsupported;
+#else
+    return AdaptiveSupport::Unvalidated;
+#endif
+}
+
 GraphicsEngine::GraphicsEngine(const Config config)
     : GraphicsEngine(config, true)
 {

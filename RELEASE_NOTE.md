@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `GraphicsEngine::adaptiveSupport()` reports whether Adaptive budget mode may be activated on the current platform: `Supported` on Windows, `Unsupported` on macOS (shared-backing provisioning is not implemented) and `Unvalidated` elsewhere. It is a static query that does not change how an engine behaves.
 - Frame-plane demand can grow an exact writer class when retained published backings occupy all its slots. Released backings are reusable within the existing target.
 - Bound GraphicsViewer settings expose an explicit frame-capacity Apply action and ordered, scoped resource readback.
 - Frame-plane resource observations carry exact demand/control identities and copied decision evidence. Deactivation fences include the last received demand sequence and preserve declaration capacity for unused shapes.

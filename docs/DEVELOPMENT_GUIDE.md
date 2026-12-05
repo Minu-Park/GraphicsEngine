@@ -106,8 +106,11 @@ Focused test targets are:
 - `GraphicsEngineAnalysisComparisonTests`
 - `GraphicsEngineVtkViewWidgetTests`
 
-The headless `GraphicsEngineBackendTests` cover injected adaptive budgets and the supported
-production shared allocation path. On Linux, run the backing-store exhaustion case in a
+The headless `GraphicsEngineBackendTests` cover injected adaptive budgets, the supported
+production shared allocation path and agreement between `GraphicsEngine::adaptiveSupport()`
+and that path. The opt-in `GRAPHICSENGINE_TEST_NATIVE_BUDGET=1` native sampler smoke and the
+`GRAPHICSENGINE_TEST_LARGE_MEMORY=1` real-mapping smoke in `GraphicsEngineFramePlaneTests` are
+the Windows evidence for `Supported`; run both at a candidate before a consumer activates Adaptive. On Linux, run the backing-store exhaustion case in a
 disposable mount namespace with a fresh 8 MiB tmpfs over `/dev/shm`. For an environment
 that permits user and mount namespaces, run from the configured build tree with:
 

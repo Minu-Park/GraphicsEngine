@@ -226,6 +226,24 @@ public:
         }
     };
 
+    /** Whether native Adaptive budget mode is usable on the platform this build runs on. */
+    enum class AdaptiveSupport : std::uint8_t
+    {
+        /** Native sampling and shared-backing provisioning are implemented and validated. */
+        Supported,
+        /** Shared-backing provisioning is not implemented; Adaptive shared allocation fails closed. */
+        Unsupported,
+        /** The platform has native sampling but has not been validated for Adaptive activation. */
+        Unvalidated,
+    };
+
+    /**
+     * Reports, without constructing an engine, whether `Config::adaptive()` may be activated on this platform.
+     * A consumer that chooses the budget mode at startup selects Adaptive only for `Supported`; the engine itself
+     * does not consult the result and never falls back to Fixed.
+     */
+    [[nodiscard]] static AdaptiveSupport adaptiveSupport() noexcept;
+
     explicit GraphicsEngine(Config config);
     /**
      * Runs shutdown: refuses new grants, waits without bound for Writable
