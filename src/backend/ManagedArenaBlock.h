@@ -61,6 +61,10 @@ struct BrokerBudgetEvent final
     MemoryPressure pressure = MemoryPressure::Normal;
     bool capacityAvailable = false;
     bool reclaimNeeded = false;
+    /** Arena reclaim target T for this event (never below the Adaptive floor); 0 means no bound was carried. */
+    std::size_t reclaimTarget = 0;
+    /** Payload charge above T at emission, saturating at 0. */
+    std::size_t reclaimExcess = 0;
     GraphicsResourceEvidence evidence;
 };
 

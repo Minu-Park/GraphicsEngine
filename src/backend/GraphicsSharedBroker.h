@@ -451,9 +451,12 @@ public:
      * running at the same time would free further backings and could go below the target. Not for a frame-release
      * thread.
      *
-     * With @p allIdle the call ignores the slotCount and frees every such idle backing of the peer's classes, without
-     * changing any slotCount; pendingExcess then counts the backings still in use. A host uses it under memory pressure
-     * so credits returned through Reclaim release their memory instead of staying cached for a regrant.
+     * With @p allIdle the call ignores the slotCount and frees idle backings of the peer's classes only while the
+     * arena reclaim excess (payload charge above the reclaim target T, never below the Adaptive floor) remains,
+     * by bytes, without changing any slotCount; when that excess is zero it behaves exactly like the
+     * slotCount path above. pendingExcess then counts the backings still in use that a later call can free once
+     * the excess remains. A host uses it under memory pressure so credits returned through Reclaim release their
+     * memory instead of staying cached for a regrant, bounded by the same target the arena trim uses.
      */
     [[nodiscard]] GraphicsBrokerResult<GraphicsClassRetireResult> retireExcessBackings(
         GraphicsPeerId peerId,
@@ -473,6 +476,15 @@ public:
 
     /** Copies authoritative global arena accounting when the arena still exists. */
     [[nodiscard]] std::optional<GraphicsEngineStats> globalArenaStats() const;
+
+    /**
+     * Payload charge above the arena reclaim target T (see retireExcessBackings): the live Adaptive
+     * excess under the arena lock. In Fixed mode there is no sampled target, so a positive target
+     * carried by the latest budget event bounds the excess and otherwise it is unbounded.
+     */
+    [[nodiscard]] std::size_t reclaimExcessBytes() const;
+    /** The target bounding reclaimExcessBytes(), when this broker has one; no value means unbounded. */
+    [[nodiscard]] std::optional<std::size_t> reclaimTargetBytes() const;
 
     /**
      * Checks mapping shape and the producer's optional independent cap. Arena budget and pressure

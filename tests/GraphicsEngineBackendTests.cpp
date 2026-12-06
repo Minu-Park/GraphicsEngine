@@ -627,6 +627,114 @@ void adaptiveFloorAdmissionWithoutSampleOrCriticalPressure()
     }
 }
 
+void adaptiveReclaimTargetBoundsArenaTrim()
+{
+    // Warning with the charge between the floor and the frozen effective budget: the arena
+    // idle trim stops at the reclaim target (the floor), never below it. The old trim to the
+    // effective budget left the charge above the floor under Warning.
+    {
+        auto engine = SharedArenaAccess::createSampledTestEngine(kMiB);
+        auto producer = engine->registerProducer({"floor trim warning"}).value();
+        const auto arena = SharedArenaAccess::arenaOf(*engine).lock();
+        SharedArenaAccess::sampleForTesting(*engine, smallBudget(8U * kMiB), BudgetClock::now());
+        auto held = producer.context().allocate(768U * 1024U, 64U).value();
+        {
+            auto idle256 = producer.context().allocate(256U * 1024U, 64U).value();
+            idle256 = {};
+        }
+        {
+            auto idle512 = producer.context().allocate(512U * 1024U, 64U).value();
+            idle512 = {};
+        }
+        assert(engine->stats().managedBytes == 1536U * 1024U);
+        assert(engine->stats().idleBytes == 768U * 1024U);
+        // Normal, covering, open: the target is the effective budget and there is no excess.
+        assert(SharedArenaAccess::reclaimTargetBytes(arena) == engine->stats().globalBudgetBytes);
+        assert(SharedArenaAccess::reclaimExcessBytes(arena) == std::optional<std::size_t>{0U});
+
+        SharedArenaAccess::sampleForTesting(*engine, smallBudget(8U * kMiB, MemoryPressure::Warning),
+                                            BudgetClock::now());
+        const auto stats = engine->stats();
+        assert(stats.managedBytes == kMiB && stats.idleBytes == 256U * 1024U);
+        assert(stats.writableBytes == 768U * 1024U && held.backing);
+        assert(SharedArenaAccess::reclaimTargetBytes(arena) == std::optional<std::size_t>{kMiB});
+        assert(SharedArenaAccess::reclaimExcessBytes(arena) == std::optional<std::size_t>{0U});
+    }
+
+    // A budget drop that leaves the charge above the new effective budget B and no longer
+    // covers the footprint closes above-floor admission: the target is the floor and the
+    // trim lands at (hence at or below) B, never below the floor.
+    {
+        auto engine = SharedArenaAccess::createSampledTestEngine(kMiB);
+        auto producer = engine->registerProducer({"floor trim budget drop"}).value();
+        const auto arena = SharedArenaAccess::arenaOf(*engine).lock();
+        SharedArenaAccess::sampleForTesting(*engine, smallBudget(8U * kMiB), BudgetClock::now());
+        auto held = producer.context().allocate(512U * 1024U, 64U).value();
+        auto idleA = producer.context().allocate(256U * 1024U, 64U).value();
+        auto idleB = producer.context().allocate(256U * 1024U, 64U).value();
+        auto idleC = producer.context().allocate(256U * 1024U, 64U).value();
+        auto idleD = producer.context().allocate(256U * 1024U, 64U).value();
+        idleA = {};
+        idleB = {};
+        idleC = {};
+        idleD = {};
+        assert(engine->stats().managedBytes == 1536U * 1024U);
+        assert(engine->stats().idleBytes == 1024U * 1024U);
+
+        SharedArenaAccess::sampleForTesting(*engine, smallBudget(1400U * 1024U), BudgetClock::now());
+        const auto stats = engine->stats();
+        const auto budget = stats.globalBudgetBytes;
+        assert(budget > kMiB && budget < 1536U * 1024U);
+        assert(SharedArenaAccess::reclaimTargetBytes(arena) == std::optional<std::size_t>{kMiB});
+        assert(stats.managedBytes == kMiB && stats.managedBytes <= budget);
+        assert(stats.writableBytes == 512U * 1024U);
+        assert(stats.idleBytes == stats.managedBytes - 512U * 1024U);
+        assert(SharedArenaAccess::reclaimExcessBytes(arena) == std::optional<std::size_t>{0U});
+        assert(held.backing);
+    }
+}
+
+#if defined(_WIN32) || defined(__linux__)
+void adaptiveBrokerRetireBoundedByLiveExcess()
+{
+    // Eight granted 256-byte backings charge 2048 above a 1024 floor. A Warning sample
+    // (room exactly spent filling them) raises reclaim of the 1024 excess; releasing every
+    // lease then retiring with allIdle frees only that excess, leaving the at-floor
+    // backings idle. The old keep=0 retire freed all eight.
+    auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
+    auto producer = engine->registerProducer({"floor broker retire"}).value();
+    GraphicsSharedBroker broker(*engine);
+    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(room8), BudgetClock::now());
+    assert(broker.registerPeer(42U, 1U, producer, {{256U, 64U, 8U}}));
+    std::vector<GraphicsWriterGrant> grants;
+    for (unsigned int i = 0U; i < 8U; ++i)
+        grants.push_back(broker.grantWriter(42U, 1U, 256U, 64U).value());
+    assert(engine->stats().managedBytes == 2048U);
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(room8, MemoryPressure::Warning),
+                                        BudgetClock::now());
+    assert(broker.reclaimTargetBytes() == std::optional<std::size_t>{1024U});
+    assert(broker.reclaimExcessBytes() == 1024U);
+    // Granted backings are in use, so an allIdle retire frees nothing yet but stays pending.
+    const auto inUse = broker.retireExcessBackings(42U, 1U, true).value();
+    assert(inUse.retiredBackings == 0U && inUse.pendingExcess == 8U);
+
+    for (const auto& grant : grants)
+        assert(broker.releaseLease(grant.leaseId, grant.generation, 42U, 1U));
+    assert(engine->stats().managedBytes == 2048U && engine->stats().idleBytes == 2048U);
+
+    const auto retired = broker.retireExcessBackings(42U, 1U, true).value();
+    assert(retired.retiredBackings == 4U && retired.retiredBytes == 1024U && retired.pendingExcess == 0U);
+    assert(engine->stats().managedBytes == 1024U && engine->stats().idleBytes == 1024U);
+    assert(broker.classBackingCount(42U, 1U, 256U, 64U) == 4U);
+    assert(broker.reclaimExcessBytes() == 0U);
+
+    const auto again = broker.retireExcessBackings(42U, 1U, true).value();
+    assert(again.retiredBackings == 0U && engine->stats().managedBytes == 1024U);
+}
+#endif
+
 void adaptiveSupportMatchesSharedProvisioning()
 {
     using Support = GraphicsEngine::AdaptiveSupport;
@@ -3108,11 +3216,13 @@ int main()
     adaptiveBrokerBudgetEventsWithoutBackings();
     adaptiveFloorLowerCoveringSampleDoesNotReclaim();
     adaptiveFloorAdmissionWithoutSampleOrCriticalPressure();
+    adaptiveReclaimTargetBoundsArenaTrim();
     adaptiveSupportMatchesSharedProvisioning();
     adaptiveSharedBackingCommitment();
     adaptiveNativeSamplerSmoke();
 #if defined(_WIN32) || defined(__linux__)
     adaptiveDeniedRegrantStopsAtTheIdleCandidate();
+    adaptiveBrokerRetireBoundedByLiveExcess();
 #endif
 #if defined(__linux__)
     adaptiveBackingStoreExhaustion();

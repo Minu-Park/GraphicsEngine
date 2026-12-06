@@ -56,6 +56,19 @@ void noteNewBytes(const std::size_t size) noexcept
 {
     if (countAllNewBytes.load(std::memory_order_relaxed)) allNewBytes.fetch_add(size, std::memory_order_relaxed);
 }
+
+/** Deterministic sampled budget mirroring GraphicsEngineBackendTests::smallBudget. */
+[[nodiscard]] graphics_backend_detail::MemoryBudgetSample floorTestBudget(
+    const std::size_t room, const graphics_backend_detail::MemoryPressure pressure =
+                                graphics_backend_detail::MemoryPressure::Normal)
+{
+    graphics_backend_detail::MemoryBudgetSample sample;
+    sample.constraints[0] = {64U * 1024U * 1024U, 32U * 1024U * 1024U, false};
+    sample.constraints[1] = {16U * 1024U * 1024U, 4U * 1024U * 1024U + room, false};
+    sample.count = 2U;
+    sample.pressure = pressure;
+    return sample;
+}
 }
 
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
@@ -701,6 +714,10 @@ private slots:
     void pressureShrinksDemandGrowth();
     void budgetPressureReclaimsAndRecoveryRefills();
     void pressureFreesReturnedIdleBackings();
+    void pressureRetireBoundedByEventTarget();
+    void floorWarningReclaimsOnlyAboveFloor();
+    void floorRefillUnderCriticalAfterSettling();
+    void steadyWarningAtFloorDoesNotChurn();
     void largeDeclarationWithoutGrantsAllocatesLittle();
     void reclaimPreservesReservedCredits();
     void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
@@ -4299,6 +4316,207 @@ void GraphicsFramePlaneTests::pressureFreesReturnedIdleBackings()
     broker.deliverBudgetEventForTesting(event);
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 4U; }));
     QVERIFY(!peer.acc.session->hasEnded());
+}
+
+void GraphicsFramePlaneTests::pressureRetireBoundedByEventTarget()
+{
+    // A pressure event carrying a 1024 target bounds broker retire by bytes: with 2048 of
+    // idle charge only the 1024 excess is freed, and a second call at the target frees
+    // nothing. The old keep=0 retire freed every idle backing.
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"fp-pressure-target", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    QVERIFY(broker.registerPeer(101U, 1U, producer, {{256U, 64U, 8U}}).hasValue());
+    std::vector<GraphicsWriterGrant> grants;
+    for (unsigned int i = 0U; i < 8U; ++i) {
+        auto grant = broker.grantWriter(101U, 1U, 256U, 64U);
+        QVERIFY(grant.hasValue());
+        grants.push_back(grant.value());
+    }
+    QCOMPARE(engine.stats().managedBytes, std::size_t{2048U});
+
+    graphics_backend_detail::BrokerBudgetEvent event;
+    event.revision = 1000000U;
+    event.reclaimNeeded = true;
+    event.reclaimTarget = 1024U;
+    event.reclaimExcess = 1024U;
+    broker.deliverBudgetEventForTesting(event);
+    QVERIFY(broker.reclaimTargetBytes() == std::optional<std::size_t>{1024U});
+    QCOMPARE(broker.reclaimExcessBytes(), std::size_t{1024U});
+
+    // Still in use: nothing frees, everything stays pending for a later call.
+    const auto inUse = broker.retireExcessBackings(101U, 1U, true);
+    QVERIFY(inUse.hasValue());
+    QCOMPARE(inUse.value().retiredBackings, std::size_t{0U});
+    QCOMPARE(inUse.value().pendingExcess, std::size_t{8U});
+
+    for (const auto& grant : grants)
+        QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, 101U, 1U).hasValue());
+    QCOMPARE(engine.stats().managedBytes, std::size_t{2048U});
+    QCOMPARE(engine.stats().idleBytes, std::size_t{2048U});
+
+    const auto retired = broker.retireExcessBackings(101U, 1U, true);
+    QVERIFY(retired.hasValue());
+    QCOMPARE(retired.value().retiredBackings, std::size_t{4U});
+    QCOMPARE(retired.value().retiredBytes, std::size_t{1024U});
+    QCOMPARE(retired.value().pendingExcess, std::size_t{0U});
+    QCOMPARE(engine.stats().managedBytes, std::size_t{1024U});
+    QCOMPARE(broker.classBackingCount(101U, 1U, 256U, 64U), std::size_t{4U});
+    QCOMPARE(broker.reclaimExcessBytes(), std::size_t{0U});
+
+    const auto again = broker.retireExcessBackings(101U, 1U, true);
+    QVERIFY(again.hasValue());
+    QCOMPARE(again.value().retiredBackings, std::size_t{0U});
+    QCOMPARE(engine.stats().managedBytes, std::size_t{1024U});
+}
+
+void GraphicsFramePlaneTests::floorWarningReclaimsOnlyAboveFloor()
+{
+    if (GraphicsEngine::adaptiveSupport() == GraphicsEngine::AdaptiveSupport::Unsupported)
+        QSKIP("Adaptive shared provisioning is unsupported on this platform");
+    using graphics_backend_detail::BudgetClock;
+    using graphics_backend_detail::MemoryPressure;
+    using graphics_backend_detail::SharedArenaAccess;
+
+    // Floor 1024, eight 256-byte credits charge 2048 with the sampled room exactly spent.
+    auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
+    QVERIFY(engine);
+    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
+    auto producer = engine->registerProducer({"fp-floor-warning", 0U}).value();
+    GraphicsSharedBroker broker(*engine);
+    HostObserver observer;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1601U, producer, {{256U, 64U, 8U}}, &error);
+    QVERIFY2(invitation != nullptr, qPrintable(error));
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 8U; }));
+    QCOMPARE(engine->stats().managedBytes, std::size_t{2048U});
+
+    // Warning: reclaim 1024 of excess. Four credits (the at-floor half) are neither
+    // reclaimed nor freed, and refill above the floor stays refused (room spent).
+    SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8, MemoryPressure::Warning),
+                                        BudgetClock::now());
+    QVERIFY(waitUntil([&] {
+        return peer.conn.session->availableCredits() == 4U && engine->stats().managedBytes == 1024U;
+    }));
+    QCOMPARE(peer.acc.session->stats().retiredCredits, std::uint64_t{4U});
+    QCOMPARE(peer.acc.session->stats().retiredBytes, std::uint64_t{1024U});
+    QCOMPARE(peer.conn.session->stats().reclaims, std::uint64_t{1U});
+    QTest::qWait(300);
+    QCOMPARE(peer.conn.session->availableCredits(), std::size_t{4U});
+    QCOMPARE(engine->stats().managedBytes, std::size_t{1024U});
+    QCOMPARE(peer.acc.session->stats().retiredCredits, std::uint64_t{4U});
+    QCOMPARE(peer.conn.session->stats().reclaims, std::uint64_t{1U});
+}
+
+void GraphicsFramePlaneTests::floorRefillUnderCriticalAfterSettling()
+{
+    if (GraphicsEngine::adaptiveSupport() == GraphicsEngine::AdaptiveSupport::Unsupported)
+        QSKIP("Adaptive shared provisioning is unsupported on this platform");
+    using graphics_backend_detail::BudgetClock;
+    using graphics_backend_detail::MemoryPressure;
+    using graphics_backend_detail::SharedArenaAccess;
+
+    auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
+    QVERIFY(engine);
+    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
+    auto producer = engine->registerProducer({"fp-floor-critical", 0U}).value();
+    GraphicsSharedBroker broker(*engine);
+    HostObserver observer;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1602U, producer, {{256U, 64U, 8U}}, &error);
+    QVERIFY2(invitation != nullptr, qPrintable(error));
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 8U; }));
+
+    // Warning settles at the floor (2048 -> 1024); pressure clears without a recovery sample.
+    SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8, MemoryPressure::Warning),
+                                        BudgetClock::now());
+    QVERIFY(waitUntil([&] {
+        return peer.conn.session->availableCredits() == 4U && engine->stats().managedBytes == 1024U;
+    }));
+
+    // Shrink to two credits, then a Critical sample at charge 512 (below the floor):
+    // nothing is reclaimed or freed for pressure.
+    const GraphicsBackingClass lowered{256U, 64U, 2U};
+    QVERIFY(peer.acc.session->setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U)));
+    QVERIFY(waitUntil([&] {
+        return peer.conn.session->availableCredits() == 2U && engine->stats().managedBytes == 512U;
+    }));
+    SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8, MemoryPressure::Critical),
+                                        BudgetClock::now());
+    QTest::qWait(300);
+    QCOMPARE(peer.conn.session->availableCredits(), std::size_t{2U});
+    QCOMPARE(engine->stats().managedBytes, std::size_t{512U});
+    QCOMPARE(peer.acc.session->stats().retiredCredits, std::uint64_t{6U});
+    QCOMPARE(peer.conn.session->stats().reclaims, std::uint64_t{2U});
+
+    // Refill to the floor still works under the Critical sample (Fixed semantics):
+    // pressure settled at the floor and never re-armed below it.
+    const GraphicsBackingClass raised{256U, 64U, 4U};
+    QVERIFY(peer.acc.session->setClassTargets(Span<const GraphicsBackingClass>(&raised, 1U)));
+    QVERIFY(waitUntil([&] {
+        return peer.conn.session->availableCredits() == 4U && engine->stats().managedBytes == 1024U;
+    }));
+    QCOMPARE(peer.acc.session->stats().retiredCredits, std::uint64_t{6U});
+    QCOMPARE(peer.conn.session->stats().reclaims, std::uint64_t{2U});
+}
+
+void GraphicsFramePlaneTests::steadyWarningAtFloorDoesNotChurn()
+{
+    if (GraphicsEngine::adaptiveSupport() == GraphicsEngine::AdaptiveSupport::Unsupported)
+        QSKIP("Adaptive shared provisioning is unsupported on this platform");
+    using graphics_backend_detail::BudgetClock;
+    using graphics_backend_detail::MemoryPressure;
+    using graphics_backend_detail::SharedArenaAccess;
+
+    // Four credits charge exactly the 1024 floor with the sampled room spent.
+    auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
+    QVERIFY(engine);
+    const std::size_t room4 = 4U * graphics_backend_detail::memoryPageSize();
+    SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room4), BudgetClock::now());
+    auto producer = engine->registerProducer({"fp-floor-steady", 0U}).value();
+    GraphicsSharedBroker broker(*engine);
+    HostObserver observer;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1603U, producer, {{256U, 64U, 4U}}, &error);
+    QVERIFY2(invitation != nullptr, qPrintable(error));
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 4U; }));
+    QCOMPARE(engine->stats().managedBytes, std::size_t{1024U});
+
+    // Steady Warning samples at the floor raise no reclaim, and raising the target
+    // above the floor is refused by admission without re-arming reclaim: no retire
+    // or regrant churn over several samples.
+    for (unsigned int i = 0U; i < 3U; ++i) {
+        SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room4, MemoryPressure::Warning),
+                                            BudgetClock::now());
+        QTest::qWait(100);
+    }
+    const GraphicsBackingClass raised{256U, 64U, 8U};
+    QVERIFY(peer.acc.session->setClassTargets(Span<const GraphicsBackingClass>(&raised, 1U)));
+    for (unsigned int i = 0U; i < 3U; ++i) {
+        SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room4, MemoryPressure::Warning),
+                                            BudgetClock::now());
+        QTest::qWait(100);
+    }
+    QCOMPARE(peer.conn.session->availableCredits(), std::size_t{4U});
+    QCOMPARE(engine->stats().managedBytes, std::size_t{1024U});
+    QCOMPARE(peer.acc.session->stats().retiredCredits, std::uint64_t{0U});
+    QCOMPARE(peer.acc.session->stats().retiredBytes, std::uint64_t{0U});
+    QCOMPARE(peer.acc.session->stats().reclaims, std::uint64_t{0U});
+    QCOMPARE(peer.conn.session->stats().reclaims, std::uint64_t{0U});
 }
 
 void GraphicsFramePlaneTests::largeDeclarationWithoutGrantsAllocatesLittle()

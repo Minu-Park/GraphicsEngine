@@ -197,6 +197,11 @@ public:
     void stopSampler() noexcept;
     void observeBudget(std::weak_ptr<BrokerArenaObserver> observer);
     [[nodiscard]] std::optional<std::size_t> nativeBudgetForTesting() const noexcept;
+    /** Adaptive reclaim target T (never below the floor); no value in Fixed mode, which has no sampled target. */
+    [[nodiscard]] std::optional<std::size_t> reclaimTargetBytes() const noexcept;
+    /** Payload charge above the reclaim target; no value in Fixed mode. */
+    [[nodiscard]] std::optional<std::size_t> reclaimExcessBytes() const noexcept;
+    [[nodiscard]] std::size_t payloadChargeBytes() const noexcept;
     void applyMemorySample(const MemoryBudgetSample& sample, BudgetClock::time_point timestamp,
                            std::uint64_t revision, std::size_t charge, std::size_t footprint,
                            std::size_t reflectedSectionBytes, PressureReading pressureAtStart) noexcept;
@@ -397,6 +402,13 @@ private:
     [[nodiscard]] std::size_t admissionLimitLocked(const ProducerRecord& requester, std::size_t bytes) const noexcept;
     /** Single source of truth for the reported budget. Caller holds the mutex. */
     [[nodiscard]] std::size_t effectiveBudgetLocked() const noexcept;
+    /**
+     * Single reclaim target for arena trim, broker retire and host pressure reclaim. Caller holds the
+     * mutex. The effective budget B when above-floor admission is open, the sample covers the
+     * footprint and pressure is Normal; otherwise the Adaptive floor F. Never below F in Adaptive
+     * mode, and independent of the current charge so reaching it settles the excess.
+     */
+    [[nodiscard]] std::size_t reclaimTargetLocked() const noexcept;
     /** Whether a retiring block may stay idle: above-floor admission open, or the charge is at/below the floor. */
     [[nodiscard]] bool canRetainIdleLocked() const noexcept;
     [[nodiscard]] ManagedArenaBlock* popOtherIdleBlockLocked(std::uint64_t excludedId) noexcept;
@@ -812,6 +824,38 @@ std::size_t ManagedArena::effectiveBudgetLocked() const noexcept
     return std::max(m_adaptiveFloorBytes, m_globalBudgetBytes);
 }
 
+std::size_t ManagedArena::reclaimTargetLocked() const noexcept
+{
+    if (!m_adaptive) return m_globalBudgetBytes;
+    const auto budget = effectiveBudgetLocked();
+    const auto pressure = m_pressureMonitor ? m_pressureMonitor->reading().pressure : m_pressure;
+    if (admissionOpenLocked() && m_sampleCoversFootprint && pressure == MemoryPressure::Normal)
+        return budget;
+    return m_adaptiveFloorBytes;
+}
+
+std::optional<std::size_t> ManagedArena::reclaimTargetBytes() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_adaptive) return std::nullopt;
+    return reclaimTargetLocked();
+}
+
+std::optional<std::size_t> ManagedArena::reclaimExcessBytes() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_adaptive) return std::nullopt;
+    const auto charge = payloadChargeLocked();
+    const auto target = reclaimTargetLocked();
+    return charge > target ? charge - target : 0U;
+}
+
+std::size_t ManagedArena::payloadChargeBytes() const noexcept
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return payloadChargeLocked();
+}
+
 bool ManagedArena::canRetainIdleLocked() const noexcept
 {
     return !m_adaptive || admissionOpenLocked() || payloadChargeLocked() <= m_adaptiveFloorBytes;
@@ -1142,6 +1186,7 @@ void ManagedArena::applyMemorySample(
         const bool elevated = m_pressure != MemoryPressure::Normal;
         const bool reclaim = currentCharge > m_adaptiveFloorBytes
             && (currentCharge > budget || !covers || elevated || !open);
+        const auto target = reclaimTargetLocked();
         if (budget != oldBudget || oldState != state || oldPressure != m_pressure || available)
         {
             event = {++m_budgetRevision, oldBudget, budget, oldState, state, m_pressure, available, reclaim};
@@ -1155,18 +1200,26 @@ void ManagedArena::applyMemorySample(
 
         if (reclaim)
         {
-            // Trim idle only down to the effective budget, which is never below
-            // the floor: charge at/below the floor is never reclaimed.
+            // Trim idle only down to the reclaim target T, which is never below
+            // the floor: charge at/below the floor is never reclaimed. The
+            // broker and the frame-plane host reclaim the same excess (charge
+            // above T, including granted credits this trim cannot free).
             for (auto& [id, producer] : m_producers)
             {
                 (void)id;
-                while (payloadChargeLocked() > budget && producer.idleTail)
+                while (payloadChargeLocked() > target && producer.idleTail)
                 {
                     auto* block = popLargestIdleBlockLocked(producer);
                     queueBrokerFreeLocked(block);
                     pushToFreeChain(toFreeHead, block);
                 }
             }
+        }
+        if (observers)
+        {
+            event.reclaimTarget = target;
+            const auto chargeAfterTrim = payloadChargeLocked();
+            event.reclaimExcess = chargeAfterTrim > target ? chargeAfterTrim - target : 0U;
         }
     }
     if (observers)
@@ -3124,6 +3177,23 @@ void SharedArenaAccess::brokerAdjustGrantedCredits(
 GraphicsEngineStats SharedArenaAccess::globalStats(const std::shared_ptr<ManagedArena>& arena)
 {
     return arena->stats(false);
+}
+
+std::optional<std::size_t> SharedArenaAccess::reclaimTargetBytes(
+    const std::shared_ptr<ManagedArena>& arena) noexcept
+{
+    return arena ? arena->reclaimTargetBytes() : std::nullopt;
+}
+
+std::optional<std::size_t> SharedArenaAccess::reclaimExcessBytes(
+    const std::shared_ptr<ManagedArena>& arena) noexcept
+{
+    return arena ? arena->reclaimExcessBytes() : std::nullopt;
+}
+
+std::size_t SharedArenaAccess::payloadChargeBytes(const std::shared_ptr<ManagedArena>& arena) noexcept
+{
+    return arena ? arena->payloadChargeBytes() : 0U;
 }
 
 GraphicsClassFeasibility SharedArenaAccess::producerClassFeasibility(

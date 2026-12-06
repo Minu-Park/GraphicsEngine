@@ -1897,6 +1897,10 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
             std::lock_guard<std::mutex> lock(mutex);
             if (shuttingDown || event.revision <= budgetRevision) return;
             budgetRevision = event.revision;
+            // A zero target carries no bound (legacy synthetic events); a positive one bounds
+            // Fixed-mode pressure reclaim. Adaptive mode always uses the live arena target.
+            budgetReclaimTarget = event.reclaimTarget > 0U
+                ? std::optional<std::size_t>{event.reclaimTarget} : std::nullopt;
         }
         {
             auto reg = callbackSlots[static_cast<std::size_t>(CallbackSlotKind::BudgetReclaim)].acquire();
@@ -2158,6 +2162,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     std::vector<LeaseMap::node_type> freeLeaseNodes;
 
     std::uint64_t budgetRevision = 0;
+    /** Positive reclaim target from the latest budget event; bounds Fixed-mode pressure reclaim (see below). */
+    std::optional<std::size_t> budgetReclaimTarget;
     std::array<CallbackSlot, 4> callbackSlots{};
 };
 
@@ -2443,6 +2449,31 @@ std::optional<GraphicsEngineStats> GraphicsSharedBroker::globalArenaStats() cons
     auto arena = m_impl->arena.lock();
     if (!arena) return std::nullopt;
     return graphics_backend_detail::SharedArenaAccess::globalStats(arena);
+}
+
+std::optional<std::size_t> GraphicsSharedBroker::reclaimTargetBytes() const
+{
+    auto arena = m_impl->arena.lock();
+    if (!arena) return std::nullopt;
+    // Adaptive mode is authoritative live under the arena lock. Fixed mode has no sampled
+    // target, so the positive target carried by the latest budget event is the bound.
+    if (const auto live = graphics_backend_detail::SharedArenaAccess::reclaimTargetBytes(arena))
+        return live;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return std::nullopt;
+    return m_impl->budgetReclaimTarget;
+}
+
+std::size_t GraphicsSharedBroker::reclaimExcessBytes() const
+{
+    auto arena = m_impl->arena.lock();
+    if (!arena) return 0U;
+    if (const auto live = graphics_backend_detail::SharedArenaAccess::reclaimExcessBytes(arena))
+        return *live;
+    const auto target = reclaimTargetBytes();
+    if (!target) return (std::numeric_limits<std::size_t>::max)();
+    const auto charge = graphics_backend_detail::SharedArenaAccess::payloadChargeBytes(arena);
+    return charge > *target ? charge - *target : 0U;
 }
 
 GraphicsClassFeasibility GraphicsSharedBroker::classFeasibility(
@@ -3752,6 +3783,12 @@ GraphicsBrokerResult<GraphicsClassRetireResult> GraphicsSharedBroker::retireExce
     };
     std::vector<Victim> victims;
     GraphicsClassRetireResult result;
+    // Pressure retire is bounded by the live arena excess, queried before the broker lock so the
+    // arena and broker locks are never nested. A byte budget of SIZE_MAX (Fixed, no event target)
+    // claims every idle backing exactly as the unbounded path did.
+    std::size_t pressureByteBudget = 0U;
+    if (allIdle) pressureByteBudget = reclaimExcessBytes();
+    const bool byteBounded = allIdle && pressureByteBudget > 0U;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
@@ -3762,34 +3799,70 @@ GraphicsBrokerResult<GraphicsClassRetireResult> GraphicsSharedBroker::retireExce
         if (!session.isWriter) return GraphicsLeaseError::InvalidInput;
         if (session.status != Impl::EpochStatus::Active) return GraphicsLeaseError::Disconnected;
 
+        const auto matchesClass = [&](const Impl::BackingRecord& backing, const Impl::ClassSlotState& cls) noexcept {
+            return backing.producerId == session.producerId
+                && (cls.spec.slotCount != 0U || backing.slotOwnerEpoch == epoch)
+                && backing.classBytes == cls.spec.bytes
+                && backing.classAlignment == cls.spec.alignment
+                && backing.state != GraphicsBackingState::Freed
+                && backing.state != GraphicsBackingState::Retiring;
+        };
         for (const Impl::ClassSlotState& cls : session.classes)
         {
+            if (byteBounded)
+            {
+                if (pressureByteBudget > 0U)
+                {
+                    for (auto& [allocId, backingPtr] : m_impl->backings)
+                    {
+                        if (pressureByteBudget == 0U) break;
+                        Impl::BackingRecord& backing = *backingPtr;
+                        if (matchesClass(backing, cls)
+                            && backing.state == GraphicsBackingState::Idle
+                            && !backing.regrantPending)
+                        {
+                            // Claim the backing so a concurrent grant cannot pick it while the arena frees it outside the lock.
+                            backing.regrantPending = true;
+                            victims.push_back(Victim{allocId, ++backing.pinEpoch, backing.classBytes});
+                            pressureByteBudget = backing.classBytes < pressureByteBudget
+                                ? pressureByteBudget - backing.classBytes : 0U;
+                        }
+                    }
+                    if (pressureByteBudget > 0U)
+                    {
+                        // No claimable idle backing remains in this class: the live ones still in
+                        // use are pending for a later call while the excess remains.
+                        for (const auto& [allocId, backingPtr] : m_impl->backings)
+                        {
+                            (void)allocId;
+                            const Impl::BackingRecord& backing = *backingPtr;
+                            if (matchesClass(backing, cls)
+                                && backing.state != GraphicsBackingState::Idle)
+                            {
+                                ++result.pendingExcess;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
             std::size_t live = 0U;
             for (const auto& [allocId, backingPtr] : m_impl->backings)
             {
                 (void)allocId;
-                const Impl::BackingRecord& backing = *backingPtr;
-                if (backing.producerId == session.producerId
-                    && (cls.spec.slotCount != 0U || backing.slotOwnerEpoch == epoch)
-                    && backing.classBytes == cls.spec.bytes
-                    && backing.classAlignment == cls.spec.alignment
-                    && backing.state != GraphicsBackingState::Freed
-                    && backing.state != GraphicsBackingState::Retiring)
-                {
-                    ++live;
-                }
+                if (matchesClass(*backingPtr, cls)) ++live;
             }
-            const std::size_t keep = allIdle ? 0U : cls.spec.slotCount;
+            // With no pressure excess the allIdle path keeps the slotCount, exactly like the
+            // non-pressure path: only backings above a lowered target are freed.
+            const std::size_t keep = cls.spec.slotCount;
             if (live <= keep) continue;
             std::size_t excess = live - keep;
             for (auto& [allocId, backingPtr] : m_impl->backings)
             {
                 if (excess == 0U) break;
                 Impl::BackingRecord& backing = *backingPtr;
-                if (backing.producerId == session.producerId
-                    && (cls.spec.slotCount != 0U || backing.slotOwnerEpoch == epoch)
-                    && backing.classBytes == cls.spec.bytes
-                    && backing.classAlignment == cls.spec.alignment
+                if (matchesClass(backing, cls)
                     && backing.state == GraphicsBackingState::Idle
                     && !backing.regrantPending)
                 {

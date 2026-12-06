@@ -87,6 +87,13 @@ struct HostShared
 
     static void onBudgetEventThunk(void* ctx, const graphics_backend_detail::BrokerBudgetEvent& event) noexcept;
     void onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent& event) noexcept;
+    /**
+     * Clears pressure when the arena excess has settled to zero against a positive reclaim
+     * target, waking every session to refill up to that target. Returns the resulting
+     * pressure state. The excess query runs before any host lock is taken (arena lock only,
+     * never nested under budgetEventMutex, in session locks or in broker locks).
+     */
+    bool refreshPressureActive() noexcept;
     mutable std::atomic<std::uint64_t> capacityRevision{0};
     std::mutex budgetEventMutex;
     std::uint64_t budgetRevision = 0;
@@ -1320,10 +1327,15 @@ struct GraphicsFramePlaneHostSession::Impl
                     if (!running) break;
                 }
                 if (!shrinkIdleClasses()) { running = false; break; }
-                if (pressureReclaimPending.exchange(false, std::memory_order_acq_rel)
-                    || reclaimPending.exchange(false, std::memory_order_acq_rel)) {
-                    running = processReclaimPending();
-                    if (!running) break;
+                {
+                    const bool pressurePending = pressureReclaimPending.exchange(false, std::memory_order_acq_rel);
+                    const bool fairnessPending = reclaimPending.exchange(false, std::memory_order_acq_rel);
+                    if (pressurePending || fairnessPending) {
+                        // Fairness (a starved peer) reclaims every unused grant as before; only
+                        // pressure reclaim is bounded by the live arena excess.
+                        running = processReclaimPending(pressurePending && !fairnessPending);
+                        if (!running) break;
+                    }
                 }
                 if (shrinkReclaimDirty) {
                     shrinkReclaimDirty = false;
@@ -1696,7 +1708,7 @@ struct GraphicsFramePlaneHostSession::Impl
 
     [[nodiscard]] bool retryClasses()
     {
-        if (shared->pressureActive.load(std::memory_order_acquire)) return true;
+        if (shared->refreshPressureActive()) return true;
         const auto now = std::chrono::steady_clock::now();
         for (const auto& cls : classStates) {
             if (!cls->retryEligible || now < cls->retryNotBefore) continue;
@@ -1758,8 +1770,22 @@ struct GraphicsFramePlaneHostSession::Impl
         return true;
     }
 
-    [[nodiscard]] bool processReclaimPending()
+    /**
+     * Sends Reclaim for unused grants. Fairness reclaim (a starved peer) asks for every
+     * outstanding grant as before. Pressure reclaim (@p pressureBounded) asks, deterministically
+     * in class order, only for enough credits to cover the live arena excess above the reclaim
+     * target, and sends nothing when that excess is zero; grants at/below the target stay put.
+     */
+    [[nodiscard]] bool processReclaimPending(const bool pressureBounded)
     {
+        std::size_t remaining = (std::numeric_limits<std::size_t>::max)();
+        if (pressureBounded) {
+            remaining = shared->broker.reclaimExcessBytes();
+            if (remaining == 0U) {
+                (void)shared->refreshPressureActive();
+                return true;
+            }
+        }
         OutboundBatch batch;
         Outbox::CommitStatus status = Outbox::CommitStatus::Committed;
         bool shouldWake = false;
@@ -1767,7 +1793,17 @@ struct GraphicsFramePlaneHostSession::Impl
             std::lock_guard<std::mutex> outLock(outbox.mutex());
             for (const auto& cls : classStates) {
                 if (cls->outstanding == 0U) continue;
-                const auto count = static_cast<std::uint64_t>(cls->outstanding);
+                std::size_t wanted = cls->outstanding;
+                if (pressureBounded) {
+                    if (remaining == 0U) break;
+                    if (cls->bytes > 0U) {
+                        const std::size_t needed = remaining / cls->bytes + (remaining % cls->bytes > 0U ? 1U : 0U);
+                        wanted = cls->outstanding < needed ? cls->outstanding : needed;
+                        remaining = wanted >= needed ? 0U : remaining - wanted * cls->bytes;
+                    }
+                }
+                if (wanted == 0U) continue;
+                const auto count = static_cast<std::uint64_t>(wanted);
                 if (cls->reclaimLink.isIdle()) {
                     cls->reclaimCount = count;
                     batch.push(cls->reclaimLink);
@@ -1832,12 +1868,14 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     /**
-     * Frees the idle backings of lowered classes that exceed their target. Under memory pressure it frees every idle
-     * backing of this writer instead, without changing a target, so credits returned through Reclaim release their
-     * memory rather than staying cached for a regrant. Runs on this session's I/O thread only, so the freeing never
-     * lands on a frame-release thread; a backing that is still in use is retired by a later call once its last lease
-     * released (any Idle transition wakes the I/O thread while retireDebt is set). The first call after recovery
-     * recounts against the targets again.
+     * Frees the idle backings of lowered classes that exceed their target. Under memory pressure it frees this
+     * writer's idle backings only while the arena excess above the reclaim target remains (the broker bounds
+     * it by bytes), without changing a target, so credits returned through Reclaim release their memory rather
+     * than staying cached for a regrant. Once the charge reaches the target, pressure clears here so classes
+     * refill up to it with Fixed semantics even while the sampled state stays Warning/Blocked. Runs on this
+     * session's I/O thread only, so the freeing never lands on a frame-release thread; a backing that is still
+     * in use is retired by a later call once its last lease released (any Idle transition wakes the I/O thread
+     * while retireDebt is set). The first call after recovery recounts against the targets again.
      */
     void retireExcessBackings()
     {
@@ -1860,6 +1898,8 @@ struct GraphicsFramePlaneHostSession::Impl
             // The budget grew: let starved sessions (this one included) top up.
             shared->onCapacityAvailable();
         }
+        // Reaching the reclaim target settles pressure without a recovery sample.
+        (void)shared->refreshPressureActive();
     }
 
     [[nodiscard]] std::uint64_t submitClassControl(const Span<const GraphicsClassControlOp> ops)
@@ -2660,8 +2700,11 @@ struct GraphicsFramePlaneHostSession::Impl
         if (FRAMEPLANE_TEST_FAULT(HostTopUp)) return false;
 #endif
         if (!cls.active || cls.target == 0U) return true;
-        // Under pressure automatic refill waits for recovery; an explicit demand may still try one grant.
-        const bool underPressure = shared->pressureActive.load(std::memory_order_acquire);
+        // Under pressure automatic refill waits until the charge settles at the reclaim target;
+        // an explicit demand may still try one grant. Settling is checked here so a charge that
+        // reached the target without a recovery sample (Warning/Blocked persisting, or at/below
+        // the floor) refills with Fixed semantics; growth above it is refused by arena admission.
+        const bool underPressure = shared->refreshPressureActive();
         if (!explicitDemand && underPressure) {
             if (shared->callbacks.onResourceObservation && cls.outstanding < cls.target) {
                 GraphicsResourceEvidence evidence;
@@ -4031,6 +4074,16 @@ void HostShared::onBudgetEventThunk(void* ctx, const graphics_backend_detail::Br
 
 void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent& event) noexcept
 {
+    // Query the live excess before budgetEventMutex: the arena lock is never nested under it.
+    // A reclaim event whose excess already settled to a positive target (the arena trim or a
+    // racing free got there first) is a recovery, not new pressure.
+    std::size_t excess = 0U;
+    std::optional<std::size_t> target;
+    if (event.reclaimNeeded) {
+        excess = broker.reclaimExcessBytes();
+        target = broker.reclaimTargetBytes();
+    }
+    const bool settled = event.reclaimNeeded && excess == 0U && target.has_value() && *target > 0U;
     std::lock_guard<std::mutex> lock(budgetEventMutex);
     if (event.revision <= budgetRevision || stopping.load(std::memory_order_acquire)) return;
     budgetRevision = event.revision;
@@ -4038,21 +4091,24 @@ void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent&
         || event.state == graphics_backend_detail::BudgetAdmissionState::Admissible) {
         lastBudgetEvent = event;
     }
-    if (event.reclaimNeeded) {
+    if (event.reclaimNeeded && !settled) {
         pressureActive.store(true, std::memory_order_release);
         for (const auto& session : *roster()) {
             auto& impl = *session->m_impl;
             if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
                 if (callbacks.onResourceObservation) impl.budgetObservationPending.store(true, std::memory_order_release);
-                if (impl.hasUnusedGrants.load(std::memory_order_acquire))
-                    impl.pressureReclaimPending.store(true, std::memory_order_release);
-                // Free the idle backings already cached, and keep freeing the ones Reclaim returns while pressure lasts.
-                impl.retireDebt.store(true, std::memory_order_release);
+                if (excess > 0U) {
+                    if (impl.hasUnusedGrants.load(std::memory_order_acquire))
+                        impl.pressureReclaimPending.store(true, std::memory_order_release);
+                    // Free the idle backings already cached, and keep freeing the ones Reclaim
+                    // returns while pressure lasts, bounded by the same excess in the broker.
+                    impl.retireDebt.store(true, std::memory_order_release);
+                }
                 impl.topUpPending.store(true, std::memory_order_release);
                 impl.channel->wakeDuplex();
             }
         }
-    } else if (event.capacityAvailable || event.state == graphics_backend_detail::BudgetAdmissionState::Admissible) {
+    } else if (settled || event.capacityAvailable || event.state == graphics_backend_detail::BudgetAdmissionState::Admissible) {
         pressureActive.store(false, std::memory_order_release);
         capacityRevision.fetch_add(1, std::memory_order_release);
         for (const auto& session : *roster()) {
@@ -4065,6 +4121,35 @@ void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent&
             }
         }
     }
+}
+
+bool HostShared::refreshPressureActive() noexcept
+{
+    if (!pressureActive.load(std::memory_order_acquire)) return false;
+    std::uint64_t revision = 0U;
+    {
+        std::lock_guard<std::mutex> lock(budgetEventMutex);
+        revision = budgetRevision;
+    }
+    if (broker.reclaimExcessBytes() != 0U || stopping.load(std::memory_order_acquire))
+        return pressureActive.load(std::memory_order_acquire);
+    const auto target = broker.reclaimTargetBytes();
+    // No positive target (legacy unbounded pressure) is cleared only by a recovery event.
+    if (!target.has_value() || *target == 0U) return true;
+    std::lock_guard<std::mutex> lock(budgetEventMutex);
+    if (budgetRevision != revision || !pressureActive.exchange(false, std::memory_order_acq_rel))
+        return pressureActive.load(std::memory_order_acquire);
+    capacityRevision.fetch_add(1, std::memory_order_release);
+    for (const auto& session : *roster()) {
+        auto& impl = *session->m_impl;
+        if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
+            if (callbacks.onResourceObservation) impl.budgetObservationPending.store(true, std::memory_order_release);
+            impl.pressureRecoveryPending.store(true, std::memory_order_release);
+            impl.topUpPending.store(true, std::memory_order_release);
+            impl.channel->wakeDuplex();
+        }
+    }
+    return false;
 }
 
 void HostShared::onReclaimNeededThunk(void* const ctx, const GraphicsReclaimRequest request) noexcept

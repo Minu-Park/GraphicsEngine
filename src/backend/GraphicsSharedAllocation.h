@@ -162,6 +162,15 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
     /** Copies the arena's current accounting under its stats lock. */
     [[nodiscard]] static GraphicsEngineStats globalStats(const std::shared_ptr<ManagedArena>& arena);
 
+    /** Adaptive reclaim target T under the arena lock; no value in Fixed mode. */
+    [[nodiscard]] static std::optional<std::size_t> reclaimTargetBytes(
+        const std::shared_ptr<ManagedArena>& arena) noexcept;
+    /** Payload charge above T under the arena lock; no value in Fixed mode. */
+    [[nodiscard]] static std::optional<std::size_t> reclaimExcessBytes(
+        const std::shared_ptr<ManagedArena>& arena) noexcept;
+    /** Total payload charge under the arena lock. */
+    [[nodiscard]] static std::size_t payloadChargeBytes(const std::shared_ptr<ManagedArena>& arena) noexcept;
+
     [[nodiscard]] static GraphicsClassFeasibility producerClassFeasibility(
         const std::shared_ptr<ManagedArena>& arena,
         std::uint64_t producerId,
