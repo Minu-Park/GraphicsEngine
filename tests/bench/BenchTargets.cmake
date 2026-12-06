@@ -7,6 +7,7 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
         src/frameplane/GraphicsFramePlaneTypes.cpp
         src/frameplane/GraphicsPeerProcess.cpp
         src/backend/GraphicsEngine.cpp
+        src/backend/GraphicsMemoryBudget.cpp
         src/backend/GraphicsSharedAllocation.cpp
         src/backend/GraphicsSharedBroker.cpp)
     target_compile_definitions(GraphicsEngineFramePlaneBenchProducer PRIVATE
@@ -25,7 +26,7 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     add_executable(GraphicsEngineFramePlaneBenchHost tests/bench/GraphicsFramePlaneBenchHost.cpp
         src/frameplane/GraphicsFramePlaneHost.cpp src/frameplane/GraphicsFramePlanePeer.cpp
         src/frameplane/GraphicsFramePlaneProtocol.cpp src/frameplane/GraphicsFramePlaneTypes.cpp
-        src/frameplane/GraphicsPeerProcess.cpp src/backend/GraphicsEngine.cpp
+        src/frameplane/GraphicsPeerProcess.cpp src/backend/GraphicsEngine.cpp src/backend/GraphicsMemoryBudget.cpp
         src/backend/GraphicsSharedAllocation.cpp src/backend/GraphicsSharedBroker.cpp)
     target_compile_definitions(GraphicsEngineFramePlaneBenchHost PRIVATE GRAPHICSENGINEFRAMEPLANE_STATIC_DEFINE GRAPHICSENGINEBACKEND_STATIC_DEFINE)
     target_include_directories(GraphicsEngineFramePlaneBenchHost PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/backend ${CMAKE_CURRENT_BINARY_DIR}/frameplane)

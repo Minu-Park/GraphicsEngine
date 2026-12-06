@@ -3,6 +3,7 @@
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
+#include "frameplane/GraphicsFramePlaneProtocol.h"
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QFile>
@@ -221,7 +222,7 @@ int main(int argc, char** argv)
     const int credits = p.isSet("credits") ? p.value("credits").toInt() : (profile == "C" ? 10 : 12);
     const int consumerCount = p.value("consumers").toInt();
     const int slowMs = p.value("slow-consumer-ms").toInt();
-    if (seconds <= 0 || warmup < 0 || runs <= 0 || width <= 0 || height <= 0 || credits <= 0 || credits > 64 || consumerCount < 1 || consumerCount > 64 || slowMs < 0 || (p.isSet("fps") && p.value("fps").toDouble() < 0)) return 2;
+    if (seconds <= 0 || warmup < 0 || runs <= 0 || width <= 0 || height <= 0 || credits <= 0 || std::size_t(credits) > kMaxWriterSlots || consumerCount < 1 || consumerCount > 64 || slowMs < 0 || (p.isSet("fps") && p.value("fps").toDouble() < 0)) return 2;
     QJsonArray results;
     for (int i=0; i<runs; ++i) {
         for (int mode = 0; mode < (profile == "D" && !p.isSet("fps") ? 2 : 1); ++mode) {
