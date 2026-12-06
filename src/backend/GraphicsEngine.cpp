@@ -404,8 +404,9 @@ private:
     [[nodiscard]] std::size_t effectiveBudgetLocked() const noexcept;
     /**
      * Single reclaim target for arena trim, broker retire and host pressure reclaim. Caller holds the
-     * mutex. The effective budget B when above-floor admission is open, the sample covers the
-     * footprint and pressure is Normal; otherwise the Adaptive floor F. Never below F in Adaptive
+     * mutex. The effective budget B when above-floor admission is open and the sample covers the
+     * footprint (Warning included: it freezes ceiling and room growth but stays admissible, and
+     * Critical already closes admission); otherwise the Adaptive floor F. Never below F in Adaptive
      * mode, and independent of the current charge so reaching it settles the excess.
      */
     [[nodiscard]] std::size_t reclaimTargetLocked() const noexcept;
@@ -827,10 +828,8 @@ std::size_t ManagedArena::effectiveBudgetLocked() const noexcept
 std::size_t ManagedArena::reclaimTargetLocked() const noexcept
 {
     if (!m_adaptive) return m_globalBudgetBytes;
-    const auto budget = effectiveBudgetLocked();
-    const auto pressure = m_pressureMonitor ? m_pressureMonitor->reading().pressure : m_pressure;
-    if (admissionOpenLocked() && m_sampleCoversFootprint && pressure == MemoryPressure::Normal)
-        return budget;
+    if (admissionOpenLocked() && m_sampleCoversFootprint)
+        return effectiveBudgetLocked();
     return m_adaptiveFloorBytes;
 }
 
@@ -1180,12 +1179,14 @@ void ManagedArena::applyMemorySample(
         const bool roomRecovered = room > oldRoom && oldRoom == 0U;
         const bool available = open && (!wasOpen || budget > oldBudget || roomRecovered);
         // Reclaim only above the floor, and only when the new state cannot admit
-        // the current obligations above it. A lower sampled ceiling that still
-        // covers the charge (budget >= charge, covers, open, Normal) is not reclaim.
+        // the current obligations above it. Elevated pressure alone is not
+        // reclaim: Warning freezes ceiling and room growth but stays admissible,
+        // so a covering, open sample with charge <= budget reclaims nothing. A
+        // Warning whose frozen ceiling falls below the charge reclaims the
+        // excess above the budget, never below the floor.
         const auto currentCharge = payloadChargeLocked();
-        const bool elevated = m_pressure != MemoryPressure::Normal;
         const bool reclaim = currentCharge > m_adaptiveFloorBytes
-            && (currentCharge > budget || !covers || elevated || !open);
+            && (currentCharge > budget || !covers || !open);
         const auto target = reclaimTargetLocked();
         if (budget != oldBudget || oldState != state || oldPressure != m_pressure || available)
         {
