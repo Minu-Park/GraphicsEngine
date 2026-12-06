@@ -474,6 +474,14 @@ public:
     [[nodiscard]] bool writerClassSlotsFull(
         GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment) const;
 
+    /**
+     * Counts the slots the exact writer class currently occupies, including published backings
+     * that cannot yet be regranted; idle backings do not occupy a slot. Zero when the epoch is
+     * not an active writer or the class is not declared there.
+     */
+    [[nodiscard]] std::size_t writerClassInFlightSlots(
+        GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment) const;
+
     /** Copies authoritative global arena accounting when the arena still exists. */
     [[nodiscard]] std::optional<GraphicsEngineStats> globalArenaStats() const;
 

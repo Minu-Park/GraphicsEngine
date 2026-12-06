@@ -690,6 +690,7 @@ private slots:
     void demandGrowsAtTarget();
     void demandWithPublishedBacking_data();
     void demandWithPublishedBacking();
+    void demandRegrowsAboveRetainedBackingsAfterIdleShrink();
     void publishedBackingGrowthRespectsBudgetAndReclaims();
     void demandGrowthCapacity();
     void demandAtShapeLimit();
@@ -3150,6 +3151,62 @@ void GraphicsFramePlaneTests::demandWithPublishedBacking()
         }));
 #endif
     }
+}
+
+void GraphicsFramePlaneTests::demandRegrowsAboveRetainedBackingsAfterIdleShrink()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires frame-plane probes");
+#else
+    // Two published backings stay retained by the consumer while the demand-grown excess
+    // shrinks back to the baseline of one: the retained backings still occupy broker slots
+    // above that baseline. A later demand (the warm producer's next credit wait) must
+    // re-supply one usable backing above that occupancy, not merely raise the target by
+    // one from the shrunk baseline, which the occupied slots would still refuse.
+    GraphicsFramePlaneTestProbe::shrinkIdleMilliseconds.store(1500);
+    const auto reset = qScopeGuard([] { GraphicsFramePlaneTestProbe::shrinkIdleMilliseconds.store(30000); });
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"shrink-regrowth", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = true;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitation = host.value()->createProducerInvitation(1492U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY(invitation != nullptr);
+    auto prod = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& peer = *prod.conn.session;
+    QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
+    QVERIFY(publishWhenCredited(peer, 0x31U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U && prod.acc.session->stats().releases == 1U; }));
+
+    QVERIFY(peer.demandClass(256U, 64U));
+    QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
+    QVERIFY(publishWhenCredited(peer, 0x32U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 2U; }));
+
+    // No further demand arrives, so the grown excess shrinks back to the baseline of one
+    // while both published backings remain retained (and occupy their broker slots).
+    QVERIFY(waitUntil([&] {
+        const auto current = prod.acc.session->classSnapshot(256U, 64U);
+        return current && current->effectiveSlots == 1U;
+    }));
+    QCOMPARE(peer.availableCreditsFor(256U, 64U), std::size_t{0U});
+
+    // The producer's next wait must be answered with a usable third backing.
+    GraphicsCreditWaitDemand waited;
+    QCOMPARE(peer.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5),
+                 nullptr, 0U, &waited),
+        GraphicsCreditWaitStatus::Ready);
+    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled});
+    QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
+    const auto snapshot = prod.acc.session->classSnapshot(256U, 64U);
+    QVERIFY(snapshot);
+    QCOMPARE(snapshot->effectiveSlots, std::size_t{3U});
+    observer.dropRetainedFrames();
+#endif
 }
 
 void GraphicsFramePlaneTests::publishedBackingGrowthRespectsBudgetAndReclaims()

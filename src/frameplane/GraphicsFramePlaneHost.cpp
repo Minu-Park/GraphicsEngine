@@ -2614,9 +2614,18 @@ struct GraphicsFramePlaneHostSession::Impl
         cls->observedCapacityRevision = shared->capacityRevision.load(std::memory_order_acquire);
         const auto previousTarget = cls->target;
         const bool growing = shared->broker.writerClassSlotsFull(peerId, epoch, bytes, alignment);
+        // Retained published backings can occupy more broker slots than the (possibly just
+        // shrunk) target: raising the target by one from the baseline would still leave every
+        // slot occupied, the top-up would grant nothing, and the growth would be rolled back
+        // as a no-growth result on every later demand. Grow instead to one slot above the
+        // current occupancy, so the demand can actually be granted one usable backing.
+        const std::size_t growthSlots = growing
+            ? std::max(previousTarget, shared->broker.writerClassInFlightSlots(peerId, epoch, bytes, alignment)) + 1U
+                - previousTarget
+            : 0U;
         if (growing) {
-            if (!canGrowClassSlots(*cls, 1U)) return metadataLimit();
-            ++cls->target;
+            if (!canGrowClassSlots(*cls, growthSlots)) return metadataLimit();
+            cls->target += growthSlots;
             const GraphicsBackingClass effective{cls->bytes, cls->alignment, cls->target};
             const auto adjusted = shared->broker.setClassTargets(peerId, epoch, {effective});
             if (!adjusted) {
@@ -2654,7 +2663,7 @@ struct GraphicsFramePlaneHostSession::Impl
         if (grantsIssued != before) {
             evidence = {};
             if (growing) {
-                ++cls->grown;
+                cls->grown += growthSlots;
                 updateClassSnapshot(*cls);
             }
             cls->allocationBackoff = std::chrono::milliseconds(0);
