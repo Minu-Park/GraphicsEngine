@@ -213,25 +213,29 @@ void adaptiveBudgetConstraintsAndLifecycle()
     static_assert(constraintAllowance(max, 0U, max - 1U, 0U).ceiling == 1U);
     static_assert(graphics_backend_detail::memoryHeadroom(16U * kMiB) == 4U * kMiB);
 
-    auto engine = SharedArenaAccess::createSampledTestEngine();
+    // A 4096-byte floor: allocations to the floor need no sample, growth above
+    // it does (the rest of this test exercises the sampled path above the floor).
+    auto engine = SharedArenaAccess::createSampledTestEngine(4096U);
     auto producer = engine->registerProducer({"startup"}).value();
     auto allocate = [&](std::size_t bytes) { return producer.context().allocate(bytes, 64U); };
-    assert(engine->stats().globalBudgetBytes == 0U);
-    assert(allocate(64U).error() == GraphicsFrameError::Capacity);
-    assert(engine->registerProducer({"nonzero reserve", 1U}).error() == GraphicsFrameError::Capacity);
+    assert(engine->stats().globalBudgetBytes == 4096U);
+    assert(allocate(64U));
+    assert(engine->registerProducer({"nonzero reserve", 8192U}).error() == GraphicsFrameError::Capacity);
 
     const auto good = smallBudget(2U * kMiB);
     SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now() - std::chrono::seconds(4));
-    assert(allocate(64U).error() == GraphicsFrameError::Capacity);
+    assert(engine->stats().globalBudgetBytes == 4096U);
+    assert(allocate(64U));
     SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
-    assert(engine->stats().globalBudgetBytes == 2U * kMiB);
+    assert(engine->stats().globalBudgetBytes <= 2U * kMiB
+           && engine->stats().globalBudgetBytes > 2U * kMiB - 128U * 1024U);
 
-    // A payload equal to the ceiling still needs backing overhead.
+    // A payload equal to the ceiling still needs backing overhead above the floor.
     assert(allocate(2U * kMiB).error() == GraphicsFrameError::Capacity);
     auto held = allocate(1400U * 1024U);
     assert(held);
     assert(allocate(700U * 1024U).error() == GraphicsFrameError::Capacity);
-    assert(engine->stats().managedBytes == 1400U * 1024U);
+    assert(engine->stats().managedBytes == 1400U * 1024U + 64U);
 
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB, MemoryPressure::Warning),
                                        BudgetClock::now());
@@ -240,7 +244,8 @@ void adaptiveBudgetConstraintsAndLifecycle()
 
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB, MemoryPressure::Critical),
                                        BudgetClock::now());
-    assert(engine->stats().globalBudgetBytes == 0U);
+    // Critical pressure reports the floor, not a zero budget.
+    assert(engine->stats().globalBudgetBytes == 4096U);
     assert(held && engine->stats().writableBytes == 1400U * 1024U);
     assert(allocate(64U).error() == GraphicsFrameError::Capacity);
     SharedArenaAccess::sampleForTesting(*engine, good, BudgetClock::now());
@@ -285,10 +290,12 @@ void adaptiveLocalReusePreservesReservations()
     assert(engine->stats().managedBytes == payload);
 }
 
-void adaptiveGlobalCeilingClampsSampledBudget()
+void adaptiveFloorDoesNotClampSampledBudget()
 {
+    // The constructor argument is now the floor, not a ceiling: the sampled
+    // budget may grow above it, and a sample below it still reports the floor.
     auto engine = SharedArenaAccess::createSampledTestEngine(kMiB);
-    auto producer = engine->registerProducer({"capped adaptive"}).value();
+    auto producer = engine->registerProducer({"floored adaptive"}).value();
     GraphicsSharedBroker broker(*engine);
     const auto wakes = std::make_shared<unsigned int>(0U);
     auto registration = broker.setCapacityAvailableCallback({wakes, [](void* context) noexcept {
@@ -297,24 +304,34 @@ void adaptiveGlobalCeilingClampsSampledBudget()
 
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
     assert(engine->stats().globalBudgetBytes == kMiB && *wakes == 1U);
-    assert(producer.context().allocate(kMiB, 64U).error() == GraphicsFrameError::Capacity);
-    SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB), BudgetClock::now());
-    assert(engine->stats().globalBudgetBytes == kMiB && *wakes == 2U);
-    assert(!engine->stats().producers.front().maxBytes);
-    auto live = producer.context().allocate(768U * 1024U, 64U);
+    // Exactly the floor is admitted exactly as in Fixed mode, sampled room aside.
+    auto live = producer.context().allocate(kMiB, 64U);
     assert(live);
-    assert(producer.context().allocate(257U * 1024U, 64U).error() == GraphicsFrameError::Capacity);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(4U * kMiB), BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes > kMiB && engine->stats().globalBudgetBytes <= 4U * kMiB);
+    assert(*wakes == 2U);
+    assert(!engine->stats().producers.front().maxBytes);
+    // Above the floor, growth follows the sampled budget instead of a ceiling.
+    assert(producer.context().allocate(768U * 1024U, 64U));
+    assert(producer.context().allocate(257U * 1024U, 64U));
+    assert(engine->stats().managedBytes == kMiB + 768U * 1024U + 257U * 1024U);
+
+    // A sample that no longer covers the charge above the floor closes
+    // above-floor growth and reclaims idle down to the floor, never below it.
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(0U), BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes == kMiB);
+    assert(engine->stats().idleBytes == 0U && engine->stats().managedBytes == kMiB);
     assert(producer.context().allocate(64U, 64U).error() == GraphicsFrameError::Capacity);
 
     auto lowerBudget = SharedArenaAccess::createSampledTestEngine(kMiB);
     SharedArenaAccess::sampleForTesting(*lowerBudget, smallBudget(256U * 1024U), BudgetClock::now());
-    assert(lowerBudget->stats().globalBudgetBytes == 256U * 1024U);
+    assert(lowerBudget->stats().globalBudgetBytes == kMiB);
 }
 
 void adaptiveExternalAttributionAndRollback()
 {
-    auto engine = SharedArenaAccess::createSampledTestEngine();
+    // A floor below the 4096-byte rebind keeps this test on the sampled path.
+    auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     auto producer = engine->registerProducer({"external"}).value();
     auto localBacking = [] {
         GraphicsFrameBuilder builder;
@@ -412,7 +429,7 @@ void adaptiveSampleCannotReopenSpentRoom()
 
 void adaptiveBrokerBudgetEventsWithoutBackings()
 {
-    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto engine = SharedArenaAccess::createSampledTestEngine(4096U);
     GraphicsSharedBroker broker(*engine);
     struct State
     {
@@ -440,17 +457,174 @@ void adaptiveBrokerBudgetEventsWithoutBackings()
     assert(state->recoveries == 1U && state->reclaim == 0U);
     const auto ceiling = engine->stats().globalBudgetBytes;
     std::this_thread::sleep_for(graphics_backend_detail::kBudgetSampleLifetime);
-    assert(engine->stats().globalBudgetBytes == 0U);
+    // Expiry falls back to the floor; the reported budget is never zero.
+    assert(engine->stats().globalBudgetBytes == 4096U);
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
     assert(engine->stats().globalBudgetBytes == ceiling && state->recoveries == 2U);
 
+    // With no charge above the floor, Critical pressure raises no reclaim.
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB, MemoryPressure::Critical), BudgetClock::now());
-    assert(state->recoveries == 2U && state->reclaim == 1U);
+    assert(state->recoveries == 2U && state->reclaim == 0U);
+    assert(engine->stats().globalBudgetBytes == 4096U);
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(kMiB), BudgetClock::now());
     assert(state->recoveries == 3U);
     broker.shutdown();
     SharedArenaAccess::sampleForTesting(*engine, {}, BudgetClock::now());
-    assert(state->reclaim == 1U);
+    assert(state->reclaim == 0U);
+}
+
+void adaptiveFloorLowerCoveringSampleDoesNotReclaim()
+{
+    // The constructor argument is the Adaptive floor: the sampled ceiling may
+    // fall while it still covers the current charge without raising reclaim.
+    auto engine = SharedArenaAccess::createSampledTestEngine(kMiB);
+    GraphicsSharedBroker broker(*engine);
+    struct Counts
+    {
+        unsigned int recoveries = 0;
+        unsigned int reclaim = 0;
+    };
+    const auto counts = std::make_shared<Counts>();
+    auto recovery = broker.setCapacityAvailableCallback({counts, [](void* context) noexcept {
+        ++static_cast<Counts*>(context)->recoveries;
+    }}).value();
+    auto pressure = broker.setBudgetReclaimCallback({counts, [](void* context, const auto& event) noexcept {
+        if (event.reclaimNeeded) ++static_cast<Counts*>(context)->reclaim;
+    }}).value();
+
+    auto producer = engine->registerProducer({"floor churn"}).value();
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(6U * kMiB), BudgetClock::now());
+    const auto recovered = counts->recoveries;
+    assert(recovered == 1U && counts->reclaim == 0U);
+    const auto previousBudget = engine->stats().globalBudgetBytes;
+    assert(previousBudget > 5U * kMiB);
+
+    auto held = producer.context().allocate(768U * 1024U, 64U).value();
+    {
+        auto idle = producer.context().allocate(512U * 1024U, 64U).value();
+        idle = {};
+    }
+    assert(engine->stats().managedBytes == 1280U * 1024U);
+    assert(engine->stats().idleBytes == 512U * 1024U);
+
+    // A slightly lower sampled ceiling that still covers the charge above the
+    // 1 MiB floor must not raise reclaim, free idle backings, or lose grants.
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(3U * kMiB), BudgetClock::now());
+    const auto covering = engine->stats();
+    assert(covering.globalBudgetBytes < previousBudget);
+    assert(covering.globalBudgetBytes > covering.managedBytes);
+    assert(counts->reclaim == 0U);
+    assert(covering.idleBytes == 512U * 1024U && covering.managedBytes == 1280U * 1024U);
+
+    // A sample whose ceiling falls below the current charge above the floor
+    // reclaims idle charge above the floor only; the writable held backing and
+    // the floor itself survive, and the effective budget reports the floor.
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(512U * 1024U), BudgetClock::now());
+    const auto belowCharge = engine->stats();
+    assert(counts->reclaim == 1U);
+    assert(belowCharge.globalBudgetBytes == kMiB);
+    assert(belowCharge.idleBytes == 0U);
+    assert(belowCharge.writableBytes == 768U * 1024U && belowCharge.managedBytes == 768U * 1024U);
+    assert(held.backing);
+
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(6U * kMiB), BudgetClock::now());
+    assert(counts->recoveries > recovered && counts->reclaim == 1U);
+
+    // Reclaim trimming stops at the floor: with 768 KiB of idle charge above a
+    // 768 KiB held backing, only the largest idle block is trimmed to reach
+    // the 1 MiB floor and the remaining idle block below it survives.
+    {
+        auto idle256 = producer.context().allocate(256U * 1024U, 64U).value();
+        idle256 = {};
+    }
+    {
+        auto idle512 = producer.context().allocate(512U * 1024U, 64U).value();
+        idle512 = {};
+    }
+    assert(engine->stats().managedBytes == 1536U * 1024U);
+    assert(engine->stats().idleBytes == 768U * 1024U);
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(0U), BudgetClock::now());
+    const auto atFloor = engine->stats();
+    assert(counts->reclaim == 2U);
+    assert(atFloor.globalBudgetBytes == kMiB);
+    assert(atFloor.idleBytes == 256U * 1024U);
+    assert(atFloor.writableBytes == 768U * 1024U && atFloor.managedBytes == kMiB);
+}
+
+void adaptiveFloorAdmissionWithoutSampleOrCriticalPressure()
+{
+    auto engine = SharedArenaAccess::createSampledTestEngine(kMiB);
+    GraphicsSharedBroker broker(*engine);
+    const auto reclaims = std::make_shared<unsigned int>(0U);
+    auto pressure = broker.setBudgetReclaimCallback({reclaims, [](void* context, const auto& event) noexcept {
+        if (event.reclaimNeeded) ++*static_cast<unsigned int*>(context);
+    }}).value();
+
+    auto producer = engine->registerProducer({"floor admission"}).value();
+    // No sample has ever been reconciled: the floor alone admits up to 1 MiB.
+    assert(engine->stats().globalBudgetBytes == kMiB);
+    auto heldA = producer.context().allocate(512U * 1024U, 64U).value();
+
+    // A stale sample does not close floor admission.
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(2U * kMiB),
+                                        BudgetClock::now() - std::chrono::seconds(4));
+    assert(engine->stats().globalBudgetBytes == kMiB && *reclaims == 0U);
+    auto heldB = producer.context().allocate(256U * 1024U, 64U).value();
+
+    // Critical pressure does not close floor admission or reclaim at/below it.
+    SharedArenaAccess::sampleForTesting(*engine, smallBudget(2U * kMiB, MemoryPressure::Critical),
+                                        BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes == kMiB && *reclaims == 0U);
+    auto heldC = producer.context().allocate(128U * 1024U, 64U).value();
+    // Growth above the floor still needs an admissible sample above the floor.
+    assert(producer.context().allocate(512U * 1024U, 64U).error() == GraphicsFrameError::Capacity);
+
+    // Idle backings at/below the floor survive Critical pressure and can be
+    // regranted below the floor while it lasts.
+    heldB = {};
+    heldC = {};
+    assert(engine->stats().idleBytes == 384U * 1024U);
+    auto heldD = producer.context().allocate(128U * 1024U, 64U).value();
+
+    // An unavailable sample behaves the same below the floor.
+    SharedArenaAccess::sampleForTesting(*engine, {}, BudgetClock::now());
+    assert(engine->stats().globalBudgetBytes == kMiB && *reclaims == 0U);
+    assert(engine->stats().idleBytes == 256U * 1024U);
+    auto heldE = producer.context().allocate(64U, 64U).value();
+    // Reusing the idle backing keeps the total charge below the floor.
+    auto heldF = producer.context().allocate(256U * 1024U, 64U).value();
+    assert(engine->stats().managedBytes == 896U * 1024U + 64U);
+    // A fresh commitment above the floor is refused without an admissible sample.
+    assert(producer.context().allocate(512U * 1024U, 64U).error() == GraphicsFrameError::Capacity);
+    assert(heldA.backing && heldD.backing && heldE.backing && heldF.backing);
+
+    // Producer reservations up to the floor need no sample; reservations whose
+    // irreducible sum crosses the floor do.
+    {
+        auto reservedEngine = SharedArenaAccess::createSampledTestEngine(kMiB);
+        auto firstReserved = reservedEngine->registerProducer({"floor reserve", 512U * 1024U}).value();
+        assert(firstReserved.isActive());
+        assert(reservedEngine->registerProducer({"floor reserve over", 768U * 1024U}).error()
+               == GraphicsFrameError::Capacity);
+    }
+
+    // A forced platform allocation failure at/below the floor is never
+    // attributed to system headroom pressure.
+    {
+        auto diagnosticEngine = SharedArenaAccess::createSampledTestEngine(kMiB);
+        auto diagnosticProducer = diagnosticEngine->registerProducer({"floor diagnostic"}).value();
+        const auto arena = SharedArenaAccess::arenaOf(*diagnosticEngine).lock();
+        const auto brokerId = SharedArenaAccess::registerBroker(arena);
+        GraphicsResourceEvidence evidence;
+        const auto call = [&] {
+            graphics_backend_testing::ScopedAllocationFailure fault;
+            return SharedArenaAccess::brokerAllocateShared(
+                arena, brokerId, diagnosticProducer.id(), 64U * 1024U, 64U, 1U, 1U, {}, nullptr, &evidence);
+        };
+        assert(call().error() == GraphicsFrameError::Allocation);
+        assert(evidence.cause == GraphicsResourceCause::InternalFailure);
+        assert(diagnosticEngine->stats().managedBytes == 0U);
+    }
 }
 
 void adaptiveSupportMatchesSharedProvisioning()
@@ -624,7 +798,7 @@ void adaptiveBackingStoreExhaustion()
 void adaptiveNativeSamplerSmoke()
 {
     if (!std::getenv("GRAPHICSENGINE_TEST_NATIVE_BUDGET")) return;
-    GraphicsEngine engine(GraphicsEngine::Config::adaptive());
+    GraphicsEngine engine(GraphicsEngine::Config::adaptive(4096U));
     auto producer = engine.registerProducer({"native sampler"}).value();
     const auto deadline = BudgetClock::now() + std::chrono::seconds(5);
     auto ceiling = SharedArenaAccess::nativeBudgetForTesting(engine);
@@ -2927,11 +3101,13 @@ int main()
     reservationTrimFreesBrokerBacking();
     adaptiveBudgetConstraintsAndLifecycle();
     adaptiveLocalReusePreservesReservations();
-    adaptiveGlobalCeilingClampsSampledBudget();
+    adaptiveFloorDoesNotClampSampledBudget();
     adaptiveExternalAttributionAndRollback();
     adaptiveSamplerObservesInFlightFactory();
     adaptiveSampleCannotReopenSpentRoom();
     adaptiveBrokerBudgetEventsWithoutBackings();
+    adaptiveFloorLowerCoveringSampleDoesNotReclaim();
+    adaptiveFloorAdmissionWithoutSampleOrCriticalPressure();
     adaptiveSupportMatchesSharedProvisioning();
     adaptiveSharedBackingCommitment();
     adaptiveNativeSamplerSmoke();

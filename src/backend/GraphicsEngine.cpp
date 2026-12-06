@@ -187,7 +187,7 @@ public:
     explicit ManagedArena(const GraphicsEngine::Config config) noexcept
         : m_adaptive(config.budgetMode == GraphicsEngine::Config::BudgetMode::Adaptive)
         , m_pageSize(m_adaptive ? memoryPageSize() : 0U)
-        , m_adaptiveMaxBytes(config.adaptiveMaxBytes.value_or((std::numeric_limits<std::size_t>::max)()))
+        , m_adaptiveFloorBytes(m_adaptive ? config.adaptiveFloorBytes : 0U)
         , m_globalBudgetBytes(m_adaptive ? 0U : config.globalBudgetBytes)
     {
     }
@@ -382,12 +382,23 @@ private:
     [[nodiscard]] ManagedArenaBlock* findReusableIdleLocked(
         ProducerRecord& producer, ManagedBackingKind kind, std::size_t requestedBytes, std::size_t alignment) noexcept;
     [[nodiscard]] bool ensureCapacityLocked(
-        ProducerRecord& requester, std::size_t neededBytes, ManagedArenaBlock*& toFreeHead) noexcept;
+        ProducerRecord& requester, std::size_t neededBytes, ManagedArenaBlock*& toFreeHead, std::size_t limit) noexcept;
     [[nodiscard]] ManagedArenaBlock* popLargestIdleBlockLocked(ProducerRecord& producer) noexcept;
     [[nodiscard]] ManagedArenaBlock* popTrimmableOtherBlockLocked(ProducerRecord& producer) noexcept;
     [[nodiscard]] bool producerCommitmentsFitLocked(
         std::size_t remaining, std::uint64_t excludedId, bool irreducibleOnly) const noexcept;
-    [[nodiscard]] bool liveCommitmentsFitLocked(const ProducerRecord& requester, std::size_t bytes) const noexcept;
+    [[nodiscard]] bool liveCommitmentsFitLocked(
+        const ProducerRecord& requester, std::size_t bytes, std::size_t limit) const noexcept;
+    /** Trimmable idle payload a floor admission may still evict to reach the floor. Caller holds the mutex. */
+    [[nodiscard]] std::size_t floorTrimmableIdleLocked(const ProducerRecord& requester) const noexcept;
+    /** Whether a fresh commitment fits the Adaptive floor exactly as Fixed admission would. Caller holds the mutex. */
+    [[nodiscard]] bool floorFitsLocked(const ProducerRecord& requester, std::size_t bytes) const noexcept;
+    /** Payload limit fresh admission is checked against: the floor, the effective budget, or the Fixed budget. */
+    [[nodiscard]] std::size_t admissionLimitLocked(const ProducerRecord& requester, std::size_t bytes) const noexcept;
+    /** Single source of truth for the reported budget. Caller holds the mutex. */
+    [[nodiscard]] std::size_t effectiveBudgetLocked() const noexcept;
+    /** Whether a retiring block may stay idle: above-floor admission open, or the charge is at/below the floor. */
+    [[nodiscard]] bool canRetainIdleLocked() const noexcept;
     [[nodiscard]] ManagedArenaBlock* popOtherIdleBlockLocked(std::uint64_t excludedId) noexcept;
     void eraseRetiredProducerIfEmptyLocked(std::unordered_map<std::uint64_t, ProducerRecord>::iterator it) noexcept;
     void rollbackWritableChargeLocked(std::uint64_t producerId, std::size_t bytes) noexcept;
@@ -403,8 +414,10 @@ private:
     [[nodiscard]] std::size_t roundedFootprint(std::size_t bytes, std::size_t overhead) const noexcept;
     [[nodiscard]] std::size_t backingFootprint(ManagedBackingKind kind, std::size_t bytes,
                                                std::size_t alignment) const noexcept;
+    /** Whether growth above the Adaptive floor is currently admissible (fresh, covering, not critical). */
     [[nodiscard]] bool admissionOpenLocked() const noexcept;
-    [[nodiscard]] bool canCommitLocked(std::size_t footprint) const noexcept;
+    [[nodiscard]] bool canCommitLocked(
+        std::size_t footprint, std::size_t bytes, const ProducerRecord& requester) const noexcept;
     [[nodiscard]] bool canReuseLocked(const ProducerRecord& requester, std::size_t capacity) const noexcept;
     void accountCommitmentLocked(std::size_t footprint) noexcept;
     void commitBackingLocked(ManagedArenaBlock& block, const InFlightCreate& create) noexcept;
@@ -413,7 +426,8 @@ private:
 
     const bool m_adaptive;
     const std::size_t m_pageSize;
-    const std::size_t m_adaptiveMaxBytes;
+    /** Adaptive floor (0 in Fixed mode): the always-admissible payload budget. */
+    const std::size_t m_adaptiveFloorBytes;
     // Distinct existing and pending-destruction footprint. It is released after the
     // owning destructors run; eviction only moves the payload out of the arena charge.
     std::size_t m_footprint = 0;
@@ -436,6 +450,7 @@ private:
     const BudgetPressureMonitor* m_pressureMonitor = nullptr;
 
     const std::uint64_t m_domainId = gNextDomainId.fetch_add(1U, std::memory_order_relaxed);
+    /** Fixed budget, or in Adaptive mode the last sampled ceiling before the floor is applied. */
     std::size_t m_globalBudgetBytes = 0;
     mutable std::mutex m_mutex;
     std::condition_variable m_quiesceCv;
@@ -790,12 +805,63 @@ bool ManagedArena::resourceSampleValidLocked() const noexcept
     return !m_pressureMonitor || m_pressureMonitor->reading().criticalRevision == m_sampleCriticalRevision;
 }
 
+std::size_t ManagedArena::effectiveBudgetLocked() const noexcept
+{
+    if (!m_adaptive) return m_globalBudgetBytes;
+    if (!resourceSampleValidLocked()) return m_adaptiveFloorBytes;
+    return std::max(m_adaptiveFloorBytes, m_globalBudgetBytes);
+}
+
+bool ManagedArena::canRetainIdleLocked() const noexcept
+{
+    return !m_adaptive || admissionOpenLocked() || payloadChargeLocked() <= m_adaptiveFloorBytes;
+}
+
+std::size_t ManagedArena::floorTrimmableIdleLocked(const ProducerRecord& requester) const noexcept
+{
+    std::size_t trimmable = requester.idleBytes;
+    for (const auto& [id, producer] : m_producers)
+    {
+        if (id == requester.id || !producer.active) continue;
+        // Other producers keep idle charge down to their reservation, mirroring
+        // popTrimmableOtherBlockLocked; the requester's own idle is fully trimmable.
+        const std::size_t keep = producer.reservedBytes > producer.activeNonIdleBytes()
+            ? producer.reservedBytes - producer.activeNonIdleBytes()
+            : 0U;
+        trimmable += producer.idleBytes > keep ? producer.idleBytes - keep : 0U;
+    }
+    return trimmable;
+}
+
+bool ManagedArena::floorFitsLocked(const ProducerRecord& requester, const std::size_t bytes) const noexcept
+{
+    if (!m_adaptive || bytes > m_adaptiveFloorBytes) return false;
+    const std::size_t charge = payloadChargeLocked();
+    const std::size_t trimmable = std::min(charge, floorTrimmableIdleLocked(requester));
+    // Resulting charge after the trimming Fixed admission would perform, then
+    // the same irreducible-commitment fit Fixed admission requires.
+    return charge - trimmable + bytes <= m_adaptiveFloorBytes
+        && liveCommitmentsFitLocked(requester, bytes, m_adaptiveFloorBytes);
+}
+
+std::size_t ManagedArena::admissionLimitLocked(
+    const ProducerRecord& requester, const std::size_t bytes) const noexcept
+{
+    if (!m_adaptive) return m_globalBudgetBytes;
+    return floorFitsLocked(requester, bytes) ? m_adaptiveFloorBytes : effectiveBudgetLocked();
+}
+
 GraphicsResourceEvidence ManagedArena::resourceEvidenceLocked(const GraphicsResourceCause cause) const noexcept
 {
     GraphicsResourceEvidence evidence{GraphicsResourceComponent::Arena, cause};
-    const bool valid = resourceSampleValidLocked();
-    if (m_adaptive) evidence.sample = GraphicsResourceSample{valid, m_sampledAt, m_resourceSampleRevision};
-    if (!m_adaptive || valid) evidence.globalMemoryBudgetBytes = m_globalBudgetBytes;
+    if (m_adaptive)
+    {
+        const bool valid = resourceSampleValidLocked();
+        evidence.sample = GraphicsResourceSample{valid, m_sampledAt, m_resourceSampleRevision};
+    }
+    // The effective budget is always reported (Adaptive: at least the floor);
+    // the sample fields above still tell whether a native sample was valid.
+    evidence.globalMemoryBudgetBytes = effectiveBudgetLocked();
     evidence.globalManagedBytes = payloadChargeLocked();
     return evidence;
 }
@@ -805,46 +871,63 @@ GraphicsResourceCause ManagedArena::capacityCauseLocked(
 {
     using Cause = GraphicsResourceCause;
     if ((producer.maxBytes && bytes > *producer.maxBytes)
-        || bytes > (m_adaptive ? m_adaptiveMaxBytes : m_globalBudgetBytes)) return Cause::ConfiguredLimit;
+        || (!m_adaptive && bytes > m_globalBudgetBytes)) return Cause::ConfiguredLimit;
 
     const bool valid = resourceSampleValidLocked();
-    const bool critical = m_pressureMonitor ? m_pressureMonitor->reading().pressure == MemoryPressure::Critical
-                                           : valid && m_pressure == MemoryPressure::Critical;
-    if (critical || (valid && (!m_sampleCoversFootprint || footprint > m_sampleRoom
-        || (bytes > m_globalBudgetBytes && m_globalBudgetBytes < m_adaptiveMaxBytes)))) {
-        return Cause::SystemHeadroomPressure;
+    const auto budget = effectiveBudgetLocked();
+    // A refusal whose charge+request stays at/below the Adaptive floor is never
+    // headroom pressure; headroom attribution applies only above the floor.
+    const std::size_t charge = payloadChargeLocked();
+    const bool atOrBelowFloor = m_adaptive && charge <= m_adaptiveFloorBytes
+        && bytes <= m_adaptiveFloorBytes - charge;
+    if (m_adaptive && !atOrBelowFloor) {
+        const bool critical = m_pressureMonitor ? m_pressureMonitor->reading().pressure == MemoryPressure::Critical
+                                               : valid && m_pressure == MemoryPressure::Critical;
+        if (critical || (valid && (!m_sampleCoversFootprint || footprint > m_sampleRoom
+            || bytes > budget))) {
+            return Cause::SystemHeadroomPressure;
+        }
     }
 
     // Attribute retention only if published/quarantined bytes on their own block an otherwise fitting payload.
-    if ((!m_adaptive || valid) && bytes <= m_globalBudgetBytes) {
-        const auto afterPublished = m_globalBudgetBytes - std::min(m_globalBudgetBytes, m_globalPublishedBytes);
+    if ((!m_adaptive || valid || atOrBelowFloor) && bytes <= budget) {
+        const auto afterPublished = budget - std::min(budget, m_globalPublishedBytes);
         const auto afterQuarantine = afterPublished - std::min(afterPublished, m_globalQuarantinedBytes);
         if (bytes > afterQuarantine) return Cause::RetainedBackingShortage;
     }
     return Cause::Unknown;
 }
 
-bool ManagedArena::canCommitLocked(const std::size_t footprint) const noexcept
+bool ManagedArena::canCommitLocked(
+    const std::size_t footprint, const std::size_t bytes, const ProducerRecord& requester) const noexcept
 {
     if (!m_adaptive) return true;
+    if (footprint == 0U) return false;
+    // At/below the floor admission needs no sample, freshness, room or pressure.
+    if (floorFitsLocked(requester, bytes)) return true;
     const auto max = (std::numeric_limits<std::size_t>::max)();
-    return admissionOpenLocked() && footprint != 0U
+    return admissionOpenLocked()
         && footprint <= m_sampleRoom && footprint <= max - m_footprint;
 }
 
 bool ManagedArena::canReuseLocked(const ProducerRecord& requester, const std::size_t capacity) const noexcept
 {
-    // Regranting lazy backing can still fault. Its full possible residency is
-    // already withheld in the sample, so it does not debit that room a second time.
-    return !m_adaptive || (admissionOpenLocked() && m_sampleCoversFootprint
-        && liveCommitmentsFitLocked(requester, capacity));
+    if (!m_adaptive) return true;
+    // Regranting an idle backing does not change the payload charge, so a charge
+    // at/below the floor regrants exactly as in Fixed mode.
+    if (payloadChargeLocked() <= m_adaptiveFloorBytes) return true;
+    // Above the floor, regranting lazy backing can still fault. Its full possible
+    // residency is already withheld in the sample, so it does not debit room again.
+    return admissionOpenLocked() && m_sampleCoversFootprint
+        && liveCommitmentsFitLocked(requester, capacity, effectiveBudgetLocked());
 }
 
 void ManagedArena::accountCommitmentLocked(const std::size_t footprint) noexcept
 {
     if (footprint == 0U) return;
     m_footprint += footprint;
-    m_sampleRoom -= footprint;
+    // A floor commitment may exceed the sampled room; saturate instead of wrapping.
+    m_sampleRoom = footprint <= m_sampleRoom ? m_sampleRoom - footprint : 0U;
     ++m_commitmentRevision;
 }
 
@@ -892,7 +975,7 @@ std::optional<std::size_t> ManagedArena::nativeBudgetForTesting() const noexcept
     if (!m_pressureMonitor || m_budgetState == BudgetAdmissionState::Unavailable
         || BudgetClock::now() - m_sampledAt >= kBudgetSampleLifetime)
         return std::nullopt;
-    return admissionOpenLocked() ? m_globalBudgetBytes : 0U;
+    return effectiveBudgetLocked();
 }
 
 void ManagedArena::observeBudget(std::weak_ptr<BrokerArenaObserver> observer)
@@ -1002,7 +1085,8 @@ void ManagedArena::applyMemorySample(
             state = BudgetAdmissionState::Blocked;
             if (latestPressure.pressure != MemoryPressure::Critical && revision == m_commitmentRevision)
             {
-                ceiling = m_adaptiveMaxBytes;
+                // No configured ceiling: the sampled allowance alone bounds growth above the floor.
+                ceiling = (std::numeric_limits<std::size_t>::max)();
                 room = (std::numeric_limits<std::size_t>::max)();
                 covers = true;
                 for (std::size_t i = 0; i < sample.count; ++i)
@@ -1034,7 +1118,7 @@ void ManagedArena::applyMemorySample(
 
         const bool wasOpen = admissionOpenLocked();
         const bool open = state == BudgetAdmissionState::Admissible;
-        const auto oldCeiling = m_globalBudgetBytes;
+        const auto oldBudget = effectiveBudgetLocked();
         const auto oldState = m_budgetState;
         const auto oldRoom = m_sampleRoom;
         const auto oldPressure = m_pressure;
@@ -1046,18 +1130,24 @@ void ManagedArena::applyMemorySample(
         m_budgetState = state;
         m_pressure = latestPressure.pressure;
         m_sampleCriticalRevision = latestPressure.criticalRevision;
-        // A configured ceiling can stay unchanged while native headroom again
-        // covers the overhead of a request that fits the payload ceiling.
-        const bool roomRecovered = room > oldRoom && (oldRoom == 0U || ceiling == m_adaptiveMaxBytes);
-        const bool available = open && (!wasOpen || ceiling > oldCeiling || roomRecovered);
-        const bool reclaim = ceiling < oldCeiling || (oldState != state && !open)
-            || (oldPressure != m_pressure && m_pressure != MemoryPressure::Normal);
-        if (oldCeiling != ceiling || oldState != state || oldPressure != m_pressure || available)
+        const auto budget = effectiveBudgetLocked();
+        // Recovery: admission above the floor opens, the effective budget grows,
+        // or native room reopens from zero for a request that fits the budget.
+        const bool roomRecovered = room > oldRoom && oldRoom == 0U;
+        const bool available = open && (!wasOpen || budget > oldBudget || roomRecovered);
+        // Reclaim only above the floor, and only when the new state cannot admit
+        // the current obligations above it. A lower sampled ceiling that still
+        // covers the charge (budget >= charge, covers, open, Normal) is not reclaim.
+        const auto currentCharge = payloadChargeLocked();
+        const bool elevated = m_pressure != MemoryPressure::Normal;
+        const bool reclaim = currentCharge > m_adaptiveFloorBytes
+            && (currentCharge > budget || !covers || elevated || !open);
+        if (budget != oldBudget || oldState != state || oldPressure != m_pressure || available)
         {
-            event = {++m_budgetRevision, oldCeiling, ceiling, oldState, state, m_pressure, available, reclaim};
-            const bool nativePressure = latestPressure.pressure == MemoryPressure::Critical
-                || (resourceSampleValidLocked() && reclaim && (ceiling < oldCeiling
-                    || !covers || latestPressure.pressure == MemoryPressure::Warning));
+            event = {++m_budgetRevision, oldBudget, budget, oldState, state, m_pressure, available, reclaim};
+            const bool nativePressure = reclaim
+                && (latestPressure.pressure == MemoryPressure::Critical || !covers
+                    || latestPressure.pressure == MemoryPressure::Warning || budget < oldBudget);
             event.evidence = resourceEvidenceLocked(nativePressure
                 ? GraphicsResourceCause::SystemHeadroomPressure : GraphicsResourceCause::Unknown);
             observers = m_budgetObservers;
@@ -1065,10 +1155,12 @@ void ManagedArena::applyMemorySample(
 
         if (reclaim)
         {
+            // Trim idle only down to the effective budget, which is never below
+            // the floor: charge at/below the floor is never reclaimed.
             for (auto& [id, producer] : m_producers)
             {
                 (void)id;
-                while ((!open || payloadChargeLocked() > ceiling) && producer.idleTail)
+                while (payloadChargeLocked() > budget && producer.idleTail)
                 {
                     auto* block = popLargestIdleBlockLocked(producer);
                     queueBrokerFreeLocked(block);
@@ -1329,9 +1421,12 @@ GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProd
             return GraphicsFrameError::InvalidInput;
         }
 
-        if (config.reservedBytes != 0U
-            && (!admissionOpenLocked() || config.reservedBytes > m_globalBudgetBytes
-                || !producerCommitmentsFitLocked(m_globalBudgetBytes - config.reservedBytes, 0U, true)))
+        const auto budget = effectiveBudgetLocked();
+        const bool floorReserved = m_adaptive && config.reservedBytes <= m_adaptiveFloorBytes
+            && producerCommitmentsFitLocked(m_adaptiveFloorBytes - config.reservedBytes, 0U, true);
+        if (config.reservedBytes != 0U && !floorReserved
+            && (!admissionOpenLocked() || config.reservedBytes > budget
+                || !producerCommitmentsFitLocked(budget - config.reservedBytes, 0U, true)))
         {
             return GraphicsFrameError::Capacity;
         }
@@ -1354,7 +1449,8 @@ GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProd
 
         if (config.reservedBytes != 0U)
         {
-            const std::size_t remaining = m_globalBudgetBytes - config.reservedBytes;
+            const std::size_t limit = floorReserved ? m_adaptiveFloorBytes : budget;
+            const std::size_t remaining = limit - config.reservedBytes;
             while (!producerCommitmentsFitLocked(remaining, id, false))
             {
                 auto* block = popOtherIdleBlockLocked(id);
@@ -1503,14 +1599,15 @@ bool ManagedArena::producerCommitmentsFitLocked(
     return true;
 }
 
-bool ManagedArena::liveCommitmentsFitLocked(const ProducerRecord& requester, const std::size_t bytes) const noexcept
+bool ManagedArena::liveCommitmentsFitLocked(
+    const ProducerRecord& requester, const std::size_t bytes, const std::size_t limit) const noexcept
 {
-    const auto limit = std::min(m_globalBudgetBytes, requester.maxBytes.value_or(m_globalBudgetBytes));
+    const auto producerLimit = std::min(limit, requester.maxBytes.value_or(limit));
     const auto live = requester.activeNonIdleBytes();
-    if (live > limit || bytes > limit - live) return false;
-    const auto floor = std::max(live + bytes, requester.reservedBytes);
-    return floor <= m_globalBudgetBytes
-        && producerCommitmentsFitLocked(m_globalBudgetBytes - floor, requester.id, true);
+    if (live > producerLimit || bytes > producerLimit - live) return false;
+    const auto commitmentFloor = std::max(live + bytes, requester.reservedBytes);
+    return commitmentFloor <= limit
+        && producerCommitmentsFitLocked(limit - commitmentFloor, requester.id, true);
 }
 
 ManagedArenaBlock* ManagedArena::popOtherIdleBlockLocked(const std::uint64_t excludedId) noexcept
@@ -1524,10 +1621,11 @@ ManagedArenaBlock* ManagedArena::popOtherIdleBlockLocked(const std::uint64_t exc
 }
 
 bool ManagedArena::ensureCapacityLocked(
-    ProducerRecord& requester, const std::size_t neededBytes, ManagedArenaBlock*& toFreeHead) noexcept
+    ProducerRecord& requester, const std::size_t neededBytes, ManagedArenaBlock*& toFreeHead,
+    const std::size_t limit) noexcept
 {
     const std::size_t producerLimit = requester.maxBytes.value_or((std::numeric_limits<std::size_t>::max)());
-    if (!liveCommitmentsFitLocked(requester, neededBytes)) return false;
+    if (!liveCommitmentsFitLocked(requester, neededBytes, limit)) return false;
 
     while (requester.managedBytes() > producerLimit - neededBytes)
     {
@@ -1539,8 +1637,8 @@ bool ManagedArena::ensureCapacityLocked(
     for (;;)
     {
         const std::size_t requesterCharge = std::max(requester.managedBytes() + neededBytes, requester.reservedBytes);
-        if (requesterCharge <= m_globalBudgetBytes
-            && producerCommitmentsFitLocked(m_globalBudgetBytes - requesterCharge, requester.id, false))
+        if (requesterCharge <= limit
+            && producerCommitmentsFitLocked(limit - requesterCharge, requester.id, false))
         {
             break;
         }
@@ -1635,7 +1733,8 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
             return GraphicsAllocationRef::adoptNew(reused);
         }
 
-        if (!canCommitLocked(footprint) || !ensureCapacityLocked(producer, bytes, toFreeHead))
+        if (!canCommitLocked(footprint, bytes, producer)
+            || !ensureCapacityLocked(producer, bytes, toFreeHead, admissionLimitLocked(producer, bytes)))
         {
             // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
             for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
@@ -1777,14 +1876,14 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         const auto producerIt = m_producers.find(producerId);
         if (producerIt == m_producers.end() || !producerIt->second.active)
             return GraphicsFrameError::Disconnected;
-        if (!canCommitLocked(footprint)) return GraphicsFrameError::Capacity;
+        if (!canCommitLocked(footprint, bytes, producerIt->second)) return GraphicsFrameError::Capacity;
 
         admission = shouldForceAllocationFailure() ? nullptr
             : ManagedExternalAdmission::create(m_domainId, weak_from_this(), producerId, origin, bytes, 0U, 0U);
         if (!admission) return GraphicsFrameError::Allocation;
 
         ProducerRecord& producer = producerIt->second;
-        const bool fits = ensureCapacityLocked(producer, bytes, toFreeHead);
+        const bool fits = ensureCapacityLocked(producer, bytes, toFreeHead, admissionLimitLocked(producer, bytes));
         for (auto* block = toFreeHead; block != nullptr; block = block->m_next) queueBrokerFreeLocked(block);
         if (!fits)
         {
@@ -1878,7 +1977,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         const std::size_t extMappedRegions = sharedExt != nullptr ? 1U : 0U;
 
         const auto footprint = roundedFootprint(std::max(bytes, extMappedBytes), m_pageSize);
-        if (!canCommitLocked(footprint)) return GraphicsFrameError::Capacity;
+        if (!canCommitLocked(footprint, bytes, producerIt->second)) return GraphicsFrameError::Capacity;
 
         auto* admission = shouldForceAllocationFailure() ? nullptr
             : ManagedExternalAdmission::create(m_domainId, weak_from_this(), producerId, allocOrigin,
@@ -1893,7 +1992,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         }
 
         ProducerRecord& producer = producerIt->second;
-        const bool fits = ensureCapacityLocked(producer, bytes, toFreeHead);
+        const bool fits = ensureCapacityLocked(producer, bytes, toFreeHead, admissionLimitLocked(producer, bytes));
         for (auto* block = toFreeHead; block != nullptr; block = block->m_next) queueBrokerFreeLocked(block);
         if (fits)
         {
@@ -1988,7 +2087,7 @@ GraphicsResult<std::size_t> ManagedArena::rebindExternal(
             totalFootprint += entry.footprint;
         }
         if (pendingCount == 0U) return std::size_t{0};
-        if (!canCommitLocked(totalFootprint)) return GraphicsFrameError::Capacity;
+        if (!canCommitLocked(totalFootprint, total, producerIt->second)) return GraphicsFrameError::Capacity;
 
         std::size_t created = 0;
         for (; created < pendingCount; ++created)
@@ -2008,7 +2107,8 @@ GraphicsResult<std::size_t> ManagedArena::rebindExternal(
         }
 
         ProducerRecord& producer = producerIt->second;
-        if (claimed == pendingCount && ensureCapacityLocked(producer, total, toFreeHead))
+        if (claimed == pendingCount
+            && ensureCapacityLocked(producer, total, toFreeHead, admissionLimitLocked(producer, total)))
         {
             accountCommitmentLocked(totalFootprint);
             for (std::size_t index = 0; index < pendingCount; ++index)
@@ -2102,7 +2202,7 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
             }
 
             if (!allocation->m_brokerPinned && !allocation->m_brokerQuarantined && !allocation->m_brokerRetired
-                && !m_shuttingDown && admissionOpenLocked() && it != m_producers.end() && it->second.active)
+                && !m_shuttingDown && canRetainIdleLocked() && it != m_producers.end() && it->second.active)
             {
                 insertIdleSortedLocked(it->second, allocation);
                 it->second.idleBytes += bytes;
@@ -2168,7 +2268,7 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
                 if (it != m_producers.end()) it->second.publishedBytes -= bytes;
             }
 
-            if (!m_shuttingDown && admissionOpenLocked() && it != m_producers.end() && it->second.active)
+            if (!m_shuttingDown && canRetainIdleLocked() && it != m_producers.end() && it->second.active)
             {
                 insertIdleSortedLocked(it->second, allocation);
                 it->second.idleBytes += bytes;
@@ -2246,10 +2346,7 @@ GraphicsEngineStats ManagedArena::stats(const bool includeProducers) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     GraphicsEngineStats out;
-    const auto pressure = m_pressureMonitor ? m_pressureMonitor->reading() : PressureReading{};
-    out.globalBudgetBytes = m_adaptive && (BudgetClock::now() - m_sampledAt >= kBudgetSampleLifetime
-        || pressure.pressure == MemoryPressure::Critical || pressure.criticalRevision != m_sampleCriticalRevision)
-        ? 0U : m_globalBudgetBytes;
+    out.globalBudgetBytes = effectiveBudgetLocked();
     out.commitmentBytes = m_footprint;
     out.destructionPendingBytes = m_destructionPendingBytes;
     out.writableBytes = m_globalWritableBytes;
@@ -2417,7 +2514,8 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
             return GraphicsFrameError::Disconnected;
 
         ProducerRecord& producer = producerIt->second;
-        if (!canCommitLocked(footprint) || !ensureCapacityLocked(producer, bytes, toFreeHead))
+        if (!canCommitLocked(footprint, bytes, producer)
+            || !ensureCapacityLocked(producer, bytes, toFreeHead, admissionLimitLocked(producer, bytes)))
         {
             if (evidence) *evidence = resourceEvidenceLocked(capacityCauseLocked(producer, bytes, footprint));
             // Blocks evicted before the refusal are already out of the idle lists and must still be destroyed.
@@ -2879,10 +2977,9 @@ void ManagedArena::brokerAdjustGrantedCredits(const std::uint64_t producerId, co
     }
 }
 
-std::unique_ptr<GraphicsEngine> SharedArenaAccess::createSampledTestEngine(
-    const std::optional<std::size_t> maxBytes)
+std::unique_ptr<GraphicsEngine> SharedArenaAccess::createSampledTestEngine(const std::size_t floorBytes)
 {
-    return std::unique_ptr<GraphicsEngine>(new GraphicsEngine(GraphicsEngine::Config::adaptive(maxBytes), false));
+    return std::unique_ptr<GraphicsEngine>(new GraphicsEngine(GraphicsEngine::Config::adaptive(floorBytes), false));
 }
 
 void SharedArenaAccess::sampleForTesting(
@@ -3192,10 +3289,20 @@ GraphicsEngine::GraphicsEngine(const Config config)
 GraphicsEngine::GraphicsEngine(const Config config, const bool startNativeSampler)
     : m_arena(std::make_shared<graphics_backend_detail::ManagedArena>(config))
 {
-    if (config.budgetMode == Config::BudgetMode::Fixed && config.globalBudgetBytes == 0U)
-        throw std::invalid_argument("A fixed GraphicsEngine budget must be positive.");
-    if (config.adaptiveMaxBytes && (config.budgetMode != Config::BudgetMode::Adaptive || *config.adaptiveMaxBytes == 0U))
-        throw std::invalid_argument("An adaptive ceiling requires adaptive mode and a positive byte limit.");
+    if (config.budgetMode == Config::BudgetMode::Fixed)
+    {
+        if (config.globalBudgetBytes == 0U)
+            throw std::invalid_argument("A fixed GraphicsEngine budget must be positive.");
+        if (config.adaptiveFloorBytes != 0U)
+            throw std::invalid_argument("An adaptive floor requires adaptive mode.");
+    }
+    else
+    {
+        if (config.adaptiveFloorBytes == 0U)
+            throw std::invalid_argument("An adaptive GraphicsEngine floor must be positive.");
+        if (config.globalBudgetBytes != 0U)
+            throw std::invalid_argument("An adaptive GraphicsEngine floor replaces the fixed budget.");
+    }
     if (startNativeSampler) m_arena->startSampler();
 }
 

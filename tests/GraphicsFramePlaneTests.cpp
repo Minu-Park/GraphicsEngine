@@ -683,7 +683,7 @@ private slots:
     void consumerClassesClampToSlotBound();
     void consumerShapeBeyondLimitIsRefused();
     void classControlCompletesPerClass();
-    void classSnapshotOmitsUnavailableGlobalBudget();
+    void classSnapshotReportsFloorBudgetUnderCriticalSample();
     void classControlFailureAfterApplyReportsPreviousApplied();
     void declarationLimitPartialRemembersRequest();
     void demandObservationsCarryDecidingOwnerEvidence();
@@ -3311,7 +3311,9 @@ void GraphicsFramePlaneTests::demandObservationsCarryDecidingOwnerEvidence()
 
     // A real Arena admission call runs under a current critical sample. Provisioning never begins.
     {
-        auto engine = SharedArenaAccess::createSampledTestEngine();
+        // The 1024-byte floor keeps the 4096-byte demand above the floor, where
+        // Critical pressure is attributed as SystemHeadroomPressure.
+        auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
         QVERIFY(engine);
         auto producer = engine->registerProducer({"observed-pressure", 0U}).value();
         GraphicsSharedBroker broker(*engine);
@@ -3343,6 +3345,7 @@ void GraphicsFramePlaneTests::demandObservationsCarryDecidingOwnerEvidence()
         QCOMPARE(decision->demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
         QCOMPARE(decision->evidence.component, GraphicsResourceComponent::Arena);
         QCOMPARE(decision->evidence.cause, Cause::SystemHeadroomPressure);
+        QCOMPARE(decision->evidence.globalMemoryBudgetBytes, std::optional<std::size_t>{1024U});
         QVERIFY(decision->evidence.sample && decision->evidence.sample->valid);
         QVERIFY(decision->evidence.sample->capturedAt == capturedAt);
         QVERIFY(decision->evidence.sample->revision != 0U);
@@ -3555,7 +3558,7 @@ void GraphicsFramePlaneTests::classControlCompletesPerClass()
     QCOMPARE(controls.copy()[6].appliedSlots, std::size_t{0U});
 }
 
-void GraphicsFramePlaneTests::classSnapshotOmitsUnavailableGlobalBudget()
+void GraphicsFramePlaneTests::classSnapshotReportsFloorBudgetUnderCriticalSample()
 {
     using graphics_backend_detail::BudgetClock;
     using graphics_backend_detail::MemoryBudgetSample;
@@ -3570,7 +3573,7 @@ void GraphicsFramePlaneTests::classSnapshotOmitsUnavailableGlobalBudget()
         value.pressure = pressure;
         return value;
     };
-    auto engine = SharedArenaAccess::createSampledTestEngine();
+    auto engine = SharedArenaAccess::createSampledTestEngine(4096U);
     QVERIFY(engine);
     SharedArenaAccess::sampleForTesting(*engine, sample(MemoryPressure::Normal), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-snapshot-budget", 0U}).value();
@@ -3590,13 +3593,13 @@ void GraphicsFramePlaneTests::classSnapshotOmitsUnavailableGlobalBudget()
     QVERIFY(available->globalMemoryBudgetBytes.has_value());
     QVERIFY(*available->globalMemoryBudgetBytes > 0U);
 
-    // A critical sample makes the arena budget unavailable: stats then report the sentinel 0,
-    // which the snapshot must surface as absent, never as a zero budget (the evidence path
-    // already leaves its budget field empty in this state). Managed bytes stay reported.
+    // A critical sample falls back to the Adaptive floor: stats report the floor
+    // (never a zero budget), and the snapshot surfaces it as the effective budget.
+    // Managed bytes stay reported.
     SharedArenaAccess::sampleForTesting(*engine, sample(MemoryPressure::Critical), BudgetClock::now());
     const auto unavailable = prod.acc.session->classSnapshot(256U, 64U);
     QVERIFY(unavailable);
-    QVERIFY(!unavailable->globalMemoryBudgetBytes.has_value());
+    QCOMPARE(unavailable->globalMemoryBudgetBytes, std::optional<std::size_t>{4096U});
     QVERIFY(unavailable->globalManagedBytes.has_value());
 }
 

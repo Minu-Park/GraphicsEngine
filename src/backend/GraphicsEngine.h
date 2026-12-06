@@ -96,6 +96,7 @@ struct GraphicsProducerStats
 
 struct GraphicsEngineStats
 {
+    /** Fixed budget, or the Adaptive effective budget: max(floor, sampled ceiling), the floor when no valid sample applies. */
     std::size_t globalBudgetBytes = 0;
     /** Conservative, page-rounded commitment tracked by the adaptive arena. */
     std::size_t commitmentBytes = 0;
@@ -214,15 +215,20 @@ public:
     struct Config
     {
         enum class BudgetMode : std::uint8_t { Fixed, Adaptive };
+        /** Exact payload budget in Fixed mode; must be positive there and zero in Adaptive mode. */
         std::size_t globalBudgetBytes = 0;
         BudgetMode budgetMode = BudgetMode::Fixed;
-        /** An optional positive ceiling on the adaptive payload budget. */
-        std::optional<std::size_t> adaptiveMaxBytes = std::nullopt;
+        /**
+         * Positive Adaptive floor: the byte budget Fixed mode would use. Commitments whose
+         * resulting payload charge stays at or below the floor are always admitted; growth
+         * above it follows the sampled budget. Must be zero in Fixed mode.
+         */
+        std::size_t adaptiveFloorBytes = 0;
 
-        /** Enables native memory sampling, with an optional independent global ceiling. */
-        [[nodiscard]] static Config adaptive(std::optional<std::size_t> maxBytes = std::nullopt) noexcept
+        /** Enables native memory sampling above a positive floor budget. */
+        [[nodiscard]] static Config adaptive(std::size_t floorBytes) noexcept
         {
-            return {0U, BudgetMode::Adaptive, maxBytes};
+            return {0U, BudgetMode::Adaptive, floorBytes};
         }
     };
 
@@ -238,7 +244,7 @@ public:
     };
 
     /**
-     * Reports, without constructing an engine, whether `Config::adaptive()` may be activated on this platform.
+     * Reports, without constructing an engine, whether `Config::adaptive(floorBytes)` may be activated on this platform.
      * A consumer that chooses the budget mode at startup selects Adaptive only for `Supported`; the engine itself
      * does not consult the result and never falls back to Fixed.
      */

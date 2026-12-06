@@ -1935,9 +1935,9 @@ struct GraphicsFramePlaneHostSession::Impl
         auto snapshot = *it;
         snapshot.allocatedBackings = shared->broker.classBackingCount(peerId, epoch, bytes, alignment);
         if (const auto stats = shared->broker.globalArenaStats()) {
-            // stats report the sentinel 0 while the adaptive budget is unavailable (expired or
-            // critical-invalid sample); like the evidence path, leave the field absent then
-            // instead of claiming a zero budget.
+            // stats report the effective budget (the Adaptive floor while no valid sample
+            // applies); like the evidence path, leave the field absent only for a zero
+            // report instead of claiming a zero budget.
             if (stats->globalBudgetBytes != 0U)
                 snapshot.globalMemoryBudgetBytes = stats->globalBudgetBytes;
             snapshot.globalManagedBytes = stats->managedBytes;
