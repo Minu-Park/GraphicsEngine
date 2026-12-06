@@ -25,6 +25,8 @@ namespace {
 
 // Receive slice of the I/O loop. close() and wakeDuplex() wake a blocked pumpDuplex at once, so this only bounds idle wakeups.
 constexpr int kReceiveSliceMs = 60000;
+// Longest a cold demand for an undeclared shape waits for its class control before the cause-less answer.
+constexpr auto kParkedDemandDeadline = std::chrono::milliseconds(2000);
 /** New backings (grants that need an Install) one Host I/O turn may allocate across all classes and callers. */
 constexpr std::size_t kNewBackingsPerTurn = 4U;
 // High-bit namespace so host-assigned session domainIds never collide across hosts or with GraphicsEngine's domainIds.
@@ -707,6 +709,7 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         outbox.setHooks(Outbox::Hooks{&Impl::wakeThunk, this});
         if (canWrite) {
+            parkedDemands.reserve(kMaxBackingClasses);
             std::vector<GraphicsBackingClass> sortedClasses = classes;
             std::sort(sortedClasses.begin(), sortedClasses.end(),
                 [](const GraphicsBackingClass& a, const GraphicsBackingClass& b) {
@@ -965,6 +968,22 @@ struct GraphicsFramePlaneHostSession::Impl
     std::vector<DeclaredClass> declaredClasses;
     std::size_t declaredSlotTotal = 0;
     std::atomic<bool> classUpdatePending{false};
+
+    /**
+     * A cold demand for a shape no control has declared yet, held unanswered until a class control for the shape
+     * is applied or kParkedDemandDeadline elapses (I/O thread only, reserved to kMaxBackingClasses). Answering it at
+     * once could only say Capacity without a cause: the declaration it triggers lands a moment later, and the peer
+     * keeps relying on that cause-less result. Held, it is resolved by a full demand turn once the class exists, so
+     * its result and observation carry the real decision (grant, configured limit, headroom pressure).
+     */
+    struct ParkedDemand final
+    {
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+        std::uint64_t sequence = 0;
+        std::chrono::steady_clock::time_point deadline{};
+    };
+    std::vector<ParkedDemand> parkedDemands;
 
     std::mutex controlMessagesMutex;
     std::unordered_map<PendingControlMessage*, std::unique_ptr<PendingControlMessage>> pendingControlMessages;
@@ -1327,6 +1346,7 @@ struct GraphicsFramePlaneHostSession::Impl
                     if (!running) break;
                 }
                 if (!shrinkIdleClasses()) { running = false; break; }
+                if (!resolveParkedDemands()) { running = false; break; }
                 {
                     const bool pressurePending = pressureReclaimPending.exchange(false, std::memory_order_acq_rel);
                     const bool fairnessPending = reclaimPending.exchange(false, std::memory_order_acq_rel);
@@ -1399,6 +1419,13 @@ struct GraphicsFramePlaneHostSession::Impl
                 } else {
                     const auto expiry = cls->lastDemand + std::chrono::seconds(30);
                     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(expiry - now).count();
+                    receiveSlice = std::min(receiveSlice, static_cast<int>(ms + 1));
+                }
+            }
+            for (const auto& parked : parkedDemands) {
+                if (now >= parked.deadline) receiveSlice = 0;
+                else {
+                    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(parked.deadline - now).count();
                     receiveSlice = std::min(receiveSlice, static_cast<int>(ms + 1));
                 }
             }
@@ -2369,7 +2396,20 @@ struct GraphicsFramePlaneHostSession::Impl
         bool running = true;
         for (const auto& entry : ops) {
             auto result = classControlResult(entry);
-            if (running && !applyClassControl(entry, result, demandBytes, demandAlignment, demandSequence)) {
+            std::size_t turnBytes = demandBytes;
+            std::size_t turnAlignment = demandAlignment;
+            std::uint64_t turnSequence = demandSequence;
+            for (auto& parked : parkedDemands) {
+                if (parked.bytes != entry.op.bytes || parked.alignment != entry.op.alignment) continue;
+                // The parked demand's own turn tops the class up, exactly as a demand that found it declared; the loop
+                // answers it right after this turn.
+                turnBytes = parked.bytes;
+                turnAlignment = parked.alignment;
+                turnSequence = parked.sequence;
+                parked.deadline = {};
+                break;
+            }
+            if (running && !applyClassControl(entry, result, turnBytes, turnAlignment, turnSequence)) {
                 const auto reason = channel->isClosed() || shared->stopping.load(std::memory_order_acquire)
                     ? closedReason() : GraphicsSessionEndReason::ChannelError;
                 running = fail(reason, GraphicsProtocolError::None,
@@ -2379,6 +2419,49 @@ struct GraphicsFramePlaneHostSession::Impl
             reportClassControl(result);
         }
         return running;
+    }
+
+    /**
+     * Answers each parked demand whose shape a class control has reached or whose deadline elapsed, through the same
+     * demand turn and observation as an immediate answer. False ends the session.
+     */
+    [[nodiscard]] bool resolveParkedDemands()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        for (std::size_t index = 0; index < parkedDemands.size();) {
+            const ParkedDemand parked = parkedDemands[index];
+            if (parked.deadline != std::chrono::steady_clock::time_point{} && now < parked.deadline) {
+                ++index;
+                continue;
+            }
+            parkedDemands.erase(parkedDemands.begin() + static_cast<std::ptrdiff_t>(index));
+            if (!answerDemand(parked.bytes, parked.alignment, parked.sequence)) return false;
+        }
+        return true;
+    }
+
+    /** Runs one demand turn and sends its result and resource observation. False ends the session. */
+    [[nodiscard]] bool answerDemand(const std::size_t bytes, const std::size_t alignment, const std::uint64_t sequence)
+    {
+        GraphicsResourceEvidence evidence;
+        const auto outcome = runDemandTurn(bytes, alignment, sequence, evidence);
+        const bool sent = outcome != ClassDemandOutcome::Closed
+            && sendDemandResult(ClassDemandResultMessage{bytes, alignment, sequence, outcome});
+        if (shared->callbacks.onResourceObservation) {
+            if (!sent) {
+                const bool protocolFailure = protocolError != GraphicsProtocolError::None || outbox.hasStateViolation();
+                evidence = {GraphicsResourceComponent::Host,
+                    protocolFailure ? GraphicsResourceCause::InternalFailure : GraphicsResourceCause::Unknown};
+            }
+            auto observation = classResourceObservation(GraphicsResourceTransition::DemandResult, bytes, alignment, evidence);
+            observation.demandSequence = sequence;
+            observation.demandOutcome = sent ? outcome : ClassDemandOutcome::Closed;
+            reportResourceObservation(observation);
+        }
+        if (outcome == ClassDemandOutcome::Closed)
+            return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
+                QStringLiteral("Class demand lost the writer epoch."));
+        return sent;
     }
 
     std::uint64_t lastDemandSequence = 0;
@@ -2655,32 +2738,42 @@ struct GraphicsFramePlaneHostSession::Impl
         const auto alignment = static_cast<std::size_t>(demand.alignment);
         if (classUpdatePending.exchange(false, std::memory_order_acq_rel)
             && !processPendingClassUpdates(bytes, alignment, demand.sequence)) return false;
+        bool discoveryNotified = false;
         if (!demandFenced(bytes, alignment, demand.sequence) && !isRefusedShape({bytes, alignment})
             && (findExactClass(bytes, alignment) || discoveryCanDeclare({bytes, alignment}))
             && !shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onClassDemand) {
             shared->callbacks.onClassDemand(peerId, epoch, bytes, alignment);
+            discoveryNotified = true;
         }
         if (classUpdatePending.exchange(false, std::memory_order_acq_rel)
             && !processPendingClassUpdates(bytes, alignment, demand.sequence)) return false;
-        GraphicsResourceEvidence evidence;
-        const auto outcome = runDemandTurn(bytes, alignment, demand.sequence, evidence);
-        const bool sent = outcome != ClassDemandOutcome::Closed
-            && sendDemandResult(ClassDemandResultMessage{demand.bytes, demand.alignment, demand.sequence, outcome});
-        if (shared->callbacks.onResourceObservation) {
-            if (!sent) {
-                const bool protocolFailure = protocolError != GraphicsProtocolError::None || outbox.hasStateViolation();
-                evidence = {GraphicsResourceComponent::Host,
-                    protocolFailure ? GraphicsResourceCause::InternalFailure : GraphicsResourceCause::Unknown};
+        if (discoveryNotified && shouldParkDemand(bytes, alignment, demand.sequence)) {
+            // The peer keeps at most one demand per shape in flight, so an older parked one cannot remain; answer it
+            // first anyway rather than hold two.
+            for (std::size_t index = 0; index < parkedDemands.size(); ++index) {
+                if (parkedDemands[index].bytes != bytes || parkedDemands[index].alignment != alignment) continue;
+                const ParkedDemand older = parkedDemands[index];
+                parkedDemands.erase(parkedDemands.begin() + static_cast<std::ptrdiff_t>(index));
+                if (!answerDemand(older.bytes, older.alignment, older.sequence)) return false;
+                break;
             }
-            auto observation = classResourceObservation(GraphicsResourceTransition::DemandResult, bytes, alignment, evidence);
-            observation.demandSequence = demand.sequence;
-            observation.demandOutcome = sent ? outcome : ClassDemandOutcome::Closed;
-            reportResourceObservation(observation);
+            parkedDemands.push_back(
+                {bytes, alignment, demand.sequence, std::chrono::steady_clock::now() + kParkedDemandDeadline});
+            return true;
         }
-        if (outcome == ClassDemandOutcome::Closed)
-            return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
-                QStringLiteral("Class demand lost the writer epoch."));
-        return sent;
+        return answerDemand(bytes, alignment, demand.sequence);
+    }
+
+    /**
+     * A cold demand for an undeclared, declarable shape whose discovery callback just ran waits for the declaration
+     * that callback triggers instead of a cause-less answer. Without a discovery owner it is answered at once.
+     */
+    [[nodiscard]] bool shouldParkDemand(const std::size_t bytes, const std::size_t alignment, const std::uint64_t sequence)
+    {
+        return parkedDemands.size() < kMaxBackingClasses && findExactClass(bytes, alignment) == nullptr
+            && !demandFenced(bytes, alignment, sequence) && !isRefusedShape({bytes, alignment})
+            && !ended.load(std::memory_order_acquire) && !shared->stopping.load(std::memory_order_acquire)
+            && discoveryCanDeclare({bytes, alignment});
     }
 
     /**

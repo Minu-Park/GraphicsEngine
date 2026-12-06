@@ -749,6 +749,9 @@ private slots:
     void largeClassIsGrantedUnderBudgetWhenLargeMemoryIsEnabled();
     void waitForCreditAndTypedErrors();
     void waitForCreditReportsReliedDemand();
+    void coldDemandBeforeDeclarationCarriesItsDecision();
+    void parkedDemandWithoutDeclarationAnswersAtDeadline();
+    void parkedDemandTopsUpWithoutGrowth();
     void waitForCreditDoesNotAdoptLaterDemandAfterSupersededTicket();
     void waitForCreditRefusedReportsNoDemand();
     void waitForCreditReportsResolvedDemandWhileLaterDemandPending();
@@ -6092,6 +6095,131 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
              GraphicsCreditWaitStatus::Closed);
     closer.join();
     QCOMPARE(session.frameSource().beginFrame(256U).error(), GraphicsFrameError::Disconnected);
+}
+
+void GraphicsFramePlaneTests::coldDemandBeforeDeclarationCarriesItsDecision()
+{
+    // The discovery callback only schedules the declaration, which lands after the demand was read, as when the
+    // owner posts it to another thread. The demand is answered by the turn that runs once the class exists, so the
+    // waiting producer relies on a decision that carries the real cause: the 4 KiB global budget cannot hold one
+    // 8 KiB backing although the producer cap could.
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"fp-parked-demand", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    ResourceObserver observations;
+    std::atomic<bool> discovered{false};
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onResourceObservation = [&](const GraphicsFrameResourceObservation& value) { observations.add(value); };
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t, std::size_t) {
+        discovered.store(true, std::memory_order_release);
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    QString err;
+    auto inv = host.createProducerInvitation(102U, producer, {}, &err);
+    QVERIFY2(inv != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *inv, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+
+    GraphicsCreditWaitDemand waited;
+    GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Ready;
+    std::thread waiter([&] {
+        status = session.waitForCredit(8192U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500),
+            nullptr, 0U, &waited);
+    });
+    QVERIFY(waitUntil([&] { return discovered.load(std::memory_order_acquire); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    QVERIFY(!observations.demand(1U));
+    const GraphicsBackingClass cls{8192U, 64U, 1U};
+    QVERIFY(prod.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U)));
+    waiter.join();
+
+    QCOMPARE(status, GraphicsCreditWaitStatus::Timeout);
+    QVERIFY(waited.demandSequence != 0U);
+    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+    const auto decision = observations.demand(waited.demandSequence);
+    QVERIFY(decision);
+    QCOMPARE(decision->transition, GraphicsResourceTransition::DemandResult);
+    QCOMPARE(decision->demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+    QCOMPARE(decision->evidence.cause, GraphicsResourceCause::ConfiguredLimit);
+    QCOMPARE(decision->bytes, std::optional<std::size_t>{8192U});
+}
+
+void GraphicsFramePlaneTests::parkedDemandTopsUpWithoutGrowth()
+{
+    // The declaration that answers a parked demand leaves the top-up to the demand's own turn, exactly as a demand
+    // that finds its class declared: the class fills its declared target and does not grow past it.
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-parked-no-growth", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    ResourceObserver observations;
+    std::atomic<bool> discovered{false};
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onResourceObservation = [&](const GraphicsFrameResourceObservation& value) { observations.add(value); };
+    callbacks.onClassDemand = [&](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t, std::size_t) {
+        discovered.store(true, std::memory_order_release);
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    QString err;
+    auto inv = host.createProducerInvitation(104U, producer, {}, &err);
+    QVERIFY2(inv != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *inv, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+
+    GraphicsCreditWaitDemand waited;
+    GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Timeout;
+    std::thread waiter([&] {
+        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5),
+            nullptr, 0U, &waited);
+    });
+    QVERIFY(waitUntil([&] { return discovered.load(std::memory_order_acquire); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const GraphicsBackingClass cls{256U, 64U, 1U};
+    QVERIFY(prod.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U)));
+    waiter.join();
+    QCOMPARE(status, GraphicsCreditWaitStatus::Ready);
+    QVERIFY(waitUntil([&] { return observations.demand(1U).has_value(); }));
+    QCOMPARE(observations.demand(1U)->demandOutcome,
+        std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled});
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    QCOMPARE(session.availableCreditsFor(256U, 64U), std::size_t{1U});
+}
+
+void GraphicsFramePlaneTests::parkedDemandWithoutDeclarationAnswersAtDeadline()
+{
+    // A discovery owner that never declares leaves the demand without a decision to wait for: after the bounded
+    // deadline it is answered exactly as before, Capacity with no proven cause, and the wait relies on that answer.
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-parked-deadline", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    ResourceObserver observations;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onResourceObservation = [&](const GraphicsFrameResourceObservation& value) { observations.add(value); };
+    callbacks.onClassDemand = [](GraphicsPeerId, GraphicsConnectionEpoch, std::size_t, std::size_t) {};
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    QString err;
+    auto inv = host.createProducerInvitation(103U, producer, {}, &err);
+    QVERIFY2(inv != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *inv, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+
+    GraphicsCreditWaitDemand waited;
+    const auto started = std::chrono::steady_clock::now();
+    QCOMPARE(session.waitForCredit(256U, 64U, started + std::chrono::milliseconds(4000), nullptr, 0U, &waited),
+        GraphicsCreditWaitStatus::Timeout);
+    QVERIFY(waited.demandSequence != 0U);
+    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+    const auto decision = observations.demand(waited.demandSequence);
+    QVERIFY(decision);
+    QCOMPARE(decision->evidence.cause, GraphicsResourceCause::Unknown);
 }
 
 void GraphicsFramePlaneTests::waitForCreditReportsReliedDemand()
