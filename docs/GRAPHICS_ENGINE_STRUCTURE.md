@@ -428,7 +428,7 @@ the settings panel uses the same authority. Persistence remains consumer-owned.
 The Frame resources section is available after a consumer installs an acquisition binding with
 `GraphicsViewer::setFrameResourceBinding()`. Its dedicated Apply action emits
 `frameResourceRequestApplied(GraphicsFrameResourceRequest)` only for a changed positive decimal uint32.
-The default is 16. The request carries its binding generation, optional peer epoch and request revision.
+The default is 16. The request is a replenishment target for the binding's acquisition classes, not a reserve, guarantee or cap: usable buffers follow budget admission and outstanding leases. The request carries its binding generation, optional peer epoch and request revision.
 `setFrameResourceSnapshot()` accepts observations for that binding and current request on the GUI thread.
 It accepts only increasing observation revisions within a request. Readback shows scoped effective capacity,
 allocated and available buffers, and separately labelled global budget and allocated memory. Missing values
