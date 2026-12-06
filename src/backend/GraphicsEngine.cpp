@@ -1183,7 +1183,7 @@ void ManagedArena::applyMemorySample(
         // reclaim: Warning freezes ceiling and room growth but stays admissible,
         // so a covering, open sample with charge <= budget reclaims nothing. A
         // Warning whose frozen ceiling falls below the charge reclaims the
-        // excess above the budget, never below the floor.
+        // excess above the budget; the target is never below the floor.
         const auto currentCharge = payloadChargeLocked();
         const bool reclaim = currentCharge > m_adaptiveFloorBytes
             && (currentCharge > budget || !covers || !open);
@@ -1201,8 +1201,9 @@ void ManagedArena::applyMemorySample(
 
         if (reclaim)
         {
-            // Trim idle only down to the reclaim target T, which is never below
-            // the floor: charge at/below the floor is never reclaimed. The
+            // Trim idle only while the charge is above the reclaim target T,
+            // which is never below the floor. A trimmed block is whole, so the
+            // charge can end up to one block below T. The
             // broker and the frame-plane host reclaim the same excess (charge
             // above T, including granted credits this trim cannot free).
             for (auto& [id, producer] : m_producers)
