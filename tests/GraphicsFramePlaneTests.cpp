@@ -3197,15 +3197,53 @@ void GraphicsFramePlaneTests::demandRegrowsAboveRetainedBackingsAfterIdleShrink(
 
     // The producer's next wait must be answered with a usable third backing.
     GraphicsCreditWaitDemand waited;
-    QCOMPARE(peer.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5),
-                 nullptr, 0U, &waited),
-        GraphicsCreditWaitStatus::Ready);
-    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled});
+    const auto waitStatus = peer.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5),
+        nullptr, 0U, &waited);
+    QCOMPARE(waitStatus, GraphicsCreditWaitStatus::Ready);
+    {
+        // The host schedules the grant before sending the FIFO demand result, so the wait can
+        // return Ready while its relied-on demand is still pending: a pending outcome is legal
+        // here, but a resolved outcome must not contradict the grant that woke the wait.
+        const auto snapshotAtWait = prod.acc.session->classSnapshot(256U, 64U);
+        const auto diagnostic = QStringLiteral(
+                                    "status=%1 demandOutcomeHasValue=%2 demandOutcome=%3 demandSequence=%4 "
+                                    "waitedPeerId=%5 peerId=%6 waitedEpoch=%7 epoch=%8 bytes=%9 alignment=%10 "
+                                    "availableCredits=%11 effectiveSlots=%12 appliedSlots=%13")
+                                    .arg(static_cast<int>(waitStatus))
+                                    .arg(waited.demandOutcome.has_value() ? QStringLiteral("true") : QStringLiteral("false"))
+                                    .arg(waited.demandOutcome.has_value()
+                                             ? QString::number(static_cast<int>(waited.demandOutcome.value()))
+                                             : QStringLiteral("nullopt"))
+                                    .arg(waited.demandSequence)
+                                    .arg(waited.peerId)
+                                    .arg(peer.peerId())
+                                    .arg(waited.epoch)
+                                    .arg(peer.epoch())
+                                    .arg(waited.bytes)
+                                    .arg(waited.alignment)
+                                    .arg(peer.availableCreditsFor(256U, 64U))
+                                    .arg(snapshotAtWait.has_value() ? QString::number(snapshotAtWait->effectiveSlots)
+                                                                     : QStringLiteral("none"))
+                                    .arg(snapshotAtWait.has_value() ? QString::number(snapshotAtWait->appliedSlots)
+                                                                     : QStringLiteral("none"));
+        QVERIFY2(waited.demandSequence != 0U && waited.peerId == peer.peerId() && waited.epoch == peer.epoch()
+                     && waited.bytes == 256U && waited.alignment == 64U
+                     && (!waited.demandOutcome.has_value()
+                         || waited.demandOutcome.value() == ClassDemandOutcome::GrantScheduled),
+            qPrintable(diagnostic));
+    }
     QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
     const auto snapshot = prod.acc.session->classSnapshot(256U, 64U);
     QVERIFY(snapshot);
     QCOMPARE(snapshot->effectiveSlots, std::size_t{3U});
+    QCOMPARE(observer.retainedFrame(0).images()[0].payload.pixels[0], std::uint8_t{0x31U});
+    QCOMPARE(observer.retainedFrame(1).images()[0].payload.pixels[0], std::uint8_t{0x32U});
+    QVERIFY(publishWhenCredited(peer, 0x33U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 3U; }));
+    QCOMPARE(observer.retainedFrame(2).images()[0].payload.pixels[0], std::uint8_t{0x33U});
     observer.dropRetainedFrames();
+    // The host counts one received writer Release per published frame, so three publishes complete at three.
+    QVERIFY(waitUntil([&] { return prod.acc.session->stats().releases == 3U; }));
 #endif
 }
 
