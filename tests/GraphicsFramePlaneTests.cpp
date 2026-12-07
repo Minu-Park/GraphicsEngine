@@ -3241,9 +3241,14 @@ void GraphicsFramePlaneTests::demandRegrowsAboveRetainedBackingsAfterIdleShrink(
     QVERIFY(publishWhenCredited(peer, 0x33U));
     QVERIFY(waitUntil([&] { return observer.frameCount() == 3U; }));
     QCOMPARE(observer.retainedFrame(2).images()[0].payload.pixels[0], std::uint8_t{0x33U});
-    observer.dropRetainedFrames();
-    // The host counts one received writer Release per published frame, so three publishes complete at three.
+    // The host counts one received writer Release per published frame, so it has now received the
+    // writer Release for the third backing too (this says nothing about the consumer's retained frames).
     QVERIFY(waitUntil([&] { return prod.acc.session->stats().releases == 3U; }));
+    observer.dropRetainedFrames();
+    QVERIFY(waitUntil([&] {
+        const auto current = prod.acc.session->classSnapshot(256U, 64U);
+        return current && current->effectiveSlots == 1U && engine.stats().managedBytes == 256U;
+    }));
 #endif
 }
 
