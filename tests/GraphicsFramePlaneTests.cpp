@@ -3234,6 +3234,15 @@ void GraphicsFramePlaneTests::demandRegrowsAboveRetainedBackingsAfterIdleShrink(
                          || waited.demandOutcome.value() == ClassDemandOutcome::GrantScheduled),
             qPrintable(diagnostic));
     }
+    // This wait's own demand may still be pending at Ready; boundedly wait for that exact
+    // peer/class/sequence to resolve as GrantScheduled instead of sleeping. No other thread
+    // queues a new demand for this class after the wait in this test, so no later sequence
+    // can stand in for it.
+    QVERIFY(waitUntil([&] {
+        const auto state = peer.classDemandObservation(256U, 64U);
+        return state && state->resolvedSequence == waited.demandSequence
+            && state->resolvedOutcome == std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled};
+    }));
     QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
     const auto snapshot = prod.acc.session->classSnapshot(256U, 64U);
     QVERIFY(snapshot);
