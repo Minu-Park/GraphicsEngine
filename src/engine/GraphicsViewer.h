@@ -155,6 +155,19 @@ public:
     static void installDefaultSurfaceFormat();
 
     /**
+     * @brief Sets the default QSurfaceFormat from the QVTK default without installing logging.
+     *
+     * @details Pure format configuration with no QApplication-dependent resources, so a host
+     *          can call it before constructing QApplication (required for the requested
+     *          profile on some platforms). The format explicitly requests the sRGB color
+     *          space so every surface created from the default carries the same color-space
+     *          metadata; leaving it unspecified let surfaces created before and after a
+     *          monitor migration be tagged inconsistently, which presented as intermittent
+     *          whole-window brightness flashes (#749).
+     */
+    static void configureDefaultSurfaceFormat();
+
+    /**
      * @brief Creates the engine with its 2D and 3D backends and chrome.
      *
      * @param frameContext Allocation context used for viewer-owned file loads and derived frames.

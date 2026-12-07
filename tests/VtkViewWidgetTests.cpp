@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QSurfaceFormat>
+#include <QColorSpace>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QtTest/QtTest>
@@ -18,6 +19,7 @@
 #include <vtkPointPicker.h>
 #include <vtkRenderWindowInteractor.h>
 
+#include "engine/GraphicsViewer.h"
 #include "graphics/vtk/ScreenProjectedInteractorStyle.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 #include "graphics/vtk/VtkViewWidget.h"
@@ -143,6 +145,20 @@ private:
     }
 
 private slots:
+    // #749: the default format must request sRGB explicitly so surfaces created
+    // from it (seed, VTK contexts, backing store) share one color-space metadata
+    // across monitor migrations instead of presenting gamma-shifted flashes.
+    void defaultSurfaceFormatRequestsSRgb()
+    {
+        GraphicsViewer::configureDefaultSurfaceFormat();
+        const QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+        QCOMPARE(format.colorSpace().primaries(), QColorSpace::Primaries::SRgb);
+        QCOMPARE(format.colorSpace().transferFunction(), QColorSpace::TransferFunction::SRgb);
+        QCOMPARE(format.samples(), 0);
+        QCOMPARE(format.swapInterval(), 0);
+        QCOMPARE(format.alphaBufferSize(), 8);
+    }
+
     void appearanceContractsRejectBeforeMutation()
     {
         VtkViewWidget widget;
