@@ -46,6 +46,8 @@
 #include <unistd.h>
 #endif
 
+#include "TestMemoryPageSize.h"
+
 namespace {
 thread_local bool countFramePlaneNew = false;
 thread_local std::size_t framePlaneNewCount = 0;
@@ -4487,7 +4489,7 @@ void GraphicsFramePlaneTests::floorCriticalReclaimsOnlyAboveFloor()
     // Floor 1024, eight 256-byte credits charge 2048 with the sampled room exactly spent.
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-critical-reclaim", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4531,7 +4533,7 @@ void GraphicsFramePlaneTests::floorWarningCoveringDoesNotReclaim()
     // Floor 1024, eight 256-byte credits charge 2048 with the sampled room exactly spent.
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-warning-covering", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4574,7 +4576,7 @@ void GraphicsFramePlaneTests::floorWarningRepeatedDropsDoNotChurn()
     // Floor 1024, eight 256-byte credits charge 2048 with the sampled room exactly spent.
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-warning-drops", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4633,7 +4635,7 @@ void GraphicsFramePlaneTests::floorWarningCeilingBelowChargeReclaimsToBudget()
     const auto latch = std::make_shared<FrameLatch>();
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-warning-budget", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4717,7 +4719,7 @@ void GraphicsFramePlaneTests::floorRefillUnderCriticalAfterSettling()
 
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-critical", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4775,7 +4777,7 @@ void GraphicsFramePlaneTests::steadyWarningAtFloorDoesNotChurn()
     // Four credits charge exactly the 1024 floor with the sampled room spent.
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room4 = 4U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room4 = 4U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room4), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-steady", 0U}).value();
     GraphicsSharedBroker broker(*engine);
