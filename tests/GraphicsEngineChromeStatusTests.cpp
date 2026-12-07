@@ -276,15 +276,24 @@ private slots:
         QVERIFY(leftSpacerAction != nullptr);
         QVERIFY(actions.indexOf(leftSpacerAction) < actions.indexOf(zoomWidgetAction));
 
-        // An empty readout leaves no gap in the toolbar cluster.
+        // An empty readout leaves no gap in the toolbar cluster, spacers included.
+        auto* rightSpacer = chrome.toolBar()->findChild<QWidget*>(
+            QStringLiteral("EngineToolbarZoomSpacer"));
+        auto* leftSpacer = chrome.toolBar()->findChild<QWidget*>(
+            QStringLiteral("EngineToolbarZoomLeftSpacer"));
+        QVERIFY(rightSpacer != nullptr && leftSpacer != nullptr);
         chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QString(),
                               QString(), QString());
         QApplication::processEvents();
         QVERIFY(!label->isVisible());
+        QVERIFY(!rightSpacer->isVisible());
+        QVERIFY(!leftSpacer->isVisible());
         chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QString(),
                               QStringLiteral("100%"), QString());
         QApplication::processEvents();
         QVERIFY(label->isVisible());
+        QVERIFY(rightSpacer->isVisible());
+        QVERIFY(leftSpacer->isVisible());
         QCOMPARE(label->text(), QStringLiteral("100%"));
 
         // 3D toolbars keep their actions without a zoom slot.

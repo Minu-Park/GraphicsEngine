@@ -934,7 +934,10 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     {
         m_toolbarZoomText = zoomText;
         m_toolbarZoomLabel->setText(zoomText);
-        m_actionToolbarZoom->setVisible(!zoomText.isEmpty());
+        const bool zoomVisible = !zoomText.isEmpty();
+        m_actionToolbarZoom->setVisible(zoomVisible);
+        m_actionToolbarZoomSpacer->setVisible(zoomVisible);
+        m_actionToolbarZoomLeftSpacer->setVisible(zoomVisible);
     }
     updateText(m_statusFpsLabel, m_statusFpsText, fpsText);
     if (m_statusPointerLabel->setReadout(pointerText) || layoutChanged) updateStatusVisibility();
@@ -1059,7 +1062,9 @@ void GraphicsEngineChrome::buildActions()
     m_actionToolbarZoom = new QWidgetAction(this);
     m_actionToolbarZoom->setVisible(false);
     m_actionToolbarZoomSpacer = new QWidgetAction(this);
+    m_actionToolbarZoomSpacer->setVisible(false);
     m_actionToolbarZoomLeftSpacer = new QWidgetAction(this);
+    m_actionToolbarZoomLeftSpacer->setVisible(false);
 
     m_modeMenu->addAction(m_actionModeImage2D);
     m_modeMenu->addAction(m_actionModeRange2D);
