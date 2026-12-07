@@ -24,6 +24,7 @@ class QStatusBar;
 class QToolButton;
 class QToolBar;
 class QWidget;
+class QWidgetAction;
 class GraphicsSaveWaitSpinner;
 class GraphicsPointerStatusLabel;
 
@@ -64,7 +65,7 @@ public:
     void syncCheckedMode(GraphicsDisplayMode mode);
     /** Updates pointer telemetry independently of the other status fields. */
     void setPointerStatusText(const QString& text);
-    /** Synchronizes status fields with the current presentation state. */
+    /** Synchronizes status fields and the toolbar zoom readout with the current presentation state. */
     void setStatusTexts(const QString& modeText,
                         const QString& viewText,
                         const QString& summaryText,
@@ -100,6 +101,7 @@ private:
     void buildWidgets();
     bool shiftMonoView(int delta);
     void updateStatusVisibility();
+    void updateToolbarZoomWidth();
     void updateSummaryPresentationPath();
     [[nodiscard]] bool isSameViewMenuState(ColorLayerModel model,
                                            const ImageColorView& activeView,
@@ -114,7 +116,13 @@ private:
     GraphicsSaveWaitSpinner* m_statusSaveSpinner = nullptr;
     QLabel* m_statusSaveText = nullptr;
     GraphicsPointerStatusLabel* m_statusPointerLabel = nullptr;
-    QLabel* m_statusZoomLabel = nullptr;
+    QLabel* m_toolbarZoomLabel = nullptr;
+    QWidgetAction* m_actionToolbarZoom = nullptr;
+    QWidgetAction* m_actionToolbarZoomSpacer = nullptr;
+    QWidgetAction* m_actionToolbarZoomLeftSpacer = nullptr;
+    QWidget* m_toolbarZoomCluster = nullptr;
+    QToolButton* m_toolbarZoomOutButton = nullptr;
+    QToolButton* m_toolbarZoomInButton = nullptr;
     QLabel* m_statusFpsLabel = nullptr;
     QToolButton* m_statusModeButton = nullptr;
     QToolButton* m_statusViewButton = nullptr;
@@ -153,7 +161,7 @@ private:
     QString m_statusViewText;
     QString m_statusSummaryText;
     QTimer m_statusMetricsRefresh;
-    QString m_statusZoomText;
+    QString m_toolbarZoomText;
     QString m_statusFpsText;
     bool m_nativeTileDisplayed = false;
     bool m_fitSamplingDisplayed = false;

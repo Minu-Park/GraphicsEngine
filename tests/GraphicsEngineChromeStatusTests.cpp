@@ -14,8 +14,10 @@
 #include <QStatusBar>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWidgetAction>
 #include <QtTest/QtTest>
 
 namespace
@@ -178,6 +180,123 @@ private slots:
         QVERIFY(!timer->isActive());
     }
 
+    void toolbarZoomLabelSitsBetweenZoomActions()
+    {
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setCentralWidget(new QWidget(&window));
+        window.setStatusBar(chrome.statusBar());
+        window.addToolBar(chrome.toolBar());
+
+        auto* zoomOut = new QAction(QStringLiteral("Zoom Out"), &window);
+        auto* zoomIn = new QAction(QStringLiteral("Zoom In"), &window);
+        auto* original = new QAction(QStringLiteral("Original"), &window);
+        auto* fit = new QAction(QStringLiteral("Fit"), &window);
+        chrome.rebuildToolBar(GraphicsDisplayMode::Image2D, true, {zoomOut, zoomIn, original, fit});
+        window.show();
+        QApplication::processEvents();
+
+        chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QString(),
+                              QStringLiteral("42%"), QString());
+        QApplication::processEvents();
+
+        auto* label = chrome.toolBar()->findChild<QLabel*>(QStringLiteral("EngineToolbarZoom"));
+        QVERIFY(label != nullptr);
+        QCOMPARE(label->text(), QStringLiteral("42%"));
+        QCOMPARE(label->alignment(), Qt::AlignCenter);
+        QCOMPARE(label->focusPolicy(), Qt::NoFocus);
+        QVERIFY2(label->minimumWidth()
+                     >= label->fontMetrics().horizontalAdvance(QStringLiteral("999%")),
+                 "the reserved width covers three-digit zoom readouts");
+        QVERIFY(label->isVisible());
+        QVERIFY(chrome.statusBar()->findChild<QWidget*>(QStringLiteral("EngineToolbarZoom")) == nullptr);
+        QVERIFY(chrome.statusBar()->findChild<QWidget*>(QStringLiteral("EngineStatusZoom")) == nullptr);
+
+        // Zoom-out, the readout, and zoom-in form one segmented cluster that
+        // borrows the backend actions; the pair is not added standalone.
+        auto* cluster = chrome.toolBar()->findChild<QWidget*>(QStringLiteral("EngineToolbarZoomCluster"));
+        QVERIFY(cluster != nullptr);
+        auto* zoomOutButton = chrome.toolBar()->findChild<QToolButton*>(
+            QStringLiteral("EngineToolbarZoomOut"));
+        auto* zoomInButton = chrome.toolBar()->findChild<QToolButton*>(
+            QStringLiteral("EngineToolbarZoomIn"));
+        QVERIFY(zoomOutButton != nullptr && zoomInButton != nullptr);
+        QCOMPARE(zoomOutButton->defaultAction(), zoomOut);
+        QCOMPARE(zoomInButton->defaultAction(), zoomIn);
+        QCOMPARE(zoomOutButton->toolButtonStyle(), Qt::ToolButtonTextOnly);
+        QCOMPARE(zoomInButton->toolButtonStyle(), Qt::ToolButtonTextOnly);
+        QCOMPARE(zoomOutButton->text(), QStringLiteral("−"));
+        QCOMPARE(zoomInButton->text(), QStringLiteral("+"));
+        QCOMPARE(label->parentWidget(), cluster);
+
+        const QList<QAction*> actions = chrome.toolBar()->actions();
+        QAction* zoomWidgetAction = nullptr;
+        for (QAction* action : actions)
+        {
+            if (auto* widgetAction = qobject_cast<QWidgetAction*>(action);
+                widgetAction != nullptr && widgetAction->defaultWidget() == cluster)
+            {
+                zoomWidgetAction = widgetAction;
+            }
+        }
+        QVERIFY(zoomWidgetAction != nullptr);
+        QVERIFY(actions.indexOf(zoomOut) < 0 && actions.indexOf(zoomIn) < 0);
+        QVERIFY(actions.indexOf(zoomWidgetAction) >= 0
+                && actions.indexOf(zoomWidgetAction) < actions.indexOf(original));
+
+        // An invisible spacer between cluster and original widens that gap
+        // to match the original-to-fit gap rhythm.
+        QAction* spacerAction = nullptr;
+        for (QAction* action : actions)
+        {
+            if (auto* widgetAction = qobject_cast<QWidgetAction*>(action);
+                widgetAction != nullptr && widgetAction->defaultWidget() != nullptr
+                && widgetAction->defaultWidget()->objectName()
+                    == QStringLiteral("EngineToolbarZoomSpacer"))
+            {
+                spacerAction = widgetAction;
+            }
+        }
+        QVERIFY(spacerAction != nullptr);
+        QVERIFY(actions.indexOf(zoomWidgetAction) < actions.indexOf(spacerAction)
+                && actions.indexOf(spacerAction) < actions.indexOf(original));
+
+        // A matching spacer widens the cluster's left outer gap as well.
+        QAction* leftSpacerAction = nullptr;
+        for (QAction* action : actions)
+        {
+            if (auto* widgetAction = qobject_cast<QWidgetAction*>(action);
+                widgetAction != nullptr && widgetAction->defaultWidget() != nullptr
+                && widgetAction->defaultWidget()->objectName()
+                    == QStringLiteral("EngineToolbarZoomLeftSpacer"))
+            {
+                leftSpacerAction = widgetAction;
+            }
+        }
+        QVERIFY(leftSpacerAction != nullptr);
+        QVERIFY(actions.indexOf(leftSpacerAction) < actions.indexOf(zoomWidgetAction));
+
+        // An empty readout leaves no gap in the toolbar cluster.
+        chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QString(),
+                              QString(), QString());
+        QApplication::processEvents();
+        QVERIFY(!label->isVisible());
+        chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QString(),
+                              QStringLiteral("100%"), QString());
+        QApplication::processEvents();
+        QVERIFY(label->isVisible());
+        QCOMPARE(label->text(), QStringLiteral("100%"));
+
+        // 3D toolbars keep their actions without a zoom slot.
+        chrome.rebuildToolBar(GraphicsDisplayMode::Surface3D, true, {zoomIn, zoomOut});
+        QApplication::processEvents();
+        for (QAction* action : chrome.toolBar()->actions())
+        {
+            auto* widgetAction = qobject_cast<QWidgetAction*>(action);
+            QVERIFY(widgetAction == nullptr || widgetAction->defaultWidget() != cluster);
+        }
+    }
+
     void narrowStatusBarKeepsFullSummaryUncovered()
     {
         QMainWindow window;
@@ -207,7 +326,7 @@ private slots:
                                 .arg(label->width())
                                 .arg(needed)));
 
-        for (const char* name : {"EngineStatusFps", "EngineStatusZoom", "EngineStatusPointer",
+        for (const char* name : {"EngineStatusFps", "EngineStatusPointer",
                                  "EngineStatusMode", "EngineStatusModeButton", "EngineStatusViewButton"})
         {
             QWidget* other = statusWidget(chrome, name);
@@ -266,16 +385,15 @@ private slots:
         QLabel* label = summaryLabel(chrome);
         QWidget* pointer = statusWidget(chrome, "EngineStatusPointer");
         QWidget* fps = statusWidget(chrome, "EngineStatusFps");
-        QWidget* zoom = statusWidget(chrome, "EngineStatusZoom");
         QWidget* mode = statusWidget(chrome, "EngineStatusModeButton");
         QWidget* view = statusWidget(chrome, "EngineStatusViewButton");
-        QVERIFY(label != nullptr && pointer != nullptr && fps != nullptr && zoom != nullptr
+        QVERIFY(label != nullptr && pointer != nullptr && fps != nullptr
                 && mode != nullptr && view != nullptr);
 
         // Give the higher-priority chips room and leave no slot for coordinates.
         const int barChrome = chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width();
         const int keptWidth = label->sizeHint().width() + mode->sizeHint().width()
-            + view->sizeHint().width() + fps->sizeHint().width() + zoom->sizeHint().width();
+            + view->sizeHint().width() + fps->sizeHint().width();
         chrome.statusBar()->setFixedWidth(keptWidth + kRetainedStatusOverheadPx + 2 * 8 + barChrome);
         QApplication::processEvents();
 
@@ -380,7 +498,7 @@ private slots:
             int threshold = 12 + chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width();
             for (const char* name : {"EngineStatusMode", "EngineStatusViewButton",
                                      "EngineStatusSummary", "EngineStatusPointer",
-                                     "EngineStatusZoom", "EngineStatusFps"})
+                                     "EngineStatusFps"})
                 threshold += statusWidget(chrome, name)->sizeHint().width() + 8;
             chrome.statusBar()->setFixedWidth(threshold);
             QTest::qWait(100);
@@ -491,7 +609,7 @@ private slots:
         QTest::qWait(30);
         int occupied = chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width() + 12;
         for (const char* name : {"EngineStatusSummary", "EngineStatusModeButton", "EngineStatusViewButton",
-                                 "EngineStatusZoom", "EngineStatusFps"})
+                                 "EngineStatusFps"})
             occupied += statusWidget(chrome, name)->sizeHint().width() + 8;
         const int padding = pointer->width() - pointer->contentsRect().width();
         // Provide enough room for normal telemetry, while the wide sample needs elision.

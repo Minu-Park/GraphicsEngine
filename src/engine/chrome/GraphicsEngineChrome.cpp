@@ -325,7 +325,7 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     , m_statusSummaryLabel(new StatusSummaryLabel(m_statusBar))
     , m_statusSaveBubble(new QWidget(m_statusBar))
     , m_statusPointerLabel(new GraphicsPointerStatusLabel(m_statusBar))
-    , m_statusZoomLabel(new QLabel(m_statusBar))
+    , m_toolbarZoomLabel(new QLabel(parent))
     , m_statusFpsLabel(new QLabel(m_statusBar))
     , m_statusModeButton(new QToolButton(m_statusBar))
     , m_statusViewButton(new QToolButton(m_statusBar))
@@ -385,9 +385,33 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     m_toolBar->addAction(m_actionSaveImage);
     m_toolBar->addSeparator();
 
-    for (QAction* action : activeViewActions)
+    // The 2D zoom cluster groups zoom-out, the percentage readout, and
+    // zoom-in into one segment: the viewer passes those actions first.
+    const bool showZoomSlot = (mode == GraphicsDisplayMode::Image2D
+                               || mode == GraphicsDisplayMode::Range2D)
+        && activeViewActions.size() >= 2
+        && activeViewActions.at(0) != nullptr && activeViewActions.at(1) != nullptr;
+    int firstStandaloneIndex = 0;
+    if (showZoomSlot)
     {
-        if (action != nullptr)
+        m_toolbarZoomOutButton->setDefaultAction(activeViewActions.at(0));
+        m_toolbarZoomInButton->setDefaultAction(activeViewActions.at(1));
+        // The cluster reads as plain − % +: glyph text replaces the borrowed
+        // magnifier artwork, while tooltips still come from the actions.
+        m_toolbarZoomOutButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        m_toolbarZoomOutButton->setText(QStringLiteral("−"));
+        m_toolbarZoomInButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        m_toolbarZoomInButton->setText(QStringLiteral("+"));
+        m_toolBar->addAction(m_actionToolbarZoomLeftSpacer);
+        m_toolBar->addAction(m_actionToolbarZoom);
+        // The cluster-to-original gap is one toolbar spacing wider than the
+        // original-to-fit gap; this spacer adds that missing spacing step.
+        m_toolBar->addAction(m_actionToolbarZoomSpacer);
+        firstStandaloneIndex = 2;
+    }
+    for (int index = firstStandaloneIndex; index < activeViewActions.size(); ++index)
+    {
+        if (QAction* action = activeViewActions.at(index); action != nullptr)
         {
             m_toolBar->addAction(action);
         }
@@ -756,6 +780,21 @@ bool GraphicsEngineChrome::isSameViewMenuState(const ColorLayerModel model,
         && m_activeView.monoShift == activeView.monoShift;
 }
 
+void GraphicsEngineChrome::updateToolbarZoomWidth()
+{
+    if (m_toolbarZoomLabel == nullptr) return;
+    // Reserve three percentage digits (999%) so the neighbouring zoom actions
+    // stay still in normal use; rarer longer readouts widen the slot instead
+    // of leaving a permanently wide, empty readout.
+    const QMargins padding = m_toolbarZoomLabel->contentsMargins();
+    const int width = m_toolbarZoomLabel->fontMetrics().horizontalAdvance(QStringLiteral("999%"))
+        + padding.left() + padding.right();
+    if (m_toolbarZoomLabel->minimumWidth() != width)
+    {
+        m_toolbarZoomLabel->setMinimumWidth(width);
+    }
+}
+
 void GraphicsEngineChrome::updateStatusVisibility()
 {
     const int summaryWidth = statusWidgetWidth(m_statusSummaryLabel, m_statusSummaryText);
@@ -782,7 +821,6 @@ void GraphicsEngineChrome::updateStatusVisibility()
         }
     };
     appendSlot(m_statusFpsLabel, m_statusFpsText);
-    appendSlot(m_statusZoomLabel, m_statusZoomText);
     appendSlot(modeWidget, m_statusModeText);
     appendSlot(m_statusViewButton, m_statusViewText);
 
@@ -834,7 +872,6 @@ void GraphicsEngineChrome::updateStatusVisibility()
     apply(m_statusModeLabel);
     apply(m_statusModeButton);
     apply(m_statusFpsLabel);
-    apply(m_statusZoomLabel);
     apply(m_statusViewButton);
 }
 
@@ -893,7 +930,12 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
         m_statusSummaryLabel->setVisible(!summaryText.isEmpty());
     }
     updateText(m_statusViewButton, m_statusViewText, viewText);
-    updateText(m_statusZoomLabel, m_statusZoomText, zoomText);
+    if (m_toolbarZoomText != zoomText)
+    {
+        m_toolbarZoomText = zoomText;
+        m_toolbarZoomLabel->setText(zoomText);
+        m_actionToolbarZoom->setVisible(!zoomText.isEmpty());
+    }
     updateText(m_statusFpsLabel, m_statusFpsText, fpsText);
     if (m_statusPointerLabel->setReadout(pointerText) || layoutChanged) updateStatusVisibility();
 }
@@ -1014,6 +1056,11 @@ void GraphicsEngineChrome::buildActions()
     connect(m_actionModeSurface3D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::Surface3D); });
     connect(m_actionModePointCloud3D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::PointCloud3D); });
 
+    m_actionToolbarZoom = new QWidgetAction(this);
+    m_actionToolbarZoom->setVisible(false);
+    m_actionToolbarZoomSpacer = new QWidgetAction(this);
+    m_actionToolbarZoomLeftSpacer = new QWidgetAction(this);
+
     m_modeMenu->addAction(m_actionModeImage2D);
     m_modeMenu->addAction(m_actionModeRange2D);
     m_modeMenu->addAction(m_actionModeSurface3D);
@@ -1051,7 +1098,58 @@ void GraphicsEngineChrome::buildWidgets()
     saveLayout->addWidget(m_statusSaveText, 1);
     m_statusSaveBubble->hide();
     m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
-    m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
+    m_toolbarZoomLabel->setObjectName(QStringLiteral("EngineToolbarZoom"));
+    m_toolbarZoomLabel->setAlignment(Qt::AlignCenter);
+    m_toolbarZoomLabel->setFocusPolicy(Qt::NoFocus);
+    m_toolbarZoomLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    updateToolbarZoomWidth();
+
+    // One segmented host for zoom-out, the readout, and zoom-in. The buttons
+    // borrow the backend actions in rebuildToolBar, so state stays shared.
+    m_toolbarZoomCluster = new QWidget(m_toolBar->parentWidget());
+    m_toolbarZoomCluster->setObjectName(QStringLiteral("EngineToolbarZoomCluster"));
+    // Cap the group at its content height so the toolbar layout cannot
+    // stretch the rectangle to the full toolbar height.
+    m_toolbarZoomCluster->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    auto* clusterLayout = new QHBoxLayout(m_toolbarZoomCluster);
+    clusterLayout->setAlignment(Qt::AlignVCenter);
+    clusterLayout->setContentsMargins(2, 0, 2, 0);
+    clusterLayout->setSpacing(2);
+    m_toolbarZoomOutButton = new QToolButton(m_toolbarZoomCluster);
+    m_toolbarZoomOutButton->setObjectName(QStringLiteral("EngineToolbarZoomOut"));
+    m_toolbarZoomOutButton->setIconSize(QSize(18, 18));
+    m_toolbarZoomOutButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_toolbarZoomOutButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_toolbarZoomOutButton->setText(QStringLiteral("−"));
+    m_toolbarZoomInButton = new QToolButton(m_toolbarZoomCluster);
+    m_toolbarZoomInButton->setObjectName(QStringLiteral("EngineToolbarZoomIn"));
+    m_toolbarZoomInButton->setIconSize(QSize(18, 18));
+    m_toolbarZoomInButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_toolbarZoomInButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_toolbarZoomInButton->setText(QStringLiteral("+"));
+    clusterLayout->addWidget(m_toolbarZoomOutButton);
+    clusterLayout->addWidget(m_toolbarZoomLabel);
+    clusterLayout->addWidget(m_toolbarZoomInButton);
+    m_actionToolbarZoom->setDefaultWidget(m_toolbarZoomCluster);
+
+    // Spacer between the cluster and original size: its width plus the extra
+    // toolbar spacing step widens that gap past original-to-fit.
+    auto* zoomSpacer = new QWidget(m_toolBar->parentWidget());
+    zoomSpacer->setObjectName(QStringLiteral("EngineToolbarZoomSpacer"));
+    zoomSpacer->setFixedWidth(4);
+    zoomSpacer->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    zoomSpacer->setFocusPolicy(Qt::NoFocus);
+    zoomSpacer->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_actionToolbarZoomSpacer->setDefaultWidget(zoomSpacer);
+
+    // Matching spacer on the cluster's left, after the toolbar separator.
+    auto* zoomLeftSpacer = new QWidget(m_toolBar->parentWidget());
+    zoomLeftSpacer->setObjectName(QStringLiteral("EngineToolbarZoomLeftSpacer"));
+    zoomLeftSpacer->setFixedWidth(2);
+    zoomLeftSpacer->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    zoomLeftSpacer->setFocusPolicy(Qt::NoFocus);
+    zoomLeftSpacer->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_actionToolbarZoomLeftSpacer->setDefaultWidget(zoomLeftSpacer);
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
     m_statusModeButton->setObjectName(QStringLiteral("EngineStatusModeButton"));
     m_statusModeButton->setProperty("controlRole", "statusBubble");
@@ -1086,18 +1184,20 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->addWidget(m_statusSaveBubble);
     m_statusBar->addPermanentWidget(m_statusPointerLabel);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
-    m_statusBar->addPermanentWidget(m_statusZoomLabel);
 
     m_statusSummaryLabel->hide();
     for (QWidget* chip : {static_cast<QWidget*>(m_statusModeLabel), static_cast<QWidget*>(m_statusModeButton),
                          static_cast<QWidget*>(m_statusViewButton), static_cast<QWidget*>(m_statusPointerLabel),
-                         static_cast<QWidget*>(m_statusFpsLabel), static_cast<QWidget*>(m_statusZoomLabel)})
+                         static_cast<QWidget*>(m_statusFpsLabel)})
         chip->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusMetricsRefresh.setSingleShot(true);
     m_statusMetricsRefresh.setInterval(0);
-    connect(&m_statusMetricsRefresh, &QTimer::timeout, this, &GraphicsEngineChrome::updateStatusVisibility);
+    connect(&m_statusMetricsRefresh, &QTimer::timeout, this, [this] {
+        updateToolbarZoomWidth();
+        updateStatusVisibility();
+    });
     for (QWidget* chip : {m_statusSaveBubble, static_cast<QWidget*>(m_statusSummaryLabel),
-                         static_cast<QWidget*>(m_statusPointerLabel), static_cast<QWidget*>(m_statusZoomLabel),
+                         static_cast<QWidget*>(m_statusPointerLabel), static_cast<QWidget*>(m_toolbarZoomLabel),
                          static_cast<QWidget*>(m_statusFpsLabel), static_cast<QWidget*>(m_statusModeLabel),
                          static_cast<QWidget*>(m_statusModeButton), static_cast<QWidget*>(m_statusViewButton)})
         chip->installEventFilter(this);

@@ -3944,9 +3944,10 @@ void GraphicsViewer::rebuildToolBar()
     QList<QAction*> activeViewActions;
     if (m_displayMode == GraphicsDisplayMode::Image2D)
     {
+        // Zoom-out first: chrome slots the percentage readout between the pair.
         activeViewActions = {
-            m_imageBackend->actionZoomIn(),
             m_imageBackend->actionZoomOut(),
+            m_imageBackend->actionZoomIn(),
             m_imageBackend->actionOriginal(),
             m_imageBackend->actionFit()
         };
@@ -3954,8 +3955,8 @@ void GraphicsViewer::rebuildToolBar()
     else if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
         activeViewActions = {
-            m_imageBackend->actionZoomIn(),
             m_imageBackend->actionZoomOut(),
+            m_imageBackend->actionZoomIn(),
             m_imageBackend->actionOriginal(),
             m_imageBackend->actionFit()
         };
