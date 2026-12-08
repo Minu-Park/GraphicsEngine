@@ -1126,6 +1126,9 @@ private slots:
         QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{10.0, 30.0}));
         // The pinned range does not freeze the cached bounds.
         QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 50.0, 70.0}));
+        // Raw Height keeps the GPU vertex-shader path: no CPU mapped colors.
+        QVERIFY(mapper->MapScalars(1.0) == nullptr);
+        QVERIFY(mapper->GetColorMapColors() == nullptr);
 
         // Recentering and sphere points keep the mapped contract and bounds.
         options.scalarRangeMode = ScalarRangeMode::FrameAuto;
@@ -1135,18 +1138,28 @@ private slots:
         QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{50.0, 70.0}));
         QVERIFY(mapper->GetScalarVisibility());
         QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 50.0, 70.0}));
+        // Recentering switches the same scene to the CPU lookup table.
+        QVERIFY(mapper->MapScalars(1.0) != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
 
+        options.recenterCoordinates = false;
         options.renderPointsAsSpheres = true;
         path.setRenderOptions(options);
         QVERIFY(path.actor()->GetProperty()->GetRenderPointsAsSpheres());
         QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{50.0, 70.0}));
         QVERIFY(mapper->GetScalarVisibility());
         QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 50.0, 70.0}));
+        // Sphere points fall back to the CPU lookup table even without recentering.
+        QVERIFY(mapper->MapScalars(1.0) != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
 
         options.recenterCoordinates = false;
         options.renderPointsAsSpheres = false;
         path.setRenderOptions(options);
         QCOMPARE(mapper->GetVBOShiftScaleMethod(), static_cast<int>(vtkPolyDataMapper::DISABLE_SHIFT_SCALE));
+        // Raw Height returns to the GPU path with no CPU mapped colors.
+        QVERIFY(mapper->MapScalars(1.0) == nullptr);
+        QVERIFY(mapper->GetColorMapColors() == nullptr);
 
         // The chunked scan must find extrema at the start, middle and end of a
         // 2,050,000-point cloud (above the 2,000,000-point parallel threshold,
@@ -1195,11 +1208,17 @@ private slots:
         QCOMPARE(heightScalars->GetComponent(kPointCount - 1U, 0), 5.0);
         QVERIFY(std::isnan(heightScalars->GetComponent(kInvalidPoint, 0)));
         QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{-7.0, 12.0}));
+        // The large raw-Height cloud still uses the GPU path, not CPU mapping.
+        QVERIFY(mapper->MapScalars(1.0) == nullptr);
+        QVERIFY(mapper->GetColorMapColors() == nullptr);
 
         // The bounded scalar scan ignores NaN/Inf across its static chunks.
         options.scalarSource = ScalarFieldSource::Intensity;
         path.setRenderOptions(options);
         QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{-2.5, 9.5}));
+        // A non-Height scalar source maps on the CPU through the lookup table.
+        QVERIFY(mapper->MapScalars(1.0) != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
     }
 };
 

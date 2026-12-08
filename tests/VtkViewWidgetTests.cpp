@@ -19,6 +19,7 @@
 #include <vtkActor.h>
 #include <vtkActor2D.h>
 #include <vtkPolyData.h>
+#include <vtkPolyDataMapper.h>
 #include <vtkPointPicker.h>
 #include <vtkRenderWindowInteractor.h>
 
@@ -1543,11 +1544,34 @@ private slots:
             }
             return differing;
         };
+        const auto maxChannelDiff = [](const QImage& left, const QImage& right)
+        {
+            if (left.size() != right.size()) return -1;
+            int maximum = 0;
+            for (int y = 0; y < left.height(); ++y)
+            {
+                for (int x = 0; x < left.width(); ++x)
+                {
+                    const QColor leftColor = left.pixelColor(x, y);
+                    const QColor rightColor = right.pixelColor(x, y);
+                    maximum = std::max({maximum,
+                                        std::abs(leftColor.red() - rightColor.red()),
+                                        std::abs(leftColor.green() - rightColor.green()),
+                                        std::abs(leftColor.blue() - rightColor.blue())});
+                }
+            }
+            return maximum;
+        };
+
+        auto* mapper = vtkPolyDataMapper::SafeDownCast(widget.m_pointCloudPath.actor()->GetMapper());
+        QVERIFY(mapper != nullptr);
 
         // Frame 1: GPU Height color (recenterCoordinates off).
         const QImage gpuFrame = capture();
         QVERIFY(!gpuFrame.isNull());
         QVERIFY2(countColored(gpuFrame) > 0, "the GPU height render drew no points");
+        QVERIFY2(mapper->GetColorMapColors() == nullptr,
+                 "GPU Height render unexpectedly populated CPU mapped scalar colors");
 
         // The CPU lookup-table oracle renders the same scene with recentering on.
         PointCloudRenderOptions oracleOptions = widget.pointCloudRenderOptions();
@@ -1556,19 +1580,9 @@ private slots:
         const QImage cpuFrame = capture();
         QCOMPARE(cpuFrame.size(), gpuFrame.size());
         QVERIFY2(countColored(cpuFrame) > 0, "the CPU lookup-table oracle drew no points");
-        int maxChannelDifference = 0;
-        for (int y = 0; y < gpuFrame.height(); ++y)
-        {
-            for (int x = 0; x < gpuFrame.width(); ++x)
-            {
-                const QColor gpuColor = gpuFrame.pixelColor(x, y);
-                const QColor cpuColor = cpuFrame.pixelColor(x, y);
-                maxChannelDifference = std::max({maxChannelDifference,
-                                                 std::abs(gpuColor.red() - cpuColor.red()),
-                                                 std::abs(gpuColor.green() - cpuColor.green()),
-                                                 std::abs(gpuColor.blue() - cpuColor.blue())});
-            }
-        }
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "CPU LUT oracle did not populate mapped scalar colors");
+        const int maxChannelDifference = maxChannelDiff(gpuFrame, cpuFrame);
         QVERIFY2(maxChannelDifference <= 2,
                  qPrintable(QStringLiteral("GPU height ramp differs from the lookup table by %1")
                                 .arg(maxChannelDifference)));
@@ -1578,24 +1592,58 @@ private slots:
         widget.setPointCloudRenderOptions(options);
         widget.setPointCloud(makeGpuHeightCloud(10.0F));
         const QImage shiftedFrame = capture();
+        QVERIFY2(countColored(shiftedFrame) > 0, "the shifted cloud drew no points");
+        QVERIFY2(mapper->GetColorMapColors() == nullptr,
+                 "Frame 2 GPU Height render unexpectedly populated CPU mapped scalar colors");
         QVERIFY2(differingPixels(gpuFrame, shiftedFrame) > 0,
                  "the shifted cloud did not update the rendered pixels");
 
+        // Frame 2 CPU oracle: the same shifted cloud with recentering on proves
+        // the uHeightRange update against the lookup table, not just pixel change.
+        PointCloudRenderOptions shiftedOracleOptions = widget.pointCloudRenderOptions();
+        shiftedOracleOptions.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(shiftedOracleOptions);
+        const QImage shiftedCpuFrame = capture();
+        QCOMPARE(shiftedCpuFrame.size(), shiftedFrame.size());
+        QVERIFY2(countColored(shiftedCpuFrame) > 0, "the Frame 2 CPU lookup-table oracle drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "Frame 2 CPU LUT oracle did not populate mapped scalar colors");
+        const int shiftedMaxChannelDifference = maxChannelDiff(shiftedFrame, shiftedCpuFrame);
+        QVERIFY2(shiftedMaxChannelDifference <= 2,
+                 qPrintable(QStringLiteral("Frame 2 GPU height ramp differs from the lookup table by %1")
+                                .arg(shiftedMaxChannelDifference)));
+
         // Sphere points, lighting and an Original -> Rainbow round trip must not
-        // report a VTK shader or OpenGL error.
+        // report a VTK shader or OpenGL error while keeping the path contract.
+        options.recenterCoordinates = false;
         options.renderPointsAsSpheres = true;
         widget.setPointCloudRenderOptions(options);
-        QVERIFY(countColored(capture()) > 0);
+        {
+            const QImage sphereFrame = capture();
+            QVERIFY2(countColored(sphereFrame) > 0, "the sphere render drew no points");
+            QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                     "sphere points did not fall back to the CPU lookup table");
+        }
         options.renderPointsAsSpheres = false;
         options.lighting = true;
         widget.setPointCloudRenderOptions(options);
-        QVERIFY(countColored(capture()) > 0);
+        {
+            const QImage litFrame = capture();
+            QVERIFY2(countColored(litFrame) > 0, "the lit GPU height render drew no points");
+            QVERIFY2(mapper->GetColorMapColors() == nullptr,
+                     "lit GPU Height render unexpectedly populated CPU mapped scalar colors");
+        }
         options.colorMode = ColorMode::Original;
         widget.setPointCloudRenderOptions(options);
         QVERIFY(!capture().isNull());
         options.colorMode = ColorMode::Rainbow;
         widget.setPointCloudRenderOptions(options);
-        QVERIFY(countColored(capture()) > 0);
+        {
+            const QImage rainbowFrame = capture();
+            QVERIFY2(countColored(rainbowFrame) > 0, "the Rainbow round trip drew no points");
+            QVERIFY2(mapper->GetColorMapColors() == nullptr,
+                     "the Rainbow round trip unexpectedly populated CPU mapped scalar colors");
+        }
 
         QVERIFY2(errors->count == 0,
                  qPrintable(QStringLiteral("%1 VTK errors, first: %2")
