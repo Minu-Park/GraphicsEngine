@@ -442,8 +442,8 @@ void MultiSourceImageBackend::endSourceUpdate()
 
     // Phase A: collect every withdrawn page and the retained default reset without callbacks.
     QPointer<MultiSourceImageBackend> self(this);
+    // Allocates only when a page actually retires; an all-updated pass stays allocation-free.
     std::vector<RetiredPage> retired;
-    retired.reserve(static_cast<std::size_t>(m_sources.size()));
     withdrawUnupdatedSourcePages(retired);
     resetUnupdatedDefaultPage(retired);
 
