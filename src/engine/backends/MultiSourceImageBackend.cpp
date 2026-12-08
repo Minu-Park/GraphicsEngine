@@ -306,8 +306,7 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
 
         if (m_activeSourceId == id)
         {
-            const auto visibleSources = displayableSources();
-            m_activeSourceId = visibleSources.isEmpty() ? kDefaultSourceId : visibleSources.front()->id;
+            m_activeSourceId = layoutPages().front()->id;
             applyLatestPayload(*activeEntry());
             emit activeSourceChanged(activeSource());
         }
@@ -488,8 +487,7 @@ void MultiSourceImageBackend::resolveUpdatedActiveSource()
         }
         else
         {
-            const auto visibleSources = displayableSources();
-            desiredId = visibleSources.isEmpty() ? kDefaultSourceId : visibleSources.front()->id;
+            desiredId = layoutPages().front()->id;
         }
     }
 
