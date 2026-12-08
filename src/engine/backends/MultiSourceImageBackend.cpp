@@ -902,6 +902,7 @@ void MultiSourceImageBackend::resetSourcePayload(SourceEntry& entry)
 
 MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::activeEntry()
 {
+    // The retained default page is the presentation fallback when the active id has no entry.
     if (SourceEntry* entry = source(m_activeSourceId))
     {
         return entry;
@@ -954,6 +955,12 @@ QVector<const MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::di
     return result;
 }
 
+bool MultiSourceImageBackend::hasValidPayload(const SourceEntry& entry) const
+{
+    return (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
+        || (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid());
+}
+
 bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 {
     if (m_rangeSourcesVisible.has_value())
@@ -963,9 +970,18 @@ bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
         return entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid();
     }
 
-    return (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
-        || (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid())
-        || entry.backend->hasDisplayableImage();
+    return hasValidPayload(entry) || entry.backend->hasDisplayableImage();
+}
+
+QVector<MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::layoutPages()
+{
+    QVector<SourceEntry*> pages = displayableSources();
+    // The retained default page is the explicit layout fallback when no page is eligible.
+    if (pages.isEmpty())
+    {
+        pages.push_back(&m_sources.front());
+    }
+    return pages;
 }
 
 bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool force)
@@ -1291,11 +1307,7 @@ void MultiSourceImageBackend::syncSourceControlsVisibility()
         return;
     }
 
-    QVector<SourceEntry*> visibleSources = displayableSources();
-    if (visibleSources.isEmpty())
-    {
-        visibleSources.push_back(&m_sources.front());
-    }
+    QVector<SourceEntry*> visibleSources = layoutPages();
     const bool multipleSources = visibleSources.size() > 1;
     m_sourceControls->setVisible(
         multipleSources
@@ -1317,21 +1329,12 @@ void MultiSourceImageBackend::setSourceControlsSuppressed(const bool suppressed)
 
 void MultiSourceImageBackend::rebuildLayout()
 {
-    QVector<SourceEntry*> visibleSources = displayableSources();
-    if (visibleSources.isEmpty())
-    {
-        visibleSources.push_back(&m_sources.front());
-    }
-
-    if (!source(m_activeSourceId) || !isDisplayable(*activeEntry()))
-    {
-        m_activeSourceId = visibleSources.front()->id;
-        applyLatestPayload(*activeEntry());
-    }
+    QVector<SourceEntry*> pages = layoutPages();
+    repairActiveSelection(pages);
 
     QStringList visibleSourceIds;
-    visibleSourceIds.reserve(visibleSources.size());
-    for (const SourceEntry* entry : visibleSources)
+    visibleSourceIds.reserve(pages.size());
+    for (const SourceEntry* entry : pages)
     {
         visibleSourceIds.push_back(entry->id);
     }
@@ -1353,6 +1356,22 @@ void MultiSourceImageBackend::rebuildLayout()
     m_appliedLayout = m_sourceLayout;
     m_appliedSourceControlsAllowed = m_sourceControlsAllowed;
 
+    arrangeLayoutPages(pages);
+}
+
+void MultiSourceImageBackend::repairActiveSelection(const QVector<SourceEntry*>& pages)
+{
+    if (source(m_activeSourceId) != nullptr && isDisplayable(*activeEntry()))
+    {
+        return;
+    }
+    // The fallback page becomes active for presentation only; no selection notification is emitted.
+    m_activeSourceId = pages.front()->id;
+    applyLatestPayload(*activeEntry());
+}
+
+void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pages)
+{
     for (SourceEntry& entry : m_sources)
     {
         m_viewLayout->removeWidget(entry.page);
@@ -1360,8 +1379,8 @@ void MultiSourceImageBackend::rebuildLayout()
     }
 
     syncSourceControlsVisibility();
-    const bool multipleSources = visibleSources.size() > 1;
-    synchronizeSelectors(visibleSources);
+    const bool multipleSources = pages.size() > 1;
+    synchronizeSelectors(pages);
     if (m_hasMultipleSources != multipleSources)
     {
         m_hasMultipleSources = multipleSources;
@@ -1370,10 +1389,10 @@ void MultiSourceImageBackend::rebuildLayout()
 
     if (multipleSources && m_sourceLayout == GraphicsSourceLayout::Grid)
     {
-        const int columns = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(visibleSources.size()))));
-        for (int index = 0; index < visibleSources.size(); ++index)
+        const int columns = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(pages.size()))));
+        for (int index = 0; index < pages.size(); ++index)
         {
-            SourceEntry* entry = visibleSources[index];
+            SourceEntry* entry = pages[index];
             entry->titleLabel->show();
             m_viewLayout->addWidget(entry->page, index / columns, index % columns);
             entry->page->show();
@@ -1447,28 +1466,31 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
     }
     SourceEntry* previousEntry = activeEntry();
     m_activeSourceId = entry->id;
-    if (m_sourceLayout == GraphicsSourceLayout::Tabs
-        && previousEntry != entry
-        && ((previousEntry->latestNativeImage.has_value()
-             && previousEntry->latestNativeImage->isValid())
-            || (previousEntry->latestRangeFrame != nullptr
-                && previousEntry->latestRangeFrame->isValid())))
-    {
-        previousEntry->backend->clearData();
-    }
+    releaseOutgoingTabsPage(*previousEntry, *entry);
     if (applyLatestPayload(*entry)) entry->presentationDirty = false;
     rebuildLayout();
     synchronizeActiveActions();
     emit activeSourceChanged(activeSource());
 }
 
+void MultiSourceImageBackend::releaseOutgoingTabsPage(const SourceEntry& outgoing,
+                                                      const SourceEntry& incoming)
+{
+    // Render/backing release only: deferred completions and native-only retention are separate rules.
+    if (m_sourceLayout != GraphicsSourceLayout::Tabs
+        || &outgoing == &incoming
+        || !hasValidPayload(outgoing))
+    {
+        return;
+    }
+    outgoing.backend->clearData();
+}
+
 void MultiSourceImageBackend::notePendingPayloadDropped(
     const SourceEntry& entry,
     const graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept
 {
-    const bool hadValidPayload =
-        (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
-        || (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid());
+    const bool hadValidPayload = hasValidPayload(entry);
     if (m_paintCounters != nullptr
         && entry.sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex
         && entry.presentationDirty

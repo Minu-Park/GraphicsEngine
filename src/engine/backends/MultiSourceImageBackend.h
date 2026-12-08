@@ -223,13 +223,27 @@ private:
     void disposeSourcePage(qsizetype index);
     /** Drops one entry's retained payload, pixel text and dirty state; the page itself stays. */
     void resetSourcePayload(SourceEntry& entry);
+    /** True when the entry holds a valid native image or a valid range frame. */
+    [[nodiscard]] bool hasValidPayload(const SourceEntry& entry) const;
+    /** Active page entry; the retained default page is the fallback when the active id has no entry. */
     SourceEntry* activeEntry();
     const SourceEntry* activeEntry() const;
     ImageViewBackend* activeBackend();
     const ImageViewBackend* activeBackend() const;
     QVector<SourceEntry*> displayableSources();
     QVector<const SourceEntry*> displayableSources() const;
+    /**
+     * Layout-membership rule for one page: a valid payload matching the current display filter,
+     * or the backend's displayed conversion fallback. Single authority consumed by the layout,
+     * selection fallback, pageStates and sourceLayoutAvailable.
+     */
     [[nodiscard]] bool isDisplayable(const SourceEntry& entry) const;
+    /** Pages the attached layout shows: eligible pages, or the default page as the explicit fallback. */
+    QVector<SourceEntry*> layoutPages();
+    /** Repairs a missing or ineligible active page to the first layout page; never emits. */
+    void repairActiveSelection(const QVector<SourceEntry*>& pages);
+    /** Applies page geometry, controls and selectors for one layout page set. */
+    void arrangeLayoutPages(const QVector<SourceEntry*>& pages);
     /** Applies the entry's latest payload; returns false and keeps it dirty while presentation is off. */
     bool applyLatestPayload(SourceEntry& entry, bool force = false);
     [[nodiscard]] bool presentationActive() const noexcept { return m_presentationEnabled && !m_presentationSuspended; }
@@ -243,6 +257,8 @@ private:
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
     void synchronizeActiveActions();
     void activate(const QString& sourceId);
+    /** Releases the outgoing page's displayed data when a Tabs activation leaves it. */
+    void releaseOutgoingTabsPage(const SourceEntry& outgoing, const SourceEntry& incoming);
     void notePendingPayloadDropped(
         const SourceEntry& entry,
         graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept;
