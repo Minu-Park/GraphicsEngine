@@ -1183,10 +1183,25 @@ void ImageViewBackend::endPresentationMutation(const bool unwinding)
     {
         // The body did not settle. Return the taken batch ahead of any waiters registered
         // during the attempt so the next settled mutation drains them in registration order.
-        m_presentationCompletions.insert(
-            m_presentationCompletions.begin(),
-            std::make_move_iterator(m_deferredPresentationCompletions.begin()),
-            std::make_move_iterator(m_deferredPresentationCompletions.end()));
+        // This runs while unwinding, so it must not throw: an empty destination swaps
+        // without allocating, and an allocator failure drops the batch instead of
+        // terminating. Partially restored waiters keep their relative order.
+        if (m_presentationCompletions.empty())
+        {
+            m_deferredPresentationCompletions.swap(m_presentationCompletions);
+            return;
+        }
+        try
+        {
+            m_presentationCompletions.insert(
+                m_presentationCompletions.begin(),
+                std::make_move_iterator(m_deferredPresentationCompletions.begin()),
+                std::make_move_iterator(m_deferredPresentationCompletions.end()));
+        }
+        catch (...)
+        {
+            // Drop what could not be moved; unwinding favours termination avoidance.
+        }
         m_deferredPresentationCompletions.clear();
         return;
     }
@@ -1216,11 +1231,22 @@ void ImageViewBackend::endPresentationMutation(const bool unwinding)
         {
             // Keep this batch's remaining waiters ahead of later registrations, then let
             // the exception reach the mutating caller. A waiter that destroyed the backend
-            // leaves nothing to restore.
-            if (self) m_presentationCompletions.insert(
-                m_presentationCompletions.begin(),
-                std::make_move_iterator(completion + 1),
-                std::make_move_iterator(completions.end()));
+            // leaves nothing to restore, and a failed restore must not replace the original
+            // exception.
+            if (self)
+            {
+                try
+                {
+                    m_presentationCompletions.insert(
+                        m_presentationCompletions.begin(),
+                        std::make_move_iterator(completion + 1),
+                        std::make_move_iterator(completions.end()));
+                }
+                catch (...)
+                {
+                    // Drop what could not be moved; the caller still sees the waiter failure.
+                }
+            }
             throw;
         }
     }
