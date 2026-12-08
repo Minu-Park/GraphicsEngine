@@ -3297,6 +3297,12 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
     edited.histogramBinMode = HistogramBinMode::FixedCount;
     edited.bins = 16;
     engine.handleHistogramBinSettingsRequested(plot, {}, edited);
+    // This pairing also tests the adaptive GUI slack, which needs a measured slow
+    // frame. Measure the bounded hold only after observing the frame's admission.
+    QElapsedTimer observedWork;
+    observedWork.start();
+    QTRY_VERIFY(observedWork.elapsed() >= 120);
+    QVERIFY(engine.m_livePresentationWork);
     pairingGate.release();
     QTRY_VERIFY(pairObserved);
     QTRY_VERIFY(done.load());
