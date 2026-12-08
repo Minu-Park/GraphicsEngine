@@ -54,11 +54,12 @@ public:
     void clearMessage();
 
     /**
-     * @brief Fixed inset from the parent's right and bottom edges.
-     * @details Clears the image view's overlay scrollbars (visible bar roughly
-     *          5-15px from the edge) with a comfortable gap on both axes.
+     * @brief Fixed inset from the viewport's right and bottom edges.
+     * @details The same offset on both axes: the image overlay scrollbar's
+     *          4px inset plus its 12px thickness leaves the visible bar, then
+     *          a 12px gap keeps the bubble clear of it.
      */
-    static constexpr int kInsetPx = 24;
+    static constexpr int kInsetPx = 28;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
