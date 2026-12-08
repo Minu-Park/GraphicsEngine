@@ -2915,6 +2915,7 @@ private slots:
     void removalCompletionReentrancy();
     void defaultReinstallDuringRetirementSurvivesSettlement_data();
     void defaultReinstallDuringRetirementSurvivesSettlement();
+    void defaultBackendWaiterReinstallSurvivesRetirement();
     void staleQueuedActivationDoesNotSelectReplacement();
     void staleQueuedConversionIdleDoesNotScheduleReplacement();
     void switchingBackendCancelsTarget();
@@ -8991,6 +8992,50 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
     QTest::qWait(20);
     QCOMPARE(reentrantCalls, 1);
     QCOMPARE(observerCalls, 1);
+}
+
+void GraphicsEngineFrameRoutingTests::defaultBackendWaiterReinstallSurvivesRetirement()
+{
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    backend.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    GraphicsDisplayOptions options;
+    options.limitToMonitorRefresh = false;
+    backend.setDisplayOptions(options);
+    backend.setRangeFrame(makeRangeGrid(2000, 1500, 90.0F), RangeFrameChannel::Range);
+    QPointer<ImageViewBackend> defaultBackend =
+        sourceBackendFor(backend, QStringLiteral("__default__"));
+    QVERIFY(defaultBackend);
+    QVERIFY(defaultBackend->conversionBusy());
+
+    // A backend-level waiter on the retained default page itself. The retained clear owns the
+    // only drain, so the callback must observe the reset and its reinstall must outlive it.
+    const GraphicsFrame reinstallFrame = singleImageFrame("reinstall", solidTestImage(8, 8, 200));
+    int reentrantCalls = 0;
+    bool sawSettledBackend = false;
+    defaultBackend->whenPresented([&]
+    {
+        ++reentrantCalls;
+        sawSettledBackend = !defaultBackend->hasDisplayableImage()
+            && !defaultBackend->analysisSourceNativeImage().has_value();
+        backend.setImage(reinstallFrame.firstImage()->payload);
+    });
+
+    backend.clearData();
+
+    QCOMPARE(reentrantCalls, 1);
+    QVERIFY2(sawSettledBackend,
+             "the retained default clear ran its waiter before the backend reset finished");
+    QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) != nullptr);
+    // The reinstall survives the remainder of the retained clear and presents normally.
+    QTRY_VERIFY2(defaultBackend->hasDisplayableImage(),
+                 "the retained clear wiped the payload reinstalled by its own waiter");
+    QVERIFY(defaultBackend->analysisSourceNativeImage().has_value());
+    QCOMPARE(defaultBackend->analysisSourceNativeImage()->width, 8);
+
+    QTest::qWait(20);
+    QCOMPARE(reentrantCalls, 1);
 }
 
 void GraphicsEngineFrameRoutingTests::staleQueuedActivationDoesNotSelectReplacement()

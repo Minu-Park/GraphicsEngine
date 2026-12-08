@@ -1901,6 +1901,104 @@ private slots:
         QTRY_VERIFY(weak.expired());
     }
 
+    void clearDataRunsWaitersAfterResetSoReinstallSurvives()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(
+            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+        QVERIFY(backend.conversionBusy());
+
+        bool sawClearedBackend = false;
+        int completions = 0;
+        const GraphicsImage reinstall =
+            makeSolidRgba32(64, 48, 200, 40, 50, GraphicsImagePixelFormat::RGBX32);
+        backend.whenPresented([&]
+        {
+            ++completions;
+            // A waiter that runs because of a mutation must observe the mutation's result.
+            sawClearedBackend = !backend.hasDisplayableImage()
+                && !backend.analysisSourceNativeImage().has_value()
+                && !backend.analysisRangeChannel().has_value();
+            backend.setImage(reinstall);
+        });
+
+        backend.clearData();
+
+        QCOMPARE(completions, 1);
+        QVERIFY2(sawClearedBackend, "clearData ran its waiter before the reset finished");
+        QVERIFY(backend.analysisSourceNativeImage().has_value());
+        QCOMPARE(backend.analysisSourceNativeImage()->width, 64);
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 50));
+        QTest::qWait(20);
+        QCOMPARE(completions, 1);
+    }
+
+    void setImageRunsWaitersAfterReplacementSoNewestPayloadWins()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(
+            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+        QVERIFY(backend.conversionBusy());
+
+        int completions = 0;
+        const GraphicsImage older =
+            makeSolidRgba32(800, 600, 80, 90, 100, GraphicsImagePixelFormat::RGBX32);
+        const GraphicsImage newest =
+            makeSolidRgba32(64, 48, 200, 40, 50, GraphicsImagePixelFormat::RGBX32);
+        backend.whenPresented([&]
+        {
+            ++completions;
+            backend.setImage(newest);
+        });
+
+        backend.setImage(older);
+
+        QCOMPARE(completions, 1);
+        QVERIFY(backend.analysisSourceNativeImage().has_value());
+        QCOMPARE(backend.analysisSourceNativeImage()->width, 64);
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 50));
+        QTest::qWait(20);
+        QCOMPARE(completions, 1);
+    }
+
+    void setRangeFrameRunsWaitersAfterReplacementSoNewestPayloadWins()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        RangeFrame initial;
+        initial.width = 800;
+        initial.height = 600;
+        initial.zValues = makeSpan<float>(std::vector<float>(800U * 600U, 10.0F));
+        backend.setRangeFrame(initial, RangeFrameChannel::Range);
+        QVERIFY(backend.conversionBusy());
+
+        int completions = 0;
+        const GraphicsImage newest =
+            makeSolidRgba32(64, 48, 200, 40, 50, GraphicsImagePixelFormat::RGBX32);
+        backend.whenPresented([&]
+        {
+            ++completions;
+            backend.setImage(newest);
+        });
+
+        RangeFrame replacement;
+        replacement.width = 640;
+        replacement.height = 480;
+        replacement.zValues = makeSpan<float>(std::vector<float>(640U * 480U, 20.0F));
+        backend.setRangeFrame(replacement, RangeFrameChannel::Intensity);
+
+        QCOMPARE(completions, 1);
+        QVERIFY(backend.analysisSourceNativeImage().has_value());
+        QCOMPARE(backend.analysisSourceNativeImage()->width, 64);
+        QVERIFY(!backend.analysisRangeChannel().has_value());
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 50));
+    }
+
     void rangeFrameOwnershipOutlivesCallerReference()
     {
         ImageViewBackend backend;
