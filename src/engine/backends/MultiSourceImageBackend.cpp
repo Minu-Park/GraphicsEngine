@@ -986,6 +986,21 @@ void MultiSourceImageBackend::settleRetiredPages(std::vector<RetiredPage>& retir
 
     QPointer<MultiSourceImageBackend> self(this);
 
+    // Phase B1a: the retained default backend settles before any other phase B callback can run.
+    // Hiding a detached page or clearing another backend drains waiters synchronously, and those
+    // callbacks may reinstall a payload on the retained default page. Clearing the default first
+    // means such a reinstall lands after the clear and survives untouched, then follows the normal
+    // scheduled presentation path. The only remaining window is reentrancy from inside
+    // `ImageViewBackend::clearData()`'s own waiter drain: that callback runs before clearData
+    // finishes resetting the backend and is pre-existing behavior owned by ImageViewBackend, the
+    // same as every other clear call.
+    for (RetiredPage& page : retired)
+    {
+        if (!self) return;
+        if (!page.retainedDefault || !page.backend) continue;
+        page.backend->clearData();
+    }
+
     // Phase B0: the detached page stops painting before its backend waiters settle. Hiding may
     // synchronously complete the widget's own paint waiters, which is allowed from this phase on.
     for (RetiredPage& page : retired)
@@ -994,22 +1009,12 @@ void MultiSourceImageBackend::settleRetiredPages(std::vector<RetiredPage>& retir
         if (page.page) page.page->hide();
     }
 
-    // Phase B1: backend-level waiters settle with the backend's existing clear semantics. A
-    // reentrant callback earlier in phase B may have reinstalled the retained default payload
-    // after its phase A reset. The clear still settles the old work exactly once, then the
-    // current payload is presented again so the entry and a presented backend stay consistent.
+    // Phase B1b: every other retired backend settles with the backend's existing clear semantics.
     for (RetiredPage& page : retired)
     {
         if (!self) return;
-        if (!page.backend) continue;
+        if (!page.backend || page.retainedDefault) continue;
         page.backend->clearData();
-        if (!self) return;
-        if (!page.retainedDefault) continue;
-        SourceEntry& defaultEntry = m_sources.front();
-        if (hasValidPayload(defaultEntry) && presentsPage(defaultEntry.id))
-        {
-            if (applyLatestPayload(defaultEntry)) defaultEntry.presentationDirty = false;
-        }
     }
 
     // Phase B2: completions deferred by this backend after the paths above are settled.

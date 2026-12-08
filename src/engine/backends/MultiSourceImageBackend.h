@@ -216,10 +216,10 @@ private:
     /**
      * @brief One page whose pending work is being settled.
      *
-     * A removed page is detached in phase A, hidden at the start of phase B, then deleted after
-     * its backend and waiters settle. The hide must wait for phase B because `hideEvent` completes
-     * view paint waiters synchronously. The retained default page keeps its identity and widget:
-     * `page` stays null and `retainedDefault` is set; phase A only resets its payload.
+     * A removed page is detached in phase A, hidden after the retained default clear, then deleted
+     * after its backend and waiters settle. The hide cannot run in phase A because `hideEvent`
+     * completes view paint waiters synchronously. The retained default page keeps its identity and
+     * widget: `page` stays null and `retainedDefault` marks the backend clear that must run first.
      */
     struct RetiredPage
     {
@@ -245,21 +245,24 @@ private:
     /**
      * Phase A for a removed page: cancels its target observations, records the pending payload
      * as cancelled, moves its deferred completions, and detaches the page from the source vector
-     * and layout. No callback runs here; phase B hides it first so its view waiters settle before
-     * the backend clear.
+     * and layout. No completion callback runs here; phase B clears the retained default backend
+     * before hiding the page, so its view waiters settle after that clear.
      */
     RetiredPage retireSourcePage(qsizetype index);
     /**
      * Phase A for the retained default page: records the pending payload as cancelled and moves
      * its deferred completions. Identity, position and slot index stay; the payload is reset.
-     * A later reinstall before phase B settlement is re-presented after the backend clear.
+     * Its backend clear runs before every other phase B callback, so a reinstall that happens
+     * after it survives and is presented by the normal scheduled path.
      */
     RetiredPage retireDefaultSourcePage();
     /**
-     * Phase B: hides detached pages, clears every retired backend (draining backend waiters),
-     * re-presents a payload reinstalled on the retained default after its phase A reset, drains
-     * the moved completions, then deletes the detached pages. Reentrant callbacks may destroy
-     * anything collected here, so each object is guarded by a QPointer and `this` is re-checked.
+     * Phase B: clears the retained default backend first, hides detached pages, clears the other
+     * retired backends (draining backend waiters), drains the moved completions, then deletes the
+     * detached pages. Reentrant callbacks may destroy anything collected here, so each object is
+     * guarded by a QPointer and `this` is re-checked. A reinstall triggered by
+     * `ImageViewBackend::clearData()`'s own waiter drain is the documented remaining window,
+     * pre-existing and owned by ImageViewBackend.
      */
     void settleRetiredPages(std::vector<RetiredPage>& retired);
     /** Drops one entry's retained payload, pixel text and dirty state; the page itself stays. */

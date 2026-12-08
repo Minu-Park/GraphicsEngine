@@ -8882,11 +8882,16 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
 
 void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSettlement()
 {
+    using State = graphics::SourceContributionTracker::TargetState;
     QFETCH(QString, path);
+    const bool removingDefault = path == QStringLiteral("removeDefault");
     MultiSourceImageBackend backend;
     backend.resize(320, 240);
-    backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
-                        {QStringLiteral("b"), QStringLiteral("B")}});
+    if (!removingDefault)
+    {
+        backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
+                            {QStringLiteral("b"), QStringLiteral("B")}});
+    }
     backend.setSourceLayout(GraphicsSourceLayout::Grid);
     backend.show();
     QVERIFY(QTest::qWaitForWindowExposed(&backend));
@@ -8894,35 +8899,55 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
     backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range);
-    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
-                          QStringLiteral("a"), QStringLiteral("A"));
-    backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
-                          QStringLiteral("b"), QStringLiteral("B"));
-    backend.setActiveSource(QStringLiteral("a"));
+    if (!removingDefault)
+    {
+        backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+                              QStringLiteral("a"), QStringLiteral("A"));
+        backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+                              QStringLiteral("b"), QStringLiteral("B"));
+        backend.setActiveSource(QStringLiteral("a"));
+    }
 
     QPointer<ImageViewBackend> defaultBackend =
         sourceBackendFor(backend, QStringLiteral("__default__"));
     QPointer<ImageViewBackend> bBackend = sourceBackendFor(backend, QStringLiteral("b"));
     QVERIFY(defaultBackend);
-    QVERIFY(bBackend);
     QTRY_VERIFY(defaultBackend->hasDisplayableImage());
-    QTRY_VERIFY(bBackend->hasDisplayableImage());
-    QTRY_VERIFY(!bBackend->conversionBusy());
+    if (!removingDefault)
+    {
+        QVERIFY(bBackend);
+        QTRY_VERIFY(bBackend->hasDisplayableImage());
+        QTRY_VERIFY(!bBackend->conversionBusy());
+    }
 
     const GraphicsFrame reinstallFrame = singleImageFrame("reinstall", solidTestImage(8, 8, 200));
     int reentrantCalls = 0;
+    std::uint64_t reinstallSerial = 0;
+    int observerCalls = 0;
+    std::optional<State> observerResult;
     const auto reinstall = [&]
     {
         ++reentrantCalls;
         backend.setImage(reinstallFrame.firstImage()->payload);
+        if (!defaultBackend) return;
+        reinstallSerial = defaultBackend->targetSerial();
+        backend.observeTarget(QString(), reinstallSerial, [&](State state)
+        {
+            ++observerCalls;
+            observerResult = state;
+        });
     };
 
-    if (path == QStringLiteral("removeDefault"))
+    if (removingDefault)
     {
-        // Keep the default conversion in flight so the page waiter settles with its clear.
+        // Queue an MSIB completion for the retained default page and run a presentation pass so
+        // it moves into the entry's deferred queue. Retirement drains that queue in phase B2,
+        // after the retained default clear, so the reinstall uses the scheduled path.
         backend.setRangeFrame(makeRangeGrid(2000, 1500, 90.0F), RangeFrameChannel::Range);
         QVERIFY(defaultBackend->conversionBusy());
-        defaultBackend->whenPresented(reinstall);
+        backend.whenPresented(reinstall);
+        backend.setRangeFrame(makeRangeGrid(2000, 1500, 91.0F), RangeFrameChannel::Range);
+        QVERIFY(defaultBackend->conversionBusy());
     }
     else
     {
@@ -8949,10 +8974,14 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
 
     QCOMPARE(reentrantCalls, 1);
     QVERIFY(defaultBackend);
-    // The reinstall lands after phase A reset and must not be wiped by the default clear.
-    QVERIFY2(defaultBackend->hasDisplayableImage(),
-             "the reinstalled default payload was cleared during settlement");
+    // The reinstall lands after the retained default clear and must not be wiped afterwards.
+    QTRY_VERIFY2(defaultBackend->hasDisplayableImage(),
+                 "the reinstalled default payload was cleared during settlement");
     QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) != nullptr);
+    QVERIFY(reinstallSerial != 0U);
+    QTRY_VERIFY(observerResult.has_value());
+    QCOMPARE(*observerResult, State::Painted2D);
+    QCOMPARE(observerCalls, 1);
 
     // The retained payload is still presentable after settlement.
     backend.setActiveSource(QString());
@@ -8961,6 +8990,7 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
 
     QTest::qWait(20);
     QCOMPARE(reentrantCalls, 1);
+    QCOMPARE(observerCalls, 1);
 }
 
 void GraphicsEngineFrameRoutingTests::staleQueuedActivationDoesNotSelectReplacement()
