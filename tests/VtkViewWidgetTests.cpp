@@ -122,6 +122,26 @@ PointCloudData makeGpuHeightCloud(const float zBase)
     return cloud;
 }
 
+PointCloudData makeConstantZCloud(const float zValue, const float xySpan)
+{
+    constexpr int kColumns = 48;
+    constexpr int kRows = 36;
+    std::vector<float> xyz;
+    xyz.reserve(std::size_t(kColumns) * std::size_t(kRows) * 3U);
+    for (int row = 0; row < kRows; ++row)
+    {
+        for (int column = 0; column < kColumns; ++column)
+        {
+            xyz.push_back(xySpan * (-0.5F + static_cast<float>(column) / static_cast<float>(kColumns - 1)));
+            xyz.push_back(xySpan * (-0.5F + static_cast<float>(row) / static_cast<float>(kRows - 1)));
+            xyz.push_back(zValue);
+        }
+    }
+    PointCloudData cloud;
+    cloud.xyz = makeSpan<float>(std::move(xyz));
+    return cloud;
+}
+
 /**
  * Organized wave whose Z moves by several grid steps per frame. A nearest
  * search seeded with the previous marker would slide along the wave.
@@ -1644,6 +1664,132 @@ private slots:
             QVERIFY2(mapper->GetColorMapColors() == nullptr,
                      "the Rainbow round trip unexpectedly populated CPU mapped scalar colors");
         }
+
+        const auto hasPixel = [&background](const QImage& image, const auto& predicate)
+        {
+            for (int y = 0; y < image.height(); ++y)
+            {
+                for (int x = 0; x < image.width(); ++x)
+                {
+                    const QColor color = image.pixelColor(x, y);
+                    if (color != background && predicate(color)) return true;
+                }
+            }
+            return false;
+        };
+
+        // Case A: a valid but float-unrepresentable Fixed range must render through the
+        // CPU lookup table. Z is the range midpoint, so the points must be bin 128 green
+        // rather than the collapsed bin 0 blue a float32 uniform would produce.
+        options = PointCloudRenderOptions{};
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.pointSize = 6.0;
+        options.recenterCoordinates = false;
+        options.renderPointsAsSpheres = false;
+        options.lighting = false;
+        options.rainbowRanges.height = RainbowRange{999.99998, 1000.00002};
+        widget.setPointCloudRenderOptions(options);
+        widget.setPointCloud(makeConstantZCloud(1000.0F, 1.0F));
+        widget.resetCamera();
+        const QImage fixedFrame = capture();
+        QVERIFY2(countColored(fixedFrame) > 0, "the close Fixed range drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the close Fixed range did not fall back to the CPU lookup table");
+        QVERIFY2(hasPixel(fixedFrame, [](const QColor& color)
+                 {
+                     return color.green() > 200 && color.red() < 50 && color.blue() < 50;
+                 }),
+                 "the close Fixed range collapsed the midpoint away from bin 128 green");
+
+        PointCloudRenderOptions fixedCpuOptions = widget.pointCloudRenderOptions();
+        fixedCpuOptions.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(fixedCpuOptions);
+        const QImage fixedCpuFrame = capture();
+        QVERIFY2(countColored(fixedCpuFrame) > 0, "the close Fixed CPU oracle drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the close Fixed CPU oracle did not populate mapped scalar colors");
+        const int fixedMaxChannelDifference = maxChannelDiff(fixedFrame, fixedCpuFrame);
+        QVERIFY2(fixedMaxChannelDifference <= 2,
+                 qPrintable(QStringLiteral("close Fixed range differs from the CPU oracle by %1")
+                                .arg(fixedMaxChannelDifference)));
+
+        // Case B: a pinned FirstFrame at a 2^24-scale offset cannot survive float32
+        // uniforms. Upload the first frame before pinning so the previous cloud's range
+        // does not seed the FirstFrame pin.
+        options.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        options.recenterCoordinates = false;
+        widget.setPointCloudRenderOptions(options);
+        widget.setPointCloud(makeConstantZCloud(20000000.0F, 200000.0F));
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        widget.setPointCloudRenderOptions(options);
+        widget.resetCamera();
+        const QImage pinnedFrame1 = capture();
+        QVERIFY2(countColored(pinnedFrame1) > 0, "the pinned FirstFrame cloud drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the pinned FirstFrame did not fall back to the CPU lookup table");
+        QVERIFY2(hasPixel(pinnedFrame1, [](const QColor& color)
+                 {
+                     return color.blue() > 200 && color.red() < 50;
+                 }),
+                 "the pinned FirstFrame minimum did not render bin 0 blue");
+
+        PointCloudRenderOptions pinnedCpuOptions = widget.pointCloudRenderOptions();
+        pinnedCpuOptions.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(pinnedCpuOptions);
+        const QImage pinnedCpuFrame1 = capture();
+        QVERIFY2(countColored(pinnedCpuFrame1) > 0, "the pinned FirstFrame CPU oracle drew no points");
+        QVERIFY2(maxChannelDiff(pinnedFrame1, pinnedCpuFrame1) <= 2,
+                 "the pinned FirstFrame differs from the CPU oracle");
+
+        options.recenterCoordinates = false;
+        widget.setPointCloudRenderOptions(options);
+        widget.setPointCloud(makeConstantZCloud(20000002.0F, 200000.0F));
+        const QImage pinnedFrame2 = capture();
+        QVERIFY2(countColored(pinnedFrame2) > 0, "the pinned Frame 2 cloud drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the pinned Frame 2 did not fall back to the CPU lookup table");
+        QVERIFY2(differingPixels(pinnedFrame1, pinnedFrame2) > 0,
+                 "the pinned Frame 2 did not update the rendered pixels");
+        QVERIFY2(hasPixel(pinnedFrame2, [](const QColor& color)
+                 {
+                     return color.red() > 200 && color.blue() < 50;
+                 }),
+                 "the pinned Frame 2 maximum did not render bin 255 red");
+
+        PointCloudRenderOptions pinnedCpuOptions2 = widget.pointCloudRenderOptions();
+        pinnedCpuOptions2.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(pinnedCpuOptions2);
+        const QImage pinnedCpuFrame2 = capture();
+        QVERIFY2(countColored(pinnedCpuFrame2) > 0, "the pinned Frame 2 CPU oracle drew no points");
+        const int pinnedFrame2Difference = maxChannelDiff(pinnedFrame2, pinnedCpuFrame2);
+        QVERIFY2(pinnedFrame2Difference <= 2,
+                 qPrintable(QStringLiteral("pinned Frame 2 differs from the CPU oracle by %1")
+                                .arg(pinnedFrame2Difference)));
+
+        // Case C: a representable FrameAuto cloud must return to the GPU Height path.
+        options.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        options.recenterCoordinates = false;
+        widget.setPointCloudRenderOptions(options);
+        widget.setPointCloud(makeGpuHeightCloud(0.0F));
+        widget.resetCamera();
+        const QImage recoveredFrame = capture();
+        QVERIFY2(countColored(recoveredFrame) > 0, "the recovered GPU Height render drew no points");
+        QVERIFY2(mapper->GetColorMapColors() == nullptr,
+                 "the recovered GPU Height render unexpectedly kept CPU mapped scalar colors");
+
+        PointCloudRenderOptions recoveredCpuOptions = widget.pointCloudRenderOptions();
+        recoveredCpuOptions.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(recoveredCpuOptions);
+        const QImage recoveredCpuFrame = capture();
+        QVERIFY2(countColored(recoveredCpuFrame) > 0, "the recovered CPU oracle drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the recovered CPU oracle did not populate mapped scalar colors");
+        const int recoveredMaxChannelDifference = maxChannelDiff(recoveredFrame, recoveredCpuFrame);
+        QVERIFY2(recoveredMaxChannelDifference <= 2,
+                 qPrintable(QStringLiteral("recovered GPU height ramp differs from the CPU oracle by %1")
+                                .arg(recoveredMaxChannelDifference)));
 
         QVERIFY2(errors->count == 0,
                  qPrintable(QStringLiteral("%1 VTK errors, first: %2")

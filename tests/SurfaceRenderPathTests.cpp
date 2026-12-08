@@ -25,6 +25,7 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
 #include <vtkSmartPointer.h>
+#include <vtkUnsignedCharArray.h>
 
 #include <array>
 #include <cstdlib>
@@ -1219,6 +1220,89 @@ private slots:
         // A non-Height scalar source maps on the CPU through the lookup table.
         QVERIFY(mapper->MapScalars(1.0) != nullptr);
         QVERIFY(mapper->GetColorMapColors() != nullptr);
+
+        // A valid but float-unrepresentable Fixed range must stay on the CPU lookup
+        // table instead of collapsing the GPU ramp to a single bin.
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.recenterCoordinates = false;
+        options.renderPointsAsSpheres = false;
+        options.rainbowRanges.height = RainbowRange{999.99998, 1000.00002};
+        path.setRenderOptions(options);
+        PointCloudData closeRangeCloud;
+        closeRangeCloud.xyz = makeSpan<float>({0.0F, 0.0F, 1000.0F,
+                                               1.0F, 0.0F, 1000.0F,
+                                               0.0F, 1.0F, 1000.0F});
+        path.setPointCloud(closeRangeCloud);
+        vtkUnsignedCharArray* fixedColors = mapper->MapScalars(1.0);
+        QVERIFY(fixedColors != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
+        // Z is the range midpoint: bin 128 green, not the collapsed bin 0 blue.
+        const unsigned char* rgba = table->MapValue(1000.0);
+        QCOMPARE(fixedColors->GetComponent(0, 0), double(rgba[0]));
+        QCOMPARE(fixedColors->GetComponent(0, 1), double(rgba[1]));
+        QCOMPARE(fixedColors->GetComponent(0, 2), double(rgba[2]));
+        QVERIFY(fixedColors->GetComponent(0, 1) > 200.0 && fixedColors->GetComponent(0, 2) < 50.0);
+
+        // A Fixed range narrower than the float rounding error also loses bins on the GPU.
+        options.rainbowRanges.height = RainbowRange{1000.0, 1000.001};
+        path.setRenderOptions(options);
+        PointCloudData narrowCloud;
+        narrowCloud.xyz = makeSpan<float>({0.0F, 0.0F, 1000.0005F,
+                                           1.0F, 0.0F, 1000.0005F,
+                                           0.0F, 1.0F, 1000.0005F});
+        path.setPointCloud(narrowCloud);
+        QVERIFY(mapper->MapScalars(1.0) != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
+
+        // A representable Fixed range returns to the GPU vertex-shader path.
+        options.rainbowRanges.height = RainbowRange{995.0, 1005.0};
+        path.setRenderOptions(options);
+        QVERIFY(mapper->MapScalars(1.0) == nullptr);
+        QVERIFY(mapper->GetColorMapColors() == nullptr);
+
+        // Pinned FirstFrame at a 2^24-scale offset: float uniforms would shift by
+        // multiple bins, so both frames must stay on the CPU lookup table.
+        path.clear();
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        path.setRenderOptions(options);
+        PointCloudData highOffsetFrame1;
+        highOffsetFrame1.xyz = makeSpan<float>({0.0F, 0.0F, 20000000.0F,
+                                                100000.0F, 0.0F, 20000000.0F,
+                                                0.0F, 100000.0F, 20000000.0F});
+        path.setPointCloud(highOffsetFrame1);
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{20000000.0, 20000001.0}));
+        vtkUnsignedCharArray* pinnedFrame1Colors = mapper->MapScalars(1.0);
+        QVERIFY(pinnedFrame1Colors != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
+        // Frame 1 sits at the pinned minimum: bin 0 blue.
+        QCOMPARE(pinnedFrame1Colors->GetComponent(0, 0), 0.0);
+        QCOMPARE(pinnedFrame1Colors->GetComponent(0, 1), 0.0);
+        QCOMPARE(pinnedFrame1Colors->GetComponent(0, 2), 255.0);
+
+        PointCloudData highOffsetFrame2;
+        highOffsetFrame2.xyz = makeSpan<float>({0.0F, 0.0F, 20000002.0F,
+                                                100000.0F, 0.0F, 20000002.0F,
+                                                0.0F, 100000.0F, 20000002.0F});
+        path.setPointCloud(highOffsetFrame2);
+        // FirstFrame keeps the pin across same-size uploads.
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{20000000.0, 20000001.0}));
+        vtkUnsignedCharArray* pinnedFrame2Colors = mapper->MapScalars(1.0);
+        QVERIFY(pinnedFrame2Colors != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
+        // Frame 2 clamps above the pinned maximum: bin 255 red, proving the CPU colors
+        // were refreshed rather than reusing stale Frame 1 blue.
+        QCOMPARE(pinnedFrame2Colors->GetComponent(0, 0), 255.0);
+        QCOMPARE(pinnedFrame2Colors->GetComponent(0, 1), 0.0);
+        QCOMPARE(pinnedFrame2Colors->GetComponent(0, 2), 0.0);
+
+        // Returning to FrameAuto on a representable cloud reactivates the GPU path.
+        options.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        path.setRenderOptions(options);
+        path.setPointCloud(bigCloud);
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{-7.0, 12.0}));
+        QVERIFY(mapper->MapScalars(1.0) == nullptr);
+        QVERIFY(mapper->GetColorMapColors() == nullptr);
     }
 };
 

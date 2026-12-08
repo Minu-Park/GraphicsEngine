@@ -29,7 +29,9 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include <omp.h>
@@ -260,6 +262,56 @@ bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::si
 }
 
 /**
+ * @brief Returns true when the vertex shader's float32 uniforms preserve LUT bins within 0.5 bin.
+ *
+ * @details Point-cloud Z coordinates are already 32-bit floats, but RainbowRange and
+ *          vtkLookupTable store 64-bit bounds. Very narrow Fixed ranges or high-offset
+ *          constant FirstFrame ranges (e.g. Z >= 2^24 mm widened by +1.0) can collapse or
+ *          shift by multiple bins when cast to float uniforms. Keeping at most 0.5 bin
+ *          of worst-case endpoint/span rounding error lets all representable ranges stay
+ *          on the GPU while delegating precision-sensitive ranges to the CPU lookup table.
+ */
+[[nodiscard]] bool canRepresentHeightRangeInFloatShader(const double minValue,
+                                                       const double maxValue) noexcept
+{
+    if (!std::isfinite(minValue) || !std::isfinite(maxValue) || !(maxValue > minValue))
+    {
+        return false;
+    }
+
+    const double doubleSpan = maxValue - minValue;
+    if (!std::isfinite(doubleSpan) || !(doubleSpan > 0.0))
+    {
+        return false;
+    }
+
+    // Keep float subtraction and GPU reciprocal well clear of overflow and subnormal FTZ.
+    constexpr double kMaxSafeEndpoint = static_cast<double>(std::numeric_limits<float>::max()) * 0.25;
+    if (std::fabs(minValue) > kMaxSafeEndpoint || std::fabs(maxValue) > kMaxSafeEndpoint)
+    {
+        return false;
+    }
+
+    const float floatMin = static_cast<float>(minValue);
+    const float floatMax = static_cast<float>(maxValue);
+    const float floatSpan = floatMax - floatMin;
+    constexpr float kMinSafeSpan = std::numeric_limits<float>::min() * 256.0F;
+    if (!std::isfinite(floatMin) || !std::isfinite(floatMax) || !std::isfinite(floatSpan)
+        || !(floatSpan >= kMinSafeSpan))
+    {
+        return false;
+    }
+
+    constexpr double kMaxBinShift = 0.5;
+    constexpr double kLutBins = 256.0;
+    const double maxEndpointError = std::max(std::fabs(static_cast<double>(floatMin) - minValue),
+                                             std::fabs(static_cast<double>(floatMax) - maxValue));
+    const double spanError = std::fabs(static_cast<double>(floatSpan) - doubleSpan);
+    const double maxAllowedError = (kMaxBinShift / kLutBins) * static_cast<double>(floatSpan);
+    return maxEndpointError <= maxAllowedError && spanError <= maxAllowedError;
+}
+
+/**
  * @brief Point-cloud mapper that caches the uploaded bounds and can color Height on the GPU.
  *
  * @details The path owns the finite xyz bounds and the finite Z range, so the mapper
@@ -301,25 +353,32 @@ public:
         this->Modified();
     }
 
-    /** @brief Whether the mapper/actor state lets the vertex shader color Height during a buffer build. */
-    [[nodiscard]] bool gpuHeightBufferActive() const noexcept
+    /** @brief Whether the mapper/actor/range state lets the vertex shader color Height cleanly. */
+    [[nodiscard]] bool gpuHeightBufferActive() const
     {
         // DrawingSelection is deliberately not checked here: vtkOpenGLPolyDataMapper's
         // RenderPieceDraw leaves this->DrawingSelection = true at the end of every draw pass
         // until the next draw pass, which is after BuildBufferObjects() -> MapScalars() has run.
-        return m_gpuHeightColoringEnabled && this->ScalarVisibility != 0
-            && this->ColorMode == VTK_COLOR_MODE_MAP_SCALARS
-            && m_shiftScaleMethod == vtkPolyDataMapper::DISABLE_SHIFT_SCALE;
+        if (!m_gpuHeightColoringEnabled || this->ScalarVisibility == 0
+            || this->ColorMode != VTK_COLOR_MODE_MAP_SCALARS
+            || m_shiftScaleMethod != vtkPolyDataMapper::DISABLE_SHIFT_SCALE)
+        {
+            return false;
+        }
+        const auto range = effectiveHeightRange();
+        return canRepresentHeightRangeInFloatShader(range[0], range[1]);
     }
 
     /** @brief Whether the current draw pass can replace the shader color with GPU Height lookup. */
-    [[nodiscard]] bool gpuHeightShaderActive(vtkActor* act) const noexcept
+    [[nodiscard]] bool gpuHeightShaderActive(vtkActor* act) const
     {
         return gpuHeightBufferActive() && !this->DrawingSelection && !this->DrawingVertices
             && (this->VBOs == nullptr || this->VBOs->GetNumberOfComponents("scalarColor") == 0)
             && (act == nullptr || act->GetProperty() == nullptr
                 || !act->GetProperty()->GetRenderPointsAsSpheres());
     }
+
+    void ReleaseGraphicsResources(vtkWindow* win) override;
 
     void SetVBOShiftScaleMethod(int method) override
     {
@@ -337,8 +396,10 @@ protected:
     ~PointCloudPolyDataMapper() override = default;
 
     void ComputeBounds() override;
+    void BuildBufferObjects(vtkRenderer* ren, vtkActor* act) override;
     bool GetNeedToRebuildBufferObjects(vtkRenderer* ren, vtkActor* act) override;
     bool GetNeedToRebuildShaders(vtkOpenGLHelper& cellBO, vtkRenderer* ren, vtkActor* act) override;
+    void UpdateShaders(vtkOpenGLHelper& cellBO, vtkRenderer* ren, vtkActor* act) override;
     void ReplaceShaderColor(std::map<vtkShader::Type, vtkShader*> shaders, vtkRenderer* ren,
                             vtkActor* act) override;
     void SetMapperShaderParameters(vtkOpenGLHelper& cellBO, vtkRenderer* ren, vtkActor* act) override;
@@ -347,9 +408,16 @@ private:
     /** Drops the CPU color array the GPU path replaced so it cannot leak its last buffer. */
     void clearMappedColors();
 
+    /** @brief LUT or scalar range the mapper actually maps, matching VTK's own precedence. */
+    [[nodiscard]] std::array<double, 2> effectiveHeightRange() const;
+
     vtkTimeStamp m_gpuHeightModeMTime;
     bool m_gpuHeightColoringEnabled = false;
     int m_shiftScaleMethod = vtkPolyDataMapper::AUTO_SHIFT_SCALE;
+    /** Whether the last VBO build ran the GPU Height path; a null value means "not built yet". */
+    std::optional<bool> m_vboBuiltForGpuHeight;
+    /** Per-helper record of whether its last shader build ran the GPU Height path. */
+    std::unordered_map<const vtkOpenGLHelper*, bool> m_shaderBuiltForGpuHeight;
     bool m_hasCachedBoundsData = false;
     bool m_hasCachedBounds = false;
     std::array<double, 6> m_cachedBounds{};
@@ -364,6 +432,23 @@ void PointCloudPolyDataMapper::clearMappedColors()
         this->Colors->UnRegister(this);
         this->Colors = nullptr;
     }
+}
+
+std::array<double, 2> PointCloudPolyDataMapper::effectiveHeightRange() const
+{
+    if (this->UseLookupTableScalarRange && this->LookupTable != nullptr)
+    {
+        const double* tableRange = this->LookupTable->GetRange();
+        return {tableRange[0], tableRange[1]};
+    }
+    return {this->ScalarRange[0], this->ScalarRange[1]};
+}
+
+void PointCloudPolyDataMapper::ReleaseGraphicsResources(vtkWindow* win)
+{
+    m_vboBuiltForGpuHeight.reset();
+    m_shaderBuiltForGpuHeight.clear();
+    this->Superclass::ReleaseGraphicsResources(win);
 }
 
 vtkUnsignedCharArray* PointCloudPolyDataMapper::MapScalars(const double alpha)
@@ -430,7 +515,17 @@ bool PointCloudPolyDataMapper::GetNeedToRebuildBufferObjects(vtkRenderer* ren, v
 {
     // The superclass keeps VBOBuildState in sync, so it must always run.
     const bool baseNeedsRebuild = this->Superclass::GetNeedToRebuildBufferObjects(ren, act);
-    return baseNeedsRebuild || m_gpuHeightModeMTime > this->VBOBuildTime;
+    const bool gpuActive = gpuHeightBufferActive();
+    const bool modeChanged = !m_vboBuiltForGpuHeight.has_value()
+        || *m_vboBuiltForGpuHeight != gpuActive;
+    return baseNeedsRebuild || m_gpuHeightModeMTime > this->VBOBuildTime || modeChanged;
+}
+
+void PointCloudPolyDataMapper::BuildBufferObjects(vtkRenderer* ren, vtkActor* act)
+{
+    const bool gpuActive = gpuHeightBufferActive();
+    this->Superclass::BuildBufferObjects(ren, act);
+    m_vboBuiltForGpuHeight = gpuActive;
 }
 
 bool PointCloudPolyDataMapper::GetNeedToRebuildShaders(vtkOpenGLHelper& cellBO, vtkRenderer* ren,
@@ -439,7 +534,25 @@ bool PointCloudPolyDataMapper::GetNeedToRebuildShaders(vtkOpenGLHelper& cellBO, 
     // The superclass initializes PrimitiveInfo[&cellBO] light complexity and ShaderChangeValue
     // on Frame 1, so it must always run.
     const bool baseNeedsRebuild = this->Superclass::GetNeedToRebuildShaders(cellBO, ren, act);
-    return baseNeedsRebuild || m_gpuHeightModeMTime > cellBO.ShaderSourceTime;
+    const bool gpuActive = gpuHeightShaderActive(act);
+    const auto it = m_shaderBuiltForGpuHeight.find(&cellBO);
+    const bool modeChanged = it == m_shaderBuiltForGpuHeight.end() || it->second != gpuActive;
+    return baseNeedsRebuild || m_gpuHeightModeMTime > cellBO.ShaderSourceTime || modeChanged;
+}
+
+void PointCloudPolyDataMapper::UpdateShaders(vtkOpenGLHelper& cellBO, vtkRenderer* ren,
+                                             vtkActor* act)
+{
+    const bool gpuActive = gpuHeightShaderActive(act);
+    this->Superclass::UpdateShaders(cellBO, ren, act);
+    if (cellBO.Program != nullptr)
+    {
+        m_shaderBuiltForGpuHeight[&cellBO] = gpuActive;
+    }
+    else
+    {
+        m_shaderBuiltForGpuHeight.erase(&cellBO);
+    }
 }
 
 void PointCloudPolyDataMapper::ReplaceShaderColor(std::map<vtkShader::Type, vtkShader*> shaders,
@@ -511,17 +624,7 @@ void PointCloudPolyDataMapper::SetMapperShaderParameters(vtkOpenGLHelper& cellBO
         return;
     }
 
-    double range[2]{0.0, 1.0};
-    if (this->UseLookupTableScalarRange && this->LookupTable != nullptr)
-    {
-        const double* tableRange = this->LookupTable->GetRange();
-        range[0] = tableRange[0];
-        range[1] = tableRange[1];
-    }
-    else
-    {
-        this->GetScalarRange(range);
-    }
+    const auto range = effectiveHeightRange();
     if (cellBO.Program->IsUniformUsed("uHeightRange"))
     {
         const float uniformRange[2] = {static_cast<float>(range[0]), static_cast<float>(range[1])};
@@ -857,10 +960,12 @@ void PointCloudRenderPath::refreshColorMapping()
                 m_heightScalarsDirty = false;
             }
             m_resolvedHeightActive = true;
-            updateMapperGpuHeightMode(true);
             // Height reuses the scan that bindOwnedArrays() already ran: no second pass.
+            // Map first so the mapper's effective range is current before the GPU mode
+            // decides whether that range survives float conversion.
             applyMappedScalars(m_heightScalars, RainbowRangeKey::Height, m_hasCachedZRange,
                                m_cachedZMin, m_cachedZMax);
+            updateMapperGpuHeightMode(true);
             break;
         }
         m_resolvedHeightActive = false;
@@ -946,6 +1051,9 @@ void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
     m_scalars->SetName("Scalar");
     m_scalars->SetNumberOfComponents(1);
     m_scalars->SetArray(const_cast<float*>(values.data()), static_cast<vtkIdType>(values.size()), 1);
+    // vtkAOSDataArrayTemplate::SetArray() skips Modified() when the buffer and size match the
+    // previous upload, so a pinned FirstFrame CPU update would otherwise reuse stale colors.
+    m_scalars->Modified();
     m_data->GetPointData()->SetScalars(m_scalars);
     applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasRange,
                            minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
@@ -960,6 +1068,7 @@ void PointCloudRenderPath::applyMappedScalars(const GraphicsSpan<float>& values,
     m_scalars->SetName("Scalar");
     m_scalars->SetNumberOfComponents(1);
     m_scalars->SetArray(const_cast<float*>(values.data()), static_cast<vtkIdType>(values.size()), 1);
+    m_scalars->Modified();
     m_data->GetPointData()->SetScalars(m_scalars);
     applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasRange,
                            minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
