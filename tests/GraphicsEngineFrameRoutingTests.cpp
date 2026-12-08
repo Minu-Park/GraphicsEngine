@@ -81,6 +81,7 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <array>
 #include <chrono>
@@ -88,12 +89,47 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 #include <mutex>
 #include <QScopeGuard>
 #include <QtConcurrent>
 
 namespace
 {
+/** Park an analysis worker until the GUI test observes the boundary under test. */
+class AnalysisPoolGate
+{
+public:
+    explicit AnalysisPoolGate(QThreadPool& pool)
+    {
+        pool.start([gate = m_signals] {
+            gate->entered.release();
+            gate->resume.acquire();
+        });
+    }
+
+    ~AnalysisPoolGate() { release(); }
+
+    bool waitForEntry() { return m_signals->entered.tryAcquire(1, 5000); }
+
+    void release()
+    {
+        if (!std::exchange(m_released, true))
+            m_signals->resume.release();
+    }
+
+private:
+    struct Signals
+    {
+        QSemaphore entered;
+        QSemaphore resume;
+    };
+
+    // A queued blocker may still be pending when an assertion exits this scope.
+    std::shared_ptr<Signals> m_signals = std::make_shared<Signals>();
+    bool m_released = false;
+};
+
 /**
  * Event-based submit/observe fixture. Producers submit through the single `setFrame()` ingress and
  * never wait for paint: a test observes tagged terminal events or exact presentation targets, and
@@ -3228,8 +3264,9 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
         input.payload = singleImageFrame("image", pixels, {}, {}, 99U);
         return input;
     };
-    // Occupy the only worker deterministically: the engine must keep the old paired display.
-    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(120); });
+    // Occupy the only worker until the engine has retained the old paired display.
+    AnalysisPoolGate pairingGate(engine.m_liveAnalysisPool);
+    QVERIFY(pairingGate.waitForEntry());
     std::atomic<bool> done{false}, accepted{false};
     bool pairObserved = false;
     auto input = incoming();
@@ -3247,7 +3284,11 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
         };
         (void)submitFrame(engine, std::move(input), Lane::Ordered);
     });
-    auto join = qScopeGuard([&] { engine.beginPresentationShutdown(); producer.join(); });
+    auto join = qScopeGuard([&] {
+        pairingGate.release();
+        engine.beginPresentationShutdown();
+        producer.join();
+    });
     QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     QVERIFY(!done.load());
     QCOMPARE(plot->analysisData().statistics.front().mean, 10.0);
@@ -3256,6 +3297,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
     edited.histogramBinMode = HistogramBinMode::FixedCount;
     edited.bins = 16;
     engine.handleHistogramBinSettingsRequested(plot, {}, edited);
+    pairingGate.release();
     QTRY_VERIFY(pairObserved);
     QTRY_VERIFY(done.load());
     QVERIFY(accepted.load());
@@ -3266,12 +3308,14 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
     QVERIFY(engine.m_livePresentationDelayMs >= 30);
     QCOMPARE(plot->analysisData().series.front().y.size(), 16);
 
-    // A clear during calculation cannot restore the old source or publish its result.
-    blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    // A clear with claimed analysis queued cannot restore the old source or publish its result.
+    AnalysisPoolGate clearGate(engine.m_liveAnalysisPool);
+    QVERIFY(clearGate.waitForEntry());
     QVERIFY(submitFrame(engine, incoming(), Lane::Configured));
     QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
     const auto displayed = engine.m_liveAnalysisBindings.front().displayedGeneration;
     engine.clearData();
+    clearGate.release();
     QTRY_VERIFY(!engine.m_livePresentationWork);
     QVERIFY(!activeRoot(engine).isValid());
     QCOMPARE(engine.m_liveAnalysisBindings.front().displayedGeneration, displayed);
@@ -3279,40 +3323,47 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
 
     // Destruction cancels the claimed ticket (one Cancelled terminal event) and joins the owned worker without GUI callbacks.
     pixels.fill(10);
-    auto* closing = new GraphicsViewer(GraphicsFrameContext::local());
+    std::atomic<unsigned int> closingTerminals{0};
+    std::atomic<GraphicsFrameOutcome> closingOutcome{GraphicsFrameOutcome::Applied};
+    auto closing = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
     closing->show();
     closing->setFrame(singleImageFrame("image", pixels));
     closing->showAnalysisFromRequest(request);
     QTRY_COMPARE(closing->m_liveAnalysisBindings.size(), 1);
     closing->handleLivePlotModeRequested(closing->m_liveAnalysisBindings.front().plot, true);
-    auto closingBlocker = QtConcurrent::run(&closing->m_liveAnalysisPool, [] { QThread::msleep(100); });
-    std::atomic<bool> closingDone{false}, closingAccepted{true};
-    std::thread closingProducer([&]()
+    AnalysisPoolGate closingGate(closing->m_liveAnalysisPool);
+    QVERIFY(closingGate.waitForEntry());
+    auto closingFrame = incoming();
+    closingFrame.onTerminal = [&](GraphicsFrameOutcome outcome)
     {
-        auto frame = incoming();
-        frame.onTerminal = [&](GraphicsFrameOutcome outcome)
-        {
-            closingAccepted = outcome == GraphicsFrameOutcome::Applied;
-            closingDone = true;
-        };
-        (void)submitFrame(*closing, std::move(frame), Lane::Ordered);
+        closingOutcome = outcome;
+        ++closingTerminals;
+    };
+    std::thread closingProducer([viewer = closing.get(), frame = std::move(closingFrame)]() mutable
+    {
+        (void)submitFrame(*viewer, std::move(frame), Lane::Ordered);
     });
     auto closingJoin = qScopeGuard([&]()
     {
-        if (closing) { closing->beginPresentationShutdown(); delete closing; }
+        closingGate.release();
+        if (closing) closing->beginPresentationShutdown();
         closingProducer.join();
     });
     QTRY_VERIFY(closing->m_livePresentationWork != nullptr);
-    delete closing;
-    closing = nullptr;
-    QTRY_VERIFY(closingDone.load());
-    QVERIFY(!closingAccepted.load());
+    QCOMPARE(closingTerminals.load(), 0U);
+    closingGate.release(); // Teardown waits for the analysis pool; do not pump GUI events here.
+    closing.reset();
+    closingProducer.join();
+    closingJoin.dismiss();
+    QCOMPARE(closingTerminals.load(), 1U);
+    QCOMPARE(closingOutcome.load(), GraphicsFrameOutcome::Cancelled);
 }
 
 
 void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesRetention()
 {
-    auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+    std::vector<GraphicsFrameOutcome> outcomes;
+    auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
     engine->resize(640, 480);
     engine->show();
     QImage pixels(32, 32, QImage::Format_Grayscale8);
@@ -3331,19 +3382,25 @@ void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesReten
     // Deterministically keep the Live job queued so the engine is destroyed
     // while startLivePresentation still owns an analysis retention.
     engine->m_liveAnalysisPool.setMaxThreadCount(1);
-    auto blocker = QtConcurrent::run(&engine->m_liveAnalysisPool, [] { QThread::msleep(300); });
-    FrameInput input;
-    input.payload = buildFrame([&](GraphicsFrameBuilder& builder) {
-        builder.revise(root);
-        builder.content().metadata.frameIndex = 1U;
-    });
-    QVERIFY(submitFrame(*engine, std::move(input), Lane::Configured));
-    QTRY_VERIFY(engine->m_livePresentationWork != nullptr);
+    {
+        AnalysisPoolGate gate(engine->m_liveAnalysisPool);
+        QVERIFY(gate.waitForEntry());
+        FrameInput input;
+        input.payload = buildFrame([&](GraphicsFrameBuilder& builder) {
+            builder.revise(root);
+            builder.content().metadata.frameIndex = 1U;
+        });
+        input.onTerminal = [&outcomes](GraphicsFrameOutcome outcome) { outcomes.push_back(outcome); };
+        QVERIFY(submitFrame(*engine, std::move(input), Lane::Configured));
+        QTRY_VERIFY(engine->m_livePresentationWork != nullptr);
+        QVERIFY(outcomes.empty());
+    }
 
-    // The ledger destructor assertion and scheduler teardown must not fire
-    // with the retention left behind; the process aborts here if they do.
-    delete engine;
-    QTest::qWait(20);
+    // Unblock the pool before reset: the destructor joins it. Do not pump GUI events
+    // between release and reset, so the claimed retention is still owned by the viewer.
+    engine.reset();
+    QCOMPARE(outcomes.size(), std::size_t(1));
+    QCOMPARE(outcomes.front(), GraphicsFrameOutcome::Cancelled);
 }
 
 void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndependent()
