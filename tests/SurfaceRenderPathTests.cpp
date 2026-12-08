@@ -1149,8 +1149,9 @@ private slots:
         QCOMPARE(mapper->GetVBOShiftScaleMethod(), static_cast<int>(vtkPolyDataMapper::DISABLE_SHIFT_SCALE));
 
         // The chunked scan must find extrema at the start, middle and end of a
-        // 200,000-point cloud (above the 131,072-point parallel threshold).
-        constexpr std::size_t kPointCount = 200'000U;
+        // 2,050,000-point cloud (above the 2,000,000-point parallel threshold,
+        // with a partial final chunk).
+        constexpr std::size_t kPointCount = 2'050'000U;
         std::vector<float> xyz(kPointCount * 3U, 0.0F);
         for (std::size_t point = 0; point < kPointCount; ++point)
         {

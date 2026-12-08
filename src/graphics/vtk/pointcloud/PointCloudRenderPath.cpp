@@ -38,10 +38,12 @@ namespace
 {
 /**
  * @brief Point count at which the point-cloud preparation scans may use OpenMP.
- * @details The preparation scans run on the GUI thread, so they stay serial below this
- *          workload: the region costs more to schedule than the scan it parallelizes.
+ * @details The preparation scans run on the GUI thread, and serial preparation stays
+ *          below roughly 2 ms up to 1M points. Avoiding OpenMP below 2M points prevents
+ *          worker-pool spin-wait CPU overhead on 200k-1M live streams while keeping
+ *          bounded 8-thread acceleration for multi-million-point clouds.
  */
-constexpr std::size_t kParallelPointThreshold = 131'072U;
+constexpr std::size_t kParallelPointThreshold = 2'000'000U;
 /** @brief Points per static OpenMP chunk; each chunk is a thread's private range. */
 constexpr std::size_t kPrepChunkPoints = 65'536U;
 /**
@@ -126,7 +128,8 @@ bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::si
 
     constexpr float kPositiveInfinity = std::numeric_limits<float>::infinity();
     const int chunkCount = static_cast<int>((pointCount + kPrepChunkPoints - 1U) / kPrepChunkPoints);
-    const int threads = std::clamp(omp_get_max_threads(), 1, kMaxPointCloudPrepThreads);
+    const int threads = std::min(std::clamp(omp_get_max_threads(), 1, kMaxPointCloudPrepThreads),
+                                 std::max(1, chunkCount));
     std::array<float, 6> low{kPositiveInfinity, kPositiveInfinity, kPositiveInfinity,
                              kPositiveInfinity, kPositiveInfinity, kPositiveInfinity};
     std::array<float, 6> high{-kPositiveInfinity, -kPositiveInfinity, -kPositiveInfinity,
@@ -201,7 +204,8 @@ bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::si
     constexpr float kHighest = std::numeric_limits<float>::max();
     constexpr float kPositiveInfinity = std::numeric_limits<float>::infinity();
     const int chunkCount = static_cast<int>((count + kPrepChunkPoints - 1U) / kPrepChunkPoints);
-    const int threads = std::clamp(omp_get_max_threads(), 1, kMaxPointCloudPrepThreads);
+    const int threads = std::min(std::clamp(omp_get_max_threads(), 1, kMaxPointCloudPrepThreads),
+                                 std::max(1, chunkCount));
     float low = kPositiveInfinity;
     float high = -kPositiveInfinity;
 
