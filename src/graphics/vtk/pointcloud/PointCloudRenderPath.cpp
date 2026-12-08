@@ -266,11 +266,13 @@ bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::si
  *
  * @details Point-cloud Z coordinates are already 32-bit floats, so observed float point-cloud
  *          ranges (FrameAuto and representable FirstFrame) and float32-exact Fixed bounds
- *          round-trip cleanly through float uniforms. When double endpoints would round in
- *          float32 (such as close or sub-ULP Fixed bounds like [1000.00001, 1001.00001] or
- *          [999.99998, 1000.00002], or high-offset constant FirstFrame pins) or when the span
- *          risks float overflow/FTZ, falling back to the CPU lookup table preserves exact bin
- *          selection without touching the common GPU fast path.
+ *          round-trip cleanly through float uniforms. Requiring exact float32 endpoints prevents
+ *          whole-range shift or collapse (such as close or rounded Fixed bounds like
+ *          [1000.00001, 1001.00001], [999.99998, 1000.00002], [20000001, 20000021], or
+ *          high-offset constant FirstFrame pins), falling back to the CPU lookup table when
+ *          endpoints round or the span risks float overflow/FTZ. On any GPU-mapped range,
+ *          individual samples within float32 rounding width of a bin boundary can still land
+ *          in an adjacent LUT bin (~4/255 channel difference vs the double CPU LUT).
  */
 [[nodiscard]] bool canRepresentHeightRangeInFloatShader(const double minValue,
                                                        const double maxValue) noexcept
@@ -303,10 +305,10 @@ bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::si
         return false;
     }
 
-    // Require exact float32 endpoints so uniform conversion never shifts a Fixed or
-    // FirstFrame bound across a 256-bin LUT boundary. Observed float point-cloud ranges
-    // (FrameAuto and representable FirstFrame) and exact Fixed bounds satisfy this with
-    // zero rounding; rounded double endpoints fall back to the CPU lookup table.
+    // Require exact float32 endpoints so uniform conversion never shifts or collapses the
+    // range bounds. Observed float point-cloud ranges (FrameAuto and representable
+    // FirstFrame) and float32-exact Fixed bounds stay on the GPU; rounded double endpoints
+    // fall back to the CPU lookup table.
     return static_cast<double>(floatMin) == minValue && static_cast<double>(floatMax) == maxValue;
 }
 
@@ -315,9 +317,9 @@ bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::si
  *
  * @details The path owns the finite xyz bounds and the finite Z range, so the mapper
  *          never rescans the 10M-point input for a camera fit. When the display can
- *          reproduce the Rainbow table exactly (raw coordinates, points, no selection,
- *          scalar mapping), the vertex shader samples the same ramp from Z instead of
- *          converting every point's color on the GUI thread.
+ *          evaluate the 256-entry Rainbow ramp on the GPU (raw coordinates, points,
+ *          no selection, scalar mapping, float32-exact bounds), the vertex shader samples
+ *          the same ramp from Z instead of converting every point's color on the GUI thread.
  */
 class PointCloudPolyDataMapper final : public vtkOpenGLPolyDataMapper
 {
