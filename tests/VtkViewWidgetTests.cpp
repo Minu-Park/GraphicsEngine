@@ -1715,6 +1715,55 @@ private slots:
                  qPrintable(QStringLiteral("close Fixed range differs from the CPU oracle by %1")
                                 .arg(fixedMaxChannelDifference)));
 
+        // Case A2: bin-boundary Fixed range pair at Z = 1000.625. Exact float32
+        // endpoints [1000.0, 1001.0] stay on the GPU (bin 160), while slightly shifted
+        // double endpoints [1000.00001, 1001.00001] fall back to the CPU lookup table
+        // (bin 159) rather than rounding in float uniforms and shifting channels by > 2.
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.recenterCoordinates = false;
+        options.rainbowRanges.height = RainbowRange{1000.0, 1001.0};
+        widget.setPointCloudRenderOptions(options);
+        widget.setPointCloud(makeConstantZCloud(1000.625F, 1.0F));
+        widget.resetCamera();
+        const QImage exactFixedFrame = capture();
+        QVERIFY2(countColored(exactFixedFrame) > 0, "the exact Fixed bin-boundary cloud drew no points");
+        QVERIFY2(mapper->GetColorMapColors() == nullptr,
+                 "the exact float32 Fixed range unexpectedly fell back to the CPU lookup table");
+
+        PointCloudRenderOptions exactFixedCpuOptions = widget.pointCloudRenderOptions();
+        exactFixedCpuOptions.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(exactFixedCpuOptions);
+        const QImage exactFixedCpuFrame = capture();
+        QVERIFY2(countColored(exactFixedCpuFrame) > 0, "the exact Fixed CPU oracle drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the exact Fixed CPU oracle did not populate mapped scalar colors");
+        const int exactFixedDiff = maxChannelDiff(exactFixedFrame, exactFixedCpuFrame);
+        QVERIFY2(exactFixedDiff <= 2,
+                 qPrintable(QStringLiteral("exact Fixed range differs from the CPU oracle by %1")
+                                .arg(exactFixedDiff)));
+
+        options.recenterCoordinates = false;
+        options.rainbowRanges.height = RainbowRange{1000.00001, 1001.00001};
+        widget.setPointCloudRenderOptions(options);
+        const QImage roundedFixedFrame = capture();
+        QVERIFY2(countColored(roundedFixedFrame) > 0, "the rounded Fixed bin-boundary cloud drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the rounded Fixed range did not fall back to the CPU lookup table");
+        QVERIFY2(differingPixels(exactFixedFrame, roundedFixedFrame) > 0,
+                 "the rounded Fixed range shifted into the adjacent bin on the GPU");
+
+        PointCloudRenderOptions roundedFixedCpuOptions = widget.pointCloudRenderOptions();
+        roundedFixedCpuOptions.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(roundedFixedCpuOptions);
+        const QImage roundedFixedCpuFrame = capture();
+        QVERIFY2(countColored(roundedFixedCpuFrame) > 0, "the rounded Fixed CPU oracle drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the rounded Fixed CPU oracle did not populate mapped scalar colors");
+        const int roundedFixedDiff = maxChannelDiff(roundedFixedFrame, roundedFixedCpuFrame);
+        QVERIFY2(roundedFixedDiff <= 2,
+                 qPrintable(QStringLiteral("rounded Fixed range differs from the CPU oracle by %1")
+                                .arg(roundedFixedDiff)));
+
         // Case B: a pinned FirstFrame at a 2^24-scale offset cannot survive float32
         // uniforms. Upload the first frame before pinning so the previous cloud's range
         // does not seed the FirstFrame pin.

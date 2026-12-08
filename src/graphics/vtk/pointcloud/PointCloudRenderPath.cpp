@@ -262,14 +262,15 @@ bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::si
 }
 
 /**
- * @brief Returns true when the vertex shader's float32 uniforms preserve LUT bins within 0.5 bin.
+ * @brief Returns true when the vertex shader's float32 uniforms preserve the LUT bounds without endpoint rounding.
  *
- * @details Point-cloud Z coordinates are already 32-bit floats, but RainbowRange and
- *          vtkLookupTable store 64-bit bounds. Very narrow Fixed ranges or high-offset
- *          constant FirstFrame ranges (e.g. Z >= 2^24 mm widened by +1.0) can collapse or
- *          shift by multiple bins when cast to float uniforms. Keeping at most 0.5 bin
- *          of worst-case endpoint/span rounding error lets all representable ranges stay
- *          on the GPU while delegating precision-sensitive ranges to the CPU lookup table.
+ * @details Point-cloud Z coordinates are already 32-bit floats, so observed float point-cloud
+ *          ranges (FrameAuto and representable FirstFrame) and float32-exact Fixed bounds
+ *          round-trip cleanly through float uniforms. When double endpoints would round in
+ *          float32 (such as close or sub-ULP Fixed bounds like [1000.00001, 1001.00001] or
+ *          [999.99998, 1000.00002], or high-offset constant FirstFrame pins) or when the span
+ *          risks float overflow/FTZ, falling back to the CPU lookup table preserves exact bin
+ *          selection without touching the common GPU fast path.
  */
 [[nodiscard]] bool canRepresentHeightRangeInFloatShader(const double minValue,
                                                        const double maxValue) noexcept
@@ -302,13 +303,11 @@ bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::si
         return false;
     }
 
-    constexpr double kMaxBinShift = 0.5;
-    constexpr double kLutBins = 256.0;
-    const double maxEndpointError = std::max(std::fabs(static_cast<double>(floatMin) - minValue),
-                                             std::fabs(static_cast<double>(floatMax) - maxValue));
-    const double spanError = std::fabs(static_cast<double>(floatSpan) - doubleSpan);
-    const double maxAllowedError = (kMaxBinShift / kLutBins) * static_cast<double>(floatSpan);
-    return maxEndpointError <= maxAllowedError && spanError <= maxAllowedError;
+    // Require exact float32 endpoints so uniform conversion never shifts a Fixed or
+    // FirstFrame bound across a 256-bin LUT boundary. Observed float point-cloud ranges
+    // (FrameAuto and representable FirstFrame) and exact Fixed bounds satisfy this with
+    // zero rounding; rounded double endpoints fall back to the CPU lookup table.
+    return static_cast<double>(floatMin) == minValue && static_cast<double>(floatMax) == maxValue;
 }
 
 /**

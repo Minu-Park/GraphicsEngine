@@ -1255,6 +1255,31 @@ private slots:
         QVERIFY(mapper->MapScalars(1.0) != nullptr);
         QVERIFY(mapper->GetColorMapColors() != nullptr);
 
+        // Rounded Fixed endpoints near a bin boundary ([1000.00001, 1001.00001] at
+        // Z = 1000.625) must stay on the CPU lookup table (bin 159: R=126) instead of
+        // rounding to [1000, 1001] on the GPU (bin 160: R=130).
+        options.rainbowRanges.height = RainbowRange{1000.00001, 1001.00001};
+        path.setRenderOptions(options);
+        PointCloudData boundaryCloud;
+        boundaryCloud.xyz = makeSpan<float>({0.0F, 0.0F, 1000.625F,
+                                             1.0F, 0.0F, 1000.625F,
+                                             0.0F, 1.0F, 1000.625F});
+        path.setPointCloud(boundaryCloud);
+        vtkUnsignedCharArray* boundaryColors = mapper->MapScalars(1.0);
+        QVERIFY(boundaryColors != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
+        const unsigned char* boundaryRgba = table->MapValue(1000.625);
+        QCOMPARE(boundaryColors->GetComponent(0, 0), double(boundaryRgba[0]));
+        QCOMPARE(boundaryColors->GetComponent(0, 1), double(boundaryRgba[1]));
+        QCOMPARE(boundaryColors->GetComponent(0, 2), double(boundaryRgba[2]));
+        QCOMPARE(boundaryColors->GetComponent(0, 0), 126.0);
+
+        // Exact float32 Fixed endpoints on the same cloud keep the GPU path active.
+        options.rainbowRanges.height = RainbowRange{1000.0, 1001.0};
+        path.setRenderOptions(options);
+        QVERIFY(mapper->MapScalars(1.0) == nullptr);
+        QVERIFY(mapper->GetColorMapColors() == nullptr);
+
         // A representable Fixed range returns to the GPU vertex-shader path.
         options.rainbowRanges.height = RainbowRange{995.0, 1005.0};
         path.setRenderOptions(options);
