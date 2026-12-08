@@ -963,6 +963,7 @@ MultiSourceImageBackend::RetiredPage MultiSourceImageBackend::retireSourcePage(c
 MultiSourceImageBackend::RetiredPage MultiSourceImageBackend::retireDefaultSourcePage()
 {
     RetiredPage retired;
+    retired.retainedDefault = true;
     SourceEntry& entry = m_sources.front();
     retired.backend = entry.backend;
     entry.backend->cancelTargetObservations();
@@ -993,11 +994,22 @@ void MultiSourceImageBackend::settleRetiredPages(std::vector<RetiredPage>& retir
         if (page.page) page.page->hide();
     }
 
-    // Phase B1: backend-level waiters settle with the backend's existing clear semantics.
+    // Phase B1: backend-level waiters settle with the backend's existing clear semantics. A
+    // reentrant callback earlier in phase B may have reinstalled the retained default payload
+    // after its phase A reset. The clear still settles the old work exactly once, then the
+    // current payload is presented again so the entry and a presented backend stay consistent.
     for (RetiredPage& page : retired)
     {
         if (!self) return;
-        if (page.backend) page.backend->clearData();
+        if (!page.backend) continue;
+        page.backend->clearData();
+        if (!self) return;
+        if (!page.retainedDefault) continue;
+        SourceEntry& defaultEntry = m_sources.front();
+        if (hasValidPayload(defaultEntry) && presentsPage(defaultEntry.id))
+        {
+            if (applyLatestPayload(defaultEntry)) defaultEntry.presentationDirty = false;
+        }
     }
 
     // Phase B2: completions deferred by this backend after the paths above are settled.
