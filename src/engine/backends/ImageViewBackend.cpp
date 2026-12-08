@@ -75,7 +75,8 @@ public:
         backend.beginPresentationMutation();
     }
 
-    ~PresentationMutation()
+    // Waiter exceptions propagate to the mutating caller, as with drainPresentationCompletions().
+    ~PresentationMutation() noexcept(false)
     {
         if (m_backend)
         {
@@ -1192,6 +1193,12 @@ void ImageViewBackend::takePresentationWaiters()
     {
         // A caller outside a source mutation keeps the direct drain.
         drainPresentationCompletions(m_presentationCompletions);
+        return;
+    }
+    // The common outermost take swaps storage, so a live replacement allocates nothing.
+    if (m_deferredPresentationCompletions.empty())
+    {
+        m_deferredPresentationCompletions.swap(m_presentationCompletions);
         return;
     }
     for (auto& completion : m_presentationCompletions)
