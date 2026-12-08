@@ -53,8 +53,11 @@ public:
     /** @brief Clears the message and falls back to the pointer readout. */
     void clearMessage();
 
-    /** @brief Fixed inset from the parent's right and bottom edges. */
-    static constexpr int kInsetPx = 6;
+    /**
+     * @brief Fixed inset from the parent's right and bottom edges.
+     * @details Clears the image view's 10px overlay scrollbars plus a small gap.
+     */
+    static constexpr int kInsetPx = 16;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
