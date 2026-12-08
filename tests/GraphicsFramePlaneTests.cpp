@@ -46,6 +46,8 @@
 #include <unistd.h>
 #endif
 
+#include "TestMemoryPageSize.h"
+
 namespace {
 thread_local bool countFramePlaneNew = false;
 thread_local std::size_t framePlaneNewCount = 0;
@@ -3197,15 +3199,67 @@ void GraphicsFramePlaneTests::demandRegrowsAboveRetainedBackingsAfterIdleShrink(
 
     // The producer's next wait must be answered with a usable third backing.
     GraphicsCreditWaitDemand waited;
-    QCOMPARE(peer.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5),
-                 nullptr, 0U, &waited),
-        GraphicsCreditWaitStatus::Ready);
-    QCOMPARE(waited.demandOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled});
+    const auto waitStatus = peer.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5),
+        nullptr, 0U, &waited);
+    QCOMPARE(waitStatus, GraphicsCreditWaitStatus::Ready);
+    {
+        // The host schedules the grant before sending the FIFO demand result, so the wait can
+        // return Ready while its relied-on demand is still pending: a pending outcome is legal
+        // here, but a resolved outcome must not contradict the grant that woke the wait.
+        const auto snapshotAtWait = prod.acc.session->classSnapshot(256U, 64U);
+        const auto diagnostic = QStringLiteral(
+                                    "status=%1 demandOutcomeHasValue=%2 demandOutcome=%3 demandSequence=%4 "
+                                    "waitedPeerId=%5 peerId=%6 waitedEpoch=%7 epoch=%8 bytes=%9 alignment=%10 "
+                                    "availableCredits=%11 effectiveSlots=%12 appliedSlots=%13")
+                                    .arg(static_cast<int>(waitStatus))
+                                    .arg(waited.demandOutcome.has_value() ? QStringLiteral("true") : QStringLiteral("false"))
+                                    .arg(waited.demandOutcome.has_value()
+                                             ? QString::number(static_cast<int>(waited.demandOutcome.value()))
+                                             : QStringLiteral("nullopt"))
+                                    .arg(waited.demandSequence)
+                                    .arg(waited.peerId)
+                                    .arg(peer.peerId())
+                                    .arg(waited.epoch)
+                                    .arg(peer.epoch())
+                                    .arg(waited.bytes)
+                                    .arg(waited.alignment)
+                                    .arg(peer.availableCreditsFor(256U, 64U))
+                                    .arg(snapshotAtWait.has_value() ? QString::number(snapshotAtWait->effectiveSlots)
+                                                                     : QStringLiteral("none"))
+                                    .arg(snapshotAtWait.has_value() ? QString::number(snapshotAtWait->appliedSlots)
+                                                                     : QStringLiteral("none"));
+        QVERIFY2(waited.demandSequence != 0U && waited.peerId == peer.peerId() && waited.epoch == peer.epoch()
+                     && waited.bytes == 256U && waited.alignment == 64U
+                     && (!waited.demandOutcome.has_value()
+                         || waited.demandOutcome.value() == ClassDemandOutcome::GrantScheduled),
+            qPrintable(diagnostic));
+    }
+    // This wait's own demand may still be pending at Ready; boundedly wait for that exact
+    // peer/class/sequence to resolve as GrantScheduled instead of sleeping. No other thread
+    // queues a new demand for this class after the wait in this test, so no later sequence
+    // can stand in for it.
+    QVERIFY(waitUntil([&] {
+        const auto state = peer.classDemandObservation(256U, 64U);
+        return state && state->resolvedSequence == waited.demandSequence
+            && state->resolvedOutcome == std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled};
+    }));
     QVERIFY(waitUntil([&] { return peer.availableCreditsFor(256U, 64U) == 1U; }));
     const auto snapshot = prod.acc.session->classSnapshot(256U, 64U);
     QVERIFY(snapshot);
     QCOMPARE(snapshot->effectiveSlots, std::size_t{3U});
+    QCOMPARE(observer.retainedFrame(0).images()[0].payload.pixels[0], std::uint8_t{0x31U});
+    QCOMPARE(observer.retainedFrame(1).images()[0].payload.pixels[0], std::uint8_t{0x32U});
+    QVERIFY(publishWhenCredited(peer, 0x33U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 3U; }));
+    QCOMPARE(observer.retainedFrame(2).images()[0].payload.pixels[0], std::uint8_t{0x33U});
+    // The host counts one received writer Release per published frame, so it has now received the
+    // writer Release for the third backing too (this says nothing about the consumer's retained frames).
+    QVERIFY(waitUntil([&] { return prod.acc.session->stats().releases == 3U; }));
     observer.dropRetainedFrames();
+    QVERIFY(waitUntil([&] {
+        const auto current = prod.acc.session->classSnapshot(256U, 64U);
+        return current && current->effectiveSlots == 1U && engine.stats().managedBytes == 256U;
+    }));
 #endif
 }
 
@@ -4444,7 +4498,7 @@ void GraphicsFramePlaneTests::floorCriticalReclaimsOnlyAboveFloor()
     // Floor 1024, eight 256-byte credits charge 2048 with the sampled room exactly spent.
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-critical-reclaim", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4488,7 +4542,7 @@ void GraphicsFramePlaneTests::floorWarningCoveringDoesNotReclaim()
     // Floor 1024, eight 256-byte credits charge 2048 with the sampled room exactly spent.
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-warning-covering", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4531,7 +4585,7 @@ void GraphicsFramePlaneTests::floorWarningRepeatedDropsDoNotChurn()
     // Floor 1024, eight 256-byte credits charge 2048 with the sampled room exactly spent.
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-warning-drops", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4590,7 +4644,7 @@ void GraphicsFramePlaneTests::floorWarningCeilingBelowChargeReclaimsToBudget()
     const auto latch = std::make_shared<FrameLatch>();
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-warning-budget", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4674,7 +4728,7 @@ void GraphicsFramePlaneTests::floorRefillUnderCriticalAfterSettling()
 
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room8), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-critical", 0U}).value();
     GraphicsSharedBroker broker(*engine);
@@ -4732,7 +4786,7 @@ void GraphicsFramePlaneTests::steadyWarningAtFloorDoesNotChurn()
     // Four credits charge exactly the 1024 floor with the sampled room spent.
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     QVERIFY(engine);
-    const std::size_t room4 = 4U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room4 = 4U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(room4), BudgetClock::now());
     auto producer = engine->registerProducer({"fp-floor-steady", 0U}).value();
     GraphicsSharedBroker broker(*engine);

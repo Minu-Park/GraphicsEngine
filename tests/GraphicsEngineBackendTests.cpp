@@ -9,6 +9,7 @@
 #include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameBuilder.h"
+#include "TestMemoryPageSize.h"
 
 #include <algorithm>
 #include <array>
@@ -726,7 +727,7 @@ void adaptiveBrokerRetireBoundedByLiveExcess()
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     auto producer = engine->registerProducer({"floor broker retire"}).value();
     GraphicsSharedBroker broker(*engine);
-    const std::size_t room8 = 8U * graphics_backend_detail::memoryPageSize();
+    const std::size_t room8 = 8U * GraphicsEngineTest::memoryPageSize();
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(room8), BudgetClock::now());
     assert(broker.registerPeer(42U, 1U, producer, {{256U, 64U, 8U}}));
     std::vector<GraphicsWriterGrant> grants;
