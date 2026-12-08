@@ -2034,6 +2034,79 @@ private slots:
         QCOMPARE(laterOrder, QStringLiteral("bc"));
     }
 
+    void waiterThatDestroysBackendThenThrowsLeavesOnlyItselfCompleted()
+    {
+        auto backend = std::make_unique<ImageViewBackend>();
+        prepareManualZoomView(*backend);
+        backend->setImage(
+            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+        QVERIFY(backend->conversionBusy());
+
+        int throwingCompletions = 0;
+        int laterCompletions = 0;
+        ImageViewBackend* const raw = backend.release();
+        raw->whenPresented([raw, &throwingCompletions]
+        {
+            ++throwingCompletions;
+            delete raw;
+            throw std::runtime_error("waiter failed after destroying its backend");
+        });
+        raw->whenPresented([&laterCompletions] { ++laterCompletions; });
+
+        // The exception must survive the destroyed backend without touching it or running
+        // the remaining batch. Run this under ASan to catch a missing destruction guard.
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, raw->clearData());
+
+        QCOMPARE(throwingCompletions, 1);
+        QCOMPARE(laterCompletions, 0);
+    }
+
+    void mutationBodyExceptionKeepsTakenWaitersQueuedAheadOfLaterRegistrations()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(
+            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+        QVERIFY(backend.conversionBusy());
+
+        QString order;
+        backend.whenPresented([&order] { order += QLatin1Char('a'); });
+        backend.whenPresented([&order] { order += QLatin1Char('b'); });
+        backend.whenPresented([&order] { order += QLatin1Char('c'); });
+
+        // Clearing an empty widget emits zoomChanged(0) from inside the mutation body.
+        // Throwing from a direct slot exits the body by exception after the guard took
+        // the batch, without involving a presentation waiter.
+        bool throwOnce = true;
+        const auto hook = QObject::connect(
+            backend.widget(),
+            &ImageViewWidget::zoomChanged,
+            backend.widget(),
+            [&throwOnce](qreal zoom)
+            {
+                if (throwOnce && zoom == 0.0)
+                {
+                    throwOnce = false;
+                    throw std::runtime_error("mutation body failed");
+                }
+            },
+            Qt::DirectConnection);
+
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, backend.clearData());
+        QObject::disconnect(hook);
+
+        // Unwinding must not run waiters over a partially mutated backend.
+        QVERIFY(order.isEmpty());
+
+        backend.whenPresented([&order] { order += QLatin1Char('d'); });
+
+        // The taken batch stays ahead of the later registration and drains once, in order.
+        backend.clearData();
+        QCOMPARE(order, QStringLiteral("abcd"));
+        QTest::qWait(20);
+        QCOMPARE(order, QStringLiteral("abcd"));
+    }
+
     void multiplePresentationWaitersCompleteInRegistrationOrder()
     {
         ImageViewBackend backend;
