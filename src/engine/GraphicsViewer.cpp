@@ -1949,22 +1949,33 @@ QString GraphicsViewer::firstResourceId(const GraphicsFrame& root)
     return {};
 }
 
+void GraphicsViewer::withdrawSourcePage(const QString& pageId)
+{
+    m_imageBackend->removeSource(pageId);
+    m_pageKeys.remove(pageId);
+}
+
 void GraphicsViewer::withdrawSourcePages(SourceSlot& slot)
 {
     for (const PageEntry& page : std::as_const(slot.pages))
     {
-        m_imageBackend->removeSource(page.pageId);
-        m_pageKeys.remove(page.pageId);
+        withdrawSourcePage(page.pageId);
     }
     slot.pages.clear();
     if (!slot.reservedPageId.isEmpty())
     {
-        m_imageBackend->removeSource(slot.reservedPageId);
+        withdrawSourcePage(slot.reservedPageId);
         slot.reservedPageId.clear();
     }
 }
 
 void GraphicsViewer::installSourcePages(SourceSlot& slot)
+{
+    reconcileSourcePages(slot);
+    forwardSourcePagePayloads(slot);
+}
+
+void GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
 {
     const GraphicsFrame& root = *slot.root;
     const std::size_t producer = producerSlotOf(slot);
@@ -1988,54 +1999,59 @@ void GraphicsViewer::installSourcePages(SourceSlot& slot)
         sameShape = page.range && page.resourceId == resource.descriptor.id
             && page.displayName == resource.descriptor.displayName;
     }
-    if (!sameShape)
+    if (sameShape)
     {
-        // Cold path: a page appeared, disappeared or was renamed.
-        reserveContributionBuffers();
-        std::vector<PageEntry> next;
-        next.reserve(root.images().size() + root.ranges().size());
-        std::vector<bool> kept(slot.pages.size(), false);
-        const auto adopt = [&](const std::string& id, const std::string& displayName, const bool range)
-        {
-            PageEntry entry;
-            for (std::size_t old = 0; old < slot.pages.size(); ++old)
-            {
-                if (!kept[old] && slot.pages[old].range == range && slot.pages[old].resourceId == id)
-                {
-                    kept[old] = true;
-                    entry.pageId = slot.pages[old].pageId;
-                    break;
-                }
-            }
-            if (entry.pageId.isEmpty())
-            {
-                entry.pageId = !slot.reservedPageId.isEmpty() ? std::exchange(slot.reservedPageId, QString{})
-                                                              : newPageId(slot);
-                m_imageBackend->setSourceSlotIndex(entry.pageId, producer);
-            }
-            entry.resourceId = id;
-            entry.displayName = displayName;
-            entry.range = range;
-            entry.title = pageTitle(slot, root, id, displayName);
-            m_pageKeys.insert(entry.pageId, {slot.binding.slot, QString::fromStdString(id)});
-            next.push_back(std::move(entry));
-        };
-        for (const GraphicsImageResource& resource : root.images())
-            adopt(resource.descriptor.id, resource.descriptor.displayName, false);
-        for (const GraphicsRangeResource& resource : root.ranges())
-            adopt(resource.descriptor.id, resource.descriptor.displayName, true);
-        for (std::size_t old = 0; old < slot.pages.size(); ++old)
-        {
-            if (kept[old]) continue;
-            m_imageBackend->removeSource(slot.pages[old].pageId);
-            m_pageKeys.remove(slot.pages[old].pageId);
-            m_removedPages.push_back(slot.pages[old].pageId);
-        }
-        slot.pages = std::move(next);
+        return;
     }
 
+    // Cold path: a page appeared, disappeared or was renamed.
+    reserveContributionBuffers();
+    std::vector<PageEntry> next;
+    next.reserve(root.images().size() + root.ranges().size());
+    std::vector<bool> kept(slot.pages.size(), false);
+    const auto adopt = [&](const std::string& id, const std::string& displayName, const bool range)
+    {
+        PageEntry entry;
+        for (std::size_t old = 0; old < slot.pages.size(); ++old)
+        {
+            if (!kept[old] && slot.pages[old].range == range && slot.pages[old].resourceId == id)
+            {
+                kept[old] = true;
+                entry.pageId = slot.pages[old].pageId;
+                break;
+            }
+        }
+        if (entry.pageId.isEmpty())
+        {
+            entry.pageId = !slot.reservedPageId.isEmpty() ? std::exchange(slot.reservedPageId, QString{})
+                                                          : newPageId(slot);
+            m_imageBackend->setSourceSlotIndex(entry.pageId, producer);
+        }
+        entry.resourceId = id;
+        entry.displayName = displayName;
+        entry.range = range;
+        entry.title = pageTitle(slot, root, id, displayName);
+        m_pageKeys.insert(entry.pageId, {slot.binding.slot, QString::fromStdString(id)});
+        next.push_back(std::move(entry));
+    };
+    for (const GraphicsImageResource& resource : root.images())
+        adopt(resource.descriptor.id, resource.descriptor.displayName, false);
+    for (const GraphicsRangeResource& resource : root.ranges())
+        adopt(resource.descriptor.id, resource.descriptor.displayName, true);
+    for (std::size_t old = 0; old < slot.pages.size(); ++old)
+    {
+        if (kept[old]) continue;
+        withdrawSourcePage(slot.pages[old].pageId);
+        m_removedPages.push_back(slot.pages[old].pageId);
+    }
+    slot.pages = std::move(next);
+}
+
+void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
+{
+    const GraphicsFrame& root = *slot.root;
     m_imageBackend->setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D);
-    index = 0;
+    std::size_t index = 0;
     for (const GraphicsImageResource& resource : root.images())
     {
         const PageEntry& page = slot.pages[index++];

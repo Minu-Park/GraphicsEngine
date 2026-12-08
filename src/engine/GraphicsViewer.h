@@ -586,6 +586,12 @@ private:
     void observeCommitted(GraphicsSourceRevision revision, GraphicsResourceKey key, std::function<void()> done);
     /** Installs one source's image/range pages; pages of absent resources are withdrawn into `m_removedPages`. */
     void installSourcePages(SourceSlot& slot);
+    /** Reconciles one source's page identities with its committed root: warm reuse or cold adopt/withdraw. */
+    void reconcileSourcePages(SourceSlot& slot);
+    /** Forwards every committed resource payload to its existing page, in image-then-range order. */
+    void forwardSourcePagePayloads(const SourceSlot& slot);
+    /** Removes one installed page from the image backend and forgets its qualified page key. */
+    void withdrawSourcePage(const QString& pageId);
     /** Removes every page of one source from the image backend. */
     void withdrawSourcePages(SourceSlot& slot);
     /** Qualified selection: makes `slot` and `resourceId` the active resource. */

@@ -261,31 +261,23 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
         }
 
         m_sources[index].backend->cancelTargetObservations();
+        notePendingPayloadDropped(
+            m_sources[index],
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
         if (id == kDefaultSourceId)
         {
-            notePendingPayloadDropped(
-                m_sources[index],
-                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
-            m_sources[index].latestNativeImage.reset();
-            m_sources[index].latestRangeFrame.reset();
-            m_sources[index].latestSourcePixelText.clear();
-            m_sources[index].presentationDirty = false;
+            // The default page is retained: drop its payload and cancel its pending display.
+            resetSourcePayload(m_sources[index]);
             m_sources[index].backend->clearData();
             drainPresentationCompletions(m_sources[index].deferredCompletions);
         }
         else
         {
-            notePendingPayloadDropped(
-                m_sources[index],
-                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
             drainPresentationCompletions(m_sources[index].deferredCompletions);
             // Installed-but-unpainted content is cancelled for its source, exactly as clearData() does
             // for every page: clearing the page records the pending paint before the page is deleted.
             m_sources[index].backend->clearData();
-            QWidget* page = m_sources[index].page;
-            m_viewLayout->removeWidget(page);
-            m_sources.removeAt(index);
-            delete page;
+            disposeSourcePage(index);
         }
 
         if (m_activeSourceId == id)
@@ -418,6 +410,22 @@ void MultiSourceImageBackend::endSourceUpdate()
     }
     m_sourceUpdateActive = false;
 
+    withdrawUnupdatedSourcePages();
+    resetUnupdatedDefaultPage();
+    resolveUpdatedActiveSource();
+    // Present the update as one pass, then rebuild the attached layout from its result.
+    if (m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        schedulePresentation();
+    }
+    rebuildLayout();
+    m_preferredActiveSourceId.clear();
+    m_updatedSourceIds.clear();
+}
+
+void MultiSourceImageBackend::withdrawUnupdatedSourcePages()
+{
+    // The default page at index 0 is retained; every other page must have been updated.
     for (qsizetype index = m_sources.size() - 1; index > 0; --index)
     {
         if (m_updatedSourceIds.contains(m_sources[index].id))
@@ -425,24 +433,26 @@ void MultiSourceImageBackend::endSourceUpdate()
             continue;
         }
         drainPresentationCompletions(m_sources[index].deferredCompletions);
-        QWidget* page = m_sources[index].page;
-        m_viewLayout->removeWidget(page);
-        m_sources.removeAt(index);
-        delete page;
+        disposeSourcePage(index);
     }
-    SourceEntry& defaultEntry = m_sources.front();
-    if (!m_updatedSourceIds.contains(defaultEntry.id)
-        && (defaultEntry.latestNativeImage.has_value()
-            || defaultEntry.latestRangeFrame != nullptr))
-    {
-        defaultEntry.latestNativeImage.reset();
-        defaultEntry.latestRangeFrame.reset();
-        defaultEntry.latestSourcePixelText.clear();
-        defaultEntry.presentationDirty = false;
-        defaultEntry.backend->clearData();
-        drainPresentationCompletions(defaultEntry.deferredCompletions);
-    }
+}
 
+void MultiSourceImageBackend::resetUnupdatedDefaultPage()
+{
+    SourceEntry& defaultEntry = m_sources.front();
+    if (m_updatedSourceIds.contains(defaultEntry.id)
+        || (!defaultEntry.latestNativeImage.has_value()
+            && defaultEntry.latestRangeFrame == nullptr))
+    {
+        return;
+    }
+    resetSourcePayload(defaultEntry);
+    defaultEntry.backend->clearData();
+    drainPresentationCompletions(defaultEntry.deferredCompletions);
+}
+
+void MultiSourceImageBackend::resolveUpdatedActiveSource()
+{
     QString desiredId = m_preferredActiveSourceId;
     const SourceEntry* desired = source(desiredId);
     if (desired == nullptr || !isDisplayable(*desired))
@@ -459,8 +469,7 @@ void MultiSourceImageBackend::endSourceUpdate()
         }
     }
 
-    const bool sourceChanged = m_activeSourceId != desiredId;
-    if (sourceChanged)
+    if (m_activeSourceId != desiredId)
     {
         activate(desiredId);
     }
@@ -468,13 +477,6 @@ void MultiSourceImageBackend::endSourceUpdate()
     {
         schedulePresentation();
     }
-    if (m_sourceLayout == GraphicsSourceLayout::Grid)
-    {
-        schedulePresentation();
-    }
-    rebuildLayout();
-    m_preferredActiveSourceId.clear();
-    m_updatedSourceIds.clear();
 }
 
 void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
@@ -618,6 +620,7 @@ void MultiSourceImageBackend::setActiveAnalysisRegion(const AnalysisRegionKey& r
 
 void MultiSourceImageBackend::clearData()
 {
+    // Invalidate retained data and the bookkeeping of any source update that was in flight.
     for (const SourceEntry& entry : m_sources)
     {
         notePendingPayloadDropped(
@@ -629,22 +632,21 @@ void MultiSourceImageBackend::clearData()
     m_sourceUpdateActive = false;
     m_preferredActiveSourceId.clear();
     m_updatedSourceIds.clear();
+
+    // Dispose every page beyond the retained default page with its backend data.
     while (m_sources.size() > 1)
     {
         m_sources.back().backend->clearData();
-        QWidget* page = m_sources.back().page;
-        m_viewLayout->removeWidget(page);
-        m_sources.removeLast();
-        delete page;
+        disposeSourcePage(m_sources.size() - 1);
     }
-    m_sources.front().latestNativeImage.reset();
-    m_sources.front().latestRangeFrame.reset();
-    m_sources.front().latestSourcePixelText.clear();
-    m_sources.front().presentationDirty = false;
-    m_sources.front().sourceSlotIndex = m_sourceSlotIndices.value(
+
+    // The default page stays and becomes the only presented page again.
+    SourceEntry& defaultEntry = m_sources.front();
+    resetSourcePayload(defaultEntry);
+    defaultEntry.sourceSlotIndex = m_sourceSlotIndices.value(
         kDefaultSourceId, graphics::PresentationPaintCounters::kInvalidSlotIndex);
-    m_sources.front().backend->setSourceSlotIndex(m_sources.front().sourceSlotIndex);
-    m_sources.front().backend->clearData();
+    defaultEntry.backend->setSourceSlotIndex(defaultEntry.sourceSlotIndex);
+    defaultEntry.backend->clearData();
     m_activeSourceId = kDefaultSourceId;
     rebuildLayout();
 }
@@ -838,7 +840,12 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
         }
         return *existing;
     }
+    return createPage(id, title);
+}
 
+MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::createPage(const QString& id,
+                                                                           const QString& title)
+{
     SourceEntry entry;
     entry.id = id;
     entry.title = title.trimmed().isEmpty() ? defaultTitle(id) : title.trimmed();
@@ -875,6 +882,22 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
         sourceObject->installEventFilter(this);
     }
     return m_sources.back();
+}
+
+void MultiSourceImageBackend::disposeSourcePage(const qsizetype index)
+{
+    QWidget* page = m_sources[index].page;
+    m_viewLayout->removeWidget(page);
+    m_sources.removeAt(index);
+    delete page;
+}
+
+void MultiSourceImageBackend::resetSourcePayload(SourceEntry& entry)
+{
+    entry.latestNativeImage.reset();
+    entry.latestRangeFrame.reset();
+    entry.latestSourcePixelText.clear();
+    entry.presentationDirty = false;
 }
 
 MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::activeEntry()

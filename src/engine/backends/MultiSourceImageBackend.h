@@ -217,6 +217,12 @@ private:
     SourceEntry* source(const QString& sourceId);
     const SourceEntry* source(const QString& sourceId) const;
     SourceEntry& ensureSource(const QString& sourceId, const QString& title);
+    /** Creates one source page for an already-normalized id: widget, title label, backend and wiring. */
+    SourceEntry& createPage(const QString& id, const QString& title);
+    /** Common page-disposal tail: detaches the page, erases its entry and deletes the page. */
+    void disposeSourcePage(qsizetype index);
+    /** Drops one entry's retained payload, pixel text and dirty state; the page itself stays. */
+    void resetSourcePayload(SourceEntry& entry);
     SourceEntry* activeEntry();
     const SourceEntry* activeEntry() const;
     ImageViewBackend* activeBackend();
@@ -242,6 +248,12 @@ private:
         graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept;
     void completePendingPresentations(const QVector<ImageViewBackend*>& presentedBackends);
     void cancelPendingPresentations();
+    /** Withdraws every page the current source update did not replace, draining its completions. */
+    void withdrawUnupdatedSourcePages();
+    /** Drops the default page payload when the current source update produced none for it. */
+    void resetUnupdatedDefaultPage();
+    /** Resolves the post-update active source and schedules its presentation. */
+    void resolveUpdatedActiveSource();
 
     QVector<SourceEntry> m_sources;
     QString m_activeSourceId;
