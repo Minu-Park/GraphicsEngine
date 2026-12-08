@@ -2913,6 +2913,8 @@ private slots:
     void defaultPageRetirementPathsSettlePendingContribution();
     void removalCompletionReentrancy_data();
     void removalCompletionReentrancy();
+    void defaultReinstallDuringRetirementSurvivesSettlement_data();
+    void defaultReinstallDuringRetirementSurvivesSettlement();
     void staleQueuedActivationDoesNotSelectReplacement();
     void staleQueuedConversionIdleDoesNotScheduleReplacement();
     void switchingBackendCancelsTarget();
@@ -8672,8 +8674,16 @@ void GraphicsEngineFrameRoutingTests::sourceUpdateWithdrawalSettlesPendingPageWo
                           QStringLiteral("b"), QStringLiteral("B"));
 
     // One completion waits for the whole Grid pass, the other waits on the page's own backend.
+    bool backendWaiterFired = false;
+    bool deferredSawBackendCleared = false;
+    bool deferredSawBackendWaiter = false;
     int msibCompletions = 0;
-    backend.whenPresented([&] { ++msibCompletions; });
+    backend.whenPresented([&]
+    {
+        ++msibCompletions;
+        deferredSawBackendCleared = bBackend && !bBackend->hasDisplayableImage();
+        deferredSawBackendWaiter = backendWaiterFired;
+    });
     auto* timer = backend.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
     QVERIFY(timer != nullptr);
     timer->stop();
@@ -8691,7 +8701,11 @@ void GraphicsEngineFrameRoutingTests::sourceUpdateWithdrawalSettlesPendingPageWo
     });
     QVERIFY(!targetResult.has_value());
     int backendCompletions = 0;
-    bBackend->whenPresented([&] { ++backendCompletions; });
+    bBackend->whenPresented([&]
+    {
+        backendWaiterFired = true;
+        ++backendCompletions;
+    });
     QPointer<QWidget> bPage = sourcePageFor(backend, QStringLiteral("b"));
     QVERIFY(!bPage.isNull());
 
@@ -8703,6 +8717,8 @@ void GraphicsEngineFrameRoutingTests::sourceUpdateWithdrawalSettlesPendingPageWo
     QCOMPARE(targetCalls, 1);
     QTRY_COMPARE(backendCompletions, 1);
     QTRY_COMPARE(msibCompletions, 1);
+    QVERIFY(deferredSawBackendCleared);
+    QVERIFY(deferredSawBackendWaiter);
     QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(1));
     QVERIFY(bPage.isNull());
     QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == nullptr);
@@ -8854,6 +8870,97 @@ void GraphicsEngineFrameRoutingTests::removalCompletionReentrancy()
         QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) != nullptr);
         QCOMPARE(backend.activeSource(), QString());
     }
+}
+
+void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSettlement_data()
+{
+    QTest::addColumn<QString>("path");
+    QTest::newRow("source-update") << QStringLiteral("sourceUpdate");
+    QTest::newRow("clear-all") << QStringLiteral("clearData");
+    QTest::newRow("remove-default") << QStringLiteral("removeDefault");
+}
+
+void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSettlement()
+{
+    QFETCH(QString, path);
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
+                        {QStringLiteral("b"), QStringLiteral("B")}});
+    backend.setSourceLayout(GraphicsSourceLayout::Grid);
+    backend.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    GraphicsDisplayOptions options;
+    options.limitToMonitorRefresh = false;
+    backend.setDisplayOptions(options);
+    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range);
+    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+                          QStringLiteral("a"), QStringLiteral("A"));
+    backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    backend.setActiveSource(QStringLiteral("a"));
+
+    QPointer<ImageViewBackend> defaultBackend =
+        sourceBackendFor(backend, QStringLiteral("__default__"));
+    QPointer<ImageViewBackend> bBackend = sourceBackendFor(backend, QStringLiteral("b"));
+    QVERIFY(defaultBackend);
+    QVERIFY(bBackend);
+    QTRY_VERIFY(defaultBackend->hasDisplayableImage());
+    QTRY_VERIFY(bBackend->hasDisplayableImage());
+    QTRY_VERIFY(!bBackend->conversionBusy());
+
+    const GraphicsFrame reinstallFrame = singleImageFrame("reinstall", solidTestImage(8, 8, 200));
+    int reentrantCalls = 0;
+    const auto reinstall = [&]
+    {
+        ++reentrantCalls;
+        backend.setImage(reinstallFrame.firstImage()->payload);
+    };
+
+    if (path == QStringLiteral("removeDefault"))
+    {
+        // Keep the default conversion in flight so the page waiter settles with its clear.
+        backend.setRangeFrame(makeRangeGrid(2000, 1500, 90.0F), RangeFrameChannel::Range);
+        QVERIFY(defaultBackend->conversionBusy());
+        defaultBackend->whenPresented(reinstall);
+    }
+    else
+    {
+        // A view-level waiter on b runs when its page hides at the start of phase B.
+        bBackend->whenPresented(reinstall);
+    }
+    QCOMPARE(reentrantCalls, 0);
+
+    if (path == QStringLiteral("sourceUpdate"))
+    {
+        backend.beginSourceUpdate(QStringLiteral("a"));
+        backend.setRangeFrame(makeRangeGrid(8, 8, 40.0F), RangeFrameChannel::Range,
+                              QStringLiteral("a"), QStringLiteral("A"));
+        backend.endSourceUpdate();
+    }
+    else if (path == QStringLiteral("clearData"))
+    {
+        backend.clearData();
+    }
+    else
+    {
+        backend.removeSource(QString());
+    }
+
+    QCOMPARE(reentrantCalls, 1);
+    QVERIFY(defaultBackend);
+    // The reinstall lands after phase A reset and must not be wiped by the default clear.
+    QVERIFY2(defaultBackend->hasDisplayableImage(),
+             "the reinstalled default payload was cleared during settlement");
+    QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) != nullptr);
+
+    // The retained payload is still presentable after settlement.
+    backend.setActiveSource(QString());
+    QCOMPARE(backend.activeSource(), QString());
+    QTRY_VERIFY(defaultBackend->hasDisplayableImage());
+
+    QTest::qWait(20);
+    QCOMPARE(reentrantCalls, 1);
 }
 
 void GraphicsEngineFrameRoutingTests::staleQueuedActivationDoesNotSelectReplacement()
