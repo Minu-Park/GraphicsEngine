@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QPair>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -23,6 +24,7 @@
 #include <optional>
 #include <functional>
 #include <deque>
+#include <vector>
 
 class QAction;
 class QEvent;
@@ -211,6 +213,19 @@ private:
         std::deque<std::function<void()>> deferredCompletions;
     };
 
+    /**
+     * @brief One page whose pending work is being settled.
+     *
+     * The default page keeps its identity and widget: `page` stays null. A removed page is
+     * detached and hidden in phase A, then deleted after its backend and waiters settle.
+     */
+    struct RetiredPage
+    {
+        QPointer<QWidget> page;
+        QPointer<ImageViewBackend> backend;
+        std::deque<std::function<void()>> completions;
+    };
+
     std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     QHash<QString, std::size_t> m_sourceSlotIndices;
 
@@ -224,8 +239,23 @@ private:
     SourceEntry& ensureSource(const QString& sourceId, const QString& title);
     /** Creates one source page for an already-normalized id: widget, title label, backend and wiring. */
     SourceEntry& createPage(const QString& id, const QString& title);
-    /** Common page-disposal tail: detaches the page, erases its entry and deletes the page. */
-    void disposeSourcePage(qsizetype index);
+    /**
+     * Phase A for a removed page: cancels its target observations, records the pending payload
+     * as cancelled, moves its deferred completions, and detaches the hidden page from the
+     * source vector and layout. No callback runs here.
+     */
+    RetiredPage retireSourcePage(qsizetype index);
+    /**
+     * Phase A for the retained default page: records the pending payload as cancelled and moves
+     * its deferred completions. Identity, position and slot index stay; the payload is reset.
+     */
+    RetiredPage retireDefaultSourcePage();
+    /**
+     * Phase B: clears every retired backend (draining backend waiters), drains the moved
+     * completions, then deletes the detached pages. Reentrant callbacks may destroy anything
+     * collected here, so each object is guarded by a QPointer and `this` is re-checked.
+     */
+    void settleRetiredPages(std::vector<RetiredPage>& retired);
     /** Drops one entry's retained payload, pixel text and dirty state; the page itself stays. */
     void resetSourcePayload(SourceEntry& entry);
     /** True when the entry holds a valid native image or a valid range frame. */
@@ -277,10 +307,10 @@ private:
         graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept;
     void completePendingPresentations(const QVector<ImageViewBackend*>& presentedBackends);
     void cancelPendingPresentations();
-    /** Withdraws every page the current source update did not replace, draining its completions. */
-    void withdrawUnupdatedSourcePages();
-    /** Drops the default page payload when the current source update produced none for it. */
-    void resetUnupdatedDefaultPage();
+    /** Collects every page the current source update did not replace for phase A retirement. */
+    void withdrawUnupdatedSourcePages(std::vector<RetiredPage>& retired);
+    /** Collects the retained default page when the update produced no payload for it. */
+    void resetUnupdatedDefaultPage(std::vector<RetiredPage>& retired);
     /** Resolves the post-update active source and schedules its presentation. */
     void resolveUpdatedActiveSource();
 

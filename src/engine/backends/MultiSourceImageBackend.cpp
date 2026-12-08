@@ -284,33 +284,35 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
             continue;
         }
 
-        m_sources[index].backend->cancelTargetObservations();
-        notePendingPayloadDropped(
-            m_sources[index],
-            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+        // Phase A: retire the page's state without running its completion callbacks.
+        QPointer<MultiSourceImageBackend> self(this);
+        std::vector<RetiredPage> retired;
+        retired.reserve(1);
         if (id == kDefaultSourceId)
         {
             // The default page is retained: drop its payload and cancel its pending display.
-            resetSourcePayload(m_sources[index]);
-            m_sources[index].backend->clearData();
-            drainPresentationCompletions(m_sources[index].deferredCompletions);
+            retired.push_back(retireDefaultSourcePage());
         }
         else
         {
-            drainPresentationCompletions(m_sources[index].deferredCompletions);
-            // Installed-but-unpainted content is cancelled for its source, exactly as clearData() does
-            // for every page: clearing the page records the pending paint before the page is deleted.
-            m_sources[index].backend->clearData();
-            disposeSourcePage(index);
+            retired.push_back(retireSourcePage(index));
         }
 
+        // Repair selection and rebuild the attached layout before any completion callback can
+        // re-enter and observe the removed page or an invalidated source index.
         if (m_activeSourceId == id)
         {
             m_activeSourceId = layoutPages().front()->id;
             applyLatestPayload(*activeEntry());
+            if (!self) return;
             emit activeSourceChanged(activeSource());
+            if (!self) return;
         }
         rebuildLayout();
+        if (!self) return;
+
+        // Phase B: settle backend waiters, deferred completions, then delete the detached page.
+        settleRetiredPages(retired);
         return;
     }
 }
@@ -373,9 +375,14 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
         const QString sourceId = watched->property("graphicsSourceId").toString();
         if (!sourceId.isEmpty() && sourceId != m_activeSourceId)
         {
-            QMetaObject::invokeMethod(this, [this, sourceId]()
+            // The queued activation must target the page that received the press, not a page
+            // that later reused the same text id.
+            const SourceEntry* entry = source(sourceId);
+            const QPointer<QWidget> page = entry != nullptr ? entry->page : nullptr;
+            QMetaObject::invokeMethod(this, [this, sourceId, page]()
             {
-                activate(sourceId);
+                const SourceEntry* current = source(sourceId);
+                if (current != nullptr && current->page == page.data()) activate(sourceId);
             }, Qt::QueuedConnection);
         }
     }
@@ -433,20 +440,30 @@ void MultiSourceImageBackend::endSourceUpdate()
     }
     m_sourceUpdateActive = false;
 
-    withdrawUnupdatedSourcePages();
-    resetUnupdatedDefaultPage();
+    // Phase A: collect every withdrawn page and the retained default reset without callbacks.
+    QPointer<MultiSourceImageBackend> self(this);
+    std::vector<RetiredPage> retired;
+    retired.reserve(static_cast<std::size_t>(m_sources.size()));
+    withdrawUnupdatedSourcePages(retired);
+    resetUnupdatedDefaultPage(retired);
+
     resolveUpdatedActiveSource();
+    if (!self) return;
     // Present the update as one pass, then rebuild the attached layout from its result.
     if (m_sourceLayout == GraphicsSourceLayout::Grid)
     {
         schedulePresentation();
     }
     rebuildLayout();
+    if (!self) return;
     m_preferredActiveSourceId.clear();
     m_updatedSourceIds.clear();
+
+    // Phase B: settle once, after every retired page is detached and selection is repaired.
+    settleRetiredPages(retired);
 }
 
-void MultiSourceImageBackend::withdrawUnupdatedSourcePages()
+void MultiSourceImageBackend::withdrawUnupdatedSourcePages(std::vector<RetiredPage>& retired)
 {
     // The default page at index 0 is retained; every other page must have been updated.
     for (qsizetype index = m_sources.size() - 1; index > 0; --index)
@@ -455,12 +472,11 @@ void MultiSourceImageBackend::withdrawUnupdatedSourcePages()
         {
             continue;
         }
-        drainPresentationCompletions(m_sources[index].deferredCompletions);
-        disposeSourcePage(index);
+        retired.push_back(retireSourcePage(index));
     }
 }
 
-void MultiSourceImageBackend::resetUnupdatedDefaultPage()
+void MultiSourceImageBackend::resetUnupdatedDefaultPage(std::vector<RetiredPage>& retired)
 {
     SourceEntry& defaultEntry = m_sources.front();
     if (m_updatedSourceIds.contains(defaultEntry.id)
@@ -469,9 +485,7 @@ void MultiSourceImageBackend::resetUnupdatedDefaultPage()
     {
         return;
     }
-    resetSourcePayload(defaultEntry);
-    defaultEntry.backend->clearData();
-    drainPresentationCompletions(defaultEntry.deferredCompletions);
+    retired.push_back(retireDefaultSourcePage());
 }
 
 void MultiSourceImageBackend::resolveUpdatedActiveSource()
@@ -640,35 +654,41 @@ void MultiSourceImageBackend::setActiveAnalysisRegion(const AnalysisRegionKey& r
 
 void MultiSourceImageBackend::clearData()
 {
-    // Invalidate retained data and the bookkeeping of any source update that was in flight.
-    for (const SourceEntry& entry : m_sources)
+    // Phase A: collect every page for one retirement pass. The whole-scene waiters move ahead of
+    // the per-page completions, matching the previous cancelPendingPresentations() order.
+    QPointer<MultiSourceImageBackend> self(this);
+    std::vector<RetiredPage> retired;
+    retired.reserve(static_cast<std::size_t>(m_sources.size()) + 1U);
+    if (!m_presentationCompletions.empty())
     {
-        notePendingPayloadDropped(
-            entry,
-            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+        RetiredPage scene;
+        scene.completions = std::move(m_presentationCompletions);
+        m_presentationCompletions.clear();
+        retired.push_back(std::move(scene));
     }
-    cancelPendingPresentations();
+
     m_layoutApplied = false;
     m_sourceUpdateActive = false;
     m_preferredActiveSourceId.clear();
     m_updatedSourceIds.clear();
 
-    // Dispose every page beyond the retained default page with its backend data.
+    // The default page stays and becomes the only presented page again. Its retirement is
+    // collected first, matching the previous whole-scene waiter ordering.
+    retired.push_back(retireDefaultSourcePage());
     while (m_sources.size() > 1)
     {
-        m_sources.back().backend->clearData();
-        disposeSourcePage(m_sources.size() - 1);
+        retired.push_back(retireSourcePage(1));
     }
-
-    // The default page stays and becomes the only presented page again.
     SourceEntry& defaultEntry = m_sources.front();
-    resetSourcePayload(defaultEntry);
     defaultEntry.sourceSlotIndex = m_sourceSlotIndices.value(
         kDefaultSourceId, graphics::PresentationPaintCounters::kInvalidSlotIndex);
     defaultEntry.backend->setSourceSlotIndex(defaultEntry.sourceSlotIndex);
-    defaultEntry.backend->clearData();
     m_activeSourceId = kDefaultSourceId;
     rebuildLayout();
+    if (!self) return;
+
+    // Phase B: clear retired backends, deliver deferred completions, then delete detached pages.
+    settleRetiredPages(retired);
 }
 
 void MultiSourceImageBackend::resetView(const GraphicsDisplayOptions& options)
@@ -922,12 +942,82 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::createPage(const 
     return m_sources.back();
 }
 
-void MultiSourceImageBackend::disposeSourcePage(const qsizetype index)
+MultiSourceImageBackend::RetiredPage MultiSourceImageBackend::retireSourcePage(const qsizetype index)
 {
-    QWidget* page = m_sources[index].page;
-    m_viewLayout->removeWidget(page);
+    RetiredPage retired;
+    SourceEntry& entry = m_sources[index];
+    retired.page = entry.page;
+    retired.backend = entry.backend;
+    entry.backend->cancelTargetObservations();
+    // Record the pending contribution before its payload is dropped.
+    notePendingPayloadDropped(
+        entry,
+        graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+    retired.completions = std::move(entry.deferredCompletions);
+    entry.deferredCompletions.clear();
+    m_viewLayout->removeWidget(entry.page);
     m_sources.removeAt(index);
-    delete page;
+    return retired;
+}
+
+MultiSourceImageBackend::RetiredPage MultiSourceImageBackend::retireDefaultSourcePage()
+{
+    RetiredPage retired;
+    SourceEntry& entry = m_sources.front();
+    retired.backend = entry.backend;
+    entry.backend->cancelTargetObservations();
+    notePendingPayloadDropped(
+        entry,
+        graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+    retired.completions = std::move(entry.deferredCompletions);
+    entry.deferredCompletions.clear();
+    // Identity, order and slot index stay; only the retained payload and dirty state are reset.
+    resetSourcePayload(entry);
+    return retired;
+}
+
+void MultiSourceImageBackend::settleRetiredPages(std::vector<RetiredPage>& retired)
+{
+    if (retired.empty())
+    {
+        return;
+    }
+
+    QPointer<MultiSourceImageBackend> self(this);
+
+    // Phase B0: the detached page stops painting before its backend waiters settle. Hiding may
+    // synchronously complete the widget's own paint waiters, which is allowed from this phase on.
+    for (RetiredPage& page : retired)
+    {
+        if (!self) return;
+        if (page.page) page.page->hide();
+    }
+
+    // Phase B1: backend-level waiters settle with the backend's existing clear semantics.
+    for (RetiredPage& page : retired)
+    {
+        if (!self) return;
+        if (page.backend) page.backend->clearData();
+    }
+
+    // Phase B2: completions deferred by this backend after the paths above are settled.
+    for (RetiredPage& page : retired)
+    {
+        auto completions = std::move(page.completions);
+        page.completions.clear();
+        for (auto& completion : completions)
+        {
+            if (!self) return;
+            if (completion) completion();
+        }
+    }
+
+    // Phase B3: only now may the detached page and its backend storage disappear.
+    for (RetiredPage& page : retired)
+    {
+        if (!self) return;
+        delete page.page.data();
+    }
 }
 
 void MultiSourceImageBackend::resetSourcePayload(SourceEntry& entry)
@@ -1190,9 +1280,12 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
 {
     entry.backend->setDiagnosticsEnabled(m_diagnosticsEnabled);
     const QString sourceId = entry.id;
-    connect(entry.backend, &ImageViewBackend::conversionIdle, this, [this, sourceId] {
+    // The queued idle event may survive a remove/re-register of the same text id. Require the
+    // current entry to still own the backend that emitted it.
+    const QPointer<ImageViewBackend> backend(entry.backend);
+    connect(entry.backend, &ImageViewBackend::conversionIdle, this, [this, sourceId, backend] {
         const auto* entry = source(sourceId);
-        if (entry && hasPendingPresentation(*entry))
+        if (backend && entry && entry->backend == backend && hasPendingPresentation(*entry))
             schedulePresentation();
     }, Qt::QueuedConnection);
     connect(entry.backend, &ImageViewBackend::hoverInfoChanged, this, [this, sourceId](const QString& text)
