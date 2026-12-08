@@ -755,6 +755,18 @@ private:
 
     /** @brief Reports whether the active display mode has a displayable payload. */
     [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
+    /** True when the display mode presents an attached 2D image/range page. */
+    [[nodiscard]] bool isTwoDimensionalMode() const noexcept
+    {
+        return m_displayMode == GraphicsDisplayMode::Image2D
+            || m_displayMode == GraphicsDisplayMode::Range2D;
+    }
+    /** True when the display mode is rendered by the 3D VTK backend. */
+    [[nodiscard]] bool isThreeDimensionalMode() const noexcept
+    {
+        return m_displayMode == GraphicsDisplayMode::Surface3D
+            || m_displayMode == GraphicsDisplayMode::PointCloud3D;
+    }
     /**
      * @brief Returns whether the current scene/frame owns a valid image.
      */

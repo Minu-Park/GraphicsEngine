@@ -184,6 +184,33 @@ void MultiSourceImageBackend::cancelTargetObservations()
         if (entry.backend) entry.backend->cancelTargetObservations();
 }
 
+bool MultiSourceImageBackend::presentsPage(const QString& id) const noexcept
+{
+    return m_sourceLayout == GraphicsSourceLayout::Grid || id == m_activeSourceId;
+}
+
+bool MultiSourceImageBackend::hasPendingPresentation(const SourceEntry& entry) const noexcept
+{
+    return entry.presentationDirty && presentsPage(entry.id);
+}
+
+bool MultiSourceImageBackend::hasPendingPresentations() const
+{
+    return std::any_of(m_sources.begin(), m_sources.end(), [this](const auto& entry)
+    {
+        return hasPendingPresentation(entry);
+    });
+}
+
+bool MultiSourceImageBackend::hasDeferredPresentationCompletions() const
+{
+    return !m_presentationCompletions.empty()
+        || std::any_of(m_sources.begin(), m_sources.end(), [](const auto& entry)
+        {
+            return !entry.deferredCompletions.empty();
+        });
+}
+
 void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
 {
     if (!completion)
@@ -191,10 +218,7 @@ void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
         return;
     }
 
-    const bool deferred = presentationActive() && std::any_of(m_sources.begin(), m_sources.end(), [this](const auto& entry) {
-        return entry.presentationDirty
-            && (m_sourceLayout == GraphicsSourceLayout::Grid || entry.id == m_activeSourceId);
-    });
+    const bool deferred = presentationActive() && hasPendingPresentations();
     if (m_presentationTimer->isActive() || deferred)
     {
         m_presentationCompletions.push_back(std::move(completion));
@@ -239,7 +263,7 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
     }
     else
     {
-        if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
+        if (presentsPage(entry.id))
         {
             schedulePresentation();
         }
@@ -524,7 +548,7 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
     }
     else
     {
-        if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
+        if (presentsPage(entry.id))
         {
             schedulePresentation();
         }
@@ -559,9 +583,7 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
         }
         entry.latestRangeChannel = channel;
         entry.presentationDirty = true;
-        visibleRangeChanged = visibleRangeChanged
-            || m_sourceLayout == GraphicsSourceLayout::Grid
-            || entry.id == m_activeSourceId;
+        visibleRangeChanged = visibleRangeChanged || presentsPage(entry.id);
     }
     if (visibleRangeChanged)
     {
@@ -1020,10 +1042,7 @@ void MultiSourceImageBackend::setPresentationEnabled(const bool enabled)
 {
     if (m_presentationEnabled == enabled) return;
     m_presentationEnabled = enabled;
-    if (!enabled && (!m_presentationCompletions.empty()
-        || std::any_of(m_sources.begin(), m_sources.end(), [](const auto& entry) {
-            return !entry.deferredCompletions.empty();
-        })))
+    if (!enabled && hasDeferredPresentationCompletions())
         m_presentationTimer->start(0);
     if (enabled)
     {
@@ -1040,21 +1059,14 @@ void MultiSourceImageBackend::setPresentationSuspended(const bool suspended)
     {
         // A hidden viewer does not wait for paint: complete pending waiters on the timer, as a
         // mode switch does, and keep dirty pages for the resume.
-        if (!m_presentationCompletions.empty()
-            || std::any_of(m_sources.begin(), m_sources.end(), [](const auto& entry) {
-                return !entry.deferredCompletions.empty();
-            }))
+        if (hasDeferredPresentationCompletions())
             m_presentationTimer->start(0);
         return;
     }
     if (!m_presentationEnabled) return; // A mode switch back to 2D presents every page.
-    const bool pending = std::any_of(m_sources.begin(), m_sources.end(), [this](const auto& entry) {
-        return entry.presentationDirty
-            && (m_sourceLayout == GraphicsSourceLayout::Grid || entry.id == m_activeSourceId);
-    });
     // A reveal is one event, not a frame cadence: present now, as a first activation does, so an
     // explicit request right after the reveal sees the latest page.
-    if (pending) presentPendingImages();
+    if (hasPendingPresentations()) presentPendingImages();
 }
 
 void MultiSourceImageBackend::materializeActivePage()
@@ -1094,8 +1106,7 @@ void MultiSourceImageBackend::presentPendingImages()
     QVector<ImageViewBackend*> visibleBackends;
     for (SourceEntry& entry : m_sources)
     {
-        const bool visible = m_sourceLayout == GraphicsSourceLayout::Grid
-            || entry.id == m_activeSourceId;
+        const bool visible = presentsPage(entry.id);
         if (!visible) continue;
         visibleBackends.push_back(entry.backend);
         if (!entry.presentationDirty) continue;
@@ -1165,13 +1176,12 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
     const QString sourceId = entry.id;
     connect(entry.backend, &ImageViewBackend::conversionIdle, this, [this, sourceId] {
         const auto* entry = source(sourceId);
-        if (entry && entry->presentationDirty
-            && (m_sourceLayout == GraphicsSourceLayout::Grid || sourceId == m_activeSourceId))
+        if (entry && hasPendingPresentation(*entry))
             schedulePresentation();
     }, Qt::QueuedConnection);
     connect(entry.backend, &ImageViewBackend::hoverInfoChanged, this, [this, sourceId](const QString& text)
     {
-        if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == sourceId)
+        if (presentsPage(sourceId))
         {
             emit hoverInfoChanged(text);
         }
@@ -1496,7 +1506,7 @@ void MultiSourceImageBackend::notePendingPayloadDropped(
         && entry.presentationDirty
         && hadValidPayload
         && presentationActive()
-        && (m_sourceLayout == GraphicsSourceLayout::Grid || entry.id == m_activeSourceId))
+        && presentsPage(entry.id))
     {
         m_paintCounters->noteSourceOutcome(entry.sourceSlotIndex, outcome);
     }

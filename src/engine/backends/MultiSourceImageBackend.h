@@ -247,6 +247,14 @@ private:
     /** Applies the entry's latest payload; returns false and keeps it dirty while presentation is off. */
     bool applyLatestPayload(SourceEntry& entry, bool force = false);
     [[nodiscard]] bool presentationActive() const noexcept { return m_presentationEnabled && !m_presentationSuspended; }
+    /** True when the attached layout presents this page: every Grid page, or the active Tabs page. */
+    [[nodiscard]] bool presentsPage(const QString& id) const noexcept;
+    /** True when a presented page still has pending presentation work (a dirty payload). */
+    [[nodiscard]] bool hasPendingPresentation(const SourceEntry& entry) const noexcept;
+    /** True when any page the layout presents still has pending presentation work. */
+    [[nodiscard]] bool hasPendingPresentations() const;
+    /** True when any completion waits for a deferred presentation. */
+    [[nodiscard]] bool hasDeferredPresentationCompletions() const;
     void schedulePresentation();
     void presentPendingImages();
     [[nodiscard]] int presentationIntervalMs() const;

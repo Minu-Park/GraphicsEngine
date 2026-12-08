@@ -390,14 +390,14 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
 
     connect(m_imageBackend, &MultiSourceImageBackend::hoverInfoChanged, this, [this](const QString& text)
     {
-        if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+        if (isTwoDimensionalMode())
         {
             setPointerStatusText(text);
         }
     });
     connect(m_imageBackend, &MultiSourceImageBackend::zoomChanged, this, [this](const qreal)
     {
-        if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+        if (isTwoDimensionalMode())
         {
             refreshStatusBar();
         }
@@ -631,7 +631,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             &AnalysisPanelManager::setPanelVisible);
     connect(m_vtkBackend, &VtkViewBackend::hoverInfoChanged, this, [this](const QString& text)
     {
-        if (m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+        if (isThreeDimensionalMode())
         {
             setPointerStatusText(text);
         }
@@ -1241,8 +1241,7 @@ void GraphicsViewer::observeCommitted(GraphicsSourceRevision revision, GraphicsR
     }
     // Derived geometry still being built has not been rendered yet: park the observation so it
     // captures the exact target of the derived render, never the previous content (D4).
-    if ((m_displayMode == GraphicsDisplayMode::PointCloud3D
-         || m_displayMode == GraphicsDisplayMode::Surface3D) && derivedBuildInFlight())
+    if (isThreeDimensionalMode() && derivedBuildInFlight())
     {
         m_derivedBuildCompletions.push_back(
             [this, revision, key = std::move(key), done = std::move(done)]() mutable
@@ -2101,8 +2100,7 @@ std::optional<GraphicsPresentationTarget> GraphicsViewer::presentationTarget(
     target.m_viewGeneration = m_viewGeneration;
     // In a 3D display mode the active image or range is shown by the VTK surface (derived geometry or a
     // scalar image surface), so its exact target is the 3D render, not the 2D page that is hidden then.
-    const bool renderedBy3D = (m_displayMode == GraphicsDisplayMode::Surface3D
-                               || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    const bool renderedBy3D = isThreeDimensionalMode()
         && m_hasActiveSource && m_activeSlot == key.source.slot
         && QStringView(m_activeFrameResourceId).compare(
                QUtf8StringView(key.resourceId.data(), key.resourceId.size())) == 0;
@@ -3226,18 +3224,17 @@ GraphicsViewState GraphicsViewer::viewState() const
         state.activeResourceId = m_activeFrameResourceId.toStdString();
     state.active2DSourceId = m_imageBackend->activeSource().toStdString();
     state.sourceLayout = m_imageBackend->sourceLayout();
-    if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+    if (isTwoDimensionalMode())
     {
         state.pages = m_imageBackend->pageStates();
         state.sourceLayoutAvailable = m_imageBackend->sourceLayoutAvailable();
     }
-    if ((m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
-        && m_imageBackend->hasDisplayableImage())
+    if (isTwoDimensionalMode() && m_imageBackend->hasDisplayableImage())
     {
         state.zoomPercent = m_imageBackend->zoomPercent();
         state.viewport2D = m_imageBackend->widget()->viewportState();
     }
-    if (m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    if (isThreeDimensionalMode())
         state.camera3D = m_vtkBackend->cameraState();
     return state;
 }
@@ -3353,8 +3350,7 @@ void GraphicsViewer::materializeHiddenPresentation()
     // build the deferred 3D payload once, materialize the active 2D page and apply a pending reset.
     // Hidden commits alone still never render.
     if (isVisible() || m_flushingDisplayUpdate || m_displayUpdateDepth != 0) return;
-    if ((m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
-        && std::exchange(m_hiddenRenderPending, false))
+    if (isThreeDimensionalMode() && std::exchange(m_hiddenRenderPending, false))
     {
         m_materializingHiddenRender = true;
         const auto restore = qScopeGuard([this] { m_materializingHiddenRender = false; });
@@ -3368,8 +3364,7 @@ void GraphicsViewer::resetView()
 {
     materializeHiddenPresentation();
     logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
-    if (m_displayMode == GraphicsDisplayMode::Surface3D
-        || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    if (isThreeDimensionalMode())
     {
         m_vtkBackend->resetView();
     }
@@ -3833,8 +3828,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         deferDerivedBuildsWhileHidden();
     }
     m_vtkBackend->setPreserveCameraOnHintChange(m_currentFrame->metadata().loadedFromFile);
-    m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
-                                          || m_displayMode == GraphicsDisplayMode::Range2D);
+    m_imageBackend->setPresentationEnabled(isTwoDimensionalMode());
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
     const bool rangeSurface = surfaceSource == SurfaceDisplaySource::RangeFrame;
@@ -3992,7 +3986,7 @@ void GraphicsViewer::rebuildToolBar()
             m_imageBackend->actionFit()
         };
     }
-    else if (m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    else if (isThreeDimensionalMode())
     {
         activeViewActions = {
             m_vtkBackend->actionZoomIn(),
@@ -4217,7 +4211,7 @@ QString GraphicsViewer::statusSummaryText() const
         return {};
     }
 
-    if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+    if (isTwoDimensionalMode())
     {
         return m_imageBackend->statusSummary();
     }
