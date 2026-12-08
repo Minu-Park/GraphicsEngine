@@ -990,10 +990,9 @@ void MultiSourceImageBackend::settleRetiredPages(std::vector<RetiredPage>& retir
     // Hiding a detached page or clearing another backend drains waiters synchronously, and those
     // callbacks may reinstall a payload on the retained default page. Clearing the default first
     // means such a reinstall lands after the clear and survives untouched, then follows the normal
-    // scheduled presentation path. The only remaining window is reentrancy from inside
-    // `ImageViewBackend::clearData()`'s own waiter drain: that callback runs before clearData
-    // finishes resetting the backend and is pre-existing behavior owned by ImageViewBackend, the
-    // same as every other clear call.
+    // scheduled presentation path. A waiter owned by the retained default backend is drained after
+    // its own clearData() finishes resetting that backend, so its reinstall also lands after the
+    // clear instead of being wiped by the rest of the clear.
     for (RetiredPage& page : retired)
     {
         if (!self) return;

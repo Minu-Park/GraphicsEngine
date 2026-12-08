@@ -179,6 +179,8 @@ signals:
 
 private:
     friend class ImageViewBackendRoiTests;
+    /** Defers backend presentation waiters until the outermost source mutation completes. */
+    class PresentationMutation;
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
     [[nodiscard]] QString nativeImageFormatText() const;
     [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
@@ -201,7 +203,12 @@ private:
         const QSize& presentationSize,
         bool forceRender = false);
     void completePresentationWaiters();
-    void cancelPresentationWaiters();
+    /** Starts a source mutation; the outermost call takes the pending waiter batch. */
+    void beginPresentationMutation();
+    /** Ends a source mutation; the outermost call drains the taken waiter batch. */
+    void endPresentationMutation();
+    /** Stops the refresh timer and takes pending waiters into the active mutation batch. */
+    void takePresentationWaiters();
     /** Cancels pending waits, clears the tile display, and invalidates queued tiles. */
     void cancelPresentationWork(
         NativeTileScheduler::DropReason reason = NativeTileScheduler::DropReason::Cancelled);
@@ -235,6 +242,8 @@ private:
     NativeTileScheduler m_tileScheduler;
     std::size_t m_sourceSlotIndex = graphics::PresentationPaintCounters::kInvalidSlotIndex;
     std::deque<std::function<void()>> m_presentationCompletions;
+    std::deque<std::function<void()>> m_deferredPresentationCompletions;
+    std::uint32_t m_presentationMutationDepth = 0;
     std::uint64_t m_nativeSourceSerial = 0;
     std::uint64_t m_targetSerial = 0;
     std::uint64_t m_reservedTarget = 0;

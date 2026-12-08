@@ -61,6 +61,35 @@ using DiagnosticClock = std::chrono::steady_clock;
 }
 }
 
+/**
+ * Keeps waiters from observing or being overwritten by a mutation that is still running.
+ * Nested entry points, such as an invalid setImage() delegating to clearData(), only unwind the
+ * depth; the outermost mutation takes the pending batch on entry and drains it on exit.
+ */
+class ImageViewBackend::PresentationMutation final
+{
+public:
+    explicit PresentationMutation(ImageViewBackend& backend)
+        : m_backend(&backend)
+    {
+        backend.beginPresentationMutation();
+    }
+
+    ~PresentationMutation()
+    {
+        if (m_backend)
+        {
+            m_backend->endPresentationMutation();
+        }
+    }
+
+    PresentationMutation(const PresentationMutation&) = delete;
+    PresentationMutation& operator=(const PresentationMutation&) = delete;
+
+private:
+    QPointer<ImageViewBackend> m_backend;
+};
+
 ImageViewBackend::ImageViewBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(new ImageViewWidget(this))
@@ -150,6 +179,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
+    const PresentationMutation mutation(*this);
     cancelPresentationWork(NativeTileScheduler::DropReason::Superseded);
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
@@ -168,8 +198,9 @@ void ImageViewBackend::setImage(
     const GraphicsImage& image,
     const QString& sourcePixelText)
 {
+    const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;
-    cancelPresentationWaiters();
+    takePresentationWaiters();
     if (!image.isValid())
     {
         clearData();
@@ -511,10 +542,11 @@ void ImageViewBackend::setRangeFrame(
     std::shared_ptr<const RangeFrame> sharedFrame,
     const RangeFrameChannel channel)
 {
+    const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;
     static const RangeFrame kEmptyFrame;
     const RangeFrame& frame = sharedFrame != nullptr ? *sharedFrame : kEmptyFrame;
-    cancelPresentationWaiters();
+    takePresentationWaiters();
     const bool wasRange = bool(m_rangeHoverFrame);
     const QSize previousSize = m_displayLogicalSize;
     m_nativeSourceImage.reset();
@@ -667,6 +699,7 @@ void ImageViewBackend::setActiveAnalysisRegion(const std::uint64_t regionId)
 
 void ImageViewBackend::clearData()
 {
+    const PresentationMutation mutation(*this);
     cancelTargetObservations();
     cancelPresentationWork(NativeTileScheduler::DropReason::Cancelled);
     m_tileScheduler.forgetDisplayed();
@@ -1121,16 +1154,57 @@ void ImageViewBackend::completePresentationWaiters()
     }
 }
 
-void ImageViewBackend::cancelPresentationWaiters()
+void ImageViewBackend::beginPresentationMutation()
+{
+    if (m_presentationMutationDepth++ != 0)
+    {
+        return;
+    }
+    takePresentationWaiters();
+}
+
+void ImageViewBackend::endPresentationMutation()
+{
+    if (--m_presentationMutationDepth != 0)
+    {
+        return;
+    }
+    auto completions = std::move(m_deferredPresentationCompletions);
+    m_deferredPresentationCompletions.clear();
+    const QPointer<ImageViewBackend> self(this);
+    for (auto& completion : completions)
+    {
+        if (!self)
+        {
+            return;
+        }
+        if (completion)
+        {
+            completion();
+        }
+    }
+}
+
+void ImageViewBackend::takePresentationWaiters()
 {
     m_viewportRefreshTimer->stop();
-    drainPresentationCompletions(m_presentationCompletions);
+    if (m_presentationMutationDepth == 0)
+    {
+        // A caller outside a source mutation keeps the direct drain.
+        drainPresentationCompletions(m_presentationCompletions);
+        return;
+    }
+    for (auto& completion : m_presentationCompletions)
+    {
+        m_deferredPresentationCompletions.push_back(std::move(completion));
+    }
+    m_presentationCompletions.clear();
 }
 
 void ImageViewBackend::cancelPresentationWork(const NativeTileScheduler::DropReason reason)
 {
     m_sourceReplacementPending = false;
-    cancelPresentationWaiters();
+    takePresentationWaiters();
     setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
     m_adaptiveFullFrame = false;
