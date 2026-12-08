@@ -1280,6 +1280,31 @@ private slots:
         QVERIFY(mapper->MapScalars(1.0) == nullptr);
         QVERIFY(mapper->GetColorMapColors() == nullptr);
 
+        // A Fixed range where only the minimum rounds must also stay on the CPU lookup table.
+        options.rainbowRanges.height = RainbowRange{1000.00001, 1001.0};
+        path.setRenderOptions(options);
+        QVERIFY(mapper->MapScalars(1.0) != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
+
+        // Exact float span (20.0) with both endpoints shifted in the same direction
+        // ([20000001, 20000021] -> [20000000, 20000020]): must stay on the CPU lookup table
+        // so Z = 20000002 maps to bin 12 (0, 48, 255), not bin 25 (0, 100, 255).
+        options.rainbowRanges.height = RainbowRange{20000001.0, 20000021.0};
+        path.setRenderOptions(options);
+        PointCloudData shiftedEndpointCloud;
+        shiftedEndpointCloud.xyz = makeSpan<float>({0.0F, 0.0F, 20000002.0F,
+                                                    100000.0F, 0.0F, 20000002.0F,
+                                                    0.0F, 100000.0F, 20000002.0F});
+        path.setPointCloud(shiftedEndpointCloud);
+        vtkUnsignedCharArray* shiftedColors = mapper->MapScalars(1.0);
+        QVERIFY(shiftedColors != nullptr);
+        QVERIFY(mapper->GetColorMapColors() != nullptr);
+        const unsigned char* shiftedRgba = table->MapValue(20000002.0);
+        QCOMPARE(shiftedColors->GetComponent(0, 0), double(shiftedRgba[0]));
+        QCOMPARE(shiftedColors->GetComponent(0, 1), double(shiftedRgba[1]));
+        QCOMPARE(shiftedColors->GetComponent(0, 2), double(shiftedRgba[2]));
+        QCOMPARE(shiftedColors->GetComponent(0, 1), 48.0);
+
         // A representable Fixed range returns to the GPU vertex-shader path.
         options.rainbowRanges.height = RainbowRange{995.0, 1005.0};
         path.setRenderOptions(options);

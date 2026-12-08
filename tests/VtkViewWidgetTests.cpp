@@ -1764,6 +1764,37 @@ private slots:
                  qPrintable(QStringLiteral("rounded Fixed range differs from the CPU oracle by %1")
                                 .arg(roundedFixedDiff)));
 
+        // Case A3: zero-span-error shifted endpoints ([20000001, 20000021] -> [20000000, 20000020]
+        // in float32, Z = 20000002): must stay on the CPU lookup table so Z renders as
+        // bin 12 (0, 48, 255) rather than shifting to bin 25 (0, 100, 255).
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.recenterCoordinates = false;
+        options.rainbowRanges.height = RainbowRange{20000001.0, 20000021.0};
+        widget.setPointCloudRenderOptions(options);
+        widget.setPointCloud(makeConstantZCloud(20000002.0F, 200000.0F));
+        widget.resetCamera();
+        const QImage shiftedFixedFrame = capture();
+        QVERIFY2(countColored(shiftedFixedFrame) > 0, "the shifted-endpoint Fixed cloud drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the shifted-endpoint Fixed range did not fall back to the CPU lookup table");
+        QVERIFY2(hasPixel(shiftedFixedFrame, [](const QColor& color)
+                 {
+                     return color.red() < 20 && color.green() >= 40 && color.green() <= 56 && color.blue() > 200;
+                 }),
+                 "the shifted-endpoint Fixed range did not render bin 12 (0, 48, 255)");
+
+        PointCloudRenderOptions shiftedFixedCpuOptions = widget.pointCloudRenderOptions();
+        shiftedFixedCpuOptions.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(shiftedFixedCpuOptions);
+        const QImage shiftedFixedCpuFrame = capture();
+        QVERIFY2(countColored(shiftedFixedCpuFrame) > 0, "the shifted-endpoint Fixed CPU oracle drew no points");
+        QVERIFY2(mapper->GetColorMapColors() != nullptr,
+                 "the shifted-endpoint Fixed CPU oracle did not populate mapped scalar colors");
+        const int shiftedFixedDiff = maxChannelDiff(shiftedFixedFrame, shiftedFixedCpuFrame);
+        QVERIFY2(shiftedFixedDiff <= 2,
+                 qPrintable(QStringLiteral("shifted-endpoint Fixed range differs from the CPU oracle by %1")
+                                .arg(shiftedFixedDiff)));
+
         // Case B: a pinned FirstFrame at a 2^24-scale offset cannot survive float32
         // uniforms. Upload the first frame before pinning so the previous cloud's range
         // does not seed the FirstFrame pin.
