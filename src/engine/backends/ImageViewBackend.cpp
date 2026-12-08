@@ -1215,8 +1215,9 @@ void ImageViewBackend::endPresentationMutation(const bool unwinding)
         catch (...)
         {
             // Keep this batch's remaining waiters ahead of later registrations, then let
-            // the exception reach the mutating caller.
-            m_presentationCompletions.insert(
+            // the exception reach the mutating caller. A waiter that destroyed the backend
+            // leaves nothing to restore.
+            if (self) m_presentationCompletions.insert(
                 m_presentationCompletions.begin(),
                 std::make_move_iterator(completion + 1),
                 std::make_move_iterator(completions.end()));
