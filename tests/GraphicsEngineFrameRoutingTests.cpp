@@ -8754,38 +8754,88 @@ void GraphicsEngineFrameRoutingTests::defaultPageRetirementPathsSettlePendingCon
     QPointer<QWidget> bPage = sourcePageFor(backend, QStringLiteral("b"));
     QVERIFY(!defaultPage.isNull() && defaultBackend && !bPage.isNull());
 
-    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range);
-    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+    // Present a payload on the retained default page while another page is selected, then queue a
+    // newer unpainted contribution. Retirement must drop both the pending contribution count and
+    // the frame still displayed by the retained default backend.
+    GraphicsDisplayOptions options;
+    options.limitToMonitorRefresh = false;
+    backend.setDisplayOptions(options);
+    backend.setRangeFrame(makeRangeGrid(8, 8, 5.0F), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
+    QCOMPARE(backend.activeSource(), QStringLiteral("b"));
+
+    const auto presentDefault = [&](const float value)
+    {
+        backend.setRangeFrame(makeRangeGrid(8, 8, value), RangeFrameChannel::Range);
+        QTRY_VERIFY2(defaultBackend->hasDisplayableImage(),
+                     "the retained default precondition payload was not displayed");
+        QTRY_VERIFY(!defaultBackend->conversionBusy());
+        // Paint the installed revision so retirement observes one pending source contribution
+        // rather than also cancelling an unpainted one.
+        auto* view = defaultBackend->widget()->findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        view->viewport()->repaint();
+        QCoreApplication::processEvents();
+    };
+    const auto queuePendingDefault = [&](const float value)
+    {
+        options.limitToMonitorRefresh = true;
+        backend.setDisplayOptions(options);
+        backend.setRangeFrame(makeRangeGrid(8, 8, value), RangeFrameChannel::Range);
+        // The older frame stays displayed while the newer contribution is still pending.
+        QVERIFY2(defaultBackend->hasDisplayableImage(),
+                 "the retained default lost its displayed frame before retirement");
+    };
+    const auto resumeImmediatePresentation = [&]()
+    {
+        options.limitToMonitorRefresh = false;
+        backend.setDisplayOptions(options);
+    };
+    const auto defaultIsSettled = [&]()
+    {
+        return !defaultBackend->hasDisplayableImage();
+    };
+
+    presentDefault(10.0F);
     QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(0));
     QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(0));
 
     // An unupdated default under a source update retires the same pending contribution.
-    backend.beginSourceUpdate(QString());
+    queuePendingDefault(11.0F);
+    // Keep "b" selected: preferring the reset default lets phase A reapply the fallback page and
+    // clear the stale backend before settlement, hiding whether phase B1a still owns that clear.
+    backend.beginSourceUpdate(QStringLiteral("b"));
     backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     backend.endSourceUpdate();
     QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(1));
     QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(0));
+    QVERIFY2(defaultIsSettled(), "endSourceUpdate left the retired default frame displayed");
     QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) == defaultPage.data());
     QVERIFY(sourceBackendFor(backend, QStringLiteral("__default__")) == defaultBackend.data());
     QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == bPage.data());
 
     // Explicit default removal settles the same contribution and keeps identity and placement.
     counters->resetCounts();
-    backend.setRangeFrame(makeRangeGrid(8, 8, 40.0F), RangeFrameChannel::Range);
+    resumeImmediatePresentation();
+    presentDefault(40.0F);
+    queuePendingDefault(41.0F);
     backend.removeSource(QString());
     QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(1));
     QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(0));
+    QVERIFY2(defaultIsSettled(), "removeSource(default) left the retired default frame displayed");
     QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) == defaultPage.data());
     QVERIFY(sourceBackendFor(backend, QStringLiteral("__default__")) == defaultBackend.data());
     QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == bPage.data());
 
     // Full clear settles the retained default and removes unrelated pages.
     counters->resetCounts();
-    backend.setRangeFrame(makeRangeGrid(8, 8, 50.0F), RangeFrameChannel::Range);
+    resumeImmediatePresentation();
+    presentDefault(50.0F);
+    queuePendingDefault(51.0F);
     backend.clearData();
     QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(1));
+    QVERIFY2(defaultIsSettled(), "clearData left the retired default frame displayed");
     QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) == defaultPage.data());
     QVERIFY(sourceBackendFor(backend, QStringLiteral("__default__")) == defaultBackend.data());
     QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == nullptr);
