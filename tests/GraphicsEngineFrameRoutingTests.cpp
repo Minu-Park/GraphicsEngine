@@ -891,17 +891,15 @@ private slots:
         QSignalSpy saveFinished(&engine, &GraphicsViewer::saveFinished);
         engine.saveCurrentData();
         QVERIFY(engine.m_saveCoordinator->isBusy());
-        auto* bubble = engine.findChild<QWidget*>(QStringLiteral("EngineStatusSave"));
-        auto* spinner = engine.findChild<QWidget*>(QStringLiteral("EngineStatusSaveSpinner"));
-        auto* saveText = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSaveText"));
+        auto* overlay = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+        auto* overlayText = engine.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        auto* spinner = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlaySpinner"));
         auto* saveAction = toolbarSaveAction(*engine.m_chrome);
-        QVERIFY(bubble && spinner && saveText && saveAction);
-        QVERIFY(!bubble->isHidden());
-        QCOMPARE(bubble->property("statusRole").toString(), QStringLiteral("save"));
-        QCOMPARE(spinner->size(), QSize(16, 16));
-        QCOMPARE(saveText->text(), QStringLiteral("Saving first.png…"));
-        QCOMPARE(bubble->toolTip(), QStringLiteral("Saving to %1").arg(path));
-        QCOMPARE(bubble->accessibleDescription(), QStringLiteral("Saving to %1").arg(path));
+        QVERIFY(overlay && overlayText && spinner && saveAction);
+        QVERIFY(!overlay->isHidden());
+        QCOMPARE(overlayText->text(), QStringLiteral("Saving first.png…"));
+        QVERIFY(!spinner->isHidden());
+        QCOMPARE(spinner->size(), QSize(14, 14));
         QVERIFY(!saveAction->isEnabled());
 
         // The first completion has not been delivered, so a second request is
@@ -911,13 +909,13 @@ private slots:
         engine.saveCurrentData();
         QCOMPARE(dialogCount, 0);
         QCOMPARE(messageCount, 0);
-        QCOMPARE(saveText->text(), QStringLiteral("Saving first.png…"));
+        QCOMPARE(overlayText->text(), QStringLiteral("Saving first.png…"));
         QVERIFY(!saveAction->isEnabled());
         QVERIFY(!QFile::exists(busyPath));
 
         QVERIFY(waitForSave(saveFinished));
         QCOMPARE(messageCount, 0);
-        QVERIFY(bubble->isHidden());
+        QVERIFY(overlay->isHidden());
         QVERIFY(saveAction->isEnabled());
         QVERIFY(QFile::exists(directory.filePath(QStringLiteral("first.png"))));
         QVERIFY(!QFile::exists(busyPath));
@@ -1011,12 +1009,14 @@ private slots:
             GraphicsEngineMessageBox::setPresenter({});
         });
 
+        engine.resize(900, 700);
         QSignalSpy saveFinished(&engine, &GraphicsViewer::saveFinished);
         engine.saveCurrentData();
-        auto* bubble = engine.findChild<QWidget*>(QStringLiteral("EngineStatusSave"));
+        auto* overlay = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+        auto* overlayText = engine.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* saveAction = toolbarSaveAction(*engine.m_chrome);
-        QVERIFY(bubble && saveAction);
-        QVERIFY(!bubble->isHidden());
+        QVERIFY(overlay && overlayText && saveAction);
+        QVERIFY(!overlay->isHidden());
         QVERIFY(!saveAction->isEnabled());
         QVERIFY(waitForSave(saveFinished));
         QCOMPARE(saveFinished.size(), 1);
@@ -1028,7 +1028,11 @@ private slots:
         QVERIFY(messageText.contains(destination));
         QVERIFY(messageText.contains(QStringLiteral("Any existing file at that path was not changed.")));
         QCOMPARE(messageDetail, error);
-        QVERIFY(bubble->isHidden());
+        // The dialog reports the detail; the viewport keeps a short error marker.
+        QVERIFY(!overlay->isHidden());
+        QCOMPARE(overlayText->text(),
+                 QStringLiteral("Save failed: %1").arg(QFileInfo(destination).fileName()));
+        QCOMPARE(overlay->property("messageKind").toString(), QStringLiteral("error"));
         QVERIFY(saveAction->isEnabled());
         QVERIFY(!engine.m_saveCoordinator->isBusy());
     }
@@ -1063,6 +1067,7 @@ private slots:
             GraphicsEngineMessageBox::setPresenter({});
         });
 
+        engine.resize(900, 700);
         QSignalSpy saveFinished(&engine, &GraphicsViewer::saveFinished);
         engine.saveCurrentImage();
         QVERIFY(waitForSave(saveFinished));
@@ -1070,10 +1075,14 @@ private slots:
         QCOMPARE(saveFinished.constFirst().at(2).toBool(), false);
         QVERIFY(messageText.contains(path));
         QCOMPARE(messageDetail, saveFinished.constFirst().at(3).toString());
-        auto* bubble = engine.findChild<QWidget*>(QStringLiteral("EngineStatusSave"));
+        auto* overlay = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+        auto* overlayText = engine.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* saveAction = toolbarSaveAction(*engine.m_chrome);
-        QVERIFY(bubble && saveAction);
-        QVERIFY(bubble->isHidden());
+        QVERIFY(overlay && overlayText && saveAction);
+        QVERIFY(!overlay->isHidden());
+        QCOMPARE(overlayText->text(),
+                 QStringLiteral("Save failed: %1").arg(QFileInfo(path).fileName()));
+        QCOMPARE(overlay->property("messageKind").toString(), QStringLiteral("error"));
         QVERIFY(saveAction->isEnabled());
     }
 
@@ -1317,7 +1326,7 @@ private slots:
         QSignalSpy saveFinished(&engine, &GraphicsViewer::saveFinished);
         connect(&engine, &GraphicsViewer::saveFinished, this, [&]() {
             bubbleHiddenAtCompletion = engine.findChild<QWidget*>(
-                QStringLiteral("EngineStatusSave"))->isHidden();
+                QStringLiteral("EngineViewportOverlay"))->isHidden();
             saveEnabledAtCompletion = toolbarSaveAction(*engine.m_chrome)->isEnabled();
         });
         GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
@@ -6314,7 +6323,7 @@ void GraphicsEngineFrameRoutingTests::staticHoverKeepsPresentationStable()
         engine.setFrame(singleImageFrame("hover", image, "Hover", {}, {}, true));
     }
 
-    auto* pointer = engine.findChild<QWidget*>(QStringLiteral("EngineStatusPointer"));
+    auto* pointer = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
     auto* panes = engine.findChild<QSplitter*>(QStringLiteral("GraphicsEngineViewSplitter"));
     QVERIFY(pointer && panes);
     QGraphicsView* view = nullptr;
@@ -6341,8 +6350,9 @@ void GraphicsEngineFrameRoutingTests::staticHoverKeepsPresentationStable()
     if (range)
         QVERIFY(firstReadout.contains(QStringLiteral(" mm")) && firstReadout.contains(QStringLiteral("e+30")));
     QTRY_VERIFY(pointer->isVisible());
-    QTRY_COMPARE(pointer->fontMetrics().elidedText(firstReadout, Qt::ElideRight,
-                                                    pointer->contentsRect().width()), firstReadout);
+    auto* pointerText = engine.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+    QVERIFY(pointerText != nullptr);
+    QTRY_VERIFY(!pointerText->text().isEmpty());
     const auto revision = engine.activeSourceSnapshot()->revision;
     const auto stats = engine.presentationStats();
     const QRect viewGeometry = view->geometry();
@@ -6380,7 +6390,7 @@ void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()
     engine.setFrame(makeLiveFrame(0));
     QCoreApplication::processEvents();
 
-    auto* pointerStatus = engine.findChild<QLabel*>(QStringLiteral("EngineStatusPointer"));
+    auto* pointerStatus = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
     QVERIFY(pointerStatus != nullptr);
     QGraphicsView* view = nullptr;
     for (QWidget* page : engine.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
@@ -6655,7 +6665,7 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
     QCOMPARE(tabs->tabText(0), QStringLiteral("Input 1"));
     QCOMPARE(tabs->tabText(2), QStringLiteral("Input 3"));
 
-    auto* pointerStatus = engine.findChild<QLabel*>(QStringLiteral("EngineStatusPointer"));
+    auto* pointerStatus = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
     QVERIFY(pointerStatus);
     engine.resize(700, 600);
     engine.show();

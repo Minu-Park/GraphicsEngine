@@ -25,6 +25,8 @@ function(graphicsengine_add_presentation)
         "${presentation_root}/src/engine/GraphicsMessageBox.h"
         "${presentation_root}/src/engine/color/ColorLayerCatalog.cpp"
         "${presentation_root}/src/engine/color/ColorLayerCatalog.h"
+        "${presentation_root}/src/graphics/ViewportOverlay.cpp"
+        "${presentation_root}/src/graphics/ViewportOverlay.h"
         "${presentation_root}/src/graphics/image/ImageViewWidget.cpp"
         "${presentation_root}/src/graphics/image/ImageViewWidget.h"
         "${presentation_root}/src/graphics/image/ImageOverlayScrollBarController.cpp"

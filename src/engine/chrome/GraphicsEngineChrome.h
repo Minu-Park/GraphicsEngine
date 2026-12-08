@@ -25,8 +25,6 @@ class QToolButton;
 class QToolBar;
 class QWidget;
 class QWidgetAction;
-class GraphicsSaveWaitSpinner;
-class GraphicsPointerStatusLabel;
 
 /**
  * @brief Owns the GraphicsViewer chrome: toolbar, status bar, shared actions,
@@ -51,8 +49,8 @@ public:
                         const QList<QAction*>& activeViewActions,
                         QAction* groupEndViewAction = nullptr);
     void setSaveImageEnabled(bool enabled);
-    /** Shows the save-progress bubble for a nonempty path and suppresses a second Save. */
-    void setSaveInProgress(const QString& filePath);
+    /** Suppresses a second Save while the worker writes; feedback lives in the viewport overlay. */
+    void setSaveInProgress(bool inProgress);
     /** Shows only supported modes and uses a non-interactive label when no choice exists. */
     void updateModeAvailability(bool hasImage, bool hasRange, bool hasSurface, bool hasPointCloud);
     void updateColorViewMenu(ColorLayerModel model, ImageColorView activeView, bool enabled);
@@ -63,13 +61,10 @@ public:
                                 ImageColorView activeView,
                                 bool enabled);
     void syncCheckedMode(GraphicsDisplayMode mode);
-    /** Updates pointer telemetry independently of the other status fields. */
-    void setPointerStatusText(const QString& text);
     /** Synchronizes status fields and the toolbar zoom readout with the current presentation state. */
     void setStatusTexts(const QString& modeText,
                         const QString& viewText,
                         const QString& summaryText,
-                        const QString& pointerText,
                         const QString& zoomText,
                         const QString& fpsText);
     /**
@@ -112,10 +107,6 @@ private:
     QStatusBar* m_statusBar = nullptr;
     QLabel* m_statusModeLabel = nullptr;
     QLabel* m_statusSummaryLabel = nullptr;
-    QWidget* m_statusSaveBubble = nullptr;
-    GraphicsSaveWaitSpinner* m_statusSaveSpinner = nullptr;
-    QLabel* m_statusSaveText = nullptr;
-    GraphicsPointerStatusLabel* m_statusPointerLabel = nullptr;
     QLabel* m_toolbarZoomLabel = nullptr;
     QWidgetAction* m_actionToolbarZoom = nullptr;
     QWidgetAction* m_actionToolbarZoomSpacer = nullptr;
@@ -150,7 +141,6 @@ private:
     bool m_hasPointCloudMode = false;
     bool m_saveImageEnabled = false;
     bool m_saveInProgress = false;
-    QString m_statusSaveFileName;
     bool m_toolBarBuilt = false;
     GraphicsDisplayMode m_rebuiltToolBarMode = GraphicsDisplayMode::Image2D;
     bool m_rebuiltCanSave = false;
