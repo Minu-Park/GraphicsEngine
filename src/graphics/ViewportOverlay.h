@@ -55,9 +55,10 @@ public:
 
     /**
      * @brief Fixed inset from the parent's right and bottom edges.
-     * @details Clears the image view's 10px overlay scrollbars plus a small gap.
+     * @details Clears the image view's overlay scrollbars (visible bar roughly
+     *          5-15px from the edge) with a comfortable gap on both axes.
      */
-    static constexpr int kInsetPx = 16;
+    static constexpr int kInsetPx = 24;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
