@@ -18,10 +18,12 @@
 #include <vtkFloatArray.h>
 #include <vtkLookupTable.h>
 #include <vtkMapper.h>
+#include <vtkMath.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
+#include <vtkProperty.h>
 #include <vtkSmartPointer.h>
 
 #include <array>
@@ -956,6 +958,247 @@ private slots:
         path.setRenderOptions(options);
         QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::DISABLE_SHIFT_SCALE));
         QVERIFY(coordinates().Get() != recentered.Get());
+    }
+
+    // The mapper copies bounds cached from the upload instead of scanning the
+    // input, and every color-source switch keeps the CPU mapping contract.
+    void pointCloudCachedBoundsAndModeTransitionsMatchPolyData()
+    {
+        const auto boundsCopy = [](vtkActor* actor)
+        {
+            std::array<double, 6> copy{};
+            const double* bounds = actor->GetBounds();
+            for (std::size_t axis = 0; axis < copy.size(); ++axis)
+            {
+                copy[axis] = bounds[axis];
+            }
+            return copy;
+        };
+        const auto expectBounds = [](vtkActor* actor, const std::array<double, 6>& expected)
+        {
+            const double* bounds = actor->GetBounds();
+            QVERIFY(bounds != nullptr);
+            for (std::size_t axis = 0; axis < expected.size(); ++axis)
+            {
+                QCOMPARE(bounds[axis], expected[axis]);
+            }
+        };
+
+        PointCloudRenderPath path;
+        PointCloudRenderOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        path.setRenderOptions(options);
+
+        // A finite cloud: the cached bounds equal the poly-data point bounds exactly.
+        PointCloudData normal;
+        normal.xyz = makeSpan<float>({-2.0F, -1.0F, 0.5F,
+                                      3.0F, 4.0F, 8.0F,
+                                      1.0F, 2.0F, -3.0F});
+        path.setPointCloud(normal);
+        expectBounds(path.actor(), {-2.0, 3.0, -1.0, 4.0, -3.0, 8.0});
+        {
+            const std::array<double, 6> cached = boundsCopy(path.actor());
+            const double* dataBounds = path.polyData()->GetBounds();
+            for (std::size_t axis = 0; axis < cached.size(); ++axis)
+            {
+                QCOMPARE(dataBounds[axis], cached[axis]);
+            }
+        }
+
+        // A translated cloud keeps the same cached-bounds contract.
+        PointCloudData shifted;
+        shifted.xyz = makeSpan<float>({1.0e6F - 2.0F, -1.0F, 0.5F,
+                                       1.0e6F + 3.0F, 4.0F, 8.0F,
+                                       1.0e6F + 1.0F, 2.0F, -3.0F});
+        path.setPointCloud(shifted);
+        expectBounds(path.actor(), {1.0e6 - 2.0, 1.0e6 + 3.0, -1.0, 4.0, -3.0, 8.0});
+
+        // Only the first triplet is fully finite. An invalid sample must neither
+        // widen nor poison the fit; vtkPoints::GetBounds() would keep +/-Inf.
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        PointCloudData mixed;
+        mixed.xyz = makeSpan<float>({1.0F, 2.0F, 3.0F,
+                                     nan, nan, nan,
+                                     inf, -inf, 4.0F,
+                                     -4.0F, 6.0F, nan,
+                                     nan, 5.0F, 9.0F});
+        path.setPointCloud(mixed);
+        expectBounds(path.actor(), {1.0, 1.0, 2.0, 2.0, 3.0, 3.0});
+        for (const double bound : boundsCopy(path.actor()))
+        {
+            QVERIFY(std::isfinite(bound));
+        }
+
+        PointCloudData invalid;
+        invalid.xyz = makeSpan<float>({nan, nan, nan, inf, inf, inf, -inf, -inf, -inf});
+        path.setPointCloud(invalid);
+        QVERIFY(!vtkMath::AreBoundsInitialized(path.actor()->GetBounds()));
+
+        PointCloudData single;
+        single.xyz = makeSpan<float>({7.0F, -8.0F, 9.0F});
+        path.setPointCloud(single);
+        expectBounds(path.actor(), {7.0, 7.0, -8.0, -8.0, 9.0, 9.0});
+
+        path.clear();
+        QCOMPARE(path.polyData()->GetNumberOfPoints(), vtkIdType(0));
+        QVERIFY(!vtkMath::AreBoundsInitialized(path.actor()->GetBounds()));
+
+        // Color-source switches keep the scalars, range, visibility and bounds.
+        PointCloudData cloud;
+        cloud.xyz = makeSpan<float>({0.0F, 0.0F, 10.0F,
+                                     1.0F, 0.0F, 20.0F,
+                                     0.0F, 1.0F, 30.0F});
+        cloud.rgb = makeSpan<std::uint8_t>({10, 20, 30, 40, 50, 60, 70, 80, 90});
+        cloud.scalarFields.push_back({"Intensity", makeSpan<float>({1.0F, 2.0F, 3.0F}), {}});
+        path.setPointCloud(cloud);
+        auto* mapper = vtkPolyDataMapper::SafeDownCast(path.actor()->GetMapper());
+        QVERIFY(mapper != nullptr);
+        const auto scalarComponent = [&path](const vtkIdType index)
+        {
+            vtkDataArray* scalars = path.polyData()->GetPointData()->GetScalars();
+            return scalars != nullptr ? scalars->GetComponent(index, 0) : -1.0;
+        };
+        const auto expectMappedState = [&]
+        {
+            QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{10.0, 30.0}));
+            vtkDataArray* scalars = path.polyData()->GetPointData()->GetScalars();
+            QVERIFY(scalars != nullptr);
+            QCOMPARE(QString::fromLatin1(scalars->GetName()), QStringLiteral("Scalar"));
+            QVERIFY(mapper->GetScalarVisibility());
+        };
+
+        // Height reuses the z range cached with the upload.
+        QCOMPARE(scalarComponent(0), 10.0);
+        QCOMPARE(scalarComponent(2), 30.0);
+        expectMappedState();
+        QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 10.0, 30.0}));
+
+        options.scalarSource = ScalarFieldSource::Intensity;
+        path.setRenderOptions(options);
+        QCOMPARE(scalarComponent(1), 2.0);
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{1.0, 3.0}));
+        QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 10.0, 30.0}));
+
+        // Original: the RGB array is bound directly and stays visible.
+        options.colorMode = ColorMode::Original;
+        path.setRenderOptions(options);
+        {
+            vtkDataArray* rgb = path.polyData()->GetPointData()->GetScalars();
+            QVERIFY(rgb != nullptr);
+            QCOMPARE(QString::fromLatin1(rgb->GetName()), QStringLiteral("RGB"));
+            QCOMPARE(rgb->GetNumberOfComponents(), 3);
+        }
+        QCOMPARE(scalarComponent(0), 10.0);
+        QVERIFY(mapper->GetScalarVisibility());
+        QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 10.0, 30.0}));
+
+        // Explicit Rainbow never falls back: no Confidence field means no color.
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Confidence;
+        path.setRenderOptions(options);
+        QVERIFY(!mapper->GetScalarVisibility());
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{1.0, 3.0}));
+        QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 10.0, 30.0}));
+
+        // Fixed range: the configured bounds win over the observed z range.
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.rainbowRanges.height = RainbowRange{5.0, 9.0};
+        path.setRenderOptions(options);
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{5.0, 9.0}));
+        auto* table = vtkLookupTable::SafeDownCast(mapper->GetLookupTable());
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->GetRange()[0], 5.0);
+        QCOMPARE(table->GetRange()[1], 9.0);
+
+        // FirstFrame pins the first observed range across later clouds.
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        path.setRenderOptions(options);
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{10.0, 30.0}));
+        PointCloudData pinnedCloud;
+        pinnedCloud.xyz = makeSpan<float>({0.0F, 0.0F, 50.0F,
+                                           1.0F, 0.0F, 60.0F,
+                                           0.0F, 1.0F, 70.0F});
+        path.setPointCloud(pinnedCloud);
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{10.0, 30.0}));
+        // The pinned range does not freeze the cached bounds.
+        QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 50.0, 70.0}));
+
+        // Recentering and sphere points keep the mapped contract and bounds.
+        options.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        options.recenterCoordinates = true;
+        path.setRenderOptions(options);
+        QCOMPARE(mapper->GetVBOShiftScaleMethod(), static_cast<int>(vtkPolyDataMapper::AUTO_SHIFT_SCALE));
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{50.0, 70.0}));
+        QVERIFY(mapper->GetScalarVisibility());
+        QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 50.0, 70.0}));
+
+        options.renderPointsAsSpheres = true;
+        path.setRenderOptions(options);
+        QVERIFY(path.actor()->GetProperty()->GetRenderPointsAsSpheres());
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{50.0, 70.0}));
+        QVERIFY(mapper->GetScalarVisibility());
+        QCOMPARE(boundsCopy(path.actor()), (std::array<double, 6>{0.0, 1.0, 0.0, 1.0, 50.0, 70.0}));
+
+        options.recenterCoordinates = false;
+        options.renderPointsAsSpheres = false;
+        path.setRenderOptions(options);
+        QCOMPARE(mapper->GetVBOShiftScaleMethod(), static_cast<int>(vtkPolyDataMapper::DISABLE_SHIFT_SCALE));
+
+        // The chunked scan must find extrema at the start, middle and end of a
+        // 200,000-point cloud (above the 131,072-point parallel threshold).
+        constexpr std::size_t kPointCount = 200'000U;
+        std::vector<float> xyz(kPointCount * 3U, 0.0F);
+        for (std::size_t point = 0; point < kPointCount; ++point)
+        {
+            xyz[point * 3U] = static_cast<float>(point % 7U);
+            xyz[point * 3U + 1U] = static_cast<float>(point % 5U);
+            xyz[point * 3U + 2U] = static_cast<float>(point % 3U);
+        }
+        xyz[0] = 10.0F;
+        xyz[1] = 11.0F;
+        xyz[2] = 12.0F;
+        xyz[(kPointCount / 2U) * 3U] = -5.0F;
+        xyz[(kPointCount / 2U) * 3U + 1U] = -6.0F;
+        xyz[(kPointCount / 2U) * 3U + 2U] = -7.0F;
+        xyz[(kPointCount - 1U) * 3U] = 3.0F;
+        xyz[(kPointCount - 1U) * 3U + 1U] = 4.0F;
+        xyz[(kPointCount - 1U) * 3U + 2U] = 5.0F;
+        constexpr std::size_t kInvalidPoint = 777U;
+        xyz[kInvalidPoint * 3U] = nan;
+        xyz[kInvalidPoint * 3U + 1U] = nan;
+        xyz[kInvalidPoint * 3U + 2U] = nan;
+        PointCloudData bigCloud;
+        bigCloud.xyz = makeSpan<float>(std::move(xyz));
+        std::vector<float> intensity(kPointCount, 0.0F);
+        for (std::size_t point = 0; point < kPointCount; ++point)
+        {
+            intensity[point] = static_cast<float>(point % 9U);
+        }
+        intensity[0] = -2.5F;
+        intensity[kPointCount / 2U] = 3.5F;
+        intensity[kPointCount - 1U] = 9.5F;
+        intensity[kInvalidPoint] = nan;
+        intensity[kPointCount / 3U] = inf;
+        bigCloud.scalarFields.push_back({"Intensity", makeSpan<float>(std::move(intensity)), {}});
+        path.setPointCloud(bigCloud);
+        expectBounds(path.actor(), {-5.0, 10.0, -6.0, 11.0, -7.0, 12.0});
+        vtkDataArray* heightScalars = path.polyData()->GetPointData()->GetScalars();
+        QVERIFY(heightScalars != nullptr);
+        QCOMPARE(heightScalars->GetNumberOfTuples(), vtkIdType(kPointCount));
+        QCOMPARE(heightScalars->GetComponent(0, 0), 12.0);
+        QCOMPARE(heightScalars->GetComponent(kPointCount / 2U, 0), -7.0);
+        QCOMPARE(heightScalars->GetComponent(kPointCount - 1U, 0), 5.0);
+        QVERIFY(std::isnan(heightScalars->GetComponent(kInvalidPoint, 0)));
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{-7.0, 12.0}));
+
+        // The bounded scalar scan ignores NaN/Inf across its static chunks.
+        options.scalarSource = ScalarFieldSource::Intensity;
+        path.setRenderOptions(options);
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{-2.5, 9.5}));
     }
 };
 

@@ -1,4 +1,5 @@
 #include <QEventLoop>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QApplication>
 #include <QVTKOpenGLNativeWidget.h>
@@ -11,7 +12,9 @@
 #include <vtkCamera.h>
 #include <vtkCommand.h>
 #include <vtkGenericOpenGLRenderWindow.h>
+#include <vtkOutputWindow.h>
 #include <vtkRenderer.h>
+#include <vtkSmartPointer.h>
 
 #include <vtkActor.h>
 #include <vtkActor2D.h>
@@ -29,6 +32,7 @@
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -70,6 +74,52 @@ PointCloudData makePointCloud()
 
 constexpr int kWaveWidth = 64;
 constexpr int kWaveHeight = 48;
+
+/** @brief Counts VTK errors routed through the installed output window. */
+class VtkErrorCounter final : public vtkCommand
+{
+public:
+    static VtkErrorCounter* New() { return new VtkErrorCounter; }
+
+    void Execute(vtkObject*, unsigned long, void* callData) override
+    {
+        ++count;
+        if (first.isEmpty() && callData != nullptr)
+        {
+            first = QString::fromLocal8Bit(static_cast<const char*>(callData)).trimmed();
+        }
+    }
+
+    int count = 0;
+    QString first;
+};
+
+/**
+ * @brief Dense, origin-centered point grid whose Height spans [zBase, zBase + 10].
+ *
+ * @details Small coordinates plus a distinct Z range keep the GPU vertex-shader
+ *          Height path active (raw coordinates, no shift/scale) while the ramp is
+ *          still wide enough that a wrong range is visible.
+ */
+PointCloudData makeGpuHeightCloud(const float zBase)
+{
+    constexpr int kColumns = 48;
+    constexpr int kRows = 36;
+    std::vector<float> xyz;
+    xyz.reserve(std::size_t(kColumns) * std::size_t(kRows) * 3U);
+    for (int row = 0; row < kRows; ++row)
+    {
+        for (int column = 0; column < kColumns; ++column)
+        {
+            xyz.push_back(-0.5F + static_cast<float>(column) / static_cast<float>(kColumns - 1));
+            xyz.push_back(-0.5F + static_cast<float>(row) / static_cast<float>(kRows - 1));
+            xyz.push_back(zBase + 10.0F * static_cast<float>(row) / static_cast<float>(kRows - 1));
+        }
+    }
+    PointCloudData cloud;
+    cloud.xyz = makeSpan<float>(std::move(xyz));
+    return cloud;
+}
 
 /**
  * Organized wave whose Z moves by several grid steps per frame. A nearest
@@ -1421,6 +1471,136 @@ private slots:
         QCOMPARE(snapshotA().rendered, std::uint64_t(0U));
         QCOMPARE(snapshotA().superseded, std::uint64_t(0U));
         QCOMPARE(snapshotA().cancelled, std::uint64_t(0U));
+    }
+
+    /**
+     * The GPU vertex-shader Height ramp must match the CPU lookup-table render.
+     *
+     * @details Both images come from the same camera and cloud through one widget:
+     *          raw coordinates keep the GPU height path, and `recenterCoordinates`
+     *          switches the same scene to the CPU lookup-table oracle. A VTK error
+     *          observer proves the injected color shader compiles and links.
+     */
+    void pointCloudGpuHeightColorMatchesCpuLookupTable()
+    {
+        if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
+
+        VtkViewWidget widget;
+        widget.resize(320, 240);
+        PointCloudRenderOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        options.pointSize = 6.0;
+        options.recenterCoordinates = false;
+        widget.setPointCloudRenderOptions(options);
+        widget.setPointCloud(makeGpuHeightCloud(0.0F));
+        widget.show();
+        if (!QTest::qWaitForWindowExposed(&widget)) QSKIP("No native window.");
+        QTest::qWait(80);
+        int major = 0;
+        int minor = 0;
+        widget.m_renderWindow->GetOpenGLVersion(major, minor);
+        if (major < 3 || (major == 3 && minor < 2)) QSKIP("Native VTK requires OpenGL 3.2 or later.");
+
+        auto* outputWindow = vtkOutputWindow::GetInstance();
+        QVERIFY(outputWindow != nullptr);
+        auto errors = vtkSmartPointer<VtkErrorCounter>::New();
+        const unsigned long errorObserver = outputWindow->AddObserver(vtkCommand::ErrorEvent, errors);
+        const auto removeObserver = qScopeGuard([outputWindow, errorObserver] {
+            outputWindow->RemoveObserver(errorObserver);
+        });
+        (void)removeObserver;
+
+        const QColor background(28, 31, 36);
+        const auto capture = [&widget]
+        {
+            widget.m_renderWindow->Render();
+            return widget.captureImage();
+        };
+        const auto countColored = [&background](const QImage& image)
+        {
+            int colored = 0;
+            for (int y = 0; y < image.height(); ++y)
+            {
+                for (int x = 0; x < image.width(); ++x)
+                {
+                    if (image.pixelColor(x, y) != background) ++colored;
+                }
+            }
+            return colored;
+        };
+        const auto differingPixels = [](const QImage& left, const QImage& right)
+        {
+            if (left.size() != right.size()) return -1;
+            int differing = 0;
+            for (int y = 0; y < left.height(); ++y)
+            {
+                for (int x = 0; x < left.width(); ++x)
+                {
+                    if (left.pixelColor(x, y) != right.pixelColor(x, y)) ++differing;
+                }
+            }
+            return differing;
+        };
+
+        // Frame 1: GPU Height color (recenterCoordinates off).
+        const QImage gpuFrame = capture();
+        QVERIFY(!gpuFrame.isNull());
+        QVERIFY2(countColored(gpuFrame) > 0, "the GPU height render drew no points");
+
+        // The CPU lookup-table oracle renders the same scene with recentering on.
+        PointCloudRenderOptions oracleOptions = widget.pointCloudRenderOptions();
+        oracleOptions.recenterCoordinates = true;
+        widget.setPointCloudRenderOptions(oracleOptions);
+        const QImage cpuFrame = capture();
+        QCOMPARE(cpuFrame.size(), gpuFrame.size());
+        QVERIFY2(countColored(cpuFrame) > 0, "the CPU lookup-table oracle drew no points");
+        int maxChannelDifference = 0;
+        for (int y = 0; y < gpuFrame.height(); ++y)
+        {
+            for (int x = 0; x < gpuFrame.width(); ++x)
+            {
+                const QColor gpuColor = gpuFrame.pixelColor(x, y);
+                const QColor cpuColor = cpuFrame.pixelColor(x, y);
+                maxChannelDifference = std::max({maxChannelDifference,
+                                                 std::abs(gpuColor.red() - cpuColor.red()),
+                                                 std::abs(gpuColor.green() - cpuColor.green()),
+                                                 std::abs(gpuColor.blue() - cpuColor.blue())});
+            }
+        }
+        QVERIFY2(maxChannelDifference <= 2,
+                 qPrintable(QStringLiteral("GPU height ramp differs from the lookup table by %1")
+                                .arg(maxChannelDifference)));
+
+        // Frame 2: the same view with a shifted cloud must repaint.
+        options.recenterCoordinates = false;
+        widget.setPointCloudRenderOptions(options);
+        widget.setPointCloud(makeGpuHeightCloud(10.0F));
+        const QImage shiftedFrame = capture();
+        QVERIFY2(differingPixels(gpuFrame, shiftedFrame) > 0,
+                 "the shifted cloud did not update the rendered pixels");
+
+        // Sphere points, lighting and an Original -> Rainbow round trip must not
+        // report a VTK shader or OpenGL error.
+        options.renderPointsAsSpheres = true;
+        widget.setPointCloudRenderOptions(options);
+        QVERIFY(countColored(capture()) > 0);
+        options.renderPointsAsSpheres = false;
+        options.lighting = true;
+        widget.setPointCloudRenderOptions(options);
+        QVERIFY(countColored(capture()) > 0);
+        options.colorMode = ColorMode::Original;
+        widget.setPointCloudRenderOptions(options);
+        QVERIFY(!capture().isNull());
+        options.colorMode = ColorMode::Rainbow;
+        widget.setPointCloudRenderOptions(options);
+        QVERIFY(countColored(capture()) > 0);
+
+        QVERIFY2(errors->count == 0,
+                 qPrintable(QStringLiteral("%1 VTK errors, first: %2")
+                                .arg(errors->count)
+                                .arg(errors->first)));
     }
 };
 

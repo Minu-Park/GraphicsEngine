@@ -2,7 +2,6 @@
 #include "PointCloudRenderPath.h"
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
-#include "graphics/vtk/VtkHeightScalars.h"
 #include "graphics/vtk/VtkCellStorage.h"
 
 #include <vtkActor.h>
@@ -10,19 +9,530 @@
 #include <vtkDataArray.h>
 #include <vtkFloatArray.h>
 #include <vtkLookupTable.h>
+#include <vtkMath.h>
+#include <vtkObjectFactory.h>
+#include <vtkOpenGLHelper.h>
+#include <vtkOpenGLPolyDataMapper.h>
+#include <vtkOpenGLVertexBufferObjectGroup.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
+#include <vtkShader.h>
+#include <vtkShaderProgram.h>
 #include <vtkUnsignedCharArray.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <string>
 #include <utility>
+
+#include <omp.h>
+
+namespace
+{
+/**
+ * @brief Point count at which the point-cloud preparation scans may use OpenMP.
+ * @details The preparation scans run on the GUI thread, so they stay serial below this
+ *          workload: the region costs more to schedule than the scan it parallelizes.
+ */
+constexpr std::size_t kParallelPointThreshold = 131'072U;
+/** @brief Points per static OpenMP chunk; each chunk is a thread's private range. */
+constexpr std::size_t kPrepChunkPoints = 65'536U;
+/**
+ * @brief Thread budget of one point-cloud preparation scan.
+ * @details The scan competes with the bounded presentation-ingress work on the GUI
+ *          thread; capping at 8 keeps one frame's preparation inside that budget.
+ */
+constexpr int kMaxPointCloudPrepThreads = 8;
+
+/** @brief Finite xyz bounds and Z range of one point-cloud upload. */
+struct XyzScanSummary
+{
+    bool hasBounds = false;
+    std::array<double, 6> bounds{};
+    bool hasZ = false;
+    double minZ = 0.0;
+    double maxZ = 1.0;
+};
+
+/**
+ * @brief Accumulates finite xyz bounds, the finite Z range, and optional Height scalars.
+ *
+ * @param xyz Interleaved xyz triplets.
+ * @param begin First point index of this range.
+ * @param end One past the last point index of this range.
+ * @param heightsOut When non-null, receives the Z component of every point (NaN included).
+ * @param low Six accumulators: min/max x, y and z.
+ * @param high Six accumulators paired with @p low.
+ * @return False when no point has three finite coordinates; the Z range may still exist.
+ *
+ * @details Bounds use only points whose three coordinates are finite. An invalid
+ *          sample must not shape the camera fit: vtkPoints::GetBounds() keeps a
+ *          partly invalid triplet's finite components and every infinity, which
+ *          would widen the view for data that is not rendered.
+ */
+bool accumulateXyzRange(const float* xyz, const std::size_t begin, const std::size_t end,
+                        float* heightsOut, std::array<float, 6>& low,
+                        std::array<float, 6>& high) noexcept
+{
+    constexpr float kHighest = std::numeric_limits<float>::max();
+    constexpr float kPositiveInfinity = std::numeric_limits<float>::infinity();
+    for (std::size_t point = begin; point < end; ++point)
+    {
+        const float x = xyz[point * 3U];
+        const float y = xyz[point * 3U + 1U];
+        const float z = xyz[point * 3U + 2U];
+        if (heightsOut != nullptr)
+        {
+            heightsOut[point] = z;
+        }
+        // False for NaN and for both infinities; a partial-finite triplet keeps its Z.
+        const bool finite = (std::fabs(x) <= kHighest) && (std::fabs(y) <= kHighest)
+            && (std::fabs(z) <= kHighest);
+        low[0] = std::min(low[0], finite ? x : kPositiveInfinity);
+        high[0] = std::max(high[0], finite ? x : -kPositiveInfinity);
+        low[1] = std::min(low[1], finite ? y : kPositiveInfinity);
+        high[1] = std::max(high[1], finite ? y : -kPositiveInfinity);
+        low[2] = std::min(low[2], finite ? z : kPositiveInfinity);
+        high[2] = std::max(high[2], finite ? z : -kPositiveInfinity);
+        const bool finiteZ = std::fabs(z) <= kHighest;
+        low[3] = std::min(low[3], finiteZ ? z : kPositiveInfinity);
+        high[3] = std::max(high[3], finiteZ ? z : -kPositiveInfinity);
+    }
+    return low[0] <= high[0] && low[1] <= high[1] && low[2] <= high[2];
+}
+
+/**
+ * @brief Scans xyz bounds, the finite Z range and optional Height scalars in one pass.
+ *
+ * @details Uses bounded OpenMP (kParallelPointThreshold, kMaxPointCloudPrepThreads)
+ *          over static chunks; each thread merges its six min/max accumulators in one
+ *          critical section. Below the threshold the same scan runs serially.
+ */
+[[nodiscard]] XyzScanSummary scanXyzBoundsAndHeights(const float* xyz, const std::size_t pointCount,
+                                                     float* heightsOut)
+{
+    XyzScanSummary summary;
+    if (xyz == nullptr || pointCount == 0)
+    {
+        return summary;
+    }
+
+    constexpr float kPositiveInfinity = std::numeric_limits<float>::infinity();
+    const int chunkCount = static_cast<int>((pointCount + kPrepChunkPoints - 1U) / kPrepChunkPoints);
+    const int threads = std::clamp(omp_get_max_threads(), 1, kMaxPointCloudPrepThreads);
+    std::array<float, 6> low{kPositiveInfinity, kPositiveInfinity, kPositiveInfinity,
+                             kPositiveInfinity, kPositiveInfinity, kPositiveInfinity};
+    std::array<float, 6> high{-kPositiveInfinity, -kPositiveInfinity, -kPositiveInfinity,
+                              -kPositiveInfinity, -kPositiveInfinity, -kPositiveInfinity};
+    bool hasBounds = false;
+
+    if (pointCount >= kParallelPointThreshold && threads > 1)
+    {
+        std::array<float, 6> mergedLow = low;
+        std::array<float, 6> mergedHigh = high;
+#pragma omp parallel num_threads(threads)
+        {
+            std::array<float, 6> localLow = low;
+            std::array<float, 6> localHigh = high;
+#pragma omp for schedule(static)
+            for (int chunk = 0; chunk < chunkCount; ++chunk)
+            {
+                const std::size_t begin = static_cast<std::size_t>(chunk) * kPrepChunkPoints;
+                const std::size_t end = std::min(begin + kPrepChunkPoints, pointCount);
+                accumulateXyzRange(xyz, begin, end, heightsOut, localLow, localHigh);
+            }
+#pragma omp critical
+            {
+                for (std::size_t component = 0; component < mergedLow.size(); ++component)
+                {
+                    mergedLow[component] = std::min(mergedLow[component], localLow[component]);
+                    mergedHigh[component] = std::max(mergedHigh[component], localHigh[component]);
+                }
+            }
+        }
+        low = mergedLow;
+        high = mergedHigh;
+        hasBounds = low[0] <= high[0] && low[1] <= high[1] && low[2] <= high[2];
+    }
+    else
+    {
+        hasBounds = accumulateXyzRange(xyz, 0, pointCount, heightsOut, low, high);
+    }
+
+    summary.hasBounds = hasBounds;
+    if (hasBounds)
+    {
+        summary.bounds = {static_cast<double>(low[0]), static_cast<double>(high[0]),
+                          static_cast<double>(low[1]), static_cast<double>(high[1]),
+                          static_cast<double>(low[2]), static_cast<double>(high[2])};
+    }
+    summary.hasZ = low[3] <= high[3];
+    if (summary.hasZ)
+    {
+        summary.minZ = static_cast<double>(low[3]);
+        summary.maxZ = static_cast<double>(high[3]);
+    }
+    return summary;
+}
+
+/**
+ * @brief Scans a finite scalar range with the same bounded OpenMP rule as the xyz pass.
+ * @return False for an empty or all-non-finite buffer; the outputs are then untouched.
+ */
+[[nodiscard]] bool scanFiniteRangeBounded(const float* values, const std::size_t count,
+                                          double& minValue, double& maxValue)
+{
+    if (values == nullptr || count == 0)
+    {
+        return false;
+    }
+    if (count < kParallelPointThreshold)
+    {
+        return scanFiniteRange(values, count, minValue, maxValue);
+    }
+
+    constexpr float kHighest = std::numeric_limits<float>::max();
+    constexpr float kPositiveInfinity = std::numeric_limits<float>::infinity();
+    const int chunkCount = static_cast<int>((count + kPrepChunkPoints - 1U) / kPrepChunkPoints);
+    const int threads = std::clamp(omp_get_max_threads(), 1, kMaxPointCloudPrepThreads);
+    float low = kPositiveInfinity;
+    float high = -kPositiveInfinity;
+
+    if (threads > 1)
+    {
+        float mergedLow = low;
+        float mergedHigh = high;
+#pragma omp parallel num_threads(threads)
+        {
+            float localLow = kPositiveInfinity;
+            float localHigh = -kPositiveInfinity;
+#pragma omp for schedule(static)
+            for (int chunk = 0; chunk < chunkCount; ++chunk)
+            {
+                const std::size_t begin = static_cast<std::size_t>(chunk) * kPrepChunkPoints;
+                const std::size_t end = std::min(begin + kPrepChunkPoints, count);
+                for (std::size_t index = begin; index < end; ++index)
+                {
+                    const float value = values[index];
+                    const bool finite = std::fabs(value) <= kHighest;
+                    localLow = std::min(localLow, finite ? value : kPositiveInfinity);
+                    localHigh = std::max(localHigh, finite ? value : -kPositiveInfinity);
+                }
+            }
+#pragma omp critical
+            {
+                mergedLow = std::min(mergedLow, localLow);
+                mergedHigh = std::max(mergedHigh, localHigh);
+            }
+        }
+        low = mergedLow;
+        high = mergedHigh;
+    }
+    else
+    {
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            const float value = values[index];
+            const bool finite = std::fabs(value) <= kHighest;
+            low = std::min(low, finite ? value : kPositiveInfinity);
+            high = std::max(high, finite ? value : -kPositiveInfinity);
+        }
+    }
+
+    if (!(low <= high))
+    {
+        return false;
+    }
+    minValue = static_cast<double>(low);
+    maxValue = static_cast<double>(high);
+    return true;
+}
+
+/**
+ * @brief Point-cloud mapper that caches the uploaded bounds and can color Height on the GPU.
+ *
+ * @details The path owns the finite xyz bounds and the finite Z range, so the mapper
+ *          never rescans the 10M-point input for a camera fit. When the display can
+ *          reproduce the Rainbow table exactly (raw coordinates, points, no selection,
+ *          scalar mapping), the vertex shader samples the same ramp from Z instead of
+ *          converting every point's color on the GUI thread.
+ */
+class PointCloudPolyDataMapper final : public vtkOpenGLPolyDataMapper
+{
+public:
+    static PointCloudPolyDataMapper* New();
+    vtkTypeMacro(PointCloudPolyDataMapper, vtkOpenGLPolyDataMapper);
+
+    /** @brief Stores the bounds of the current upload so ComputeBounds() copies them. */
+    void setCachedBounds(const std::array<double, 6>& bounds, const bool valid) noexcept
+    {
+        m_hasCachedBoundsData = true;
+        m_hasCachedBounds = valid;
+        m_cachedBounds = bounds;
+    }
+
+    /** @brief Drops the upload bounds so the next ComputeBounds() defers to the input. */
+    void clearCachedBounds() noexcept
+    {
+        m_hasCachedBoundsData = false;
+        m_hasCachedBounds = false;
+    }
+
+    /** @brief Enables or disables GPU Height coloring and invalidates buffers and shaders. */
+    void setGpuHeightColoringEnabled(const bool enabled)
+    {
+        if (m_gpuHeightColoringEnabled == enabled)
+        {
+            return;
+        }
+        m_gpuHeightColoringEnabled = enabled;
+        m_gpuHeightModeMTime.Modified();
+        this->Modified();
+    }
+
+    /** @brief Whether the mapper/actor state lets the vertex shader color Height during a buffer build. */
+    [[nodiscard]] bool gpuHeightBufferActive() const noexcept
+    {
+        // DrawingSelection is deliberately not checked here: vtkOpenGLPolyDataMapper's
+        // RenderPieceDraw leaves this->DrawingSelection = true at the end of every draw pass
+        // until the next draw pass, which is after BuildBufferObjects() -> MapScalars() has run.
+        return m_gpuHeightColoringEnabled && this->ScalarVisibility != 0
+            && this->ColorMode == VTK_COLOR_MODE_MAP_SCALARS
+            && m_shiftScaleMethod == vtkPolyDataMapper::DISABLE_SHIFT_SCALE;
+    }
+
+    /** @brief Whether the current draw pass can replace the shader color with GPU Height lookup. */
+    [[nodiscard]] bool gpuHeightShaderActive(vtkActor* act) const noexcept
+    {
+        return gpuHeightBufferActive() && !this->DrawingSelection && !this->DrawingVertices
+            && (this->VBOs == nullptr || this->VBOs->GetNumberOfComponents("scalarColor") == 0)
+            && (act == nullptr || act->GetProperty() == nullptr
+                || !act->GetProperty()->GetRenderPointsAsSpheres());
+    }
+
+    void SetVBOShiftScaleMethod(int method) override
+    {
+        m_shiftScaleMethod = method;
+        this->Superclass::SetVBOShiftScaleMethod(method);
+    }
+
+    vtkUnsignedCharArray* MapScalars(double alpha) override;
+    vtkUnsignedCharArray* MapScalars(double alpha, int& cellFlag) override;
+    vtkUnsignedCharArray* MapScalars(vtkDataSet* input, double alpha) override;
+    vtkUnsignedCharArray* MapScalars(vtkDataSet* input, double alpha, int& cellFlag) override;
+
+protected:
+    PointCloudPolyDataMapper() = default;
+    ~PointCloudPolyDataMapper() override = default;
+
+    void ComputeBounds() override;
+    bool GetNeedToRebuildBufferObjects(vtkRenderer* ren, vtkActor* act) override;
+    bool GetNeedToRebuildShaders(vtkOpenGLHelper& cellBO, vtkRenderer* ren, vtkActor* act) override;
+    void ReplaceShaderColor(std::map<vtkShader::Type, vtkShader*> shaders, vtkRenderer* ren,
+                            vtkActor* act) override;
+    void SetMapperShaderParameters(vtkOpenGLHelper& cellBO, vtkRenderer* ren, vtkActor* act) override;
+
+private:
+    /** Drops the CPU color array the GPU path replaced so it cannot leak its last buffer. */
+    void clearMappedColors();
+
+    vtkTimeStamp m_gpuHeightModeMTime;
+    bool m_gpuHeightColoringEnabled = false;
+    int m_shiftScaleMethod = vtkPolyDataMapper::AUTO_SHIFT_SCALE;
+    bool m_hasCachedBoundsData = false;
+    bool m_hasCachedBounds = false;
+    std::array<double, 6> m_cachedBounds{};
+};
+
+vtkStandardNewMacro(PointCloudPolyDataMapper);
+
+void PointCloudPolyDataMapper::clearMappedColors()
+{
+    if (this->Colors != nullptr)
+    {
+        this->Colors->UnRegister(this);
+        this->Colors = nullptr;
+    }
+}
+
+vtkUnsignedCharArray* PointCloudPolyDataMapper::MapScalars(const double alpha)
+{
+    if (gpuHeightBufferActive())
+    {
+        clearMappedColors();
+        return nullptr;
+    }
+    return this->Superclass::MapScalars(alpha);
+}
+
+vtkUnsignedCharArray* PointCloudPolyDataMapper::MapScalars(const double alpha, int& cellFlag)
+{
+    if (gpuHeightBufferActive())
+    {
+        clearMappedColors();
+        cellFlag = 0;
+        return nullptr;
+    }
+    return this->Superclass::MapScalars(alpha, cellFlag);
+}
+
+vtkUnsignedCharArray* PointCloudPolyDataMapper::MapScalars(vtkDataSet* input, const double alpha)
+{
+    if (gpuHeightBufferActive())
+    {
+        clearMappedColors();
+        return nullptr;
+    }
+    return this->Superclass::MapScalars(input, alpha);
+}
+
+vtkUnsignedCharArray* PointCloudPolyDataMapper::MapScalars(vtkDataSet* input, const double alpha,
+                                                          int& cellFlag)
+{
+    if (gpuHeightBufferActive())
+    {
+        clearMappedColors();
+        cellFlag = 0;
+        return nullptr;
+    }
+    return this->Superclass::MapScalars(input, alpha, cellFlag);
+}
+
+void PointCloudPolyDataMapper::ComputeBounds()
+{
+    if (m_hasCachedBoundsData)
+    {
+        if (m_hasCachedBounds)
+        {
+            std::copy(m_cachedBounds.begin(), m_cachedBounds.end(), this->Bounds);
+        }
+        else
+        {
+            vtkMath::UninitializeBounds(this->Bounds);
+        }
+        return;
+    }
+    this->Superclass::ComputeBounds();
+}
+
+bool PointCloudPolyDataMapper::GetNeedToRebuildBufferObjects(vtkRenderer* ren, vtkActor* act)
+{
+    // The superclass keeps VBOBuildState in sync, so it must always run.
+    const bool baseNeedsRebuild = this->Superclass::GetNeedToRebuildBufferObjects(ren, act);
+    return baseNeedsRebuild || m_gpuHeightModeMTime > this->VBOBuildTime;
+}
+
+bool PointCloudPolyDataMapper::GetNeedToRebuildShaders(vtkOpenGLHelper& cellBO, vtkRenderer* ren,
+                                                      vtkActor* act)
+{
+    // The superclass initializes PrimitiveInfo[&cellBO] light complexity and ShaderChangeValue
+    // on Frame 1, so it must always run.
+    const bool baseNeedsRebuild = this->Superclass::GetNeedToRebuildShaders(cellBO, ren, act);
+    return baseNeedsRebuild || m_gpuHeightModeMTime > cellBO.ShaderSourceTime;
+}
+
+void PointCloudPolyDataMapper::ReplaceShaderColor(std::map<vtkShader::Type, vtkShader*> shaders,
+                                                  vtkRenderer* ren, vtkActor* act)
+{
+    if (!gpuHeightShaderActive(act))
+    {
+        this->Superclass::ReplaceShaderColor(shaders, ren, act);
+        return;
+    }
+
+    if (vtkShader* vertex = shaders[vtkShader::Vertex]; vertex != nullptr)
+    {
+        std::string source = vertex->GetSource();
+        vtkShaderProgram::Substitute(source, "//VTK::Color::Dec", R"glsl(
+uniform vec2 uHeightRange;
+uniform vec3 uInvalidDataColor;
+out vec4 vertexColorVSOutput;
+vec3 geSampleRainbow(float value)
+{
+  if (isnan(value) || isinf(value))
+  {
+    return uInvalidDataColor;
+  }
+  float span = uHeightRange.y - uHeightRange.x;
+  float t = span > 0.0 ? clamp((value - uHeightRange.x) / span, 0.0, 1.0) : 0.0;
+  float bin = clamp(floor(t * 256.0), 0.0, 255.0);
+  // Subtract before dividing so bin == 255 is exact 0.0 even when GPU fast-math
+  // evaluates (255.0 / 255.0) as 255.0 * (1.0 / 255.0) > 1.0.
+  float scaledHue = clamp((4.0 * (255.0 - bin)) / 255.0, 0.0, 4.0);
+  int sector = int(floor(scaledHue));
+  float frac = scaledHue - floor(scaledHue);
+  if (sector <= 0) return vec3(1.0, frac, 0.0);
+  if (sector == 1) return vec3(1.0 - frac, 1.0, 0.0);
+  if (sector == 2) return vec3(0.0, 1.0, frac);
+  if (sector == 3) return vec3(0.0, 1.0 - frac, 1.0);
+  if (sector == 4) return vec3(frac, 0.0, 1.0);
+  return vec3(1.0, 0.0, 1.0 - frac);
+})glsl");
+        vtkShaderProgram::Substitute(source, "//VTK::Color::Impl",
+                                     "vertexColorVSOutput = vec4(geSampleRainbow(vertexMC.z), 1.0);");
+        vertex->SetSource(source);
+    }
+
+    if (vtkShader* fragment = shaders[vtkShader::Fragment]; fragment != nullptr)
+    {
+        std::string source = fragment->GetSource();
+        vtkShaderProgram::Substitute(source, "//VTK::Color::Dec",
+                                     "in vec4 vertexColorVSOutput;\n//VTK::Color::Dec");
+        vtkShaderProgram::Substitute(source, "//VTK::Color::Impl", R"glsl(//VTK::Color::Impl
+  ambientColor = ambientIntensity * vertexColorVSOutput.rgb;
+  diffuseColor = diffuseIntensity * vertexColorVSOutput.rgb;
+  opacity = opacity * vertexColorVSOutput.a;
+)glsl");
+        fragment->SetSource(source);
+    }
+
+    // Keeps the material uniforms and backface handling the VTK template expects;
+    // the fragment color implementation above runs after the base assignment.
+    this->Superclass::ReplaceShaderColor(shaders, ren, act);
+}
+
+void PointCloudPolyDataMapper::SetMapperShaderParameters(vtkOpenGLHelper& cellBO, vtkRenderer* ren,
+                                                         vtkActor* act)
+{
+    this->Superclass::SetMapperShaderParameters(cellBO, ren, act);
+    if (!gpuHeightShaderActive(act) || cellBO.Program == nullptr)
+    {
+        return;
+    }
+
+    double range[2]{0.0, 1.0};
+    if (this->UseLookupTableScalarRange && this->LookupTable != nullptr)
+    {
+        const double* tableRange = this->LookupTable->GetRange();
+        range[0] = tableRange[0];
+        range[1] = tableRange[1];
+    }
+    else
+    {
+        this->GetScalarRange(range);
+    }
+    if (cellBO.Program->IsUniformUsed("uHeightRange"))
+    {
+        const float uniformRange[2] = {static_cast<float>(range[0]), static_cast<float>(range[1])};
+        cellBO.Program->SetUniform2f("uHeightRange", uniformRange);
+    }
+    if (cellBO.Program->IsUniformUsed("uInvalidDataColor"))
+    {
+        const float nanColor[3] = {
+            static_cast<float>(kInvalidDataColor[0]),
+            static_cast<float>(kInvalidDataColor[1]),
+            static_cast<float>(kInvalidDataColor[2])};
+        cellBO.Program->SetUniform3f("uInvalidDataColor", nanColor);
+    }
+}
+} // namespace
 
 PointCloudRenderPath::PointCloudRenderPath()
     : m_data(vtkSmartPointer<vtkPolyData>::New())
@@ -31,7 +541,7 @@ PointCloudRenderPath::PointCloudRenderPath()
     , m_colors(vtkSmartPointer<vtkUnsignedCharArray>::New())
     , m_scalars(vtkSmartPointer<vtkFloatArray>::New())
     , m_vertices(vtkSmartPointer<vtkCellArray>::New())
-    , m_mapper(vtkSmartPointer<vtkPolyDataMapper>::New())
+    , m_mapper(vtkSmartPointer<PointCloudPolyDataMapper>::New())
     , m_actor(vtkSmartPointer<vtkActor>::New())
     , m_lookupTable(vtkSmartPointer<vtkLookupTable>::New())
 {
@@ -72,6 +582,13 @@ void PointCloudRenderPath::clear()
     m_pointCount = 0;
     m_boundPointCount = 0;
     m_boundHasRgb = false;
+    m_heightScalarsDirty = false;
+    m_resolvedHeightActive = false;
+    m_hasCachedBounds = false;
+    m_cachedBounds = {};
+    m_hasCachedZRange = false;
+    m_cachedZMin = 0.0;
+    m_cachedZMax = 1.0;
     // A cleared view starts a new stream; FirstFrame must pin again, matching
     // SurfaceRenderPath::clear().
     m_hasPinnedScalarRange = false;
@@ -166,6 +683,18 @@ void PointCloudRenderPath::resetLiveData()
     m_mapper->StaticOff();
     m_boundPointCount = 0;
     m_boundHasRgb = false;
+    m_heightScalarsDirty = false;
+    m_resolvedHeightActive = false;
+    m_hasCachedBounds = false;
+    m_cachedBounds = {};
+    m_hasCachedZRange = false;
+    m_cachedZMin = 0.0;
+    m_cachedZMax = 1.0;
+    if (auto* mapper = PointCloudPolyDataMapper::SafeDownCast(m_mapper.GetPointer()))
+    {
+        mapper->clearCachedBounds();
+        mapper->setGpuHeightColoringEnabled(false);
+    }
     applyActorOptions();
 }
 
@@ -191,7 +720,47 @@ void PointCloudRenderPath::bindOwnedArrays(const std::size_t pointCount, const b
         m_boundHasRgb = hasRgb;
     }
 
-    // Height scalars are derived in refreshColorMapping() only when Height is shown.
+    auto* mapper = PointCloudPolyDataMapper::SafeDownCast(m_mapper.GetPointer());
+    const bool hasHeight = pointCount > 0 && m_xyz.size() == pointCount * 3U;
+    const bool resolvedHeight = hasHeight
+        && resolveColorSource(m_renderOptions, hasRgb, hasSelectedScalarValues(), hasHeight)
+            == ResolvedColorSource::Height;
+    if (hasHeight)
+    {
+        if (resolvedHeight)
+        {
+            m_heightScalars.resize(pointCount);
+        }
+        // One pass derives the bounds the mapper caches, the finite Z range Height
+        // reuses, and (when Height is shown now) the Height scalars themselves.
+        const XyzScanSummary summary = scanXyzBoundsAndHeights(
+            m_xyz.data(), pointCount, resolvedHeight ? m_heightScalars.data() : nullptr);
+        m_heightScalarsDirty = !resolvedHeight;
+        m_hasCachedBounds = summary.hasBounds;
+        m_cachedBounds = summary.bounds;
+        m_hasCachedZRange = summary.hasZ;
+        m_cachedZMin = summary.minZ;
+        m_cachedZMax = summary.maxZ;
+        if (mapper != nullptr)
+        {
+            mapper->setCachedBounds(m_cachedBounds, m_hasCachedBounds);
+        }
+    }
+    else
+    {
+        m_heightScalars.clear();
+        m_heightScalarsDirty = false;
+        m_hasCachedBounds = false;
+        m_cachedBounds = {};
+        m_hasCachedZRange = false;
+        m_cachedZMin = 0.0;
+        m_cachedZMax = 1.0;
+        if (mapper != nullptr)
+        {
+            mapper->clearCachedBounds();
+        }
+    }
+
     m_coordinates->Modified();
     m_points->Modified();
     if (hasRgb)
@@ -219,6 +788,8 @@ void PointCloudRenderPath::refreshColorMapping()
 {
     if (!hasData())
     {
+        m_resolvedHeightActive = false;
+        updateMapperGpuHeightMode(false);
         return;
     }
 
@@ -231,6 +802,8 @@ void PointCloudRenderPath::refreshColorMapping()
     switch (resolved)
     {
     case ResolvedColorSource::Rgb:
+        m_resolvedHeightActive = false;
+        updateMapperGpuHeightMode(false);
         if (hasRgb)
         {
             m_data->GetPointData()->SetScalars(m_colors);
@@ -241,10 +814,20 @@ void PointCloudRenderPath::refreshColorMapping()
         break;
 
     case ResolvedColorSource::Scalar:
+        m_resolvedHeightActive = false;
+        updateMapperGpuHeightMode(false);
         if (hasScalar)
         {
-            applyMappedScalars(*scalarValues,
-                               rainbowRangeKeyFor(m_renderOptions.scalarSource));
+            double minValue = 0.0;
+            double maxValue = 1.0;
+            // Fixed and an already pinned FirstFrame range do not need a scan this frame.
+            const bool needsScan = m_renderOptions.scalarRangeMode == ScalarRangeMode::FrameAuto
+                || (m_renderOptions.scalarRangeMode == ScalarRangeMode::FirstFrame
+                    && !m_hasPinnedScalarRange);
+            const bool hasValues = needsScan
+                && scanFiniteRangeBounded(scalarValues->data(), scalarValues->size(), minValue, maxValue);
+            applyMappedScalars(*scalarValues, rainbowRangeKeyFor(m_renderOptions.scalarSource),
+                               hasValues, minValue, maxValue);
             break;
         }
         applyUnavailableColor(*m_mapper, *m_actor);
@@ -253,19 +836,55 @@ void PointCloudRenderPath::refreshColorMapping()
     case ResolvedColorSource::Height:
         if (hasHeight)
         {
-            rebuildHeightScalars();
-            applyMappedScalars(m_heightScalars, RainbowRangeKey::Height);
+            if (m_heightScalarsDirty || m_heightScalars.size() != m_pointCount)
+            {
+                m_heightScalars.resize(m_pointCount);
+                const XyzScanSummary summary =
+                    scanXyzBoundsAndHeights(m_xyz.data(), m_pointCount, m_heightScalars.data());
+                m_hasCachedBounds = summary.hasBounds;
+                m_cachedBounds = summary.bounds;
+                m_hasCachedZRange = summary.hasZ;
+                m_cachedZMin = summary.minZ;
+                m_cachedZMax = summary.maxZ;
+                if (auto* mapper = PointCloudPolyDataMapper::SafeDownCast(m_mapper.GetPointer()))
+                {
+                    mapper->setCachedBounds(m_cachedBounds, m_hasCachedBounds);
+                }
+                m_heightScalarsDirty = false;
+            }
+            m_resolvedHeightActive = true;
+            updateMapperGpuHeightMode(true);
+            // Height reuses the scan that bindOwnedArrays() already ran: no second pass.
+            applyMappedScalars(m_heightScalars, RainbowRangeKey::Height, m_hasCachedZRange,
+                               m_cachedZMin, m_cachedZMax);
             break;
         }
+        m_resolvedHeightActive = false;
+        updateMapperGpuHeightMode(false);
         applyUnavailableColor(*m_mapper, *m_actor);
         break;
 
     case ResolvedColorSource::Unavailable:
+        m_resolvedHeightActive = false;
+        updateMapperGpuHeightMode(false);
         applyUnavailableColor(*m_mapper, *m_actor);
         break;
     }
 
     m_data->Modified();
+}
+
+void PointCloudRenderPath::updateMapperGpuHeightMode(const bool resolvedHeight)
+{
+    auto* mapper = PointCloudPolyDataMapper::SafeDownCast(m_mapper.GetPointer());
+    if (mapper == nullptr)
+    {
+        return;
+    }
+    // GPU Height coloring rewrites the vertex shader's color path, so it is only
+    // valid for raw coordinates, points (not spheres) and the scalar-mapped mode.
+    mapper->setGpuHeightColoringEnabled(resolvedHeight && !m_renderOptions.recenterCoordinates
+                                        && !m_renderOptions.renderPointsAsSpheres);
 }
 
 void PointCloudRenderPath::applyCoordinateRecentering()
@@ -287,6 +906,8 @@ void PointCloudRenderPath::applyCoordinateRecentering()
     m_coordinates = coordinates;
     m_points->SetData(m_coordinates);
     m_points->Modified();
+    // The shift/scale mode decides whether Height can be colored on the GPU.
+    updateMapperGpuHeightMode(m_resolvedHeightActive);
 }
 
 void PointCloudRenderPath::applyActorOptions()
@@ -309,39 +930,35 @@ void PointCloudRenderPath::applyActorOptions()
     {
         property->LightingOff();
     }
+    updateMapperGpuHeightMode(m_resolvedHeightActive);
 }
 
 void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
-                                              const RainbowRangeKey rangeKey)
+                                              const RainbowRangeKey rangeKey,
+                                              const bool hasRange,
+                                              const double minValue,
+                                              const double maxValue)
 {
     m_scalars->SetName("Scalar");
     m_scalars->SetNumberOfComponents(1);
     m_scalars->SetArray(const_cast<float*>(values.data()), static_cast<vtkIdType>(values.size()), 1);
     m_data->GetPointData()->SetScalars(m_scalars);
-    double minValue = 0.0;
-    double maxValue = 1.0;
-    const bool hasValues = scanFiniteRange(values, minValue, maxValue);
-    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasRange,
                            minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
 }
 
 void PointCloudRenderPath::applyMappedScalars(const GraphicsSpan<float>& values,
-                                              const RainbowRangeKey rangeKey)
+                                              const RainbowRangeKey rangeKey,
+                                              const bool hasRange,
+                                              const double minValue,
+                                              const double maxValue)
 {
     m_scalars->SetName("Scalar");
     m_scalars->SetNumberOfComponents(1);
     m_scalars->SetArray(const_cast<float*>(values.data()), static_cast<vtkIdType>(values.size()), 1);
     m_data->GetPointData()->SetScalars(m_scalars);
-    double minValue = 0.0;
-    double maxValue = 1.0;
-    const bool hasValues = scanFiniteRange(values.data(), values.size(), minValue, maxValue);
-    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasRange,
                            minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
-}
-
-void PointCloudRenderPath::rebuildHeightScalars()
-{
-    fillHeightFromXyz(m_xyz, m_heightScalars);
 }
 
 const GraphicsSpan<float>* PointCloudRenderPath::selectedScalarValues() const noexcept

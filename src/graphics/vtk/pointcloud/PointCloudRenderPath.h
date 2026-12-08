@@ -3,6 +3,7 @@
 #include "graphics/data/GraphicsData.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -47,9 +48,12 @@ private:
     /** Applies PointCloudRenderOptions::recenterCoordinates to the mapper's vertex buffer. */
     void applyCoordinateRecentering();
     void applyActorOptions();
-    void applyMappedScalars(const std::vector<float>& values, RainbowRangeKey rangeKey);
-    void applyMappedScalars(const GraphicsSpan<float>& values, RainbowRangeKey rangeKey);
-    void rebuildHeightScalars();
+    /** Enables the mapper's GPU height color path only when the display can reproduce it. */
+    void updateMapperGpuHeightMode(bool resolvedHeight);
+    void applyMappedScalars(const std::vector<float>& values, RainbowRangeKey rangeKey,
+                            bool hasRange, double minValue, double maxValue);
+    void applyMappedScalars(const GraphicsSpan<float>& values, RainbowRangeKey rangeKey,
+                            bool hasRange, double minValue, double maxValue);
     [[nodiscard]] const GraphicsSpan<float>* selectedScalarValues() const noexcept;
     [[nodiscard]] bool hasSelectedScalarValues() const noexcept;
 
@@ -61,6 +65,17 @@ private:
     std::size_t m_pointCount = 0;
     std::size_t m_boundPointCount = 0;
     bool m_boundHasRgb = false;
+    /** True while m_heightScalars does not match m_xyz and must be derived again. */
+    bool m_heightScalarsDirty = false;
+    /** Last color source resolved to Height; decides the mapper's GPU height mode. */
+    bool m_resolvedHeightActive = false;
+    /** Bounds of the finite xyz points, cached so the mapper never rescans them. */
+    bool m_hasCachedBounds = false;
+    std::array<double, 6> m_cachedBounds{};
+    /** Finite Z range of the bound cloud, reused when Height is mapped again. */
+    bool m_hasCachedZRange = false;
+    double m_cachedZMin = 0.0;
+    double m_cachedZMax = 1.0;
 
     vtkSmartPointer<vtkPolyData> m_data;
     vtkSmartPointer<vtkPoints> m_points;
