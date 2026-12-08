@@ -2766,6 +2766,7 @@ private slots:
     void emitsDisplayModeChangesForSourceSelection();
     void staticHoverKeepsPresentationStable_data();
     void staticHoverKeepsPresentationStable();
+    void clearingDataRemovesPointerOverlayWithoutNewInput();
     void liveFramesKeepStationaryHoverStatus();
     void fallbackUsesFirstAvailableComponent();
     void selectsFirstAvailableModeForAllCombinations_data();
@@ -6372,6 +6373,37 @@ void GraphicsEngineFrameRoutingTests::staticHoverKeepsPresentationStable()
     QTRY_VERIFY(!pointer->toolTip().isEmpty());
     engine.clearData();
     QVERIFY(pointer->toolTip().isEmpty());
+}
+
+void GraphicsEngineFrameRoutingTests::clearingDataRemovesPointerOverlayWithoutNewInput()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(700, 600);
+    engine.show();
+    QImage image(800, 600, QImage::Format_Grayscale8);
+    image.fill(90);
+    engine.setFrame(singleImageFrame("hover-clear", image, "Hover", {}, {}, true));
+    QTest::qWait(100);
+
+    QGraphicsView* view = nullptr;
+    for (auto* candidate : engine.findChildren<QGraphicsView*>())
+        if (candidate->isVisible()) view = candidate;
+    QVERIFY(view != nullptr);
+    auto* overlay = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+    auto* overlayText = engine.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+    QVERIFY(overlay && overlayText);
+
+    const QPoint at = view->viewport()->rect().center();
+    QMouseEvent move(QEvent::MouseMove, QPointF(at), view->viewport()->mapToGlobal(at),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &move);
+    QTRY_VERIFY(!overlayText->text().isEmpty());
+
+    // Clearing the scene must drop the coordinate layer even though the
+    // backend's follow-up empty hover equals the cached empty text.
+    engine.clearData();
+    QTRY_VERIFY(overlayText->text().isEmpty());
+    QVERIFY(overlay->isHidden());
 }
 
 void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()

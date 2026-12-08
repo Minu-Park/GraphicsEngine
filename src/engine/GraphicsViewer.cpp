@@ -463,7 +463,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         }
         m_cachedFpsText.clear();
         m_lastFpsRefreshMs = -1;
-        m_pointerStatusText.clear();
+        setPointerStatusText(QString());
         updateModeActions();
         refreshStatusBar();
         refreshLiveAnalysisAvailability();
@@ -3177,7 +3177,7 @@ void GraphicsViewer::resetScenePayload()
     m_pointCloudInitialView.reset();
     m_surfaceMeshPointCount = 0;
     m_surfaceMeshTriangleCount = 0;
-    m_pointerStatusText.clear();
+    setPointerStatusText(QString());
     m_imageSourcePixelText.clear();
     m_vtkBackend->clearData();
 }
@@ -4341,11 +4341,9 @@ QString GraphicsViewer::fpsText()
 
 void GraphicsViewer::setPointerStatusText(const QString& text)
 {
-    if (m_pointerStatusText == text)
-    {
-        return;
-    }
-
+    // Always refresh the overlay layer: payload state can change while the
+    // text stays empty, so an equal cache must not pin a stale coordinate on
+    // a cleared view. The overlay itself deduplicates unchanged text.
     m_pointerStatusText = text;
     if (m_viewportOverlay != nullptr)
     {
