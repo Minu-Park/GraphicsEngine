@@ -216,6 +216,11 @@ private:
 
     SourceEntry* source(const QString& sourceId);
     const SourceEntry* source(const QString& sourceId) const;
+    /** Exact page lookup: the page's backend, or null when the page does not exist. */
+    ImageViewBackend* pageBackend(const QString& pageId);
+    const ImageViewBackend* pageBackend(const QString& pageId) const;
+    /** Stamps the owning page id on one analysis payload; identity only, no selection effect. */
+    void qualifyAnalysisRegion(AnalysisRegion& region, const QString& pageId) const;
     SourceEntry& ensureSource(const QString& sourceId, const QString& title);
     /** Creates one source page for an already-normalized id: widget, title label, backend and wiring. */
     SourceEntry& createPage(const QString& id, const QString& title);

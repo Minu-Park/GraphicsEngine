@@ -66,6 +66,7 @@ class GraphicsSettingsPanel;
 class MultiSourceImageBackend;
 class PlotViewWidget;
 class VtkViewBackend;
+class ImageViewWidget;
 
 namespace graphics
 {
@@ -959,6 +960,8 @@ private:
     [[nodiscard]] QString activeImagePageId() const;
     /** Page ID of the active range resource, or empty when none is installed. */
     [[nodiscard]] QString activeRangePageId() const;
+    /** Exact ROI target: the active attached 2D page's widget, or null when pageId is not that page. */
+    [[nodiscard]] ImageViewWidget* roiPageWidget(const QString& pageId) const;
     /** True when a registered source shows a single named image page. */
     [[nodiscard]] bool namedImagePage(const SourceSlot& slot) const noexcept;
     /** @brief Selects the same cadence key for input recording and status queries. */

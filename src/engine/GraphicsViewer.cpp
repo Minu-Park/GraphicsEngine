@@ -3239,48 +3239,61 @@ GraphicsViewState GraphicsViewer::viewState() const
     return state;
 }
 
+ImageViewWidget* GraphicsViewer::roiPageWidget(const QString& pageId) const
+{
+    if (QThread::currentThread() != thread()) return nullptr;
+    const auto state = viewState();
+    if (!state.viewport2D || QString::fromStdString(state.active2DSourceId) != pageId) return nullptr;
+    // `widget()` materializes the deferred active page, exactly as the ROI reads did before.
+    return m_imageBackend->widget();
+}
+
 std::optional<QVector<RoiRecord>> GraphicsViewer::roiRecords(const QString& pageId) const
 {
-    if (QThread::currentThread() != thread()) return {};
-    const auto state = viewState();
-    if (!state.viewport2D || QString::fromStdString(state.active2DSourceId) != pageId) return {};
-    auto result = m_imageBackend->widget()->analysisRegions();
+    ImageViewWidget* widget = roiPageWidget(pageId);
+    if (widget == nullptr) return {};
+    auto result = widget->analysisRegions();
     for (auto& record : result) record.region.sourceId = pageId;
     return result;
 }
 std::optional<RoiRecord> GraphicsViewer::activeRoi(const QString& pageId) const
 {
-    if (!roiRecords(pageId)) return {};
-    auto record = m_imageBackend->widget()->activeAnalysisRegion();
+    ImageViewWidget* widget = roiPageWidget(pageId);
+    if (widget == nullptr) return {};
+    auto record = widget->activeAnalysisRegion();
     if (record) record->region.sourceId = pageId;
     return record;
 }
 
 RoiResult GraphicsViewer::createRoi(const QString& pageId, const AnalysisRegion& geometry)
 {
-    if (!roiRecords(pageId)) return {RoiError::Unsupported};
-    auto result = m_imageBackend->widget()->createAnalysisRegion(geometry);
+    ImageViewWidget* widget = roiPageWidget(pageId);
+    if (widget == nullptr) return {RoiError::Unsupported};
+    auto result = widget->createAnalysisRegion(geometry);
     if (result.record) result.record->region.sourceId = pageId;
     return result;
 }
 RoiResult GraphicsViewer::updateRoi(const QString& pageId, const QString& id, const AnalysisRegion& geometry, std::optional<quint64> revision)
 {
-    if (!roiRecords(pageId)) return {RoiError::Unsupported};
-    auto result = m_imageBackend->widget()->updateAnalysisRegion(id, geometry, revision);
+    ImageViewWidget* widget = roiPageWidget(pageId);
+    if (widget == nullptr) return {RoiError::Unsupported};
+    auto result = widget->updateAnalysisRegion(id, geometry, revision);
     if (result.record) result.record->region.sourceId = pageId;
     return result;
 }
 RoiResult GraphicsViewer::renameRoi(const QString& pageId, const QString& id, const QString& name, std::optional<quint64> revision)
 {
-    if (!roiRecords(pageId)) return {RoiError::Unsupported};
-    auto result = m_imageBackend->widget()->renameAnalysisRegion(id, name, revision);
+    ImageViewWidget* widget = roiPageWidget(pageId);
+    if (widget == nullptr) return {RoiError::Unsupported};
+    auto result = widget->renameAnalysisRegion(id, name, revision);
     if (result.record) result.record->region.sourceId = pageId;
     return result;
 }
 RoiResult GraphicsViewer::removeRoi(const QString& pageId, const QString& id, std::optional<quint64> revision)
 {
-    if (!roiRecords(pageId)) return {RoiError::Unsupported};
-    return m_imageBackend->widget()->removeAnalysisRegion(id, revision);
+    ImageViewWidget* widget = roiPageWidget(pageId);
+    if (widget == nullptr) return {RoiError::Unsupported};
+    return widget->removeAnalysisRegion(id, revision);
 }
 
 bool GraphicsViewer::set2DZoom(double percent)

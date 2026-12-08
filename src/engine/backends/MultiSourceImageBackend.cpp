@@ -167,14 +167,14 @@ void MultiSourceImageBackend::reserveContributionSlots(const std::size_t slotCou
 
 std::uint64_t MultiSourceImageBackend::targetSerial(const QString& pageId) const
 {
-    const auto* entry = source(pageId);
-    return entry && entry->backend ? entry->backend->targetSerial() : 0U;
+    const ImageViewBackend* backend = pageBackend(pageId);
+    return backend != nullptr ? backend->targetSerial() : 0U;
 }
 
 void MultiSourceImageBackend::observeTarget(const QString& pageId, std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer)
 {
-    auto* entry = source(pageId);
-    if (entry && entry->backend) entry->backend->observeTarget(serial, std::move(observer));
+    ImageViewBackend* backend = pageBackend(pageId);
+    if (backend != nullptr) backend->observeTarget(serial, std::move(observer));
     else if (observer) observer(graphics::SourceContributionTracker::TargetState::StaleTarget);
 }
 
@@ -616,9 +616,9 @@ void MultiSourceImageBackend::setLineProfileLine(const QString& sourceId,
                                                  const std::uint64_t lineProfileId,
                                                  const QLine& line)
 {
-    if (SourceEntry* const entry = source(sourceId); entry != nullptr && entry->backend != nullptr)
+    if (ImageViewBackend* backend = pageBackend(sourceId))
     {
-        entry->backend->setLineProfileLine(lineProfileId, line);
+        backend->setLineProfileLine(lineProfileId, line);
     }
 }
 
@@ -788,10 +788,11 @@ QJsonObject MultiSourceImageBackend::diagnosticTiming() const
 
 QVector<AnalysisRegion> MultiSourceImageBackend::analysisRegions(const QString& sourceId) const
 {
-    const SourceEntry* const entry = source(sourceId);
-    if (entry == nullptr || entry->backend == nullptr) return {};
-    QVector<AnalysisRegion> regions = entry->backend->analysisRegions();
-    for (AnalysisRegion& region : regions) region.sourceId = entry->id;
+    const QString id = normalizedSourceId(sourceId);
+    const ImageViewBackend* backend = pageBackend(id);
+    if (backend == nullptr) return {};
+    QVector<AnalysisRegion> regions = backend->analysisRegions();
+    for (AnalysisRegion& region : regions) qualifyAnalysisRegion(region, id);
     return regions;
 }
 
@@ -844,6 +845,23 @@ const MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::source(cons
         }
     }
     return nullptr;
+}
+
+ImageViewBackend* MultiSourceImageBackend::pageBackend(const QString& pageId)
+{
+    SourceEntry* entry = source(pageId);
+    return entry != nullptr ? entry->backend : nullptr;
+}
+
+const ImageViewBackend* MultiSourceImageBackend::pageBackend(const QString& pageId) const
+{
+    const SourceEntry* entry = source(pageId);
+    return entry != nullptr ? entry->backend : nullptr;
+}
+
+void MultiSourceImageBackend::qualifyAnalysisRegion(AnalysisRegion& region, const QString& pageId) const
+{
+    region.sourceId = pageId;
 }
 
 MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(const QString& sourceId,
@@ -1214,9 +1232,11 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             this,
             [this, sourceId](const AnalysisRequest& request)
             {
+                // Selection effect first: a request activates the page that raised it.
                 activate(sourceId);
+                // Identity only: stamp the captured page id, then emit in the same order as before.
                 AnalysisRequest qualifiedRequest = request;
-                qualifiedRequest.region.sourceId = sourceId;
+                qualifyAnalysisRegion(qualifiedRequest.region, sourceId);
                 emit analysisRequestCreated(std::move(qualifiedRequest));
             });
     connect(entry.backend,
@@ -1235,7 +1255,7 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             this,
             [this, sourceId](AnalysisRegion region)
             {
-                region.sourceId = sourceId;
+                qualifyAnalysisRegion(region, sourceId);
                 emit analysisRegionChanged(std::move(region));
             });
     connect(entry.backend,
