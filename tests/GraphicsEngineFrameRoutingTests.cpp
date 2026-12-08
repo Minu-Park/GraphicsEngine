@@ -2909,6 +2909,12 @@ private slots:
     void singleResourceSavePinsSelectionAtClick();
     void dataSaveDoesNotCaptureViewport();
     void pageTargetTracksItsOwnSource();
+    void sourceUpdateWithdrawalSettlesPendingPageWork();
+    void defaultPageRetirementPathsSettlePendingContribution();
+    void removalCompletionReentrancy_data();
+    void removalCompletionReentrancy();
+    void staleQueuedActivationDoesNotSelectReplacement();
+    void staleQueuedConversionIdleDoesNotScheduleReplacement();
     void switchingBackendCancelsTarget();
     void targetCallbackMayDestroyViewer();
     void imageTargetCallbackMayDestroyViewer();
@@ -8171,6 +8177,66 @@ QImage solidTestImage(const int width, const int height, const int value)
     image.fill(value);
     return image;
 }
+
+QWidget* sourcePageFor(MultiSourceImageBackend& backend, const QString& sourceId)
+{
+    for (QWidget* page : backend.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
+    {
+        if (page->property("graphicsSourceId").toString() == sourceId)
+        {
+            return page;
+        }
+    }
+    return nullptr;
+}
+
+ImageViewBackend* sourceBackendFor(MultiSourceImageBackend& backend, const QString& sourceId)
+{
+    for (ImageViewBackend* candidate : backend.findChildren<ImageViewBackend*>())
+    {
+        if (candidate->property("graphicsSourceId").toString() == sourceId)
+        {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+std::uint64_t sourceCancelledOutcome(
+    const std::shared_ptr<graphics::PresentationPaintCounters>& counters,
+    const std::string& sourceId)
+{
+    std::vector<graphics::PresentationPaintCounters::SourceSnapshot> sources;
+    counters->snapshotSources(sources);
+    for (const auto& source : sources)
+    {
+        if (source.sourceId == sourceId) return source.cancelled;
+    }
+    return 0;
+}
+
+/** A posted callback that runs from the event queue, with a selectable priority. */
+class PostedAction final : public QObject
+{
+public:
+    PostedAction() : m_type(static_cast<QEvent::Type>(QEvent::registerEventType())) {}
+    std::function<void()> action;
+    [[nodiscard]] QEvent::Type type() const noexcept { return m_type; }
+
+protected:
+    bool event(QEvent* event) override
+    {
+        if (event != nullptr && event->type() == m_type)
+        {
+            if (action) action();
+            return true;
+        }
+        return QObject::event(event);
+    }
+
+private:
+    QEvent::Type m_type;
+};
 } // namespace
 
 void GraphicsEngineFrameRoutingTests::derivedRenderTargetWaitsForDerivedGeometry()
@@ -8574,6 +8640,332 @@ void GraphicsEngineFrameRoutingTests::pageTargetTracksItsOwnSource()
     QVERIFY(!result.has_value());
     QTRY_VERIFY(result.has_value());
     QCOMPARE(*result, State::Painted2D);
+}
+
+void GraphicsEngineFrameRoutingTests::sourceUpdateWithdrawalSettlesPendingPageWork()
+{
+    using State = graphics::SourceContributionTracker::TargetState;
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+    const std::size_t bSlot = counters->ensureSlot("b");
+    backend.setPaintCounters(counters);
+    backend.setSourceSlotIndex(QStringLiteral("b"), bSlot);
+    backend.setSources({{QStringLiteral("b"), QStringLiteral("B")}});
+    backend.setSourceLayout(GraphicsSourceLayout::Grid);
+    backend.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+
+    // Present one revision so the next one is a pending, unpainted contribution.
+    GraphicsDisplayOptions options;
+    options.limitToMonitorRefresh = false;
+    backend.setDisplayOptions(options);
+    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    QPointer<ImageViewBackend> bBackend = sourceBackendFor(backend, QStringLiteral("b"));
+    QVERIFY(bBackend);
+    QVERIFY(bBackend->conversionBusy());
+
+    options.limitToMonitorRefresh = true;
+    backend.setDisplayOptions(options);
+    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+
+    // One completion waits for the whole Grid pass, the other waits on the page's own backend.
+    int msibCompletions = 0;
+    backend.whenPresented([&] { ++msibCompletions; });
+    auto* timer = backend.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+    QVERIFY(timer != nullptr);
+    timer->stop();
+    QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+    QCOMPARE(msibCompletions, 0);
+
+    const auto bSerial = backend.targetSerial(QStringLiteral("b"));
+    QVERIFY(bSerial != 0U);
+    int targetCalls = 0;
+    std::optional<State> targetResult;
+    backend.observeTarget(QStringLiteral("b"), bSerial, [&](State state)
+    {
+        ++targetCalls;
+        targetResult = state;
+    });
+    QVERIFY(!targetResult.has_value());
+    int backendCompletions = 0;
+    bBackend->whenPresented([&] { ++backendCompletions; });
+    QPointer<QWidget> bPage = sourcePageFor(backend, QStringLiteral("b"));
+    QVERIFY(!bPage.isNull());
+
+    backend.beginSourceUpdate(QString());
+    backend.endSourceUpdate();
+
+    QTRY_VERIFY(targetResult.has_value());
+    QCOMPARE(*targetResult, State::Cancelled);
+    QCOMPARE(targetCalls, 1);
+    QTRY_COMPARE(backendCompletions, 1);
+    QTRY_COMPARE(msibCompletions, 1);
+    QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(1));
+    QVERIFY(bPage.isNull());
+    QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == nullptr);
+    QCOMPARE(backend.activeSource(), QString());
+
+    // Settlement is exactly once, including the target observer and contribution outcome.
+    QTest::qWait(20);
+    QCOMPARE(targetCalls, 1);
+    QCOMPARE(backendCompletions, 1);
+    QCOMPARE(msibCompletions, 1);
+    QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(1));
+}
+
+void GraphicsEngineFrameRoutingTests::defaultPageRetirementPathsSettlePendingContribution()
+{
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+    const std::size_t defaultSlot = counters->ensureSlot("__default__");
+    const std::size_t bSlot = counters->ensureSlot("b");
+    backend.setPaintCounters(counters);
+    backend.setSourceSlotIndex(QString(), defaultSlot);
+    backend.setSourceSlotIndex(QStringLiteral("b"), bSlot);
+    backend.setSources({{QStringLiteral("b"), QStringLiteral("B")}});
+    backend.setSourceLayout(GraphicsSourceLayout::Grid);
+    backend.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+
+    QPointer<QWidget> defaultPage = sourcePageFor(backend, QStringLiteral("__default__"));
+    QPointer<ImageViewBackend> defaultBackend =
+        sourceBackendFor(backend, QStringLiteral("__default__"));
+    QPointer<QWidget> bPage = sourcePageFor(backend, QStringLiteral("b"));
+    QVERIFY(!defaultPage.isNull() && defaultBackend && !bPage.isNull());
+
+    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range);
+    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(0));
+    QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(0));
+
+    // An unupdated default under a source update retires the same pending contribution.
+    backend.beginSourceUpdate(QString());
+    backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    backend.endSourceUpdate();
+    QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(1));
+    QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(0));
+    QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) == defaultPage.data());
+    QVERIFY(sourceBackendFor(backend, QStringLiteral("__default__")) == defaultBackend.data());
+    QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == bPage.data());
+
+    // Explicit default removal settles the same contribution and keeps identity and placement.
+    counters->resetCounts();
+    backend.setRangeFrame(makeRangeGrid(8, 8, 40.0F), RangeFrameChannel::Range);
+    backend.removeSource(QString());
+    QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(1));
+    QCOMPARE(sourceCancelledOutcome(counters, "b"), std::uint64_t(0));
+    QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) == defaultPage.data());
+    QVERIFY(sourceBackendFor(backend, QStringLiteral("__default__")) == defaultBackend.data());
+    QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == bPage.data());
+
+    // Full clear settles the retained default and removes unrelated pages.
+    counters->resetCounts();
+    backend.setRangeFrame(makeRangeGrid(8, 8, 50.0F), RangeFrameChannel::Range);
+    backend.clearData();
+    QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(1));
+    QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) == defaultPage.data());
+    QVERIFY(sourceBackendFor(backend, QStringLiteral("__default__")) == defaultBackend.data());
+    QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == nullptr);
+}
+
+void GraphicsEngineFrameRoutingTests::removalCompletionReentrancy_data()
+{
+    QTest::addColumn<QString>("action");
+    QTest::newRow("set-image-same-id") << QStringLiteral("setImage");
+    QTest::newRow("remove-other-page") << QStringLiteral("removeOther");
+    QTest::newRow("clear-all") << QStringLiteral("clearAll");
+}
+
+void GraphicsEngineFrameRoutingTests::removalCompletionReentrancy()
+{
+    QFETCH(QString, action);
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
+                        {QStringLiteral("b"), QStringLiteral("B")}});
+    backend.setSourceLayout(GraphicsSourceLayout::Grid);
+    backend.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    GraphicsDisplayOptions options;
+    options.limitToMonitorRefresh = false;
+    backend.setDisplayOptions(options);
+    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range,
+                          QStringLiteral("a"), QStringLiteral("A"));
+    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    QPointer<ImageViewBackend> bBackend = sourceBackendFor(backend, QStringLiteral("b"));
+    QVERIFY(bBackend);
+    QVERIFY(bBackend->conversionBusy());
+
+    bool reentered = false;
+    bBackend->whenPresented([&]
+    {
+        reentered = true;
+        if (action == QStringLiteral("setImage"))
+        {
+            // The same page ID is re-registered while the old page is being retired.
+            backend.setRangeFrame(makeRangeGrid(8, 8, 77.0F), RangeFrameChannel::Range,
+                                  QStringLiteral("b"), QStringLiteral("B"));
+        }
+        else if (action == QStringLiteral("removeOther"))
+        {
+            backend.removeSource(QStringLiteral("a"));
+        }
+        else
+        {
+            backend.clearData();
+        }
+    });
+    QPointer<QWidget> bPage = sourcePageFor(backend, QStringLiteral("b"));
+    QVERIFY(!bPage.isNull());
+
+    backend.removeSource(QStringLiteral("b"));
+    QVERIFY(reentered);
+
+    if (action == QStringLiteral("setImage"))
+    {
+        // The replacement is a new page and keeps the payload installed by the callback.
+        QVERIFY(sourcePageFor(backend, QStringLiteral("b")) != nullptr);
+        QVERIFY(sourceBackendFor(backend, QStringLiteral("b")) != nullptr);
+        bool hasB = false;
+        for (const Graphics2DPageState& page : backend.pageStates())
+        {
+            if (page.id == "b") hasB = true;
+        }
+        QVERIFY(hasB);
+        QVERIFY(bPage.isNull());
+    }
+    else if (action == QStringLiteral("removeOther"))
+    {
+        QVERIFY(sourcePageFor(backend, QStringLiteral("a")) == nullptr);
+        QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == nullptr);
+        QCOMPARE(backend.activeSource(), QString());
+    }
+    else
+    {
+        QVERIFY(sourcePageFor(backend, QStringLiteral("a")) == nullptr);
+        QVERIFY(sourcePageFor(backend, QStringLiteral("b")) == nullptr);
+        QVERIFY(sourcePageFor(backend, QStringLiteral("__default__")) != nullptr);
+        QCOMPARE(backend.activeSource(), QString());
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::staleQueuedActivationDoesNotSelectReplacement()
+{
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
+                        {QStringLiteral("b"), QStringLiteral("B")}});
+    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range,
+                          QStringLiteral("a"), QStringLiteral("A"));
+    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    backend.setActiveSource(QStringLiteral("a"));
+    QCOMPARE(backend.activeSource(), QStringLiteral("a"));
+    QPointer<QWidget> oldPage = sourcePageFor(backend, QStringLiteral("b"));
+    QVERIFY(!oldPage.isNull());
+
+    // Queue an activation from the old page, then remove and re-register the same ID.
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(2, 2), QPointF(2, 2),
+                      oldPage->mapToGlobal(QPoint(2, 2)), Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QCoreApplication::sendEvent(oldPage, &press);
+    backend.removeSource(QStringLiteral("b"));
+    backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    QVERIFY(sourcePageFor(backend, QStringLiteral("b")) != nullptr);
+
+    QCoreApplication::processEvents();
+    QTest::qWait(10);
+    QCOMPARE(backend.activeSource(), QStringLiteral("a"));
+}
+
+void GraphicsEngineFrameRoutingTests::staleQueuedConversionIdleDoesNotScheduleReplacement()
+{
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
+                        {QStringLiteral("b"), QStringLiteral("B")}});
+    backend.setSourceLayout(GraphicsSourceLayout::Grid);
+    backend.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    GraphicsDisplayOptions options;
+    options.limitToMonitorRefresh = false;
+    backend.setDisplayOptions(options);
+    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range,
+                          QStringLiteral("a"), QStringLiteral("A"));
+    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    QPointer<ImageViewBackend> bBackend = sourceBackendFor(backend, QStringLiteral("b"));
+    QVERIFY(bBackend);
+    QTRY_VERIFY(!bBackend->conversionBusy());
+    QCoreApplication::processEvents();
+
+    PostedAction action;
+    bool posted = false;
+    bool actionDone = false;
+    bool staleSignalDelivered = false;
+    action.action = [&]
+    {
+        backend.removeSource(QStringLiteral("b"));
+        GraphicsDisplayOptions paced;
+        paced.limitToMonitorRefresh = true;
+        backend.setDisplayOptions(paced);
+        backend.setRangeFrame(makeRangeGrid(8, 8, 77.0F), RangeFrameChannel::Range,
+                              QStringLiteral("b"), QStringLiteral("B"));
+        if (auto* timer = backend.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly))
+        {
+            timer->stop();
+        }
+        actionDone = true;
+    };
+    const QMetaObject::Connection markerConnection = connect(
+        bBackend, &ImageViewBackend::conversionIdle, &backend,
+        [&] { staleSignalDelivered = true; }, Qt::QueuedConnection);
+    const QMetaObject::Connection idleConnection = connect(
+        bBackend, &ImageViewBackend::conversionIdle, &backend,
+        [&]
+        {
+            if (posted) return;
+            posted = true;
+            // Run the removal ahead of the already queued conversionIdle event.
+            QCoreApplication::postEvent(&action, new QEvent(action.type()), Qt::HighEventPriority);
+        },
+        Qt::DirectConnection);
+
+    // Finish a conversion so conversionIdle is queued while the old page still exists.
+    backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+                          QStringLiteral("b"), QStringLiteral("B"));
+    QTRY_VERIFY(actionDone);
+    QVERIFY(posted);
+    QVERIFY(staleSignalDelivered);
+    auto* timer = backend.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+    QVERIFY(timer != nullptr);
+    auto* replacementBackend = sourceBackendFor(backend, QStringLiteral("b"));
+    QVERIFY(replacementBackend != nullptr);
+    if (timer->isActive())
+    {
+        // A scheduled replacement would install its payload on the next timeout.
+        timer->stop();
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+    }
+    // The stale conversionIdle belongs to the old page and must not present the replacement.
+    QVERIFY(!replacementBackend->hasDisplayableImage());
+    QVERIFY(sourcePageFor(backend, QStringLiteral("b")) != nullptr);
+    bool hasB = false;
+    for (const Graphics2DPageState& page : backend.pageStates())
+    {
+        if (page.id == "b") hasB = true;
+    }
+    QVERIFY(hasB);
+    disconnect(idleConnection);
+    disconnect(markerConnection);
 }
 
 void GraphicsEngineFrameRoutingTests::switchingBackendCancelsTarget()
