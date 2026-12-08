@@ -9,6 +9,7 @@
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/chrome/GraphicsEngineFrame.h"
+#include "graphics/ViewportOverlay.h"
 #include "engine/color/ColorLayerCatalog.h"
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
@@ -326,6 +327,10 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     m_contentSplitter = frame.contentSplitter;
     m_stackedLayout->addWidget(m_imageBackend);
     m_stackedLayout->addWidget(m_vtkBackend);
+    // One status bubble over every backend: pointer readout plus engine
+    // messages (save progress, info, errors) share the viewport corner.
+    m_viewportOverlay = new GraphicsViewportOverlay(m_backendHost);
+    m_viewportOverlay->raise();
     connect(m_contentSplitter, &QSplitter::splitterMoved, this, [this](const int, const int)
     {
         if (!m_settingsPanelRequested || !m_settingsPanel->isVisible())
@@ -458,7 +463,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         }
         m_cachedFpsText.clear();
         m_lastFpsRefreshMs = -1;
-        m_pointerStatusText.clear();
+        setPointerStatusText(QString());
         updateModeActions();
         refreshStatusBar();
         refreshLiveAnalysisAvailability();
@@ -3172,7 +3177,7 @@ void GraphicsViewer::resetScenePayload()
     m_pointCloudInitialView.reset();
     m_surfaceMeshPointCount = 0;
     m_surfaceMeshTriangleCount = 0;
-    m_pointerStatusText.clear();
+    setPointerStatusText(QString());
     m_imageSourcePixelText.clear();
     m_vtkBackend->clearData();
 }
@@ -3954,9 +3959,10 @@ void GraphicsViewer::rebuildToolBar()
     QList<QAction*> activeViewActions;
     if (m_displayMode == GraphicsDisplayMode::Image2D)
     {
+        // Zoom-out first: chrome slots the percentage readout between the pair.
         activeViewActions = {
-            m_imageBackend->actionZoomIn(),
             m_imageBackend->actionZoomOut(),
+            m_imageBackend->actionZoomIn(),
             m_imageBackend->actionOriginal(),
             m_imageBackend->actionFit()
         };
@@ -3964,8 +3970,8 @@ void GraphicsViewer::rebuildToolBar()
     else if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
         activeViewActions = {
-            m_imageBackend->actionZoomIn(),
             m_imageBackend->actionZoomOut(),
+            m_imageBackend->actionZoomIn(),
             m_imageBackend->actionOriginal(),
             m_imageBackend->actionFit()
         };
@@ -4037,7 +4043,6 @@ void GraphicsViewer::refreshStatusBar()
     m_chrome->setStatusTexts(displayModeText(),
                              colorViewText(),
                              statusSummaryText(),
-                             hasPayload ? m_pointerStatusText : QString(),
                              zoomStatusText(),
                              fpsText());
 }
@@ -4336,13 +4341,30 @@ QString GraphicsViewer::fpsText()
 
 void GraphicsViewer::setPointerStatusText(const QString& text)
 {
-    if (m_pointerStatusText == text)
-    {
-        return;
-    }
-
+    // Always refresh the overlay layer: payload state can change while the
+    // text stays empty, so an equal cache must not pin a stale coordinate on
+    // a cleared view. The overlay itself deduplicates unchanged text.
     m_pointerStatusText = text;
-    m_chrome->setPointerStatusText(currentDisplayHasPayload() ? text : QString());
+    if (m_viewportOverlay != nullptr)
+    {
+        m_viewportOverlay->setPointerText(currentDisplayHasPayload() ? text : QString());
+    }
+}
+
+void GraphicsViewer::showViewportMessage(const QString& text, const ViewportMessageKind kind)
+{
+    if (m_viewportOverlay == nullptr) return;
+    const auto overlayKind = kind == ViewportMessageKind::Error
+        ? GraphicsViewportOverlay::Kind::Error
+        : (kind == ViewportMessageKind::Warning
+            ? GraphicsViewportOverlay::Kind::Warning
+            : GraphicsViewportOverlay::Kind::Info);
+    m_viewportOverlay->setMessage(text, overlayKind, false);
+}
+
+void GraphicsViewer::clearViewportMessage()
+{
+    if (m_viewportOverlay != nullptr) m_viewportOverlay->clearMessage();
 }
 
 void GraphicsViewer::openFileFromDialog()
@@ -4476,7 +4498,13 @@ void GraphicsViewer::saveFromDialog(const bool currentImageOnly)
         // on does not change what the worker writes.
         m_saveResultSummary = resultSummary;
         m_saveDestination = selectedPath;
-        m_chrome->setSaveInProgress(selectedPath);
+        m_chrome->setSaveInProgress(true);
+        if (m_viewportOverlay != nullptr)
+        {
+            m_viewportOverlay->setMessage(
+                tr("Saving %1…").arg(QFileInfo(selectedPath).fileName()),
+                GraphicsViewportOverlay::Kind::Info, true);
+        }
         emit saveStarted(submission.jobId, selectedPath);
         return;
     }
@@ -4493,7 +4521,8 @@ void GraphicsViewer::handleSaveFinished(
     // Report the result before presenting it. A saveFinished consumer may close
     // this viewer, so the engine is not used after the signal.
     const QPointer<GraphicsViewer> self(this);
-    m_chrome->setSaveInProgress({});
+    m_chrome->setSaveInProgress(false);
+    if (m_viewportOverlay != nullptr) m_viewportOverlay->clearMessage();
     refreshStatusBar();
     const QString summary = m_saveResultSummary;
     m_saveResultSummary.clear();
@@ -4519,6 +4548,11 @@ void GraphicsViewer::handleSaveFinished(
     if (!success)
     {
         GraphicsEngineMessageBox::saveFailed(this, destination, error);
+        if (!self) return;
+        // Keep a short error marker in the viewport bubble after the dialog.
+        m_viewportOverlay->setMessage(
+            tr("Save failed: %1").arg(QFileInfo(destination).fileName()),
+            GraphicsViewportOverlay::Kind::Error, false);
     }
 }
 

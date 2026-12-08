@@ -5,15 +5,10 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QEvent>
-#include <QFileInfo>
-#include <QFontMetricsF>
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
-#include <QtMath>
-#include <QPainter>
 #include <QPalette>
 #include <QResizeEvent>
 #include <QSignalBlocker>
@@ -21,7 +16,6 @@
 #include <QSize>
 #include <QSizePolicy>
 #include <QStyle>
-#include <QStylePainter>
 #include <QStatusBar>
 #include <QTimer>
 #include <QToolButton>
@@ -34,170 +28,6 @@
 
 #include <algorithm>
 
-/** @brief GE-local wait indicator; it depends only on Qt and the widget palette. */
-class GraphicsSaveWaitSpinner final : public QWidget
-{
-public:
-    explicit GraphicsSaveWaitSpinner(QWidget* parent = nullptr) : QWidget(parent)
-    {
-        setFixedSize(16, 16);
-        _timer.setParent(this);
-        _timer.setTimerType(Qt::PreciseTimer);
-        _timer.setInterval(16);
-        connect(&_timer, &QTimer::timeout, this, [this] {
-            constexpr qint64 periodMs = 1000;
-            _angle = double(_clock.elapsed() % periodMs) * 360.0 / double(periodMs);
-            update();
-        });
-    }
-
-    void setActive(const bool active)
-    {
-        if (_active == active)
-        {
-            syncAnimation();
-            return;
-        }
-        _active = active;
-        syncAnimation();
-    }
-
-protected:
-    bool event(QEvent* event) override
-    {
-        if (event->type() == QEvent::Show || event->type() == QEvent::ShowToParent)
-        {
-            syncAnimation();
-        }
-        else if (event->type() == QEvent::Hide || event->type() == QEvent::HideToParent)
-        {
-            _timer.stop();
-            update();
-        }
-        else if (event->type() == QEvent::StyleChange)
-        {
-            syncAnimation();
-        }
-        return QWidget::event(event);
-    }
-
-    void paintEvent(QPaintEvent*) override
-    {
-        if (!_active) return;
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        const QRectF arc(QPointF(2.0, 2.0), QSizeF(12.0, 12.0));
-        painter.setPen(QPen(palette().color(QPalette::Mid), 2.0, Qt::SolidLine, Qt::RoundCap));
-        painter.drawArc(arc, 0, 360 * 16);
-        painter.setPen(QPen(palette().color(QPalette::Highlight), 2.0,
-                            Qt::SolidLine, Qt::RoundCap));
-        painter.drawArc(arc, -qRound(_angle * 16.0), 110 * 16);
-    }
-
-private:
-    void syncAnimation()
-    {
-        const bool animationsEnabled = style()->styleHint(
-            QStyle::SH_Widget_Animation_Duration, nullptr, this) > 0;
-        if (_active && !isHidden() && animationsEnabled)
-        {
-            if (!_timer.isActive())
-            {
-                _clock.start();
-                _timer.start();
-            }
-        }
-        else
-        {
-            _timer.stop();
-            if (!_active || !animationsEnabled) _angle = 0.0;
-        }
-        update();
-    }
-
-    QTimer _timer;
-    QElapsedTimer _clock;
-    double _angle = 0.0;
-    bool _active = false;
-};
-
-/** @brief Paints pointer telemetry without changing the label's layout text. */
-class GraphicsPointerStatusLabel final : public QLabel
-{
-public:
-    using QLabel::QLabel;
-
-    bool setReadout(const QString& text)
-    {
-        if (toolTip() == text) return false;
-        const bool presenceChanged = toolTip().isEmpty() != text.isEmpty();
-        setToolTip(text);
-        setAccessibleName(text);
-        update();
-        return presenceChanged;
-    }
-
-    void setDisplayMode(GraphicsDisplayMode mode)
-    {
-        if (m_mode == mode) return;
-        m_mode = mode;
-        updateGeometry();
-    }
-
-    int minimumReadoutWidth() const
-    {
-        const bool pointReadout = m_mode == GraphicsDisplayMode::Surface3D
-            || m_mode == GraphicsDisplayMode::PointCloud3D;
-        const char* sample = pointReadout ? "Point 888888  X -88.888…" : "X8888 Y8888…";
-        const QMargins padding = contentsMargins();
-        return fontMetrics().horizontalAdvance(QCoreApplication::translate("GraphicsEngineChrome", sample))
-            + padding.left() + padding.right();
-    }
-
-    QSize sizeHint() const override
-    {
-        // Measure the longest standard fields together, including Bayer's raw
-        // code plus displayed RGB, and the exponent form of physical range values.
-        const QFontMetrics metrics = fontMetrics();
-        const auto widthOf = [&metrics](const char* sample) {
-            return metrics.horizontalAdvance(QCoreApplication::translate("GraphicsEngineChrome", sample));
-        };
-        int textWidth = 0;
-        switch (m_mode)
-        {
-        case GraphicsDisplayMode::Image2D:
-            textWidth = std::max(widthOf("X8888888888 Y8888888888 | Raw G 65535 | RGB 255 255 255"),
-                                 widthOf("X8888888888 Y8888888888 | Mono -8.88888888888e+88"));
-            break;
-        case GraphicsDisplayMode::Range2D:
-            textWidth = widthOf("X-8.8888888e+88 mm Y-8.8888888e+88 mm | Confidence -8.8888888e+88 mm");
-            break;
-        case GraphicsDisplayMode::Surface3D:
-        case GraphicsDisplayMode::PointCloud3D:
-            textWidth = std::max(widthOf("Point 8888888888888888888  X -888888.888  Y -888888.888  Z -888888.888  S -888888.888"),
-                                 widthOf("Point 8888888888888888888  X -888888.888  Y -888888.888  Z -888888.888  RGB [255, 255, 255]"));
-            break;
-        }
-        const QMargins padding = contentsMargins();
-        return QSize(textWidth + padding.left() + padding.right(),
-                     QLabel::sizeHint().height());
-    }
-
-protected:
-    void paintEvent(QPaintEvent* event) override
-    {
-        QFrame::paintEvent(event);
-        const QRect area = contentsRect();
-        QStylePainter painter(this);
-        painter.drawItemText(area, Qt::AlignLeading | Qt::AlignVCenter, palette(), isEnabled(),
-                             fontMetrics().elidedText(toolTip(), Qt::ElideRight, area.width()),
-                             foregroundRole());
-    }
-
-private:
-    GraphicsDisplayMode m_mode = GraphicsDisplayMode::Image2D;
-};
-
 namespace
 {
 /** @brief Reserves the natural styled width without feeding a minimum back into QLabel's hint. */
@@ -208,7 +38,6 @@ public:
     QSize minimumSizeHint() const override { return sizeHint(); }
 };
 constexpr int kStatusWidgetGapPx = 8;
-constexpr int kStatusPointerReservePx = 12;
 
 [[nodiscard]] QString monoWindowText(const ImageColorView& view)
 {
@@ -220,54 +49,6 @@ struct MonoShiftRow
     QWidget* host;
     QSlider* slider;
     QLabel* valueLabel;
-};
-
-/** @brief Keeps the save file name inside the status bubble while retaining its full text. */
-class SaveStatusTextLabel final : public QLabel
-{
-public:
-    explicit SaveStatusTextLabel(QWidget* parent = nullptr) : QLabel(parent)
-    {
-        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-        setMinimumWidth(0);
-    }
-
-    void setFullText(const QString& text)
-    {
-        if (_fullText == text) return;
-        _fullText = text;
-        updateText();
-        updateGeometry();
-    }
-
-    QSize sizeHint() const override
-    {
-        const QMargins padding = contentsMargins();
-        // Elision compares the fractional glyph advances against the available
-        // width. Round up so the preferred size can show the complete name.
-        const int textWidth = qCeil(QFontMetricsF(font()).horizontalAdvance(_fullText));
-        return QSize(textWidth + padding.left() + padding.right(), QLabel::sizeHint().height());
-    }
-
-    QSize minimumSizeHint() const override
-    {
-        return QSize(0, QLabel::minimumSizeHint().height());
-    }
-
-protected:
-    void resizeEvent(QResizeEvent* event) override
-    {
-        QLabel::resizeEvent(event);
-        updateText();
-    }
-
-private:
-    void updateText()
-    {
-        QLabel::setText(fontMetrics().elidedText(_fullText, Qt::ElideMiddle, contentsRect().width()));
-    }
-
-    QString _fullText;
 };
 
 /** @brief Creates the shared mono-window row without connecting owner signals. */
@@ -323,9 +104,7 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     , m_statusBar(new QStatusBar(parent))
     , m_statusModeLabel(new QLabel(m_statusBar))
     , m_statusSummaryLabel(new StatusSummaryLabel(m_statusBar))
-    , m_statusSaveBubble(new QWidget(m_statusBar))
-    , m_statusPointerLabel(new GraphicsPointerStatusLabel(m_statusBar))
-    , m_statusZoomLabel(new QLabel(m_statusBar))
+    , m_toolbarZoomLabel(new QLabel(parent))
     , m_statusFpsLabel(new QLabel(m_statusBar))
     , m_statusModeButton(new QToolButton(m_statusBar))
     , m_statusViewButton(new QToolButton(m_statusBar))
@@ -385,9 +164,33 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     m_toolBar->addAction(m_actionSaveImage);
     m_toolBar->addSeparator();
 
-    for (QAction* action : activeViewActions)
+    // The 2D zoom cluster groups zoom-out, the percentage readout, and
+    // zoom-in into one segment: the viewer passes those actions first.
+    const bool showZoomSlot = (mode == GraphicsDisplayMode::Image2D
+                               || mode == GraphicsDisplayMode::Range2D)
+        && activeViewActions.size() >= 2
+        && activeViewActions.at(0) != nullptr && activeViewActions.at(1) != nullptr;
+    int firstStandaloneIndex = 0;
+    if (showZoomSlot)
     {
-        if (action != nullptr)
+        m_toolbarZoomOutButton->setDefaultAction(activeViewActions.at(0));
+        m_toolbarZoomInButton->setDefaultAction(activeViewActions.at(1));
+        // The cluster reads as plain − % +: glyph text replaces the borrowed
+        // magnifier artwork, while tooltips still come from the actions.
+        m_toolbarZoomOutButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        m_toolbarZoomOutButton->setText(QStringLiteral("−"));
+        m_toolbarZoomInButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        m_toolbarZoomInButton->setText(QStringLiteral("+"));
+        m_toolBar->addAction(m_actionToolbarZoomLeftSpacer);
+        m_toolBar->addAction(m_actionToolbarZoom);
+        // The cluster-to-original gap is one toolbar spacing wider than the
+        // original-to-fit gap; this spacer adds that missing spacing step.
+        m_toolBar->addAction(m_actionToolbarZoomSpacer);
+        firstStandaloneIndex = 2;
+    }
+    for (int index = firstStandaloneIndex; index < activeViewActions.size(); ++index)
+    {
+        if (QAction* action = activeViewActions.at(index); action != nullptr)
         {
             m_toolBar->addAction(action);
         }
@@ -417,29 +220,11 @@ void GraphicsEngineChrome::setSaveImageEnabled(const bool enabled)
     m_actionSaveImage->setEnabled(enabled && !m_saveInProgress);
 }
 
-void GraphicsEngineChrome::setSaveInProgress(const QString& filePath)
+void GraphicsEngineChrome::setSaveInProgress(const bool inProgress)
 {
-    const bool active = !filePath.isEmpty();
-    m_saveInProgress = active;
-    m_statusSaveFileName = active ? QFileInfo(filePath).fileName() : QString();
-    if (active)
-    {
-        auto* text = static_cast<SaveStatusTextLabel*>(m_statusSaveText);
-        if (text) text->setFullText(tr("Saving %1…").arg(m_statusSaveFileName));
-        const QString description = tr("Saving to %1").arg(filePath);
-        m_statusSaveBubble->setToolTip(description);
-        m_statusSaveBubble->setAccessibleDescription(description);
-    }
-    else
-    {
-        static_cast<SaveStatusTextLabel*>(m_statusSaveText)->setFullText({});
-        m_statusSaveBubble->setToolTip({});
-        m_statusSaveBubble->setAccessibleDescription({});
-    }
-    m_statusSaveSpinner->setActive(active);
-    m_statusSaveBubble->setVisible(active);
+    if (m_saveInProgress == inProgress) return;
+    m_saveInProgress = inProgress;
     m_actionSaveImage->setEnabled(m_saveImageEnabled && !m_saveInProgress);
-    updateStatusVisibility();
 }
 
 void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
@@ -756,6 +541,21 @@ bool GraphicsEngineChrome::isSameViewMenuState(const ColorLayerModel model,
         && m_activeView.monoShift == activeView.monoShift;
 }
 
+void GraphicsEngineChrome::updateToolbarZoomWidth()
+{
+    if (m_toolbarZoomLabel == nullptr) return;
+    // Reserve three percentage digits (999%) so the neighbouring zoom actions
+    // stay still in normal use; rarer longer readouts widen the slot instead
+    // of leaving a permanently wide, empty readout.
+    const QMargins padding = m_toolbarZoomLabel->contentsMargins();
+    const int width = m_toolbarZoomLabel->fontMetrics().horizontalAdvance(QStringLiteral("999%"))
+        + padding.left() + padding.right();
+    if (m_toolbarZoomLabel->minimumWidth() != width)
+    {
+        m_toolbarZoomLabel->setMinimumWidth(width);
+    }
+}
+
 void GraphicsEngineChrome::updateStatusVisibility()
 {
     const int summaryWidth = statusWidgetWidth(m_statusSummaryLabel, m_statusSummaryText);
@@ -782,18 +582,13 @@ void GraphicsEngineChrome::updateStatusVisibility()
         }
     };
     appendSlot(m_statusFpsLabel, m_statusFpsText);
-    appendSlot(m_statusZoomLabel, m_statusZoomText);
     appendSlot(modeWidget, m_statusModeText);
     appendSlot(m_statusViewButton, m_statusViewText);
 
-    int requiredWidth = kStatusPointerReservePx;
+    int requiredWidth = 0;
     if (summaryWidth > 0)
     {
         requiredWidth += summaryWidth + kStatusWidgetGapPx;
-    }
-    if (m_saveInProgress)
-    {
-        requiredWidth += statusWidgetWidth(m_statusSaveBubble, m_statusSaveFileName) + kStatusWidgetGapPx;
     }
     for (const StatusSlot& candidate : candidates)
     {
@@ -801,16 +596,6 @@ void GraphicsEngineChrome::updateStatusVisibility()
     }
 
     const int availableWidth = m_statusBar->contentsRect().width();
-    // Use the space left by higher-priority chips. This capacity depends on
-    // the row and its metrics, so successive samples never change the budget.
-    const int pointerWidth = std::min(m_statusPointerLabel->sizeHint().width(),
-                                      availableWidth - requiredWidth - kStatusWidgetGapPx);
-    const bool showPointer = !m_statusPointerLabel->toolTip().isEmpty()
-        && pointerWidth >= m_statusPointerLabel->minimumReadoutWidth();
-    if (showPointer && m_statusPointerLabel->maximumWidth() != pointerWidth)
-        m_statusPointerLabel->setMaximumWidth(pointerWidth);
-    if (showPointer == m_statusPointerLabel->isHidden())
-        m_statusPointerLabel->setVisible(showPointer);
 
     while (requiredWidth > availableWidth && !candidates.isEmpty())
     {
@@ -834,7 +619,6 @@ void GraphicsEngineChrome::updateStatusVisibility()
     apply(m_statusModeLabel);
     apply(m_statusModeButton);
     apply(m_statusFpsLabel);
-    apply(m_statusZoomLabel);
     apply(m_statusViewButton);
 }
 
@@ -863,14 +647,12 @@ void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
     }
 
     m_statusModeButton->setIcon(activeModeAction != nullptr ? activeModeAction->icon() : QIcon());
-    m_statusPointerLabel->setDisplayMode(mode);
     updateStatusVisibility();
 }
 
 void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
                                           const QString& viewText,
                                           const QString& summaryText,
-                                          const QString& pointerText,
                                           const QString& zoomText,
                                           const QString& fpsText)
 {
@@ -893,14 +675,17 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
         m_statusSummaryLabel->setVisible(!summaryText.isEmpty());
     }
     updateText(m_statusViewButton, m_statusViewText, viewText);
-    updateText(m_statusZoomLabel, m_statusZoomText, zoomText);
+    if (m_toolbarZoomText != zoomText)
+    {
+        m_toolbarZoomText = zoomText;
+        m_toolbarZoomLabel->setText(zoomText);
+        const bool zoomVisible = !zoomText.isEmpty();
+        m_actionToolbarZoom->setVisible(zoomVisible);
+        m_actionToolbarZoomSpacer->setVisible(zoomVisible);
+        m_actionToolbarZoomLeftSpacer->setVisible(zoomVisible);
+    }
     updateText(m_statusFpsLabel, m_statusFpsText, fpsText);
-    if (m_statusPointerLabel->setReadout(pointerText) || layoutChanged) updateStatusVisibility();
-}
-
-void GraphicsEngineChrome::setPointerStatusText(const QString& text)
-{
-    if (m_statusPointerLabel->setReadout(text)) updateStatusVisibility();
+    if (layoutChanged) updateStatusVisibility();
 }
 
 void GraphicsEngineChrome::setNativeTileDisplayed(const bool displayed)
@@ -1014,6 +799,13 @@ void GraphicsEngineChrome::buildActions()
     connect(m_actionModeSurface3D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::Surface3D); });
     connect(m_actionModePointCloud3D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::PointCloud3D); });
 
+    m_actionToolbarZoom = new QWidgetAction(this);
+    m_actionToolbarZoom->setVisible(false);
+    m_actionToolbarZoomSpacer = new QWidgetAction(this);
+    m_actionToolbarZoomSpacer->setVisible(false);
+    m_actionToolbarZoomLeftSpacer = new QWidgetAction(this);
+    m_actionToolbarZoomLeftSpacer->setVisible(false);
+
     m_modeMenu->addAction(m_actionModeImage2D);
     m_modeMenu->addAction(m_actionModeRange2D);
     m_modeMenu->addAction(m_actionModeSurface3D);
@@ -1035,23 +827,58 @@ void GraphicsEngineChrome::buildWidgets()
 
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
     m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));
-    m_statusSaveBubble->setObjectName(QStringLiteral("EngineStatusSave"));
-    m_statusSaveBubble->setProperty("statusRole", QStringLiteral("save"));
-    m_statusSaveBubble->setAttribute(Qt::WA_StyledBackground, true);
-    m_statusSaveBubble->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-    m_statusSaveBubble->setFocusPolicy(Qt::NoFocus);
-    auto* saveLayout = new QHBoxLayout(m_statusSaveBubble);
-    saveLayout->setContentsMargins(0, 0, 0, 0);
-    saveLayout->setSpacing(6);
-    m_statusSaveSpinner = new GraphicsSaveWaitSpinner(m_statusSaveBubble);
-    m_statusSaveSpinner->setObjectName(QStringLiteral("EngineStatusSaveSpinner"));
-    m_statusSaveText = new SaveStatusTextLabel(m_statusSaveBubble);
-    m_statusSaveText->setObjectName(QStringLiteral("EngineStatusSaveText"));
-    saveLayout->addWidget(m_statusSaveSpinner, 0, Qt::AlignVCenter);
-    saveLayout->addWidget(m_statusSaveText, 1);
-    m_statusSaveBubble->hide();
-    m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
-    m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
+    m_toolbarZoomLabel->setObjectName(QStringLiteral("EngineToolbarZoom"));
+    m_toolbarZoomLabel->setAlignment(Qt::AlignCenter);
+    m_toolbarZoomLabel->setFocusPolicy(Qt::NoFocus);
+    m_toolbarZoomLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    updateToolbarZoomWidth();
+
+    // One segmented host for zoom-out, the readout, and zoom-in. The buttons
+    // borrow the backend actions in rebuildToolBar, so state stays shared.
+    m_toolbarZoomCluster = new QWidget(m_toolBar->parentWidget());
+    m_toolbarZoomCluster->setObjectName(QStringLiteral("EngineToolbarZoomCluster"));
+    // Cap the group at its content height so the toolbar layout cannot
+    // stretch the rectangle to the full toolbar height.
+    m_toolbarZoomCluster->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    auto* clusterLayout = new QHBoxLayout(m_toolbarZoomCluster);
+    clusterLayout->setAlignment(Qt::AlignVCenter);
+    clusterLayout->setContentsMargins(2, 0, 2, 0);
+    clusterLayout->setSpacing(2);
+    m_toolbarZoomOutButton = new QToolButton(m_toolbarZoomCluster);
+    m_toolbarZoomOutButton->setObjectName(QStringLiteral("EngineToolbarZoomOut"));
+    m_toolbarZoomOutButton->setIconSize(QSize(18, 18));
+    m_toolbarZoomOutButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_toolbarZoomOutButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_toolbarZoomOutButton->setText(QStringLiteral("−"));
+    m_toolbarZoomInButton = new QToolButton(m_toolbarZoomCluster);
+    m_toolbarZoomInButton->setObjectName(QStringLiteral("EngineToolbarZoomIn"));
+    m_toolbarZoomInButton->setIconSize(QSize(18, 18));
+    m_toolbarZoomInButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_toolbarZoomInButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_toolbarZoomInButton->setText(QStringLiteral("+"));
+    clusterLayout->addWidget(m_toolbarZoomOutButton);
+    clusterLayout->addWidget(m_toolbarZoomLabel);
+    clusterLayout->addWidget(m_toolbarZoomInButton);
+    m_actionToolbarZoom->setDefaultWidget(m_toolbarZoomCluster);
+
+    // Spacer between the cluster and original size: its width plus the extra
+    // toolbar spacing step widens that gap past original-to-fit.
+    auto* zoomSpacer = new QWidget(m_toolBar->parentWidget());
+    zoomSpacer->setObjectName(QStringLiteral("EngineToolbarZoomSpacer"));
+    zoomSpacer->setFixedWidth(4);
+    zoomSpacer->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    zoomSpacer->setFocusPolicy(Qt::NoFocus);
+    zoomSpacer->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_actionToolbarZoomSpacer->setDefaultWidget(zoomSpacer);
+
+    // Matching spacer on the cluster's left, after the toolbar separator.
+    auto* zoomLeftSpacer = new QWidget(m_toolBar->parentWidget());
+    zoomLeftSpacer->setObjectName(QStringLiteral("EngineToolbarZoomLeftSpacer"));
+    zoomLeftSpacer->setFixedWidth(2);
+    zoomLeftSpacer->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    zoomLeftSpacer->setFocusPolicy(Qt::NoFocus);
+    zoomLeftSpacer->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_actionToolbarZoomLeftSpacer->setDefaultWidget(zoomLeftSpacer);
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
     m_statusModeButton->setObjectName(QStringLiteral("EngineStatusModeButton"));
     m_statusModeButton->setProperty("controlRole", "statusBubble");
@@ -1059,7 +886,6 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusViewButton->setObjectName(QStringLiteral("EngineStatusViewButton"));
     m_statusViewButton->setProperty("controlRole", "statusBubble");
     m_statusViewButton->setProperty("statusBubbleVariant", "menu");
-    m_statusPointerLabel->setProperty("statusRole", QStringLiteral("coordinates"));
     m_statusFpsLabel->setProperty("statusRole", QStringLiteral("fps"));
     // Keep the full WxH/point-count text readable: a narrower status bar may
     // drop the other status widgets, but never squeeze this summary below its text.
@@ -1083,21 +909,21 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->addWidget(m_statusModeButton);
     m_statusBar->addWidget(m_statusViewButton);
     m_statusBar->addWidget(m_statusSummaryLabel);
-    m_statusBar->addWidget(m_statusSaveBubble);
-    m_statusBar->addPermanentWidget(m_statusPointerLabel);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
-    m_statusBar->addPermanentWidget(m_statusZoomLabel);
 
     m_statusSummaryLabel->hide();
     for (QWidget* chip : {static_cast<QWidget*>(m_statusModeLabel), static_cast<QWidget*>(m_statusModeButton),
-                         static_cast<QWidget*>(m_statusViewButton), static_cast<QWidget*>(m_statusPointerLabel),
-                         static_cast<QWidget*>(m_statusFpsLabel), static_cast<QWidget*>(m_statusZoomLabel)})
+                         static_cast<QWidget*>(m_statusViewButton),
+                         static_cast<QWidget*>(m_statusFpsLabel)})
         chip->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusMetricsRefresh.setSingleShot(true);
     m_statusMetricsRefresh.setInterval(0);
-    connect(&m_statusMetricsRefresh, &QTimer::timeout, this, &GraphicsEngineChrome::updateStatusVisibility);
-    for (QWidget* chip : {m_statusSaveBubble, static_cast<QWidget*>(m_statusSummaryLabel),
-                         static_cast<QWidget*>(m_statusPointerLabel), static_cast<QWidget*>(m_statusZoomLabel),
+    connect(&m_statusMetricsRefresh, &QTimer::timeout, this, [this] {
+        updateToolbarZoomWidth();
+        updateStatusVisibility();
+    });
+    for (QWidget* chip : {static_cast<QWidget*>(m_statusSummaryLabel),
+                         static_cast<QWidget*>(m_toolbarZoomLabel),
                          static_cast<QWidget*>(m_statusFpsLabel), static_cast<QWidget*>(m_statusModeLabel),
                          static_cast<QWidget*>(m_statusModeButton), static_cast<QWidget*>(m_statusViewButton)})
         chip->installEventFilter(this);

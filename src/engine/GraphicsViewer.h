@@ -59,6 +59,7 @@ class QEvent;
 class QStackedLayout;
 class QSplitter;
 class GraphicsEngineChrome;
+class GraphicsViewportOverlay;
 class GraphicsSaveCoordinator;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
@@ -359,6 +360,25 @@ public:
      * @note GUI thread only. Does nothing when no 2D source is available.
      */
     void saveCurrentImage();
+
+    /** @brief Emphasis of a message published through the viewport overlay. */
+    enum class ViewportMessageKind
+    {
+        Info,
+        Warning,
+        Error
+    };
+
+    /**
+     * @brief Shows a short-lived engine message in the viewport overlay bubble.
+     *
+     * @details One bubble serves every display mode and takes precedence over
+     *          the pointer readout until cleared. Save progress uses the same
+     *          surface; consumers can publish their own info or error text.
+     */
+    void showViewportMessage(const QString& text, ViewportMessageKind kind = ViewportMessageKind::Info);
+    /** @brief Clears the viewport message and restores the pointer readout. */
+    void clearViewportMessage();
 
     /** @brief Returns the active display mode. */
     [[nodiscard]] GraphicsDisplayMode displayMode() const noexcept;
@@ -996,6 +1016,7 @@ private:
 
     QStackedLayout* m_stackedLayout = nullptr;
     QWidget* m_backendHost = nullptr;
+    GraphicsViewportOverlay* m_viewportOverlay = nullptr;
     QSplitter* m_contentSplitter = nullptr;
     QSplitter* m_viewSplitter = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;

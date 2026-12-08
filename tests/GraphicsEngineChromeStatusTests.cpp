@@ -14,8 +14,10 @@
 #include <QStatusBar>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWidgetAction>
 #include <QtTest/QtTest>
 
 namespace
@@ -23,11 +25,10 @@ namespace
 const QString kSummary = QStringLiteral("1280x1024 Mono 8");
 const QString kShortSummary = QStringLiteral("64x64");
 
-// Width the production status row retains on top of the kept widgets' hints
-// when telemetry is gone: the 12 px pointer reserve plus one 8 px gap per kept
-// widget (summary, mode, view). Origin: kStatusPointerReservePx and
+// Width the production status row retains on top of the kept widgets' hints:
+// one 8 px gap per kept widget (summary, mode, view). Origin:
 // kStatusWidgetGapPx in engine/chrome/GraphicsEngineChrome.cpp.
-constexpr int kRetainedStatusOverheadPx = 12 + 3 * 8;
+constexpr int kRetainedStatusOverheadPx = 3 * 8;
 
 [[nodiscard]] QLabel* summaryLabel(GraphicsEngineChrome& chrome)
 {
@@ -105,77 +106,129 @@ private slots:
         QCOMPARE(row->layout()->property("layoutRole").toString(), QStringLiteral("header"));
     }
 
-    void saveBubbleShowsProgressAndSuppressesSave()
+
+
+    void toolbarZoomLabelSitsBetweenZoomActions()
     {
         QMainWindow window;
         GraphicsEngineChrome chrome(&window);
         window.setCentralWidget(new QWidget(&window));
         window.setStatusBar(chrome.statusBar());
-        chrome.rebuildToolBar(GraphicsDisplayMode::Image2D, true, {});
-        chrome.setSaveImageEnabled(true);
+        window.addToolBar(chrome.toolBar());
+
+        auto* zoomOut = new QAction(QStringLiteral("Zoom Out"), &window);
+        auto* zoomIn = new QAction(QStringLiteral("Zoom In"), &window);
+        auto* original = new QAction(QStringLiteral("Original"), &window);
+        auto* fit = new QAction(QStringLiteral("Fit"), &window);
+        chrome.rebuildToolBar(GraphicsDisplayMode::Image2D, true, {zoomOut, zoomIn, original, fit});
         window.show();
-        chrome.statusBar()->setFixedWidth(900);
         QApplication::processEvents();
 
-        auto* bubble = statusWidget(chrome, "EngineStatusSave");
-        auto* spinner = statusWidget(chrome, "EngineStatusSaveSpinner");
-        auto* text = chrome.statusBar()->findChild<QLabel*>("EngineStatusSaveText");
-        QAction* action = saveAction(chrome);
-        QVERIFY(bubble && spinner && text && action);
-        QVERIFY(bubble->isHidden());
-        QVERIFY(action->isEnabled());
-        QCOMPARE(spinner->size(), QSize(16, 16));
-
-        const QString path = QStringLiteral("/inspection/session-004/frame-000127.png");
-        chrome.setSaveInProgress(path);
-        QApplication::processEvents();
-        QVERIFY(!bubble->isHidden());
-        QCOMPARE(bubble->property("statusRole").toString(), QStringLiteral("save"));
-        QCOMPARE(text->text(), QStringLiteral("Saving frame-000127.png…"));
-        QCOMPARE(bubble->toolTip(), QStringLiteral("Saving to %1").arg(path));
-        QCOMPARE(bubble->accessibleDescription(), QStringLiteral("Saving to %1").arg(path));
-        QVERIFY(!action->isEnabled());
-        auto* timer = spinner->findChild<QTimer*>();
-        QVERIFY(timer);
-        QCOMPARE(timer->interval(), 16);
-        QCOMPARE(timer->timerType(), Qt::PreciseTimer);
-        QVERIFY(timer->isActive());
-
-        chrome.setSaveInProgress({});
-        QApplication::processEvents();
-        QVERIFY(bubble->isHidden());
-        QVERIFY(action->isEnabled());
-        QVERIFY(!timer->isActive());
-    }
-
-    void saveBubbleElidesLongFileNameAndHonorsDisabledAnimation()
-    {
-        NoAnimationStyle style;
-        QMainWindow window;
-        GraphicsEngineChrome chrome(&window);
-        window.setCentralWidget(new QWidget(&window));
-        window.setStatusBar(chrome.statusBar());
-        chrome.setSaveImageEnabled(true);
-        window.show();
-        chrome.statusBar()->setFixedWidth(320);
+        chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QStringLiteral("42%"), QString());
         QApplication::processEvents();
 
-        auto* bubble = statusWidget(chrome, "EngineStatusSave");
-        auto* spinner = statusWidget(chrome, "EngineStatusSaveSpinner");
-        auto* text = chrome.statusBar()->findChild<QLabel*>("EngineStatusSaveText");
-        QVERIFY(bubble && spinner && text);
-        spinner->setStyle(&style);
-        const QString fileName = QStringLiteral("frame-000127mp-bayer-with-a-very-long-name-").repeated(4)
-            + QStringLiteral(".png");
-        const QString path = QStringLiteral("/inspection/session-004/") + fileName;
-        chrome.setSaveInProgress(path);
+        auto* label = chrome.toolBar()->findChild<QLabel*>(QStringLiteral("EngineToolbarZoom"));
+        QVERIFY(label != nullptr);
+        QCOMPARE(label->text(), QStringLiteral("42%"));
+        QCOMPARE(label->alignment(), Qt::AlignCenter);
+        QCOMPARE(label->focusPolicy(), Qt::NoFocus);
+        QVERIFY2(label->minimumWidth()
+                     >= label->fontMetrics().horizontalAdvance(QStringLiteral("999%")),
+                 "the reserved width covers three-digit zoom readouts");
+        QVERIFY(label->isVisible());
+        QVERIFY(chrome.statusBar()->findChild<QWidget*>(QStringLiteral("EngineToolbarZoom")) == nullptr);
+        QVERIFY(chrome.statusBar()->findChild<QWidget*>(QStringLiteral("EngineStatusZoom")) == nullptr);
+
+        // Zoom-out, the readout, and zoom-in form one segmented cluster that
+        // borrows the backend actions; the pair is not added standalone.
+        auto* cluster = chrome.toolBar()->findChild<QWidget*>(QStringLiteral("EngineToolbarZoomCluster"));
+        QVERIFY(cluster != nullptr);
+        auto* zoomOutButton = chrome.toolBar()->findChild<QToolButton*>(
+            QStringLiteral("EngineToolbarZoomOut"));
+        auto* zoomInButton = chrome.toolBar()->findChild<QToolButton*>(
+            QStringLiteral("EngineToolbarZoomIn"));
+        QVERIFY(zoomOutButton != nullptr && zoomInButton != nullptr);
+        QCOMPARE(zoomOutButton->defaultAction(), zoomOut);
+        QCOMPARE(zoomInButton->defaultAction(), zoomIn);
+        QCOMPARE(zoomOutButton->toolButtonStyle(), Qt::ToolButtonTextOnly);
+        QCOMPARE(zoomInButton->toolButtonStyle(), Qt::ToolButtonTextOnly);
+        QCOMPARE(zoomOutButton->text(), QStringLiteral("−"));
+        QCOMPARE(zoomInButton->text(), QStringLiteral("+"));
+        QCOMPARE(label->parentWidget(), cluster);
+
+        const QList<QAction*> actions = chrome.toolBar()->actions();
+        QAction* zoomWidgetAction = nullptr;
+        for (QAction* action : actions)
+        {
+            if (auto* widgetAction = qobject_cast<QWidgetAction*>(action);
+                widgetAction != nullptr && widgetAction->defaultWidget() == cluster)
+            {
+                zoomWidgetAction = widgetAction;
+            }
+        }
+        QVERIFY(zoomWidgetAction != nullptr);
+        QVERIFY(actions.indexOf(zoomOut) < 0 && actions.indexOf(zoomIn) < 0);
+        QVERIFY(actions.indexOf(zoomWidgetAction) >= 0
+                && actions.indexOf(zoomWidgetAction) < actions.indexOf(original));
+
+        // An invisible spacer between cluster and original widens that gap
+        // to match the original-to-fit gap rhythm.
+        QAction* spacerAction = nullptr;
+        for (QAction* action : actions)
+        {
+            if (auto* widgetAction = qobject_cast<QWidgetAction*>(action);
+                widgetAction != nullptr && widgetAction->defaultWidget() != nullptr
+                && widgetAction->defaultWidget()->objectName()
+                    == QStringLiteral("EngineToolbarZoomSpacer"))
+            {
+                spacerAction = widgetAction;
+            }
+        }
+        QVERIFY(spacerAction != nullptr);
+        QVERIFY(actions.indexOf(zoomWidgetAction) < actions.indexOf(spacerAction)
+                && actions.indexOf(spacerAction) < actions.indexOf(original));
+
+        // A matching spacer widens the cluster's left outer gap as well.
+        QAction* leftSpacerAction = nullptr;
+        for (QAction* action : actions)
+        {
+            if (auto* widgetAction = qobject_cast<QWidgetAction*>(action);
+                widgetAction != nullptr && widgetAction->defaultWidget() != nullptr
+                && widgetAction->defaultWidget()->objectName()
+                    == QStringLiteral("EngineToolbarZoomLeftSpacer"))
+            {
+                leftSpacerAction = widgetAction;
+            }
+        }
+        QVERIFY(leftSpacerAction != nullptr);
+        QVERIFY(actions.indexOf(leftSpacerAction) < actions.indexOf(zoomWidgetAction));
+
+        // An empty readout leaves no gap in the toolbar cluster, spacers included.
+        auto* rightSpacer = chrome.toolBar()->findChild<QWidget*>(
+            QStringLiteral("EngineToolbarZoomSpacer"));
+        auto* leftSpacer = chrome.toolBar()->findChild<QWidget*>(
+            QStringLiteral("EngineToolbarZoomLeftSpacer"));
+        QVERIFY(rightSpacer != nullptr && leftSpacer != nullptr);
+        chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QString(), QString());
         QApplication::processEvents();
-        QVERIFY(!bubble->isHidden());
-        QVERIFY2(text->text().contains(QChar(0x2026)), qPrintable(text->text()));
-        QCOMPARE(bubble->toolTip(), QStringLiteral("Saving to %1").arg(path));
-        auto* timer = spinner->findChild<QTimer*>();
-        QVERIFY(timer);
-        QVERIFY(!timer->isActive());
+        QVERIFY(!label->isVisible());
+        QVERIFY(!rightSpacer->isVisible());
+        QVERIFY(!leftSpacer->isVisible());
+        chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QStringLiteral("100%"), QString());
+        QApplication::processEvents();
+        QVERIFY(label->isVisible());
+        QVERIFY(rightSpacer->isVisible());
+        QVERIFY(leftSpacer->isVisible());
+        QCOMPARE(label->text(), QStringLiteral("100%"));
+
+        // 3D toolbars keep their actions without a zoom slot.
+        chrome.rebuildToolBar(GraphicsDisplayMode::Surface3D, true, {zoomIn, zoomOut});
+        QApplication::processEvents();
+        for (QAction* action : chrome.toolBar()->actions())
+        {
+            auto* widgetAction = qobject_cast<QWidgetAction*>(action);
+            QVERIFY(widgetAction == nullptr || widgetAction->defaultWidget() != cluster);
+        }
     }
 
     void narrowStatusBarKeepsFullSummaryUncovered()
@@ -185,12 +238,7 @@ private slots:
         window.setCentralWidget(new QWidget(&window));
         window.setStatusBar(chrome.statusBar());
 
-        chrome.setStatusTexts(QStringLiteral("Image"),
-                              QString(),
-                              kSummary,
-                              QStringLiteral("X: 12345  Y: 12345  Z: 12345"),
-                              QStringLiteral("100%"),
-                              QStringLiteral("30 fps"));
+        chrome.setStatusTexts(QStringLiteral("Image"), QString(), kSummary, QStringLiteral("100%"), QStringLiteral("30 fps"));
         window.show();
         chrome.statusBar()->setFixedWidth(150);
         QApplication::processEvents();
@@ -207,85 +255,13 @@ private slots:
                                 .arg(label->width())
                                 .arg(needed)));
 
-        for (const char* name : {"EngineStatusFps", "EngineStatusZoom", "EngineStatusPointer",
+        for (const char* name : {"EngineStatusFps",
                                  "EngineStatusMode", "EngineStatusModeButton", "EngineStatusViewButton"})
         {
             QWidget* other = statusWidget(chrome, name);
             QVERIFY2(!coveredBy(label, other),
                      qPrintable(QStringLiteral("summary is covered by %1").arg(QString::fromLatin1(name))));
         }
-    }
-
-    void moderatelyNarrowBarDropsPointerBeforeControls_data()
-    {
-        QTest::addColumn<bool>("largeFont");
-        QTest::newRow("app font") << false;
-        // The installed font decides every chip's hint, so the derived pressure
-        // width must also hold when the metrics scale away from the local font.
-        QTest::newRow("large font") << true;
-    }
-
-    void moderatelyNarrowBarDropsPointerBeforeControls()
-    {
-        QFETCH(bool, largeFont);
-
-        QMainWindow window;
-        GraphicsEngineChrome chrome(&window);
-        window.setCentralWidget(new QWidget(&window));
-        window.setStatusBar(chrome.statusBar());
-        chrome.updateModeAvailability(true, true, false, false);
-        if (largeFont)
-        {
-            QFont barFont = chrome.statusBar()->font();
-            if (barFont.pointSizeF() > 0.0)
-            {
-                barFont.setPointSizeF(barFont.pointSizeF() * 2.0);
-            }
-            else if (barFont.pixelSize() > 0)
-            {
-                barFont.setPixelSize(barFont.pixelSize() * 2);
-            }
-            else
-            {
-                // Unresolved inherited size: double the actually resolved glyph
-                // height so the row still runs with enlarged metrics.
-                barFont.setPixelSize(QFontMetrics(barFont).height() * 2);
-            }
-            chrome.statusBar()->setFont(barFont);
-        }
-
-        chrome.setStatusTexts(QStringLiteral("Image"),
-                              QStringLiteral("Mono 8"),
-                              kSummary,
-                              QStringLiteral("X: 12345  Y: 12345  Z: 12345"),
-                              QStringLiteral("100%"),
-                              QStringLiteral("30 fps"));
-        window.show();
-        QApplication::processEvents();
-
-        QLabel* label = summaryLabel(chrome);
-        QWidget* pointer = statusWidget(chrome, "EngineStatusPointer");
-        QWidget* fps = statusWidget(chrome, "EngineStatusFps");
-        QWidget* zoom = statusWidget(chrome, "EngineStatusZoom");
-        QWidget* mode = statusWidget(chrome, "EngineStatusModeButton");
-        QWidget* view = statusWidget(chrome, "EngineStatusViewButton");
-        QVERIFY(label != nullptr && pointer != nullptr && fps != nullptr && zoom != nullptr
-                && mode != nullptr && view != nullptr);
-
-        // Give the higher-priority chips room and leave no slot for coordinates.
-        const int barChrome = chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width();
-        const int keptWidth = label->sizeHint().width() + mode->sizeHint().width()
-            + view->sizeHint().width() + fps->sizeHint().width() + zoom->sizeHint().width();
-        chrome.statusBar()->setFixedWidth(keptWidth + kRetainedStatusOverheadPx + 2 * 8 + barChrome);
-        QApplication::processEvents();
-
-        QVERIFY2(!pointer->isVisible(), "the coordinate readout is dropped before the live controls");
-        QVERIFY2(mode->isVisible(), "the display-mode control stays visible");
-        QVERIFY2(view->isVisible(), "the color-view control stays visible");
-        QVERIFY2(label->width() >= label->fontMetrics().horizontalAdvance(kSummary),
-                 "the summary keeps its full text");
-        QVERIFY(!coveredBy(label, mode));
-        QVERIFY(!coveredBy(label, view));
     }
 
     void modeWidgetVisibilityIgnoresUpdateOrder_data()
@@ -324,8 +300,7 @@ private slots:
         const auto updateAvailability = [&]() { chrome.updateModeAvailability(true, twoModes, false, false); };
         const auto updateTexts = [&]()
         {
-            chrome.setStatusTexts(QStringLiteral("Image"), QStringLiteral("Mono 8"), kSummary,
-                                  QString(), QString(), QString());
+            chrome.setStatusTexts(QStringLiteral("Image"), QStringLiteral("Mono 8"), kSummary, QString(), QString());
         };
         if (availabilityFirst)
         {
@@ -345,179 +320,6 @@ private slots:
         QCOMPARE(!mode->isHidden(), expectVisible);
     }
 
-    void pointerChangesKeepStatusGeometry_data()
-    {
-        QTest::addColumn<bool>("constrained");
-        QTest::newRow("wide") << false;
-        QTest::newRow("threshold") << true;
-    }
-
-    void pointerChangesKeepStatusGeometry()
-    {
-        QFETCH(bool, constrained);
-        QMainWindow window;
-        GraphicsEngineChrome chrome(&window);
-        window.setStatusBar(chrome.statusBar());
-        auto* content = new QWidget(&window);
-        window.setCentralWidget(content);
-        chrome.updateModeAvailability(true, false, false, false);
-        const auto setReadout = [&](const QString& readout) {
-            chrome.setStatusTexts(QStringLiteral("Image"), QStringLiteral("RGB"), kSummary,
-                                  readout, QStringLiteral("100%"), QStringLiteral("60 fps"));
-        };
-        const QString shortReadout = QStringLiteral("X9 Y9 | Mono 9");
-        const QString longReadout = QStringLiteral("X16383 Y8191 | Mono -1.2345678e+38");
-        setReadout(shortReadout);
-        window.resize(1000, 350);
-        window.show();
-        QTest::qWait(100);
-
-        auto* pointer = statusWidget(chrome, "EngineStatusPointer");
-        auto* summary = summaryLabel(chrome);
-        QVERIFY(pointer && summary);
-        if (constrained)
-        {
-            int threshold = 12 + chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width();
-            for (const char* name : {"EngineStatusMode", "EngineStatusViewButton",
-                                     "EngineStatusSummary", "EngineStatusPointer",
-                                     "EngineStatusZoom", "EngineStatusFps"})
-                threshold += statusWidget(chrome, name)->sizeHint().width() + 8;
-            chrome.statusBar()->setFixedWidth(threshold);
-            QTest::qWait(100);
-        }
-        QVERIFY(pointer->isVisible());
-        setReadout(longReadout);
-        QTest::qWait(20);
-        setReadout(shortReadout);
-        QTest::qWait(20);
-        const QRect pointerGeometry = pointer->geometry();
-        const QRect contentGeometry = content->geometry();
-        const QRect summaryGeometry = summary->geometry();
-        StatusEvents barEvents, contentEvents, pointerEvents, windowEvents;
-        chrome.statusBar()->installEventFilter(&barEvents);
-        content->installEventFilter(&contentEvents);
-        pointer->installEventFilter(&pointerEvents);
-        window.installEventFilter(&windowEvents);
-
-        bool stable = true;
-        for (int i = 0; i < 20; ++i)
-        {
-            setReadout(i % 2 == 0 ? longReadout : shortReadout);
-            QApplication::processEvents();
-            stable &= pointer->isVisible() && pointer->geometry() == pointerGeometry
-                && content->geometry() == contentGeometry && summary->geometry() == summaryGeometry;
-        }
-        qInfo("20 readouts: bar layouts=%d host layouts=%d pointer resizes=%d "
-              "content resizes=%d pointer paints=%d content paints=%d window updates=%d",
-              barEvents.layouts, windowEvents.layouts, pointerEvents.resizes,
-              contentEvents.resizes, pointerEvents.paints, contentEvents.paints, windowEvents.updates);
-        QCOMPARE(pointer->toolTip(), shortReadout);
-        const int paints = pointerEvents.paints;
-        chrome.setPointerStatusText(shortReadout);
-        QApplication::processEvents();
-        QCOMPARE(pointerEvents.paints, paints);
-        QVERIFY(stable);
-        QCOMPARE(barEvents.layouts, 0);
-        QCOMPARE(windowEvents.layouts, 0);
-    }
-
-    void pointerReservationAdaptsToStructuralChanges()
-    {
-        QMainWindow window;
-        GraphicsEngineChrome chrome(&window);
-        window.setStatusBar(chrome.statusBar());
-        window.resize(1800, 300);
-        window.show();
-        const QString fullText = QStringLiteral("X-0.0000012345mm Y-0.0098765mm | Range -1.234567e+20mm");
-        chrome.setPointerStatusText(fullText);
-        auto* pointer = statusWidget(chrome, "EngineStatusPointer");
-        QVERIFY(pointer);
-        QTRY_VERIFY(pointer->isVisible());
-        const int imageWidth = pointer->sizeHint().width();
-        chrome.syncCheckedMode(GraphicsDisplayMode::Range2D);
-        QVERIFY(pointer->sizeHint().width() > imageWidth);
-        const int rangeWidth = pointer->sizeHint().width();
-
-        QFont large = pointer->font();
-        large.setPixelSize(24);
-        pointer->setFont(large);
-        QTRY_VERIFY(pointer->sizeHint().width() > rangeWidth);
-        const int padding = pointer->contentsMargins().left();
-        pointer->setStyleSheet(QStringLiteral("QLabel#EngineStatusPointer {padding: 0 16px; border: 1px solid gray;}"));
-        QTRY_VERIFY(pointer->contentsMargins().left() > padding);
-        QCOMPARE(pointer->toolTip(), fullText);
-        QCOMPARE(pointer->accessibleName(), fullText);
-
-        chrome.statusBar()->setFixedWidth(100);
-        QTRY_VERIFY(pointer->isHidden());
-        chrome.statusBar()->setFixedWidth(1800);
-        QTRY_VERIFY(pointer->isVisible());
-        chrome.setPointerStatusText({});
-        QTRY_VERIFY(pointer->isHidden());
-        QVERIFY(pointer->toolTip().isEmpty());
-    }
-
-    void mediumBarKeepsPointerReadout_data()
-    {
-        QTest::addColumn<int>("mode");
-        QTest::addColumn<QString>("ordinary");
-        QTest::addColumn<QString>("longReadout");
-        QTest::newRow("range") << int(GraphicsDisplayMode::Range2D)
-            << QStringLiteral("X12.345 mm Y-3.456 mm | Range 123.456 mm")
-            << QStringLiteral("X-1.2345678e+38 mm Y-9.8765432e-38 mm | Range -1.2345678e+38 mm");
-        QTest::newRow("point-cloud") << int(GraphicsDisplayMode::PointCloud3D)
-            << QStringLiteral("Point 123456  X 12.345  Y -3.456  Z 123.456  S 0.512")
-            << QStringLiteral("Point 123456789012  X -123456.789  Y -234567.890  Z -345678.901  RGB [255, 255, 255]");
-    }
-
-    void mediumBarKeepsPointerReadout()
-    {
-        QFETCH(int, mode);
-        QFETCH(QString, ordinary);
-        QFETCH(QString, longReadout);
-        QMainWindow window;
-        GraphicsEngineChrome chrome(&window);
-        window.setStatusBar(chrome.statusBar());
-        chrome.updateModeAvailability(true, true, false, true);
-        chrome.syncCheckedMode(static_cast<GraphicsDisplayMode>(mode));
-        chrome.setStatusTexts(QStringLiteral("Point Cloud"), QStringLiteral("Range"),
-                              kSummary, ordinary, QStringLiteral("100%"), QStringLiteral("60 fps"));
-        window.resize(1000, 300);
-        window.show();
-
-        auto* pointer = statusWidget(chrome, "EngineStatusPointer");
-        auto* summary = summaryLabel(chrome);
-        QVERIFY(pointer && summary);
-        QTest::qWait(30);
-        int occupied = chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width() + 12;
-        for (const char* name : {"EngineStatusSummary", "EngineStatusModeButton", "EngineStatusViewButton",
-                                 "EngineStatusZoom", "EngineStatusFps"})
-            occupied += statusWidget(chrome, name)->sizeHint().width() + 8;
-        const int padding = pointer->width() - pointer->contentsRect().width();
-        // Provide enough room for normal telemetry, while the wide sample needs elision.
-        chrome.statusBar()->setFixedWidth(occupied + 16 + padding + pointer->fontMetrics().horizontalAdvance(ordinary));
-        QTRY_VERIFY(pointer->isVisible());
-        QTRY_COMPARE(pointer->fontMetrics().elidedText(ordinary, Qt::ElideRight, pointer->contentsRect().width()),
-                     ordinary);
-        // Drain the resize-triggered layout before observing the sample update.
-        QTest::qWait(30);
-        QVERIFY(!coveredBy(summary, pointer));
-        const QRect before = pointer->geometry();
-        StatusEvents events;
-        chrome.statusBar()->installEventFilter(&events);
-        chrome.setPointerStatusText(longReadout);
-        QApplication::processEvents();
-        QCOMPARE(pointer->geometry(), before);
-        QCOMPARE(events.layouts, 0);
-        const QString displayed = pointer->fontMetrics().elidedText(longReadout, Qt::ElideRight,
-                                                                    pointer->contentsRect().width());
-        QVERIFY(displayed.endsWith(QChar(0x2026)));
-        QVERIFY(displayed.startsWith(longReadout.section(QLatin1Char(' '), 0, 0)));
-        chrome.statusBar()->setFixedWidth(1600);
-        QTRY_COMPARE(pointer->fontMetrics().elidedText(longReadout, Qt::ElideRight,
-                                                        pointer->contentsRect().width()), longReadout);
-    }
-
     void shorterSummaryReleasesItsReservation()
     {
         QMainWindow window;
@@ -525,7 +327,7 @@ private slots:
         window.setCentralWidget(new QWidget(&window));
         window.setStatusBar(chrome.statusBar());
 
-        chrome.setStatusTexts(QString(), QString(), kSummary, QString(), QString(), QString());
+        chrome.setStatusTexts(QString(), QString(), kSummary, QString(), QString());
         window.show();
         chrome.statusBar()->setFixedWidth(900);
         QApplication::processEvents();
@@ -534,7 +336,7 @@ private slots:
         const int longWidth = label->width();
         QVERIFY(longWidth > label->fontMetrics().horizontalAdvance(kShortSummary));
 
-        chrome.setStatusTexts(QString(), QString(), kShortSummary, QString(), QString(), QString());
+        chrome.setStatusTexts(QString(), QString(), kShortSummary, QString(), QString());
         QApplication::processEvents();
         QCOMPARE(label->text(), kShortSummary);
         const int shortAdvance = label->fontMetrics().horizontalAdvance(kShortSummary);
@@ -560,12 +362,7 @@ private slots:
         const QString longSummary = graphicsEngineImageSizeSummary(QSize(4096, 2160));
         const QString shortSummary = graphicsEngineImageSizeSummary(QSize(512, 542));
 
-        chrome.setStatusTexts(QStringLiteral("Image"),
-                              QStringLiteral("RGB"),
-                              longSummary,
-                              QStringLiteral("X: 12  Y: 34"),
-                              QStringLiteral("100%"),
-                              QStringLiteral("60 fps"));
+        chrome.setStatusTexts(QStringLiteral("Image"), QStringLiteral("RGB"), longSummary, QStringLiteral("100%"), QStringLiteral("60 fps"));
         window.show();
         // Do not fix the bar width: a resize-driven relayout happens to
         // recompute the label's hint and would hide the width latch.
@@ -576,14 +373,8 @@ private slots:
         QVERIFY2(longWidth >= label->sizeHint().width() - 2,
                  "the long summary starts at its natural width");
         const bool viewBefore = statusWidget(chrome, "EngineStatusViewButton")->isVisible();
-        const bool pointerBefore = statusWidget(chrome, "EngineStatusPointer")->isVisible();
 
-        chrome.setStatusTexts(QStringLiteral("Image"),
-                              QStringLiteral("RGB"),
-                              shortSummary,
-                              QStringLiteral("X: 12  Y: 34"),
-                              QStringLiteral("100%"),
-                              QStringLiteral("59 fps"));
+        chrome.setStatusTexts(QStringLiteral("Image"), QStringLiteral("RGB"), shortSummary, QStringLiteral("100%"), QStringLiteral("59 fps"));
         QApplication::processEvents();
         QCOMPARE(label->text(), shortSummary);
         QVERIFY2(label->width() < longWidth,
@@ -595,17 +386,8 @@ private slots:
         QVERIFY2(label->width() >= label->sizeHint().width() - 2,
                  "the short summary is not clipped");
         QCOMPARE(statusWidget(chrome, "EngineStatusViewButton")->isVisible(), viewBefore);
-        // Telemetry visibility follows the available width: freeing space may
-        // bring the pointer back, but never hides a chip that was shown.
-        QVERIFY2(!pointerBefore || statusWidget(chrome, "EngineStatusPointer")->isVisible(),
-                 "freeing summary width never hides the pointer readout");
 
-        chrome.setStatusTexts(QStringLiteral("Image"),
-                              QStringLiteral("RGB"),
-                              longSummary,
-                              QStringLiteral("X: 12  Y: 34"),
-                              QStringLiteral("100%"),
-                              QStringLiteral("58 fps"));
+        chrome.setStatusTexts(QStringLiteral("Image"), QStringLiteral("RGB"), longSummary, QStringLiteral("100%"), QStringLiteral("58 fps"));
         QApplication::processEvents();
         QCOMPARE(label->text(), longSummary);
         QVERIFY2(label->width() >= label->sizeHint().width() - 2,
@@ -619,7 +401,7 @@ private slots:
         window.setCentralWidget(new QWidget(&window));
         window.setStatusBar(chrome.statusBar());
 
-        chrome.setStatusTexts(QString(), QString(), kSummary, QString(), QString(), QString());
+        chrome.setStatusTexts(QString(), QString(), kSummary, QString(), QString());
         window.show();
         chrome.statusBar()->setFixedWidth(900);
         QApplication::processEvents();
