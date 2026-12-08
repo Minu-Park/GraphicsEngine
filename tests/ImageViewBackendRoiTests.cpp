@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <cstring>
 
 namespace
@@ -1997,6 +1998,60 @@ private slots:
         QVERIFY(!backend.analysisRangeChannel().has_value());
         QTRY_VERIFY(backend.nativeTileDisplayed());
         QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 50));
+    }
+
+    void throwingWaiterKeepsLaterBatchQueuedForNextDrain()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(
+            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+        QVERIFY(backend.conversionBusy());
+
+        int throwingCompletions = 0;
+        QString laterOrder;
+        backend.whenPresented([&]
+        {
+            ++throwingCompletions;
+            throw std::runtime_error("waiter failed");
+        });
+        backend.whenPresented([&laterOrder] { laterOrder += QLatin1Char('b'); });
+        backend.whenPresented([&laterOrder] { laterOrder += QLatin1Char('c'); });
+
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, backend.clearData());
+
+        QCOMPARE(throwingCompletions, 1);
+        QVERIFY(laterOrder.isEmpty());
+        QVERIFY(!backend.hasDisplayableImage());
+        QVERIFY(!backend.analysisSourceNativeImage().has_value());
+        QVERIFY(!backend.analysisRangeChannel().has_value());
+
+        // The remaining batch survives the failed drain and runs once, in order, on the next
+        // settled mutation.
+        backend.clearData();
+        QCOMPARE(laterOrder, QStringLiteral("bc"));
+        QTest::qWait(20);
+        QCOMPARE(laterOrder, QStringLiteral("bc"));
+    }
+
+    void multiplePresentationWaitersCompleteInRegistrationOrder()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(
+            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+        QVERIFY(backend.conversionBusy());
+
+        QString order;
+        backend.whenPresented([&order] { order += QLatin1Char('a'); });
+        backend.whenPresented([&order] { order += QLatin1Char('b'); });
+        backend.whenPresented([&order] { order += QLatin1Char('c'); });
+
+        backend.clearData();
+
+        QCOMPARE(order, QStringLiteral("abc"));
+        QTest::qWait(20);
+        QCOMPARE(order, QStringLiteral("abc"));
     }
 
     void rangeFrameOwnershipOutlivesCallerReference()

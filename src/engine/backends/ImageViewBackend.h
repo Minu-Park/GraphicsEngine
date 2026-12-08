@@ -205,8 +205,11 @@ private:
     void completePresentationWaiters();
     /** Starts a source mutation; the outermost call takes the pending waiter batch. */
     void beginPresentationMutation();
-    /** Ends a source mutation; the outermost call drains the taken waiter batch. */
-    void endPresentationMutation();
+    /**
+     * Ends a source mutation; the outermost call drains the taken waiter batch.
+     * @param unwinding The mutation body is exiting by exception; keep the batch queued.
+     */
+    void endPresentationMutation(bool unwinding);
     /** Stops the refresh timer and takes pending waiters into the active mutation batch. */
     void takePresentationWaiters();
     /** Cancels pending waits, clears the tile display, and invalidates queued tiles. */

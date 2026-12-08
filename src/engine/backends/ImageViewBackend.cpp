@@ -1,4 +1,3 @@
-#include "graphics/PresentationCompletion.h"
 #include "ImageViewBackend.h"
 
 #include "engine/backends/ImageHoverSampler.h"
@@ -23,6 +22,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -64,23 +65,27 @@ using DiagnosticClock = std::chrono::steady_clock;
 /**
  * Keeps waiters from observing or being overwritten by a mutation that is still running.
  * Nested entry points, such as an invalid setImage() delegating to clearData(), only unwind the
- * depth; the outermost mutation takes the pending batch on entry and drains it on exit.
+ * depth; the outermost mutation takes the pending batch on entry and drains it on exit. If the
+ * body exits by exception, the batch stays queued ahead of later registrations and drains after
+ * the next settled mutation, since a waiter must not run over a partially mutated backend.
  */
 class ImageViewBackend::PresentationMutation final
 {
 public:
     explicit PresentationMutation(ImageViewBackend& backend)
         : m_backend(&backend)
+        , m_uncaughtExceptions(std::uncaught_exceptions())
     {
         backend.beginPresentationMutation();
     }
 
-    // Waiter exceptions propagate to the mutating caller, as with drainPresentationCompletions().
+    // Waiter exceptions propagate to the mutating caller; the remaining batch stays queued.
     ~PresentationMutation() noexcept(false)
     {
         if (m_backend)
         {
-            m_backend->endPresentationMutation();
+            m_backend->endPresentationMutation(
+                std::uncaught_exceptions() > m_uncaughtExceptions);
         }
     }
 
@@ -89,6 +94,7 @@ public:
 
 private:
     QPointer<ImageViewBackend> m_backend;
+    int m_uncaughtExceptions;
 };
 
 ImageViewBackend::ImageViewBackend(QWidget* parent)
@@ -201,7 +207,6 @@ void ImageViewBackend::setImage(
 {
     const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;
-    takePresentationWaiters();
     if (!image.isValid())
     {
         clearData();
@@ -547,7 +552,6 @@ void ImageViewBackend::setRangeFrame(
     m_sourceReplacementPending = false;
     static const RangeFrame kEmptyFrame;
     const RangeFrame& frame = sharedFrame != nullptr ? *sharedFrame : kEmptyFrame;
-    takePresentationWaiters();
     const bool wasRange = bool(m_rangeHoverFrame);
     const QSize previousSize = m_displayLogicalSize;
     m_nativeSourceImage.reset();
@@ -1147,6 +1151,11 @@ void ImageViewBackend::installDisplayedWidgetImage(const QImage& displayImage, c
 
 void ImageViewBackend::completePresentationWaiters()
 {
+    // Moving an empty deque allocates on libstdc++, so leave the steady path untouched.
+    if (m_presentationCompletions.empty())
+    {
+        return;
+    }
     auto completions = std::move(m_presentationCompletions);
     m_presentationCompletions.clear();
     for (auto& completion : completions)
@@ -1164,38 +1173,64 @@ void ImageViewBackend::beginPresentationMutation()
     takePresentationWaiters();
 }
 
-void ImageViewBackend::endPresentationMutation()
+void ImageViewBackend::endPresentationMutation(const bool unwinding)
 {
     if (--m_presentationMutationDepth != 0)
+    {
+        return;
+    }
+    if (unwinding)
+    {
+        // The body did not settle. Return the taken batch ahead of any waiters registered
+        // during the attempt so the next settled mutation drains them in registration order.
+        m_presentationCompletions.insert(
+            m_presentationCompletions.begin(),
+            std::make_move_iterator(m_deferredPresentationCompletions.begin()),
+            std::make_move_iterator(m_deferredPresentationCompletions.end()));
+        m_deferredPresentationCompletions.clear();
+        return;
+    }
+    // Moving an empty deque allocates on libstdc++, so the common path stays allocation-free.
+    if (m_deferredPresentationCompletions.empty())
     {
         return;
     }
     auto completions = std::move(m_deferredPresentationCompletions);
     m_deferredPresentationCompletions.clear();
     const QPointer<ImageViewBackend> self(this);
-    for (auto& completion : completions)
+    for (auto completion = completions.begin(); completion != completions.end(); ++completion)
     {
         if (!self)
         {
             return;
         }
-        if (completion)
+        if (!*completion)
         {
-            completion();
+            continue;
+        }
+        try
+        {
+            (*completion)();
+        }
+        catch (...)
+        {
+            // Keep this batch's remaining waiters ahead of later registrations, then let
+            // the exception reach the mutating caller.
+            m_presentationCompletions.insert(
+                m_presentationCompletions.begin(),
+                std::make_move_iterator(completion + 1),
+                std::make_move_iterator(completions.end()));
+            throw;
         }
     }
 }
 
 void ImageViewBackend::takePresentationWaiters()
 {
+    Q_ASSERT(m_presentationMutationDepth > 0);
     m_viewportRefreshTimer->stop();
-    if (m_presentationMutationDepth == 0)
-    {
-        // A caller outside a source mutation keeps the direct drain.
-        drainPresentationCompletions(m_presentationCompletions);
-        return;
-    }
-    // The common outermost take swaps storage, so a live replacement allocates nothing.
+    // The outermost take swaps storage, so a replacement that moves waiters allocates
+    // nothing; both standard libraries implement deque swap without allocating.
     if (m_deferredPresentationCompletions.empty())
     {
         m_deferredPresentationCompletions.swap(m_presentationCompletions);
