@@ -264,6 +264,61 @@ recreated tab under a fresh tab ID never inherits a retired tab's Live bindings.
 Each tab's `lengthDisplayUnit` (`tabLengthDisplayUnit`) drives its synchronous
 and Live calculations independently of sibling tabs.
 
+Multi-host transfer seam (#854 F3): `takeDataTab`/`attachDataTab` move one logical
+tab intact between Presentation Hosts with no public ABI change. The seam state is
+private to `GraphicsViewer` (tests reach it through the existing friend): a
+`DetachedDataTab` carries the tab entry verbatim (identity, mode and
+`tabModePreference`, channel, `visualOptions`, `rangeDisplayOptions`, appearances,
+saved 3D camera/`InitialView3D`/`ScreenProjection`, resolved cohort and the bumped
+`hostBindingGeneration`), the zero-copy shared root and revision, the reparented
+2D page from `MultiSourceImageBackend::takeSourcePage`, the open result IDs from
+`AnalysisPanelManager::closeResultsForSource`, and captured Live-binding metadata.
+Eligibility is rechecked at the transfer boundary: the Originating GV refuses
+unless it holds at least two attached tabs, while Attach Back from a Detached GV
+is always allowed. Pre-transfer, the departing host snapshots the active tab
+(`syncActiveTabState`, `saveActiveTabCameraState`), increments
+`hostBindingGeneration`, settles only that tab's renderer observations and Live
+barrier targets without cancelling a still-valid authoritative ticket, and cancels
+its derived 3D build. A Detached GV binds to its Authoritative Source Owner
+through `m_authoritativeOwner` and consumes the owner's exact shared roots,
+`AnalysisResultStore` and single Live transaction (no second ingress, queue,
+allocator, result store or worker pool); the owner tracks `m_detachedHosts`,
+`m_detachedTabHosts` and `m_detachedTabBindings` so reconciliation never recreates
+a detached tab on the originating host, withdrawal or kind change retires it on
+its host through the two-phase retirement, and Attach Back re-inserts it against
+the owner's current slot root. On attach, the 2D page is reparented through
+`attachSourcePage` (ROIs, viewport, color/range state and the FirstFrame pin move
+with the page widget), while 3D state binds directly to the destination host's
+single preinitialized `VtkViewBackend` (GE-07) via `loadTabState`; analysis
+results are reprojected with `presentResults` as shared immutable handles and
+captured Live bindings rebind onto the destination panel. Commits forward the
+exact shared root to every Detached GV hosting a tab of the committed source
+(`applyAuthoritativeRevisionToDetachedHost`) regardless of the originating host's
+visibility, and `forwardSourcePagePayloads` resolves pages by anchor identity so
+detached resources are skipped locally without index assumptions. Live
+calculation eligibility is per-host visibility: `liveCalculationsForFrame`
+collects enabled bindings across the owner and its Detached GVs only from visible
+hosts, each job capturing its tab's unit/ROI/freshness tokens against its owning
+host, while `liveBarrierTargets` registers the committed source's actual targets
+across every visible host behind the existing registration-complete gate; hiding
+or transferring one host settles only its targets and the scheduler resumes
+exactly once when the last pending target settles. Query and clear scopes follow
+the projection: `analysisResults`/`analysisResult` read the full store on the
+Originating GV and only attached-tab records on a Detached GV,
+`removeAnalysisResult`/`closeAnalysisResultViews` close the exact record wherever
+it is displayed, and `clearAnalysisResults` on the originating host clears only
+its projected records (attached, retired and untagged) without touching a live
+Detached GV. Detached Close (`retireClosedIndependentTab` on a Detached GV)
+retires the tab's Live bindings, records its independent materialization role on
+the authoritative slot (`closedIndependentRoles`), and immediately projects its
+historical records onto the originating panel; `clearData`, `setSources`
+re-registration and originating-host destruction retire mirrored tabs cleanly on
+every registered Detached GV. A single-tab Detached GV shows full chrome with a
+hidden strip at zero height, and the originating host's strip and two-pass Grid
+claims are recomputed on detach and attach (`recomputeGridClaims`), including a
+3D tab temporarily claiming a detached 2D anchor and yielding it on Attach Back
+without mutating its saved tab state.
+
 Inside `GraphicsViewer`, `AuthoritativeSourceState` owns the committed source topology,
 roots, revisions, page identities (`PageEntry::committedRevision` records the exact
 revision forwarded to each page) and live/measurement epochs, while

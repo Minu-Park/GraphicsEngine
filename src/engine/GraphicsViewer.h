@@ -28,6 +28,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/analysis/MeasurementSnapshot.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/range/GeometryRangeBuilder.h"
+#include "engine/backends/MultiSourceImageBackend.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/vtk/ScreenProjection.h"
 
@@ -54,6 +55,7 @@ struct GraphicsSaveSnapshot;
 #include <optional>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <unordered_map>
 
@@ -66,7 +68,6 @@ class GraphicsViewportOverlay;
 class GraphicsSaveCoordinator;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
-class MultiSourceImageBackend;
 class PlotViewWidget;
 class VtkViewBackend;
 class ImageViewWidget;
@@ -607,6 +608,47 @@ private:
         /** Tab pre-registered by the topology for the source's first page; consumed when that page appears. */
         QString reservedPageId;
     };
+
+    /**
+     * @brief One logical data tab detached from its departing Presentation Host (#854 F3).
+     * @details Move-only transfer unit of the internal `takeDataTab`/`attachDataTab` seam:
+     * it carries the tab entry verbatim (identity, mode/preference, channel, visual and
+     * range options, appearances, saved 3D camera state and resolved cohort, with the
+     * already-bumped `hostBindingGeneration`), the zero-copy shared source root and
+     * revision, the optionally reparented 2D page, the open analysis result IDs and the
+     * captured Live-binding metadata. It is internal state only; no public ABI exposes it.
+     */
+    struct DetachedDataTab
+    {
+        /** Metadata of one Live binding captured before its views closed on the departing host. */
+        struct TransferredLiveBinding
+        {
+            QUuid bindingId;
+            bool live = false;
+            bool statistics = false;
+            AnalysisMode mode = AnalysisMode::Histogram;
+            AnalysisRegionKey regionKey;
+            QString fieldId;
+            QVector<QString> fieldIds;
+            std::uint64_t requestGeneration = 0;
+        };
+
+        QPointer<GraphicsViewer> authoritativeOwner;
+        GraphicsSourceBinding sourceBinding;
+        GraphicsSourceDescriptor sourceDescriptor;
+        std::shared_ptr<const GraphicsFrame> root;
+        std::uint64_t sourceRevision = 0;
+        PageEntry tabEntry;
+        std::optional<MultiSourceImageBackend::DetachedImagePage> imagePage;
+        QVector<QUuid> openAnalysisResultIds;
+        QVector<TransferredLiveBinding> liveBindings;
+
+        DetachedDataTab() = default;
+        DetachedDataTab(const DetachedDataTab&) = delete;
+        DetachedDataTab& operator=(const DetachedDataTab&) = delete;
+        DetachedDataTab(DetachedDataTab&&) noexcept = default;
+        DetachedDataTab& operator=(DetachedDataTab&&) noexcept = default;
+    };
     using SchedulerItem = graphics::presentation::PresentationItem;
     [[nodiscard]] SourceSlot* slotFor(const GraphicsSourceBinding& binding) noexcept;
     [[nodiscard]] const SourceSlot* slotFor(const GraphicsSourceBinding& binding) const noexcept;
@@ -733,6 +775,90 @@ private:
      * records its independent materialization role (#844 seam; no Close UI in F2).
      */
     bool retireClosedIndependentTab(const QString& tabId);
+    /**
+     * @brief Internal F3 transfer seam: authoritative-owner binding and tab/host tracking.
+     * @details A Detached Presentation Host consumes the Authoritative Source Owner's exact
+     * shared roots, store and Live transaction through `m_authoritativeOwner`; the owner
+     * tracks every detached host and live detached tab so commits forward zero-copy and
+     * reconciliation never recreates a tab on the originating host while it is detached.
+     * All of these stay private (friend tests only); no public signature changes.
+     */
+    [[nodiscard]] GraphicsViewer* authoritativeOwner() noexcept;
+    [[nodiscard]] const GraphicsViewer* authoritativeOwner() const noexcept;
+    [[nodiscard]] bool isDetachedHost() const noexcept { return m_authoritativeOwner != nullptr; }
+    [[nodiscard]] AnalysisResultStore& analysisStore() noexcept;
+    [[nodiscard]] const AnalysisResultStore& analysisStore() const noexcept;
+    [[nodiscard]] int attachedTabCount() const noexcept;
+    [[nodiscard]] QSet<QString> attachedTabIds() const;
+    [[nodiscard]] GraphicsViewer* hostForTab(const QString& tabId) noexcept;
+    [[nodiscard]] const GraphicsViewer* hostForTab(const QString& tabId) const noexcept;
+    [[nodiscard]] bool hasDetachedTabsForSlot(const SourceSlot& slot) const noexcept;
+    /** Removes one detached host and its tab tracking from the Authoritative Source Owner. */
+    void unregisterDetachedHost(GraphicsViewer* host) noexcept;
+    /** Registers one host in `m_detachedHosts` exactly once. */
+    void registerDetachedHost(GraphicsViewer* host);
+    /**
+     * @brief Detaches one attached tab intact for transfer to another Presentation Host.
+     * @details Refuses on the Originating GV unless it currently has at least two attached
+     * data tabs; a Detached GV may always attach back. Snapshots the active tab, bumps its
+     * `hostBindingGeneration`, settles departing-host observations and derived builds,
+     * fences only this tab's Live/barrier work, extracts the 2D page and closes (without
+     * deleting) its analysis views, then repairs selection, strip and Grid claims.
+     */
+    [[nodiscard]] std::optional<DetachedDataTab> takeDataTab(const QString& tabId);
+    /**
+     * @brief Attaches a detached tab to this host (Detach onto a Detached GV, or Attach Back).
+     * @details Binds a Detached GV to the tab's Authoritative Source Owner, installs the
+     * mirrored source slot with the exact shared root, reparents the 2D page, binds saved
+     * 3D state to this host's preinitialized VTK backend, and reprojects the tab's analysis
+     * results and Live bindings into this host's panel without copying payloads.
+     */
+    bool attachDataTab(DetachedDataTab&& detached);
+    /** Retires this Detached GV's mirrored tabs after authoritative teardown/clear. */
+    void handleAuthoritativeTeardown();
+    /** Forwards one committed authoritative revision to every Detached GV hosting its tabs. */
+    void forwardCommittedRevisionToDetachedHosts(const GraphicsSourceBinding& binding);
+    /** Applies one authoritative revision to this Detached GV's mirrored slot (zero-copy). */
+    void applyAuthoritativeRevisionToDetachedHost(const GraphicsSourceBinding& binding,
+                                                  std::shared_ptr<const GraphicsFrame> root,
+                                                  std::uint64_t revision);
+    /** Forwards this mirrored slot's payloads to its attached pages by anchor/cohort identity. */
+    void forwardPayloadsToMirroredPages(const SourceSlot& slot);
+    /**
+     * @brief Retires one mirrored tab whose resource was withdrawn or changed kind.
+     * @details Two-phase page withdrawal on this host, Live invalidation, owner tracking
+     * removal and queued historical-result projection onto the Authoritative Source Owner;
+     * no closed-independent materialization role is recorded for a withdrawal.
+     */
+    bool retireMirroredTabForWithdrawal(const QString& tabId);
+    /** Detached Close (#844 seam): retires the tab through this host, records its role on the owner. */
+    bool retireDetachedClosedTab(const QString& tabId);
+    /** Ensures a mirrored slot for `binding` exists on this Detached GV and mirrors its header. */
+    SourceSlot* ensureMirroredSlot(const GraphicsSourceBinding& binding,
+                                  const GraphicsSourceDescriptor& descriptor,
+                                  std::shared_ptr<const GraphicsFrame> root, std::uint64_t revision);
+    /** Cancels a pending/running derived build belonging to one tab on this host. */
+    void cancelDerivedBuildForTab(const QString& tabId);
+    /** Restores cleared result IDs on one tab's live plots so panel view closing enumerates them. */
+    void restoreLivePlotResultIds(const QString& tabId);
+    /** Activates the first remaining tab after a departure, restoring its saved mode. */
+    bool activateFirstRemainingTab();
+    /** Rebinds captured Live-binding metadata onto bindings recreated by result presentation. */
+    void installTransferredLiveBindings(const QString& tabId,
+                                        QVector<DetachedDataTab::TransferredLiveBinding>&& captured);
+    /** Flushes Live analysis on this host and every registered Detached GV. */
+    void flushLiveAnalysisAcrossHosts();
+    /** Refreshes Live availability on this host and every registered Detached GV. */
+    void refreshLiveAnalysisAvailabilityAcrossHosts();
+    /** Settles only pending barrier targets hosted by one Presentation Host. */
+    void settleLiveBarrierTargetsForHost(GraphicsViewer* host, bool immediateResumeOnEmpty);
+    /** @brief Finds one Live binding in its owning host; the host pointer is returned too. */
+    [[nodiscard]] LiveAnalysisBinding* findLiveBinding(const QUuid& bindingId, GraphicsViewer** owningHost) noexcept;
+    /** @brief Collects this host (as Authoritative Source Owner) plus its Detached GVs. */
+    [[nodiscard]] QVector<GraphicsViewer*> liveParticipantHosts() noexcept;
+    [[nodiscard]] bool resultOwnedByAttachedTab(const AnalysisResultPtr& result) const;
+    /** @brief Removes one exact result from the authoritative store and closes views everywhere. */
+    bool removeAnalysisResultFromAuthoritativeStore(const QUuid& resultId);
     /** Forwards every committed resource payload to its existing page, in image-then-range order. */
     void forwardSourcePagePayloads(const SourceSlot& slot);
     /**
@@ -1218,6 +1344,16 @@ private:
     GraphicsFrameContext m_frameContext;
     /** Authoritative Source Owner state (committed roots, revisions, pages, epochs). */
     AuthoritativeSourceState m_sourceState;
+    /**
+     * @brief F3 multi-host binding: the Authoritative Source Owner of a Detached GV.
+     * @details Null on the Originating GV. The owner tracks its Detached GVs and the live
+     * detached tabs they host; detached hosts never own a second ingress, queue, allocator,
+     * result store or Live worker pool.
+     */
+    QPointer<GraphicsViewer> m_authoritativeOwner;
+    QVector<QPointer<GraphicsViewer>> m_detachedHosts;
+    QHash<QString, QPointer<GraphicsViewer>> m_detachedTabHosts;
+    QHash<QString, GraphicsSourceBinding> m_detachedTabBindings;
     /** Presentation Host active-view projection of the active source slot. */
     ActiveViewProjection m_activeView;
     /** @brief Derives active image/range references from the authoritative accepted frame. */
@@ -1314,6 +1450,8 @@ private:
         std::uint64_t sourceRegistryEpoch = 0;
         std::uint64_t expectedMeasurementGeneration = 0;
         GraphicsLengthDisplayUnit lengthUnit = GraphicsLengthDisplayUnit::Automatic;
+        /** Presentation Host owning the binding and its plot/Measure views (F3 multi-host). */
+        QPointer<GraphicsViewer> owningHost;
     };
     /** Exact pending post-commit barrier target, qualified by its owning logical tab. */
     struct LiveBarrierKey
@@ -1359,6 +1497,8 @@ private:
     [[nodiscard]] const PageEntry* tabEntryFor(const QString& tabId) const;
     [[nodiscard]] PageEntry* activeTabEntry();
     [[nodiscard]] const PageEntry* activeTabEntry() const;
+    /** @brief Allocates the next shared fence token on the Authoritative Source Owner. */
+    std::uint64_t allocateTargetFenceToken() noexcept;
     /** @brief Fences only the active tab's targets after its mode/channel/color/unit/reset edit. */
     void bumpActiveTabGeneration();
     /** @brief Validates one captured Live job against the binding's current freshness tokens. */
@@ -1366,8 +1506,9 @@ private:
                                       bool postCommit,
                                       const std::optional<GraphicsSourceRevision>& committed) const;
     /** @brief Builds the complete render-eligible committed target set for the pacing barrier. */
-    [[nodiscard]] std::vector<std::pair<LiveBarrierKey, GraphicsPresentationTarget>> liveBarrierTargets(
-        const GraphicsSourceRevision& committed, const std::shared_ptr<const GraphicsFrame>& root) const;
+    [[nodiscard]] std::vector<std::tuple<LiveBarrierKey, GraphicsPresentationTarget, QPointer<GraphicsViewer>>>
+        liveBarrierTargets(const GraphicsSourceRevision& committed,
+                           const std::shared_ptr<const GraphicsFrame>& root) const;
     /** @brief Settles one barrier target idempotently; resumes only once registration completed. */
     void settleLiveBarrierTarget(const std::shared_ptr<LiveBarrierState>& barrier, std::uint64_t serial,
                                  const LiveBarrierKey& key);
