@@ -44,6 +44,7 @@ struct GraphicsSaveSnapshot;
 #include <QWidget>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <condition_variable>
@@ -829,6 +830,8 @@ private:
                                                   std::uint64_t revision);
     /** Forwards this mirrored slot's payloads to its attached pages by anchor/cohort identity. */
     void forwardPayloadsToMirroredPages(const SourceSlot& slot);
+    /** Forwards the slot root payload of one page to its backend page by anchor/cohort identity. */
+    void forwardPayloadToSinglePage(const SourceSlot& slot, const PageEntry& entry);
     /**
      * @brief Retires one mirrored tab whose resource was withdrawn or changed kind.
      * @details Two-phase page withdrawal on this host, Live invalidation, owner tracking
@@ -1360,7 +1363,21 @@ private:
     QPointer<GraphicsViewer> m_authoritativeOwner;
     QVector<QPointer<GraphicsViewer>> m_detachedHosts;
     QHash<QString, QPointer<GraphicsViewer>> m_detachedTabHosts;
-    QHash<QString, GraphicsSourceBinding> m_detachedTabBindings;
+    /**
+     * @brief Authoritative reservation of one detached or in-transit tab.
+     * @details Stored on the Authoritative Source Owner for the whole detach/attach
+     * transit (including while no host owns the tab in `m_detachedTabHosts`), so a
+     * same-anchor commit can never recreate the tab on the originating host.
+     */
+    struct DetachedTabRecord
+    {
+        GraphicsSourceBinding binding;
+        DataTabAnchorKind anchorKind = DataTabAnchorKind::Image;
+        std::string resourceId;
+    };
+    QHash<QString, DetachedTabRecord> m_detachedTabBindings;
+    /** True while this viewer is a Detached GV: producer ingress is refused at admission. */
+    std::atomic<bool> m_detachedHostRole{false};
     /** Presentation Host active-view projection of the active source slot. */
     ActiveViewProjection m_activeView;
     /** @brief Derives active image/range references from the authoritative accepted frame. */

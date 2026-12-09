@@ -295,7 +295,18 @@ captured Live bindings rebind onto the destination panel. Commits forward the
 exact shared root to every Detached GV hosting a tab of the committed source
 (`applyAuthoritativeRevisionToDetachedHost`) regardless of the originating host's
 visibility, and `forwardSourcePagePayloads` resolves pages by anchor identity so
-detached resources are skipped locally without index assumptions. Live
+detached resources are skipped locally without index assumptions. While a tab is
+between hosts, its `DetachedTabRecord` reservation (binding, anchor kind and
+resource ID) stays on the Authoritative Source Owner, so a same-anchor commit
+classifies it as live instead of recreating a duplicate tab; on attach, a
+revision committed during transit is forwarded as the latest payload onto the
+attached page (`forwardPayloadToSinglePage`) while the reservation is verified
+and a duplicate anchor owner is refused. A Detached GV also refuses producer
+ingress at the shared admission boundary: `m_detachedHostRole` makes
+`submitRequest` return an unregistered-source refusal (GUI and worker threads,
+no ticket or outcome callback), `claimItem` and `setSteppedRoute` refuse
+racing work, and `setSources` stays refused, so the owner's single ingress
+remains the only commit path. Live
 calculation eligibility is per-host visibility: `liveCalculationsForFrame`
 collects enabled bindings across the owner and its Detached GVs only from visible
 hosts, each job capturing its tab's unit/ROI/freshness tokens against its owning
