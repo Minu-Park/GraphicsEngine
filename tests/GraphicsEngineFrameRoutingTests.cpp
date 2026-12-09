@@ -8388,14 +8388,19 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
     QVERIFY(sawRangePageB);
 
     // Switching from Range2D to PointCloud3D updates the hidden 2D backend's range filter
-    // to non-range via applyVisibleBackendPayload(), and an inactive source commit in 3D
-    // does not steal selection or alter that filter.
+    // to non-range via applyVisibleBackendPayload() while keeping activeSource() on the
+    // active range page (never relocating it to another source's image page).
+    QCOMPARE(engine.m_imageBackend->activeSource(), rangePageB);
     engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.m_imageBackend->activeSource(), rangePageB);
+    QCOMPARE(engine.viewState().active2DSourceId, rangePageB.toStdString());
     const auto pagesIn3D = engine.m_imageBackend->pageStates();
     QVERIFY(!pagesIn3D.empty());
     for (const Graphics2DPageState& page : pagesIn3D) QVERIFY(!page.range);
 
+    // An inactive source commit in 3D does not steal selection, relocate activeSource(),
+    // or alter the 2D range filter.
     const std::uint64_t revABefore3D = slotA.revision;
     QVERIFY(setFrameForSource(engine, "source-a", "Source A",
                               f1MultiResourceFrame("image.a", QColor(Qt::cyan), "range.a", 300.0F)));
@@ -8403,7 +8408,25 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
     for (const auto& page : slotA.pages) QCOMPARE(page.committedRevision, slotA.revision);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
     QCOMPARE(engine.m_activeView.activeSlot, bindingB->slot);
+    QCOMPARE(engine.m_imageBackend->activeSource(), rangePageB);
+    QCOMPARE(engine.viewState().active2DSourceId, rangePageB.toStdString());
     for (const Graphics2DPageState& page : engine.m_imageBackend->pageStates()) QVERIFY(!page.range);
+
+    // A primary commit on B while in PointCloud3D also keeps activeSource() on B's range page.
+    const std::uint64_t revBBefore3D = slotB.revision;
+    QVERIFY(setFrameForSource(engine, "source-b", "Source B",
+                              f1MultiResourceFrame("image.b", QColor(Qt::magenta), "range.b", 400.0F)));
+    QVERIFY(slotB.revision > revBBefore3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.m_activeView.activeSlot, bindingB->slot);
+    QCOMPARE(engine.m_imageBackend->activeSource(), rangePageB);
+    QCOMPARE(engine.viewState().active2DSourceId, rangePageB.toStdString());
+
+    // Range-backed Surface3D preserves activeSource() on B's range page the same way.
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+    QCOMPARE(engine.m_imageBackend->activeSource(), rangePageB);
+    QCOMPARE(engine.viewState().active2DSourceId, rangePageB.toStdString());
 }
 
 void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutWidgetAllocation()

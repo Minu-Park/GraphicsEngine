@@ -1498,7 +1498,10 @@ void MultiSourceImageBackend::rebuildLayout()
 
 void MultiSourceImageBackend::repairActiveSelection(const QVector<SourceEntry*>& pages)
 {
-    if (source(m_activeSourceId) != nullptr && isDisplayable(*activeEntry()))
+    const SourceEntry* current = source(m_activeSourceId);
+    if (current != nullptr
+        && (isDisplayable(*current)
+            || (!m_presentationEnabled && !m_sourceControlsAllowed && hasValidPayload(*current))))
     {
         return;
     }

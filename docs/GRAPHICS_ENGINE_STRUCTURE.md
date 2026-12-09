@@ -221,8 +221,11 @@ baseline first-page activation ordering, `MultiSourceImageBackend` may synchrono
 `activeSourceChanged` when the first displayable page arrives with no active source
 selected, reentering `syncActiveViewProjection` on the GUI thread. `applyVisibleBackendPayload`
 owns the visible range-source filter (`setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D)`)
-across all display modes (`Image2D`, `Range2D`, `Surface3D`, `PointCloud3D`), applied on
-mode switches and primary commits. `syncActiveViewProjection` and
+and source-controls eligibility across all display modes (`Image2D`, `Range2D`, `Surface3D`,
+`PointCloud3D`), applied on mode switches and primary commits. While 2D presentation and
+source controls are both hidden (`PointCloud3D` and non-scalar `Surface3D`),
+`MultiSourceImageBackend::repairActiveSelection` retains a still-populated active page so
+hiding range pages never relocates `activeSource()` to a different source's image page. `syncActiveViewProjection` and
 `clearActiveViewProjection` own root, slot and cohort selection projection updates, while
 primary commit/reset paths and derived-geometry completion (`applyDerivedRange`,
 `handleDerivedBuildFinished`) update derived point/triangle counts and transient

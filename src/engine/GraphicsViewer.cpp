@@ -3856,12 +3856,14 @@ void GraphicsViewer::applyVisibleBackendPayload()
         || (m_derivedBuildRunning && m_runningDerivedKind != kind))
         cancelDerivedBuild();
 
+    const bool sourceControlsAllowed = isTwoDimensionalMode()
+        || surfaceSource == SurfaceDisplaySource::ScalarImage;
+    m_imageBackend->setSourceControlsAllowed(sourceControlsAllowed);
     m_imageBackend->setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D);
 
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
-        m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (currentFrameView().hasValidImage() && !m_activeView.activeImageResourceId.isEmpty())
         {
@@ -3874,7 +3876,6 @@ void GraphicsViewer::applyVisibleBackendPayload()
         break;
 
     case GraphicsDisplayMode::Range2D:
-        m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (currentFrameView().hasValidRangeFrame() && !m_activeView.activeRangeResourceId.isEmpty())
         {
@@ -3888,7 +3889,6 @@ void GraphicsViewer::applyVisibleBackendPayload()
 
     case GraphicsDisplayMode::Surface3D:
     {
-        m_imageBackend->setSourceControlsAllowed(surfaceSource == SurfaceDisplaySource::ScalarImage);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
         if (surfaceSource == SurfaceDisplaySource::ScalarImage)
         {
@@ -3931,7 +3931,6 @@ void GraphicsViewer::applyVisibleBackendPayload()
     }
 
     case GraphicsDisplayMode::PointCloud3D:
-        m_imageBackend->setSourceControlsAllowed(false);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
         if (m_activeView.pointCloudData == nullptr && !currentFrameView().canDerivePointCloud())
         {
