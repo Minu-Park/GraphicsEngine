@@ -2125,6 +2125,7 @@ void GraphicsViewer::bumpActiveTabGeneration()
     if (PageEntry* entry = activeTabEntry(); entry != nullptr)
     {
         ++entry->tabGeneration;
+        entry->targetFenceToken = ++m_targetFenceSerial;
     }
 }
 
@@ -2331,6 +2332,7 @@ void GraphicsViewer::recomputeGridClaims()
 
 void GraphicsViewer::syncAttachedTabStrip()
 {
+    ++m_tabStripSyncCount;
     QVector<MultiSourceImageBackend::AttachedTab> tabs;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
@@ -3123,6 +3125,7 @@ bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
         entry.groupId = groupId;
         entry.anchorKind = kind;
         entry.range = kind == DataTabAnchorKind::Range;
+        entry.targetFenceToken = ++m_targetFenceSerial;
         seedTabState(entry, kind);
         entry.title = pageTitle(slot, root, id, displayName);
         m_imageBackend->setSourceSlotIndex(entry.pageId, producer);
@@ -3187,6 +3190,7 @@ bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
             if (revokedGroups.count(entry.groupId) != 0)
             {
                 ++entry.tabGeneration;
+                entry.targetFenceToken = ++m_targetFenceSerial;
             }
         }
     }
@@ -3398,13 +3402,6 @@ std::optional<GraphicsPresentationTarget> GraphicsViewer::presentationTarget(
             }
         }
     }
-    if (tab != nullptr)
-    {
-        target.m_tabId = tab->pageId;
-        target.m_tabGeneration = tab->tabGeneration;
-        target.m_hostBindingGeneration = tab->hostBindingGeneration;
-        target.m_hasTab = true;
-    }
     // In a 3D display mode the active image or range is shown by the VTK surface (derived geometry or a
     // scalar image surface), so its exact target is the 3D render, not the 2D page that is hidden then.
     const bool renderedBy3D = isThreeDimensionalMode()
@@ -3415,16 +3412,25 @@ std::optional<GraphicsPresentationTarget> GraphicsViewer::presentationTarget(
     {
         if (const PageEntry* active = activeTabEntry(); active != nullptr)
         {
-            target.m_tabId = active->pageId;
-            target.m_tabGeneration = active->tabGeneration;
-            target.m_hostBindingGeneration = active->hostBindingGeneration;
-            target.m_hasTab = true;
+            tab = active;
         }
+    }
+    // The public target keeps its exact pre-F2 layout: m_pageId carries the
+    // owning tab's page ID (for both kinds) and m_viewGeneration carries that
+    // tab's fence token, so a tab-local edit fences only that tab. Without a
+    // tab, the viewer-level generation applies with an empty page ID.
+    if (tab != nullptr)
+    {
+        target.m_pageId = tab->pageId;
+        target.m_viewGeneration = tab->targetFenceToken;
+    }
+    else
+    {
+        target.m_viewGeneration = m_viewGeneration;
     }
     if (twoDimensional && !renderedBy3D)
     {
         target.m_kind = GraphicsPresentationTarget::Kind::Image;
-        target.m_pageId = pageIdOf(*slot, key.resourceId);
         target.m_serial = m_imageBackend->targetSerial(target.m_pageId);
     }
     else
@@ -3443,15 +3449,14 @@ bool GraphicsViewer::observePresentation(const GraphicsSourceRevision revision,
     if (!observer) return false;
     const SourceSlot* slot = slotFor(revision.source);
     bool tabStale = false;
-    if (target.m_hasTab && slot != nullptr)
+    if (!target.m_pageId.isEmpty())
     {
-        const PageEntry* entry = findTabEntry(*slot, target.m_tabId);
-        tabStale = entry == nullptr || entry->tabGeneration != target.m_tabGeneration
-            || entry->hostBindingGeneration != target.m_hostBindingGeneration;
+        const PageEntry* entry = tabEntryFor(target.m_pageId);
+        tabStale = entry == nullptr || entry->targetFenceToken != target.m_viewGeneration;
     }
-    else if (target.m_hasTab)
+    else
     {
-        tabStale = true;
+        tabStale = target.m_viewGeneration != m_viewGeneration;
     }
     if (slot == nullptr || slot->revision != revision.revision || tabStale)
     {
@@ -3701,8 +3706,9 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
             || std::any_of(root.ranges().begin(), root.ranges().end(), matches)
             || std::any_of(root.pointClouds().begin(), root.pointClouds().end(), matches)
             || std::any_of(root.surfaces().begin(), root.surfaces().end(), matches);
-        // A warmed same-shape commit keeps the same tab and strip metadata.
-        if (present) activateSlotResource(slot, previousResourceId, !tabsChanged);
+        // A warmed same-shape commit keeps the same tab and strip metadata:
+        // only a topology-changing commit re-syncs the attached-tab strip.
+        if (present) activateSlotResource(slot, previousResourceId, tabsChanged);
         else (void)activateFirstResource(slot);
     }
     const bool primary = wasActive || becameActive;
@@ -4351,10 +4357,7 @@ GraphicsViewer::liveBarrierTargets(const GraphicsSourceRevision& committed,
             target.m_kind = GraphicsPresentationTarget::Kind::Image;
             target.m_pageId = claim.tabId;
             target.m_serial = m_imageBackend->targetSerial(claim.tabId);
-            target.m_tabId = entry->pageId;
-            target.m_tabGeneration = entry->tabGeneration;
-            target.m_hostBindingGeneration = entry->hostBindingGeneration;
-            target.m_hasTab = true;
+            target.m_viewGeneration = entry->targetFenceToken;
             appendTarget(LiveBarrierKey{entry->pageId, entry->tabGeneration,
                                         entry->hostBindingGeneration,
                                         claim.tabId + QStringLiteral("/") + QString::fromStdString(claim.target.resourceId)},
@@ -4744,7 +4747,11 @@ bool GraphicsViewer::setDisplayModeInternal(const GraphicsDisplayMode mode,
 
 void GraphicsViewer::setDisplayMode(const GraphicsDisplayMode mode)
 {
-    if (m_sourceLayoutPreference == GraphicsSourceLayout::Grid)
+    // Validate support first (the same predicate setDisplayModeInternal
+    // uses): an unsupported request must not mutate Grid compatibility,
+    // the effective layout, or the backend's source layout.
+    const bool supported = sceneSupportsDisplayMode(mode);
+    if (supported && m_sourceLayoutPreference == GraphicsSourceLayout::Grid)
     {
         // #854 F2b: explicit mode selection follows the same compatibility
         // rule as resource selection — only the active tab's assigned 2D
@@ -4756,7 +4763,7 @@ void GraphicsViewer::setDisplayMode(const GraphicsDisplayMode mode)
         syncEffectiveLayoutToBackend();
     }
     const QPointer<GraphicsViewer> self(this);
-    const bool accepted = setDisplayModeInternal(mode, true);
+    const bool accepted = supported && setDisplayModeInternal(mode, true);
     if (!self) return;
     logGraphicsDiagnostic("display_mode_result", {{"requested", static_cast<int>(mode)},
         {"current", static_cast<int>(m_displayMode)}, {"accepted", accepted},
@@ -4897,6 +4904,7 @@ void GraphicsViewer::resetScenePayload()
         slot.revision = 0;
     }
     m_sourceState.pageKeys.clear();
+    ++m_viewGeneration;
     m_pendingTabCameraRestore.reset();
     clearActiveViewProjection();
     m_vtkBackend->clearData();
@@ -5305,6 +5313,7 @@ void GraphicsViewer::commitDisplayMode(const GraphicsDisplayMode mode)
 {
     if (m_displayMode != mode)
     {
+        ++m_viewGeneration;
         saveActiveTabCameraState();
         // Only the outgoing tab's generation advances; sibling tabs keep valid targets.
         const QString outgoingTabId = m_activeView.activeTabId;

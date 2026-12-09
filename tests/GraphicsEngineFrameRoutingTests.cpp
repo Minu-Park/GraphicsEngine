@@ -2852,6 +2852,7 @@ private slots:
     void f2bTabStripVisibilityZeroHeightAnd3DActiveTab();
     void f2bGridTwoPassDeduplicationAndDynamicFallback();
     void f2bGridLayoutPreferenceVsEffectivePresentationAndSelection();
+    void f2UnsupportedModeRequestLeavesGridUntouched();
     void f2cPerTabGenerationIsolationAndStaleDerivedBuildRejection();
     void f2cPerJobUnitFreshnessPairedFailurePathsAndRetiredHistoryScope();
     void f2cSeparatedLiveCalculationVsRegistrationGatedMultiTargetBarrier();
@@ -8540,6 +8541,13 @@ void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutW
     QVERIFY(backendSet() == backendsBefore);
     QVERIFY(widgetSet() == widgetsBefore);
 
+    // Regression (#861 Finding 3): a warmed same-shape commit of the active
+    // source performs no attached-tab strip rebuild.
+    const std::uint64_t tabStripSyncsBeforeWarmed = engine.m_tabStripSyncCount;
+    QVERIFY(setFrameForSource(engine, "source-a", "Source A",
+                              f1MultiResourceFrame("image.a", QColor(Qt::blue), "range.a", 200.0F)));
+    QCOMPARE(engine.m_tabStripSyncCount, tabStripSyncsBeforeWarmed);
+
     // Exact zero-copy aliasing for the latest payloads of both sources.
     const std::shared_ptr<const GraphicsFrame> rootA = rootOfSource(engine, "source-a");
     const std::shared_ptr<const GraphicsFrame> rootB = rootOfSource(engine, "source-b");
@@ -8562,6 +8570,19 @@ void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutW
     QVERIFY(saveSourceB.rangeFrame != nullptr);
     QVERIFY(saveSourceB.rangeFrame.get() == &rootB->ranges().front().payload);
     QCOMPARE(saveSourceB.rangeFrame->zValues.data()[0], 119.0F);
+
+    // A topology-changing commit (source B drops its Range tab) re-syncs the
+    // attached-tab strip through the commit path: the counter advances and
+    // the strip now holds A(2) + B(1) tabs.
+    const std::uint64_t tabStripSyncsBeforeTopology = engine.m_tabStripSyncCount;
+    QImage imageOnly(8, 8, QImage::Format_RGB888);
+    imageOnly.fill(QColor(Qt::cyan));
+    QVERIFY(setFrameForSource(engine, "source-b", "Source B",
+                              singleImageFrame("image.b", imageOnly, "Image")));
+    QVERIFY(engine.m_tabStripSyncCount > tabStripSyncsBeforeTopology);
+    auto* tabBar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+    QVERIFY(tabBar != nullptr);
+    QCOMPARE(tabBar->count(), 3);
 }
 
 void GraphicsEngineFrameRoutingTests::f1SingleViewAndHiddenCommitOrderingUnchanged()
@@ -9283,6 +9304,7 @@ void GraphicsEngineFrameRoutingTests::f2bTabStripVisibilityZeroHeightAnd3DActive
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
     QCOMPARE(tabs->count(), 2);
     stripVisible();
+    QTRY_VERIFY(engine.viewState().camera3D.has_value());
     QVERIFY(engine.adjust3DCamera(20.0, 15.0, 1.0));
 
     // Clicking the Image tab in 3D activates it and restores its saved mode;
@@ -9654,6 +9676,63 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
     QTRY_VERIFY(cameraMatches(engine.viewState().camera3D, c2Camera));
+}
+
+void GraphicsEngineFrameRoutingTests::f2UnsupportedModeRequestLeavesGridUntouched()
+{
+    // Regression (#861 Finding 2): an unsupported display-mode request made
+    // while Grid is effective must be rejected before any Grid state is
+    // touched, leaving preference, effective layout and selection intact.
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+
+    const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
+        QImage image(4, 4, QImage::Format_Grayscale8);
+        image.fill(120);
+        builder.addImage("image.1", graphicsImageFromQImage(builder, image).value(), "Image 1", "");
+        builder.addImage("image.2", graphicsImageFromQImage(builder, image).value(), "Image 2", "");
+    });
+    QVERIFY(engine.setFrame(frame).admitted());
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.1")));
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
+
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    QVERIFY(backend != nullptr);
+    const auto assertGridUntouched = [&] {
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+        QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_effectiveSourceLayout, GraphicsSourceLayout::Grid);
+        QCOMPARE(backend->sourceLayout(), GraphicsSourceLayout::Grid);
+        QCOMPARE(activeResourceId(engine), QStringLiteral("image.1"));
+        const auto resource = engine.activeFrameResource();
+        QVERIFY(resource.has_value());
+        QCOMPARE(QString::fromStdString(resource->resourceId), QStringLiteral("image.1"));
+    };
+    assertGridUntouched();
+
+    const auto modeAvailable = [&engine](const GraphicsDisplayMode candidate) {
+        const auto available = engine.viewState().availableModes;
+        return std::find(available.begin(), available.end(), candidate) != available.end();
+    };
+
+    // No point cloud exists in this scene, so PointCloud3D is unsupported.
+    QVERIFY(!modeAvailable(GraphicsDisplayMode::PointCloud3D));
+    engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+    assertGridUntouched();
+
+    // No RangeFrame exists either, so Range2D is likewise unsupported.
+    QVERIFY(!modeAvailable(GraphicsDisplayMode::Range2D));
+    engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+    assertGridUntouched();
+
+    // Surface3D only joins the same rejection contract when unsupported here.
+    if (!modeAvailable(GraphicsDisplayMode::Surface3D))
+    {
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        assertGridUntouched();
+    }
 }
 
 namespace

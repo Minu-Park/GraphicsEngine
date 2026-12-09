@@ -132,11 +132,7 @@ private:
     Kind m_kind = Kind::Image;
     QString m_pageId;
     std::uint64_t m_serial = 0;
-    /** Exact logical tab this target belongs to; a mode/reset edit fences only this tab. */
-    QString m_tabId;
-    std::uint64_t m_tabGeneration = 0;
-    std::uint64_t m_hostBindingGeneration = 0;
-    bool m_hasTab = false;
+    std::uint64_t m_viewGeneration = 0;
 };
 
 /**
@@ -568,6 +564,8 @@ private:
         std::uint64_t committedRevision = 0;
         std::uint64_t tabGeneration = 0;
         std::uint64_t hostBindingGeneration = 0;
+        /** Viewer-local monotonic fence mirrored into GraphicsPresentationTarget::m_viewGeneration. */
+        std::uint64_t targetFenceToken = 0;
         GraphicsDisplayMode displayMode = GraphicsDisplayMode::Image2D;
         std::optional<GraphicsDisplayMode> tabModePreference;
         RangeFrameChannel activeChannel = RangeFrameChannel::Range;
@@ -1246,6 +1244,11 @@ private:
     SurfaceAppearance m_surfaceAppearance;
     PointCloudAppearance m_pointCloudAppearance;
 
+    /** Bumped on every renderer switch or reset so an older tab-less target is stale. */
+    std::uint64_t m_viewGeneration = 0;
+    /** Monotonic source of per-tab presentation-target fence tokens (PageEntry::targetFenceToken). */
+    std::uint64_t m_targetFenceSerial = 0;
+
     /** Saved 3D camera of the just-loaded tab, restored after its payload is applied. */
     std::optional<GraphicsCameraState> m_pendingTabCameraRestore;
     /** Stored host layout preference; only explicit user/API layout choice writes it (#854 F2b). */
@@ -1262,6 +1265,8 @@ private:
     bool m_gridClaimsChanged = false;
     std::vector<GridClaim> m_gridClaimsInStripOrder;
     int m_gridEligibleCount = 0;
+    /** Number of attached-tab strip pushes; warmed same-shape commits must not increase it. */
+    std::uint64_t m_tabStripSyncCount = 0;
     /** True when a tab load set the display mode whose payload has not been applied yet. */
     bool m_tabModePendingPayload = false;
     QString m_saveResultSummary;

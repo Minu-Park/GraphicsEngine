@@ -244,10 +244,13 @@ preference, channel, color view, visual options, appearances and saved 3D camera
 live on the tab entry and are mirrored into the host only for the active tab
 (`syncActiveTabState`, `loadTabState`, `switchActiveTab`), so editing one tab
 never overwrites a sibling. Per-tab fencing replaces the former viewer-wide view
-generation: a mode, channel, color, unit or reset edit increments only the edited
-tab's `tabGeneration`, and `presentationTarget`/`observePresentation` carry the
-exact `(tabId, tabGeneration, hostBindingGeneration)` of the owning tab, so a
-sibling's targets and observers stay valid. Derived 3D builds carry the same
+generation for tabbed targets: a mode, channel, color, unit or reset edit
+increments only the edited tab's `tabGeneration` and refreshes its target fence
+token, and `presentationTarget`/`observePresentation` carry that token in the
+public target's `m_viewGeneration` next to the owning tab's page ID, so a
+sibling's targets and observers stay valid. Tab-less targets keep the
+viewer-wide generation; `GraphicsPresentationTarget` keeps its exact pre-F2
+four-field layout, with no per-tab field added to the public value. Derived 3D builds carry the same
 owning-tab fence plus `(sourceBinding, sourceRevision)` and are discarded without
 mutating the current tab when their tab switches mode or away. Tab retirement
 reuses the two-phase page retirement (`retireClosedIndependentTab`,
