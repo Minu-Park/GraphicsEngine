@@ -644,10 +644,15 @@ private:
         QVector<TransferredLiveBinding> liveBindings;
 
         DetachedDataTab() = default;
+        ~DetachedDataTab();
         DetachedDataTab(const DetachedDataTab&) = delete;
         DetachedDataTab& operator=(const DetachedDataTab&) = delete;
-        DetachedDataTab(DetachedDataTab&&) noexcept = default;
-        DetachedDataTab& operator=(DetachedDataTab&&) noexcept = default;
+        DetachedDataTab(DetachedDataTab&& other) noexcept;
+        DetachedDataTab& operator=(DetachedDataTab&& other) noexcept;
+
+    private:
+        /** Clears an orphaned owner binding when this held tab was never attached. */
+        void releaseAbandonedTab() noexcept;
     };
     using SchedulerItem = graphics::presentation::PresentationItem;
     [[nodiscard]] SourceSlot* slotFor(const GraphicsSourceBinding& binding) noexcept;
@@ -1156,6 +1161,8 @@ private:
     /** @brief Publishes an immutable result and optionally queues existing presentation. */
     AnalysisResultPtr queueAnalysisResult(AnalysisResult result, bool present = true);
     void queueAnalysisPresentation(AnalysisResultPtr result);
+    /** @brief Drains queued presentations for one tab so transfer/withdrawal can reroute them. */
+    QVector<QUuid> drainPendingAnalysisPresentationsForSource(const QString& tabId);
     /** @brief Calculates through the same snapshot/normalization/error path as GUI requests. */
     [[nodiscard]] AnalysisResult calculateAnalysisRequest(AnalysisRequest request);
     /** @brief Shares normalization, numeric calculation and terminal errors for captured sources. */

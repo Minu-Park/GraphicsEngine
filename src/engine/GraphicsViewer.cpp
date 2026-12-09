@@ -727,6 +727,7 @@ GraphicsViewer::~GraphicsViewer()
     {
         if (GraphicsViewer* const owner = m_authoritativeOwner.data())
         {
+            owner->settleLiveBarrierTargetsForHost(this, true);
             owner->unregisterDetachedHost(this);
         }
         m_authoritativeOwner = nullptr;
@@ -3274,28 +3275,40 @@ void GraphicsViewer::forwardCommittedRevisionToDetachedHosts(const GraphicsSourc
     }
     const std::shared_ptr<const GraphicsFrame> root = slot->root;
     const std::uint64_t revision = slot->revision;
-    // Snapshot (tabId, host) pairs first: forwarding retires withdrawn tabs, which
-    // erases entries from these tracking maps.
-    QVector<std::pair<QString, QPointer<GraphicsViewer>>> targets;
+    // Snapshot unique destination hosts first: forwarding retires withdrawn tabs,
+    // which erases entries from these tracking maps, and one Detached GV hosting
+    // several tabs of this binding must receive each revision exactly once.
+    QVector<QPointer<GraphicsViewer>> targets;
+    QSet<GraphicsViewer*> seen;
     for (const auto& [tabId, host] : m_detachedTabHosts.asKeyValueRange())
     {
-        if (m_detachedTabBindings.value(tabId) == binding && host != nullptr)
+        if (m_detachedTabBindings.value(tabId) == binding && host != nullptr
+            && !seen.contains(host.data()))
         {
-            targets.push_back({tabId, host});
+            seen.insert(host.data());
+            targets.push_back(host);
         }
     }
-    for (const auto& [tabId, host] : targets)
+    const QPointer<GraphicsViewer> self(this);
+    for (const QPointer<GraphicsViewer>& host : targets)
     {
-        Q_UNUSED(tabId);
+        if (!self)
+        {
+            return;
+        }
         if (!host)
         {
             continue;
         }
         const QPointer<GraphicsViewer> guard(host.data());
         guard->applyAuthoritativeRevisionToDetachedHost(binding, root, revision);
-        if (!guard)
+        if (!self)
         {
             return;
+        }
+        if (!guard)
+        {
+            continue;
         }
     }
 }
@@ -3311,6 +3324,9 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
     }
     const QPointer<GraphicsViewer> self(this);
     // A withdrawn or kind-changed anchor retires its mirrored tab on this host.
+    // Collect those tab IDs first: retiring a tab mutates `slot->pages`, so
+    // retiring during this iteration would invalidate the range and entry.
+    QVector<QString> withdrawnTabIds;
     for (const PageEntry& entry : std::as_const(slot->pages))
     {
         const std::string& id = entry.resourceId;
@@ -3336,17 +3352,21 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
         }
         if (!present)
         {
-            (void)retireMirroredTabForWithdrawal(entry.pageId);
-            if (!self)
-            {
-                return;
-            }
-            slot = slotFor(binding);
-            if (slot == nullptr)
-            {
-                return;
-            }
+            withdrawnTabIds.push_back(entry.pageId);
         }
+    }
+    for (const QString& withdrawnTabId : withdrawnTabIds)
+    {
+        (void)retireMirroredTabForWithdrawal(withdrawnTabId);
+        if (!self)
+        {
+            return;
+        }
+    }
+    slot = slotFor(binding);
+    if (slot == nullptr || !self)
+    {
+        return;
     }
     slot->root = root;
     slot->revision = revision;
@@ -3483,7 +3503,14 @@ bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
     // Historical records fall back to the Authoritative Source Owner (queued, so a
     // withdrawal raised inside its commit never reenters presentation mid-transaction).
     restoreLivePlotResultIds(tabId);
-    const QVector<QUuid> projected = m_analysisPanelManager->closeResultsForSource(tabId);
+    QVector<QUuid> projected = m_analysisPanelManager->closeResultsForSource(tabId);
+    for (const QUuid& resultId : drainPendingAnalysisPresentationsForSource(tabId))
+    {
+        if (!projected.contains(resultId))
+        {
+            projected.push_back(resultId);
+        }
+    }
     if (owner != nullptr)
     {
         for (const QUuid& resultId : projected)
@@ -3558,7 +3585,14 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
     // Close this tab's views here, then immediately project its immutable historical
     // records onto the Originating GV so no result becomes a hidden orphan.
     restoreLivePlotResultIds(tabId);
-    const QVector<QUuid> projected = m_analysisPanelManager->closeResultsForSource(tabId);
+    QVector<QUuid> projected = m_analysisPanelManager->closeResultsForSource(tabId);
+    for (const QUuid& resultId : drainPendingAnalysisPresentationsForSource(tabId))
+    {
+        if (!projected.contains(resultId))
+        {
+            projected.push_back(resultId);
+        }
+    }
     {
         QVector<AnalysisResultPtr> records;
         const QVector<AnalysisResultPtr> stored = owner->analysisStore().results();
@@ -3640,9 +3674,9 @@ GraphicsViewer::SourceSlot* GraphicsViewer::ensureMirroredSlot(const GraphicsSou
         {
             slot.title = ownerSlot->title;
             slot.cohortRepresentatives = ownerSlot->cohortRepresentatives;
-            slot.producerSlot = ownerSlot->producerSlot;
         }
     }
+    slot.producerSlot = resolveProducerSlot(descriptor.id);
     return &slot;
 }
 
@@ -3712,6 +3746,58 @@ void GraphicsViewer::installTransferredLiveBindings(
             {
                 return;
             }
+        }
+    }
+}
+
+GraphicsViewer::DetachedDataTab::~DetachedDataTab()
+{
+    releaseAbandonedTab();
+}
+
+GraphicsViewer::DetachedDataTab::DetachedDataTab(DetachedDataTab&& other) noexcept
+    : authoritativeOwner(other.authoritativeOwner),
+      sourceBinding(std::move(other.sourceBinding)),
+      sourceDescriptor(std::move(other.sourceDescriptor)),
+      root(std::move(other.root)),
+      sourceRevision(other.sourceRevision),
+      tabEntry(std::move(other.tabEntry)),
+      imagePage(std::move(other.imagePage)),
+      openAnalysisResultIds(std::move(other.openAnalysisResultIds)),
+      liveBindings(std::move(other.liveBindings))
+{
+    other.authoritativeOwner = nullptr;
+    other.tabEntry.pageId.clear();
+}
+
+GraphicsViewer::DetachedDataTab& GraphicsViewer::DetachedDataTab::operator=(DetachedDataTab&& other) noexcept
+{
+    if (this != &other)
+    {
+        releaseAbandonedTab();
+        authoritativeOwner = other.authoritativeOwner;
+        sourceBinding = std::move(other.sourceBinding);
+        sourceDescriptor = std::move(other.sourceDescriptor);
+        root = std::move(other.root);
+        sourceRevision = other.sourceRevision;
+        tabEntry = std::move(other.tabEntry);
+        imagePage = std::move(other.imagePage);
+        openAnalysisResultIds = std::move(other.openAnalysisResultIds);
+        liveBindings = std::move(other.liveBindings);
+        other.authoritativeOwner = nullptr;
+        other.tabEntry.pageId.clear();
+    }
+    return *this;
+}
+
+void GraphicsViewer::DetachedDataTab::releaseAbandonedTab() noexcept
+{
+    if (authoritativeOwner != nullptr && !tabEntry.pageId.isEmpty())
+    {
+        if (GraphicsViewer* const owner = authoritativeOwner.data(); owner != nullptr
+            && owner->m_detachedTabHosts.value(tabEntry.pageId) == nullptr)
+        {
+            owner->m_detachedTabBindings.remove(tabEntry.pageId);
         }
     }
 }
@@ -3807,6 +3893,13 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const
     // Detach open analysis views without modifying the authoritative result store.
     restoreLivePlotResultIds(tabId);
     detached.openAnalysisResultIds = m_analysisPanelManager->closeResultsForSource(tabId);
+    for (const QUuid& resultId : drainPendingAnalysisPresentationsForSource(tabId))
+    {
+        if (!detached.openAnalysisResultIds.contains(resultId))
+        {
+            detached.openAnalysisResultIds.push_back(resultId);
+        }
+    }
     if (!self)
     {
         return std::nullopt;
@@ -3980,6 +4073,8 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     recomputeGridClaims();
     if (detached.imagePage.has_value())
     {
+        detached.imagePage->sourceSlotIndex = slot->producerSlot;
+        reserveContributionBuffers();
         (void)m_imageBackend->attachSourcePage(std::move(*detached.imagePage));
         if (!self)
         {
@@ -4039,6 +4134,8 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     }
     recomputeGridClaims();
     syncAttachedTabStrip();
+    detached.authoritativeOwner = nullptr;
+    detached.tabEntry.pageId.clear();
     return true;
 }
 
@@ -4070,17 +4167,6 @@ bool GraphicsViewer::removeAnalysisResultFromAuthoritativeStore(const QUuid& res
         }
     }
     (void)closeAnalysisResultViews(resultId);
-    if (!isDetachedHost())
-    {
-        // Close the same record's views on a Detached GV displaying it, if any.
-        for (const QPointer<GraphicsViewer>& host : std::as_const(m_detachedHosts))
-        {
-            if (host != nullptr)
-            {
-                (void)host->closeAnalysisResultViews(resultId);
-            }
-        }
-    }
     return store.remove(resultId);
 }
 
@@ -8811,7 +8897,19 @@ bool GraphicsViewer::closeAnalysisResultViews(const QUuid& resultId)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     const bool pending = m_pendingAnalysisPresentations.remove(resultId);
-    return m_analysisPanelManager->closeResultViews(resultId) || pending;
+    bool closed = m_analysisPanelManager->closeResultViews(resultId) || pending;
+    if (!isDetachedHost())
+    {
+        const QVector<QPointer<GraphicsViewer>> hosts = m_detachedHosts;
+        for (const QPointer<GraphicsViewer>& host : hosts)
+        {
+            if (host != nullptr)
+            {
+                closed = host->closeAnalysisResultViews(resultId) || closed;
+            }
+        }
+    }
+    return closed;
 }
 
 bool GraphicsViewer::removeAnalysisResult(const QUuid& resultId)
@@ -8846,6 +8944,40 @@ AnalysisResultPtr GraphicsViewer::queueAnalysisResult(AnalysisResult result, boo
     }
     if (present) queueAnalysisPresentation(published);
     return published;
+}
+
+QVector<QUuid> GraphicsViewer::drainPendingAnalysisPresentationsForSource(const QString& tabId)
+{
+    QVector<QUuid> drained;
+    if (tabId.isEmpty() || m_pendingAnalysisPresentations.isEmpty())
+    {
+        return drained;
+    }
+    QHash<QUuid, AnalysisResultPtr> stored;
+    for (const AnalysisResultPtr& candidate : analysisStore().results())
+    {
+        if (candidate != nullptr)
+        {
+            stored.insert(candidate->resultId, candidate);
+        }
+    }
+    for (auto it = m_pendingAnalysisPresentations.begin(); it != m_pendingAnalysisPresentations.end();)
+    {
+        const auto found = stored.constFind(it.key());
+        const bool matches = found != stored.cend()
+            && (AnalysisSourceResolver::canonicalSourceId(found.value()->source.sourceId) == tabId
+                || AnalysisSourceResolver::canonicalSourceId(found.value()->region.sourceId) == tabId);
+        if (matches)
+        {
+            drained.push_back(it.key());
+            it = m_pendingAnalysisPresentations.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    return drained;
 }
 
 void GraphicsViewer::queueAnalysisPresentation(AnalysisResultPtr published)
