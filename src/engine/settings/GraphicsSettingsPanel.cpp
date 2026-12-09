@@ -32,6 +32,8 @@
 namespace
 {
 constexpr int kGraphicsSettingsPanelMinimumWidth = 288;
+/** Largest accepted requested frame capacity; tooltip and validation derive from it. */
+constexpr std::uint32_t kMaximumFrameCapacity = (std::numeric_limits<std::uint32_t>::max)();
 constexpr std::uint64_t kMiB = 1ull << 20;
 constexpr std::uint64_t kGiB = 1ull << 30;
 /** Pending-byte cap range in MiB, from GraphicsPresentationConfig. */
@@ -715,10 +717,15 @@ void GraphicsSettingsPanel::refreshFrameResourceReadback()
         label->setToolTip(toolTip);
     };
 
-    const QString scopeTip = tr("Which binding the readback belongs to.");
+    // The single-line value can clip a long scope label in a narrow panel, so
+    // the tooltip always carries the full readback text.
+    const QString scopeTip = snapshot.scopeLabel.empty()
+        ? missingTip
+        : tr("%1\n%2").arg(tr("Which binding the readback belongs to."),
+                            QString::fromStdString(snapshot.scopeLabel));
     m_frameResourceScope->setText(snapshot.scopeLabel.empty() ? missing
                                                               : QString::fromStdString(snapshot.scopeLabel));
-    m_frameResourceScope->setToolTip(snapshot.scopeLabel.empty() ? missingTip : scopeTip);
+    m_frameResourceScope->setToolTip(scopeTip);
     m_frameResourceScopeLabel->setToolTip(m_frameResourceScope->toolTip());
     setCount(m_effectiveFrameCapacityLabel, m_effectiveFrameCapacity, snapshot.effectiveFrameCapacity,
              tr("Buffers this class may actually hold after the global budget is applied."));
@@ -756,7 +763,8 @@ QWidget* GraphicsSettingsPanel::createFrameResourcesSection(QWidget* parent)
     };
 
     const QString capacityTip = tr("Requested number of frame buffers for this class. "
-                                   "Whole number from 1 to 4,295,000,000; applies on Apply.");
+                                   "Whole number from 1 to %1; applies on Apply.")
+                                    .arg(QStringLiteral("%L1").arg(static_cast<qulonglong>(kMaximumFrameCapacity)));
     auto* capacityRow = new QWidget(section);
     auto* capacityLayout = new QHBoxLayout(capacityRow);
     capacityLayout->setContentsMargins(0, 0, 0, 0);
@@ -777,7 +785,8 @@ QWidget* GraphicsSettingsPanel::createFrameResourcesSection(QWidget* parent)
     form->addWidget(fieldLabel(tr("Frame capacity"), capacityTip), row, 0);
     form->addWidget(capacityRow, row++, 1);
 
-    m_frameResourceValidation = new QLabel(tr("Enter a whole number from 1 to 4294967295."), section);
+    m_frameResourceValidation = new QLabel(
+        tr("Enter a whole number from 1 to %1.").arg(kMaximumFrameCapacity), section);
     m_frameResourceValidation->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceValidation"));
     m_frameResourceValidation->setProperty("textRole", "error");
     m_frameResourceValidation->setWordWrap(true);
@@ -1424,7 +1433,7 @@ void GraphicsSettingsPanel::applySettings(const bool applyFrameResources)
         bool converted = false;
         const auto capacity = text.toULongLong(&converted, 10);
         const bool valid = decimal && converted && capacity > 0U
-            && capacity <= (std::numeric_limits<std::uint32_t>::max)();
+            && capacity <= kMaximumFrameCapacity;
         m_frameResourceValidation->setVisible(!valid);
         if (!valid || capacity == m_frameResourceRequest.requestedFrameCapacity
             || m_frameResourceRequest.requestRevision == (std::numeric_limits<std::uint64_t>::max)())

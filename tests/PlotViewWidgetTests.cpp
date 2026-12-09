@@ -260,6 +260,90 @@ private slots:
         QCOMPARE(controls.at(3)->value(), 44);
     }
 
+    void lineProfileGroupHidesWhenLegendWraps()
+    {
+        PlotViewWidget widget;
+        widget.setLiveControlVisible(true);
+        widget.show();
+        const auto makeData = [](const QStringList& names) {
+            AnalysisDataset data;
+            data.mode = AnalysisMode::LineProfile;
+            data.region.line = QLine(1, 2, 3, 4);
+            for (const QString& name : names) {
+                AnalysisSeries series;
+                series.name = name;
+                series.x = {0, 1};
+                series.y = {1, 2};
+                data.series.append(series);
+            }
+            return data;
+        };
+        const auto legendWrapped = [&widget]() {
+            const auto layout = widget.layoutMetrics();
+            return !layout.legendRowForItem.isEmpty() && layout.legendRowForItem.last() > 0;
+        };
+        const auto groupWidget = [&widget]() {
+            return widget.findChild<QWidget*>("PlotLineProfileCoordinateGroup");
+        };
+        const auto renderImage = [&widget]() {
+            QImage image(widget.size(), QImage::Format_ARGB32);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            widget.render(&painter);
+            return image;
+        };
+        const auto firstToolLeft = [&widget]() {
+            const auto layout = widget.layoutMetrics();
+            int left = widget.width();
+            for (const QRectF& rect : {layout.zoomInRect, layout.zoomOutRect, layout.fitRect,
+                                       layout.inspectModeRect, layout.intervalCompareModeRect,
+                                       layout.clearComparisonRect})
+                left = std::min(left, qRound(rect.center().x()) - 10);
+            return left;
+        };
+
+        // Multi-channel legends wrap at 420/640: group (and separator 1) hide,
+        // separator 2 stays with the tools, legend rows keep their band.
+        for (const QStringList& names : {QStringList{"Red channel level", "Green channel level", "Blue channel level"},
+                                         QStringList{"Red channel level", "Green channel level", "Blue channel level",
+                                                     "Alpha channel level"}}) {
+            widget.setAnalysisDataset(makeData(names));
+            for (int width : {420, 640}) {
+                widget.resize(width, 320);
+                QApplication::processEvents();
+                QVERIFY2(legendWrapped(), qPrintable(QString("legend did not wrap at width %1").arg(width)));
+                QVERIFY2(groupWidget()->isHidden(),
+                         qPrintable(QString("group shown while legend wraps at width %1").arg(width)));
+                const auto layout = widget.layoutMetrics();
+                const int separator2X = firstToolLeft() - 9;
+                const QImage image = renderImage();
+                const int centerY = static_cast<int>(layout.analysisBandHeight) / 2;
+                QVERIFY2(image.pixelColor(separator2X, centerY) != image.pixelColor(separator2X - 4, centerY),
+                         "pre-tool separator missing while legend wraps");
+            }
+        }
+
+        // A short first legend item with a very long second item wraps at
+        // widths where the old row-0 fit check showed the group mid-band.
+        widget.setAnalysisDataset(makeData(
+            {QStringLiteral("R"), QStringLiteral("Blue channel level with a very long descriptive name that keeps going and going")}));
+        widget.resize(775, 320);
+        QApplication::processEvents();
+        QVERIFY2(legendWrapped(), "legend did not wrap at width 775");
+        QVERIFY2(groupWidget()->isHidden(), "group shown while the legend wraps at width 775");
+
+        // Wide single-row legend: group shows on row 0, clear of tools/Live.
+        widget.setAnalysisDataset(makeData({QStringLiteral("R"), QStringLiteral("G"), QStringLiteral("B")}));
+        widget.resize(1400, 320);
+        QApplication::processEvents();
+        QVERIFY(!legendWrapped());
+        QVERIFY(!groupWidget()->isHidden());
+        const auto layout = widget.layoutMetrics();
+        const QRect groupRect = groupWidget()->geometry();
+        QVERIFY(std::abs(groupRect.center().y() - layout.legendRect.center().y()) <= 2);
+        QVERIFY(groupRect.right() + 1 + 9 <= firstToolLeft() - 9);
+    }
+
     void narrowPlotSeparatesLegendFromActions()
     {
         PlotViewWidget widget;

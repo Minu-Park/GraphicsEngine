@@ -2688,6 +2688,12 @@ int PlotViewWidget::lineProfileFirstToolLeft(const LayoutMetrics& layout) const
 bool PlotViewWidget::lineProfileGroupFits() const
 {
     const LayoutMetrics layout = layoutMetrics();
+    // A wrapped (multi-row) legend grows the band; the group would sit across
+    // rows rather than on row 0, so it hides instead (all-or-nothing).
+    if (!layout.legendRowForItem.isEmpty() && layout.legendRowForItem.last() > 0)
+    {
+        return false;
+    }
     // The separator segment (legend -> separator -> P1, same gaps as Live ->
     // separator -> legend) is part of the group's natural width.
     const int groupX = static_cast<int>(std::ceil(lineProfileLegendRight(layout)

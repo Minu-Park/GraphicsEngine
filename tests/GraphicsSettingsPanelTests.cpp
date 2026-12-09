@@ -217,6 +217,51 @@ private slots:
         QVERIFY(!notApplicable->isHidden() && unavailable->isHidden() && effective->isHidden());
     }
 
+    void frameResourceScopeTooltipAndCapacityBounds()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        panel.resize(288, 640);
+        panel.show();
+        QApplication::processEvents();
+        auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
+        auto* validation = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceValidation");
+        auto* scope = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceScope");
+        QVERIFY(requested && validation && scope);
+
+        // Tooltip and validation derive from the same maximum constant.
+        const auto maximum = (std::numeric_limits<std::uint32_t>::max)();
+        const QString groupedMaximum = QStringLiteral("%L1").arg(static_cast<qulonglong>(maximum));
+        QVERIFY2(requested->toolTip().contains(groupedMaximum), qPrintable(requested->toolTip()));
+        QCOMPARE(validation->text(),
+                 QStringLiteral("Enter a whole number from 1 to %1.").arg(maximum));
+
+        // A long partial-application scope stays single-line at 288px; the full
+        // text is carried verbatim by value and label tooltips.
+        const QString longScope = QStringLiteral(
+            "2 backing classes (alignment 8388608): applied 4096 of 5000 requested (metadata limit)");
+        panel.setFrameResourceBinding(true, 1U, std::nullopt);
+        GraphicsFrameResourceSnapshot snapshot;
+        snapshot.bindingGeneration = 1U;
+        snapshot.observationRevision = 1U;
+        snapshot.scopeLabel = longScope.toStdString();
+        snapshot.effectiveFrameCapacity = 4100U;
+        QVERIFY(panel.setFrameResourceSnapshot(snapshot));
+        QApplication::processEvents();
+        QCOMPARE(scope->text(), longScope);
+        QVERIFY(!scope->wordWrap());
+        QVERIFY(scope->height() <= scope->fontMetrics().height() + 4);
+        QVERIFY2(scope->toolTip().contains(longScope), qPrintable(scope->toolTip()));
+        QVERIFY(scope->toolTip().startsWith(QStringLiteral("Which binding the readback belongs to.")));
+        QLabel* scopeFieldLabel = nullptr;
+        for (QLabel* label : panel.findChildren<QLabel*>())
+        {
+            if (label->text() == QStringLiteral("Scope"))
+                scopeFieldLabel = label;
+        }
+        QVERIFY(scopeFieldLabel != nullptr);
+        QVERIFY2(scopeFieldLabel->toolTip().contains(longScope), qPrintable(scopeFieldLabel->toolTip()));
+    }
+
     void settingsEditorsExposeSupportedContractBounds()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});
