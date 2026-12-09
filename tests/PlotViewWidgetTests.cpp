@@ -52,26 +52,40 @@ private slots:
         QCOMPARE(binForm->property("layoutRole").toString(), QStringLiteral("compact-form"));
     }
 
-    void lineProfileEditorsStayBelowPlotAndWithinNarrowPane()
+    void lineProfileEditorsLiveInToolbarBand()
     {
         PlotViewWidget widget;
         AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.region.line = QLine(123456, 234567, 345678, 456789);
         widget.setAnalysisDataset(data);
+        widget.setLiveControlVisible(true);
         widget.show();
         for (int width : {420, 1000}) {
             widget.resize(width, 320);
             QApplication::processEvents();
             const auto controls = widget.findChildren<QSpinBox*>("PlotLineProfileCoordinateSpinBox");
             QCOMPARE(controls.size(), 4);
+            const auto layout = widget.layoutMetrics();
+            const QSize editorSize = controls.first()->sizeHint();
             for (auto* control : controls) {
-                QVERIFY(widget.rect().contains(control->geometry()));
-                QVERIFY(control->y() > widget.plotRect().bottom());
+                // Single band row above the canvas; editors keep their size
+                // even when the group clips at narrow widths.
+                QVERIFY(control->y() + control->height() <= layout.plotRect.top());
+                QCOMPARE(control->width(), editorSize.width());
+                QCOMPARE(control->height(), editorSize.height());
             }
             for (int i = 0; i < controls.size(); ++i)
                 for (int j = i + 1; j < controls.size(); ++j)
                     QVERIFY(!controls[i]->geometry().intersects(controls[j]->geometry()));
+            if (width == 1000) {
+                for (auto* control : controls)
+                    QVERIFY(widget.rect().contains(control->geometry()));
+                QVERIFY(!controls.last()->geometry().intersects(layout.actionGroupRect.toAlignedRect()));
+            }
+            // The Live toggle and tool actions stay fully inside the widget.
+            QVERIFY(widget.rect().contains(layout.liveToggleRect.toAlignedRect()));
+            QVERIFY(widget.rect().contains(layout.actionGroupRect.toAlignedRect()));
         }
     }
 

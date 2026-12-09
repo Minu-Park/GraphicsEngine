@@ -1033,12 +1033,9 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     }
     const qreal top = std::ceil(metrics.height()) + 4.0
         + (hasBand ? bandHeight : 0.0);
-    const QSize editorSize = lineProfileEditorSize();
-    const int rowWidth = 2 * 24 + 4 * editorSize.width() + 2 * 4 + 10;
-    const int rows = rowWidth > width() - left - right ? 2 : 1;
-    const qreal controlRowHeight = hasLineProfileControls()
-        ? rows * (editorSize.height() + 4) : 0.0;
-    const qreal bottom = bottomAxisHeight + controlRowHeight + 8.0;
+    // Line Profile coordinate editors live in the toolbar band (see
+    // updateLineProfileControlGeometry), so the canvas keeps the bottom row.
+    const qreal bottom = bottomAxisHeight + 8.0;
 
     layout.plotRect = QRectF(left,
                              top,
@@ -2675,30 +2672,52 @@ void PlotViewWidget::updateLineProfileControlGeometry()
     const int gap = 4;
     const int groupGap = 10;
     const int labelWidth = 24;
-    const int controlY = static_cast<int>(std::round(layout.plotRect.bottom() +
-                                                      QFontMetricsF(font()).height() + 10.0));
-    const int left = static_cast<int>(std::ceil(layout.plotRect.left()));
-    const int availableWidth = std::max(1, static_cast<int>(std::floor(layout.plotRect.width())));
-    const int groupWidth = labelWidth + 2 * controlWidth + gap;
-    const bool stacked = 2 * groupWidth + groupGap > availableWidth;
-    const int totalWidth = stacked ? groupWidth : 2 * groupWidth + groupGap;
-    // Stacked endpoints can use the pane below the Y-axis gutter as well.
-    const int controlsLeft = stacked ? 8 : left;
-    const int controlsWidth = stacked ? width() - 16 : availableWidth;
-    const int startX = controlsLeft + std::max(0, (controlsWidth - totalWidth) / 2);
-    int x = startX;
+    // The coordinate group joins the single toolbar band row after the legend
+    // text. Live/channel and the tool actions keep their full geometry; when
+    // space is short the group simply extends past them (editors keep their
+    // size and semantics) and is clipped by the widget edge and the actions
+    // raised above it below.
+    const int controlY = layout.analysisBandHeight > 0.0
+        ? static_cast<int>(std::round((layout.analysisBandHeight - controlHeight) / 2.0))
+        : static_cast<int>(std::round(layout.inspectModeRect.center().y() - controlHeight / 2.0));
+    const QFontMetricsF legendMetrics(font());
+    qreal legendRight = layout.legendRect.left();
+    int legendIndex = 0;
+    for (const AnalysisSeries* series : activeSeries())
+    {
+        const int row = legendIndex < layout.legendRowForItem.size() ? layout.legendRowForItem.at(legendIndex) : 0;
+        ++legendIndex;
+        if (row == 0)
+        {
+            legendRight += kLegendTextOffset + legendMetrics.horizontalAdvance(series->name) + kLegendItemGap;
+        }
+    }
+    if (legendIndex > 0)
+    {
+        legendRight -= kLegendItemGap;
+    }
+    int x = static_cast<int>(std::ceil(legendRight + 12.0));
     m_lineStartLabel->setGeometry(x, controlY, labelWidth, controlHeight);
     x += labelWidth;
     m_lineX1->setGeometry(x, controlY, controlWidth, controlHeight);
     x += controlWidth + gap;
     m_lineY1->setGeometry(x, controlY, controlWidth, controlHeight);
-    x = stacked ? startX : x + controlWidth + groupGap;
-    const int endY = controlY + (stacked ? controlHeight + gap : 0);
-    m_lineEndLabel->setGeometry(x, endY, labelWidth, controlHeight);
+    x += controlWidth + groupGap;
+    m_lineEndLabel->setGeometry(x, controlY, labelWidth, controlHeight);
     x += labelWidth;
-    m_lineX2->setGeometry(x, endY, controlWidth, controlHeight);
+    m_lineX2->setGeometry(x, controlY, controlWidth, controlHeight);
     x += controlWidth + gap;
-    m_lineY2->setGeometry(x, endY, controlWidth, controlHeight);
+    m_lineY2->setGeometry(x, controlY, controlWidth, controlHeight);
+    // Keep Live and the tool actions fully visible above the clipped group.
+    m_liveToggle->raise();
+    m_zoomInButton->raise();
+    m_zoomOutButton->raise();
+    m_fitButton->raise();
+    m_inspectModeButton->raise();
+    m_intervalCompareModeButton->raise();
+    m_clearComparisonButton->raise();
+    m_projectionAxisXButton->raise();
+    m_projectionAxisYButton->raise();
     updateReadoutGeometry();
 }
 
