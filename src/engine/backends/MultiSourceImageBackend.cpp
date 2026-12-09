@@ -200,6 +200,12 @@ void MultiSourceImageBackend::cancelTargetObservations()
         if (entry.backend) entry.backend->cancelTargetObservations();
 }
 
+void MultiSourceImageBackend::cancelTargetObservations(const QString& pageId)
+{
+    if (ImageViewBackend* backend = pageBackend(pageId); backend != nullptr)
+        backend->cancelTargetObservations();
+}
+
 bool MultiSourceImageBackend::presentsPage(const QString& id) const noexcept
 {
     if (m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid)

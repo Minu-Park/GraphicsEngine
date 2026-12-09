@@ -55,9 +55,9 @@ requests (view state, color view, 2D zoom/fit/center, 3D camera commands, view
 reset, ROI commands and saves) materialize on demand what the reveal would render:
 the active 2D page, the deferred 3D payload in a 3D mode and a pending document
 reset. Internal resets (document commit, projection) still wait for the reveal. `hideEvent()` suspends 2D presentation
-and ends a committed Live ticket that still waits for its paint observation, so
-the render-paced scheduler resumes instead of waiting for a paint that cannot
-happen while hidden. A Live ticket that is still being calculated commits when
+and settles a committed Live ticket's pending barrier targets for this host, so
+the render-paced scheduler resumes exactly once instead of waiting for a paint
+that cannot happen while hidden. A Live ticket that is still being calculated commits when
 it completes, even if the viewer was hidden meanwhile; a result made obsolete by
 an ROI, unit or Live edit is discarded instead of being recalculated while hidden.
 `Applied`, `presented`, `primaryFrameCommitted` and `fileFrameDisplayed` report
@@ -183,9 +183,29 @@ The worker owns an immutable incoming root and copied ROI/field/unit requests;
 it never reads widgets or engine state. Range snapshots alias immutable source
 storage for the calculation lifetime rather than copying the sample arrays.
 The standalone mutable-range capture still takes an owned copy. Results use stable binding IDs, current
-source/ROI/registry epochs, and request revisions. ROI, unit or Live-mode edits
-rerun the incoming batch before commit; clear, re-registration, route invalidation
-and explicit GUI replacement discard obsolete work. Closing a result removes
+source/ROI/registry epochs, and request revisions. Live calculation eligibility
+and committed-display pacing are separate sets: every enabled, valid binding on
+a visible host calculates (including inactive Tabs and non-Grid 3D tabs), while
+the post-commit barrier observes only actual render-eligible presentations of
+the committed source. Each job captures its tab's immutable inputs before
+dispatch — its own length unit, ROI request, resource, channel and the freshness
+tokens `(tabId, tabGeneration, hostBindingGeneration, regionEpoch,
+requestGeneration, measurementGeneration, sourceBinding, sourceRevision)` — and
+validates them again at calculation completion and at commit publication
+(`liveJobCurrent`). A stale job is discarded cleanly: it never publishes, never
+clears a newer request's `refreshPending`, never disables its binding and never
+cancels the still-valid source commit or a sibling job; the source still commits
+once, all still-valid datasets are applied before the single `Applied` event,
+and a stale binding's retained pending refresh is recalculated by the existing
+flush on the committed root (or on reveal while hidden). A genuine missing
+dataset for a still-current enabled binding clears only its matching
+`refreshPending`, sets `live = false` while retaining its previous dataset, and
+publishes the remaining valid jobs under the same single `Applied`; a rejected
+`commitItem` publishes no paired datasets, applies the same baseline transitions
+only to still-current bindings, delivers exactly one `Cancelled`, settles the
+ticket once and starts no paint barrier. Clear, re-registration, route
+invalidation and explicit GUI replacement still discard obsolete work through
+the authoritative fences. Closing a result removes
 its binding, and failed calculations disable that Live output while preserving
 its last data. No per-frame history is appended.
 
@@ -203,6 +223,43 @@ only: a registered source that holds exactly one image shows the source title, o
 the resource display name, prefixed by the source title when several sources are registered.
 Page entries are slot-indexed state reused by every warmed revision; strings are built
 only when a page appears, disappears, is renamed or the topology changes.
+
+Logical data-tab unit: each `PageEntry` is one independent tab anchored by
+`(GraphicsSourceBinding, anchor kind, resourceId)` with a never-reused page ID as
+its tab ID. Materialization is total and sticky in three steps: live 3D tabs and
+retained closed-independent roles are kept first, valid non-anchor cohort
+representatives are retained or explicitly revoked when their group loses its
+last Image/Range member or the resource changes kind or group, and every remaining
+surviving PointCloud/Surface is classified as a sole-of-kind non-anchor cohort
+representative or materialized as a new independent tab. Mode switches never
+create or remove tabs. The unified attached-tab strip counts only tabs attached
+to this host: zero or one attached tab hides the strip with zero reserved height,
+and two or more show it in Tabs mode even while the active tab is in a 3D mode.
+Grid participation is a deterministic two-pass claim over attached tabs
+(`recomputeGridClaims`): Image/Range-anchored tabs claim their own anchor first,
+then 3D-anchored tabs in stable strip order claim at most one unclaimed cohort
+2D target (Image2D before Range2D); genuinely 3D-only tabs never participate, and
+`sourceLayoutAvailable` requires at least two claimed cells. Tab-local mode,
+preference, channel, color view, visual options, appearances and saved 3D camera
+live on the tab entry and are mirrored into the host only for the active tab
+(`syncActiveTabState`, `loadTabState`, `switchActiveTab`), so editing one tab
+never overwrites a sibling. Per-tab fencing replaces the former viewer-wide view
+generation: a mode, channel, color, unit or reset edit increments only the edited
+tab's `tabGeneration`, and `presentationTarget`/`observePresentation` carry the
+exact `(tabId, tabGeneration, hostBindingGeneration)` of the owning tab, so a
+sibling's targets and observers stay valid. Derived 3D builds carry the same
+owning-tab fence plus `(sourceBinding, sourceRevision)` and are discarded without
+mutating the current tab when their tab switches mode or away. Tab retirement
+reuses the two-phase page retirement (`retireClosedIndependentTab`,
+`withdrawSourcePage`). Analysis records originated by a tab carry
+`source.sourceId` equal to that tab ID, while explicit `MeasurementSnapshot`
+captures and legacy default-source records keep their existing identity; the
+single `AnalysisResultStore` stays queryable through `analysisResults`,
+`analysisResult`, `removeAnalysisResult`, `closeAnalysisResultViews` and
+`clearAnalysisResults` across attached, retired and untagged records, and a
+recreated tab under a fresh tab ID never inherits a retired tab's Live bindings.
+Each tab's `lengthDisplayUnit` (`tabLengthDisplayUnit`) drives its synchronous
+and Live calculations independently of sibling tabs.
 
 Inside `GraphicsViewer`, `AuthoritativeSourceState` owns the committed source topology,
 roots, revisions, page identities (`PageEntry::committedRevision` records the exact
@@ -238,8 +295,20 @@ LatestOnly retains its existing latest slot per source and preserves source arri
 order. Worker Ordered requests share the bounded non-coalescing FIFO (four frames by default);
 when both that FIFO and LatestOnly have pending input, their resumes alternate
 so neither admission class continuously takes the next Live cycle.
-Live pacing waits for the exact committed resource's paint or render
-(`presentationTarget()` and `observePresentation()`) and for UI slack.
+Live pacing waits for the exact committed display targets' paint or render
+(`presentationTarget()` and `observePresentation()`) and for UI slack. The
+expected target set is built in full before any observer registers
+(`liveBarrierTargets`): in Tabs mode only the active tab of the committed
+source, in Grid mode every participating Grid cell of that source, and never
+unrelated sources, hidden hosts, inactive Tabs targets, non-Grid 3D tabs or
+retired targets. A registration-complete gate (`registrationComplete`,
+`settled`) makes synchronous terminal callbacks during the registration loop
+idempotent per target without resuming ingress early; once registration
+completes, an empty pending set — including a genuinely empty committed
+display set — resumes exactly once. Host hide, tab switch or retirement during
+the wait settles only the affected targets, and the single adaptive resume
+timer (`m_livePresentationResumeTimer`, with `m_liveAnalysisMaxHz`) resumes
+the scheduler exactly once when the last pending target settles.
 The actual presentation rate follows the complete measured processing wall time.
 UI slack is 25% of that time (rounded up), with a minimum of 2 ms. This is scheduling
 headroom, not an input-latency guarantee. Turning off all Live outputs resumes the
@@ -304,7 +373,7 @@ Open is one document transaction. `loadFile()` decodes on a worker (at most one 
 
 - Ordered keeps up to `maxPendingFrames` pending frames, preserves FIFO order, and blocks a worker while full. LatestOnly keeps one pending frame per source and replaces it with that source's newest frame, presenting sources in the order they became pending.
 - Configured GUI admission never blocks. When the view is not paused, it admits, drains the pending snapshot in admission order (including this frame), and applies before return. The snapshot is bounded to frames pending at admission; frames that arrive during the drain wait for the next wake. The snapshot leaves the pending set, so the call takes no FIFO credit from a worker that is still waiting for one; that worker is admitted after the GUI frame and is applied after it, in admission order, even when it was produced earlier. A LatestOnly frame supersedes its own source's pending slot (the displaced ticket reports `Superseded`) and is reported `Accepted` because it has applied. A paused view is a fence: the call applies nothing synchronously. While paused LatestOnly admits to its slot and follows normal wake order, and Ordered defers with a free FIFO credit or returns `RejectedCapacity` when the FIFO or byte cap is full. The explicit GUI Ordered path (conditional, document and stepped-route requests when unpaused) returns `RejectedCapacity` (`earlier-worker-ticket`) while a worker is waiting for a FIFO credit, so a GUI frame never takes a credit ahead of that worker.
-- Range-derived Surface3D and PointCloud3D share one engine-owned CPU worker: one running build, one pending slot (latest wins), and a generation that drops superseded or cancelled results. The previous geometry stays until the current result is applied. This is a derived display cache, not a second frame ingress: the authoritative frame and analysis still apply through the existing scheduler. Presentation completion in either 3D mode is parked while a build is in flight, so Live pacing waits for the exact derived render. Clear, a mode or payload change, and destruction invalidate the build and request cooperative cancellation. A mode switch cannot run Surface and PointCloud OpenMP teams simultaneously in this pool. Destruction joins the running job. Ordinary frame replacement retains running-plus-latest-pending behavior; it does not cancel running work.
+- Range-derived Surface3D and PointCloud3D share one engine-owned CPU worker: one running build, one pending slot (latest wins), and a generation that drops superseded or cancelled results. Each build also carries its owning tab's `(tabId, tabGeneration, hostBindingGeneration)` fence plus `(sourceBinding, sourceRevision)`, so a build whose tab switches mode or away is discarded as stale without mutating the current tab. The previous geometry stays until the current result is applied. This is a derived display cache, not a second frame ingress: the authoritative frame and analysis still apply through the existing scheduler. Presentation completion in either 3D mode is parked while a build is in flight, so Live pacing waits for the exact derived render. Clear, a mode or payload change, and destruction invalidate the build and request cooperative cancellation. A mode switch cannot run Surface and PointCloud OpenMP teams simultaneously in this pool. Destruction joins the running job. Ordinary frame replacement retains running-plus-latest-pending behavior; it does not cancel running work.
 - A route token invalidates stale producer generations before admission or GUI application.
 - Shutdown rejects new frames and releases blocked waiters.
 

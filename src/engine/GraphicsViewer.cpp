@@ -249,6 +249,7 @@ struct GraphicsViewer::LivePresentationWork
     QElapsedTimer elapsed;
     bool applied = false;
     bool hadLiveAnalysis = false;
+    std::shared_ptr<LiveBarrierState> barrier;
 };
 
 void GraphicsViewer::configureDefaultSurfaceFormat()
@@ -1317,6 +1318,18 @@ bool GraphicsViewer::applyDerivedRange(const DerivedGeometryKind kind)
     const std::uint64_t conversionRevision = submitVtkConversionForResource();
     DerivedGeometryRequest request{currentFrameView().rangeFrame, ++m_derivedBuildGeneration,
                                    kind, m_cachedSurfaceTopology, conversionRevision};
+    if (const PageEntry* entry = activeTabEntry())
+    {
+        request.tabId = entry->pageId;
+        request.tabGeneration = entry->tabGeneration;
+        request.hostBindingGeneration = entry->hostBindingGeneration;
+    }
+    if (m_activeView.activeSlot < m_sourceState.sourceSlots.size())
+    {
+        const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
+        request.sourceBinding = slot.binding;
+        request.sourceRevision = slot.revision;
+    }
     // Show progress only while nothing derived is visible (first build or a
     // mode switch); a live stream keeps the previous geometry on screen instead.
     if (!m_derivedBuildTaskActive && m_displayedDerivedSource == nullptr)
@@ -1385,6 +1398,11 @@ void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
             result.source = request.source;
             result.generation = request.generation;
             result.conversionRevision = request.conversionRevision;
+            result.tabId = request.tabId;
+            result.tabGeneration = request.tabGeneration;
+            result.hostBindingGeneration = request.hostBindingGeneration;
+            result.sourceBinding = request.sourceBinding;
+            result.sourceRevision = request.sourceRevision;
             return result;
         }));
 }
@@ -1400,7 +1418,31 @@ void GraphicsViewer::handleDerivedBuildFinished()
     DerivedGeometryResult result = future.isValid() && future.resultCount() > 0
         ? future.takeResult()
         : DerivedGeometryResult{};
-    const bool current = result.generation == m_derivedBuildGeneration
+    // The build applies only to the exact tab that requested it: a mode switch or
+    // tab switch away fences it, and the outgoing result never mutates the new tab.
+    const bool tabCurrent = [&]() {
+        if (result.tabId.isEmpty())
+        {
+            return true;
+        }
+        if (result.tabId != m_activeView.activeTabId)
+        {
+            return false;
+        }
+        const PageEntry* entry = activeTabEntry();
+        if (entry == nullptr || entry->tabGeneration != result.tabGeneration
+            || entry->hostBindingGeneration != result.hostBindingGeneration)
+        {
+            return false;
+        }
+        if (m_activeView.activeSlot >= m_sourceState.sourceSlots.size())
+        {
+            return false;
+        }
+        const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
+        return slot.binding == result.sourceBinding && slot.revision == result.sourceRevision;
+    }();
+    const bool current = tabCurrent && result.generation == m_derivedBuildGeneration
         && result.source == currentFrameView().rangeFrame
         && (result.kind == DerivedGeometryKind::Surface
             ? m_displayMode == GraphicsDisplayMode::Surface3D
@@ -1459,6 +1501,20 @@ void GraphicsViewer::handleDerivedBuildFinished()
     {
         DerivedGeometryRequest next = std::move(*m_pendingDerivedBuild);
         m_pendingDerivedBuild.reset();
+        const bool pendingForActiveTab = next.tabId.isEmpty() || next.tabId == m_activeView.activeTabId;
+        if (!pendingForActiveTab)
+        {
+            m_vtkBackend->discardConversion(
+                next.conversionRevision,
+                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+            if (m_derivedBuildTaskActive)
+            {
+                m_derivedBuildTaskActive = false;
+                endLongTask();
+            }
+            releaseDerivedBuildCompletions();
+            return;
+        }
         if (next.kind == DerivedGeometryKind::Surface) next.topology = m_cachedSurfaceTopology;
         startDerivedBuild(std::move(next));
         return;
@@ -2021,6 +2077,57 @@ const GraphicsViewer::PageEntry* GraphicsViewer::findTabEntry(const SourceSlot& 
     return found == slot.pages.end() ? nullptr : &*found;
 }
 
+const GraphicsViewer::PageEntry* GraphicsViewer::tabEntryFor(const QString& tabId) const
+{
+    if (tabId.isEmpty())
+    {
+        return nullptr;
+    }
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        if (const PageEntry* entry = findTabEntry(slot, tabId); entry != nullptr)
+        {
+            return entry;
+        }
+    }
+    return nullptr;
+}
+
+GraphicsViewer::PageEntry* GraphicsViewer::activeTabEntry()
+{
+    if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size())
+    {
+        return nullptr;
+    }
+    return findTabEntry(m_sourceState.sourceSlots[m_activeView.activeSlot], m_activeView.activeTabId);
+}
+
+const GraphicsViewer::PageEntry* GraphicsViewer::activeTabEntry() const
+{
+    if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size())
+    {
+        return nullptr;
+    }
+    return findTabEntry(m_sourceState.sourceSlots[m_activeView.activeSlot], m_activeView.activeTabId);
+}
+
+GraphicsLengthDisplayUnit GraphicsViewer::tabLengthDisplayUnit(const QString& tabId) const
+{
+    if (const PageEntry* entry = tabEntryFor(tabId); entry != nullptr && entry->presentationCustomized)
+    {
+        return entry->visualOptions.lengthDisplayUnit;
+    }
+    return m_displayOptions.lengthDisplayUnit;
+}
+
+void GraphicsViewer::bumpActiveTabGeneration()
+{
+    if (PageEntry* entry = activeTabEntry(); entry != nullptr)
+    {
+        ++entry->tabGeneration;
+    }
+}
+
 void GraphicsViewer::syncActiveTabState(bool presentationCustomized)
 {
     if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
@@ -2136,6 +2243,8 @@ void GraphicsViewer::switchActiveTab(SourceSlot& slot, const QString& tabId)
     Q_UNUSED(slot);
     syncActiveTabState();
     saveActiveTabCameraState();
+    // Switching away settles only the outgoing tab's pending barrier targets.
+    settleLiveBarrierTargetsForTab(m_activeView.activeTabId);
     m_pendingTabCameraRestore.reset();
     m_tabModePendingPayload = false;
     m_activeView.activeTabId = tabId;
@@ -2715,6 +2824,7 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
         }
         const DataTabAnchorKind kind = entry->anchorKind;
         const std::string resourceId = entry->resourceId;
+        settleLiveBarrierTargetsForTab(tabId);
         const bool wasActive = m_activeView.hasActiveSource
             && m_activeView.activeSlot == slot.binding.slot && m_activeView.activeTabId == tabId;
         const auto position = std::find_if(slot.pages.begin(), slot.pages.end(),
@@ -2774,6 +2884,7 @@ QString GraphicsViewer::firstResourceId(const GraphicsFrame& root)
 
 void GraphicsViewer::withdrawSourcePage(const QString& pageId)
 {
+    settleLiveBarrierTargetsForTab(pageId);
     m_imageBackend->removeSource(pageId);
     m_sourceState.pageKeys.remove(pageId);
 }
@@ -3247,13 +3358,51 @@ std::optional<GraphicsPresentationTarget> GraphicsViewer::presentationTarget(
         || std::any_of(root.surfaces().begin(), root.surfaces().end(), matches);
     if (!twoDimensional && !threeDimensional) return std::nullopt;
     GraphicsPresentationTarget target;
-    target.m_viewGeneration = m_viewGeneration;
+    // Exact logical-tab identity: the anchor tab for this resource, the cohort
+    // owner for a non-anchor representation, or the active tab when it renders
+    // this resource in 3D. A tab-local mode/reset edit fences only that tab.
+    const PageEntry* tab = nullptr;
+    {
+        const auto [ownerTabId, ownerResourceId] = resolveTabForResource(*slot, QString::fromStdString(key.resourceId));
+        Q_UNUSED(ownerResourceId);
+        tab = ownerTabId.isEmpty() ? nullptr : findTabEntry(*slot, ownerTabId);
+        if (tab == nullptr && m_activeView.activeSlot == key.source.slot
+            && m_activeView.hasActiveSource && !m_activeView.activeTabId.isEmpty())
+        {
+            const PageEntry* active = findTabEntry(*slot, m_activeView.activeTabId);
+            if (active != nullptr)
+            {
+                const std::array<std::string, 4> cohort = resolveTabCohort(*slot, *active);
+                if (std::find(cohort.begin(), cohort.end(), key.resourceId) != cohort.end())
+                {
+                    tab = active;
+                }
+            }
+        }
+    }
+    if (tab != nullptr)
+    {
+        target.m_tabId = tab->pageId;
+        target.m_tabGeneration = tab->tabGeneration;
+        target.m_hostBindingGeneration = tab->hostBindingGeneration;
+        target.m_hasTab = true;
+    }
     // In a 3D display mode the active image or range is shown by the VTK surface (derived geometry or a
     // scalar image surface), so its exact target is the 3D render, not the 2D page that is hidden then.
     const bool renderedBy3D = isThreeDimensionalMode()
         && m_activeView.hasActiveSource && m_activeView.activeSlot == key.source.slot
         && QStringView(m_activeView.activeFrameResourceId).compare(
                QUtf8StringView(key.resourceId.data(), key.resourceId.size())) == 0;
+    if (renderedBy3D)
+    {
+        if (const PageEntry* active = activeTabEntry(); active != nullptr)
+        {
+            target.m_tabId = active->pageId;
+            target.m_tabGeneration = active->tabGeneration;
+            target.m_hostBindingGeneration = active->hostBindingGeneration;
+            target.m_hasTab = true;
+        }
+    }
     if (twoDimensional && !renderedBy3D)
     {
         target.m_kind = GraphicsPresentationTarget::Kind::Image;
@@ -3275,7 +3424,18 @@ bool GraphicsViewer::observePresentation(const GraphicsSourceRevision revision,
     Q_ASSERT(QThread::currentThread() == thread());
     if (!observer) return false;
     const SourceSlot* slot = slotFor(revision.source);
-    if (slot == nullptr || slot->revision != revision.revision || target.m_viewGeneration != m_viewGeneration)
+    bool tabStale = false;
+    if (target.m_hasTab && slot != nullptr)
+    {
+        const PageEntry* entry = findTabEntry(*slot, target.m_tabId);
+        tabStale = entry == nullptr || entry->tabGeneration != target.m_tabGeneration
+            || entry->hostBindingGeneration != target.m_hostBindingGeneration;
+    }
+    else if (target.m_hasTab)
+    {
+        tabStale = true;
+    }
+    if (slot == nullptr || slot->revision != revision.revision || tabStale)
     {
         observer(GraphicsRenderResult::StaleTarget);
         return true;
@@ -3400,6 +3560,9 @@ void GraphicsViewer::claimItem(SchedulerItem&& item, const bool allowAsync, cons
 
 GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
 {
+#ifdef GRAPHICSENGINE_TESTING
+    if (m_commitItemHookForTest) m_commitItemHookForTest(item);
+#endif
     CommitReceipt receipt;
     const QPointer<GraphicsViewer> self(this);
     m_applyingRoute = item.request.routeToken ? item.request.routeToken->state : nullptr;
@@ -3961,6 +4124,23 @@ QVector<GraphicsViewer::LiveCalculation> GraphicsViewer::liveCalculationsForFram
             job.request.region = *found;
             job.request.region.sourceId = binding.sourceId;
         }
+        // Immutable per-job capture: this tab's own unit, ROI request, generations
+        // and source fences. A sibling tab's edit never rewrites another job.
+        job.tabId = binding.sourceId;
+        job.sourceBinding = source;
+        job.sourceRevision = slot->revision;
+        job.regionEpoch = binding.regionEpoch;
+        job.requestGeneration = binding.requestGeneration;
+        job.sourceEpoch = binding.sourceEpoch;
+        job.sourceRegistryEpoch = binding.sourceRegistryEpoch;
+        job.lengthUnit = tabLengthDisplayUnit(binding.sourceId);
+        if (const PageEntry* entry = findTabEntry(*slot, binding.sourceId); entry != nullptr)
+        {
+            job.hasTab = true;
+            job.tabGeneration = entry->tabGeneration;
+            job.hostBindingGeneration = entry->hostBindingGeneration;
+            job.expectedMeasurementGeneration = measurementGeneration(binding.sourceId) + 1;
+        }
         jobs.push_back(std::move(job));
     }
     return jobs;
@@ -4001,12 +4181,12 @@ void GraphicsViewer::calculateLivePresentation()
     }
     work.hadLiveAnalysis = true;
     const auto root = std::shared_ptr<const GraphicsFrame>(work.root);
-    const auto unit = m_displayOptions.lengthDisplayUnit;
     const bool diagnostics = m_diagnosticsEnabled;
     const quint64 diagnosticEpoch = m_diagnosticEpoch;
     // This lambda owns its input and configuration and never accesses a widget or engine.
+    // Each job carries its own tab's length unit, captured before dispatch.
     m_liveAnalysisWatcher.setFuture(QtConcurrent::run(&m_liveAnalysisPool,
-        [root, jobs = std::move(jobs), unit, diagnostics, diagnosticEpoch]() mutable
+        [root, jobs = std::move(jobs), diagnostics, diagnosticEpoch]() mutable
     {
         for (auto& job : jobs)
         {
@@ -4017,7 +4197,7 @@ void GraphicsViewer::calculateLivePresentation()
                 auto snapshot = MeasurementSnapshot::fromGraphicsFrame(root, job.resourceId,
                     *job.request.sourceKind, job.request.region.sourceId, job.request.rangeChannel);
                 if (snapshot)
-                    job.data = calculateSnapshotAnalysisDataset(*snapshot, job.request, unit, true);
+                    job.data = calculateSnapshotAnalysisDataset(*snapshot, job.request, job.lengthUnit, true);
             }
             catch (...) { /* A failed Live attempt does not append error history. */ }
             if (elapsed.isValid())
@@ -4028,6 +4208,207 @@ void GraphicsViewer::calculateLivePresentation()
         }
         return jobs;
     }));
+}
+
+bool GraphicsViewer::liveJobCurrent(const LiveCalculation& job, const LiveAnalysisBinding& binding,
+                                    const bool postCommit,
+                                    const std::optional<GraphicsSourceRevision>& committed) const
+{
+    if (binding.bindingId != job.bindingId || binding.sourceId != job.tabId
+        || binding.regionEpoch != job.regionEpoch
+        || binding.requestGeneration != job.requestGeneration
+        || binding.sourceEpoch != job.sourceEpoch
+        || binding.sourceRegistryEpoch != job.sourceRegistryEpoch
+        || binding.sourceEpoch != m_sourceState.liveSourceEpochs.value(binding.sourceId, 0)
+        || binding.regionEpoch != m_sourceState.liveRegionEpochs.value(binding.request.region.key(), 0)
+        || binding.sourceRegistryEpoch != m_sourceState.liveSourceRegistryEpoch)
+    {
+        return false;
+    }
+    const SourceSlot* slot = slotFor(job.sourceBinding);
+    if (slot == nullptr)
+    {
+        return false;
+    }
+    if (job.hasTab)
+    {
+        const PageEntry* entry = findTabEntry(*slot, job.tabId);
+        if (entry == nullptr || entry->tabGeneration != job.tabGeneration
+            || entry->hostBindingGeneration != job.hostBindingGeneration
+            || tabLengthDisplayUnit(job.tabId) != job.lengthUnit)
+        {
+            return false;
+        }
+    }
+    else if (m_displayOptions.lengthDisplayUnit != job.lengthUnit)
+    {
+        return false;
+    }
+    if (postCommit)
+    {
+        // The committed revision is the next revision of this source after the
+        // captured base; the ticket epoch fence excludes intervening commits.
+        if (!committed.has_value() || committed->source != job.sourceBinding
+            || committed->revision <= job.sourceRevision)
+        {
+            return false;
+        }
+        if (job.hasTab && measurementGeneration(job.tabId) != job.expectedMeasurementGeneration)
+        {
+            return false;
+        }
+    }
+    else if (slot->revision != job.sourceRevision)
+    {
+        return false;
+    }
+    return true;
+}
+
+std::vector<std::pair<GraphicsViewer::LiveBarrierKey, GraphicsPresentationTarget>>
+GraphicsViewer::liveBarrierTargets(const GraphicsSourceRevision& committed,
+                                   const std::shared_ptr<const GraphicsFrame>& root) const
+{
+    std::vector<std::pair<LiveBarrierKey, GraphicsPresentationTarget>> targets;
+    if (!isVisible() || root == nullptr)
+    {
+        return targets;
+    }
+    const SourceSlot* slot = slotFor(committed.source);
+    if (slot == nullptr || slot->root == nullptr || slot->revision != committed.revision)
+    {
+        return targets;
+    }
+    const auto appendTarget = [&targets](LiveBarrierKey key, GraphicsPresentationTarget target) {
+        const auto duplicate = std::any_of(targets.begin(), targets.end(),
+                                           [&key](const auto& item) { return item.first == key; });
+        if (!duplicate)
+        {
+            targets.emplace_back(std::move(key), std::move(target));
+        }
+    };
+    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    {
+        // Every participating Grid cell of the committed source, each through
+        // its own tab's page (a 3D tab's grid-only page keeps its tab identity).
+        for (const GridClaim& claim : m_gridClaimsInStripOrder)
+        {
+            if (!(claim.target.binding == committed.source))
+            {
+                continue;
+            }
+            const PageEntry* entry = findTabEntry(*slot, claim.tabId);
+            if (entry == nullptr)
+            {
+                continue;
+            }
+            GraphicsPresentationTarget target;
+            target.m_kind = GraphicsPresentationTarget::Kind::Image;
+            target.m_pageId = claim.tabId;
+            target.m_serial = m_imageBackend->targetSerial(claim.tabId);
+            target.m_tabId = entry->pageId;
+            target.m_tabGeneration = entry->tabGeneration;
+            target.m_hostBindingGeneration = entry->hostBindingGeneration;
+            target.m_hasTab = true;
+            appendTarget(LiveBarrierKey{entry->pageId, entry->tabGeneration,
+                                        entry->hostBindingGeneration,
+                                        claim.tabId + QStringLiteral("/") + QString::fromStdString(claim.target.resourceId)},
+                         target);
+        }
+        return targets;
+    }
+    // Tabs mode: only the active logical tab of the committed source paces the
+    // commit, regardless of which tab owned the Live calculation jobs.
+    if (!m_activeView.hasActiveSource || m_activeView.activeSlot != committed.source.slot
+        || m_activeView.activeTabId.isEmpty())
+    {
+        return targets;
+    }
+    const PageEntry* entry = findTabEntry(*slot, m_activeView.activeTabId);
+    if (entry == nullptr || m_activeView.activeFrameResourceId.isEmpty())
+    {
+        return targets;
+    }
+    const auto target = presentationTarget(committed,
+        GraphicsResourceKey{committed.source, m_activeView.activeFrameResourceId.toStdString()});
+    if (!target.has_value())
+    {
+        return targets;
+    }
+    appendTarget(LiveBarrierKey{entry->pageId, entry->tabGeneration, entry->hostBindingGeneration,
+                                entry->pageId + QStringLiteral("/") + m_activeView.activeFrameResourceId},
+                 *target);
+    return targets;
+}
+
+void GraphicsViewer::settleLiveBarrierTarget(const std::shared_ptr<LiveBarrierState>& barrier,
+                                             const std::uint64_t serial, const LiveBarrierKey& key)
+{
+    if (!barrier)
+    {
+        return;
+    }
+    barrier->pending.erase(key);
+    maybeResumeLiveBarrier(barrier, serial);
+}
+
+void GraphicsViewer::settleLiveBarrierTargetsForTab(const QString& tabId)
+{
+    if (!m_livePresentationWork || !m_livePresentationWork->barrier || tabId.isEmpty())
+    {
+        return;
+    }
+    const auto barrier = m_livePresentationWork->barrier;
+    const std::uint64_t serial = m_livePresentationWork->serial;
+    std::vector<LiveBarrierKey> affected;
+    for (const LiveBarrierKey& key : barrier->pending)
+    {
+        if (key.tabId == tabId)
+        {
+            affected.push_back(key);
+        }
+    }
+    for (const LiveBarrierKey& key : affected)
+    {
+        settleLiveBarrierTarget(barrier, serial, key);
+    }
+}
+
+void GraphicsViewer::maybeResumeLiveBarrier(const std::shared_ptr<LiveBarrierState>& barrier,
+                                            const std::uint64_t serial)
+{
+    if (!barrier || !barrier->registrationComplete || !barrier->pending.empty() || barrier->settled)
+    {
+        return;
+    }
+    if (!m_livePresentationWork || m_livePresentationWork->serial != serial)
+    {
+        return;
+    }
+    barrier->settled = true;
+    if (!m_livePresentationWork->hadLiveAnalysis)
+    {
+        finishLivePresentation(true);
+        return;
+    }
+    m_livePresentationLastCostUs = m_livePresentationWork->elapsed.nsecsElapsed() / 1000;
+    if (m_diagnosticsEnabled && m_livePresentationWork->diagnosticEpoch == m_diagnosticEpoch)
+        m_diagnosticLivePresentation.add(m_livePresentationLastCostUs);
+    if (std::none_of(m_liveAnalysisBindings.cbegin(), m_liveAnalysisBindings.cend(),
+                     [](const LiveAnalysisBinding& binding) { return binding.live; }))
+    {
+        m_livePresentationDelayMs = 0;
+        finishLivePresentation(true);
+        return;
+    }
+    // Leave 25% of the measured processing time, and at least 2 ms, for GUI work.
+    m_livePresentationDelayMs = static_cast<int>(std::min<qint64>(std::numeric_limits<int>::max(),
+        std::max<qint64>(2, (m_livePresentationLastCostUs + 3999) / 4000)));
+    if (m_liveAnalysisMaxHz > 0)
+        m_livePresentationDelayMs = std::max(m_livePresentationDelayMs,
+            (1000 + m_liveAnalysisMaxHz - 1) / m_liveAnalysisMaxHz
+                - static_cast<int>(m_livePresentationLastCostUs / 1000));
+    m_livePresentationResumeTimer->start(m_livePresentationDelayMs);
 }
 
 void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> jobs)
@@ -4075,17 +4456,19 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
             finishLivePresentation(false);
         return;
     }
-    if (work.revision != m_livePresentationRevision)
+    // Completion-time freshness classification: a job whose tab, ROI, unit,
+    // channel or Live request changed in flight is stale, not a failure. It
+    // neither cancels this commit nor touches its binding; sibling jobs stay valid.
+    std::set<QUuid> staleBindings;
+    for (const LiveCalculation& job : jobs)
     {
-        // ROI/unit/Live edits must not publish results for an obsolete request. A visible viewer
-        // recalculates for the current request; a hidden one discards the obsolete results and
-        // commits the frame, and the bindings this commit marks stay pending until it is shown.
-        if (isVisible())
+        const auto binding = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
+            [&](const LiveAnalysisBinding& candidate) { return candidate.bindingId == job.bindingId; });
+        if (binding == m_liveAnalysisBindings.end()
+            || !liveJobCurrent(job, *binding, false, std::nullopt))
         {
-            calculateLivePresentation();
-            return;
+            staleBindings.insert(job.bindingId);
         }
-        jobs.clear();
     }
 
     m_presentationScheduler->releaseAnalysis(*work.root);
@@ -4102,8 +4485,24 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
     {
         const auto binding = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
             [&](const LiveAnalysisBinding& candidate) { return candidate.bindingId == job.bindingId; });
-        if (binding != m_liveAnalysisBindings.end()) binding->refreshPending = false;
-        if (binding == m_liveAnalysisBindings.end() || !binding->live || !liveBindingAvailable(*binding))
+        if (binding == m_liveAnalysisBindings.end())
+        {
+            if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
+            continue;
+        }
+        // Publication-time revalidation against the committed source revision.
+        const bool current = staleBindings.count(job.bindingId) == 0
+            && liveJobCurrent(job, *binding, applied, receipt.committed);
+        if (!current)
+        {
+            // Stale output never publishes, clears a newer refresh, disables the
+            // binding or mutates another tab. Its pending refresh is retained
+            // for the flush below (visible) or the reveal flow (hidden).
+            if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
+            continue;
+        }
+        binding->refreshPending = false;
+        if (!binding->live || !liveBindingAvailable(*binding))
         {
             if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
             continue;
@@ -4112,59 +4511,77 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
             applyLiveAnalysisDataset(*binding, job.request, *job.data, measurementGeneration(binding->sourceId));
         else
         {
-            // Preserve the last data, but do not advertise it as a current Live result.
+            // Genuine missing dataset, or a rejected commit: preserve the last
+            // data, but do not advertise it as a current Live result.
             binding->live = false;
             if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
         }
     }
     refreshLiveAnalysisAvailability();
     if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+    if (applied && isVisible())
+    {
+        // Only this batch's stale bindings recalculate synchronously on the
+        // committed root, through the existing recalculation path, before any
+        // observer sees Applied. Unrelated pending bindings keep their state.
+        for (const LiveCalculation& job : jobs)
+        {
+            if (staleBindings.count(job.bindingId) == 0) continue;
+            const auto binding = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
+                [&](const LiveAnalysisBinding& candidate) { return candidate.bindingId == job.bindingId; });
+            if (binding == m_liveAnalysisBindings.end() || !binding->refreshPending) continue;
+            binding->refreshPending = false;
+            if (binding->live && liveBindingAvailable(*binding))
+                recalculateLiveBinding(*binding);
+            else if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
+        }
+        refreshLiveAnalysisAvailability();
+        if (!self) return;
+        if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+    }
     m_livePresentationWork->applied = true;
+    if (!applied)
+    {
+        // One Cancelled outcome, no dataset publication and no paint barrier.
+        deliverOutcome(item, GraphicsFrameOutcome::Cancelled, receipt.committed, receipt.root);
+        if (!self) return;
+        if (m_livePresentationWork && m_livePresentationWork->serial == serial)
+            finishLivePresentation(true);
+        return;
+    }
+    // Build the complete committed-display target set (independent of which tab
+    // owned a Live job) and arm the registration gate before Applied delivery,
+    // so a synchronous terminal callback during registration can never resume
+    // ingress before every expected target is registered.
+    auto barrier = std::make_shared<LiveBarrierState>();
+    m_livePresentationWork->barrier = barrier;
+    const auto targets = receipt.committed.has_value()
+        ? liveBarrierTargets(*receipt.committed, receipt.root)
+        : std::vector<std::pair<LiveBarrierKey, GraphicsPresentationTarget>>{};
+    for (const auto& [key, target] : targets)
+    {
+        Q_UNUSED(target);
+        barrier->pending.insert(key);
+    }
     // Side outputs observe the paired image/analysis commit through the terminal event.
-    deliverOutcome(item, applied ? GraphicsFrameOutcome::Applied : GraphicsFrameOutcome::Cancelled,
-                   receipt.committed, receipt.root);
+    deliverOutcome(item, GraphicsFrameOutcome::Applied, receipt.committed, receipt.root);
     if (!self) return;
     if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
-    if (!applied) { finishLivePresentation(true); return; }
-    // Pace on the exact committed resource: the active one when this source owns the selection,
-    // otherwise the first displayable resource of the committed root.
-    GraphicsResourceKey pacedKey;
-    if (applied && receipt.committed.has_value() && receipt.root != nullptr)
+    for (const auto& [key, target] : targets)
     {
-        pacedKey.source = receipt.committed->source;
-        if (m_activeView.hasActiveSource && m_activeView.activeSlot == pacedKey.source.slot && !m_activeView.activeFrameResourceId.isEmpty())
-            pacedKey.resourceId = m_activeView.activeFrameResourceId.toStdString();
-        else
-            pacedKey.resourceId = std::string(firstResourceId(*receipt.root).toStdString());
+        const LiveBarrierKey barrierKey = key;
+        (void)observePresentation(*receipt.committed, target,
+            [guard = QPointer<GraphicsViewer>(this), barrier, serial, barrierKey](GraphicsRenderResult)
+            {
+                if (guard)
+                {
+                    guard->settleLiveBarrierTarget(barrier, serial, barrierKey);
+                }
+            });
+        if (!self) return;
     }
-    const GraphicsSourceRevision pacedRevision = receipt.committed.value_or(GraphicsSourceRevision{});
-    observeCommitted(pacedRevision, std::move(pacedKey), [this, serial]()
-    {
-        if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
-        if (!m_livePresentationWork->hadLiveAnalysis)
-        {
-            finishLivePresentation(true);
-            return;
-        }
-        m_livePresentationLastCostUs = m_livePresentationWork->elapsed.nsecsElapsed() / 1000;
-        if (m_diagnosticsEnabled && m_livePresentationWork->diagnosticEpoch == m_diagnosticEpoch)
-            m_diagnosticLivePresentation.add(m_livePresentationLastCostUs);
-        if (std::none_of(m_liveAnalysisBindings.cbegin(), m_liveAnalysisBindings.cend(),
-                         [](const LiveAnalysisBinding& binding) { return binding.live; }))
-        {
-            m_livePresentationDelayMs = 0;
-            finishLivePresentation(true);
-            return;
-        }
-        // Leave 25% of the measured processing time, and at least 2 ms, for GUI work.
-        m_livePresentationDelayMs = static_cast<int>(std::min<qint64>(std::numeric_limits<int>::max(),
-            std::max<qint64>(2, (m_livePresentationLastCostUs + 3999) / 4000)));
-        if (m_liveAnalysisMaxHz > 0)
-            m_livePresentationDelayMs = std::max(m_livePresentationDelayMs,
-                (1000 + m_liveAnalysisMaxHz - 1) / m_liveAnalysisMaxHz
-                    - static_cast<int>(m_livePresentationLastCostUs / 1000));
-        m_livePresentationResumeTimer->start(m_livePresentationDelayMs);
-    });
+    barrier->registrationComplete = true;
+    maybeResumeLiveBarrier(barrier, serial);
 }
 
 void GraphicsViewer::finishLivePresentation(const bool /*accepted*/)
@@ -4195,11 +4612,28 @@ void GraphicsViewer::hideEvent(QHideEvent* event)
     QWidget::hideEvent(event);
     m_imageBackend->setPresentationSuspended(true);
     if (!isVisible()) deferDerivedBuildsWhileHidden();
-    // A committed Live ticket that waits for its paint observation cannot be painted now. Release
-    // the render-paced scheduler instead of leaving it paused; the committed data and its terminal
-    // receipt are unchanged, and a late observation is ignored by the work serial.
-    if (m_livePresentationWork && m_livePresentationWork->applied && !m_livePresentationResumeTimer->isActive())
+    // Hiding settles only this host's pending barrier targets; the scheduler
+    // resumes exactly once when the last pending target settles (or, before
+    // registration completes, when the registration loop drains them hidden).
+    if (m_livePresentationWork && m_livePresentationWork->applied && m_livePresentationWork->barrier)
+    {
+        const auto barrier = m_livePresentationWork->barrier;
+        const std::uint64_t serial = m_livePresentationWork->serial;
+        barrier->pending.clear();
+        if (barrier->registrationComplete && !barrier->settled
+            && m_livePresentationWork->serial == serial)
+        {
+            // Preserve the baseline hidden release: resume ingress now, once,
+            // instead of waiting out the adaptive slack for a paint that
+            // cannot happen while hidden.
+            barrier->settled = true;
+            finishLivePresentation(true);
+        }
+    }
+    else if (m_livePresentationWork && m_livePresentationWork->applied && !m_livePresentationResumeTimer->isActive())
+    {
         finishLivePresentation(true);
+    }
 }
 
 bool GraphicsViewer::event(QEvent* event)
@@ -4295,6 +4729,7 @@ void GraphicsViewer::setActiveChannel(const RangeFrameChannel channel)
         return;
     }
 
+    bumpActiveTabGeneration();
     m_activeChannel = channel;
     syncActiveTabState();
     logGraphicsDiagnostic("range_channel_applied", {{"channel", static_cast<int>(channel)}});
@@ -4327,6 +4762,7 @@ void GraphicsViewer::setColorView(const ImageColorView view)
         {
             return;
         }
+        bumpActiveTabGeneration();
         m_imageBackend->setColorView(view);
         m_chrome->updateColorViewState(m_imageBackend->colorLayerModel(),
                                        m_imageBackend->colorView(),
@@ -4335,6 +4771,7 @@ void GraphicsViewer::setColorView(const ImageColorView view)
     }
     else if (m_displayMode == GraphicsDisplayMode::Range2D && currentFrameView().hasValidRangeFrame())
     {
+        bumpActiveTabGeneration();
         m_imageBackend->setColorView(view);
         updateModeActions();
         refreshStatusBar();
@@ -4416,7 +4853,6 @@ void GraphicsViewer::resetScenePayload()
     }
     m_sourceState.pageKeys.clear();
     m_pendingTabCameraRestore.reset();
-    ++m_viewGeneration;
     clearActiveViewProjection();
     m_vtkBackend->clearData();
     // #854 F2b: no attached tabs remain; Grid eligibility falls back to Tabs
@@ -4613,6 +5049,7 @@ void GraphicsViewer::materializeHiddenPresentation()
 
 void GraphicsViewer::resetView()
 {
+    bumpActiveTabGeneration();
     materializeHiddenPresentation();
     logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
     if (isThreeDimensionalMode())
@@ -4703,6 +5140,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
     if (m_displayOptions.lengthDisplayUnit != oldDisplay.lengthDisplayUnit)
     {
         ++m_livePresentationRevision;
+        bumpActiveTabGeneration();
         m_analysisPanelManager->setLengthDisplayUnit(m_displayOptions.lengthDisplayUnit);
     }
     if (visualDisplayChanged)
@@ -4824,9 +5262,14 @@ void GraphicsViewer::commitDisplayMode(const GraphicsDisplayMode mode)
     if (m_displayMode != mode)
     {
         saveActiveTabCameraState();
-        ++m_viewGeneration;
+        // Only the outgoing tab's generation advances; sibling tabs keep valid targets.
+        const QString outgoingTabId = m_activeView.activeTabId;
+        bumpActiveTabGeneration();
         m_vtkBackend->cancelTargetObservations();
-        m_imageBackend->cancelTargetObservations();
+        if (!outgoingTabId.isEmpty())
+        {
+            m_imageBackend->cancelTargetObservations(outgoingTabId);
+        }
     }
     m_displayMode = mode;
     syncActiveTabState();
@@ -5918,7 +6361,7 @@ AnalysisDataset GraphicsViewer::calculateAnalysisDataset(
     const bool liveRecalculation) const
 {
     return calculateSnapshotAnalysisDataset(snapshot, request,
-        lengthUnit.value_or(m_displayOptions.lengthDisplayUnit), liveRecalculation);
+        lengthUnit.value_or(tabLengthDisplayUnit(snapshot.sourceId)), liveRecalculation);
 }
 
 AnalysisDataset GraphicsViewer::calculateSnapshotAnalysisDataset(
@@ -6187,6 +6630,7 @@ void GraphicsViewer::handleAnalysisPresented(AnalysisResultPtr result, QWidget* 
     existing->sourceRegistryEpoch = epochs.sourceRegistryEpoch;
     existing->displayedGeneration = result->source.generation;
     existing->fieldUnavailable = false;
+    ++existing->requestGeneration;
     plot->setLiveControlVisible(true);
     plot->setLiveControlState(existing->live, liveBindingAvailable(*existing));
 }
@@ -6252,6 +6696,7 @@ bool GraphicsViewer::setLiveAnalysisBinding(const QUuid& bindingId, const bool l
         [&bindingId](const LiveAnalysisBinding& binding) { return binding.bindingId == bindingId; });
     if (it == m_liveAnalysisBindings.end() || !liveBindingAvailable(*it)) return false;
     ++m_livePresentationRevision;
+    ++it->requestGeneration;
     it->live = live;
     if (it->plot) it->plot->setLiveControlState(live, true);
     else if (it->statisticsRow >= 0) m_analysisPanelManager->setStatisticsLiveModeState(it->statisticsRow, live, true);
@@ -6278,6 +6723,7 @@ void GraphicsViewer::handleHistogramBinSettingsRequested(
     if (it->live)
     {
         it->request = std::move(request);
+        ++it->requestGeneration;
         recalculateLiveBinding(*it);
         return;
     }
@@ -6332,6 +6778,7 @@ void GraphicsViewer::handleHistogramBinSettingsRequested(
             plot->setAnalysisResultId({});
         }
         it->request = request;
+        ++it->requestGeneration;
         it->displayedRequest = request;
         it->displayedGeneration = snapshot->generation;
     }
@@ -6357,6 +6804,7 @@ void GraphicsViewer::handleLiveRegionChanged(AnalysisRegion region)
             continue;
         }
         binding.request.region = region;
+        ++binding.requestGeneration;
         if (binding.live)
         {
             recalculateLiveBinding(binding);
@@ -6388,6 +6836,7 @@ void GraphicsViewer::handleLiveRegionRemoved(const AnalysisRegionKey& regionKey)
             continue;
         }
         binding.live = false;
+        ++binding.requestGeneration;
         if (binding.plot != nullptr)
         {
             binding.plot->setLiveControlState(false, false);
@@ -6737,7 +7186,7 @@ AnalysisResult GraphicsViewer::calculateCapturedAnalysis(AnalysisRequest request
 {
     Q_ASSERT(snapshot.has_value());
     return calculateSnapshotAnalysis(std::move(request), std::move(*snapshot),
-        lengthUnit.value_or(m_displayOptions.lengthDisplayUnit));
+        lengthUnit.value_or(tabLengthDisplayUnit(snapshot->sourceId)));
 }
 
 AnalysisResult GraphicsViewer::calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot captured)
@@ -6871,6 +7320,12 @@ bool GraphicsViewer::removeAnalysisResult(const QUuid& resultId)
 
 AnalysisResultPtr GraphicsViewer::queueAnalysisResult(AnalysisResult result, bool present)
 {
+    // Tab-originated records are tab-qualified by their region's tab identity;
+    // explicit captured snapshots and legacy default-source records keep theirs.
+    if (result.source.sourceId.isEmpty() && tabEntryFor(result.region.sourceId) != nullptr)
+    {
+        result.source.sourceId = result.region.sourceId;
+    }
     const auto published = m_analysisResultStore.append(std::move(result));
     const QString sourceId = AnalysisSourceResolver::canonicalSourceId(published->source.sourceId);
     m_sourceState.queuedResultEpochs.insert(published->resultId, {
@@ -7036,7 +7491,7 @@ void GraphicsViewer::updateLineProfileFromAnalysis(PlotViewWidget* const source,
             return;
         }
         AnalysisDataset analysisData = calculateSnapshotAnalysisDataset(
-            *snapshot, request, m_displayOptions.lengthDisplayUnit, true);
+            *snapshot, request, tabLengthDisplayUnit(snapshot->sourceId), true);
         if (!analysisData.region.line.isNull())
         {
             m_imageBackend->setLineProfileLine(analysisData.region.sourceId, analysisData.region.id, analysisData.region.line);

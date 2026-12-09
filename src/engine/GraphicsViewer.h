@@ -132,7 +132,11 @@ private:
     Kind m_kind = Kind::Image;
     QString m_pageId;
     std::uint64_t m_serial = 0;
-    std::uint64_t m_viewGeneration = 0;
+    /** Exact logical tab this target belongs to; a mode/reset edit fences only this tab. */
+    QString m_tabId;
+    std::uint64_t m_tabGeneration = 0;
+    std::uint64_t m_hostBindingGeneration = 0;
+    bool m_hasTab = false;
 };
 
 /**
@@ -801,6 +805,12 @@ private:
         DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
         std::shared_ptr<RangeSurfaceTopology> topology;
         std::uint64_t conversionRevision = 0;
+        /** Owning logical tab fence; a build for an outgoing/mode-switched tab is discarded. */
+        QString tabId;
+        std::uint64_t tabGeneration = 0;
+        std::uint64_t hostBindingGeneration = 0;
+        GraphicsSourceBinding sourceBinding;
+        std::uint64_t sourceRevision = 0;
     };
 
     /** Output of a derived geometry build, produced on a worker thread. */
@@ -814,6 +824,11 @@ private:
         std::shared_ptr<const RangeFrame> source;
         std::uint64_t generation = 0;
         std::uint64_t conversionRevision = 0;
+        QString tabId;
+        std::uint64_t tabGeneration = 0;
+        std::uint64_t hostBindingGeneration = 0;
+        GraphicsSourceBinding sourceBinding;
+        std::uint64_t sourceRevision = 0;
     };
 
     /**
@@ -1066,6 +1081,8 @@ private:
         bool fieldUnavailable = false;
         bool live = false;
         bool refreshPending = false;
+        /** Bumped by this binding's own request/ROI/Live edits; fences only its in-flight jobs. */
+        std::uint64_t requestGeneration = 0;
     };
     struct LiveBindingEpochs
     {
@@ -1222,8 +1239,6 @@ private:
     SurfaceAppearance m_surfaceAppearance;
     PointCloudAppearance m_pointCloudAppearance;
 
-    /** Bumped on every renderer switch or reset so an older target is stale. */
-    std::uint64_t m_viewGeneration = 0;
     /** Saved 3D camera of the just-loaded tab, restored after its payload is applied. */
     std::optional<GraphicsCameraState> m_pendingTabCameraRestore;
     /** Stored host layout preference; only explicit user/API layout choice writes it (#854 F2b). */
@@ -1276,6 +1291,48 @@ private:
         std::optional<AnalysisDataset> data;
         quint64 cpuWallUs = 0;
         quint64 diagnosticEpoch = 0;
+        /** Immutable per-job input capture and freshness tokens, taken on the GUI thread. */
+        QString tabId;
+        bool hasTab = false;
+        std::uint64_t tabGeneration = 0;
+        std::uint64_t hostBindingGeneration = 0;
+        GraphicsSourceBinding sourceBinding;
+        std::uint64_t sourceRevision = 0;
+        std::uint64_t regionEpoch = 0;
+        std::uint64_t requestGeneration = 0;
+        std::uint64_t sourceEpoch = 0;
+        std::uint64_t sourceRegistryEpoch = 0;
+        std::uint64_t expectedMeasurementGeneration = 0;
+        GraphicsLengthDisplayUnit lengthUnit = GraphicsLengthDisplayUnit::Automatic;
+    };
+    /** Exact pending post-commit barrier target, qualified by its owning logical tab. */
+    struct LiveBarrierKey
+    {
+        QString tabId;
+        std::uint64_t tabGeneration = 0;
+        std::uint64_t hostBindingGeneration = 0;
+        QString targetIdentity;
+        [[nodiscard]] friend bool operator==(const LiveBarrierKey& left, const LiveBarrierKey& right)
+        {
+            return left.tabId == right.tabId && left.tabGeneration == right.tabGeneration
+                && left.hostBindingGeneration == right.hostBindingGeneration
+                && left.targetIdentity == right.targetIdentity;
+        }
+        [[nodiscard]] friend bool operator<(const LiveBarrierKey& left, const LiveBarrierKey& right)
+        {
+            if (left.tabId != right.tabId) return left.tabId < right.tabId;
+            if (left.tabGeneration != right.tabGeneration) return left.tabGeneration < right.tabGeneration;
+            if (left.hostBindingGeneration != right.hostBindingGeneration)
+                return left.hostBindingGeneration < right.hostBindingGeneration;
+            return left.targetIdentity < right.targetIdentity;
+        }
+    };
+    /** Registration-complete gate for the post-commit multi-target pacing barrier. */
+    struct LiveBarrierState
+    {
+        bool registrationComplete = false;
+        bool settled = false;
+        std::set<LiveBarrierKey> pending;
     };
     struct LivePresentationWork;
     /** @brief Starts paired Live presentation; only Live work uses a worker. */
@@ -1286,6 +1343,28 @@ private:
         const GraphicsSourceBinding& source, const GraphicsFrame& root) const;
     /** @brief Rejects obsolete worker output or commits the paired image and results. */
     void finishLivePresentationCalculation(QVector<LiveCalculation> jobs);
+    /** @brief Effective length unit of one tab page (customized tab wins, otherwise the host seed). */
+    [[nodiscard]] GraphicsLengthDisplayUnit tabLengthDisplayUnit(const QString& tabId) const;
+    /** @brief Finds a tab entry by opaque tab ID in any slot, or null. */
+    [[nodiscard]] const PageEntry* tabEntryFor(const QString& tabId) const;
+    [[nodiscard]] PageEntry* activeTabEntry();
+    [[nodiscard]] const PageEntry* activeTabEntry() const;
+    /** @brief Fences only the active tab's targets after its mode/channel/color/unit/reset edit. */
+    void bumpActiveTabGeneration();
+    /** @brief Validates one captured Live job against the binding's current freshness tokens. */
+    [[nodiscard]] bool liveJobCurrent(const LiveCalculation& job, const LiveAnalysisBinding& binding,
+                                      bool postCommit,
+                                      const std::optional<GraphicsSourceRevision>& committed) const;
+    /** @brief Builds the complete render-eligible committed target set for the pacing barrier. */
+    [[nodiscard]] std::vector<std::pair<LiveBarrierKey, GraphicsPresentationTarget>> liveBarrierTargets(
+        const GraphicsSourceRevision& committed, const std::shared_ptr<const GraphicsFrame>& root) const;
+    /** @brief Settles one barrier target idempotently; resumes only once registration completed. */
+    void settleLiveBarrierTarget(const std::shared_ptr<LiveBarrierState>& barrier, std::uint64_t serial,
+                                 const LiveBarrierKey& key);
+    /** @brief Settles only one tab's pending barrier targets (switch, hide-all, retirement). */
+    void settleLiveBarrierTargetsForTab(const QString& tabId);
+    /** @brief Starts the adaptive resume slack once the barrier is complete, empty and unsettled. */
+    void maybeResumeLiveBarrier(const std::shared_ptr<LiveBarrierState>& barrier, std::uint64_t serial);
     /** @brief Releases the active cycle, then wakes bounded ingress. */
     void finishLivePresentation(bool accepted);
     std::unique_ptr<LivePresentationWork> m_livePresentationWork;
@@ -1317,6 +1396,8 @@ private:
     qint64 m_lastFpsRefreshMs = -1;
     std::shared_ptr<std::atomic_bool> m_rangeProjectionCancellation;
     std::function<void()> m_projectionWorkerHookForTest;
+    /** Test-only: runs at the start of commitItem so a test can force its rejection path. */
+    std::function<void(SchedulerItem&)> m_commitItemHookForTest;
     bool m_waitForProjectionWorkerForTest = false;
     int m_longTaskDepth = 0;
     int m_pendingVtkRenderTasks = 0;

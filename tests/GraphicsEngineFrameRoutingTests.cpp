@@ -2852,6 +2852,9 @@ private slots:
     void f2bTabStripVisibilityZeroHeightAnd3DActiveTab();
     void f2bGridTwoPassDeduplicationAndDynamicFallback();
     void f2bGridLayoutPreferenceVsEffectivePresentationAndSelection();
+    void f2cPerTabGenerationIsolationAndStaleDerivedBuildRejection();
+    void f2cPerJobUnitFreshnessPairedFailurePathsAndRetiredHistoryScope();
+    void f2cSeparatedLiveCalculationVsRegistrationGatedMultiTargetBarrier();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -9651,6 +9654,714 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
     QTRY_VERIFY(cameraMatches(engine.viewState().camera3D, c2Camera));
+}
+
+namespace
+{
+RangeFrame f2cRange(GraphicsFrameBuilder& builder, const int size, const float base)
+{
+    RangeFrame range;
+    range.width = size;
+    range.height = size;
+    range.xScale = 0.1;
+    range.yScale = 0.1;
+    auto z = builder.reserve<float>(static_cast<std::size_t>(size * size)).value();
+    for (std::size_t i = 0; i < z.size(); ++i) z.data()[i] = base + static_cast<float>(i % 16);
+    range.zValues = builder.seal(std::move(z));
+    auto samples = builder.reserve<float>(static_cast<std::size_t>(size * size)).value();
+    for (std::size_t i = 0; i < samples.size(); ++i) samples.data()[i] = base * 2.0F + static_cast<float>(i % 16);
+    range.intensity = builder.seal(std::move(samples));
+    return range;
+}
+
+/** One source frame with Range A (base-valued) and Image B (gray-valued), ungrouped. */
+GraphicsFrame f2cRangeImageFrame(const float base, const int gray, const int rangeSize = 4)
+{
+    return buildFrame([&](GraphicsFrameBuilder& builder) {
+        QImage image(4, 4, QImage::Format_Grayscale8);
+        image.fill(static_cast<uchar>(gray));
+        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+        builder.addRange("range.a", f2cRange(builder, rangeSize, base), "Range", "");
+    });
+}
+
+AnalysisRequest f2cHistogramRequest(const bool range, const int size)
+{
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.sourceKind = range ? AnalysisSourceKind::RangeFrame : AnalysisSourceKind::Image;
+    if (range) request.rangeChannel = RangeFrameChannel::Range;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF((size - 1) / 2.0, (size - 1) / 2.0);
+    request.region.width = request.region.height = size;
+    return request;
+}
+} // namespace
+
+void GraphicsEngineFrameRoutingTests::f2cPerTabGenerationIsolationAndStaleDerivedBuildRejection()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    F2aFrameSpec spec;
+    spec.image = true;
+    spec.range = true;
+    QVERIFY(engine.setFrame(f2aFrame(spec)).admitted());
+    const auto& slot = engine.m_sourceState.sourceSlots.front();
+    const auto entryOf = [&slot](const std::string& id) -> const GraphicsViewer::PageEntry* {
+        for (const auto& entry : slot.pages)
+            if (entry.resourceId == id) return &entry;
+        return nullptr;
+    };
+    const QString tabA = entryOf("range.a")->pageId;
+    const QString tabB = entryOf("image.b")->pageId;
+
+    QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+    const auto snapshotA = engine.activeSourceSnapshot();
+    const auto keyA = engine.activeFrameResource();
+    QVERIFY(snapshotA.has_value() && keyA.has_value());
+    const auto targetA = engine.presentationTarget(snapshotA->revision, *keyA);
+    QVERIFY(targetA.has_value());
+
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    const auto snapshotB = engine.activeSourceSnapshot();
+    const auto keyB = engine.activeFrameResource();
+    QVERIFY(snapshotB.has_value() && keyB.has_value());
+    const auto targetB = engine.presentationTarget(snapshotB->revision, *keyB);
+    QVERIFY(targetB.has_value());
+    const std::uint64_t generationB0 = entryOf("image.b")->tabGeneration;
+
+    // A mode switch fences only tab A: its captured target is stale, while tab
+    // B's captured target and generation stay valid.
+    QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+    const std::uint64_t generationA0 = entryOf("range.a")->tabGeneration;
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(entryOf("range.a")->tabGeneration, generationA0 + 1);
+    QCOMPARE(entryOf("image.b")->tabGeneration, generationB0);
+    std::optional<GraphicsRenderResult> staleA;
+    QVERIFY(engine.observePresentation(snapshotA->revision, *targetA,
+                                       [&staleA](GraphicsRenderResult value) { staleA = value; }));
+    QVERIFY(staleA.has_value());
+    QCOMPARE(*staleA, GraphicsRenderResult::StaleTarget);
+    std::optional<GraphicsRenderResult> stillValidB;
+    QVERIFY(engine.observePresentation(snapshotB->revision, *targetB,
+                                       [&stillValidB](GraphicsRenderResult value) { stillValidB = value; }));
+    if (stillValidB.has_value())
+        QVERIFY(*stillValidB != GraphicsRenderResult::StaleTarget);
+
+    // The surviving tab paints normally after the sibling's switch.
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    const auto snapshotB2 = engine.activeSourceSnapshot();
+    const auto keyB2 = engine.activeFrameResource();
+    const auto targetB2 = engine.presentationTarget(snapshotB2->revision, *keyB2);
+    QVERIFY(targetB2.has_value());
+    std::optional<GraphicsRenderResult> paintedB;
+    QVERIFY(engine.observePresentation(snapshotB2->revision, *targetB2,
+                                       [&paintedB](GraphicsRenderResult value) { paintedB = value; }));
+    QTRY_COMPARE(*paintedB, GraphicsRenderResult::Painted2D);
+    QCOMPARE(entryOf("image.b")->tabGeneration, generationB0);
+
+    // An in-flight derived build for tab A is fenced and discarded when the
+    // user switches away to tab B before it completes; B is never mutated.
+    {
+        QSemaphore entered, release;
+        auto blocker = QtConcurrent::run(&engine.m_derivedBuildPool, [&] {
+            entered.release();
+            release.acquire();
+        });
+        struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
+        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QVERIFY(engine.m_derivedBuildRunning);
+        const std::uint64_t generationBBefore = entryOf("image.b")->tabGeneration;
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        QCOMPARE(engine.m_activeView.activeTabId, tabB);
+        release.release();
+        QTRY_VERIFY(!engine.derivedBuildInFlightForTest());
+        QCOMPARE(engine.m_activeView.activeTabId, tabB);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+        QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("image.b"));
+        QVERIFY(engine.m_displayedDerivedSource == nullptr);
+        QCOMPARE(entryOf("image.b")->tabGeneration, generationBBefore);
+    }
+
+    // A mode switch on the owning tab itself also fences its queued build.
+    {
+        QSemaphore entered, release;
+        auto blocker = QtConcurrent::run(&engine.m_derivedBuildPool, [&] {
+            entered.release();
+            release.acquire();
+        });
+        struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
+        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        const std::uint64_t generationA1 = entryOf("range.a")->tabGeneration;
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        QCOMPARE(entryOf("range.a")->tabGeneration, generationA1 + 1);
+        release.release();
+        QTRY_VERIFY(!engine.derivedBuildInFlightForTest());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+        QVERIFY(engine.m_displayedDerivedSource == nullptr);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAndRetiredHistoryScope()
+{
+    const auto bindingIndexFor = [](GraphicsViewer& viewer, const QString& tabId) {
+        for (int i = 0; i < viewer.m_liveAnalysisBindings.size(); ++i)
+            if (viewer.m_liveAnalysisBindings[i].sourceId == tabId) return i;
+        return -1;
+    };
+    const auto plotMean = [&bindingIndexFor](GraphicsViewer& viewer, const QString& tabId) {
+        const int index = bindingIndexFor(viewer, tabId);
+        return index >= 0 && viewer.m_liveAnalysisBindings[index].plot
+            ? viewer.m_liveAnalysisBindings[index].plot->analysisData().statistics.front().mean
+            : -1.0;
+    };
+
+    // (a) Distinct per-tab units in one paired transaction; an in-flight ROI
+    // and unit edit fences only tab A's obsolete job.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10)).admitted());
+        const auto& slot = engine.m_sourceState.sourceSlots.front();
+        const auto tabOf = [&slot](const std::string& id) {
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == id) return entry.pageId;
+            return QString();
+        };
+        const QString tabA = tabOf("range.a");
+        const QString tabB = tabOf("image.b");
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        GraphicsDisplayOptions optionsA = engine.displayOptions();
+        optionsA.lengthDisplayUnit = GraphicsLengthDisplayUnit::Micrometer;
+        engine.setDisplayOptions(optionsA);
+        AnalysisRegion roiGeometryA;
+        roiGeometryA.shape = AnalysisRegionShape::Rectangle;
+        roiGeometryA.center = QPointF(1.5, 1.5);
+        roiGeometryA.width = roiGeometryA.height = 4.0;
+        const auto roiA = engine.createRoi(tabA, roiGeometryA);
+        QCOMPARE(roiA.error, RoiError::None);
+        QVERIFY(roiA.record.has_value());
+        AnalysisRequest requestA = f2cHistogramRequest(true, 4);
+        requestA.region = roiA.record->region;
+        engine.showAnalysisFromRequest(requestA);
+        QTRY_VERIFY(bindingIndexFor(engine, tabA) >= 0);
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        GraphicsDisplayOptions optionsB = engine.displayOptions();
+        optionsB.lengthDisplayUnit = GraphicsLengthDisplayUnit::Millimeter;
+        engine.setDisplayOptions(optionsB);
+        engine.showAnalysisFromRequest(f2cHistogramRequest(false, 4));
+        QTRY_VERIFY(bindingIndexFor(engine, tabB) >= 0);
+        for (const QString& tab : {tabA, tabB})
+        {
+            const int index = bindingIndexFor(engine, tab);
+            QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[index].bindingId, true));
+        }
+        // Tab-originated records are tab-qualified.
+        bool sawA = false, sawB = false;
+        for (const auto& result : engine.analysisResults())
+        {
+            sawA = sawA || result->source.sourceId == tabA;
+            sawB = sawB || result->source.sourceId == tabB;
+        }
+        QVERIFY(sawA && sawB);
+
+        // Per-job capture carries each tab's own unit.
+        const auto bindingA = engine.sourceBinding("");
+        QVERIFY(bindingA.has_value());
+        const auto jobs = engine.liveCalculationsForFrame(*bindingA, f2cRangeImageFrame(20.0F, 20));
+        QCOMPARE(jobs.size(), 2);
+        for (const auto& job : jobs)
+        {
+            if (job.tabId == tabA) QCOMPARE(job.lengthUnit, GraphicsLengthDisplayUnit::Micrometer);
+            if (job.tabId == tabB) QCOMPARE(job.lengthUnit, GraphicsLengthDisplayUnit::Millimeter);
+        }
+        QCOMPARE(engine.tabLengthDisplayUnit(tabA), GraphicsLengthDisplayUnit::Micrometer);
+        QCOMPARE(engine.tabLengthDisplayUnit(tabB), GraphicsLengthDisplayUnit::Millimeter);
+
+        AnalysisPoolGate gate(engine.m_liveAnalysisPool);
+        QVERIFY(gate.waitForEntry());
+        const std::uint64_t revisionBefore = slot.revision;
+        int terminals = 0;
+        GraphicsFrameOutcome lastOutcome = GraphicsFrameOutcome::Superseded;
+        bool freshBatchAtApplied = false;
+        FrameInput input;
+        input.payload = f2cRangeImageFrame(20.0F, 20);
+        input.onApplied = [&]() {
+            // Edited ROI (4 samples) recalculated in the new Nanometer unit.
+            freshBatchAtApplied = plotMean(engine, tabA) == 22.5e6 && plotMean(engine, tabB) == 20.0;
+        };
+        input.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            lastOutcome = outcome;
+            ++terminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
+        QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+        // Edit tab A's ROI and unit while its calculation is in flight.
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        {
+            AnalysisRegion edited = roiGeometryA;
+            edited.center = QPointF(0.5, 0.5);
+            edited.width = edited.height = 2.0;
+            const auto updated = engine.updateRoi(tabA, roiA.record->id, edited);
+            QCOMPARE(updated.error, RoiError::None);
+        }
+        GraphicsDisplayOptions optionsA2 = engine.displayOptions();
+        optionsA2.lengthDisplayUnit = GraphicsLengthDisplayUnit::Nanometer;
+        engine.setDisplayOptions(optionsA2);
+        gate.release();
+        QTRY_COMPARE(terminals, 1);
+        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QCOMPARE(lastOutcome, GraphicsFrameOutcome::Applied);
+        QVERIFY(freshBatchAtApplied);
+        QCOMPARE(slot.revision, revisionBefore + 1);
+        const int indexA = bindingIndexFor(engine, tabA);
+        const int indexB = bindingIndexFor(engine, tabB);
+        QVERIFY(engine.m_liveAnalysisBindings[indexA].live);
+        QVERIFY(engine.m_liveAnalysisBindings[indexB].live);
+        QCOMPARE(plotMean(engine, tabA), 22.5e6);
+        QCOMPARE(plotMean(engine, tabB), 20.0);
+        QCOMPARE(engine.m_liveAnalysisBindings[indexA].plot->analysisData().statistics.front().count, 4ULL);
+        QCOMPARE(engine.tabLengthDisplayUnit(tabA), GraphicsLengthDisplayUnit::Nanometer);
+        QCOMPARE(engine.tabLengthDisplayUnit(tabB), GraphicsLengthDisplayUnit::Millimeter);
+    }
+
+    // (b) Paired partial failure: a genuine calculation failure for the
+    // still-current tab A disables only A while B publishes normally.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10)).admitted());
+        const auto& slot = engine.m_sourceState.sourceSlots.front();
+        const auto tabOf = [&slot](const std::string& id) {
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == id) return entry.pageId;
+            return QString();
+        };
+        const QString tabA = tabOf("range.a");
+        const QString tabB = tabOf("image.b");
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        engine.showAnalysisFromRequest(f2cHistogramRequest(true, 4));
+        QTRY_VERIFY(bindingIndexFor(engine, tabA) >= 0);
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        engine.showAnalysisFromRequest(f2cHistogramRequest(false, 4));
+        QTRY_VERIFY(bindingIndexFor(engine, tabB) >= 0);
+        for (const QString& tab : {tabA, tabB})
+        {
+            const int index = bindingIndexFor(engine, tab);
+            QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[index].bindingId, true));
+        }
+        // Force A's calculation to yield no usable dataset for its field.
+        engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabA)].fieldIds = {QStringLiteral("missing-field")};
+        const double previousMeanA = plotMean(engine, tabA);
+        int terminals = 0;
+        bool batchAtApplied = false;
+        FrameInput input;
+        input.payload = f2cRangeImageFrame(20.0F, 20);
+        input.onApplied = [&]() {
+            batchAtApplied = plotMean(engine, tabB) == 20.0 && plotMean(engine, tabA) == previousMeanA;
+        };
+        input.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            QCOMPARE(outcome, GraphicsFrameOutcome::Applied);
+            ++terminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
+        QTRY_COMPARE(terminals, 1);
+        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QVERIFY(batchAtApplied);
+        const int indexA = bindingIndexFor(engine, tabA);
+        const int indexB = bindingIndexFor(engine, tabB);
+        QVERIFY(!engine.m_liveAnalysisBindings[indexA].live);
+        QVERIFY(!engine.m_liveAnalysisBindings[indexA].refreshPending);
+        QCOMPARE(plotMean(engine, tabA), previousMeanA);
+        QVERIFY(engine.m_liveAnalysisBindings[indexB].live);
+        QCOMPARE(plotMean(engine, tabB), 20.0);
+        // A is not recalculated on the next revision unless re-enabled.
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(30.0F, 30)).admitted());
+        QTRY_COMPARE(plotMean(engine, tabB), 30.0);
+        QCOMPARE(plotMean(engine, tabA), previousMeanA);
+        QVERIFY(!engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabA)].live);
+    }
+
+    // (c) Commit rejection after the pre-commit fences pass: no paired
+    // publication, baseline transitions only on still-current bindings, one
+    // Cancelled outcome and no paint barrier.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10)).admitted());
+        const auto& slot = engine.m_sourceState.sourceSlots.front();
+        const auto tabOf = [&slot](const std::string& id) {
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == id) return entry.pageId;
+            return QString();
+        };
+        const QString tabA = tabOf("range.a");
+        const QString tabB = tabOf("image.b");
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        AnalysisRegion roiGeometryC;
+        roiGeometryC.shape = AnalysisRegionShape::Rectangle;
+        roiGeometryC.center = QPointF(1.5, 1.5);
+        roiGeometryC.width = roiGeometryC.height = 4.0;
+        const auto roiC = engine.createRoi(tabA, roiGeometryC);
+        QCOMPARE(roiC.error, RoiError::None);
+        QVERIFY(roiC.record.has_value());
+        AnalysisRequest requestC = f2cHistogramRequest(true, 4);
+        requestC.region = roiC.record->region;
+        engine.showAnalysisFromRequest(requestC);
+        QTRY_VERIFY(bindingIndexFor(engine, tabA) >= 0);
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        engine.showAnalysisFromRequest(f2cHistogramRequest(false, 4));
+        QTRY_VERIFY(bindingIndexFor(engine, tabB) >= 0);
+        for (const QString& tab : {tabA, tabB})
+        {
+            const int index = bindingIndexFor(engine, tab);
+            QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[index].bindingId, true));
+        }
+#ifdef GRAPHICSENGINE_TESTING
+        engine.m_commitItemHookForTest = [](GraphicsViewer::SchedulerItem& item) {
+            item.request.frame = GraphicsFrame{};
+        };
+#endif
+        AnalysisPoolGate gate(engine.m_liveAnalysisPool);
+        QVERIFY(gate.waitForEntry());
+        int terminals = 0;
+        GraphicsFrameOutcome lastOutcome = GraphicsFrameOutcome::Applied;
+        FrameInput input;
+        input.payload = f2cRangeImageFrame(20.0F, 20);
+        input.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            lastOutcome = outcome;
+            ++terminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
+        QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+        // A newer A request races the old job; its pending state must survive.
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        {
+            AnalysisRegion edited = roiGeometryC;
+            edited.center = QPointF(0.5, 0.5);
+            edited.width = edited.height = 2.0;
+            const auto updated = engine.updateRoi(tabA, roiC.record->id, edited);
+            QCOMPARE(updated.error, RoiError::None);
+            engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabA)].refreshPending = true;
+        }
+        const double meanAAfterEdit = plotMean(engine, tabA);
+        gate.release();
+        QTRY_COMPARE(terminals, 1);
+        QCOMPARE(lastOutcome, GraphicsFrameOutcome::Cancelled);
+        QVERIFY(!engine.m_livePresentationWork);
+        const int indexA = bindingIndexFor(engine, tabA);
+        const int indexB = bindingIndexFor(engine, tabB);
+        QVERIFY(engine.m_liveAnalysisBindings[indexA].live);
+        QVERIFY(engine.m_liveAnalysisBindings[indexA].refreshPending);
+        QCOMPARE(plotMean(engine, tabA), meanAAfterEdit);
+        QVERIFY(!engine.m_liveAnalysisBindings[indexB].live);
+        QVERIFY(!engine.m_liveAnalysisBindings[indexB].refreshPending);
+        QCOMPARE(plotMean(engine, tabB), 10.0);
+#ifdef GRAPHICSENGINE_TESTING
+        engine.m_commitItemHookForTest = nullptr;
+#endif
+        // The scheduler settled once: the next frame applies and recalculates
+        // the still-enabled A on its edited ROI, while disabled B stays put.
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(30.0F, 30)).admitted());
+        QTRY_COMPARE(plotMean(engine, tabA), 32.5);
+        QCOMPARE(plotMean(engine, tabB), 10.0);
+    }
+
+    // (d) Retired and untagged history stays addressable, and a recreated tab
+    // never inherits the retired tab's Live bindings.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10)).admitted());
+        const auto& slot = engine.m_sourceState.sourceSlots.front();
+        const auto tabOf = [&slot](const std::string& id) {
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == id) return entry.pageId;
+            return QString();
+        };
+        const QString tabA = tabOf("range.a");
+        const QString tabB = tabOf("image.b");
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        const auto resultA = engine.requestAnalysis(f2cHistogramRequest(true, 4), false);
+        QVERIFY(resultA && resultA->isReady());
+        QCOMPARE(resultA->source.sourceId, tabA);
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        const auto resultB = engine.requestAnalysis(f2cHistogramRequest(false, 4), false);
+        QVERIFY(resultB && resultB->isReady());
+        QCOMPARE(resultB->source.sourceId, tabB);
+        // Explicit captured snapshot keeps its own identity.
+        QImage captured(4, 4, QImage::Format_Grayscale8);
+        captured.fill(20);
+        const auto resultSnapshot = engine.requestAnalysis(f2cHistogramRequest(false, 4),
+            MeasurementSnapshot::fromImage(QStringLiteral("captured.source"), 7, captured), false);
+        QVERIFY(resultSnapshot && resultSnapshot->isReady());
+        QCOMPARE(resultSnapshot->source.sourceId, QStringLiteral("captured.source"));
+        QCOMPARE(resultSnapshot->source.generation, 7ULL);
+        // A live binding on tab A.
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        engine.showAnalysisFromRequest(f2cHistogramRequest(true, 4));
+        QTRY_VERIFY(bindingIndexFor(engine, tabA) >= 0);
+        const int liveIndex = bindingIndexFor(engine, tabA);
+        const QUuid retiredBinding = engine.m_liveAnalysisBindings[liveIndex].bindingId;
+        QVERIFY(engine.setLiveAnalysisBinding(retiredBinding, true));
+
+        // Source withdrawal retires tab A; its history remains queryable.
+        QVERIFY(engine.setFrame(buildFrame([](GraphicsFrameBuilder& builder) {
+            QImage image(4, 4, QImage::Format_Grayscale8);
+            image.fill(30);
+            builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+        })).admitted());
+        QVERIFY(tabOf("range.a").isEmpty());
+        QVERIFY(engine.analysisResult(resultA->resultId) != nullptr);
+        QVERIFY(engine.analysisResult(resultSnapshot->resultId) != nullptr);
+        QVERIFY(engine.analysisResult(resultB->resultId) != nullptr);
+
+        // Fresh data recreates the resource under a new tab ID; the old Live
+        // binding is never re-attached to it.
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10)).admitted());
+        const QString recreatedA = tabOf("range.a");
+        QVERIFY(!recreatedA.isEmpty() && recreatedA != tabA);
+        QCOMPARE(bindingIndexFor(engine, recreatedA), -1);
+        QVERIFY(bindingIndexFor(engine, tabA) >= 0);
+        QVERIFY(!engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabA)].live);
+        QVERIFY(engine.analysisResult(resultA->resultId) != nullptr);
+        QCOMPARE(engine.analysisResult(resultA->resultId)->source.sourceId, tabA);
+
+        // A resource kind change retires the tab again without losing history.
+        QVERIFY(engine.setFrame(buildFrame([](GraphicsFrameBuilder& builder) {
+            QImage image(4, 4, QImage::Format_Grayscale8);
+            image.fill(30);
+            builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+            builder.addPointCloud("range.a", makeCloud(builder), "Cloud", "");
+        })).admitted());
+        QVERIFY(engine.analysisResult(resultA->resultId) != nullptr);
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10)).admitted());
+        QVERIFY(!tabOf("range.a").isEmpty() && tabOf("range.a") != recreatedA);
+
+        // Exact removal and view closing across retired/untagged records.
+        QVERIFY(engine.removeAnalysisResult(resultSnapshot->resultId));
+        QVERIFY(engine.analysisResult(resultSnapshot->resultId) == nullptr);
+        QVERIFY(engine.analysisResult(resultA->resultId) != nullptr);
+        QVERIFY(engine.presentAnalysisResult(resultB->resultId));
+        QTRY_VERIFY(engine.m_analysisPanelManager->plotForResult(resultB->resultId) != nullptr);
+        QVERIFY(engine.closeAnalysisResultViews(resultB->resultId));
+        QVERIFY(engine.m_analysisPanelManager->plotForResult(resultB->resultId) == nullptr);
+        QVERIFY(engine.analysisResult(resultB->resultId) != nullptr);
+
+        // Explicit retirement followed by fresh data recreates with a fresh ID.
+        const QString currentB = tabOf("image.b");
+        QVERIFY(engine.retireClosedIndependentTab(currentB));
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10)).admitted());
+        QVERIFY(!tabOf("image.b").isEmpty() && tabOf("image.b") != currentB);
+        QVERIFY(engine.analysisResult(resultB->resultId) != nullptr);
+
+        engine.clearAnalysisResults();
+        QVERIFY(engine.analysisResults().isEmpty());
+        QVERIFY(engine.m_analysisPanelManager->hasAnalysis() == false);
+        QVERIFY(engine.m_liveAnalysisBindings.isEmpty());
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationGatedMultiTargetBarrier()
+{
+    const auto bindingIndexFor = [](GraphicsViewer& viewer, const QString& tabId) {
+        for (int i = 0; i < viewer.m_liveAnalysisBindings.size(); ++i)
+            if (viewer.m_liveAnalysisBindings[i].sourceId == tabId) return i;
+        return -1;
+    };
+
+    // (a) Only inactive B owns a Live binding while A is active: B calculates
+    // and publishes before the single Applied, and the barrier paces on A's
+    // real presentation alone.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10, 512)).admitted());
+        const auto& slot = engine.m_sourceState.sourceSlots.front();
+        const auto tabOf = [&slot](const std::string& id) {
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == id) return entry.pageId;
+            return QString();
+        };
+        const QString tabA = tabOf("range.a");
+        const QString tabB = tabOf("image.b");
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        engine.showAnalysisFromRequest(f2cHistogramRequest(false, 4));
+        QTRY_VERIFY(bindingIndexFor(engine, tabB) >= 0);
+        const int indexB = bindingIndexFor(engine, tabB);
+        QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[indexB].bindingId, true));
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        QCOMPARE(engine.m_activeView.activeTabId, tabA);
+
+        const std::uint64_t paintedBefore = engine.presentationStats().painted;
+        const std::uint64_t revisionBefore = slot.revision;
+        int terminals = 0;
+        bool bPublishedAtApplied = false;
+        bool aPendingAtApplied = false;
+        FrameInput input;
+        input.payload = f2cRangeImageFrame(20.0F, 20, 512);
+        input.onApplied = [&]() {
+            const int index = bindingIndexFor(engine, tabB);
+            bPublishedAtApplied = index >= 0
+                && engine.m_liveAnalysisBindings[index].plot->analysisData().statistics.front().mean == 20.0
+                && engine.m_liveAnalysisBindings[index].displayedGeneration
+                    == engine.measurementGeneration(tabB);
+            aPendingAtApplied = engine.presentationStats().painted == paintedBefore
+                && engine.m_livePresentationWork != nullptr;
+        };
+        input.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            QCOMPARE(outcome, GraphicsFrameOutcome::Applied);
+            ++terminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
+        QTRY_COMPARE(terminals, 1);
+        QVERIFY(bPublishedAtApplied);
+        QVERIFY(aPendingAtApplied);
+        QCOMPARE(slot.revision, revisionBefore + 1);
+        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QVERIFY(engine.presentationStats().painted > paintedBefore);
+        // Resumed exactly once: the next commit applies.
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(30.0F, 30, 512)).admitted());
+        QTRY_COMPARE(engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabB)]
+                         .plot->analysisData().statistics.front().mean, 30.0);
+    }
+
+    // (b) Genuinely empty committed display target set: the host displays an
+    // unrelated source while the committed source's tab is inactive.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
+        QVERIFY(setFrameForSource(engine, "a", "A", f2cRangeImageFrame(10.0F, 10)));
+        QImage other(4, 4, QImage::Format_Grayscale8);
+        other.fill(77);
+        QVERIFY(setFrameForSource(engine, "b", "B", singleImageFrame("image.c", other)));
+        const QString tabB = pageOf(engine, "a", QStringLiteral("image.b"));
+        QVERIFY(!tabB.isEmpty());
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        engine.showAnalysisFromRequest(f2cHistogramRequest(false, 4));
+        QTRY_VERIFY(bindingIndexFor(engine, tabB) >= 0);
+        const int indexB = bindingIndexFor(engine, tabB);
+        QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[indexB].bindingId, true));
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.c")));
+        const auto bindingA = engine.sourceBinding("a");
+        QVERIFY(bindingA.has_value());
+        const std::uint64_t revisionBefore = engine.m_sourceState.sourceSlots[bindingA->slot].revision;
+        int terminals = 0;
+        FrameInput input;
+        input.sourceId = "a";
+        input.payload = f2cRangeImageFrame(20.0F, 20);
+        input.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            QCOMPARE(outcome, GraphicsFrameOutcome::Applied);
+            ++terminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
+        QTRY_COMPARE(terminals, 1);
+        QVERIFY(engine.m_sourceState.sourceSlots[bindingA->slot].revision > revisionBefore);
+        QCOMPARE(engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabB)]
+                     .plot->analysisData().statistics.front().mean, 20.0);
+        // No deadlock: the empty barrier settles and resumes ingress once.
+        QTRY_VERIFY(!engine.m_livePresentationWork);
+        FrameInput next;
+        next.sourceId = "b";
+        next.payload = singleImageFrame("image.c", other);
+        int nextTerminals = 0;
+        next.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            QCOMPARE(outcome, GraphicsFrameOutcome::Applied);
+            ++nextTerminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(next), Lane::Configured));
+        QTRY_COMPARE(nextTerminals, 1);
+    }
+
+    // (c) Grid barrier: the first target settles synchronously during
+    // registration (its tab generation was bumped by a reset inside the
+    // Applied callback) while the second target is still pending; ingress
+    // must not resume until registration completes and the second settles,
+    // including when the host hides during the wait.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setFrame(f2cRangeImageFrame(10.0F, 10, 512)).admitted());
+        const auto& slot = engine.m_sourceState.sourceSlots.front();
+        const auto tabOf = [&slot](const std::string& id) {
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == id) return entry.pageId;
+            return QString();
+        };
+        const QString tabA = tabOf("range.a");
+        const QString tabB = tabOf("image.b");
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        engine.showAnalysisFromRequest(f2cHistogramRequest(true, 512));
+        QTRY_VERIFY(bindingIndexFor(engine, tabA) >= 0);
+        const int indexA = bindingIndexFor(engine, tabA);
+        QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[indexA].bindingId, true));
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
+        QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_activeView.activeTabId, tabB);
+
+        int terminals = 0;
+        FrameInput input;
+        input.payload = f2cRangeImageFrame(20.0F, 20, 512);
+        input.onApplied = [&]() { engine.resetView(); };
+        input.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            QCOMPARE(outcome, GraphicsFrameOutcome::Applied);
+            ++terminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
+        QTRY_COMPARE(terminals, 1);
+        // Observe tab A's real presentation independently of the barrier.
+        const auto snapshot = engine.activeSourceSnapshot();
+        QVERIFY(snapshot.has_value());
+        const auto targetA = engine.presentationTarget(snapshot->revision,
+            GraphicsResourceKey{snapshot->revision.source, "range.a"});
+        QVERIFY(targetA.has_value());
+        std::optional<GraphicsRenderResult> paintedA;
+        QVERIFY(engine.observePresentation(snapshot->revision, *targetA,
+                                           [&paintedA](GraphicsRenderResult value) { paintedA = value; }));
+        bool prematureResume = false;
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 8000 && engine.m_livePresentationWork)
+        {
+            QCoreApplication::processEvents();
+            if (!engine.m_livePresentationWork && !paintedA.has_value())
+            {
+                prematureResume = true;
+                break;
+            }
+            QTest::qWait(1);
+        }
+        QVERIFY(!prematureResume);
+        if (engine.m_livePresentationWork)
+        {
+            // Host hide during the post-commit wait settles the remaining
+            // target and resumes ingress exactly once.
+            engine.hide();
+            QCoreApplication::processEvents();
+        }
+        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QCOMPARE(terminals, 1);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        int nextTerminals = 0;
+        FrameInput next;
+        next.payload = f2cRangeImageFrame(30.0F, 30, 512);
+        next.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            QCOMPARE(outcome, GraphicsFrameOutcome::Applied);
+            ++nextTerminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(next), Lane::Configured));
+        QTRY_COMPARE(nextTerminals, 1);
+        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QCOMPARE(engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabA)]
+                     .plot->analysisData().statistics.front().mean, 37.5);
+    }
 }
 
 void GraphicsEngineFrameRoutingTests::derivedRenderTargetWaitsForDerivedGeometry()
