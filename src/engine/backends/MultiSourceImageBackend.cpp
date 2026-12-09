@@ -119,11 +119,27 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
 
     connect(m_sourceLayoutAction, &QAction::toggled, this, [this](const bool checked)
     {
-        setSourceLayout(checked ? GraphicsSourceLayout::Grid : GraphicsSourceLayout::Tabs);
+        const GraphicsSourceLayout requested = checked ? GraphicsSourceLayout::Grid : GraphicsSourceLayout::Tabs;
+        if (m_hostManaged)
+        {
+            emit sourceLayoutPreferenceRequested(requested);
+        }
+        else
+        {
+            setSourceLayout(requested);
+        }
     });
     connect(m_tabBar, &QTabBar::currentChanged, this, [this](const int index)
     {
-        if (index >= 0)
+        if (index < 0)
+        {
+            return;
+        }
+        if (m_hostManaged)
+        {
+            emit attachedTabActivated(m_tabBar->tabData(index).toString());
+        }
+        else
         {
             activate(m_tabBar->tabData(index).toString());
         }
@@ -186,6 +202,10 @@ void MultiSourceImageBackend::cancelTargetObservations()
 
 bool MultiSourceImageBackend::presentsPage(const QString& id) const noexcept
 {
+    if (m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        return m_gridCellPageIds.contains(id);
+    }
     return m_sourceLayout == GraphicsSourceLayout::Grid || id == m_activeSourceId;
 }
 
@@ -256,7 +276,8 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
         m_updatedSourceIds.insert(entry.id);
         return;
     }
-    const bool shouldActivate = valid && !retainsActiveSelection(*activeEntry());
+    const bool shouldActivate = valid && !retainsActiveSelection(*activeEntry())
+        && !(m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid);
     if (shouldActivate)
     {
         activate(entry.id);
@@ -330,6 +351,21 @@ QString MultiSourceImageBackend::activeSource() const
 std::vector<Graphics2DPageState> MultiSourceImageBackend::pageStates() const
 {
     std::vector<Graphics2DPageState> result;
+    if (m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        result.reserve(m_gridCellPageIds.size());
+        for (const QString& pageId : m_gridCellPageIds)
+        {
+            const SourceEntry* entry = source(pageId);
+            if (entry == nullptr)
+            {
+                continue;
+            }
+            result.push_back({entry->id == kDefaultSourceId ? std::string() : entry->id.toStdString(),
+                              entry->title.toStdString(), entry->latestRangeFrame != nullptr});
+        }
+        return result;
+    }
     for (const auto* entry : displayableSources())
         result.push_back({entry->id == kDefaultSourceId ? std::string() : entry->id.toStdString(),
                           entry->title.toStdString(), entry->latestRangeFrame != nullptr});
@@ -338,10 +374,88 @@ std::vector<Graphics2DPageState> MultiSourceImageBackend::pageStates() const
 
 bool MultiSourceImageBackend::sourceLayoutAvailable() const
 {
+    if (m_hostManaged)
+    {
+        return !m_sourceControlsSuppressed && m_gridEligibleCount >= 2;
+    }
     return m_sourceControlsAllowed && displayableSources().size() > 1;
 }
 
-void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
+void MultiSourceImageBackend::setHostManaged(const bool managed)
+{
+    m_hostManaged = managed;
+    if (managed)
+    {
+        syncAttachedTabStripSelectors();
+        syncSourceControlsVisibility();
+    }
+}
+
+void MultiSourceImageBackend::setAttachedTabs(const QVector<AttachedTab>& tabs, const QString& activeTabId)
+{
+    m_hostManaged = true;
+    bool changed = m_activeAttachedTabId != activeTabId || m_attachedTabs.size() != tabs.size();
+    if (!changed)
+    {
+        for (qsizetype index = 0; index < tabs.size(); ++index)
+        {
+            if (m_attachedTabs[index].tabId != tabs[index].tabId || m_attachedTabs[index].title != tabs[index].title)
+            {
+                changed = true;
+                break;
+            }
+        }
+    }
+    m_attachedTabs = tabs;
+    m_activeAttachedTabId = activeTabId;
+    if (changed)
+    {
+        syncAttachedTabStripSelectors();
+    }
+    syncSourceControlsVisibility();
+}
+
+void MultiSourceImageBackend::syncAttachedTabStripSelectors()
+{
+    const QSignalBlocker tabBlocker(m_tabBar);
+    const QSignalBlocker layoutBlocker(m_sourceLayoutAction);
+    while (m_tabBar->count() > 0)
+    {
+        m_tabBar->removeTab(m_tabBar->count() - 1);
+    }
+    int activeIndex = 0;
+    for (int index = 0; index < m_attachedTabs.size(); ++index)
+    {
+        const int tabIndex = m_tabBar->addTab(m_attachedTabs[index].title);
+        m_tabBar->setTabData(tabIndex, m_attachedTabs[index].tabId);
+        if (m_attachedTabs[index].tabId == m_activeAttachedTabId)
+        {
+            activeIndex = index;
+        }
+    }
+    if (!m_attachedTabs.isEmpty())
+    {
+        m_tabBar->setCurrentIndex(activeIndex);
+    }
+    m_sourceLayoutAction->setChecked(m_sourceLayout == GraphicsSourceLayout::Grid);
+}
+
+void MultiSourceImageBackend::setGridCells(const QStringList& cellPageIds)
+{
+    const bool changed = m_gridCellPageIds != cellPageIds;
+    m_gridCellPageIds = cellPageIds;
+    m_gridEligibleCount = static_cast<int>(cellPageIds.size());
+    if (changed && m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        rebuildLayout();
+        // A cell that joined while Grid was already effective may hold a
+        // payload forwarded before it was presented; present it now.
+        schedulePresentation();
+    }
+    syncSourceControlsVisibility();
+}
+
+void MultiSourceImageBackend::setEffectiveLayout(const GraphicsSourceLayout layout)
 {
     if (m_sourceLayout == layout)
     {
@@ -352,7 +466,12 @@ void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
     {
         for (SourceEntry& entry : m_sources)
         {
-            if (applyLatestPayload(entry)) entry.presentationDirty = false;
+            // Reapplying an already-presented payload would allocate a second
+            // conversion for the same revision and paint it twice; only dirty
+            // or buffer-released pages need their latest payload applied.
+            const bool needsApply = entry.presentationDirty
+                || (hasValidPayload(entry) && !entry.backend->hasDisplayableImage());
+            if (needsApply && applyLatestPayload(entry)) entry.presentationDirty = false;
         }
     }
     else
@@ -361,6 +480,22 @@ void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
         releaseInactiveImageBackends();
     }
     rebuildLayout();
+}
+
+void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
+{
+    if (m_hostManaged)
+    {
+        emit sourceLayoutPreferenceRequested(layout);
+        return;
+    }
+    setEffectiveLayout(layout);
+}
+
+void MultiSourceImageBackend::setGridOnlyPage(const QString& pageId, const QString& title)
+{
+    SourceEntry& entry = ensureSource(pageId, title);
+    entry.gridOnly = true;
 }
 
 GraphicsSourceLayout MultiSourceImageBackend::sourceLayout() const noexcept
@@ -553,7 +688,8 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
         m_updatedSourceIds.insert(entry.id);
         return;
     }
-    const bool shouldActivate = valid && !retainsActiveSelection(*activeEntry());
+    const bool shouldActivate = valid && !retainsActiveSelection(*activeEntry())
+        && !(m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid);
     if (shouldActivate)
     {
         activate(entry.id);
@@ -792,6 +928,11 @@ bool MultiSourceImageBackend::hasColorLayerView() const
 
 bool MultiSourceImageBackend::hasDisplayableImage() const
 {
+    if (m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        const SourceEntry* entry = activeEntry();
+        return entry != nullptr && (hasValidPayload(*entry) || entry->backend->hasDisplayableImage());
+    }
     return isDisplayable(*activeEntry());
 }
 
@@ -1155,6 +1296,10 @@ bool MultiSourceImageBackend::hasValidPayload(const SourceEntry& entry) const
 
 bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 {
+    if (entry.gridOnly)
+    {
+        return false;
+    }
     if (m_rangeSourcesVisible.has_value())
     {
         if (*m_rangeSourcesVisible)
@@ -1167,6 +1312,22 @@ bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 
 QVector<MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::layoutPages()
 {
+    if (m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        QVector<SourceEntry*> cells;
+        cells.reserve(m_gridCellPageIds.size());
+        for (const QString& pageId : m_gridCellPageIds)
+        {
+            if (SourceEntry* entry = source(pageId))
+            {
+                cells.push_back(entry);
+            }
+        }
+        if (!cells.isEmpty())
+        {
+            return cells;
+        }
+    }
     QVector<SourceEntry*> pages = displayableSources();
     // The retained default page is the explicit layout fallback when no page is eligible.
     if (pages.isEmpty())
@@ -1480,13 +1641,54 @@ void MultiSourceImageBackend::cancelPendingPresentations()
     drainPresentationCompletions(completions);
 }
 
+void MultiSourceImageBackend::activateSourceControlsParentLayout(const bool wasHidden)
+{
+    if (m_sourceControls->isHidden())
+    {
+        // A hidden layout item keeps its last geometry; zero the height so the
+        // strip reserves nothing (hidden at 0/1 attached tabs, #854 F2b).
+        m_sourceControls->resize(m_sourceControls->width(), 0);
+    }
+    if (m_sourceControls->isHidden() == wasHidden)
+    {
+        return;
+    }
+    // Hidden source controls must surrender their reserved height (and shown
+    // ones reclaim it) immediately, not at the next incidental polish: the
+    // frame layout activation is cheap and runs only on visibility changes.
+    if (QWidget* parent = m_sourceControls->parentWidget(); parent != nullptr)
+    {
+        if (QLayout* layout = parent->layout(); layout != nullptr)
+        {
+            layout->activate();
+        }
+    }
+}
+
 void MultiSourceImageBackend::syncSourceControlsVisibility()
 {
+    const bool wasHidden = m_sourceControls->isHidden();
     if (m_sourceControlsSuppressed)
     {
         m_sourceControls->setVisible(false);
         m_sourceLayoutAction->setVisible(false);
         m_tabBar->setVisible(false);
+        activateSourceControlsParentLayout(wasHidden);
+        return;
+    }
+
+    if (m_hostManaged)
+    {
+        // #854 F2b: the strip counts attached logical tabs only, never the 2D
+        // kind filter. Hidden at 0/1 attached tabs with zero reserved height,
+        // visible at >= 2 in Tabs mode (including 3D active tabs), hidden in
+        // effective Grid. The layout action stays reachable in Grid.
+        const bool multipleTabs = m_attachedTabs.size() >= 2;
+        const bool stripVisible = multipleTabs && m_sourceLayout == GraphicsSourceLayout::Tabs;
+        m_sourceControls->setVisible(stripVisible);
+        m_tabBar->setVisible(stripVisible);
+        m_sourceLayoutAction->setVisible(m_gridEligibleCount >= 2);
+        activateSourceControlsParentLayout(wasHidden);
         return;
     }
 
@@ -1498,6 +1700,7 @@ void MultiSourceImageBackend::syncSourceControlsVisibility()
         && m_sourceLayout == GraphicsSourceLayout::Tabs);
     m_sourceLayoutAction->setVisible(multipleSources && m_sourceControlsAllowed);
     m_tabBar->setVisible(multipleSources && m_sourceLayout == GraphicsSourceLayout::Tabs);
+    activateSourceControlsParentLayout(wasHidden);
 }
 
 void MultiSourceImageBackend::setSourceControlsSuppressed(const bool suppressed)
@@ -1550,6 +1753,12 @@ bool MultiSourceImageBackend::retainsActiveSelection(const SourceEntry& entry) c
 
 void MultiSourceImageBackend::repairActiveSelection(const QVector<SourceEntry*>& pages)
 {
+    if (m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid && source(m_activeSourceId) != nullptr)
+    {
+        // Grid cells are host-selected claims (mixed kinds); the Tabs kind
+        // filter must not repair the active cell back to the first cell.
+        return;
+    }
     const SourceEntry* current = source(m_activeSourceId);
     if (current != nullptr && retainsActiveSelection(*current))
     {
@@ -1569,7 +1778,9 @@ void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pa
     }
 
     syncSourceControlsVisibility();
-    const bool multipleSources = pages.size() > 1;
+    const bool multipleSources = m_hostManaged
+        ? (m_sourceLayout == GraphicsSourceLayout::Grid ? pages.size() > 1 : m_attachedTabs.size() >= 2)
+        : pages.size() > 1;
     synchronizeSelectors(pages);
     if (m_hasMultipleSources != multipleSources)
     {
@@ -1619,6 +1830,11 @@ void MultiSourceImageBackend::restoreHoverUnderPointer()
 
 void MultiSourceImageBackend::synchronizeSelectors(const QVector<SourceEntry*>& visibleSources)
 {
+    if (m_hostManaged)
+    {
+        syncAttachedTabStripSelectors();
+        return;
+    }
     const QSignalBlocker tabBlocker(m_tabBar);
     const QSignalBlocker layoutBlocker(m_sourceLayoutAction);
 

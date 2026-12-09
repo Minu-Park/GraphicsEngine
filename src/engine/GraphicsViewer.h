@@ -643,6 +643,74 @@ private:
     void loadTabState(PageEntry& entry);
     /** Saves the outgoing active tab and loads the incoming one; a no-op for the current tab. */
     void switchActiveTab(SourceSlot& slot, const QString& tabId);
+
+    /** Source-qualified 2D target key of one Grid claim (#854 F2b, D-854-4). */
+    struct GridTargetKey
+    {
+        GraphicsSourceBinding binding;
+        bool isRange = false;
+        std::string resourceId;
+        [[nodiscard]] friend bool operator==(const GridTargetKey& left, const GridTargetKey& right)
+        {
+            return left.binding == right.binding && left.isRange == right.isRange
+                && left.resourceId == right.resourceId;
+        }
+        [[nodiscard]] friend bool operator<(const GridTargetKey& left, const GridTargetKey& right)
+        {
+            if (left.binding.slot != right.binding.slot) return left.binding.slot < right.binding.slot;
+            if (left.binding.incarnation != right.binding.incarnation)
+                return left.binding.incarnation < right.binding.incarnation;
+            if (left.isRange != right.isRange) return left.isRange < right.isRange;
+            return left.resourceId < right.resourceId;
+        }
+    };
+    /** Deterministic 2-pass Grid claim of one participating tab (#854 F2b). */
+    struct GridClaim
+    {
+        QString tabId;
+        GridTargetKey target;
+        /** 2D display mode that renders the claimed target. */
+        [[nodiscard]] GraphicsDisplayMode mode() const noexcept
+        {
+            return target.isRange ? GraphicsDisplayMode::Range2D : GraphicsDisplayMode::Image2D;
+        }
+    };
+    /**
+     * @brief Recomputes deterministic 2-pass Grid claims over all attached tabs.
+     * @details Pass 1: 2D-anchored tabs claim their own anchor. Pass 2: 3D-anchored
+     * tabs in stable strip order claim their first unclaimed cohort 2D target
+     * (Image2D before Range2D). Runs only on topology/eligibility/strip-order
+     * changes signalled by page reconciliation, never on selection alone.
+     */
+    void recomputeGridClaims();
+    /** Pushes attached tabs, active tab and claimed Grid cells to the image backend. */
+    void syncAttachedTabStrip();
+    /** Recomputes effective presentation from preference, eligibility and compatibility. */
+    void updateEffectiveSourceLayout();
+    /** Applies a changed effective layout to the backend (no preference write). */
+    void syncEffectiveLayoutToBackend();
+    /** True when the active tab's current representation matches its Grid claim. */
+    [[nodiscard]] bool gridSelectionCompatible() const;
+    [[nodiscard]] std::optional<GridClaim> claimForTab(const QString& tabId) const;
+    [[nodiscard]] bool hostSourceLayoutAvailable() const noexcept
+    {
+        return !m_viewportOnly && m_gridEligibleCount >= 2;
+    }
+    /** Writes the stored layout preference (explicit user/API choice only) and applies it. */
+    void applySourceLayoutPreference(GraphicsSourceLayout layout);
+    /** Restores the active tab's saved mode/channel/camera after leaving effective Grid. */
+    void restoreActiveTabSavedPresentation();
+    /** Activates a Grid cell's tab for chrome without mutating any tab's saved state. */
+    void lightActivateGridClaim(const GridClaim& claim);
+    /** Activates an attached tab by opaque tab ID (tab-strip click, #854 F2b). */
+    void activateLogicalTab(const QString& tabId);
+    /**
+     * @brief Re-evaluates Grid fallback/displacement after a topology-changing commit.
+     * @details Runs after ordinary selection maintenance: eligibility loss falls
+     * back to Tabs, and an active tab that lost its Grid cell moves selection to
+     * the claiming (or first) cell without mutating the displaced tab's state.
+     */
+    void evaluateGridAfterTopology();
     /** Finds a tab entry by opaque tab ID inside one slot, or null. */
     [[nodiscard]] static PageEntry* findTabEntry(SourceSlot& slot, const QString& tabId) noexcept;
     [[nodiscard]] static const PageEntry* findTabEntry(const SourceSlot& slot, const QString& tabId) noexcept;
@@ -1158,6 +1226,22 @@ private:
     std::uint64_t m_viewGeneration = 0;
     /** Saved 3D camera of the just-loaded tab, restored after its payload is applied. */
     std::optional<GraphicsCameraState> m_pendingTabCameraRestore;
+    /** Stored host layout preference; only explicit user/API layout choice writes it (#854 F2b). */
+    GraphicsSourceLayout m_sourceLayoutPreference = GraphicsSourceLayout::Tabs;
+    /** Effective presentation after eligibility fallback and selection compatibility. */
+    GraphicsSourceLayout m_effectiveSourceLayout = GraphicsSourceLayout::Tabs;
+    /** Sticky temporary exit from effective Grid after an incompatible selection. */
+    bool m_gridSelectionIncompatible = false;
+    /** Set by page reconciliation when attached-tab topology actually changed. */
+    bool m_gridTopologyChanged = false;
+    /** Deterministic Grid claims by tab ID and in stable strip order (#854 F2b). */
+    std::map<QString, GridClaim> m_gridClaimsByTab;
+    /** Claims replaced by the latest topology recompute, for displaced-cell detection. */
+    std::map<QString, GridClaim> m_previousGridClaims;
+    /** True when the latest recompute changed the claim map (or eligible count). */
+    bool m_gridClaimsChanged = false;
+    std::vector<GridClaim> m_gridClaimsInStripOrder;
+    int m_gridEligibleCount = 0;
     /** True when a tab load set the display mode whose payload has not been applied yet. */
     bool m_tabModePendingPayload = false;
     QString m_saveResultSummary;

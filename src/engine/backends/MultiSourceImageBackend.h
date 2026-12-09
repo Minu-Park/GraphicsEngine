@@ -65,6 +65,30 @@ public:
     [[nodiscard]] bool sourceLayoutAvailable() const;
     void setSourceLayout(GraphicsSourceLayout layout);
     [[nodiscard]] GraphicsSourceLayout sourceLayout() const noexcept;
+
+    /** One attached logical data tab supplied by the Presentation Host (#854 F2b). */
+    struct AttachedTab
+    {
+        QString tabId;
+        QString title;
+    };
+    /**
+     * @brief Switches the backend to Presentation-Host management (#854 F2b).
+     * @details The host owns the layout preference and effective presentation; this
+     * backend only renders the attached tab list and Grid cells the host supplies.
+     * Layout requests from the toolbar action or `setSourceLayout()` are reported
+     * through `sourceLayoutPreferenceRequested()` instead of being applied locally.
+     */
+    void setHostManaged(bool managed);
+    /** Replaces the attached-tab strip content (all logical tabs, strip order) and active tab. */
+    void setAttachedTabs(const QVector<AttachedTab>& tabs, const QString& activeTabId);
+    /** Replaces the Grid cell backend pages in strip order; their count is the eligible count. */
+    void setGridCells(const QStringList& cellPageIds);
+    [[nodiscard]] int gridEligibleCount() const noexcept { return m_gridEligibleCount; }
+    /** Sets the effective backend layout without emitting a preference request. */
+    void setEffectiveLayout(GraphicsSourceLayout layout);
+    /** Ensures a backend page that only participates as a Grid cell for a 3D-anchored tab. */
+    void setGridOnlyPage(const QString& pageId, const QString& title);
     [[nodiscard]] bool hasAnyDisplayableImage() const;
     [[nodiscard]] QWidget* sourceControlsWidget() const noexcept;
     void setSourceControlsAllowed(bool allowed);
@@ -195,6 +219,10 @@ signals:
     void nativeTileDisplayedChanged(bool displayed);
     void fitSamplingDisplayedChanged();
     void multiSourceAvailabilityChanged(bool available);
+    /** Reports a hosted tab-strip activation by opaque tab ID (#854 F2b). */
+    void attachedTabActivated(const QString& tabId);
+    /** Reports an explicit user/API layout choice while host-managed (#854 F2b). */
+    void sourceLayoutPreferenceRequested(GraphicsSourceLayout layout);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -216,6 +244,8 @@ private:
         RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
         QString latestSourcePixelText;
         bool presentationDirty = false;
+        /** True for a 3D-anchored tab's own page: shown only as a Grid cell (#854 F2b). */
+        bool gridOnly = false;
         std::size_t sourceSlotIndex = graphics::PresentationPaintCounters::kInvalidSlotIndex;
         // Completion for a deferred payload transfers to that payload's conversion/paint.
         std::deque<std::function<void()>> deferredCompletions;
@@ -239,6 +269,11 @@ private:
 
     std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     QHash<QString, std::size_t> m_sourceSlotIndices;
+    bool m_hostManaged = false;
+    QVector<AttachedTab> m_attachedTabs;
+    QString m_activeAttachedTabId;
+    QStringList m_gridCellPageIds;
+    int m_gridEligibleCount = 0;
 
     SourceEntry* source(const QString& sourceId);
     const SourceEntry* source(const QString& sourceId) const;
@@ -317,6 +352,10 @@ private:
     void rebuildLayout();
     void restoreHoverUnderPointer();
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
+    /** Rebuilds the hosted tab strip from the attached-tab list supplied by the host. */
+    void syncAttachedTabStripSelectors();
+    /** Activates the frame layout when source-controls visibility actually changed. */
+    void activateSourceControlsParentLayout(bool wasHidden);
     void synchronizeActiveActions();
     void activate(const QString& sourceId);
     /** Releases the outgoing page's displayed data when a Tabs activation leaves it. */

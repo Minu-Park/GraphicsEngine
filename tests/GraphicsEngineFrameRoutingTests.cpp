@@ -2849,6 +2849,9 @@ private slots:
     void f1SingleViewAndHiddenCommitOrderingUnchanged();
     void f2aCanonicalTwoTabIndependenceAndDisplayOptionsIsolation();
     void f2aTotalStickyMaterializationCohortRevocationAndAnchorPinning();
+    void f2bTabStripVisibilityZeroHeightAnd3DActiveTab();
+    void f2bGridTwoPassDeduplicationAndDynamicFallback();
+    void f2bGridLayoutPreferenceVsEffectivePresentationAndSelection();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -3919,15 +3922,30 @@ void GraphicsEngineFrameRoutingTests::publicPageStateAndCommandsFollowModeFilter
     // the range page appears when the user selects it (design: a commit replaces only its source).
     engine.setFrame(frameForMask(2));
     QVERIFY(selectResourceById(engine, QStringLiteral("range")));
-    QCOMPARE(engine.viewState().pages.size(), std::size_t(1));
-    QCOMPARE(engine.viewState().pages.front().id, pageOf(engine, {}, QStringLiteral("range")).toStdString());
-    QVERIFY(engine.viewState().pages.front().range);
-    QVERIFY(!engine.setActive2DSource(pageA));
-    QVERIFY(!engine.setSourceLayout(GraphicsSourceLayout::Tabs));
+    // #854 F2b supersedes the ec01d98 single-kind Grid page list: effective
+    // Grid lists every participating tab's claimed cell (a, b, implicit range),
+    // while the Tabs-mode page list keeps its mode filter (checked above).
+    const QString rangePage = pageOf(engine, {}, QStringLiteral("range"));
+    QCOMPARE(engine.viewState().pages.size(), std::size_t(3));
+    bool sawRangeCell = false;
+    for (const Graphics2DPageState& page : engine.viewState().pages)
+    {
+        if (QString::fromStdString(page.id) == rangePage)
+        {
+            sawRangeCell = true;
+            QVERIFY(page.range);
+        }
+    }
+    QVERIFY(sawRangeCell);
+    QVERIFY(engine.setActive2DSource(pageA));
+    QCOMPARE(engine.viewState().active2DSourceId, pageA.toStdString());
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
     engine.setFrame(frameForMask(4));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
     QVERIFY(selectResourceById(engine, QStringLiteral("point-cloud")));
     QVERIFY(engine.viewState().pages.empty());
-    QVERIFY(!engine.setActive2DSource(pageOf(engine, {}, QStringLiteral("range"))));
+    QVERIFY(!engine.setActive2DSource(rangePage));
 }
 
 void GraphicsEngineFrameRoutingTests::sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity()
@@ -4101,37 +4119,46 @@ void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
     engine.setFrame(frame());
     auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
     QVERIFY(tabs != nullptr);
-    QCOMPARE(tabs->count(), 3);
+    // #854 F2b supersedes the ec01d98 kind-filtered strip: the strip counts
+    // attached logical tabs (3 images + Range), never filtered by display mode.
+    QCOMPARE(tabs->count(), 4);
     const QString rangePage = pageOf(engine, {}, QStringLiteral("range"));
     QVERIFY(!rangePage.isEmpty());
-    for (int i = 0; i < tabs->count(); ++i) QVERIFY(tabs->tabData(i).toString() != rangePage);
+    QCOMPARE(tabs->tabData(3).toString(), rangePage);
     tabs->setCurrentIndex(1);
     QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+    QCOMPARE(tabs->count(), 4);
     for (int i = 0; i < 3; ++i) {
         engine.setFrame(frame());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+        QCOMPARE(tabs->count(), 4);
     }
     engine.setDisplayMode(GraphicsDisplayMode::Range2D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
-    QCOMPARE(tabs->count(), 1);
-    QCOMPARE(tabs->tabData(0).toString(), rangePage);
+    QCOMPARE(tabs->count(), 4);
+    QCOMPARE(tabs->tabData(3).toString(), rangePage);
     engine.setFrame(frame());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
     engine.setDisplayMode(GraphicsDisplayMode::Image2D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
-    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->count(), 4);
     QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
     QVERIFY(backend != nullptr);
     backend->setSourceLayout(GraphicsSourceLayout::Grid);
+    QCOMPARE(backend->sourceLayout(), GraphicsSourceLayout::Grid);
     engine.setDisplayMode(GraphicsDisplayMode::Range2D);
     engine.setFrame(frame());
-    QCOMPARE(tabs->count(), 1);
+    // Selecting a representation other than the active tab's assigned Grid
+    // target temporarily exits effective Grid to Tabs (#854 F2b); the stored
+    // Grid preference remains and a compatible selection re-enters Grid.
+    QCOMPARE(backend->sourceLayout(), GraphicsSourceLayout::Tabs);
+    QCOMPARE(tabs->count(), 4);
     engine.setDisplayMode(GraphicsDisplayMode::Image2D);
     QCOMPARE(backend->sourceLayout(), GraphicsSourceLayout::Grid);
-    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->count(), 4);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     const GraphicsFrame imagesOnly = buildFrame([&](GraphicsFrameBuilder& builder) {
         builder.revise(frame());
@@ -8710,6 +8737,60 @@ GraphicsViewer& f2aShownViewer(GraphicsViewer& viewer)
     viewer.setDisplayOptions(pacing);
     return viewer;
 }
+
+struct F2bFrameSpec
+{
+    struct ImageSpec
+    {
+        std::string id;
+        std::string group;
+        std::string registeredTo;
+    };
+    struct RangeSpec
+    {
+        std::string id;
+        std::string group;
+    };
+    std::vector<ImageSpec> images;
+    std::vector<RangeSpec> ranges;
+    std::vector<std::string> clouds;
+    std::string cloudGroup;
+};
+
+GraphicsFrame f2bFrame(const F2bFrameSpec& spec)
+{
+    return buildFrame([&spec](GraphicsFrameBuilder& builder) {
+        QImage image(4, 4, QImage::Format_RGB888);
+        image.fill(Qt::green);
+        for (const F2bFrameSpec::ImageSpec& item : spec.images)
+        {
+            builder.addImage(item.id, graphicsImageFromQImage(builder, image).value(), "Image", item.group);
+        }
+        for (const F2bFrameSpec::RangeSpec& item : spec.ranges)
+        {
+            builder.addRange(item.id, f2aRange(builder, 10.0F, true), "Range", item.group);
+        }
+        for (const std::string& id : spec.clouds)
+        {
+            builder.addPointCloud(id, makeCloud(builder), "Cloud", spec.cloudGroup);
+        }
+        for (const F2bFrameSpec::ImageSpec& item : spec.images)
+        {
+            if (item.registeredTo.empty())
+            {
+                continue;
+            }
+            for (auto& resource : builder.content().images)
+            {
+                if (resource.descriptor.id == item.id)
+                {
+                    resource.descriptor.registeredResourceId = item.registeredTo;
+                    resource.descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+                }
+            }
+        }
+    });
+}
 } // namespace
 
 void GraphicsEngineFrameRoutingTests::f2aCanonicalTwoTabIndependenceAndDisplayOptionsIsolation()
@@ -9107,6 +9188,469 @@ void GraphicsEngineFrameRoutingTests::f2aTotalStickyMaterializationCohortRevocat
         QVERIFY(engine.setFrame(f2aFrame(recreated)).admitted());
         QCOMPARE(pageCount(engine), std::size_t(1));
     }
+}
+
+void GraphicsEngineFrameRoutingTests::f2bTabStripVisibilityZeroHeightAnd3DActiveTab()
+{
+    const auto frontSlot = [](const GraphicsViewer& viewer) -> const GraphicsViewer::SourceSlot& {
+        return viewer.m_sourceState.sourceSlots.front();
+    };
+    const auto tabIdOf = [&frontSlot](GraphicsViewer& viewer, const std::string& id) {
+        for (const auto& entry : frontSlot(viewer).pages)
+            if (entry.resourceId == id) return entry.pageId;
+        return QString();
+    };
+    const auto entryOf = [&frontSlot](GraphicsViewer& viewer, const QString& tabId)
+        -> const GraphicsViewer::PageEntry* {
+        for (const auto& entry : frontSlot(viewer).pages)
+            if (entry.pageId == tabId) return &entry;
+        return nullptr;
+    };
+    const auto cameraMatches = [](const std::optional<GraphicsCameraState>& left,
+                                  const std::optional<GraphicsCameraState>& right) {
+        if (!left.has_value() || !right.has_value()) return left.has_value() == right.has_value();
+        for (int index = 0; index < 3; ++index)
+        {
+            if (std::abs(left->position[static_cast<std::size_t>(index)]
+                         - right->position[static_cast<std::size_t>(index)]) > 1e-9
+                || std::abs(left->focalPoint[static_cast<std::size_t>(index)]
+                            - right->focalPoint[static_cast<std::size_t>(index)]) > 1e-9)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    auto* controls = engine.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
+    auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+    QVERIFY(controls != nullptr && tabs != nullptr);
+    QCOMPARE(controls->objectName(), QStringLiteral("GraphicsSourceControls"));
+    QCOMPARE(tabs->objectName(), QStringLiteral("GraphicsSourceTabBar"));
+    const auto settle = [&engine]() {
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+    };
+    const auto stripHiddenZeroHeight = [&]() {
+        settle();
+        QVERIFY(!controls->isVisible());
+        QVERIFY(!tabs->isVisible());
+        QCOMPARE(controls->height(), 0);
+    };
+    const auto stripVisible = [&]() {
+        settle();
+        QTRY_VERIFY(controls->isVisible());
+        QVERIFY(tabs->isVisible());
+        QVERIFY(controls->height() > 0);
+    };
+
+    // 0 attached tabs: strip hidden with zero reserved height.
+    settle();
+    QCOMPARE(frontSlot(engine).pages.size(), std::size_t(0));
+    stripHiddenZeroHeight();
+
+    F2bFrameSpec imageOnly;
+    imageOnly.images = {{"image.b", "", ""}};
+    QVERIFY(engine.setFrame(f2bFrame(imageOnly)).admitted());
+    QCOMPARE(frontSlot(engine).pages.size(), std::size_t(1));
+    stripHiddenZeroHeight();
+
+    F2bFrameSpec both = imageOnly;
+    both.ranges = {{"range.a", ""}};
+    QVERIFY(engine.setFrame(f2bFrame(both)).admitted());
+    QCOMPARE(frontSlot(engine).pages.size(), std::size_t(2));
+    stripVisible();
+    QCOMPARE(tabs->count(), 2);
+    const QString imageTab = tabIdOf(engine, "image.b");
+    const QString rangeTab = tabIdOf(engine, "range.a");
+    QVERIFY(!imageTab.isEmpty() && !rangeTab.isEmpty());
+
+    // >= 2 attached tabs: strip stays visible while the active Range tab is
+    // in Surface3D and PointCloud3D; mode switches never change the count.
+    QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+    QCOMPARE(tabs->count(), 2);
+    stripVisible();
+    engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(tabs->count(), 2);
+    stripVisible();
+    QVERIFY(engine.adjust3DCamera(20.0, 15.0, 1.0));
+
+    // Clicking the Image tab in 3D activates it and restores its saved mode;
+    // clicking the Range tab restores PointCloud3D and its saved camera.
+    tabs->setCurrentIndex(0);
+    QCOMPARE(engine.m_activeView.activeTabId, imageTab);
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    const auto* rangeEntry = entryOf(engine, rangeTab);
+    QVERIFY(rangeEntry != nullptr);
+    QCOMPARE(rangeEntry->displayMode, GraphicsDisplayMode::PointCloud3D);
+    const std::optional<GraphicsCameraState> savedCamera = rangeEntry->saved3DCamera;
+    QVERIFY(savedCamera.has_value());
+    QCOMPARE(tabs->count(), 2);
+    stripVisible();
+
+    tabs->setCurrentIndex(1);
+    QCOMPARE(engine.m_activeView.activeTabId, rangeTab);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(tabs->count(), 2);
+    stripVisible();
+    QTRY_VERIFY(cameraMatches(engine.viewState().camera3D, savedCamera));
+
+    // 2 -> 1 -> 0 attached tabs hide the strip again with zero height.
+    QVERIFY(engine.setFrame(f2bFrame(imageOnly)).admitted());
+    QCOMPARE(frontSlot(engine).pages.size(), std::size_t(1));
+    stripHiddenZeroHeight();
+    engine.clearData();
+    QCOMPARE(frontSlot(engine).pages.size(), std::size_t(0));
+    stripHiddenZeroHeight();
+
+    // Viewport-only suppresses the strip without changing minimum size.
+    QVERIFY(engine.setFrame(f2bFrame(both)).admitted());
+    stripVisible();
+    const QSize minimumSize = engine.minimumSize();
+    engine.setViewportOnly(true);
+    QCOMPARE(engine.minimumSize(), minimumSize);
+    stripHiddenZeroHeight();
+    engine.setViewportOnly(false);
+    QCOMPARE(engine.minimumSize(), minimumSize);
+    stripVisible();
+}
+
+void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallback()
+{
+    const auto frontSlot = [](const GraphicsViewer& viewer) -> const GraphicsViewer::SourceSlot& {
+        return viewer.m_sourceState.sourceSlots.front();
+    };
+    const auto tabIdOf = [&frontSlot](GraphicsViewer& viewer, const std::string& id) {
+        for (const auto& entry : frontSlot(viewer).pages)
+            if (entry.resourceId == id) return entry.pageId;
+        return QString();
+    };
+    const auto entryOf = [&frontSlot](GraphicsViewer& viewer, const QString& tabId)
+        -> const GraphicsViewer::PageEntry* {
+        for (const auto& entry : frontSlot(viewer).pages)
+            if (entry.pageId == tabId) return &entry;
+        return nullptr;
+    };
+    const auto cameraMatches = [](const std::optional<GraphicsCameraState>& left,
+                                  const std::optional<GraphicsCameraState>& right) {
+        if (!left.has_value() || !right.has_value()) return left.has_value() == right.has_value();
+        for (int index = 0; index < 3; ++index)
+        {
+            if (std::abs(left->position[static_cast<std::size_t>(index)]
+                         - right->position[static_cast<std::size_t>(index)]) > 1e-9
+                || std::abs(left->focalPoint[static_cast<std::size_t>(index)]
+                            - right->focalPoint[static_cast<std::size_t>(index)]) > 1e-9)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto claimIs = [](GraphicsViewer& viewer, const QString& tabId, bool isRange,
+                            const std::string& resourceId) {
+        const auto claim = viewer.claimForTab(tabId);
+        return claim.has_value() && claim->target.isRange == isRange
+            && claim->target.resourceId == resourceId;
+    };
+
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    auto* controls = engine.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
+    auto* gridAction = engine.findChild<QAction*>(QStringLiteral("GraphicsSourceGridAction"));
+    QVERIFY(backend != nullptr && controls != nullptr && gridAction != nullptr);
+    QCOMPARE(gridAction->objectName(), QStringLiteral("GraphicsSourceGridAction"));
+
+    // Arrival history: C1/C2 materialize first (3D-only group), then the
+    // registered Image B + Range A (group g1) and independent Image D join.
+    F2bFrameSpec cloudsOnly;
+    cloudsOnly.clouds = {"cloud.c1", "cloud.c2"};
+    cloudsOnly.cloudGroup = "g1";
+    QVERIFY(engine.setFrame(f2bFrame(cloudsOnly)).admitted());
+    const QString tabC1 = tabIdOf(engine, "cloud.c1");
+    const QString tabC2 = tabIdOf(engine, "cloud.c2");
+    QVERIFY(!tabC1.isEmpty() && !tabC2.isEmpty());
+    QCOMPARE(frontSlot(engine).pages.size(), std::size_t(2));
+
+    F2bFrameSpec full;
+    full.images = {{"image.b", "g1", "range.a"}, {"image.d", "", ""}};
+    full.ranges = {{"range.a", "g1"}};
+    full.clouds = {"cloud.c1", "cloud.c2"};
+    full.cloudGroup = "g1";
+    QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
+    QCOMPARE(frontSlot(engine).pages.size(), std::size_t(5));
+    QCOMPARE(tabIdOf(engine, "cloud.c1"), tabC1);
+    QCOMPARE(tabIdOf(engine, "cloud.c2"), tabC2);
+    const QString tabB = tabIdOf(engine, "image.b");
+    const QString tabD = tabIdOf(engine, "image.d");
+    const QString tabA = tabIdOf(engine, "range.a");
+
+    // Pass 1 claims B/D/A; Pass 2 deduplicates C1/C2 (both candidates claimed).
+    QCOMPARE(engine.m_gridEligibleCount, 3);
+    QVERIFY(claimIs(engine, tabB, false, "image.b"));
+    QVERIFY(claimIs(engine, tabD, false, "image.d"));
+    QVERIFY(claimIs(engine, tabA, true, "range.a"));
+    QVERIFY(!engine.claimForTab(tabC1).has_value());
+    QVERIFY(!engine.claimForTab(tabC2).has_value());
+    QVERIFY(engine.viewState().sourceLayoutAvailable);
+
+    // Save C1's 3D presentation, then enter Grid from B's compatible selection.
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(engine.adjust3DCamera(-10.0, 8.0, 1.0));
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    const auto* c1Entry = entryOf(engine, tabC1);
+    QVERIFY(c1Entry != nullptr);
+    QCOMPARE(c1Entry->displayMode, GraphicsDisplayMode::PointCloud3D);
+    const std::optional<GraphicsCameraState> c1Camera = c1Entry->saved3DCamera;
+    QVERIFY(c1Camera.has_value());
+
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(backend->gridEligibleCount(), 3);
+    QCOMPARE(engine.viewState().pages.size(), std::size_t(3));
+    QCoreApplication::processEvents();
+    QVERIFY(!controls->isVisible());
+    QVERIFY(gridAction->isVisible());
+    QCOMPARE(entryOf(engine, tabC1)->displayMode, GraphicsDisplayMode::PointCloud3D);
+
+    // Withdraw B: eligible 3 -> 2, still effective Grid on D's claimed cell.
+    F2bFrameSpec withoutB = full;
+    withoutB.images = {{"image.d", "", ""}};
+    QVERIFY(engine.setFrame(f2bFrame(withoutB)).admitted());
+    QCOMPARE(engine.m_gridEligibleCount, 2);
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "image.d"));
+    QVERIFY(!engine.claimForTab(tabC1).has_value());
+
+    // Withdraw D: eligible 2 -> 1 falls back to Tabs (preference preserved).
+    F2bFrameSpec withoutBD = withoutB;
+    withoutBD.images.clear();
+    QVERIFY(engine.setFrame(f2bFrame(withoutBD)).admitted());
+    QCOMPARE(engine.m_gridEligibleCount, 1);
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QVERIFY(!engine.viewState().sourceLayoutAvailable);
+    QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "range.a"));
+    QVERIFY(controls->isVisible());
+
+    // Withdraw A: genuinely 3D-only tabs remain, eligible 0, no blank Grid.
+    F2bFrameSpec cloudsAgain = withoutBD;
+    cloudsAgain.ranges.clear();
+    QVERIFY(engine.setFrame(f2bFrame(cloudsAgain)).admitted());
+    QCOMPARE(engine.m_gridEligibleCount, 0);
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_activeView.activeTabId, tabC1);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+
+    // Full topology returns: selection (C1 3D) is incompatible, so effective
+    // presentation stays Tabs despite the stored Grid preference.
+    QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
+    QCOMPARE(engine.m_gridEligibleCount, 3);
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_activeView.activeTabId, tabC1);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+
+    // A compatible assigned-2D selection restores effective Grid.
+    const QString tabB2 = tabIdOf(engine, "image.b");
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_activeView.activeTabId, tabB2);
+
+    // Displaced cell: retire B's tab so C1 temporarily claims Image B in
+    // Pass 2, activate C1's cell, then commit the same frame — B's tab is
+    // recreated and reclaims Image B in Pass 1, displacing C1 to B's cell.
+    QVERIFY(engine.retireClosedIndependentTab(tabB2));
+    QVERIFY(claimIs(engine, tabC1, false, "image.b"));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QVERIFY(engine.setActive2DSource(tabC1));
+    QCOMPARE(engine.m_activeView.activeTabId, tabC1);
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("image.b"));
+    QCOMPARE(entryOf(engine, tabC1)->displayMode, GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
+    const QString tabB3 = tabIdOf(engine, "image.b");
+    QVERIFY(!tabB3.isEmpty() && tabB3 != tabB2);
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_activeView.activeTabId, tabB3);
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("image.b"));
+    QCOMPARE(entryOf(engine, tabC1)->displayMode, GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(cameraMatches(entryOf(engine, tabC1)->saved3DCamera, c1Camera));
+
+    // Returning to Tabs restores C1's saved 3D mode/camera and both 2D modes.
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QTRY_VERIFY(cameraMatches(engine.viewState().camera3D, c1Camera));
+    const auto modes = engine.viewState().availableModes;
+    QVERIFY(std::find(modes.begin(), modes.end(), GraphicsDisplayMode::Image2D) != modes.end());
+    QVERIFY(std::find(modes.begin(), modes.end(), GraphicsDisplayMode::Range2D) != modes.end());
+    QVERIFY(std::find(modes.begin(), modes.end(), GraphicsDisplayMode::PointCloud3D) != modes.end());
+}
+
+void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresentationAndSelection()
+{
+    const auto frontSlot = [](const GraphicsViewer& viewer) -> const GraphicsViewer::SourceSlot& {
+        return viewer.m_sourceState.sourceSlots.front();
+    };
+    const auto tabIdOf = [&frontSlot](GraphicsViewer& viewer, const std::string& id) {
+        for (const auto& entry : frontSlot(viewer).pages)
+            if (entry.resourceId == id) return entry.pageId;
+        return QString();
+    };
+    const auto entryOf = [&frontSlot](GraphicsViewer& viewer, const QString& tabId)
+        -> const GraphicsViewer::PageEntry* {
+        for (const auto& entry : frontSlot(viewer).pages)
+            if (entry.pageId == tabId) return &entry;
+        return nullptr;
+    };
+    const auto cameraMatches = [](const std::optional<GraphicsCameraState>& left,
+                                  const std::optional<GraphicsCameraState>& right) {
+        if (!left.has_value() || !right.has_value()) return left.has_value() == right.has_value();
+        for (int index = 0; index < 3; ++index)
+        {
+            if (std::abs(left->position[static_cast<std::size_t>(index)]
+                         - right->position[static_cast<std::size_t>(index)]) > 1e-9
+                || std::abs(left->focalPoint[static_cast<std::size_t>(index)]
+                            - right->focalPoint[static_cast<std::size_t>(index)]) > 1e-9)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+
+    F2bFrameSpec cloudsOnly;
+    cloudsOnly.clouds = {"cloud.c1", "cloud.c2"};
+    cloudsOnly.cloudGroup = "g1";
+    QVERIFY(engine.setFrame(f2bFrame(cloudsOnly)).admitted());
+    const QString tabC1 = tabIdOf(engine, "cloud.c1");
+    const QString tabC2 = tabIdOf(engine, "cloud.c2");
+    QVERIFY(!tabC1.isEmpty() && !tabC2.isEmpty());
+
+    // Range A (g1) and unrelated Image B join; C1/C2 keep their tabs.
+    F2bFrameSpec full;
+    full.images = {{"image.b", "", ""}};
+    full.ranges = {{"range.a", "g1"}};
+    full.clouds = {"cloud.c1", "cloud.c2"};
+    full.cloudGroup = "g1";
+    QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
+    QCOMPARE(frontSlot(engine).pages.size(), std::size_t(4));
+    const QString tabB = tabIdOf(engine, "image.b");
+    const QString tabA = tabIdOf(engine, "range.a");
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
+    QVERIFY(engine.adjust3DCamera(12.0, -6.0, 1.0));
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    const std::optional<GraphicsCameraState> c2Camera = entryOf(engine, tabC2)->saved3DCamera;
+    QVERIFY(c2Camera.has_value());
+
+    // Detach Range A's tab from this host (#844 seam): Pass 2 gives the first
+    // eligible 3D tab in strip order (C1) the Range A Grid cell; C2 deduplicates.
+    QVERIFY(engine.retireClosedIndependentTab(tabA));
+    QCOMPARE(engine.m_gridEligibleCount, 2);
+    const auto claimC1 = engine.claimForTab(tabC1);
+    QVERIFY(claimC1.has_value() && claimC1->target.isRange
+            && claimC1->target.resourceId == "range.a");
+    QVERIFY(!engine.claimForTab(tabC2).has_value());
+    const auto claimB = engine.claimForTab(tabB);
+    QVERIFY(claimB.has_value() && !claimB->target.isRange
+            && claimB->target.resourceId == "image.b");
+
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.viewState().pages.size(), std::size_t(2));
+
+    // C1's Grid cell is its own backend page showing Range A, distinct from
+    // B's page; selecting it targets chrome and ROI reads to C1's tab.
+    QVERIFY(engine.setActive2DSource(tabC1));
+    QCOMPARE(engine.m_activeView.activeTabId, tabC1);
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("range.a"));
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    QVERIFY(backend != nullptr);
+    ImageViewBackend* c1PageBackend = nullptr;
+    ImageViewBackend* bPageBackend = nullptr;
+    for (ImageViewBackend* candidate : backend->findChildren<ImageViewBackend*>())
+    {
+        if (candidate->property("graphicsSourceId").toString() == tabC1) c1PageBackend = candidate;
+        if (candidate->property("graphicsSourceId").toString() == tabB) bPageBackend = candidate;
+    }
+    QVERIFY(c1PageBackend != nullptr && bPageBackend != nullptr && c1PageBackend != bPageBackend);
+    QVERIFY(c1PageBackend->saveImageSource().rangeFrame != nullptr);
+    QVERIFY(engine.roiRecords(tabC1).has_value());
+    QVERIFY(!engine.roiRecords(tabB).has_value());
+
+    const std::map<QString, GraphicsViewer::GridClaim> claimsBeforeSelection = engine.m_gridClaimsByTab;
+
+    // Selecting non-participating C2's explicit 3D resource exits effective
+    // Grid to Tabs for the exact resource, without writing the preference,
+    // stealing a cell, or mutating C2's saved state.
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_activeView.activeTabId, tabC2);
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("cloud.c2"));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.m_gridClaimsByTab.size(), claimsBeforeSelection.size());
+    for (const auto& [tabId, claim] : claimsBeforeSelection)
+    {
+        const auto current = engine.claimForTab(tabId);
+        QVERIFY(current.has_value() && current->target == claim.target);
+    }
+    QCOMPARE(entryOf(engine, tabC2)->displayMode, GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(cameraMatches(entryOf(engine, tabC2)->saved3DCamera, c2Camera));
+
+    // The next accepted (unchanged) revision must not force Grid re-entry
+    // while C2's selected representation remains incompatible.
+    QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_activeView.activeTabId, tabC2);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+
+    // A compatible assigned-2D selection restores effective Grid.
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "image.b"));
+
+    // Explicit Tabs persists across compatible selections and revisions.
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
+    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Tabs);
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
+    QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Tabs);
+
+    // Explicit Grid from an incompatible (C1 3D) selection enters Grid by
+    // picking a compatible cell without mutating C1's saved Tabs state.
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    const GraphicsDisplayMode c1SavedMode = entryOf(engine, tabC1)->displayMode;
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "image.b"));
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("image.b"));
+    QCOMPARE(entryOf(engine, tabC1)->displayMode, c1SavedMode);
+    QCOMPARE(entryOf(engine, tabC1)->displayMode, GraphicsDisplayMode::PointCloud3D);
+
+    // Leaving Grid restores each tab's saved presentation exactly.
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QTRY_VERIFY(cameraMatches(engine.viewState().camera3D, c2Camera));
 }
 
 void GraphicsEngineFrameRoutingTests::derivedRenderTargetWaitsForDerivedGeometry()
@@ -10330,7 +10874,10 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
     QVERIFY(!hasSourceStatsEntry(stats, "img"));
     QVERIFY(!hasSourceStatsEntry(stats, "rng"));
     QVERIFY(findSourceStats(stats, "a").painted >= 1U);
-    QCOMPARE(findSourceStats(stats, "b").painted, std::uint64_t(1U));
+    // #854 F2b: in effective Grid both of b's 2D-anchored tabs (image and
+    // range) own a claimed cell and paint, superseding the ec01d98
+    // single-kind Grid expectation of exactly one painted page.
+    QVERIFY(findSourceStats(stats, "b").painted >= 1U);
 
     // In Tabs mode, painting an update while "b" is active only attributes to "b", not "a".
     backend->setSourceLayout(GraphicsSourceLayout::Tabs);
