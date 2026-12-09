@@ -1185,6 +1185,23 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     graphicsengine_add_qtest(GraphicsEngineImageViewBackendRoiTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageViewBackendRoiTests)
 
+    qt_add_executable(GraphicsEngineImageOverlayScrollBarControllerTests
+        tests/ImageOverlayScrollBarControllerTests.cpp
+    )
+    set_target_properties(GraphicsEngineImageOverlayScrollBarControllerTests PROPERTIES WIN32_EXECUTABLE FALSE)
+    target_include_directories(GraphicsEngineImageOverlayScrollBarControllerTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineImageOverlayScrollBarControllerTests
+        PRIVATE
+            GraphicsEngine::Viewer
+            Qt6::Test
+    )
+    graphicsengine_add_qtest(GraphicsEngineImageOverlayScrollBarControllerTests)
+    graphicsengine_set_test_runtime(GraphicsEngineImageOverlayScrollBarControllerTests)
+
     qt_add_executable(GraphicsEngineImageDisplayPlanTests tests/ImageDisplayPlanTests.cpp)
     set_target_properties(GraphicsEngineImageDisplayPlanTests PROPERTIES WIN32_EXECUTABLE FALSE)
     target_include_directories(GraphicsEngineImageDisplayPlanTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
