@@ -423,6 +423,7 @@ private:
     std::optional<double> m_rangeDragCurrentX;
     bool m_rangeDragActive = false;
     bool m_rangeDragMoved = false;
+    QWidget* m_lineProfileGroup = nullptr;
     QSpinBox* m_lineX1 = nullptr;
     QSpinBox* m_lineY1 = nullptr;
     QSpinBox* m_lineX2 = nullptr;

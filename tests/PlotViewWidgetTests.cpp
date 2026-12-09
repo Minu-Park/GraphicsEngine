@@ -66,22 +66,60 @@ private slots:
             QApplication::processEvents();
             const auto controls = widget.findChildren<QSpinBox*>("PlotLineProfileCoordinateSpinBox");
             QCOMPARE(controls.size(), 4);
+            const auto* group = widget.findChild<QWidget*>("PlotLineProfileCoordinateGroup");
+            QVERIFY(group != nullptr && !group->isHidden());
             const auto layout = widget.layoutMetrics();
             const QSize editorSize = controls.first()->sizeHint();
+            // The container clips the group before the first tool action; the
+            // visible part never paints over Live, the legend, or the tools.
+            QVector<QRect> toolRects;
+            int firstToolLeft = width;
+            for (const QRectF& rect : {layout.zoomInRect, layout.zoomOutRect, layout.fitRect,
+                                       layout.inspectModeRect, layout.intervalCompareModeRect,
+                                       layout.clearComparisonRect})
+            {
+                toolRects.append(rect.toAlignedRect());
+                firstToolLeft = std::min(firstToolLeft, rect.toAlignedRect().left());
+            }
+            if (!layout.projectionXRect.isEmpty())
+            {
+                toolRects.append(layout.projectionXRect.toAlignedRect());
+                firstToolLeft = std::min(firstToolLeft, layout.projectionXRect.toAlignedRect().left());
+            }
+            toolRects.append(layout.liveToggleRect.toAlignedRect());
+            QVERIFY(group->geometry().right() + 1 <= firstToolLeft - 8);
+            const auto mappedRect = [&widget](const QWidget* child) {
+                return QRect(child->mapTo(&widget, child->geometry().topLeft()), child->size());
+            };
+            const auto visibleRect = [&group, &mappedRect](const QWidget* child) {
+                return mappedRect(child).intersected(group->geometry());
+            };
+            const auto labels = widget.findChildren<QLabel*>("PlotLineProfilePointLabel");
+            QCOMPARE(labels.size(), 2);
             for (auto* control : controls) {
                 // Single band row above the canvas; editors keep their size
                 // even when the group clips at narrow widths.
-                QVERIFY(control->y() + control->height() <= layout.plotRect.top());
+                const QRect mapped = mappedRect(control);
+                QVERIFY(mapped.bottom() <= layout.plotRect.top());
                 QCOMPARE(control->width(), editorSize.width());
                 QCOMPARE(control->height(), editorSize.height());
+                const QRect shown = visibleRect(control);
+                for (const QRect& tool : toolRects)
+                    QVERIFY2(!shown.intersects(tool), qPrintable(QString("editor %1 overlaps tool %2")
+                        .arg(shown.topLeft().x()).arg(tool.topLeft().x())));
+            }
+            for (const QLabel* label : labels) {
+                const QRect shown = visibleRect(label);
+                for (const QRect& tool : toolRects)
+                    QVERIFY(!shown.intersects(tool));
             }
             for (int i = 0; i < controls.size(); ++i)
                 for (int j = i + 1; j < controls.size(); ++j)
                     QVERIFY(!controls[i]->geometry().intersects(controls[j]->geometry()));
             if (width == 1000) {
                 for (auto* control : controls)
-                    QVERIFY(widget.rect().contains(control->geometry()));
-                QVERIFY(!controls.last()->geometry().intersects(layout.actionGroupRect.toAlignedRect()));
+                    QVERIFY(widget.rect().contains(mappedRect(control)));
+                QVERIFY(group->geometry().right() < layout.actionGroupRect.left());
             }
             // The Live toggle and tool actions stay fully inside the widget.
             QVERIFY(widget.rect().contains(layout.liveToggleRect.toAlignedRect()));

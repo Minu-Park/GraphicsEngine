@@ -396,6 +396,18 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     setAutoFillBackground(false);
     setMouseTracking(true);
 
+    // The coordinate group lives in a plain child container whose own bounds
+    // clip it before the first tool action (see geometry update).
+    m_lineProfileGroup = new QWidget(this);
+    m_lineProfileGroup->setObjectName(QStringLiteral("PlotLineProfileCoordinateGroup"));
+    m_lineProfileGroup->setVisible(false);
+    for (QWidget* coordinate : {static_cast<QWidget*>(m_lineX1), static_cast<QWidget*>(m_lineY1),
+                                static_cast<QWidget*>(m_lineX2), static_cast<QWidget*>(m_lineY2),
+                                static_cast<QWidget*>(m_lineStartLabel), static_cast<QWidget*>(m_lineEndLabel)})
+    {
+        coordinate->setParent(m_lineProfileGroup);
+    }
+
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
     {
         spinBox->setObjectName(QStringLiteral("PlotLineProfileCoordinateSpinBox"));
@@ -2583,6 +2595,7 @@ void PlotViewWidget::leaveEvent(QEvent* event)
 void PlotViewWidget::updateLineProfileControls()
 {
     const bool visible = hasLineProfileControls();
+    m_lineProfileGroup->setVisible(visible);
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
     {
         spinBox->setVisible(visible);
@@ -2653,6 +2666,7 @@ void PlotViewWidget::updateLineProfileControlGeometry()
     }
 
     const bool visible = hasLineProfileControls();
+    m_lineProfileGroup->setVisible(visible);
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
     {
         spinBox->setVisible(visible);
@@ -2672,11 +2686,13 @@ void PlotViewWidget::updateLineProfileControlGeometry()
     const int gap = 4;
     const int groupGap = 10;
     const int labelWidth = 24;
+    constexpr int toolGap = 8;
     // The coordinate group joins the single toolbar band row after the legend
-    // text. Live/channel and the tool actions keep their full geometry; when
-    // space is short the group simply extends past them (editors keep their
-    // size and semantics) and is clipped by the widget edge and the actions
-    // raised above it below.
+    // text, inside a plain container whose right edge stops short of the
+    // first visible tool action. The container bounds clip the natural-width
+    // group laid out inside it, so editors are never painted under (or hit
+    // tested over) Live, the legend, or the tool actions. Editors keep their
+    // size and semantics; only fully clipped editors leave the focus chain.
     const int controlY = layout.analysisBandHeight > 0.0
         ? static_cast<int>(std::round((layout.analysisBandHeight - controlHeight) / 2.0))
         : static_cast<int>(std::round(layout.inspectModeRect.center().y() - controlHeight / 2.0));
@@ -2696,28 +2712,42 @@ void PlotViewWidget::updateLineProfileControlGeometry()
     {
         legendRight -= kLegendItemGap;
     }
-    int x = static_cast<int>(std::ceil(legendRight + 12.0));
-    m_lineStartLabel->setGeometry(x, controlY, labelWidth, controlHeight);
+    int firstToolLeft = width();
+    const auto considerTool = [&firstToolLeft](const QWidget* tool)
+    {
+        if (!tool->isHidden())
+        {
+            firstToolLeft = std::min(firstToolLeft, tool->geometry().left());
+        }
+    };
+    considerTool(m_zoomInButton);
+    considerTool(m_zoomOutButton);
+    considerTool(m_fitButton);
+    considerTool(m_inspectModeButton);
+    considerTool(m_intervalCompareModeButton);
+    considerTool(m_clearComparisonButton);
+    considerTool(m_projectionAxisXButton);
+    considerTool(m_projectionAxisYButton);
+    const int groupX = static_cast<int>(std::ceil(legendRight + 12.0));
+    const int groupWidth = std::max(0, firstToolLeft - toolGap - groupX);
+    m_lineProfileGroup->setGeometry(groupX, controlY, groupWidth, controlHeight);
+    const auto placeSpin = [groupWidth, controlWidth, controlHeight](QSpinBox* spin, const int relX)
+    {
+        spin->setGeometry(relX, 0, controlWidth, controlHeight);
+        spin->setFocusPolicy(relX >= groupWidth ? Qt::NoFocus : Qt::StrongFocus);
+    };
+    int x = 0;
+    m_lineStartLabel->setGeometry(x, 0, labelWidth, controlHeight);
     x += labelWidth;
-    m_lineX1->setGeometry(x, controlY, controlWidth, controlHeight);
+    placeSpin(m_lineX1, x);
     x += controlWidth + gap;
-    m_lineY1->setGeometry(x, controlY, controlWidth, controlHeight);
+    placeSpin(m_lineY1, x);
     x += controlWidth + groupGap;
-    m_lineEndLabel->setGeometry(x, controlY, labelWidth, controlHeight);
+    m_lineEndLabel->setGeometry(x, 0, labelWidth, controlHeight);
     x += labelWidth;
-    m_lineX2->setGeometry(x, controlY, controlWidth, controlHeight);
+    placeSpin(m_lineX2, x);
     x += controlWidth + gap;
-    m_lineY2->setGeometry(x, controlY, controlWidth, controlHeight);
-    // Keep Live and the tool actions fully visible above the clipped group.
-    m_liveToggle->raise();
-    m_zoomInButton->raise();
-    m_zoomOutButton->raise();
-    m_fitButton->raise();
-    m_inspectModeButton->raise();
-    m_intervalCompareModeButton->raise();
-    m_clearComparisonButton->raise();
-    m_projectionAxisXButton->raise();
-    m_projectionAxisYButton->raise();
+    placeSpin(m_lineY2, x);
     updateReadoutGeometry();
 }
 
