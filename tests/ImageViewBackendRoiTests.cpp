@@ -3944,6 +3944,149 @@ private slots:
         assertPreserved(hostA);
     }
 
+    void f3TakeSourcePageTwoPhaseReentrancy()
+    {
+        const auto focusedBackend = [](MultiSourceImageBackend& host, const QString& pageId) -> ImageViewBackend* {
+            for (ImageViewBackend* backend : host.findChildren<ImageViewBackend*>())
+            {
+                if (backend->property("graphicsSourceId").toString() == pageId)
+                {
+                    return backend;
+                }
+            }
+            return nullptr;
+        };
+        const auto makePresentedHost = []() -> MultiSourceImageBackend* {
+            auto* host = new MultiSourceImageBackend();
+            host->resize(800, 600);
+            GraphicsDisplayOptions pacing;
+            pacing.limitToMonitorRefresh = false;
+            host->setDisplayOptions(pacing);
+            host->show();
+            Q_ASSERT(QTest::qWaitForWindowExposed(host));
+            host->setImage(makeSolidRgba32(64, 64, 200, 40, 80), QStringLiteral("page.1.1"), QStringLiteral("Range A"));
+            host->setImage(makeSolidRgba32(64, 64, 40, 200, 80), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
+            bool presented = false;
+            host->whenPresented([&presented] { presented = true; });
+            for (int attempt = 0; attempt < 1000 && !presented; ++attempt)
+            {
+                QCoreApplication::processEvents();
+                QTest::qWait(5);
+            }
+            Q_ASSERT(presented);
+            host->setActiveSource(QStringLiteral("page.1.1"));
+            return host;
+        };
+
+        // Main discipline: every synchronous callback observes the page already detached,
+        // the pending target cancellation settles exactly once, and a backend waiter
+        // drained by the page hide runs exactly once after detachment.
+        {
+            std::unique_ptr<MultiSourceImageBackend> host(makePresentedHost());
+            ImageViewBackend* backendA = focusedBackend(*host, QStringLiteral("page.1.1"));
+            QVERIFY(backendA != nullptr);
+            bool sawDetachedActive = false;
+            bool sawDetachedWidgetWaiter = false;
+            int widgetWaiterCount = 0;
+            connect(host.get(), &MultiSourceImageBackend::activeSourceChanged, host.get(),
+                    [&](const QString& activeId) {
+                        if (activeId != QStringLiteral("page.1.2")) return;
+                        sawDetachedActive = !host->hasSourcePage(QStringLiteral("page.1.1"));
+                    });
+            backendA->whenPresented([&] {
+                ++widgetWaiterCount;
+                sawDetachedWidgetWaiter = !host->hasSourcePage(QStringLiteral("page.1.1"));
+            });
+            // Pending target: suspend, queue a fresh payload, observe its exact serial.
+            host->setPresentationSuspended(true);
+            host->setImage(makeSolidRgba32(64, 64, 10, 20, 30), QStringLiteral("page.1.1"), QStringLiteral("Range A"));
+            bool callbackRan = false;
+            bool sawDetachedCancelled = false;
+            int cancelledCount = 0;
+            host->observeTarget(QStringLiteral("page.1.1"), host->targetSerial(QStringLiteral("page.1.1")),
+                                [&](graphics::SourceContributionTracker::TargetState state) {
+                                    if (state != graphics::SourceContributionTracker::TargetState::Cancelled) return;
+                                    ++cancelledCount;
+                                    callbackRan = true;
+                                    sawDetachedCancelled = !host->hasSourcePage(QStringLiteral("page.1.1"));
+                                });
+            auto detached = host->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            QVERIFY(sawDetachedActive);
+            QCOMPARE(widgetWaiterCount, 1);
+            QVERIFY(sawDetachedWidgetWaiter);
+            QTRY_VERIFY(callbackRan);
+            QCOMPARE(cancelledCount, 1);
+            QVERIFY(sawDetachedCancelled);
+            QVERIFY(!host->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(host->hasSourcePage(QStringLiteral("page.1.2")));
+            QCoreApplication::processEvents();
+            QCOMPARE(widgetWaiterCount, 1);
+            QCOMPARE(cancelledCount, 1);
+        }
+
+        // Reentrant clearData() from the active-source settlement callback: the take
+        // still returns its page and the host stays usable afterwards.
+        {
+            std::unique_ptr<MultiSourceImageBackend> host(makePresentedHost());
+            bool acted = false;
+            connect(host.get(), &MultiSourceImageBackend::activeSourceChanged, host.get(),
+                    [&](const QString& activeId) {
+                        if (acted || activeId != QStringLiteral("page.1.2")) return;
+                        acted = true;
+                        host->clearData();
+                    });
+            auto detached = host->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            QVERIFY(acted);
+            QVERIFY(!host->hasDisplayableImage());
+            host->setImage(makeSolidRgba32(32, 32, 1, 2, 3), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
+            bool presented = false;
+            host->whenPresented([&presented] { presented = true; });
+            QTRY_VERIFY(presented);
+            QVERIFY(host->hasDisplayableImage());
+        }
+
+        // Reentrant removeSource() of the sibling during settlement.
+        {
+            std::unique_ptr<MultiSourceImageBackend> host(makePresentedHost());
+            bool acted = false;
+            connect(host.get(), &MultiSourceImageBackend::activeSourceChanged, host.get(),
+                    [&](const QString& activeId) {
+                        if (acted || activeId != QStringLiteral("page.1.2")) return;
+                        acted = true;
+                        host->removeSource(QStringLiteral("page.1.2"));
+                    });
+            auto detached = host->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            QVERIFY(acted);
+            QVERIFY(!host->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(!host->hasSourcePage(QStringLiteral("page.1.2")));
+            host->setImage(makeSolidRgba32(32, 32, 9, 9, 9), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
+            QVERIFY(host->hasSourcePage(QStringLiteral("page.1.2")));
+        }
+
+        // Reentrant setImage() replacement of the sibling during settlement.
+        {
+            std::unique_ptr<MultiSourceImageBackend> host(makePresentedHost());
+            bool acted = false;
+            connect(host.get(), &MultiSourceImageBackend::activeSourceChanged, host.get(),
+                    [&](const QString& activeId) {
+                        if (acted || activeId != QStringLiteral("page.1.2")) return;
+                        acted = true;
+                        host->setImage(makeSolidRgba32(32, 32, 77, 88, 99), QStringLiteral("page.1.2"), QStringLiteral("Image B2"));
+                    });
+            auto detached = host->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            QVERIFY(acted);
+            QVERIFY(host->hasSourcePage(QStringLiteral("page.1.2")));
+            bool presented = false;
+            host->whenPresented([&presented] { presented = true; });
+            QTRY_VERIFY(presented);
+            QVERIFY(host->hasDisplayableImage());
+        }
+    }
+
     void regionIdsStayUniqueAfterClearRois()
     {
         // Results outlive their ROI, so a reused id would bind a new ROI to

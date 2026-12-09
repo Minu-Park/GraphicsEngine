@@ -24,6 +24,7 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -77,6 +78,13 @@ public:
     void releaseDisplayBuffers();
     /** Completes after the current image viewport has painted once. */
     void whenPresented(std::function<void()> completion);
+    /**
+     * @brief Extracts pending paint waiters without invoking them (#864 phase A).
+     * @details Moves queued `whenPresented` callbacks out so hiding or detaching
+     *          the widget never triggers external callbacks mid-transfer; callers
+     *          drain the returned deque during guarded phase-B settlement.
+     */
+    [[nodiscard]] std::deque<std::function<void()>> takePendingPresentationCompletions();
     /** Observation only: counts view paints; see PresentationPaintCounters. */
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     /** Cold path: ensures contribution buffers fit at least @p slotCount source slots. */

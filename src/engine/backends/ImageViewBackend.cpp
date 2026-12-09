@@ -349,6 +349,26 @@ void ImageViewBackend::whenPresented(std::function<void()> completion)
     }
     m_widget->whenPresented(std::move(completion));
 }
+
+std::deque<std::function<void()>> ImageViewBackend::takePendingPresentationCompletions()
+{
+    std::deque<std::function<void()>> pending = std::move(m_presentationCompletions);
+    m_presentationCompletions.clear();
+    for (auto& completion : m_deferredPresentationCompletions)
+    {
+        pending.push_back(std::move(completion));
+    }
+    m_deferredPresentationCompletions.clear();
+    if (m_widget != nullptr)
+    {
+        auto widgetPending = m_widget->takePendingPresentationCompletions();
+        for (auto& completion : widgetPending)
+        {
+            pending.push_back(std::move(completion));
+        }
+    }
+    return pending;
+}
 ImageRenderingPolicy::Path ImageViewBackend::selectNativeRenderingPath()
 {
     using namespace ImageRenderingPolicy;

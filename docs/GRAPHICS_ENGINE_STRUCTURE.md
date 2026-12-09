@@ -301,7 +301,40 @@ resource ID) stays on the Authoritative Source Owner, so a same-anchor commit
 classifies it as live instead of recreating a duplicate tab; on attach, a
 revision committed during transit is forwarded as the latest payload onto the
 attached page (`forwardPayloadToSinglePage`) while the reservation is verified
-and a duplicate anchor owner is refused. A Detached GV also refuses producer
+and a duplicate anchor owner is refused. Transfer is reentrancy-safe by a
+two-phase discipline (#864): `MultiSourceImageBackend::takeSourcePage` phase A
+detaches the page state with zero external callbacks (deferred completions moved
+aside, source indexes erased before any callback), and
+`MultiSourceImageBackend::settleTakenSourcePage` phase B repairs the active
+selection, rebuilds the layout, cancels the taken page's observations and drains
+its deferred completions exactly once even if the host dies mid-settlement.
+`GraphicsViewer::takeDataTab` likewise erases the logical tab, installs the
+exclusive in-transit reservation and extracts the 2D page (deferred settlement)
+in phase A before any callback, then settles derived builds, Live barrier
+targets and analysis views in phase B and finally revalidates the reservation
+(binding, anchor kind and resource ID on the owner, no host) before returning
+the detached tab; a callback that cleared, replaced, withdrew or destroyed
+state during settlement makes the take return no tab instead of reviving it.
+`GraphicsViewer::attachDataTab` disarms its handle as soon as the entry is
+committed and re-resolves the slot and tab entry after every callback-producing
+step, stopping cleanly when the tab did not survive attach.
+`GraphicsViewer::retireMirroredTabForWithdrawal` follows the same two-phase
+discipline: phase A snapshots the owner, binding and active state, erases the
+mirrored tab and its page key, drops the owner's host and reservation entries
+and captures the pending presentations with zero callbacks, and phase B settles
+Live barriers, withdraws the page, closes and reprojects historical results and
+repairs selection, Grid claims and the strip from fresh lookups only. A Detached
+GV's own `clearData()` likewise releases every reservation the owner holds for
+that host's tabs (host entries and bindings, including tabs still present in
+its mirrored slots), so clearing a detached host from an attach callback never
+leaks an orphaned binding on the Authoritative Source Owner. User-action detach
+eligibility is a private seam (`canUserDetachDataTab` /
+`takeDataTabForUserAction`): on the Originating GV it requires at least two
+attached tabs, Tabs mode, a visible source strip (backend
+`isSourceStripVisible`) and no viewport-only mode, rechecked at the action
+boundary, while the private internal `takeDataTab` remains available for
+non-user paths and Detached Attach Back is unrestricted; #844 must add
+UI-level click/action eligibility tests when wiring controls. A Detached GV also refuses producer
 ingress at the shared admission boundary: `m_detachedHostRole` makes
 `submitRequest` return an unregistered-source refusal (GUI and worker threads,
 no ticket or outcome callback), `claimItem` and `setSteppedRoute` refuse

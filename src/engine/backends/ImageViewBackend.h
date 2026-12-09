@@ -56,6 +56,12 @@ public:
         const QString& sourcePixelText = QString());
     /** Completes after the active image content has been converted and painted. */
     void whenPresented(std::function<void()> completion);
+    /**
+     * @brief Extracts all pending presentation waiters without invoking them (#864 phase A).
+     * @details Collects backend-queued, deferred, and view-queued waiters so hiding or
+     *          reparenting a departing page fires zero external callbacks before phase B.
+     */
+    [[nodiscard]] std::deque<std::function<void()>> takePendingPresentationCompletions();
     [[nodiscard]] std::uint64_t targetSerial() const noexcept { return m_targetSerial; }
     void reserveTarget();
     void observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer);

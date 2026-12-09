@@ -100,6 +100,13 @@ public:
         }
     }
 
+    std::deque<std::function<void()>> takePendingPresentationCompletions()
+    {
+        std::deque<std::function<void()>> pending = std::move(m_presentationCompletions);
+        m_presentationCompletions.clear();
+        return pending;
+    }
+
 protected:
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     bool event(QEvent* event) override
@@ -866,6 +873,15 @@ void ImageViewWidget::whenPresented(std::function<void()> completion)
     }
 
     static_cast<ImageGraphicsView*>(m_view)->whenPainted(std::move(completion));
+}
+
+std::deque<std::function<void()>> ImageViewWidget::takePendingPresentationCompletions()
+{
+    if (m_view == nullptr)
+    {
+        return {};
+    }
+    return static_cast<ImageGraphicsView*>(m_view)->takePendingPresentationCompletions();
 }
 
 void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)

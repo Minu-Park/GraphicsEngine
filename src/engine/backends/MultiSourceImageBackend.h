@@ -146,7 +146,27 @@ public:
      * observations and signal wiring are torn down, and its deferred completions drain after
      * the departing host's selection and layout are consistent again.
      */
-    [[nodiscard]] std::optional<DetachedImagePage> takeSourcePage(const QString& sourceId);
+    /**
+     * @brief Phase-B settlement state of one taken page (#864 internal transfer seam).
+     * @details Move-only carrier between `takeSourcePage` phase A (zero callbacks, state
+     * already detached) and `settleTakenSourcePage` phase B (active-source repair,
+     * layout rebuild, observation cancellation and deferred-completion drain). Not a
+     * public ABI surface: only the owning Presentation Host transfer code names it.
+     */
+    struct TakenPageSettlement
+    {
+        QPointer<ImageViewBackend> backend = nullptr;
+        std::deque<std::function<void()>> deferredCompletions;
+        bool activeChanged = false;
+
+        TakenPageSettlement() = default;
+        TakenPageSettlement(const TakenPageSettlement&) = delete;
+        TakenPageSettlement& operator=(const TakenPageSettlement&) = delete;
+        TakenPageSettlement(TakenPageSettlement&&) noexcept = default;
+        TakenPageSettlement& operator=(TakenPageSettlement&&) noexcept = default;
+    };
+    [[nodiscard]] std::optional<DetachedImagePage> takeSourcePage(const QString& sourceId,
+                                                                  TakenPageSettlement* deferredSettlement = nullptr);
     /**
      * @brief Attaches a detached 2D page intact to this host (#854 F3).
      * @details Refuses an incomplete page, the retained default id, and a duplicate id. The
@@ -365,6 +385,16 @@ private:
         std::deque<std::function<void()>> completions;
         bool retainedDefault = false;
     };
+
+    friend class GraphicsViewer;
+    /**
+     * @brief Phase B of `takeSourcePage` (#864): repairs the active selection, rebuilds
+     * the layout, then cancels the taken page's observations and drains its deferred
+     * completions exactly once, even if this host is destroyed mid-settlement.
+     */
+    void settleTakenSourcePage(TakenPageSettlement&& settlement);
+    /** True when the multi-source strip and its controls are both actually visible. */
+    [[nodiscard]] bool isSourceStripVisible() const noexcept;
 
     std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     QHash<QString, std::size_t> m_sourceSlotIndices;

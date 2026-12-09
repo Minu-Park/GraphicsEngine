@@ -5,6 +5,7 @@
 #include "GraphicsFrameBuilder.h"
 #include "engine/presentation/PresentationScheduler.h"
 
+#include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
@@ -3505,7 +3506,6 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
 
 bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
 {
-    GraphicsViewer* const owner = m_authoritativeOwner.data();
     SourceSlot* foundSlot = nullptr;
     PageEntry* foundEntry = nullptr;
     for (SourceSlot& slot : m_sourceState.sourceSlots)
@@ -3521,63 +3521,115 @@ bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
     {
         return false;
     }
+
+    // Phase A (#864): snapshot everything phase B needs and detach the logical tab
+    // with zero external callbacks. `foundSlot`/`foundEntry` are never touched again
+    // after this phase: phase B callbacks may destroy this host or reenter with a
+    // replacement tab, so every later step re-resolves state by `tabId` only.
     const QPointer<GraphicsViewer> self(this);
-    settleLiveBarrierTargetsForTab(tabId);
-    if (owner != nullptr)
-    {
-        owner->settleLiveBarrierTargetsForTab(tabId);
-    }
+    const QPointer<GraphicsViewer> ownerGuard(m_authoritativeOwner);
+    const GraphicsSourceBinding binding = foundSlot->binding;
     const bool wasActive = m_activeView.hasActiveSource
-        && m_activeView.activeSlot == foundSlot->binding.slot && m_activeView.activeTabId == tabId;
-    // Historical records fall back to the Authoritative Source Owner (queued, so a
-    // withdrawal raised inside its commit never reenters presentation mid-transaction).
-    restoreLivePlotResultIds(tabId);
-    QVector<QUuid> projected = m_analysisPanelManager->closeResultsForSource(tabId);
-    for (const QUuid& resultId : drainPendingAnalysisPresentationsForSource(tabId))
-    {
-        if (!projected.contains(resultId))
-        {
-            projected.push_back(resultId);
-        }
-    }
-    if (owner != nullptr)
-    {
-        for (const QUuid& resultId : projected)
-        {
-            owner->presentAnalysisResult(resultId);
-            if (!self)
-            {
-                return true;
-            }
-        }
-    }
+        && m_activeView.activeSlot == binding.slot && m_activeView.activeTabId == tabId;
     const auto position = std::find_if(foundSlot->pages.begin(), foundSlot->pages.end(),
                                        [&tabId](const PageEntry& candidate) { return candidate.pageId == tabId; });
     if (position != foundSlot->pages.end())
     {
         foundSlot->pages.erase(position);
     }
-    withdrawSourcePage(tabId);
-    invalidateLiveSource(tabId);
-    if (owner != nullptr)
-    {
-        owner->m_detachedTabHosts.remove(tabId);
-        owner->m_detachedTabBindings.remove(tabId);
-    }
+    m_sourceState.pageKeys.remove(tabId);
     if (foundSlot->pages.empty())
     {
         foundSlot->root.reset();
         foundSlot->revision = 0;
     }
+    if (ownerGuard != nullptr)
+    {
+        ownerGuard->m_detachedTabHosts.remove(tabId);
+        ownerGuard->m_detachedTabBindings.remove(tabId);
+    }
     if (wasActive)
     {
         m_activeView.activeTabId.clear();
         m_pendingTabCameraRestore.reset();
+    }
+    // Historical records fall back to the Authoritative Source Owner (queued, so a
+    // withdrawal raised inside its commit never reenters presentation mid-transaction).
+    restoreLivePlotResultIds(tabId);
+    const QVector<QUuid> drainedPending = drainPendingAnalysisPresentationsForSource(tabId);
+
+    // Phase B: guarded settlement. Every step below may run external callbacks that
+    // destroy this host, so `self` is rechecked at each boundary and the already
+    // retired tab simply reports success without touching dead state.
+    settleLiveBarrierTargetsForTab(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    if (ownerGuard != nullptr)
+    {
+        ownerGuard->settleLiveBarrierTargetsForTab(tabId);
+        if (!self)
+        {
+            return true;
+        }
+    }
+    withdrawSourcePage(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    invalidateLiveSource(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    QVector<QUuid> projected = m_analysisPanelManager->closeResultsForSource(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    for (const QUuid& resultId : drainedPending)
+    {
+        if (!projected.contains(resultId))
+        {
+            projected.push_back(resultId);
+        }
+    }
+    if (ownerGuard != nullptr)
+    {
+        for (const QUuid& resultId : projected)
+        {
+            ownerGuard->presentAnalysisResult(resultId);
+            if (!self)
+            {
+                return true;
+            }
+        }
+    }
+    if (wasActive && m_activeView.activeTabId.isEmpty())
+    {
         (void)activateFirstRemainingTab();
+        if (!self)
+        {
+            return true;
+        }
     }
     recomputeGridClaims();
+    if (!self)
+    {
+        return true;
+    }
     evaluateGridAfterTopology();
+    if (!self)
+    {
+        return true;
+    }
     syncAttachedTabStrip();
+    if (!self)
+    {
+        return true;
+    }
     return true;
 }
 
@@ -3826,9 +3878,43 @@ void GraphicsViewer::DetachedDataTab::releaseAbandonedTab() noexcept
         if (GraphicsViewer* const owner = authoritativeOwner.data(); owner != nullptr
             && owner->m_detachedTabHosts.value(tabEntry.pageId) == nullptr)
         {
-            owner->m_detachedTabBindings.remove(tabEntry.pageId);
+            // Only ever release the reservation this exact handle created: a stale
+            // abandoned handle must never delete a different (replacement) reservation.
+            const auto reservation = owner->m_detachedTabBindings.constFind(tabEntry.pageId);
+            if (reservation != owner->m_detachedTabBindings.cend()
+                && reservation->binding == sourceBinding
+                && reservation->anchorKind == tabEntry.anchorKind
+                && reservation->resourceId == tabEntry.resourceId)
+            {
+                owner->m_detachedTabBindings.remove(tabEntry.pageId);
+            }
         }
     }
+}
+
+bool GraphicsViewer::canUserDetachDataTab(const QString& tabId) const noexcept
+{
+    return !isDetachedHost() && tabEntryFor(tabId) != nullptr && attachedTabCount() >= 2
+        && m_effectiveSourceLayout == GraphicsSourceLayout::Tabs && !m_viewportOnly
+        && m_imageBackend != nullptr && m_imageBackend->isSourceStripVisible();
+}
+
+std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTabForUserAction(const QString& tabId)
+{
+    if (isDetachedHost())
+    {
+        // Attach Back: not subject to originating strip/count/Tabs restrictions.
+        if (tabEntryFor(tabId) == nullptr)
+        {
+            return std::nullopt;
+        }
+        return takeDataTab(tabId);
+    }
+    if (!canUserDetachDataTab(tabId))
+    {
+        return std::nullopt;
+    }
+    return takeDataTab(tabId);
 }
 
 std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const QString& tabId)
@@ -3859,17 +3945,19 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const
     {
         return std::nullopt;
     }
-    const QPointer<GraphicsViewer> self(this);
-    GraphicsViewer* const owner = authoritativeOwner();
-    DetachedDataTab detached;
-    detached.authoritativeOwner = owner;
-    detached.sourceBinding = foundSlot->binding;
-    detached.sourceDescriptor = foundSlot->descriptor;
-    detached.root = foundSlot->root;
-    detached.sourceRevision = foundSlot->revision;
 
+    // Phase A (#864): snapshot everything the transfer needs, detach the logical tab
+    // state and install the exclusive in-transit reservation, all before any external
+    // callback. `foundSlot`/`foundEntry` are never touched again after the erase below.
+    const QPointer<GraphicsViewer> self(this);
+    const QPointer<GraphicsViewer> ownerGuard(authoritativeOwner());
+    const GraphicsSourceBinding binding = foundSlot->binding;
+    const GraphicsSourceDescriptor descriptor = foundSlot->descriptor;
+    const std::shared_ptr<const GraphicsFrame> root = foundSlot->root;
+    const std::uint64_t sourceRevision = foundSlot->revision;
+    const bool departingWasDetached = isDetachedHost();
     const bool wasActive = m_activeView.hasActiveSource
-        && m_activeView.activeSlot == foundSlot->binding.slot && m_activeView.activeTabId == tabId;
+        && m_activeView.activeSlot == binding.slot && m_activeView.activeTabId == tabId;
     if (wasActive)
     {
         syncActiveTabState();
@@ -3878,64 +3966,39 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const
     // Fence every departing-host callback, derived build and Live job for this tab.
     ++foundEntry->hostBindingGeneration;
     foundEntry->targetFenceToken = allocateTargetFenceToken();
-    settleLiveBarrierTargetsForTab(tabId);
-    if (!self)
-    {
-        return std::nullopt;
-    }
-    if (owner != nullptr && owner != this)
-    {
-        owner->settleLiveBarrierTargetsForTab(tabId);
-        if (!self)
-        {
-            return std::nullopt;
-        }
-    }
-    cancelDerivedBuildForTab(tabId);
+    PageEntry tabEntryCopy = *foundEntry;
+    const DetachedTabRecord reservation{binding, tabEntryCopy.anchorKind, tabEntryCopy.resourceId};
+
+    DetachedDataTab detached;
+    detached.authoritativeOwner = ownerGuard;
+    detached.sourceBinding = binding;
+    detached.sourceDescriptor = descriptor;
+    detached.root = root;
+    detached.sourceRevision = sourceRevision;
+
     // Capture Live-binding metadata before closing views erases the bindings.
-    for (const LiveAnalysisBinding& binding : std::as_const(m_liveAnalysisBindings))
+    for (const LiveAnalysisBinding& liveBinding : std::as_const(m_liveAnalysisBindings))
     {
-        if (AnalysisSourceResolver::canonicalSourceId(binding.sourceId) != tabId)
+        if (AnalysisSourceResolver::canonicalSourceId(liveBinding.sourceId) != tabId)
         {
             continue;
         }
         DetachedDataTab::TransferredLiveBinding transferred;
-        transferred.bindingId = binding.bindingId;
-        transferred.live = binding.live;
-        transferred.statistics = binding.statisticsRow >= 0;
-        transferred.mode = binding.request.mode;
-        transferred.regionKey = binding.request.region.key();
-        transferred.fieldId = binding.fieldId;
-        transferred.fieldIds = binding.fieldIds;
-        transferred.requestGeneration = binding.requestGeneration;
+        transferred.bindingId = liveBinding.bindingId;
+        transferred.live = liveBinding.live;
+        transferred.statistics = liveBinding.statisticsRow >= 0;
+        transferred.mode = liveBinding.request.mode;
+        transferred.regionKey = liveBinding.request.region.key();
+        transferred.fieldId = liveBinding.fieldId;
+        transferred.fieldIds = liveBinding.fieldIds;
+        transferred.requestGeneration = liveBinding.requestGeneration;
         detached.liveBindings.push_back(std::move(transferred));
     }
-    // Extract the 2D page intact (ROIs, viewport, color/range state, FirstFrame pin).
-    if (m_imageBackend->hasSourcePage(tabId))
-    {
-        detached.imagePage = m_imageBackend->takeSourcePage(tabId);
-        if (!self)
-        {
-            return std::nullopt;
-        }
-    }
-    // Detach open analysis views without modifying the authoritative result store.
+    const QVector<QUuid> drainedPending = drainPendingAnalysisPresentationsForSource(tabId);
+    detached.openAnalysisResultIds = drainedPending;
     restoreLivePlotResultIds(tabId);
-    detached.openAnalysisResultIds = m_analysisPanelManager->closeResultsForSource(tabId);
-    for (const QUuid& resultId : drainPendingAnalysisPresentationsForSource(tabId))
-    {
-        if (!detached.openAnalysisResultIds.contains(resultId))
-        {
-            detached.openAnalysisResultIds.push_back(resultId);
-        }
-    }
-    if (!self)
-    {
-        return std::nullopt;
-    }
-    detached.tabEntry = *foundEntry;
-    const DetachedTabRecord reservation{foundSlot->binding, detached.tabEntry.anchorKind,
-                                        detached.tabEntry.resourceId};
+
+    // Detach logical state NOW, before any callback-producing settlement step.
     const auto position = std::find_if(foundSlot->pages.begin(), foundSlot->pages.end(),
                                        [&tabId](const PageEntry& candidate) { return candidate.pageId == tabId; });
     if (position != foundSlot->pages.end())
@@ -3943,53 +4006,196 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const
         foundSlot->pages.erase(position);
     }
     m_sourceState.pageKeys.remove(tabId);
-    if (!isDetachedHost())
+
+    // Install the exclusive in-transit reservation NOW: a reentrant take of this tab or
+    // a same-anchor commit during phase B can neither duplicate nor steal it.
+    if (!departingWasDetached)
     {
-        // Keep the authoritative commit recognizing this live detached tab so
-        // reconciliation neither recreates it here nor loses its binding. The
-        // reservation also covers the in-transit window before any host owns it.
         m_detachedTabBindings.insert(tabId, reservation);
     }
-    else if (owner != nullptr)
+    else if (ownerGuard != nullptr)
     {
-        owner->m_detachedTabHosts.remove(tabId);
-        owner->m_detachedTabBindings.insert(tabId, reservation);
+        ownerGuard->m_detachedTabHosts.remove(tabId);
+        ownerGuard->m_detachedTabBindings.insert(tabId, reservation);
     }
-    // Repair departing-host selection, strip and Grid claims.
-    if (m_activeView.activeTabId == tabId)
+    if (wasActive)
     {
         m_activeView.activeTabId.clear();
         m_pendingTabCameraRestore.reset();
+    }
+
+    // Phase B settlement helpers are defined before the page extraction below:
+    // `takeSourcePage` runs external callbacks synchronously from its page hide, and
+    // those callbacks may destroy this host. The helpers only touch stack-local
+    // settlement state (never `this`), so they stay callable after such a callback.
+    MultiSourceImageBackend::TakenPageSettlement pageSettlement;
+    const QPointer<MultiSourceImageBackend> backendGuard(m_imageBackend);
+    bool pageSettled = false;
+    const auto settlePageDirectly = [&]() {
+        if (pageSettled)
+        {
+            return;
+        }
+        pageSettled = true;
+        if (pageSettlement.backend != nullptr)
+        {
+            pageSettlement.backend->cancelTargetObservations();
+        }
+        auto completions = std::move(pageSettlement.deferredCompletions);
+        pageSettlement.deferredCompletions.clear();
+        for (auto& completion : completions)
+        {
+            if (completion)
+            {
+                completion();
+            }
+        }
+    };
+    const auto settlePage = [&]() {
+        if (pageSettled)
+        {
+            return;
+        }
+        if (self != nullptr && backendGuard != nullptr)
+        {
+            pageSettled = true;
+            backendGuard->settleTakenSourcePage(std::move(pageSettlement));
+        }
+        else
+        {
+            settlePageDirectly();
+        }
+    };
+
+    // Extract the 2D page intact in phase A (ROIs, viewport, color/range state,
+    // FirstFrame pin); its settlement is deferred to phase B below.
+    if (backendGuard != nullptr && backendGuard->hasSourcePage(tabId))
+    {
+        detached.imagePage = backendGuard->takeSourcePage(tabId, &pageSettlement);
+    }
+    detached.tabEntry = std::move(tabEntryCopy);
+    if (!self)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
+
+    // Phase B (#864): guarded settlement. The taken page settlement is always drained
+    // exactly once, even when this host or the backend dies mid-settlement, and every
+    // step below re-resolves state freshly instead of trusting phase-A pointers.
+    cancelDerivedBuildForTab(tabId);
+    if (!self)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
+    settleLiveBarrierTargetsForTab(tabId);
+    if (!self)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
+    if (ownerGuard != nullptr && ownerGuard.data() != self.data())
+    {
+        ownerGuard->settleLiveBarrierTargetsForTab(tabId);
+        if (!self)
+        {
+            settlePageDirectly();
+            return std::nullopt;
+        }
+    }
+    settlePage();
+    if (!self)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
+
+    // Close analysis views without modifying the authoritative result store. Closed
+    // views come first (panel order), then any unique drained pending IDs.
+    const QVector<QUuid> closedViews = m_analysisPanelManager->closeResultsForSource(tabId);
+    {
+        QVector<QUuid> merged = closedViews;
+        for (const QUuid& resultId : drainedPending)
+        {
+            if (!merged.contains(resultId))
+            {
+                merged.push_back(resultId);
+            }
+        }
+        detached.openAnalysisResultIds = std::move(merged);
+    }
+    if (!self)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
+
+    // Repair departing-host selection, Grid claims and strip from fresh lookups only.
+    if (wasActive && m_activeView.activeTabId.isEmpty())
+    {
         (void)activateFirstRemainingTab();
         if (!self)
         {
+            settlePageDirectly();
             return std::nullopt;
         }
     }
     else if (m_effectiveSourceLayout != GraphicsSourceLayout::Grid)
     {
-        // The backend page extraction may already have retargeted selection to a
-        // sibling through its scalar-surface path; restore that tab's saved mode.
         if (PageEntry* const active = activeTabEntry(); active != nullptr && m_displayMode != active->displayMode)
         {
             const GraphicsDisplayMode savedMode = active->displayMode;
-            m_displayModePreference = active->tabModePreference;
+            const std::optional<GraphicsDisplayMode> savedPreference = active->tabModePreference;
+            m_displayModePreference = savedPreference;
             (void)setDisplayModeInternal(savedMode, false);
             if (!self)
             {
+                settlePageDirectly();
                 return std::nullopt;
             }
             reconcileDisplayState(false);
             if (!self)
             {
+                settlePageDirectly();
                 return std::nullopt;
             }
         }
     }
     recomputeGridClaims();
+    if (!self)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
     evaluateGridAfterTopology();
+    if (!self)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
     syncAttachedTabStrip();
     if (!self)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
+
+    // Post-settlement revalidation: a callback during phase B may have cleared the
+    // scene, replaced the topology, withdrawn the anchor or destroyed the owner.
+    // Returning nullopt lets ~DetachedDataTab clean up the unattached page without
+    // reviving the invalidated tab or removing any reentrant replacement reservation.
+    if (self == nullptr || ownerGuard == nullptr)
+    {
+        settlePageDirectly();
+        return std::nullopt;
+    }
+    const auto reservationFound = ownerGuard->m_detachedTabBindings.constFind(tabId);
+    if (reservationFound == ownerGuard->m_detachedTabBindings.cend()
+        || !(reservationFound->binding == binding)
+        || reservationFound->anchorKind != detached.tabEntry.anchorKind
+        || reservationFound->resourceId != detached.tabEntry.resourceId
+        || ownerGuard->m_detachedTabHosts.value(tabId) != nullptr)
     {
         return std::nullopt;
     }
@@ -4095,6 +4301,25 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     const GraphicsSourceBinding binding = detached.sourceBinding;
     const QString tabId = detached.tabEntry.pageId;
     const QString resourceId = QString::fromStdString(detached.tabEntry.resourceId);
+    // After every callback-producing step below, never trust a raw slot/entry pointer
+    // captured before it: re-resolve fresh state and require the tab to have survived.
+    // Survival also requires the exact fence token allocated for this attach, so a
+    // reentrant clear plus a replacement tab reusing the same tab ID is never
+    // mistaken for the tab this attach installed.
+    std::uint64_t expectedFenceToken = 0;
+    const auto tabSurvived = [&]() -> bool {
+        if (!self || !ownerGuard)
+        {
+            return false;
+        }
+        SourceSlot* const currentSlot = slotFor(binding);
+        if (currentSlot == nullptr)
+        {
+            return false;
+        }
+        PageEntry* const currentEntry = findTabEntry(*currentSlot, tabId);
+        return currentEntry != nullptr && currentEntry->targetFenceToken == expectedFenceToken;
+    };
 
     SourceSlot* slot = nullptr;
     std::shared_ptr<const GraphicsFrame> root;
@@ -4138,9 +4363,32 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
         GraphicsViewer* const currentOwner = ownerGuard.data();
         root = ownerSlot->root;
         revision = ownerSlot->revision;
-        m_authoritativeOwner = currentOwner;
-        currentOwner->registerDetachedHost(this);
+        // Create the mirrored slot before binding this host to the owner: if the
+        // slot cannot be created, no owner/host reservation has been mutated yet.
         slot = ensureMirroredSlot(binding, ownerSlot->descriptor, root, revision);
+        if (slot == nullptr)
+        {
+            if (self && !isDetachedHost())
+            {
+                std::lock_guard<std::mutex> lock(m_ingressMutex);
+                m_detachedHostRole.store(false, std::memory_order_release);
+            }
+            return false;
+        }
+        m_authoritativeOwner = currentOwner;
+        // `ensureMirroredSlot` ran before this binding, so refresh the mirrored
+        // header (title and cohort representatives) from a fresh owner lookup now.
+        if (SourceSlot* const freshSlot = slotFor(binding); freshSlot != nullptr)
+        {
+            if (const SourceSlot* const freshOwnerSlot = currentOwner->slotFor(binding);
+                freshOwnerSlot != nullptr)
+            {
+                freshSlot->title = freshOwnerSlot->title;
+                freshSlot->cohortRepresentatives = freshOwnerSlot->cohortRepresentatives;
+            }
+            slot = freshSlot;
+        }
+        currentOwner->registerDetachedHost(this);
         currentOwner->m_detachedTabHosts.insert(tabId, this);
         currentOwner->m_detachedTabBindings.insert(
             tabId, DetachedTabRecord{binding, detached.tabEntry.anchorKind, detached.tabEntry.resourceId});
@@ -4152,6 +4400,7 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     }
     PageEntry entry = std::move(detached.tabEntry);
     entry.targetFenceToken = allocateTargetFenceToken();
+    expectedFenceToken = entry.targetFenceToken;
     entry.committedRevision = revision;
     // Insert in canonical image/range/cloud/surface order so strip order is stable.
     const auto kindRank = [](DataTabAnchorKind kind) {
@@ -4183,13 +4432,28 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
         inserted->pointCloudResourceId = cohort[2];
         inserted->surfaceResourceId = cohort[3];
     }
+    // Phase A committed the entry (and the host/binding tracking above): disarm the
+    // handle immediately so no early return below can release a live reservation.
+    detached.authoritativeOwner = nullptr;
+    detached.tabEntry.pageId.clear();
     recomputeGridClaims();
+    if (!tabSurvived())
+    {
+        return false;
+    }
     if (detached.imagePage.has_value())
     {
-        detached.imagePage->sourceSlotIndex = slot->producerSlot;
+        if (SourceSlot* const currentSlot = slotFor(binding); currentSlot != nullptr)
+        {
+            detached.imagePage->sourceSlotIndex = currentSlot->producerSlot;
+        }
         reserveContributionBuffers();
+        if (!tabSurvived())
+        {
+            return false;
+        }
         (void)m_imageBackend->attachSourcePage(std::move(*detached.imagePage));
-        if (!self)
+        if (!tabSurvived())
         {
             return false;
         }
@@ -4199,32 +4463,54 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
         // A revision committed while the tab was in transit supersedes the payload
         // captured at take time: forward the owner's latest root onto this page
         // (its saved 2D zoom/pan/fit/ROIs/FirstFrame pin ride along in the page).
-        if (const PageEntry* const inserted = findTabEntry(*slot, tabId); inserted != nullptr)
+        if (SourceSlot* const currentSlot = slotFor(binding); currentSlot != nullptr)
         {
-            forwardPayloadToSinglePage(*slot, *inserted);
+            if (const PageEntry* const inserted = findTabEntry(*currentSlot, tabId); inserted != nullptr)
+            {
+                forwardPayloadToSinglePage(*currentSlot, *inserted);
+            }
+        }
+        if (!tabSurvived())
+        {
+            return false;
         }
         (void)advanceMeasurementGeneration(tabId);
+        if (!tabSurvived())
+        {
+            return false;
+        }
     }
     // Activate and load the tab on this host (2D viewport state lives in the moved
     // page; saved 3D camera/appearance binds to this host's preinitialized VTK backend).
     if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
     {
         evaluateGridAfterTopology();
+        if (!tabSurvived())
+        {
+            return false;
+        }
     }
     else
     {
-        activateSlotResource(*slot, resourceId);
-        if (!self)
+        if (SourceSlot* const currentSlot = slotFor(binding); currentSlot != nullptr)
+        {
+            activateSlotResource(*currentSlot, resourceId);
+        }
+        if (!tabSurvived())
         {
             return false;
         }
         reconcileDisplayState();
-        if (!self)
+        if (!tabSurvived())
         {
             return false;
         }
     }
     syncAttachedTabStrip();
+    if (!tabSurvived())
+    {
+        return false;
+    }
     // Reproject open analysis results (shared immutable handles, zero copy) and
     // rebind captured Live controls onto this host's panel bindings.
     if (!detached.openAnalysisResultIds.isEmpty() && ownerGuard != nullptr)
@@ -4245,27 +4531,35 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
         if (!records.isEmpty())
         {
             m_analysisPanelManager->presentResults(records);
-            if (!self)
+            if (!tabSurvived())
             {
                 return false;
             }
         }
     }
     installTransferredLiveBindings(tabId, std::move(detached.liveBindings));
-    if (!self)
+    if (!tabSurvived())
     {
         return false;
     }
     if (revisionAdvanced)
     {
         refreshLiveAnalysisForSource(tabId);
-        if (!self)
+        if (!tabSurvived())
         {
             return false;
         }
     }
     recomputeGridClaims();
+    if (!tabSurvived())
+    {
+        return false;
+    }
     syncAttachedTabStrip();
+    if (!tabSurvived())
+    {
+        return false;
+    }
     detached.authoritativeOwner = nullptr;
     detached.tabEntry.pageId.clear();
     return true;
@@ -6518,7 +6812,37 @@ void GraphicsViewer::clearData()
     // #854 F3: clearing the authoritative scene retires mirrored tabs on their
     // Detached GVs (historical records stay in the shared store); the hosts remain
     // bound and empty, and fresh accepted data recreates tabs on this host.
-    if (!isDetachedHost() && (!m_detachedTabHosts.isEmpty() || !m_detachedTabBindings.isEmpty()))
+    if (isDetachedHost())
+    {
+        // A Detached GV clearing its own scene also releases its tabs' reservations
+        // on the Authoritative Source Owner, so no orphaned host binding or
+        // in-transit reservation outlives the clear (including a clear issued from
+        // an attach callback such as `resultPresented`).
+        if (GraphicsViewer* const owner = m_authoritativeOwner.data(); owner != nullptr)
+        {
+            QSet<QString> ownTabIds;
+            for (const auto& [detachedTabId, host] : owner->m_detachedTabHosts.asKeyValueRange())
+            {
+                if (host.data() == this)
+                {
+                    ownTabIds.insert(detachedTabId);
+                }
+            }
+            for (const SourceSlot& slot : m_sourceState.sourceSlots)
+            {
+                for (const PageEntry& entry : slot.pages)
+                {
+                    ownTabIds.insert(entry.pageId);
+                }
+            }
+            for (const QString& ownTabId : ownTabIds)
+            {
+                owner->m_detachedTabHosts.remove(ownTabId);
+                owner->m_detachedTabBindings.remove(ownTabId);
+            }
+        }
+    }
+    else if (!m_detachedTabHosts.isEmpty() || !m_detachedTabBindings.isEmpty())
     {
         QVector<std::pair<QString, QPointer<GraphicsViewer>>> detachedTabs;
         for (const auto& [detachedTabId, host] : m_detachedTabHosts.asKeyValueRange())

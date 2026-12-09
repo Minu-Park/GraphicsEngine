@@ -813,6 +813,20 @@ private:
      */
     [[nodiscard]] std::optional<DetachedDataTab> takeDataTab(const QString& tabId);
     /**
+     * @brief User-action eligibility seam for Detach (#844, internal only).
+     * @details True only on the Originating GV with at least two attached tabs in
+     * Tabs mode, not viewport-only, with a visible source strip. The private
+     * `takeDataTab` stays available for non-user/internal transfer paths.
+     */
+    [[nodiscard]] bool canUserDetachDataTab(const QString& tabId) const noexcept;
+    /**
+     * @brief User-action entry to `takeDataTab` (#844, internal only).
+     * @details On a Detached GV this is Attach Back and is not subject to the
+     * originating strip/count/Tabs restrictions. On the Originating GV it
+     * rechecks `canUserDetachDataTab` at the action boundary before delegating.
+     */
+    [[nodiscard]] std::optional<DetachedDataTab> takeDataTabForUserAction(const QString& tabId);
+    /**
      * @brief Attaches a detached tab to this host (Detach onto a Detached GV, or Attach Back).
      * @details Binds a Detached GV to the tab's Authoritative Source Owner, installs the
      * mirrored source slot with the exact shared root, reparents the 2D page, binds saved

@@ -345,7 +345,7 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
 }
 
 std::optional<MultiSourceImageBackend::DetachedImagePage>
-MultiSourceImageBackend::takeSourcePage(const QString& sourceId)
+MultiSourceImageBackend::takeSourcePage(const QString& sourceId, TakenPageSettlement* deferredSettlement)
 {
     const QString id = normalizedSourceId(sourceId);
     if (id == kDefaultSourceId)
@@ -366,47 +366,44 @@ MultiSourceImageBackend::takeSourcePage(const QString& sourceId)
         return std::nullopt;
     }
 
-    QPointer<MultiSourceImageBackend> self(this);
-    SourceEntry& entry = m_sources[index];
-    // Pre-transfer two-phase barrier without clearData(): cancel this page's observations,
-    // record its pending payload as cancelled, and move its deferred completions aside so
-    // they drain only after the departing host's state and layout are consistent again.
-    // The backend itself is never cleared, so ROIs, zoom, pan, fitMode, colorView, range
+    // Phase A (#864): zero external callbacks before the page state is detached. The
+    // backend itself is never cleared, so ROIs, zoom, pan, fitMode, colorView, range
     // channel/options and the resolved FirstFrame pin stay intact inside the moved page.
+    // Observation cancellation and deferred-completion draining are deferred to phase B
+    // (`settleTakenSourcePage`), after every host state below is already consistent.
+    SourceEntry& entry = m_sources[index];
+    std::deque<std::function<void()>> deferredCompletions = std::move(entry.deferredCompletions);
+    entry.deferredCompletions.clear();
     if (entry.backend != nullptr)
     {
-        entry.backend->cancelTargetObservations();
+        auto backendCompletions = entry.backend->takePendingPresentationCompletions();
+        for (auto& completion : backendCompletions)
+        {
+            deferredCompletions.push_back(std::move(completion));
+        }
     }
     notePendingPayloadDropped(
         entry,
         graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
-    std::deque<std::function<void()>> deferredCompletions = std::move(entry.deferredCompletions);
-    entry.deferredCompletions.clear();
-
-    auto drainDeferredCompletions = [&]() {
-        for (auto& completion : deferredCompletions)
-        {
-            if (!self) return;
-            if (completion) completion();
-        }
-    };
 
     if (entry.backend != nullptr)
     {
         disconnect(entry.backend, nullptr, this, nullptr);
         entry.backend->removeEventFilter(this);
     }
-    if (entry.page != nullptr)
+    QWidget* departingPage = entry.page;
+    if (departingPage != nullptr)
     {
         // createPage() installed this host as event filter on the page and every child.
-        entry.page->removeEventFilter(this);
-        for (QObject* child : entry.page->findChildren<QObject*>())
+        departingPage->removeEventFilter(this);
+        for (QObject* child : departingPage->findChildren<QObject*>())
         {
             child->removeEventFilter(this);
         }
-        m_viewLayout->removeWidget(entry.page);
-        entry.page->hide();
-        entry.page->setParent(nullptr);
+        if (m_viewLayout != nullptr)
+        {
+            m_viewLayout->removeWidget(departingPage);
+        }
     }
 
     DetachedImagePage detached;
@@ -425,34 +422,124 @@ MultiSourceImageBackend::takeSourcePage(const QString& sourceId)
     detached.sourceSlotIndex = entry.sourceSlotIndex;
     const QString departingId = detached.id;
 
+    // Erase the departing source from every index before detaching the widget:
+    // pending backend/view waiters were already extracted into `settlement` above, so
+    // `hide()` and `setParent(nullptr)` run with zero external callbacks in phase A.
     m_sources.removeAt(index);
     m_sourceSlotIndices.remove(departingId);
     m_updatedSourceIds.remove(departingId);
 
+    bool activeChanged = false;
     if (m_activeSourceId == departingId)
     {
         m_activeSourceId = layoutPages().front()->id;
-        applyLatestPayload(*activeEntry());
-        if (!self)
+        activeChanged = true;
+    }
+
+    TakenPageSettlement settlement;
+    settlement.backend = detached.backend;
+    settlement.deferredCompletions = std::move(deferredCompletions);
+    settlement.activeChanged = activeChanged;
+
+    const QPointer<MultiSourceImageBackend> self(this);
+    const QPointer<QWidget> departingPageGuard(departingPage);
+    if (departingPageGuard != nullptr)
+    {
+        departingPageGuard->hide();
+        if (departingPageGuard != nullptr)
         {
-            drainDeferredCompletions();
-            return detached;
-        }
-        emit activeSourceChanged(activeSource());
-        if (!self)
-        {
-            drainDeferredCompletions();
-            return detached;
+            departingPageGuard->setParent(nullptr);
         }
     }
-    rebuildLayout();
-    if (!self)
+    if (self == nullptr)
     {
-        drainDeferredCompletions();
+        // The host was destroyed by a callback running during `hide()`/`setParent()`:
+        // never dereference `this` again, but still hand the settlement to the caller
+        // or drain it standalone so the taken page's waiters settle exactly once.
+        if (deferredSettlement != nullptr)
+        {
+            *deferredSettlement = std::move(settlement);
+            return detached;
+        }
+        if (settlement.backend != nullptr)
+        {
+            settlement.backend->cancelTargetObservations();
+        }
+        auto completions = std::move(settlement.deferredCompletions);
+        settlement.deferredCompletions.clear();
+        for (auto& completion : completions)
+        {
+            if (completion)
+            {
+                completion();
+            }
+        }
         return detached;
     }
-    drainDeferredCompletions();
+
+    if (deferredSettlement != nullptr)
+    {
+        *deferredSettlement = std::move(settlement);
+        return detached;
+    }
+    settleTakenSourcePage(std::move(settlement));
     return detached;
+}
+
+void MultiSourceImageBackend::settleTakenSourcePage(TakenPageSettlement&& settlement)
+{
+    QPointer<MultiSourceImageBackend> self(this);
+    bool backendSettled = false;
+    const auto settleBackendAndCompletions = [&]() {
+        if (backendSettled)
+        {
+            return;
+        }
+        backendSettled = true;
+        if (settlement.backend != nullptr)
+        {
+            settlement.backend->cancelTargetObservations();
+        }
+        auto completions = std::move(settlement.deferredCompletions);
+        settlement.deferredCompletions.clear();
+        for (auto& completion : completions)
+        {
+            if (completion)
+            {
+                completion();
+            }
+        }
+    };
+
+    if (self != nullptr && settlement.activeChanged)
+    {
+        if (SourceEntry* const active = activeEntry(); active != nullptr)
+        {
+            applyLatestPayload(*active);
+        }
+        if (self == nullptr)
+        {
+            settleBackendAndCompletions();
+            return;
+        }
+        emit activeSourceChanged(activeSource());
+        if (self == nullptr)
+        {
+            settleBackendAndCompletions();
+            return;
+        }
+    }
+    if (self != nullptr)
+    {
+        rebuildLayout();
+    }
+    settleBackendAndCompletions();
+}
+
+bool MultiSourceImageBackend::isSourceStripVisible() const noexcept
+{
+    return !m_sourceControlsSuppressed && m_sourceControls != nullptr && m_sourceControls->isVisible()
+        && m_tabBar != nullptr && m_tabBar->isVisible();
 }
 
 bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
@@ -478,6 +565,10 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     {
         child->setProperty("graphicsSourceId", id);
         child->installEventFilter(this);
+    }
+    if (!self)
+    {
+        return false;
     }
 
     SourceEntry entry;
@@ -520,6 +611,8 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     m_sources.push_back(std::move(entry));
     connectBackend(m_sources.back());
 
+    // No raw SourceEntry reference crosses rebuildLayout()/schedulePresentation():
+    // both may run callbacks that mutate or destroy this host, so re-resolve by id.
     rebuildLayout();
     if (!self)
     {
