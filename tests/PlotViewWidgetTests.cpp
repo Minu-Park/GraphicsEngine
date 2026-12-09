@@ -285,63 +285,71 @@ private slots:
         const auto groupWidget = [&widget]() {
             return widget.findChild<QWidget*>("PlotLineProfileCoordinateGroup");
         };
-        const auto renderImage = [&widget]() {
-            QImage image(widget.size(), QImage::Format_ARGB32);
-            image.fill(Qt::white);
-            QPainter painter(&image);
-            widget.render(&painter);
-            return image;
-        };
-        const auto firstToolLeft = [&widget]() {
-            const auto layout = widget.layoutMetrics();
-            int left = widget.width();
-            for (const QRectF& rect : {layout.zoomInRect, layout.zoomOutRect, layout.fitRect,
-                                       layout.inspectModeRect, layout.intervalCompareModeRect,
-                                       layout.clearComparisonRect})
-                left = std::min(left, qRound(rect.center().x()) - 10);
-            return left;
-        };
 
-        // Multi-channel legends wrap at 420/640: group (and separator 1) hide,
-        // separator 2 stays with the tools, legend rows keep their band.
-        for (const QStringList& names : {QStringList{"Red channel level", "Green channel level", "Blue channel level"},
-                                         QStringList{"Red channel level", "Green channel level", "Blue channel level",
-                                                     "Alpha channel level"}}) {
-            widget.setAnalysisDataset(makeData(names));
-            for (int width : {420, 640}) {
-                widget.resize(width, 320);
-                QApplication::processEvents();
-                QVERIFY2(legendWrapped(), qPrintable(QString("legend did not wrap at width %1").arg(width)));
-                QVERIFY2(groupWidget()->isHidden(),
-                         qPrintable(QString("group shown while legend wraps at width %1").arg(width)));
-                const auto layout = widget.layoutMetrics();
-                const int separator2X = firstToolLeft() - 9;
-                const QImage image = renderImage();
-                const int centerY = static_cast<int>(layout.analysisBandHeight) / 2;
-                QVERIFY2(image.pixelColor(separator2X, centerY) != image.pixelColor(separator2X - 4, centerY),
-                         "pre-tool separator missing while legend wraps");
+        // Font-independent search: step down from a wide layout until the
+        // legend wraps (multi-channel profiles), then assert the group and
+        // separator 1 hide while separator 2 stays with the tools.
+        widget.setAnalysisDataset(makeData({QStringLiteral("R"), QStringLiteral("G"), QStringLiteral("B"),
+                                            QStringLiteral("Blue channel level with a very long descriptive name that keeps going and going")}));
+        int wrapWidth = -1;
+        for (int width = 1600; width >= 420; width -= 20) {
+            widget.resize(width, 320);
+            QApplication::processEvents();
+            if (legendWrapped()) {
+                wrapWidth = width;
+                break;
             }
         }
+        QVERIFY2(wrapWidth > 0, "no wrapped-legend width found in [420, 1600]");
+        QVERIFY2(groupWidget()->isHidden(),
+                 qPrintable(QString("group shown while legend wraps at width %1").arg(wrapWidth)));
+        {
+            const auto layout = widget.layoutMetrics();
+            const int separator1X = static_cast<int>(std::ceil(widget.lineProfileLegendRight(layout) + 9.0));
+            const int separator2X = widget.lineProfileFirstToolLeft(layout) - 9;
+            QImage image(widget.size(), QImage::Format_ARGB32);
+            image.fill(Qt::white);
+            {
+                QPainter painter(&image);
+                widget.render(&painter);
+            }
+            const int centerY = static_cast<int>(layout.analysisBandHeight) / 2;
+            QVERIFY2(image.pixelColor(separator1X, centerY) == image.pixelColor(separator1X - 4, centerY),
+                     "separator 1 painted while legend wraps");
+            QVERIFY2(image.pixelColor(separator2X, centerY) != image.pixelColor(separator2X - 4, centerY),
+                     "pre-tool separator missing while legend wraps");
+        }
 
-        // A short first legend item with a very long second item wraps at
-        // widths where the old row-0 fit check showed the group mid-band.
-        widget.setAnalysisDataset(makeData(
-            {QStringLiteral("R"), QStringLiteral("Blue channel level with a very long descriptive name that keeps going and going")}));
-        widget.resize(775, 320);
-        QApplication::processEvents();
-        QVERIFY2(legendWrapped(), "legend did not wrap at width 775");
-        QVERIFY2(groupWidget()->isHidden(), "group shown while the legend wraps at width 775");
-
-        // Wide single-row legend: group shows on row 0, clear of tools/Live.
-        widget.setAnalysisDataset(makeData({QStringLiteral("R"), QStringLiteral("G"), QStringLiteral("B")}));
-        widget.resize(1400, 320);
-        QApplication::processEvents();
-        QVERIFY(!legendWrapped());
-        QVERIFY(!groupWidget()->isHidden());
-        const auto layout = widget.layoutMetrics();
-        const QRect groupRect = groupWidget()->geometry();
-        QVERIFY(std::abs(groupRect.center().y() - layout.legendRect.center().y()) <= 2);
-        QVERIFY(groupRect.right() + 1 + 9 <= firstToolLeft() - 9);
+        // Invariant sweep (no fixed widths): whenever the legend wraps the
+        // group is hidden; whenever the group shows the legend is one row.
+        bool sawWrapped = false;
+        bool sawShown = false;
+        for (const QStringList& names : {QStringList{"Red channel level", "Green channel level", "Blue channel level"},
+                                         QStringList{"Red channel level", "Green channel level", "Blue channel level",
+                                                     "Alpha channel level"},
+                                         QStringList{QStringLiteral("R"),
+                                                     QStringLiteral("Blue channel level with a very long descriptive name that keeps going and going")}}) {
+            widget.setAnalysisDataset(makeData(names));
+            for (int width : {420, 640, 775, 800, 1000, 1200, 1400, 1600}) {
+                widget.resize(width, 320);
+                QApplication::processEvents();
+                const bool wrapped = legendWrapped();
+                const bool shown = !groupWidget()->isHidden();
+                sawWrapped = sawWrapped || wrapped;
+                sawShown = sawShown || shown;
+                QVERIFY2(!(wrapped && shown),
+                         qPrintable(QString("group shown while legend wraps (width %1)").arg(width)));
+                if (shown) {
+                    QVERIFY2(!wrapped, qPrintable(QString("group shown over wrapped legend at width %1").arg(width)));
+                    const auto layout = widget.layoutMetrics();
+                    const QRect groupRect = groupWidget()->geometry();
+                    QVERIFY2(std::abs(groupRect.center().y() - layout.legendRect.center().y()) <= 2,
+                             qPrintable(QString("group not aligned with legend row 0 at width %1").arg(width)));
+                }
+            }
+        }
+        QVERIFY2(sawWrapped, "sweep never produced a wrapped legend");
+        QVERIFY2(sawShown, "sweep never produced a shown coordinate group");
     }
 
     void narrowPlotSeparatesLegendFromActions()

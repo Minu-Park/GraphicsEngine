@@ -249,7 +249,12 @@ private slots:
         QApplication::processEvents();
         QCOMPARE(scope->text(), longScope);
         QVERIFY(!scope->wordWrap());
-        QVERIFY(scope->height() <= scope->fontMetrics().height() + 4);
+        // Single-line oracle independent of style/font metrics: the long
+        // scope value must be exactly as tall as the short sibling value.
+        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsEffectiveFrameCapacity");
+        QVERIFY(effective != nullptr);
+        QCOMPARE(scope->height(), effective->height());
+        QCOMPARE(scope->sizeHint().height(), effective->sizeHint().height());
         QVERIFY2(scope->toolTip().contains(longScope), qPrintable(scope->toolTip()));
         QVERIFY(scope->toolTip().startsWith(QStringLiteral("Which binding the readback belongs to.")));
         QLabel* scopeFieldLabel = nullptr;
