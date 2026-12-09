@@ -64,21 +64,27 @@ private slots:
         auto* available = panel.findChild<QLabel*>("GraphicsSettingsAvailableFrameBuffers");
         auto* budget = panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameBudget");
         auto* invalid = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceValidation");
-        auto* readback = panel.findChild<QWidget*>("GraphicsSettingsFrameResourceReadback");
+        auto* notApplicable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceNotApplicable");
+        auto* unavailable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceUnavailable");
         auto* monitor = panel.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh");
-        QVERIFY(requested && apply && effective && available && budget && invalid && readback && monitor);
+        QVERIFY(requested && apply && effective && available && budget && invalid && notApplicable && unavailable && monitor);
 
         std::vector<GraphicsFrameResourceRequest> requests;
         connect(&viewer, &GraphicsViewer::frameResourceRequestApplied, &panel,
                 [&](const auto& value) { requests.push_back(value); });
         QCOMPARE(requested->text(), QStringLiteral("16"));
-        QVERIFY(!requested->isEnabled() && !apply->isEnabled() && !readback->isEnabled());
+        QVERIFY(!requested->isEnabled() && !apply->isEnabled());
+        QVERIFY(!notApplicable->isHidden());
+        QVERIFY(unavailable->isHidden() && effective->isHidden());
         apply->click();
         QVERIFY(requests.empty());
 
         viewer.setFrameResourceBinding(true, 7U, 3U);
         panel.showGeneralPage();
         QVERIFY(requested->isEnabled() && apply->isEnabled());
+        // Applicable with no snapshot: one caption replaces every readback row.
+        QVERIFY(!unavailable->isHidden());
+        QVERIFY(notApplicable->isHidden() && effective->isHidden());
         for (const auto* value : {"0", "4294967296", "12.5", "-8", " 2", "not a number"})
         {
             requested->setText(QString::fromLatin1(value));
@@ -105,8 +111,10 @@ private slots:
         QVERIFY(viewer.setFrameResourceSnapshot(snapshot));
         QCOMPARE(requested->text(), QStringLiteral("24"));
         QCOMPARE(effective->text(), QStringLiteral("20"));
-        QCOMPARE(available->text(), QStringLiteral("Unavailable"));
-        QCOMPARE(budget->text(), QStringLiteral("Unavailable"));
+        // Partial snapshot: rows stay aligned; missing values show a muted dash.
+        QVERIFY(!effective->isHidden() && unavailable->isHidden());
+        QCOMPARE(available->text(), QStringLiteral("—"));
+        QCOMPARE(budget->text(), QStringLiteral("—"));
 
         auto older = snapshot;
         older.observationRevision = 1U;
@@ -118,7 +126,8 @@ private slots:
         QCOMPARE(requests.size(), std::size_t{2});
         QCOMPARE(requests.back().requestRevision, std::uint64_t{2});
         QCOMPARE(requests.back().requestedFrameCapacity, std::uint32_t{8});
-        QCOMPARE(effective->text(), QStringLiteral("Unavailable"));
+        // Applying resets the snapshot, so the single caption returns.
+        QVERIFY(!unavailable->isHidden() && effective->isHidden());
         QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
         snapshot.requestRevision = 2U;
         snapshot.observationRevision = 3U;
@@ -140,8 +149,122 @@ private slots:
         viewer.setFrameResourceBinding(false, 8U, std::nullopt);
         apply->click();
         QCOMPARE(requests.size(), std::size_t{3});
-        QVERIFY(!requested->isEnabled() && !readback->isEnabled());
+        QVERIFY(!requested->isEnabled() && !apply->isEnabled());
+        QVERIFY(!notApplicable->isHidden() && unavailable->isHidden() && effective->isHidden());
         QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
+    }
+
+    void frameResourceReadbackCollapsePartialAndMemory()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
+        auto* apply = panel.findChild<QPushButton*>("GraphicsSettingsApplyFrameResources");
+        auto* notApplicable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceNotApplicable");
+        auto* unavailable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceUnavailable");
+        auto* scope = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceScope");
+        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsEffectiveFrameCapacity");
+        auto* allocated = panel.findChild<QLabel*>("GraphicsSettingsAllocatedFrameBuffers");
+        auto* budget = panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameBudget");
+        auto* charge = panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameCharge");
+        QVERIFY(requested && apply && notApplicable && unavailable && scope && effective && allocated && budget && charge);
+
+        // Not applicable: input/Apply disabled, caption shown, rows hidden.
+        QVERIFY(!requested->isEnabled() && !apply->isEnabled());
+        QVERIFY(!notApplicable->isHidden() && unavailable->isHidden() && effective->isHidden());
+
+        panel.setFrameResourceBinding(true, 1U, std::nullopt);
+        QVERIFY(requested->isEnabled() && apply->isEnabled());
+        // No snapshot at all: every value missing, so the single caption shows.
+        QVERIFY(!unavailable->isHidden() && effective->isHidden());
+        QCOMPARE(unavailable->text(), QStringLiteral("Values unavailable until the class binding is ready."));
+
+        // A scope-only snapshot is still all-values-missing: caption carries the scope.
+        GraphicsFrameResourceSnapshot scoped;
+        scoped.bindingGeneration = 1U;
+        scoped.observationRevision = 1U;
+        scoped.scopeLabel = "Class binding deferred";
+        QVERIFY(panel.setFrameResourceSnapshot(scoped));
+        QVERIFY(!unavailable->isHidden() && effective->isHidden());
+        QVERIFY(unavailable->text().contains(QStringLiteral("Class binding deferred")));
+
+        // Partial snapshot: rows return, missing values are a muted dash with a tooltip.
+        auto partial = scoped;
+        partial.observationRevision = 2U;
+        partial.effectiveFrameCapacity = 20U;
+        QVERIFY(panel.setFrameResourceSnapshot(partial));
+        QVERIFY(unavailable->isHidden() && !effective->isHidden());
+        QCOMPARE(effective->text(), QStringLiteral("20"));
+        QVERIFY(effective->toolTip().contains(QStringLiteral("may actually hold")));
+        QCOMPARE(allocated->text(), QStringLiteral("—"));
+        QCOMPARE(allocated->toolTip(), QStringLiteral("Not yet reported by the bound class."));
+        QCOMPARE(budget->text(), QStringLiteral("—"));
+
+        // Full snapshot: memory abbreviates in place, exact bytes stay in the tooltip.
+        auto full = partial;
+        full.observationRevision = 3U;
+        full.allocatedBuffers = 12U;
+        full.globalMemoryBudgetBytes = 4294967296ULL;
+        full.allocatedMemoryBytes = 111U;
+        QVERIFY(panel.setFrameResourceSnapshot(full));
+        QCOMPARE(scope->text(), QStringLiteral("Class binding deferred"));
+        QCOMPARE(allocated->text(), QStringLiteral("12"));
+        QCOMPARE(budget->text(), QStringLiteral("4.0 GiB"));
+        QVERIFY(budget->toolTip().contains(QStringLiteral("bytes")));
+        QCOMPARE(charge->text(), QStringLiteral("111 bytes"));
+
+        panel.setFrameResourceBinding(false, 2U, std::nullopt);
+        QVERIFY(!requested->isEnabled() && !apply->isEnabled());
+        QVERIFY(!notApplicable->isHidden() && unavailable->isHidden() && effective->isHidden());
+    }
+
+    void frameResourceScopeTooltipAndCapacityBounds()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        panel.resize(288, 640);
+        panel.show();
+        QApplication::processEvents();
+        auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
+        auto* validation = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceValidation");
+        auto* scope = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceScope");
+        QVERIFY(requested && validation && scope);
+
+        // Tooltip and validation derive from the same maximum constant.
+        const auto maximum = (std::numeric_limits<std::uint32_t>::max)();
+        const QString groupedMaximum = QStringLiteral("%L1").arg(static_cast<qulonglong>(maximum));
+        QVERIFY2(requested->toolTip().contains(groupedMaximum), qPrintable(requested->toolTip()));
+        QCOMPARE(validation->text(),
+                 QStringLiteral("Enter a whole number from 1 to %1.").arg(maximum));
+
+        // A long partial-application scope stays single-line at 288px; the full
+        // text is carried verbatim by value and label tooltips.
+        const QString longScope = QStringLiteral(
+            "2 backing classes (alignment 8388608): applied 4096 of 5000 requested (metadata limit)");
+        panel.setFrameResourceBinding(true, 1U, std::nullopt);
+        GraphicsFrameResourceSnapshot snapshot;
+        snapshot.bindingGeneration = 1U;
+        snapshot.observationRevision = 1U;
+        snapshot.scopeLabel = longScope.toStdString();
+        snapshot.effectiveFrameCapacity = 4100U;
+        QVERIFY(panel.setFrameResourceSnapshot(snapshot));
+        QApplication::processEvents();
+        QCOMPARE(scope->text(), longScope);
+        QVERIFY(!scope->wordWrap());
+        // Single-line oracle independent of style/font metrics: the long
+        // scope value must be exactly as tall as the short sibling value.
+        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsEffectiveFrameCapacity");
+        QVERIFY(effective != nullptr);
+        QCOMPARE(scope->height(), effective->height());
+        QCOMPARE(scope->sizeHint().height(), effective->sizeHint().height());
+        QVERIFY2(scope->toolTip().contains(longScope), qPrintable(scope->toolTip()));
+        QVERIFY(scope->toolTip().startsWith(QStringLiteral("Which binding the readback belongs to.")));
+        QLabel* scopeFieldLabel = nullptr;
+        for (QLabel* label : panel.findChildren<QLabel*>())
+        {
+            if (label->text() == QStringLiteral("Scope"))
+                scopeFieldLabel = label;
+        }
+        QVERIFY(scopeFieldLabel != nullptr);
+        QVERIFY2(scopeFieldLabel->toolTip().contains(longScope), qPrintable(scopeFieldLabel->toolTip()));
     }
 
     void settingsEditorsExposeSupportedContractBounds()

@@ -396,6 +396,18 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     setAutoFillBackground(false);
     setMouseTracking(true);
 
+    // The coordinate group lives in a plain child container whose own bounds
+    // clip it before the first tool action (see geometry update).
+    m_lineProfileGroup = new QWidget(this);
+    m_lineProfileGroup->setObjectName(QStringLiteral("PlotLineProfileCoordinateGroup"));
+    m_lineProfileGroup->setVisible(false);
+    for (QWidget* coordinate : {static_cast<QWidget*>(m_lineX1), static_cast<QWidget*>(m_lineY1),
+                                static_cast<QWidget*>(m_lineX2), static_cast<QWidget*>(m_lineY2),
+                                static_cast<QWidget*>(m_lineStartLabel), static_cast<QWidget*>(m_lineEndLabel)})
+    {
+        coordinate->setParent(m_lineProfileGroup);
+    }
+
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
     {
         spinBox->setObjectName(QStringLiteral("PlotLineProfileCoordinateSpinBox"));
@@ -968,6 +980,10 @@ inline constexpr qreal kLegendLineHeight = 18.0;
 inline constexpr qreal kRowLeftInset = 9.0;
 inline constexpr qreal kSeparatorGap = 9.0;
 inline constexpr qreal kRowProjectionGap = 26.0;
+// Line Profile coordinate group layout inside its band container.
+inline constexpr int kCoordinateLabelWidth = 24;
+inline constexpr int kCoordinateEditorGap = 4;
+inline constexpr int kCoordinateGroupGap = 10;
 } // namespace analysisBand
 
 namespace {
@@ -1033,12 +1049,9 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     }
     const qreal top = std::ceil(metrics.height()) + 4.0
         + (hasBand ? bandHeight : 0.0);
-    const QSize editorSize = lineProfileEditorSize();
-    const int rowWidth = 2 * 24 + 4 * editorSize.width() + 2 * 4 + 10;
-    const int rows = rowWidth > width() - left - right ? 2 : 1;
-    const qreal controlRowHeight = hasLineProfileControls()
-        ? rows * (editorSize.height() + 4) : 0.0;
-    const qreal bottom = bottomAxisHeight + controlRowHeight + 8.0;
+    // Line Profile coordinate editors live in the toolbar band (see
+    // updateLineProfileControlGeometry), so the canvas keeps the bottom row.
+    const qreal bottom = bottomAxisHeight + 8.0;
 
     layout.plotRect = QRectF(left,
                              top,
@@ -2585,7 +2598,13 @@ void PlotViewWidget::leaveEvent(QEvent* event)
 
 void PlotViewWidget::updateLineProfileControls()
 {
-    const bool visible = hasLineProfileControls();
+    const bool hasControls = hasLineProfileControls();
+    // All-or-nothing: the whole group shows only when its full natural width
+    // fits before the first tool action; otherwise it stays hidden (and out
+    // of the focus chain). Values still sync while hidden so a later widen
+    // shows current coordinates.
+    const bool visible = hasControls && lineProfileGroupFits();
+    m_lineProfileGroup->setVisible(visible);
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
     {
         spinBox->setVisible(visible);
@@ -2595,7 +2614,7 @@ void PlotViewWidget::updateLineProfileControls()
         label->setVisible(visible);
     }
 
-    if (!visible)
+    if (!hasControls)
     {
         updateReadoutGeometry();
         return;
@@ -2627,6 +2646,68 @@ QSize PlotViewWidget::lineProfileEditorSize() const
     return size;
 }
 
+qreal PlotViewWidget::lineProfileLegendRight(const LayoutMetrics& layout) const
+{
+    const QFontMetricsF legendMetrics(font());
+    qreal legendRight = layout.legendRect.left();
+    int legendIndex = 0;
+    for (const AnalysisSeries* series : activeSeries())
+    {
+        const int row = legendIndex < layout.legendRowForItem.size() ? layout.legendRowForItem.at(legendIndex) : 0;
+        ++legendIndex;
+        if (row == 0)
+        {
+            legendRight += kLegendTextOffset + legendMetrics.horizontalAdvance(series->name) + kLegendItemGap;
+        }
+    }
+    if (legendIndex > 0)
+    {
+        legendRight -= kLegendItemGap;
+    }
+    return legendRight;
+}
+
+int PlotViewWidget::lineProfileFirstToolLeft(const LayoutMetrics& layout) const
+{
+    int firstToolLeft = width();
+    const auto compactLeft = [](const QRectF& rect) { return qRound(rect.center().x()) - 10; };
+    for (const QRectF& rect : {layout.zoomInRect, layout.zoomOutRect, layout.fitRect,
+                               layout.inspectModeRect, layout.intervalCompareModeRect,
+                               layout.clearComparisonRect})
+    {
+        firstToolLeft = std::min(firstToolLeft, compactLeft(rect));
+    }
+    if (hasProjectionAxisToggle())
+    {
+        firstToolLeft = std::min({firstToolLeft, qRound(layout.projectionXRect.left()),
+                                  qRound(layout.projectionYRect.left())});
+    }
+    return firstToolLeft;
+}
+
+bool PlotViewWidget::lineProfileGroupFits() const
+{
+    const LayoutMetrics layout = layoutMetrics();
+    // A wrapped (multi-row) legend grows the band; the group would sit across
+    // rows rather than on row 0, so it hides instead (all-or-nothing).
+    if (!layout.legendRowForItem.isEmpty() && layout.legendRowForItem.last() > 0)
+    {
+        return false;
+    }
+    // The separator segment (legend -> separator -> P1, same gaps as Live ->
+    // separator -> legend) is part of the group's natural width.
+    const int groupX = static_cast<int>(std::ceil(lineProfileLegendRight(layout)
+                                                  + 2 * analysisBand::kSeparatorGap));
+    const int naturalWidth = 2 * analysisBand::kCoordinateLabelWidth
+        + 4 * lineProfileEditorSize().width()
+        + 2 * analysisBand::kCoordinateEditorGap + analysisBand::kCoordinateGroupGap;
+    // Reserve the second separator (same spacing as the Projection band's
+    // separator before the tools): group right + gap <= separator2 - gap,
+    // with separator2 itself one standard gap before the first tool.
+    const int separator2X = lineProfileFirstToolLeft(layout) - analysisBand::kSeparatorGap;
+    return groupX + naturalWidth + analysisBand::kSeparatorGap <= separator2X;
+}
+
 void PlotViewWidget::updateLineProfileControlGeometry()
 {
     const LayoutMetrics layout = layoutMetrics();
@@ -2655,7 +2736,11 @@ void PlotViewWidget::updateLineProfileControlGeometry()
         m_liveToggle->setGeometry(qRound(rect.left()), qRound(rect.top()), qRound(rect.width()), qRound(rect.height()));
     }
 
-    const bool visible = hasLineProfileControls();
+    // All-or-nothing: show the whole group only when its full natural width
+    // fits before the first tool action; otherwise hide it entirely (hidden
+    // widgets leave the focus chain naturally). It reappears on widen.
+    const bool visible = hasLineProfileControls() && lineProfileGroupFits();
+    m_lineProfileGroup->setVisible(visible);
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
     {
         spinBox->setVisible(visible);
@@ -2672,33 +2757,35 @@ void PlotViewWidget::updateLineProfileControlGeometry()
     const QSize editorSize = lineProfileEditorSize();
     const int controlWidth = editorSize.width();
     const int controlHeight = editorSize.height();
-    const int gap = 4;
-    const int groupGap = 10;
-    const int labelWidth = 24;
-    const int controlY = static_cast<int>(std::round(layout.plotRect.bottom() +
-                                                      QFontMetricsF(font()).height() + 10.0));
-    const int left = static_cast<int>(std::ceil(layout.plotRect.left()));
-    const int availableWidth = std::max(1, static_cast<int>(std::floor(layout.plotRect.width())));
-    const int groupWidth = labelWidth + 2 * controlWidth + gap;
-    const bool stacked = 2 * groupWidth + groupGap > availableWidth;
-    const int totalWidth = stacked ? groupWidth : 2 * groupWidth + groupGap;
-    // Stacked endpoints can use the pane below the Y-axis gutter as well.
-    const int controlsLeft = stacked ? 8 : left;
-    const int controlsWidth = stacked ? width() - 16 : availableWidth;
-    const int startX = controlsLeft + std::max(0, (controlsWidth - totalWidth) / 2);
-    int x = startX;
-    m_lineStartLabel->setGeometry(x, controlY, labelWidth, controlHeight);
+    const int gap = analysisBand::kCoordinateEditorGap;
+    const int groupGap = analysisBand::kCoordinateGroupGap;
+    const int labelWidth = analysisBand::kCoordinateLabelWidth;
+    const int controlY = layout.analysisBandHeight > 0.0
+        ? static_cast<int>(std::round((layout.analysisBandHeight - controlHeight) / 2.0))
+        : static_cast<int>(std::round(layout.inspectModeRect.center().y() - controlHeight / 2.0));
+    // The container starts at the P1 label; the painted separator sits one
+    // standard gap before it in the uncovered strip after the legend text.
+    const int groupX = static_cast<int>(std::ceil(lineProfileLegendRight(layout)
+                                                  + 2 * analysisBand::kSeparatorGap));
+    const int groupWidth = 2 * labelWidth + 4 * controlWidth + 2 * gap + groupGap;
+    m_lineProfileGroup->setGeometry(groupX, controlY, groupWidth, controlHeight);
+    const auto placeSpin = [controlWidth, controlHeight](QSpinBox* spin, const int relX)
+    {
+        spin->setGeometry(relX, 0, controlWidth, controlHeight);
+        spin->setFocusPolicy(Qt::StrongFocus);
+    };
+    int x = 0;
+    m_lineStartLabel->setGeometry(x, 0, labelWidth, controlHeight);
     x += labelWidth;
-    m_lineX1->setGeometry(x, controlY, controlWidth, controlHeight);
+    placeSpin(m_lineX1, x);
     x += controlWidth + gap;
-    m_lineY1->setGeometry(x, controlY, controlWidth, controlHeight);
-    x = stacked ? startX : x + controlWidth + groupGap;
-    const int endY = controlY + (stacked ? controlHeight + gap : 0);
-    m_lineEndLabel->setGeometry(x, endY, labelWidth, controlHeight);
+    placeSpin(m_lineY1, x);
+    x += controlWidth + groupGap;
+    m_lineEndLabel->setGeometry(x, 0, labelWidth, controlHeight);
     x += labelWidth;
-    m_lineX2->setGeometry(x, endY, controlWidth, controlHeight);
+    placeSpin(m_lineX2, x);
     x += controlWidth + gap;
-    m_lineY2->setGeometry(x, endY, controlWidth, controlHeight);
+    placeSpin(m_lineY2, x);
     updateReadoutGeometry();
 }
 
@@ -4009,6 +4096,38 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
             painter.drawLine(QPointF(separatorX, separatorTop),
                              QPointF(separatorX, separatorBottom));
         }
+        if (hasLineProfileControls() && lineProfileGroupFits())
+        {
+            const qreal coordinateSeparatorX =
+                static_cast<int>(std::ceil(lineProfileLegendRight(layout) + analysisBand::kSeparatorGap));
+            painter.drawLine(QPointF(coordinateSeparatorX, separatorTop),
+                             QPointF(coordinateSeparatorX, separatorBottom));
+        }
+        // The pre-tool separator belongs to the tool row, not the coordinate
+        // group: it shows for Line Profile plots even when the group hides.
+        if (hasLineProfileControls())
+        {
+            const qreal toolSeparatorX =
+                static_cast<qreal>(lineProfileFirstToolLeft(layout) - analysisBand::kSeparatorGap);
+            painter.drawLine(QPointF(toolSeparatorX, separatorTop),
+                             QPointF(toolSeparatorX, separatorBottom));
+        }
+    }
+    else if (hasLineProfileControls())
+    {
+        painter.setPen(QPen(borderColor, 1.0));
+        const qreal centerY = layout.inspectModeRect.center().y();
+        if (lineProfileGroupFits())
+        {
+            const qreal coordinateSeparatorX =
+                static_cast<int>(std::ceil(lineProfileLegendRight(layout) + analysisBand::kSeparatorGap));
+            painter.drawLine(QPointF(coordinateSeparatorX, centerY - 8.0),
+                             QPointF(coordinateSeparatorX, centerY + 8.0));
+        }
+        const qreal toolSeparatorX =
+            static_cast<qreal>(lineProfileFirstToolLeft(layout) - analysisBand::kSeparatorGap);
+        painter.drawLine(QPointF(toolSeparatorX, centerY - 8.0),
+                         QPointF(toolSeparatorX, centerY + 8.0));
     }
 
 }

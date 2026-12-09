@@ -116,8 +116,14 @@ private:
     QLineEdit* m_requestedFrameCapacity = nullptr;
     QPushButton* m_applyFrameResources = nullptr;
     QLabel* m_frameResourceValidation = nullptr;
-    QWidget* m_frameResourceReadback = nullptr;
     QLabel* m_frameResourceNotApplicable = nullptr;
+    QLabel* m_frameResourceUnavailable = nullptr;
+    QLabel* m_frameResourceScopeLabel = nullptr;
+    QLabel* m_effectiveFrameCapacityLabel = nullptr;
+    QLabel* m_allocatedFrameBuffersLabel = nullptr;
+    QLabel* m_availableFrameBuffersLabel = nullptr;
+    QLabel* m_globalFrameBudgetLabel = nullptr;
+    QLabel* m_globalFrameChargeLabel = nullptr;
     QLabel* m_frameResourceScope = nullptr;
     QLabel* m_effectiveFrameCapacity = nullptr;
     QLabel* m_allocatedFrameBuffers = nullptr;

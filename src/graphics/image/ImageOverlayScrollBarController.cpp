@@ -275,8 +275,13 @@ void ImageOverlayScrollBarController::notifyViewportLeft()
 void ImageOverlayScrollBarController::updateGeometry()
 {
     const QSize viewportSize = m_view->viewport()->size();
-    const bool horizontalVisible = m_horizontalScrollBar->isVisible();
-    const bool verticalVisible = m_verticalScrollBar->isVisible();
+    // Derive need from the source ranges, not isVisible(): an ancestor can be
+    // transiently hidden (e.g. an MDI maximize transition) while a resize
+    // drives sync(), and setting geometry on a hidden bar is harmless.
+    const QScrollBar* sourceHorizontal = m_view->horizontalScrollBar();
+    const QScrollBar* sourceVertical = m_view->verticalScrollBar();
+    const bool horizontalVisible = sourceHorizontal->maximum() > sourceHorizontal->minimum();
+    const bool verticalVisible = sourceVertical->maximum() > sourceVertical->minimum();
     const int verticalReserve = verticalVisible ? kOverlayScrollBarThickness + kOverlayScrollBarInset : 0;
     const int horizontalReserve = horizontalVisible ? kOverlayScrollBarThickness + kOverlayScrollBarInset : 0;
 
