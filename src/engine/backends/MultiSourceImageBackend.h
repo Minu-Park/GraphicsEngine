@@ -59,6 +59,103 @@ public:
     void setSourceSlotIndex(const QString& sourceId, std::size_t slotIndex);
     void reserveContributionSlots(std::size_t slotCount);
     void removeSource(const QString& sourceId);
+    /**
+     * @brief A 2D page detached from its host for transfer to another host (#854 F3).
+     * @details Move-only RAII owner of the moved page widget: the destructor deletes the page
+     * only while it is still unattached (no parent), so reparenting into a destination host's
+     * view host (see `attachSourcePage`) transfers Qt ownership and disarms the deletion. All
+     * logical payload state moves by shared/optional alias with zero payload or ROI copy.
+     */
+    struct DetachedImagePage
+    {
+        QString id;
+        QString title;
+        QPointer<QWidget> page = nullptr;
+        QLabel* titleLabel = nullptr;
+        ImageViewBackend* backend = nullptr;
+        std::optional<GraphicsImage> latestNativeImage;
+        std::optional<ImageColorView> colorView;
+        std::shared_ptr<const RangeFrame> latestRangeFrame;
+        RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
+        QString latestSourcePixelText;
+        bool presentationDirty = false;
+        bool gridOnly = false;
+        std::size_t sourceSlotIndex = graphics::PresentationPaintCounters::kInvalidSlotIndex;
+
+        DetachedImagePage() = default;
+        DetachedImagePage(const DetachedImagePage&) = delete;
+        DetachedImagePage& operator=(const DetachedImagePage&) = delete;
+        DetachedImagePage(DetachedImagePage&& other) noexcept
+            : id(std::move(other.id)),
+              title(std::move(other.title)),
+              page(other.page),
+              titleLabel(other.titleLabel),
+              backend(other.backend),
+              latestNativeImage(std::move(other.latestNativeImage)),
+              colorView(other.colorView),
+              latestRangeFrame(std::move(other.latestRangeFrame)),
+              latestRangeChannel(other.latestRangeChannel),
+              latestSourcePixelText(std::move(other.latestSourcePixelText)),
+              presentationDirty(other.presentationDirty),
+              gridOnly(other.gridOnly),
+              sourceSlotIndex(other.sourceSlotIndex)
+        {
+            other.page = nullptr;
+            other.titleLabel = nullptr;
+            other.backend = nullptr;
+        }
+        DetachedImagePage& operator=(DetachedImagePage&& other) noexcept
+        {
+            if (this != &other)
+            {
+                if (page != nullptr && page->parentWidget() == nullptr)
+                {
+                    delete page.data();
+                }
+                id = std::move(other.id);
+                title = std::move(other.title);
+                page = other.page;
+                titleLabel = other.titleLabel;
+                backend = other.backend;
+                latestNativeImage = std::move(other.latestNativeImage);
+                colorView = other.colorView;
+                latestRangeFrame = std::move(other.latestRangeFrame);
+                latestRangeChannel = other.latestRangeChannel;
+                latestSourcePixelText = std::move(other.latestSourcePixelText);
+                presentationDirty = other.presentationDirty;
+                gridOnly = other.gridOnly;
+                sourceSlotIndex = other.sourceSlotIndex;
+                other.page = nullptr;
+                other.titleLabel = nullptr;
+                other.backend = nullptr;
+            }
+            return *this;
+        }
+        ~DetachedImagePage()
+        {
+            if (page != nullptr && page->parentWidget() == nullptr)
+            {
+                delete page.data();
+            }
+        }
+    };
+    /**
+     * @brief Detaches one named 2D page intact for transfer to another host (#854 F3).
+     * @details Refuses the retained default page and unknown ids. The page keeps its ROIs,
+     * viewport, color/range state and shared payload backing; only its departing-host
+     * observations and signal wiring are torn down, and its deferred completions drain after
+     * the departing host's selection and layout are consistent again.
+     */
+    [[nodiscard]] std::optional<DetachedImagePage> takeSourcePage(const QString& sourceId);
+    /**
+     * @brief Attaches a detached 2D page intact to this host (#854 F3).
+     * @details Refuses an incomplete page, the retained default id, and a duplicate id. The
+     * page is reparented into this host's view host, its signals and event filters are
+     * reinstalled, and a valid payload is marked dirty so the destination presents it without
+     * resetting zoom, pan, ROIs or the resolved FirstFrame pin.
+     */
+    bool attachSourcePage(DetachedImagePage&& detached);
+    [[nodiscard]] bool hasSourcePage(const QString& sourceId) const;
     void setActiveSource(const QString& sourceId);
     [[nodiscard]] QString activeSource() const;
     /** @brief Copies populated pages in the same order and filter used by the tabs/grid. */

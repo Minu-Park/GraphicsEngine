@@ -235,6 +235,139 @@ private slots:
         QVERIFY(events.back().isEmpty());
     }
 
+    void f3DetachAndRebindTabResultsWithoutLeakOrDuplication()
+    {
+        QWidget originHost;
+        QWidget detachedHost;
+        AnalysisPanelManager originPanel(&originHost);
+        AnalysisPanelManager detachedPanel(&detachedHost);
+
+        const auto makePlotData = [](AnalysisMode mode, const QString& sourceId, const QString& title)
+        {
+            AnalysisDataset data;
+            data.mode = mode;
+            data.title = title;
+            data.region.id = 1;
+            data.region.shape = mode == AnalysisMode::LineProfile ? AnalysisRegionShape::Line : AnalysisRegionShape::Rectangle;
+            data.region.sourceId = sourceId;
+            data.series.push_back({QStringLiteral("Gray"), {}, AnalysisSeriesRole::Default, {0.0, 1.0}, {1.0, 2.0}});
+            return data;
+        };
+        const auto makeMeasureData = [](const QString& sourceId, const double mean)
+        {
+            AnalysisDataset data;
+            data.mode = AnalysisMode::Measure;
+            data.title = QStringLiteral("Measure");
+            data.region.id = 1;
+            data.region.shape = AnalysisRegionShape::Rectangle;
+            data.region.sourceId = sourceId;
+            data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, mean, 0.5});
+            return data;
+        };
+        const auto makeResult = [](const AnalysisDataset& data, const QString& sourceId)
+        {
+            AnalysisResult result;
+            result.resultId = QUuid::createUuid();
+            result.mode = data.mode;
+            result.region = data.region;
+            result.request.mode = data.mode;
+            result.request.region = data.region;
+            result.title = data.title;
+            result.source.sourceId = sourceId;
+            result.dataset = std::make_shared<const AnalysisDataset>(data);
+            return std::make_shared<const AnalysisResult>(std::move(result));
+        };
+
+        const auto tabAPlot = makeResult(makePlotData(AnalysisMode::LineProfile, QStringLiteral("page.1.1"), QStringLiteral("Line Profile")), QStringLiteral("page.1.1"));
+        const auto tabAMeasure = makeResult(makeMeasureData(QStringLiteral("page.1.1"), 2.0), QStringLiteral("page.1.1"));
+        const auto tabBPlot = makeResult(makePlotData(AnalysisMode::Histogram, QStringLiteral("page.2.1"), QStringLiteral("Histogram")), QStringLiteral("page.2.1"));
+        const auto tabBMeasure = makeResult(makeMeasureData(QStringLiteral("page.2.1"), 4.0), QStringLiteral("page.2.1"));
+        const auto snapshot = makeResult(makeMeasureData(QStringLiteral(""), 6.0), QStringLiteral(""));
+        const QVector<AnalysisResultPtr> tabAResults{tabAPlot, tabAMeasure};
+
+        const auto tabsOf = [](AnalysisPanelManager& panel)
+        {
+            return panel.widget()->findChild<QTabWidget*>(QStringLiteral("AnalysisPanelTabs"));
+        };
+        const auto measureTableOf = [](AnalysisPanelManager& panel)
+        {
+            return panel.widget()->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        };
+
+        originPanel.show(tabAPlot);
+        originPanel.show(tabAMeasure);
+        originPanel.show(tabBPlot);
+        originPanel.show(tabBMeasure);
+        originPanel.show(snapshot);
+        QVERIFY(originPanel.hasResultView(tabAPlot->resultId));
+        QVERIFY(originPanel.hasResultView(tabBPlot->resultId));
+        QVERIFY(originPanel.hasResultView(snapshot->resultId));
+        QCOMPARE(originPanel.presentedResultIds().size(), 5);
+        QCOMPARE(measureTableOf(originPanel)->rowCount(), 3);
+        const QUuid tabBEntryId = originPanel.statisticsEntryIdAt(1);
+        const QUuid snapshotEntryId = originPanel.statisticsEntryIdAt(2);
+        QVERIFY(!tabBEntryId.isNull() && !snapshotEntryId.isNull() && tabBEntryId != snapshotEntryId);
+
+        QSignalSpy reindexedSpy(&originPanel, &AnalysisPanelManager::statisticsRowsReindexed);
+        const QVector<QUuid> movedIds = originPanel.closeResultsForSource(QStringLiteral("page.1.1"));
+        QVERIFY((movedIds == QVector<QUuid>{tabAPlot->resultId, tabAMeasure->resultId}));
+        QCOMPARE(reindexedSpy.count(), 1);
+        QVERIFY(!originPanel.hasResultView(tabAPlot->resultId));
+        QVERIFY(!originPanel.hasResultView(tabAMeasure->resultId));
+        QVERIFY(originPanel.hasResultView(tabBPlot->resultId));
+        QVERIFY(originPanel.hasResultView(tabBMeasure->resultId));
+        QVERIFY(originPanel.hasResultView(snapshot->resultId));
+        QVERIFY((originPanel.presentedResultIds() == QVector<QUuid>{tabBPlot->resultId, tabBMeasure->resultId, snapshot->resultId}));
+        QCOMPARE(measureTableOf(originPanel)->rowCount(), 2);
+        QCOMPARE(originPanel.statisticsEntryIdAt(0), tabBEntryId);
+        QCOMPARE(originPanel.statisticsEntryIdAt(1), snapshotEntryId);
+
+        detachedPanel.presentResults(tabAResults);
+        QVERIFY(detachedPanel.hasResultView(tabAPlot->resultId));
+        QVERIFY(detachedPanel.hasResultView(tabAMeasure->resultId));
+        QVERIFY(!detachedPanel.hasResultView(tabBPlot->resultId));
+        QVERIFY(!detachedPanel.hasResultView(tabBMeasure->resultId));
+        QVERIFY(!detachedPanel.hasResultView(snapshot->resultId));
+        QVERIFY((detachedPanel.presentedResultIds() == QVector<QUuid>{tabAPlot->resultId, tabAMeasure->resultId}));
+        QCOMPARE(tabsOf(detachedPanel)->count(), 2);
+        QCOMPARE(measureTableOf(detachedPanel)->rowCount(), 1);
+
+        detachedPanel.presentResults({nullptr, tabAPlot, tabAMeasure});
+        QVERIFY((detachedPanel.presentedResultIds() == QVector<QUuid>{tabAPlot->resultId, tabAMeasure->resultId}));
+        QCOMPARE(tabsOf(detachedPanel)->count(), 2);
+        QCOMPARE(measureTableOf(detachedPanel)->rowCount(), 1);
+
+        const QVector<QUuid> backIds = detachedPanel.closeResultsForSource(QStringLiteral("page.1.1"));
+        QVERIFY((backIds == QVector<QUuid>{tabAPlot->resultId, tabAMeasure->resultId}));
+        QVERIFY(!detachedPanel.hasAnalysis());
+        QVERIFY(detachedPanel.presentedResultIds().isEmpty());
+
+        originPanel.presentResults(tabAResults);
+        QVERIFY(originPanel.hasAnalysis());
+        QVERIFY(originPanel.hasResultView(tabAPlot->resultId));
+        QVERIFY(originPanel.hasResultView(tabAMeasure->resultId));
+        QVERIFY(originPanel.hasResultView(tabBPlot->resultId));
+        QVERIFY(originPanel.hasResultView(tabBMeasure->resultId));
+        QVERIFY(originPanel.hasResultView(snapshot->resultId));
+        QCOMPARE(originPanel.presentedResultIds().size(), 5);
+        QCOMPARE(tabsOf(originPanel)->count(), 3);
+        QCOMPARE(measureTableOf(originPanel)->rowCount(), 3);
+        QCOMPARE(originPanel.statisticsEntryIdAt(0), tabBEntryId);
+        QCOMPARE(originPanel.statisticsEntryIdAt(1), snapshotEntryId);
+        const QUuid reboundEntryId = originPanel.statisticsEntryIdAt(2);
+        QVERIFY(!reboundEntryId.isNull() && reboundEntryId != tabBEntryId && reboundEntryId != snapshotEntryId);
+
+        originPanel.presentResults(tabAResults);
+        QCOMPARE(originPanel.presentedResultIds().size(), 5);
+        QCOMPARE(measureTableOf(originPanel)->rowCount(), 3);
+
+        const QVector<QUuid> untaggedIds = originPanel.closeResultsForSource(QStringLiteral(""));
+        QVERIFY(untaggedIds == QVector<QUuid>{snapshot->resultId});
+        QVERIFY(!originPanel.hasResultView(snapshot->resultId));
+        QVERIFY(originPanel.hasResultView(tabAPlot->resultId));
+        QVERIFY(originPanel.hasResultView(tabBPlot->resultId));
+    }
+
     void exactResultViewsAreIdempotentAndKeepOtherMeasureRows()
     {
         QWidget host; AnalysisPanelManager manager(&host);

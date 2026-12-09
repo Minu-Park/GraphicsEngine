@@ -56,6 +56,32 @@ namespace
     }
     return title;
 }
+
+/**
+ * @brief Returns the canonical source token used by region keys.
+ * @param sourceId Raw source ID recorded for a result or view.
+ * @return The trimmed source ID, or `__default__` for the untagged/default source.
+ */
+[[nodiscard]] QString canonicalSourceId(const QString& sourceId)
+{
+    const QString trimmed = sourceId.trimmed();
+    return trimmed.isEmpty() ? QStringLiteral("__default__") : trimmed;
+}
+
+/**
+ * @brief Parses the result ID stored in a status-tab property.
+ * @param value Stored ID text, with or without braces.
+ * @return The parsed ID, or a null ID when the text is not a UUID.
+ */
+[[nodiscard]] QUuid resultIdFromText(const QString& value)
+{
+    QUuid resultId = QUuid::fromString(value);
+    if (resultId.isNull() && !value.isEmpty())
+    {
+        resultId = QUuid::fromString(QStringLiteral("{%1}").arg(value));
+    }
+    return resultId;
+}
 }
 
 AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent)
@@ -143,6 +169,23 @@ void AnalysisPanelManager::show(const AnalysisDataset& data)
     show(std::make_shared<const AnalysisResult>(std::move(result)));
 }
 
+QString AnalysisPanelManager::effectiveSourceId(const AnalysisResult& result)
+{
+    if (!result.source.sourceId.trimmed().isEmpty())
+    {
+        return result.source.sourceId.trimmed();
+    }
+    if (!result.region.sourceId.trimmed().isEmpty())
+    {
+        return result.region.sourceId.trimmed();
+    }
+    if (result.dataset != nullptr && !result.dataset->region.sourceId.trimmed().isEmpty())
+    {
+        return result.dataset->region.sourceId.trimmed();
+    }
+    return result.request.region.sourceId.trimmed();
+}
+
 void AnalysisPanelManager::show(const AnalysisResultPtr& result)
 {
     if (result == nullptr)
@@ -150,6 +193,11 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
         return;
     }
 
+    const QString sourceId = effectiveSourceId(*result);
+    if (!result->resultId.isNull())
+    {
+        m_resultSourceIds.insert(result->resultId, sourceId);
+    }
     if (auto* tab = tabForResult(result->resultId)) {
         m_tabs->setCurrentWidget(tab); setPanelVisible(true); return;
     }
@@ -183,7 +231,8 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
         showReadyData(*result->dataset,
                       result->resultId,
                       result->request,
-                      result->parentResultId);
+                      result->parentResultId,
+                      sourceId);
     }
 
     if (!m_hasAnalysis)
@@ -204,7 +253,8 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
 void AnalysisPanelManager::showReadyData(const AnalysisDataset& data,
                                          const QUuid& resultId,
                                          const AnalysisRequest& request,
-                                         const std::optional<QUuid>& parentResultId)
+                                         const std::optional<QUuid>& parentResultId,
+                                         const QString& sourceId)
 {
     qInfo().nospace() << "[AnalysisPanelManager] Applying analysis result: mode="
                       << static_cast<int>(data.mode)
@@ -212,7 +262,7 @@ void AnalysisPanelManager::showReadyData(const AnalysisDataset& data,
                       << ", statistics=" << data.statistics.size();
     if (isMeasurementMode(data.mode))
     {
-        appendStatisticsEntry(data, resultId);
+        appendStatisticsEntry(data, resultId, sourceId);
     }
 
     if (isMeasurementMode(data.mode))
@@ -239,11 +289,12 @@ void AnalysisPanelManager::showReadyData(const AnalysisDataset& data,
                 plot->setAnalysisDataset(data);
                 plot->setAnalysisRequest(request);
                 plot->setAnalysisResultId(resultId);
+                plot->setProperty("analysisSourceId", sourceId);
                 m_tabs->setCurrentIndex(index);
                 return;
             }
         }
-        addPlotTab(data, resultId, request);
+        addPlotTab(data, resultId, request, sourceId);
     }
 }
 
@@ -304,7 +355,155 @@ bool AnalysisPanelManager::closeResultViews(const QUuid& resultId)
         removeStatisticsRows(rows);
         closed = true;
     }
+    if (closed && !hasResultView(resultId))
+    {
+        m_resultSourceIds.remove(resultId);
+    }
     return closed;
+}
+
+bool AnalysisPanelManager::hasResultView(const QUuid& resultId) const
+{
+    if (resultId.isNull()) return false;
+    if (plotForResult(resultId) != nullptr) return true;
+    const QString storedId = resultId.toString(QUuid::WithoutBraces);
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        if (m_tabs->widget(index)->property("analysisResultId").toString() == storedId) return true;
+    }
+    for (const auto& entry : m_statisticsEntries)
+    {
+        if (entry.resultId == resultId) return true;
+    }
+    return false;
+}
+
+QVector<QUuid> AnalysisPanelManager::presentedResultIds() const
+{
+    QVector<QUuid> resultIds;
+    const auto appendUnique = [&resultIds](const QUuid& resultId)
+    {
+        if (!resultId.isNull() && !resultIds.contains(resultId))
+        {
+            resultIds.append(resultId);
+        }
+    };
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        auto* const tab = m_tabs->widget(index);
+        if (const auto* const plot = qobject_cast<PlotViewWidget*>(tab))
+        {
+            appendUnique(plot->analysisResultId());
+        }
+        else
+        {
+            appendUnique(resultIdFromText(tab->property("analysisResultId").toString()));
+        }
+    }
+    for (const auto& entry : m_statisticsEntries)
+    {
+        appendUnique(entry.resultId);
+    }
+    return resultIds;
+}
+
+QVector<QString> AnalysisPanelManager::sourceIdsForResult(const QUuid& resultId) const
+{
+    QVector<QString> sourceIds;
+    if (m_resultSourceIds.contains(resultId))
+    {
+        sourceIds.append(m_resultSourceIds.value(resultId));
+    }
+    const QString storedId = resultId.toString(QUuid::WithoutBraces);
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        auto* const tab = m_tabs->widget(index);
+        if (const auto* const plot = qobject_cast<PlotViewWidget*>(tab))
+        {
+            if (plot->analysisResultId() == resultId)
+            {
+                sourceIds.append(plot->property("analysisSourceId").toString());
+                sourceIds.append(plot->analysisRegionKey().sourceId);
+            }
+        }
+        else if (tab->property("analysisResultId").toString() == storedId)
+        {
+            sourceIds.append(tab->property("analysisSourceId").toString());
+        }
+    }
+    for (const auto& entry : m_statisticsEntries)
+    {
+        if (entry.resultId == resultId)
+        {
+            sourceIds.append(entry.sourceId);
+            sourceIds.append(entry.data.region.sourceId);
+        }
+    }
+    return sourceIds;
+}
+
+bool AnalysisPanelManager::resultMatchesSource(const QUuid& resultId, const QString& sourceId) const
+{
+    const QString wanted = canonicalSourceId(sourceId);
+    const QVector<QString> candidates = sourceIdsForResult(resultId);
+    if (wanted == QStringLiteral("__default__"))
+    {
+        return std::all_of(candidates.cbegin(), candidates.cend(),
+                           [](const QString& candidate) { return canonicalSourceId(candidate) == QStringLiteral("__default__"); });
+    }
+    return std::any_of(candidates.cbegin(), candidates.cend(),
+                       [&wanted](const QString& candidate) { return canonicalSourceId(candidate) == wanted; });
+}
+
+QVector<QUuid> AnalysisPanelManager::closeResultsForSource(const QString& sourceId)
+{
+    QVector<QUuid> closingIds;
+    for (const QUuid& resultId : presentedResultIds())
+    {
+        if (resultMatchesSource(resultId, sourceId))
+        {
+            closingIds.append(resultId);
+        }
+    }
+    if (closingIds.isEmpty())
+    {
+        return {};
+    }
+
+    // Same teardown path as closeResultViews(), with Measure rows removed in
+    // one batch so statisticsRowsReindexed is published only once.
+    for (int index = m_tabs->count() - 1; index >= 0; --index) {
+        auto* const tab = m_tabs->widget(index);
+        auto* const plot = qobject_cast<PlotViewWidget*>(tab);
+        const QUuid tabResultId = plot != nullptr
+            ? plot->analysisResultId()
+            : resultIdFromText(tab->property("analysisResultId").toString());
+        if (!tabResultId.isNull() && closingIds.contains(tabResultId))
+        {
+            closeTab(index);
+        }
+    }
+    QVector<int> rows;
+    for (int row = 0; row < m_statisticsEntries.size(); ++row)
+    {
+        if (closingIds.contains(m_statisticsEntries[row].resultId)) rows.append(row);
+    }
+    if (!rows.isEmpty())
+    {
+        removeStatisticsRows(rows);
+    }
+    for (const QUuid& resultId : closingIds)
+    {
+        m_resultSourceIds.remove(resultId);
+    }
+    return closingIds;
+}
+
+void AnalysisPanelManager::presentResults(const QVector<AnalysisResultPtr>& results)
+{
+    for (const AnalysisResultPtr& result : results)
+    {
+        if (result == nullptr || result->resultId.isNull()) continue;
+        if (hasResultView(result->resultId)) continue;
+        show(result);
+    }
 }
 
 PlotViewWidget* AnalysisPanelManager::plotForResult(const QUuid& resultId) const
@@ -360,6 +559,7 @@ void AnalysisPanelManager::closeAll()
     applyVisibility();
 
     m_regionTabs.clear();
+    m_resultSourceIds.clear();
     clearStatisticsEntries();
     m_statisticsWidget.clear();
     while (m_tabs->count() > 0)
@@ -491,12 +691,15 @@ void AnalysisPanelManager::closeTab(const int index)
 
 void AnalysisPanelManager::addPlotTab(const AnalysisDataset& data,
                                       const QUuid& resultId,
-                                      const AnalysisRequest& request)
+                                      const AnalysisRequest& request,
+                                      const QString& sourceId)
 {
     auto* plot = new PlotViewWidget(m_tabs);
     plot->setAnalysisDataset(data);
     plot->setAnalysisRequest(request);
     plot->setAnalysisResultId(resultId);
+    plot->setProperty("analysisSourceId",
+                      sourceId.trimmed().isEmpty() ? data.region.sourceId : sourceId);
     const int index = m_tabs->addTab(plot, uniqueTabTitle(analysisTabTitle(data)));
     addTabCloseButton(index, plot);
     m_tabs->setCurrentIndex(index);
@@ -536,6 +739,7 @@ void AnalysisPanelManager::addStatusTab(const AnalysisResult& result)
     auto* status = new QWidget(m_tabs);
     status->setObjectName(QStringLiteral("AnalysisResultStatus"));
     status->setProperty("analysisResultId", result.resultId.toString(QUuid::WithoutBraces));
+    status->setProperty("analysisSourceId", effectiveSourceId(result));
     status->setProperty("messageState", result.state == AnalysisResultState::Error
             ? QStringLiteral("error")
             : QStringLiteral("empty"));
@@ -648,7 +852,7 @@ void AnalysisPanelManager::ensureStatisticsTab()
     m_statisticsWidget = statistics;
 }
 
-void AnalysisPanelManager::appendStatisticsEntry(const AnalysisDataset& data, const QUuid& resultId)
+void AnalysisPanelManager::appendStatisticsEntry(const AnalysisDataset& data, const QUuid& resultId, const QString& sourceId)
 {
     if (!isMeasurementMode(data.mode))
     {
@@ -665,7 +869,8 @@ void AnalysisPanelManager::appendStatisticsEntry(const AnalysisDataset& data, co
     {
         // The row keeps the name its page had when it was presented, even after the page is gone.
         if (m_sourceLabelResolver) row.sourceLabel = m_sourceLabelResolver(row.region.sourceId);
-        m_statisticsEntries.push_back({std::move(row), resultId});
+        const QString entrySourceId = sourceId.trimmed().isEmpty() ? row.region.sourceId : sourceId;
+        m_statisticsEntries.push_back({std::move(row), resultId, QUuid::createUuid(), entrySourceId});
     }
     ensureStatisticsTab();
     refreshStatisticsWidget(data.region.key());

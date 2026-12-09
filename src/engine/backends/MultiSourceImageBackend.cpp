@@ -344,6 +344,199 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
     }
 }
 
+std::optional<MultiSourceImageBackend::DetachedImagePage>
+MultiSourceImageBackend::takeSourcePage(const QString& sourceId)
+{
+    const QString id = normalizedSourceId(sourceId);
+    if (id == kDefaultSourceId)
+    {
+        return std::nullopt;
+    }
+    qsizetype index = -1;
+    for (qsizetype candidate = 0; candidate < m_sources.size(); ++candidate)
+    {
+        if (m_sources[candidate].id == id)
+        {
+            index = candidate;
+            break;
+        }
+    }
+    if (index < 0)
+    {
+        return std::nullopt;
+    }
+
+    QPointer<MultiSourceImageBackend> self(this);
+    SourceEntry& entry = m_sources[index];
+    // Pre-transfer two-phase barrier without clearData(): cancel this page's observations,
+    // record its pending payload as cancelled, and move its deferred completions aside so
+    // they drain only after the departing host's state and layout are consistent again.
+    // The backend itself is never cleared, so ROIs, zoom, pan, fitMode, colorView, range
+    // channel/options and the resolved FirstFrame pin stay intact inside the moved page.
+    if (entry.backend != nullptr)
+    {
+        entry.backend->cancelTargetObservations();
+    }
+    notePendingPayloadDropped(
+        entry,
+        graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+    std::deque<std::function<void()>> deferredCompletions = std::move(entry.deferredCompletions);
+    entry.deferredCompletions.clear();
+
+    auto drainDeferredCompletions = [&]() {
+        for (auto& completion : deferredCompletions)
+        {
+            if (!self) return;
+            if (completion) completion();
+        }
+    };
+
+    if (entry.backend != nullptr)
+    {
+        disconnect(entry.backend, nullptr, this, nullptr);
+        entry.backend->removeEventFilter(this);
+    }
+    if (entry.page != nullptr)
+    {
+        // createPage() installed this host as event filter on the page and every child.
+        entry.page->removeEventFilter(this);
+        for (QObject* child : entry.page->findChildren<QObject*>())
+        {
+            child->removeEventFilter(this);
+        }
+        m_viewLayout->removeWidget(entry.page);
+        entry.page->hide();
+        entry.page->setParent(nullptr);
+    }
+
+    DetachedImagePage detached;
+    detached.id = std::move(entry.id);
+    detached.title = std::move(entry.title);
+    detached.page = entry.page;
+    detached.titleLabel = entry.titleLabel;
+    detached.backend = entry.backend;
+    detached.latestNativeImage = std::move(entry.latestNativeImage);
+    detached.colorView = entry.colorView;
+    detached.latestRangeFrame = std::move(entry.latestRangeFrame);
+    detached.latestRangeChannel = entry.latestRangeChannel;
+    detached.latestSourcePixelText = std::move(entry.latestSourcePixelText);
+    detached.presentationDirty = entry.presentationDirty;
+    detached.gridOnly = entry.gridOnly;
+    detached.sourceSlotIndex = entry.sourceSlotIndex;
+    const QString departingId = detached.id;
+
+    m_sources.removeAt(index);
+    m_sourceSlotIndices.remove(departingId);
+    m_updatedSourceIds.remove(departingId);
+
+    if (m_activeSourceId == departingId)
+    {
+        m_activeSourceId = layoutPages().front()->id;
+        applyLatestPayload(*activeEntry());
+        if (!self)
+        {
+            drainDeferredCompletions();
+            return detached;
+        }
+        emit activeSourceChanged(activeSource());
+        if (!self)
+        {
+            drainDeferredCompletions();
+            return detached;
+        }
+    }
+    rebuildLayout();
+    if (!self)
+    {
+        drainDeferredCompletions();
+        return detached;
+    }
+    drainDeferredCompletions();
+    return detached;
+}
+
+bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
+{
+    if (detached.page == nullptr || detached.backend == nullptr || detached.id.isEmpty())
+    {
+        return false;
+    }
+    const QString id = normalizedSourceId(detached.id);
+    if (id == kDefaultSourceId || source(id) != nullptr)
+    {
+        return false;
+    }
+
+    QPointer<MultiSourceImageBackend> self(this);
+    // Reparenting transfers Qt widget ownership to this host's view host, which disarms
+    // DetachedImagePage's unattached-page deletion. Then reinstall this host as the event
+    // filter exactly as createPage() did.
+    detached.page->setParent(m_viewHost);
+    detached.page->setProperty("graphicsSourceId", id);
+    detached.page->installEventFilter(this);
+    for (QObject* child : detached.page->findChildren<QObject*>())
+    {
+        child->setProperty("graphicsSourceId", id);
+        child->installEventFilter(this);
+    }
+
+    SourceEntry entry;
+    entry.id = id;
+    entry.title = detached.title.trimmed().isEmpty() ? defaultTitle(id) : detached.title.trimmed();
+    entry.page = detached.page.data();
+    entry.titleLabel = detached.titleLabel;
+    entry.backend = detached.backend;
+    entry.latestNativeImage = std::move(detached.latestNativeImage);
+    entry.colorView = detached.colorView;
+    entry.latestRangeFrame = std::move(detached.latestRangeFrame);
+    entry.latestRangeChannel = detached.latestRangeChannel;
+    entry.latestSourcePixelText = std::move(detached.latestSourcePixelText);
+    entry.presentationDirty = detached.presentationDirty;
+    entry.gridOnly = detached.gridOnly;
+    entry.sourceSlotIndex = detached.sourceSlotIndex;
+
+    entry.backend->setPaintCounters(m_paintCounters);
+    entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
+    entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
+    entry.backend->setDiagnosticsEnabled(m_diagnosticsEnabled);
+    if (m_paintCounters != nullptr)
+    {
+        entry.backend->reserveContributionSlots(m_paintCounters->slotCount());
+    }
+    m_sourceSlotIndices.insert(entry.id, entry.sourceSlotIndex);
+
+    // The moved page keeps its backend-owned display state (color view, range options and
+    // resolved FirstFrame pin, viewport, ROIs); only a valid payload is re-presented.
+    if (hasValidPayload(entry))
+    {
+        entry.presentationDirty = true;
+    }
+
+    detached.page = nullptr;
+    detached.backend = nullptr;
+    detached.titleLabel = nullptr;
+
+    const QString attachedId = entry.id;
+    m_sources.push_back(std::move(entry));
+    connectBackend(m_sources.back());
+
+    rebuildLayout();
+    if (!self)
+    {
+        return true;
+    }
+    if (presentsPage(attachedId))
+    {
+        schedulePresentation();
+    }
+    return true;
+}
+
+bool MultiSourceImageBackend::hasSourcePage(const QString& sourceId) const
+{
+    return source(sourceId) != nullptr;
+}
+
 void MultiSourceImageBackend::setActiveSource(const QString& sourceId)
 {
     activate(normalizedSourceId(sourceId));

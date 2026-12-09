@@ -79,6 +79,22 @@ public:
     void closeAll();
     /** @brief Closes only plots/status tabs/Measure rows belonging to an exact result, retaining measurements. */
     bool closeResultViews(const QUuid& resultId);
+    /** @brief Returns whether any plot tab, status tab, or Measure row currently presents the result. */
+    [[nodiscard]] bool hasResultView(const QUuid& resultId) const;
+    /** @brief Returns the ordered, deduplicated result IDs currently presented by this panel. */
+    [[nodiscard]] QVector<QUuid> presentedResultIds() const;
+    /**
+     * @brief Closes every presented view whose owning result belongs to one source.
+     * @param sourceId Source ID recorded for the presented results; an empty ID denotes the untagged/default source.
+     * @return The result IDs that were presented for the source, in presentation order.
+     * @note This is a view operation like closeResultViews(); the immutable result store is not modified.
+     */
+    QVector<QUuid> closeResultsForSource(const QString& sourceId);
+    /**
+     * @brief Presents each non-null result once, skipping results already presented here.
+     * @param results Immutable results to project into this panel without copying their payloads.
+     */
+    void presentResults(const QVector<AnalysisResultPtr>& results);
     /** @brief Enables the optional per-output-row controls on the shared Measure table. */
     void setStatisticsLiveControlsVisible(bool visible);
     /** @brief Updates one Measure output row's state without emitting a user action. */
@@ -113,14 +129,15 @@ private:
     void closeTab(int index);
     void addPlotTab(const AnalysisDataset& data,
                     const QUuid& resultId = QUuid(),
-                    const AnalysisRequest& request = {});
+                    const AnalysisRequest& request = {},
+                    const QString& sourceId = {});
     /** @brief Creates the shared Measure tab when the first scalar result arrives. */
     void ensureStatisticsTab();
     /**
      * @brief Appends the entries produced by Measure with their output time.
      * @param data Measurement result whose channel rows should be retained.
      */
-    void appendStatisticsEntry(const AnalysisDataset& data, const QUuid& resultId);
+    void appendStatisticsEntry(const AnalysisDataset& data, const QUuid& resultId, const QString& sourceId = {});
     /** @brief Refreshes the shared Measure table and keeps a useful active region. */
     void refreshStatisticsWidget(const AnalysisRegionKey& preferredRegionKey);
     /** @brief Discards all retained Measure entries while keeping the shared tab available. */
@@ -152,8 +169,15 @@ private:
     void showReadyData(const AnalysisDataset& data,
                        const QUuid& resultId,
                        const AnalysisRequest& request,
-                       const std::optional<QUuid>& parentResultId);
+                       const std::optional<QUuid>& parentResultId,
+                       const QString& sourceId = {});
     void addStatusTab(const AnalysisResult& result);
+    /** @brief Returns the effective source ID recorded for a presented result. */
+    [[nodiscard]] static QString effectiveSourceId(const AnalysisResult& result);
+    /** @brief Returns every source ID recorded for a presented view or Measure row of a result. */
+    [[nodiscard]] QVector<QString> sourceIdsForResult(const QUuid& resultId) const;
+    /** @brief Returns whether any recorded source ID of a result matches the canonical source ID. */
+    [[nodiscard]] bool resultMatchesSource(const QUuid& resultId, const QString& sourceId) const;
     /** @brief Resolves an existing result view for idempotent presentation. */
     [[nodiscard]] QWidget* tabForResult(const QUuid& resultId) const;
     [[nodiscard]] static AnalysisTabKey regionTabKey(AnalysisMode mode, const AnalysisRegionKey& regionKey) noexcept;
@@ -163,8 +187,9 @@ private:
     QTabWidget* m_tabs = nullptr;
     QMultiHash<AnalysisTabKey, QPointer<QWidget>> m_regionTabs;
     QPointer<StatisticsTableWidget> m_statisticsWidget;
-    struct MeasureEntry { AnalysisDataset data; QUuid resultId; QUuid entryId = QUuid::createUuid(); };
+    struct MeasureEntry { AnalysisDataset data; QUuid resultId; QUuid entryId = QUuid::createUuid(); QString sourceId; };
     QVector<MeasureEntry> m_statisticsEntries;
+    QHash<QUuid, QString> m_resultSourceIds;
     std::function<QString(const QString&)> m_sourceLabelResolver;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;

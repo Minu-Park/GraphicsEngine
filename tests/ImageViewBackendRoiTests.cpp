@@ -3785,6 +3785,165 @@ private slots:
         QCOMPARE(rois->front().id, roi.record->id);
     }
 
+    void f3TakeAndAttachSourcePagePreservesRoisViewportColorFirstFrameAndBacking()
+    {
+        MultiSourceImageBackend hostA;
+        MultiSourceImageBackend hostB;
+        hostA.resize(800, 600);
+        hostB.resize(800, 600);
+        hostA.show();
+        hostB.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&hostA));
+        QVERIFY(QTest::qWaitForWindowExposed(&hostB));
+        GraphicsDisplayOptions pacing;
+        pacing.limitToMonitorRefresh = false;
+        hostA.setDisplayOptions(pacing);
+        hostB.setDisplayOptions(pacing);
+        hostA.setRangeSourcesVisible(true);
+        hostB.setRangeSourcesVisible(true);
+
+        const auto backendFor = [](MultiSourceImageBackend& host, const QString& pageId) -> ImageViewBackend* {
+            for (ImageViewBackend* backend : host.findChildren<ImageViewBackend*>())
+            {
+                if (backend->property("graphicsSourceId").toString() == pageId)
+                {
+                    return backend;
+                }
+            }
+            return nullptr;
+        };
+        const auto waitPresented = [](MultiSourceImageBackend& host) {
+            bool presented = false;
+            host.whenPresented([&presented] { presented = true; });
+            QTRY_VERIFY(presented);
+        };
+
+        // Page page.1.1: Range with a shared backing frame; page.1.2: Image sibling.
+        auto rangeShared = std::make_shared<RangeFrame>();
+        rangeShared->width = 64;
+        rangeShared->height = 64;
+        rangeShared->xScale = 0.1;
+        rangeShared->yScale = 0.1;
+        {
+            std::vector<float> z(64U * 64U);
+            std::vector<float> samples(64U * 64U);
+            for (std::size_t index = 0; index < z.size(); ++index)
+            {
+                z[index] = 10.0F + static_cast<float>(index % 97U);
+                samples[index] = 20.0F + static_cast<float>(index % 89U);
+            }
+            rangeShared->zValues = makeSpan<float>(std::move(z));
+            rangeShared->intensity = makeSpan<float>(std::move(samples));
+        }
+        const RangeFrame* const originalRangeFrame = rangeShared.get();
+        hostA.setRangeFrame(rangeShared, RangeFrameChannel::Range, QStringLiteral("page.1.1"), QStringLiteral("Range A"));
+        hostA.setImage(makeSolidRgba32(64, 64, 200, 40, 80), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
+        waitPresented(hostA);
+        QCOMPARE(hostA.activeSource(), QStringLiteral("page.1.1"));
+
+        ImageViewBackend* backendA = backendFor(hostA, QStringLiteral("page.1.1"));
+        QVERIFY(backendA != nullptr);
+        ImageViewWidget* const originalWidget = backendA->widget();
+        QVERIFY(originalWidget != nullptr);
+
+        // FirstFrame pin, non-default channel and color view on page.1.1.
+        RangeImageDisplayOptions firstFrame;
+        firstFrame.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        hostA.setRangeDisplayOptions(firstFrame, QStringLiteral("page.1.1"));
+        hostA.setRangeChannel(RangeFrameChannel::Intensity, QStringLiteral("page.1.1"));
+        waitPresented(hostA);
+        QTRY_VERIFY(backendA->m_resolvedRangeOptions.has_value());
+        const RangeImageDisplayOptions pinned = *backendA->m_resolvedRangeOptions;
+        QCOMPARE(backendA->m_rangeHoverChannel, RangeFrameChannel::Intensity);
+        ImageColorView colorView = backendA->colorView();
+        colorView.mask = 3;
+        backendA->setColorView(colorView);
+        const ImageColorView colorAfter = backendA->colorView();
+        QCOMPARE(colorAfter.mask, 3);
+
+        // Manual zoom (not fit), panned center and a created ROI on page.1.1.
+        backendA->widget()->setFitMode(false);
+        backendA->widget()->setZoomFactor(2.0);
+        QVERIFY(backendA->widget()->setViewportCenter(QPointF(24.5, 20.5)));
+        const auto viewportBefore = backendA->widget()->viewportState();
+        QVERIFY(!viewportBefore.fit);
+        AnalysisRegion geometry;
+        geometry.shape = AnalysisRegionShape::Rectangle;
+        geometry.center = QPointF(24.5, 20.5);
+        geometry.width = geometry.height = 8;
+        const auto roi = backendA->widget()->createAnalysisRegion(geometry);
+        QCOMPARE(roi.error, RoiError::None);
+        QVERIFY(roi.record.has_value());
+        const QString roiRecordId = roi.record->id;
+        const auto roisBefore = hostA.analysisRegions(QStringLiteral("page.1.1"));
+        QCOMPARE(roisBefore.size(), 1);
+        QCOMPARE(roisBefore.front().id, roi.record->region.id);
+
+        const auto assertPreserved = [&](MultiSourceImageBackend& host) {
+            QCOMPARE(backendFor(host, QStringLiteral("page.1.1")), backendA);
+            QCOMPARE(backendA->widget(), originalWidget);
+            QVERIFY(!backendA->widget()->isFitMode());
+            const auto viewportAfter = backendA->widget()->viewportState();
+            QVERIFY(!viewportAfter.fit);
+            QVERIFY(qFuzzyCompare(viewportAfter.zoomPercent, viewportBefore.zoomPercent));
+            QVERIFY(std::abs(viewportAfter.centerX - viewportBefore.centerX) < 1.0);
+            QVERIFY(std::abs(viewportAfter.centerY - viewportBefore.centerY) < 1.0);
+            QCOMPARE(backendA->colorView().model, colorAfter.model);
+            QCOMPARE(backendA->colorView().mask, colorAfter.mask);
+            QCOMPARE(backendA->m_rangeHoverChannel, RangeFrameChannel::Intensity);
+            QVERIFY(backendA->m_resolvedRangeOptions.has_value());
+            QVERIFY(*backendA->m_resolvedRangeOptions == pinned);
+            QCOMPARE(backendA->m_rangeHoverFrame.get(), originalRangeFrame);
+            const auto widgetRegions = backendA->widget()->analysisRegions();
+            QCOMPARE(widgetRegions.size(), 1);
+            QCOMPARE(widgetRegions.front().id, roiRecordId);
+            const auto hostRegions = host.analysisRegions(QStringLiteral("page.1.1"));
+            QCOMPARE(hostRegions.size(), 1);
+            QCOMPARE(hostRegions.front().id, roi.record->region.id);
+        };
+
+        // Take page.1.1 out of hostA: zero-copy backing, hostA stays healthy on page.1.2.
+        auto detached = hostA.takeSourcePage(QStringLiteral("page.1.1"));
+        QVERIFY(detached.has_value());
+        QCOMPARE(detached->id, QStringLiteral("page.1.1"));
+        QVERIFY(detached->page != nullptr);
+        QCOMPARE(detached->backend, backendA);
+        QCOMPARE(detached->latestRangeFrame.get(), originalRangeFrame);
+        QCOMPARE(detached->latestRangeChannel, RangeFrameChannel::Intensity);
+        QVERIFY(!hostA.hasSourcePage(QStringLiteral("page.1.1")));
+        QVERIFY(hostA.hasSourcePage(QStringLiteral("page.1.2")));
+        hostA.setRangeSourcesVisible(false);
+        hostA.setActiveSource(QStringLiteral("page.1.2"));
+        QCOMPARE(hostA.activeSource(), QStringLiteral("page.1.2"));
+        QCoreApplication::processEvents();
+        QVERIFY(hostA.hasDisplayableImage());
+
+        // Attach intact to hostB and activate: no reallocation, exact state preservation.
+        QVERIFY(hostB.attachSourcePage(std::move(*detached)));
+        QVERIFY(detached->page == nullptr);
+        QVERIFY(detached->backend == nullptr);
+        QVERIFY(hostB.hasSourcePage(QStringLiteral("page.1.1")));
+        hostB.setActiveSource(QStringLiteral("page.1.1"));
+        QTRY_VERIFY(!backendA->widget()->image().isNull());
+        QCoreApplication::processEvents();
+        assertPreserved(hostB);
+        QVERIFY(hostB.analysisRangeChannel().has_value());
+        QCOMPARE(*hostB.analysisRangeChannel(), RangeFrameChannel::Intensity);
+
+        // Transfer back to hostA and assert identical preservation again.
+        auto detachedBack = hostB.takeSourcePage(QStringLiteral("page.1.1"));
+        QVERIFY(detachedBack.has_value());
+        QCOMPARE(detachedBack->latestRangeFrame.get(), originalRangeFrame);
+        QVERIFY(!hostB.hasSourcePage(QStringLiteral("page.1.1")));
+        QVERIFY(hostA.attachSourcePage(std::move(*detachedBack)));
+        QVERIFY(hostA.hasSourcePage(QStringLiteral("page.1.1")));
+        hostA.setRangeSourcesVisible(true);
+        hostA.setActiveSource(QStringLiteral("page.1.1"));
+        QTRY_VERIFY(!backendA->widget()->image().isNull());
+        QCoreApplication::processEvents();
+        assertPreserved(hostA);
+    }
+
     void regionIdsStayUniqueAfterClearRois()
     {
         // Results outlive their ROI, so a reused id would bind a new ROI to
