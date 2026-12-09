@@ -4096,22 +4096,30 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                 static_cast<int>(std::ceil(lineProfileLegendRight(layout) + analysisBand::kSeparatorGap));
             painter.drawLine(QPointF(coordinateSeparatorX, separatorTop),
                              QPointF(coordinateSeparatorX, separatorBottom));
+        }
+        // The pre-tool separator belongs to the tool row, not the coordinate
+        // group: it shows for Line Profile plots even when the group hides.
+        if (hasLineProfileControls())
+        {
             const qreal toolSeparatorX =
                 static_cast<qreal>(lineProfileFirstToolLeft(layout) - analysisBand::kSeparatorGap);
             painter.drawLine(QPointF(toolSeparatorX, separatorTop),
                              QPointF(toolSeparatorX, separatorBottom));
         }
     }
-    else if (hasLineProfileControls() && lineProfileGroupFits())
+    else if (hasLineProfileControls())
     {
         painter.setPen(QPen(borderColor, 1.0));
-        const qreal coordinateSeparatorX =
-            static_cast<int>(std::ceil(lineProfileLegendRight(layout) + analysisBand::kSeparatorGap));
+        const qreal centerY = layout.inspectModeRect.center().y();
+        if (lineProfileGroupFits())
+        {
+            const qreal coordinateSeparatorX =
+                static_cast<int>(std::ceil(lineProfileLegendRight(layout) + analysisBand::kSeparatorGap));
+            painter.drawLine(QPointF(coordinateSeparatorX, centerY - 8.0),
+                             QPointF(coordinateSeparatorX, centerY + 8.0));
+        }
         const qreal toolSeparatorX =
             static_cast<qreal>(lineProfileFirstToolLeft(layout) - analysisBand::kSeparatorGap);
-        const qreal centerY = layout.inspectModeRect.center().y();
-        painter.drawLine(QPointF(coordinateSeparatorX, centerY - 8.0),
-                         QPointF(coordinateSeparatorX, centerY + 8.0));
         painter.drawLine(QPointF(toolSeparatorX, centerY - 8.0),
                          QPointF(toolSeparatorX, centerY + 8.0));
     }

@@ -118,10 +118,12 @@ private slots:
                     widget.render(&painter);
                 }
                 const int centerY = static_cast<int>(narrowLayout.analysisBandHeight) / 2;
+                // Separator 1 hides with the group; separator 2 stays with the tools.
                 QVERIFY(narrowImage.pixelColor(separator1X, centerY)
                         == narrowImage.pixelColor(separator1X - 4, centerY));
-                QVERIFY(narrowImage.pixelColor(separator2X, centerY)
-                        == narrowImage.pixelColor(separator2X - 4, centerY));
+                QVERIFY2(narrowImage.pixelColor(separator2X, centerY)
+                             != narrowImage.pixelColor(separator2X - 4, centerY),
+                         "pre-tool separator must stay painted when the group hides");
             }
         }
 
