@@ -1575,8 +1575,8 @@ private slots:
     static QString pageOf(const GraphicsViewer& viewer, const QString& sourceId, const QString& resourceId = {})
     {
         const auto binding = viewer.sourceBinding(sourceId.toStdString());
-        if (!binding.has_value() || binding->slot >= viewer.m_slots.size()) return {};
-        const auto& slot = viewer.m_slots[binding->slot];
+        if (!binding.has_value() || binding->slot >= viewer.m_sourceState.sourceSlots.size()) return {};
+        const auto& slot = viewer.m_sourceState.sourceSlots[binding->slot];
         if (resourceId.isEmpty()) return slot.pages.empty() ? QString() : slot.pages.front().pageId;
         return viewer.pageIdOf(slot, QStringView(resourceId));
     }
@@ -2844,6 +2844,9 @@ private slots:
     void latestOnlyPresentsWaitingSourcesInArrivalOrder();
     void presentationStatsAccountForEveryOutcome();
     void paintedFramesCountOncePerPresentedRevision();
+    void f1InactiveSourceCommitForwardsAllResourcesWithoutStealingSelectionOrCopyingBacking();
+    void f1WarmedSameShapeCommitReusesPagesWithoutWidgetAllocation();
+    void f1SingleViewAndHiddenCommitOrderingUnchanged();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -6163,13 +6166,13 @@ void GraphicsEngineFrameRoutingTests::selectsExactResourceCohorts()
     QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
     QCOMPARE(activeResourceId(engine), QStringLiteral("range.b"));
-    QCOMPARE(engine.m_activeImageResourceId, QStringLiteral("image.b"));
-    QCOMPARE(engine.m_activeRangeResourceId, QStringLiteral("range.b"));
+    QCOMPARE(engine.m_activeView.activeImageResourceId, QStringLiteral("image.b"));
+    QCOMPARE(engine.m_activeView.activeRangeResourceId, QStringLiteral("range.b"));
 
     engine.setDisplayMode(GraphicsDisplayMode::Image2D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
-    QCOMPARE(engine.m_activeRangeResourceId, QStringLiteral("range.b"));
+    QCOMPARE(engine.m_activeView.activeRangeResourceId, QStringLiteral("range.b"));
 }
 
 void GraphicsEngineFrameRoutingTests::excludesResourcesFromOtherGroups()
@@ -6205,9 +6208,9 @@ void GraphicsEngineFrameRoutingTests::activeResourcesAliasCurrentFrame()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud")));
-    QCOMPARE(engine.m_pointCloudData.get(), &activeRoot(engine).pointClouds().front().payload);
+    QCOMPARE(engine.m_activeView.pointCloudData.get(), &activeRoot(engine).pointClouds().front().payload);
     QVERIFY(selectResourceById(engine, QStringLiteral("surface")));
-    QCOMPARE(engine.m_surfaceMeshData.get(), &activeRoot(engine).surfaces().front().payload);
+    QCOMPARE(engine.m_activeView.surfaceMeshData.get(), &activeRoot(engine).surfaces().front().payload);
     QVERIFY(selectResourceById(engine, QStringLiteral("range")));
     const std::shared_ptr<const RangeFrame> retained = engine.currentFrameView().rangeFrame;
     QCOMPARE(retained.get(), &activeRoot(engine).ranges().front().payload);
@@ -6996,7 +6999,7 @@ void GraphicsEngineFrameRoutingTests::derivedPointCloudUsesRangeViewHint()
         builder.content().ranges.front().initialView = view;
     });
     engine.setFrame(frame);
-    QCOMPARE(engine.m_pointCloudInitialView, std::optional<InitialView3D>(view));
+    QCOMPARE(engine.m_activeView.pointCloudInitialView, std::optional<InitialView3D>(view));
 }
 
 // GE-39/D4: clearing or destroying the engine with a build in flight is safe
@@ -7953,7 +7956,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     for (int page = 0; page < 2; ++page) {
         tabs->setCurrentIndex(page);
         QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Surface3D);
-        QTRY_COMPARE(engine.m_activeFrameResourceId,"image."+QString::number(page));
+        QTRY_COMPARE(engine.m_activeView.activeFrameResourceId,"image."+QString::number(page));
         QVERIFY(tabs->isVisible()); QCOMPARE(tabs->tabText(page),"Image "+QString::number(page+1));
         QVERIFY(engine.colorViewText().contains("Image"));
         auto* geometry = vtk->currentPolyData(); QVERIFY(geometry);
@@ -8001,7 +8004,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
     QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Surface3D);
     engine.setDisplayMode(GraphicsDisplayMode::Image2D);
-    QCOMPARE(engine.m_activeFrameResourceId,QString("image.1"));
+    QCOMPARE(engine.m_activeView.activeFrameResourceId,QString("image.1"));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QImage image(2,2,QImage::Format_RGB888); image.fill(Qt::red);
     engine.setFrame(singleImageFrame("image.1",image,"RGB","stack"));
@@ -8241,6 +8244,359 @@ private:
     QEvent::Type m_type;
 };
 } // namespace
+
+namespace
+{
+GraphicsFrame f1MultiResourceFrame(const std::string& imageId, const QColor& color,
+                                    const std::string& rangeId, const float zBase)
+{
+    QImage image(8, 8, QImage::Format_RGB888);
+    image.fill(color);
+    return buildFrame([&](GraphicsFrameBuilder& builder) {
+        builder.addImage(imageId, graphicsImageFromQImage(builder, image).value(), "Image");
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.xScale = 0.1;
+        range.yScale = 0.1;
+        auto region = builder.reserve<float>(4).value();
+        for (std::size_t index = 0; index < 4; ++index)
+            region.data()[index] = zBase + static_cast<float>(index);
+        range.zValues = builder.seal(std::move(region));
+        builder.addRange(rangeId, std::move(range), "Range");
+    });
+}
+
+QColor f1FirstPixel(const GraphicsImage& image)
+{
+    const auto* pixel = reinterpret_cast<const std::uint8_t*>(image.pixels.data());
+    return pixel == nullptr ? QColor() : QColor(pixel[0], pixel[1], pixel[2]);
+}
+} // namespace
+
+void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResourcesWithoutStealingSelectionOrCopyingBacking()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(800, 600);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    GraphicsDisplayOptions pacing;
+    pacing.limitToMonitorRefresh = false;
+    engine.setDisplayOptions(pacing);
+    QVERIFY(engine.setSources({{0U, "source-a", "Source A"}, {1U, "source-b", "Source B"}}));
+
+    QVERIFY(setFrameForSource(engine, "source-a", "Source A",
+                              f1MultiResourceFrame("image.a", QColor(Qt::red), "range.a", 10.0F)));
+    QVERIFY(setFrameForSource(engine, "source-b", "Source B",
+                              f1MultiResourceFrame("image.b", QColor(Qt::green), "range.b", 20.0F)));
+
+    const auto bindingA = engine.sourceBinding("source-a");
+    const auto bindingB = engine.sourceBinding("source-b");
+    QVERIFY(bindingA.has_value() && bindingB.has_value());
+    const auto& slotA = engine.m_sourceState.sourceSlots[bindingA->slot];
+    const auto& slotB = engine.m_sourceState.sourceSlots[bindingB->slot];
+    QCOMPARE(slotA.pages.size(), std::size_t(2));
+    QCOMPARE(slotB.pages.size(), std::size_t(2));
+
+    // Source A committed first and stays active; B's commits are inactive.
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.a"));
+    QCOMPARE(engine.m_activeView.activeSlot, bindingA->slot);
+    QVERIFY(engine.m_activeView.hasActiveSource);
+    const std::shared_ptr<const GraphicsFrame> activeRootBefore = engine.m_activeView.root;
+    const std::uint64_t revisionABefore = slotA.revision;
+    const std::uint64_t revisionBBefore = slotB.revision;
+    const GraphicsDisplayMode modeBefore = engine.displayMode();
+    const RangeFrameChannel channelBefore = engine.activeChannel();
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("image.a"));
+    QCOMPARE(engine.m_activeView.activeImageResourceId, QStringLiteral("image.a"));
+    QVERIFY(engine.m_activeView.activeRangeResourceId.isEmpty());
+
+    // A new multi-resource revision on the inactive source.
+    QVERIFY(setFrameForSource(engine, "source-b", "Source B",
+                              f1MultiResourceFrame("image.b", QColor(Qt::blue), "range.b", 200.0F)));
+
+    QVERIFY(slotB.revision > revisionBBefore);
+    QCOMPARE(slotB.pages.size(), std::size_t(2));
+    for (const auto& page : slotB.pages) QCOMPARE(page.committedRevision, slotB.revision);
+    QCOMPARE(slotA.revision, revisionABefore);
+    for (const auto& page : slotA.pages) QCOMPARE(page.committedRevision, revisionABefore);
+
+    // The inactive commit never touched the active-view projection or host selection.
+    QVERIFY(engine.m_activeView.root.get() == activeRootBefore.get());
+    QCOMPARE(engine.m_activeView.activeSlot, bindingA->slot);
+    QVERIFY(engine.m_activeView.hasActiveSource);
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("image.a"));
+    QCOMPARE(engine.m_activeView.activeImageResourceId, QStringLiteral("image.a"));
+    QVERIFY(engine.m_activeView.activeRangeResourceId.isEmpty());
+    QCOMPARE(engine.displayMode(), modeBefore);
+    QCOMPARE(engine.activeChannel(), channelBefore);
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.a"));
+
+    // The authoritative B root carries the newly committed payloads.
+    const std::shared_ptr<const GraphicsFrame> rootB = rootOfSource(engine, "source-b");
+    QVERIFY(rootB != nullptr);
+    QCOMPARE(f1FirstPixel(rootB->images().front().payload), QColor(Qt::blue));
+    QCOMPARE(rootB->ranges().front().payload.zValues.data()[0], 200.0F);
+
+    const QString imagePageB = pageOf(engine, "source-b", "image.b");
+    const QString rangePageB = pageOf(engine, "source-b", "range.b");
+    QVERIFY(!imagePageB.isEmpty() && !rangePageB.isEmpty());
+
+    // Switching to B in Image2D presents the committed image with zero-copy backing.
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.b"));
+    auto* imageBackendB = sourceBackendFor(*engine.m_imageBackend, imagePageB);
+    QVERIFY(imageBackendB != nullptr);
+    const auto nativeB = imageBackendB->analysisSourceNativeImage();
+    QVERIFY(nativeB.has_value() && nativeB->isValid());
+    QVERIFY(nativeB->pixels.data() == rootB->images().front().payload.pixels.data());
+    QCOMPARE(f1FirstPixel(*nativeB), QColor(Qt::blue));
+    QVERIFY(engine.currentFrameView().nativeImage.has_value());
+    QVERIFY(engine.currentFrameView().nativeImage->pixels.data()
+            == rootB->images().front().payload.pixels.data());
+    // Visible page filter in Image2D still shows image pages only.
+    bool sawImagePageB = false;
+    for (const Graphics2DPageState& page : engine.viewState().pages)
+    {
+        QVERIFY(!page.range);
+        if (QString::fromStdString(page.id) == imagePageB) sawImagePageB = true;
+        QVERIFY(QString::fromStdString(page.id) != rangePageB);
+    }
+    QVERIFY(sawImagePageB);
+
+    // Switching to B in Range2D presents the committed range with zero-copy backing.
+    QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    QCOMPARE(activeResourceId(engine), QStringLiteral("range.b"));
+    auto* rangeBackendB = sourceBackendFor(*engine.m_imageBackend, rangePageB);
+    QVERIFY(rangeBackendB != nullptr);
+    const auto saveSourceB = rangeBackendB->saveImageSource();
+    QVERIFY(saveSourceB.rangeFrame != nullptr);
+    QVERIFY(saveSourceB.rangeFrame.get() == &rootB->ranges().front().payload);
+    QCOMPARE(saveSourceB.rangeFrame->zValues.data()[0], 200.0F);
+    QVERIFY(engine.currentFrameView().rangeFrame != nullptr);
+    QVERIFY(engine.currentFrameView().rangeFrame.get() == &rootB->ranges().front().payload);
+    // Visible page filter in Range2D still shows range pages only.
+    bool sawRangePageB = false;
+    for (const Graphics2DPageState& page : engine.viewState().pages)
+    {
+        QVERIFY(page.range);
+        if (QString::fromStdString(page.id) == rangePageB) sawRangePageB = true;
+        QVERIFY(QString::fromStdString(page.id) != imagePageB);
+    }
+    QVERIFY(sawRangePageB);
+}
+
+void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutWidgetAllocation()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(800, 600);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    GraphicsDisplayOptions pacing;
+    pacing.limitToMonitorRefresh = false;
+    engine.setDisplayOptions(pacing);
+    QVERIFY(engine.setSources({{0U, "source-a", "Source A"}, {1U, "source-b", "Source B"}}));
+    QVERIFY(setFrameForSource(engine, "source-a", "Source A",
+                              f1MultiResourceFrame("image.a", QColor(Qt::red), "range.a", 10.0F)));
+    QVERIFY(setFrameForSource(engine, "source-b", "Source B",
+                              f1MultiResourceFrame("image.b", QColor(Qt::green), "range.b", 20.0F)));
+    QCoreApplication::processEvents();
+
+    const auto bindingA = engine.sourceBinding("source-a");
+    const auto bindingB = engine.sourceBinding("source-b");
+    QVERIFY(bindingA.has_value() && bindingB.has_value());
+    const auto pageIdsOf = [&engine](const GraphicsSourceBinding& binding) {
+        std::vector<QString> ids;
+        for (const auto& page : engine.m_sourceState.sourceSlots[binding.slot].pages) ids.push_back(page.pageId);
+        return ids;
+    };
+    const std::vector<QString> pageIdsA = pageIdsOf(*bindingA);
+    const std::vector<QString> pageIdsB = pageIdsOf(*bindingB);
+    QCOMPARE(pageIdsA.size(), std::size_t(2));
+    QCOMPARE(pageIdsB.size(), std::size_t(2));
+    const std::uint64_t revisionABefore = engine.m_sourceState.sourceSlots[bindingA->slot].revision;
+    const std::uint64_t revisionBBefore = engine.m_sourceState.sourceSlots[bindingB->slot].revision;
+
+    const auto backendSet = [&engine] {
+        QSet<ImageViewBackend*> result;
+        for (ImageViewBackend* backend : engine.m_imageBackend->findChildren<ImageViewBackend*>())
+            result.insert(backend);
+        return result;
+    };
+    const auto widgetSet = [&engine] {
+        QSet<QWidget*> result;
+        for (QWidget* widget : engine.m_imageBackend->findChildren<QWidget*>()) result.insert(widget);
+        return result;
+    };
+    const QSet<ImageViewBackend*> backendsBefore = backendSet();
+    const QSet<QWidget*> widgetsBefore = widgetSet();
+    QVERIFY(backendsBefore.size() >= 4);
+
+    for (int index = 0; index < 20; ++index)
+    {
+        const bool sourceB = index % 2 != 0;
+        const QColor color(40 + index * 9, 200 - index * 8, index * 12);
+        const float zBase = 100.0F + static_cast<float>(index);
+        if (sourceB)
+        {
+            QVERIFY(setFrameForSource(engine, "source-b", "Source B",
+                                      f1MultiResourceFrame("image.b", color, "range.b", zBase)));
+        }
+        else
+        {
+            QVERIFY(setFrameForSource(engine, "source-a", "Source A",
+                                      f1MultiResourceFrame("image.a", color, "range.a", zBase)));
+        }
+    }
+
+    const auto& slotA = engine.m_sourceState.sourceSlots[bindingA->slot];
+    const auto& slotB = engine.m_sourceState.sourceSlots[bindingB->slot];
+    QVERIFY(slotA.revision > revisionABefore);
+    QVERIFY(slotB.revision > revisionBBefore);
+    QVERIFY(pageIdsOf(*bindingA) == pageIdsA);
+    QVERIFY(pageIdsOf(*bindingB) == pageIdsB);
+    for (const auto& page : slotA.pages) QCOMPARE(page.committedRevision, slotA.revision);
+    for (const auto& page : slotB.pages) QCOMPARE(page.committedRevision, slotB.revision);
+    // Active source stayed A throughout the alternating inactive commits.
+    QCOMPARE(engine.m_activeView.activeSlot, bindingA->slot);
+    QCOMPARE(activeResourceId(engine), QStringLiteral("image.a"));
+
+    // Zero warm-path widget/backend allocation: the exact pointer sets are unchanged.
+    QVERIFY(backendSet() == backendsBefore);
+    QVERIFY(widgetSet() == widgetsBefore);
+
+    // Exact zero-copy aliasing for the latest payloads of both sources.
+    const std::shared_ptr<const GraphicsFrame> rootA = rootOfSource(engine, "source-a");
+    const std::shared_ptr<const GraphicsFrame> rootB = rootOfSource(engine, "source-b");
+    QVERIFY(rootA != nullptr && rootB != nullptr);
+    QVERIFY(engine.currentFrameView().nativeImage.has_value());
+    QVERIFY(engine.currentFrameView().nativeImage->pixels.data()
+            == rootA->images().front().payload.pixels.data());
+
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+    auto* imageBackendB = sourceBackendFor(*engine.m_imageBackend, pageIdsB.front());
+    QVERIFY(imageBackendB != nullptr);
+    const auto nativeB = imageBackendB->analysisSourceNativeImage();
+    QVERIFY(nativeB.has_value() && nativeB->isValid());
+    QVERIFY(nativeB->pixels.data() == rootB->images().front().payload.pixels.data());
+
+    QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
+    auto* rangeBackendB = sourceBackendFor(*engine.m_imageBackend, pageIdsB.back());
+    QVERIFY(rangeBackendB != nullptr);
+    const auto saveSourceB = rangeBackendB->saveImageSource();
+    QVERIFY(saveSourceB.rangeFrame != nullptr);
+    QVERIFY(saveSourceB.rangeFrame.get() == &rootB->ranges().front().payload);
+    QCOMPARE(saveSourceB.rangeFrame->zValues.data()[0], 119.0F);
+}
+
+void GraphicsEngineFrameRoutingTests::f1SingleViewAndHiddenCommitOrderingUnchanged()
+{
+    // Implicit single view: no registered sources, LatestOnly then conditional Ordered.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.sources().empty());
+        QCOMPARE(engine.m_sourceState.sourceSlots.size(), std::size_t(1));
+
+        int primaryCount = 0;
+        GraphicsPrimaryCommit lastPrimary;
+        QObject::connect(&engine, &GraphicsViewer::primaryFrameCommitted, &engine,
+                         [&](const GraphicsPrimaryCommit& commit) {
+                             ++primaryCount;
+                             lastPrimary = commit;
+                         });
+        std::vector<GraphicsFrameEvent> events;
+        GraphicsSubmitOptions latest;
+        latest.onOutcome = [&events](const GraphicsFrameEvent& event) { events.push_back(event); };
+        const GraphicsSubmitResult latestResult =
+            engine.setFrame(solidColorFrame(Qt::red, 1U), latest);
+        QVERIFY(latestResult.admitted());
+        QVERIFY(latestResult.admittedAs == GraphicsDisplayQueuePolicy::LatestOnly);
+        QCOMPARE(events.size(), std::size_t(1));
+        QVERIFY(events.front().outcome == GraphicsFrameOutcome::Applied);
+        QVERIFY(events.front().committed.has_value());
+        QVERIFY(events.front().root != nullptr);
+        const auto snapshot1 = engine.activeSourceSnapshot();
+        QVERIFY(snapshot1.has_value());
+        QVERIFY(events.front().committed == snapshot1->revision);
+        QVERIFY(events.front().root.get() == snapshot1->root.get());
+        // Baseline first-commit ordering: the backend first-page hook emits Selection
+        // during forwarding, then the commit emits Replaced with the committed snapshot.
+        QCOMPARE(primaryCount, 2);
+        QVERIFY(lastPrimary.change == GraphicsPrimaryChange::Replaced);
+        QVERIFY(lastPrimary.snapshot.has_value());
+        QVERIFY(lastPrimary.snapshot->root.get() == snapshot1->root.get());
+        QVERIFY(lastPrimary.snapshot->revision == snapshot1->revision);
+        QCOMPARE(engine.m_sourceState.sourceSlots.front().pages.size(), std::size_t(1));
+        QCOMPARE(engine.m_sourceState.sourceSlots.front().pages.front().committedRevision,
+                 snapshot1->revision.revision);
+        QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1U));
+
+        // A conditional request takes the Ordered lane and applies exactly once.
+        GraphicsSubmitOptions conditional;
+        conditional.expectedRevision = snapshot1->revision;
+        conditional.onOutcome = [&events](const GraphicsFrameEvent& event) { events.push_back(event); };
+        const GraphicsSubmitResult orderedResult =
+            engine.setFrame(solidColorFrame(Qt::green, 2U), conditional);
+        QVERIFY(orderedResult.admitted());
+        QVERIFY(orderedResult.admittedAs == GraphicsDisplayQueuePolicy::Ordered);
+        QCOMPARE(events.size(), std::size_t(2));
+        QVERIFY(events.back().outcome == GraphicsFrameOutcome::Applied);
+        QVERIFY(events.back().committed.has_value());
+        const auto snapshot2 = engine.activeSourceSnapshot();
+        QVERIFY(snapshot2.has_value());
+        QVERIFY(events.back().committed == snapshot2->revision);
+        QVERIFY(snapshot2->revision.revision > snapshot1->revision.revision);
+        QVERIFY(events.back().root.get() == snapshot2->root.get());
+        QCOMPARE(primaryCount, 3);
+        QVERIFY(lastPrimary.change == GraphicsPrimaryChange::Replaced);
+        QVERIFY(lastPrimary.snapshot.has_value());
+        QVERIFY(lastPrimary.snapshot->root.get() == snapshot2->root.get());
+        QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(2U));
+        QCOMPARE(engine.m_sourceState.sourceSlots.front().pages.front().committedRevision,
+                 snapshot2->revision.revision);
+    }
+
+    // Hidden commit: Applied and primaryFrameCommitted fire while hidden; reveal adds neither.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(640, 480);
+        QVERIFY(!engine.isVisible());
+        int primaryCount = 0;
+        QObject::connect(&engine, &GraphicsViewer::primaryFrameCommitted, &engine,
+                         [&](const GraphicsPrimaryCommit&) { ++primaryCount; });
+        std::vector<GraphicsFrameEvent> events;
+        GraphicsSubmitOptions options;
+        options.onOutcome = [&events](const GraphicsFrameEvent& event) { events.push_back(event); };
+        QVERIFY(engine.setFrame(solidColorFrame(Qt::yellow, 7U), options).admitted());
+        QCOMPARE(events.size(), std::size_t(1));
+        QVERIFY(events.front().outcome == GraphicsFrameOutcome::Applied);
+        // Same baseline first-commit ordering as the visible single view (hook Selection,
+        // then commit Replaced), delivered while hidden.
+        QCOMPARE(primaryCount, 2);
+        const int primaryCountBeforeReveal = primaryCount;
+        const auto hiddenSnapshot = engine.activeSourceSnapshot();
+        QVERIFY(hiddenSnapshot.has_value());
+        QVERIFY(events.front().committed == hiddenSnapshot->revision);
+        QVERIFY(engine.m_activeView.root.get() == hiddenSnapshot->root.get());
+        QCOMPARE(engine.m_sourceState.sourceSlots.front().pages.front().committedRevision,
+                 hiddenSnapshot->revision.revision);
+
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QTRY_COMPARE(displayedActiveColor(engine), QColor(Qt::yellow));
+        QCOMPARE(events.size(), std::size_t(1));
+        QCOMPARE(primaryCount, primaryCountBeforeReveal);
+        const auto revealedSnapshot = engine.activeSourceSnapshot();
+        QVERIFY(revealedSnapshot.has_value());
+        QVERIFY(revealedSnapshot->revision == hiddenSnapshot->revision);
+        QVERIFY(revealedSnapshot->root.get() == hiddenSnapshot->root.get());
+    }
+}
 
 void GraphicsEngineFrameRoutingTests::derivedRenderTargetWaitsForDerivedGeometry()
 {

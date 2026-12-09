@@ -544,6 +544,8 @@ private:
         std::string resourceId;
         std::string displayName;
         bool range = false;
+        /** Authoritative source revision forwarded to this page by its latest commit. */
+        std::uint64_t committedRevision = 0;
     };
 
     /** One GUI-owned source: binding, descriptor, committed root and installed pages. Slot 0 is the implicit source. */
@@ -585,12 +587,24 @@ private:
                          const QHash<QString, QString>& titles, std::vector<SchedulerItem>& cancelled);
     /** Releases the Live pacing wait once the exact committed resource is painted or rendered. */
     void observeCommitted(GraphicsSourceRevision revision, GraphicsResourceKey key, std::function<void()> done);
-    /** Installs one source's image/range pages; pages of absent resources are withdrawn into `m_removedPages`. */
+    /** Installs one source's image/range pages; pages of absent resources are withdrawn into `m_sourceState.removedPages`. */
     void installSourcePages(SourceSlot& slot);
     /** Reconciles one source's page identities with its committed root: warm reuse or cold adopt/withdraw. */
     void reconcileSourcePages(SourceSlot& slot);
     /** Forwards every committed resource payload to its existing page, in image-then-range order. */
     void forwardSourcePagePayloads(const SourceSlot& slot);
+    /**
+     * Authoritative Source Owner commit step: stores the immutable root, advances the source
+     * revision, reconciles and stamps the source pages, updates measurement/live epochs and
+     * forwards every payload to the source's pages. It never touches the Presentation Host
+     * active-view projection; selection is synced separately by the caller.
+     */
+    void commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
+                                        std::optional<GraphicsSourceRevision>& committed);
+    /** Syncs the Presentation Host active-view projection to one slot/resource without committing. */
+    void syncActiveViewProjection(SourceSlot& slot, const QString& resourceId);
+    /** Clears the Presentation Host active-view projection; authoritative source state stays. */
+    void clearActiveViewProjection();
     /** Removes one installed page from the image backend and forgets its qualified page key. */
     void withdrawSourcePage(const QString& pageId);
     /** Removes every page of one source from the image backend. */
@@ -973,19 +987,71 @@ private:
     [[nodiscard]] std::uint64_t submitVtkConversionForResource();
 
     /**
-     * The authoritative current frame. Shared so that scene-state mirrors and
-     * source views alias its resources instead of copying payloads (GE-37).
-     * Never null.
+     * Authoritative Source Owner state: the committed source topology, roots, revisions,
+     * page identities and live/measurement epochs. A commit replaces only this state and
+     * forwards payloads to the committing source's pages; it never reads Presentation Host
+     * selection. Plain value member: no heap indirection and no warm-path allocation.
      */
+    struct AuthoritativeSourceState
+    {
+        /** GUI source slots in topology order; slot 0 is the implicit source and always exists. */
+        std::vector<SourceSlot> sourceSlots;
+        /** Viewer-local monotonic commit serial; supplies every committed source revision. */
+        std::uint64_t commitSerial = 0;
+        /** Page ID to (slot, resourceId); rebuilt per source on commit. */
+        QHash<QString, std::pair<std::uint32_t, QString>> pageKeys;
+        /** Pages withdrawn by the last install; capacity is retained so a warmed commit never allocates. */
+        std::vector<QString> removedPages;
+        std::uint64_t pageSerial = 0;
+        std::uint64_t fileLoadSerial = 0;
+        /** Exact file origin: the source revision committed by the last successful Open. */
+        std::optional<GraphicsSourceRevision> fileOrigin;
+        QHash<QString, std::uint64_t> measurementGenerations;
+        QHash<QString, std::uint64_t> liveSourceEpochs;
+        QHash<AnalysisRegionKey, std::uint64_t> liveRegionEpochs;
+        QHash<QUuid, LiveBindingEpochs> queuedResultEpochs;
+        std::uint64_t liveSourceRegistryEpoch = 0;
+    };
+
+    /**
+     * Presentation Host active-view projection: a zero-copy mirror of the active source's
+     * committed root and its selected cohort. `root` always aliases the active slot's root
+     * (or a shared empty frame) and is never null, so mirrors alias resources instead of
+     * copying payloads. Only selection-sync helpers mutate this projection; an inactive
+     * source commit leaves it untouched.
+     */
+    struct ActiveViewProjection
+    {
+        std::shared_ptr<const GraphicsFrame> root = std::make_shared<const GraphicsFrame>();
+        std::uint32_t activeSlot = 0;
+        bool hasActiveSource = false;
+        QString activeFrameResourceId;
+        QString activeImageResourceId;
+        QString activeRangeResourceId;
+        QString activePointCloudResourceId;
+        QString activeSurfaceResourceId;
+        /** Alias of the active point-cloud resource in `root`. */
+        std::shared_ptr<const PointCloudData> pointCloudData;
+        /** Alias of the active surface resource in `root`. */
+        std::shared_ptr<const SurfaceMeshData> surfaceMeshData;
+        std::optional<InitialView3D> rangeInitialView;
+        std::optional<InitialView3D> surfaceInitialView;
+        std::optional<InitialView3D> pointCloudInitialView;
+        std::size_t pointCloudPointCount = 0;
+        std::size_t surfaceMeshPointCount = 0;
+        std::size_t surfaceMeshTriangleCount = 0;
+        bool hasLiveSurfaceMeshData = false;
+        QString imageSourcePixelText;
+    };
+
     GraphicsFrameContext m_frameContext;
-    std::shared_ptr<const GraphicsFrame> m_currentFrame = std::make_shared<const GraphicsFrame>();
-    QString m_activeFrameResourceId;
-    QString m_activeImageResourceId;
-    QString m_activeRangeResourceId;
-    QString m_activePointCloudResourceId;
-    QString m_activeSurfaceResourceId;
+    /** Authoritative Source Owner state (committed roots, revisions, pages, epochs). */
+    AuthoritativeSourceState m_sourceState;
+    /** Presentation Host active-view projection of the active source slot. */
+    ActiveViewProjection m_activeView;
     /** @brief Derives active image/range references from the authoritative accepted frame. */
     [[nodiscard]] GraphicsFrameView currentFrameView() const;
+    // Presentation Host controls: display mode/channel/appearance and chrome state.
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
     GraphicsDisplayMode m_notifiedDisplayMode = GraphicsDisplayMode::Image2D;
     int m_displayUpdateDepth = 0;
@@ -1007,34 +1073,12 @@ private:
     SurfaceAppearance m_surfaceAppearance;
     PointCloudAppearance m_pointCloudAppearance;
 
-    bool m_hasLiveSurfaceMeshData = false;
-    /** GUI source slots in topology order; slot 0 is the implicit source and always exists. */
-    std::vector<SourceSlot> m_slots;
-    /** Slot of the source that owns `m_currentFrame`; valid only while `m_hasActiveSource`. */
-    std::uint32_t m_activeSlot = 0;
-    bool m_hasActiveSource = false;
-    /** Viewer-local monotonic commit serial; supplies every committed source revision. */
-    std::uint64_t m_commitSerial = 0;
-    /** Page ID to (slot, resourceId); rebuilt per source on commit. */
-    QHash<QString, std::pair<std::uint32_t, QString>> m_pageKeys;
-    /** Pages withdrawn by the last install; capacity is retained so a warmed commit never allocates. */
-    std::vector<QString> m_removedPages;
-    std::uint64_t m_pageSerial = 0;
     /** Bumped on every renderer switch or reset so an older target is stale. */
     std::uint64_t m_viewGeneration = 0;
-    std::size_t m_pointCloudPointCount = 0;
-    /** Alias of the active point-cloud resource in m_currentFrame. */
-    std::shared_ptr<const PointCloudData> m_pointCloudData;
-    /** Alias of the active surface resource in m_currentFrame. */
-    std::shared_ptr<const SurfaceMeshData> m_surfaceMeshData;
-    std::optional<InitialView3D> m_rangeInitialView;
-    std::optional<InitialView3D> m_surfaceInitialView;
-    std::optional<InitialView3D> m_pointCloudInitialView;
     QString m_saveResultSummary;
     QString m_saveDestination;
-    std::size_t m_surfaceMeshPointCount = 0;
-    std::size_t m_surfaceMeshTriangleCount = 0;
 
+    // Presentation Host composition: chrome, backend stack and analysis/settings panels.
     QStackedLayout* m_stackedLayout = nullptr;
     QWidget* m_backendHost = nullptr;
     GraphicsViewportOverlay* m_viewportOverlay = nullptr;
@@ -1049,8 +1093,10 @@ private:
     quint64 m_analysisPresentationSequence = 0;
     GraphicsSettingsPanel* m_settingsPanel = nullptr;
     QString m_pointerStatusText;
-    QString m_imageSourcePixelText;
-    QHash<QString, std::uint64_t> m_measurementGenerations;
+    // Shared Authoritative Source Owner subsystems (presentation scheduler, paint
+    // counters, analysis store and the single Live-analysis transaction above/below)
+    // stay on this host object; only their per-source epoch state moved into
+    // AuthoritativeSourceState.
     QVector<LiveAnalysisBinding> m_liveAnalysisBindings;
     int m_liveAnalysisMaxHz = 0;
     struct LiveCalculation
@@ -1085,10 +1131,6 @@ private:
     int m_livePresentationDelayMs = 0;
     QThreadPool m_liveAnalysisPool;
     QFutureWatcher<QVector<LiveCalculation>> m_liveAnalysisWatcher;
-    QHash<QString, std::uint64_t> m_liveSourceEpochs;
-    QHash<AnalysisRegionKey, std::uint64_t> m_liveRegionEpochs;
-    QHash<QUuid, LiveBindingEpochs> m_queuedResultEpochs;
-    std::uint64_t m_liveSourceRegistryEpoch = 0;
     struct ViewRateSample
     {
         qint64 timeMs = 0;
@@ -1104,9 +1146,6 @@ private:
     bool m_analysisPanelSizeInitialized = false;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;
-    std::uint64_t m_fileLoadSerial = 0;
-    /** Exact file origin: the source revision committed by the last successful Open. */
-    std::optional<GraphicsSourceRevision> m_fileOrigin;
     std::shared_ptr<std::atomic_bool> m_rangeProjectionCancellation;
     std::function<void()> m_projectionWorkerHookForTest;
     bool m_waitForProjectionWorkerForTest = false;

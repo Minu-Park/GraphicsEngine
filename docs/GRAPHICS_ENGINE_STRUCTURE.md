@@ -204,6 +204,22 @@ the resource display name, prefixed by the source title when several sources are
 Page entries are slot-indexed state reused by every warmed revision; strings are built
 only when a page appears, disappears, is renamed or the topology changes.
 
+Inside `GraphicsViewer`, `AuthoritativeSourceState` owns the committed source topology,
+roots, revisions, page identities (`PageEntry::committedRevision` records the exact
+revision forwarded to each page) and live/measurement epochs, while
+`ActiveViewProjection` is a zero-copy mirror of the active slot's root and selected
+cohort. `commitAuthoritativeSourceFrame` is the single authoritative commit step: it
+stores the immutable root, advances the source revision, reconciles and stamps the
+source's pages, updates measurement/live epochs and forwards payloads.
+`forwardSourcePagePayloads` is independent of the Presentation Host display mode: it
+aliases every image and range resource of the committing source to that source's pages,
+active and inactive alike, and never mutates the active-view projection.
+`applyVisibleBackendPayload` owns the visible range-source filter for the Presentation
+Host (image pages in `Image2D`, range pages in `Range2D`, image pages for a scalar-image
+surface), applied on mode switches and primary commits, so newly created pages follow
+the same visible rule without coupling source forwarding to host mode. Only
+`syncActiveViewProjection` and `clearActiveViewProjection` mutate the projection.
+
 There is one running batch. While it computes, paints or waits for UI slack,
 LatestOnly retains its existing latest slot per source and preserves source arrival
 order. Worker Ordered requests share the bounded non-coalescing FIFO (four frames by default);
