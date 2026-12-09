@@ -10,6 +10,8 @@
 #include <QToolButton>
 #include <QFrame>
 #include <QDir>
+#include <QImage>
+#include <QPainter>
 #include <QtTest/QtTest>
 
 #include <limits>
@@ -52,27 +54,302 @@ private slots:
         QCOMPARE(binForm->property("layoutRole").toString(), QStringLiteral("compact-form"));
     }
 
-    void lineProfileEditorsStayBelowPlotAndWithinNarrowPane()
+    void lineProfileEditorsLiveInToolbarBand()
     {
         PlotViewWidget widget;
         AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.region.line = QLine(123456, 234567, 345678, 456789);
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray");
+        series.x = {0, 1};
+        series.y = {1, 2};
+        data.series.append(series);
         widget.setAnalysisDataset(data);
+        widget.setLiveControlVisible(true);
         widget.show();
-        for (int width : {420, 1000}) {
+        const auto controls = widget.findChildren<QSpinBox*>("PlotLineProfileCoordinateSpinBox");
+        QCOMPARE(controls.size(), 4);
+        const auto* group = widget.findChild<QWidget*>("PlotLineProfileCoordinateGroup");
+        QVERIFY(group != nullptr);
+        const auto labels = widget.findChildren<QLabel*>("PlotLineProfilePointLabel");
+        QCOMPARE(labels.size(), 2);
+        const auto groupHidden = [&]() {
+            if (!group->isHidden())
+                return false;
+            for (auto* control : controls)
+                if (!control->isHidden())
+                    return false;
+            for (auto* label : labels)
+                if (!label->isHidden())
+                    return false;
+            return true;
+        };
+        const auto groupShown = [&]() {
+            if (group->isHidden())
+                return false;
+            for (auto* control : controls)
+                if (control->isHidden())
+                    return false;
+            for (auto* label : labels)
+                if (label->isHidden())
+                    return false;
+            return true;
+        };
+
+        // Narrow widths: the whole group is absent, never partially shown.
+        for (int width : {420, 640}) {
             widget.resize(width, 320);
             QApplication::processEvents();
-            const auto controls = widget.findChildren<QSpinBox*>("PlotLineProfileCoordinateSpinBox");
-            QCOMPARE(controls.size(), 4);
-            for (auto* control : controls) {
-                QVERIFY(widget.rect().contains(control->geometry()));
-                QVERIFY(control->y() > widget.plotRect().bottom());
+            QVERIFY2(groupHidden(), qPrintable(QString("group shown at width %1").arg(width)));
+            if (width == 420) {
+                const auto narrowLayout = widget.layoutMetrics();
+                const int separator1X = static_cast<int>(std::ceil(widget.lineProfileLegendRight(narrowLayout) + 9.0));
+                int narrowFirstTool = width;
+                for (const QRectF& rect : {narrowLayout.zoomInRect, narrowLayout.zoomOutRect, narrowLayout.fitRect,
+                                           narrowLayout.inspectModeRect, narrowLayout.intervalCompareModeRect,
+                                           narrowLayout.clearComparisonRect})
+                    narrowFirstTool = std::min(narrowFirstTool, qRound(rect.center().x()) - 10);
+                const int separator2X = narrowFirstTool - 9;
+                QImage narrowImage(widget.size(), QImage::Format_ARGB32);
+                narrowImage.fill(Qt::white);
+                {
+                    QPainter painter(&narrowImage);
+                    widget.render(&painter);
+                }
+                const int centerY = static_cast<int>(narrowLayout.analysisBandHeight) / 2;
+                // Separator 1 hides with the group; separator 2 stays with the tools.
+                QVERIFY(narrowImage.pixelColor(separator1X, centerY)
+                        == narrowImage.pixelColor(separator1X - 4, centerY));
+                QVERIFY2(narrowImage.pixelColor(separator2X, centerY)
+                             != narrowImage.pixelColor(separator2X - 4, centerY),
+                         "pre-tool separator must stay painted when the group hides");
             }
-            for (int i = 0; i < controls.size(); ++i)
-                for (int j = i + 1; j < controls.size(); ++j)
-                    QVERIFY(!controls[i]->geometry().intersects(controls[j]->geometry()));
         }
+
+        // Exact-fit boundary (binary search on widget width): hidden at
+        // boundary-1, shown at boundary.
+        int lo = 640;
+        int hi = 1000;
+        widget.resize(lo, 320);
+        QApplication::processEvents();
+        QVERIFY(groupHidden());
+        widget.resize(hi, 320);
+        QApplication::processEvents();
+        QVERIFY(groupShown());
+        while (hi - lo > 1) {
+            const int mid = lo + (hi - lo) / 2;
+            widget.resize(mid, 320);
+            QApplication::processEvents();
+            if (groupShown())
+                hi = mid;
+            else
+                lo = mid;
+        }
+        widget.resize(hi - 1, 320);
+        QApplication::processEvents();
+        QVERIFY2(groupHidden(), "group shown one pixel below the fit boundary");
+        widget.resize(hi, 320);
+        QApplication::processEvents();
+        QVERIFY2(groupShown(), "group hidden at the exact fit boundary");
+
+        // Wide: every editor/label is whole, inside the widget, and clear of
+        // Live and every visible tool action.
+        widget.resize(1000, 320);
+        QApplication::processEvents();
+        QVERIFY(groupShown());
+        const auto layout = widget.layoutMetrics();
+        const QSize editorSize = controls.first()->sizeHint();
+        QVector<QRect> toolRects;
+        int firstToolLeft = 1000;
+        for (const QRectF& rect : {layout.zoomInRect, layout.zoomOutRect, layout.fitRect,
+                                   layout.inspectModeRect, layout.intervalCompareModeRect,
+                                   layout.clearComparisonRect})
+        {
+            const QRect compact(qRound(rect.center().x()) - 10, qRound(rect.center().y()) - 10, 20, 20);
+            toolRects.append(compact);
+            firstToolLeft = std::min(firstToolLeft, compact.left());
+        }
+        if (!layout.projectionXRect.isEmpty())
+        {
+            toolRects.append(layout.projectionXRect.toAlignedRect());
+            firstToolLeft = std::min(firstToolLeft, layout.projectionXRect.toAlignedRect().left());
+        }
+        toolRects.append(layout.liveToggleRect.toAlignedRect());
+        // Group right edge plus the gap before separator 2 (itself one
+        // standard gap before the first tool) stays clear of the tools.
+        QVERIFY(group->geometry().right() + 1 + 9 <= firstToolLeft - 9);
+        const auto mappedRect = [&widget](const QWidget* child) {
+            return QRect(child->mapTo(&widget, QPoint(0, 0)), child->size());
+        };
+        // The separator sits one standard gap (9px) right of the legend text,
+        // and P1 starts one more standard gap after it.
+        const int separatorX = static_cast<int>(std::ceil(widget.lineProfileLegendRight(layout) + 9.0));
+        const QRect p1 = mappedRect(labels.first());
+        QCOMPARE(p1.left(), separatorX + 9);
+        QVERIFY(separatorX > widget.lineProfileLegendRight(layout));
+        QImage image(widget.size(), QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        {
+            QPainter painter(&image);
+            widget.render(&painter);
+        }
+        const int centerY = p1.center().y();
+        QVERIFY(image.rect().contains(separatorX, centerY));
+        QVERIFY2(image.pixelColor(separatorX, centerY) != image.pixelColor(separatorX - 4, centerY),
+                 "band separator is not painted between legend and P1");
+        // Second separator: after Y2 (one standard gap), one standard gap
+        // before the first tool action — the Projection band's pattern.
+        const int separator2X = firstToolLeft - 9;
+        const QRect y2 = mappedRect(controls.last());
+        QVERIFY(y2.right() + 1 + 9 <= separator2X);
+        QVERIFY(separator2X < firstToolLeft);
+        QVERIFY2(image.pixelColor(separator2X, centerY) != image.pixelColor(separator2X - 4, centerY),
+                 "band separator is not painted before the tool actions");
+        for (auto* control : controls) {
+            const QRect mapped = mappedRect(control);
+            QVERIFY(mapped.bottom() <= layout.plotRect.top());
+            QCOMPARE(control->width(), editorSize.width());
+            QCOMPARE(control->height(), editorSize.height());
+            QVERIFY(widget.rect().contains(mapped));
+            for (const QRect& tool : toolRects)
+                QVERIFY2(!mapped.intersects(tool), qPrintable(QString("editor at %1 overlaps tool at %2")
+                    .arg(mapped.topLeft().x()).arg(tool.topLeft().x())));
+        }
+        for (const QLabel* label : labels) {
+            const QRect mapped = mappedRect(label);
+            for (const QRect& tool : toolRects)
+                QVERIFY(!mapped.intersects(tool));
+        }
+        for (int i = 0; i < controls.size(); ++i)
+            for (int j = i + 1; j < controls.size(); ++j)
+                QVERIFY(!controls[i]->geometry().intersects(controls[j]->geometry()));
+        QVERIFY(group->geometry().right() < layout.actionGroupRect.left());
+        QVERIFY(widget.rect().contains(layout.liveToggleRect.toAlignedRect()));
+        QVERIFY(widget.rect().contains(layout.actionGroupRect.toAlignedRect()));
+
+        // Narrow -> wide -> narrow toggles; values edited while hidden are
+        // current when the group reappears, and edits round-trip.
+        widget.resize(420, 320);
+        QApplication::processEvents();
+        QVERIFY(groupHidden());
+        AnalysisDataset changed;
+        changed.mode = AnalysisMode::LineProfile;
+        changed.region.line = QLine(11, 22, 33, 44);
+        widget.setAnalysisDataset(changed);
+        QApplication::processEvents();
+        QVERIFY(groupHidden());
+        widget.resize(1000, 320);
+        QApplication::processEvents();
+        QVERIFY(groupShown());
+        QCOMPARE(controls.at(0)->value(), 11);
+        QCOMPARE(controls.at(1)->value(), 22);
+        QCOMPARE(controls.at(2)->value(), 33);
+        QCOMPARE(controls.at(3)->value(), 44);
+        QSignalSpy edited(&widget, &PlotViewWidget::lineProfileLineEdited);
+        controls.at(0)->setValue(77);
+        QCOMPARE(edited.size(), 1);
+        QCOMPARE(edited.first().first().value<QLine>(), QLine(77, 22, 33, 44));
+        widget.resize(420, 320);
+        QApplication::processEvents();
+        QVERIFY(groupHidden());
+        widget.resize(1000, 320);
+        QApplication::processEvents();
+        QVERIFY(groupShown());
+        QCOMPARE(controls.at(0)->value(), 77);
+        QCOMPARE(controls.at(3)->value(), 44);
+    }
+
+    void lineProfileGroupHidesWhenLegendWraps()
+    {
+        PlotViewWidget widget;
+        widget.setLiveControlVisible(true);
+        widget.show();
+        const auto makeData = [](const QStringList& names) {
+            AnalysisDataset data;
+            data.mode = AnalysisMode::LineProfile;
+            data.region.line = QLine(1, 2, 3, 4);
+            for (const QString& name : names) {
+                AnalysisSeries series;
+                series.name = name;
+                series.x = {0, 1};
+                series.y = {1, 2};
+                data.series.append(series);
+            }
+            return data;
+        };
+        const auto legendWrapped = [&widget]() {
+            const auto layout = widget.layoutMetrics();
+            return !layout.legendRowForItem.isEmpty() && layout.legendRowForItem.last() > 0;
+        };
+        const auto groupWidget = [&widget]() {
+            return widget.findChild<QWidget*>("PlotLineProfileCoordinateGroup");
+        };
+
+        // Font-independent search: step down from a wide layout until the
+        // legend wraps (multi-channel profiles), then assert the group and
+        // separator 1 hide while separator 2 stays with the tools.
+        widget.setAnalysisDataset(makeData({QStringLiteral("R"), QStringLiteral("G"), QStringLiteral("B"),
+                                            QStringLiteral("Blue channel level with a very long descriptive name that keeps going and going")}));
+        int wrapWidth = -1;
+        for (int width = 1600; width >= 420; width -= 20) {
+            widget.resize(width, 320);
+            QApplication::processEvents();
+            if (legendWrapped()) {
+                wrapWidth = width;
+                break;
+            }
+        }
+        QVERIFY2(wrapWidth > 0, "no wrapped-legend width found in [420, 1600]");
+        QVERIFY2(groupWidget()->isHidden(),
+                 qPrintable(QString("group shown while legend wraps at width %1").arg(wrapWidth)));
+        {
+            const auto layout = widget.layoutMetrics();
+            const int separator1X = static_cast<int>(std::ceil(widget.lineProfileLegendRight(layout) + 9.0));
+            const int separator2X = widget.lineProfileFirstToolLeft(layout) - 9;
+            QImage image(widget.size(), QImage::Format_ARGB32);
+            image.fill(Qt::white);
+            {
+                QPainter painter(&image);
+                widget.render(&painter);
+            }
+            const int centerY = static_cast<int>(layout.analysisBandHeight) / 2;
+            QVERIFY2(image.pixelColor(separator1X, centerY) == image.pixelColor(separator1X - 4, centerY),
+                     "separator 1 painted while legend wraps");
+            QVERIFY2(image.pixelColor(separator2X, centerY) != image.pixelColor(separator2X - 4, centerY),
+                     "pre-tool separator missing while legend wraps");
+        }
+
+        // Invariant sweep (no fixed widths): whenever the legend wraps the
+        // group is hidden; whenever the group shows the legend is one row.
+        bool sawWrapped = false;
+        bool sawShown = false;
+        for (const QStringList& names : {QStringList{"Red channel level", "Green channel level", "Blue channel level"},
+                                         QStringList{"Red channel level", "Green channel level", "Blue channel level",
+                                                     "Alpha channel level"},
+                                         QStringList{QStringLiteral("R"),
+                                                     QStringLiteral("Blue channel level with a very long descriptive name that keeps going and going")}}) {
+            widget.setAnalysisDataset(makeData(names));
+            for (int width : {420, 640, 775, 800, 1000, 1200, 1400, 1600}) {
+                widget.resize(width, 320);
+                QApplication::processEvents();
+                const bool wrapped = legendWrapped();
+                const bool shown = !groupWidget()->isHidden();
+                sawWrapped = sawWrapped || wrapped;
+                sawShown = sawShown || shown;
+                QVERIFY2(!(wrapped && shown),
+                         qPrintable(QString("group shown while legend wraps (width %1)").arg(width)));
+                if (shown) {
+                    QVERIFY2(!wrapped, qPrintable(QString("group shown over wrapped legend at width %1").arg(width)));
+                    const auto layout = widget.layoutMetrics();
+                    const QRect groupRect = groupWidget()->geometry();
+                    QVERIFY2(std::abs(groupRect.center().y() - layout.legendRect.center().y()) <= 2,
+                             qPrintable(QString("group not aligned with legend row 0 at width %1").arg(width)));
+                }
+            }
+        }
+        QVERIFY2(sawWrapped, "sweep never produced a wrapped legend");
+        QVERIFY2(sawShown, "sweep never produced a shown coordinate group");
     }
 
     void narrowPlotSeparatesLegendFromActions()

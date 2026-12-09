@@ -5,6 +5,7 @@
 #include <QDoubleSpinBox>
 #include <QFrame>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QPushButton>
 #include <QHBoxLayout>
@@ -31,6 +32,8 @@
 namespace
 {
 constexpr int kGraphicsSettingsPanelMinimumWidth = 288;
+/** Largest accepted requested frame capacity; tooltip and validation derive from it. */
+constexpr std::uint32_t kMaximumFrameCapacity = (std::numeric_limits<std::uint32_t>::max)();
 constexpr std::uint64_t kMiB = 1ull << 20;
 constexpr std::uint64_t kGiB = 1ull << 30;
 /** Pending-byte cap range in MiB, from GraphicsPresentationConfig. */
@@ -69,6 +72,28 @@ constexpr int kPerSourceColumnCount = 5;
 [[nodiscard]] QString formatMiB(const std::uint64_t bytes, const int decimals)
 {
     return QString::number(static_cast<double>(bytes) / static_cast<double>(kMiB), 'f', decimals);
+}
+
+/** Abbreviated byte count (largest binary unit, one decimal); exact bytes stay in tooltips. */
+[[nodiscard]] QString formatAbbreviatedBytes(const std::uint64_t bytes)
+{
+    const auto scaled = [](const std::uint64_t value, const std::uint64_t unit, const char* suffix) {
+        return QStringLiteral("%1 %2").arg(static_cast<double>(value) / static_cast<double>(unit), 0, 'f', 1)
+                                     .arg(QString::fromLatin1(suffix));
+    };
+    if (bytes >= kGiB)
+    {
+        return scaled(bytes, kGiB, "GiB");
+    }
+    if (bytes >= kMiB)
+    {
+        return scaled(bytes, kMiB, "MiB");
+    }
+    if (bytes >= 1024U)
+    {
+        return scaled(bytes, 1024U, "KiB");
+    }
+    return QObject::tr("%L1 bytes").arg(static_cast<qulonglong>(bytes));
 }
 
 /** Whole GiB without decimals, otherwise one decimal. */
@@ -641,25 +666,77 @@ bool GraphicsSettingsPanel::setFrameResourceSnapshot(const GraphicsFrameResource
 
 void GraphicsSettingsPanel::refreshFrameResourceReadback()
 {
-    m_frameResourceNotApplicable->setVisible(!m_frameResourcesApplicable);
-    m_frameResourceReadback->setVisible(m_frameResourcesApplicable);
-    m_frameResourceReadback->setEnabled(m_frameResourcesApplicable);
-
     const GraphicsFrameResourceSnapshot empty;
     const auto& snapshot = m_frameResourceSnapshot ? *m_frameResourceSnapshot : empty;
-    const QString unavailable = tr("Unavailable");
-    const auto count = [&unavailable](const std::optional<std::uint64_t> value) {
-        return value ? QString::number(*value) : unavailable;
+
+    // One caption replaces the readback rows only when every value is missing;
+    // a partial snapshot keeps the aligned rows with a muted dash. Hidden rows
+    // keep the "Unavailable" fallback text for programmatic readers.
+    const bool hasAnyValue = snapshot.effectiveFrameCapacity.has_value() || snapshot.allocatedBuffers.has_value()
+        || snapshot.availableBuffers.has_value() || snapshot.globalMemoryBudgetBytes.has_value()
+        || snapshot.allocatedMemoryBytes.has_value();
+    const bool showRows = m_frameResourcesApplicable && hasAnyValue;
+    m_frameResourceNotApplicable->setVisible(!m_frameResourcesApplicable);
+    m_frameResourceUnavailable->setVisible(m_frameResourcesApplicable && !hasAnyValue);
+    if (m_frameResourcesApplicable && !hasAnyValue)
+    {
+        m_frameResourceUnavailable->setText(snapshot.scopeLabel.empty()
+            ? tr("Values unavailable until the class binding is ready.")
+            : tr("Scope: %1 — values unavailable until the binding is ready.")
+                  .arg(QString::fromStdString(snapshot.scopeLabel)));
+    }
+    const QPair<QLabel*, QLabel*> rows[] = {
+        {m_frameResourceScopeLabel, m_frameResourceScope},
+        {m_effectiveFrameCapacityLabel, m_effectiveFrameCapacity},
+        {m_allocatedFrameBuffersLabel, m_allocatedFrameBuffers},
+        {m_availableFrameBuffersLabel, m_availableFrameBuffers},
+        {m_globalFrameBudgetLabel, m_globalFrameBudget},
+        {m_globalFrameChargeLabel, m_globalFrameCharge}};
+    for (const auto& [label, value] : rows)
+    {
+        label->setVisible(showRows);
+        value->setVisible(showRows);
+    }
+
+    const QString missing = showRows ? QStringLiteral("—") : tr("Unavailable");
+    const QString missingTip = tr("Not yet reported by the bound class.");
+    const auto setCount = [&](QLabel* label, QLabel* value, const std::optional<std::uint64_t> number,
+                              const QString& tip) {
+        value->setText(number ? QString::number(*number) : missing);
+        const QString& toolTip = number ? tip : missingTip;
+        value->setToolTip(toolTip);
+        label->setToolTip(toolTip);
     };
-    const auto bytes = [this, &unavailable](const std::optional<std::uint64_t> value) {
-        return value ? tr("%L1 bytes").arg(static_cast<qulonglong>(*value)) : unavailable;
+    const auto setBytes = [&](QLabel* label, QLabel* value, const std::optional<std::uint64_t> bytes,
+                              const QString& meaning) {
+        value->setText(bytes ? formatAbbreviatedBytes(*bytes) : missing);
+        const QString toolTip = bytes
+            ? tr("%1: %2.").arg(meaning, tr("%L1 bytes").arg(static_cast<qulonglong>(*bytes)))
+            : missingTip;
+        value->setToolTip(toolTip);
+        label->setToolTip(toolTip);
     };
-    m_frameResourceScope->setText(snapshot.scopeLabel.empty() ? unavailable : QString::fromStdString(snapshot.scopeLabel));
-    m_effectiveFrameCapacity->setText(count(snapshot.effectiveFrameCapacity));
-    m_allocatedFrameBuffers->setText(count(snapshot.allocatedBuffers));
-    m_availableFrameBuffers->setText(count(snapshot.availableBuffers));
-    m_globalFrameBudget->setText(bytes(snapshot.globalMemoryBudgetBytes));
-    m_globalFrameCharge->setText(bytes(snapshot.allocatedMemoryBytes));
+
+    // The single-line value can clip a long scope label in a narrow panel, so
+    // the tooltip always carries the full readback text.
+    const QString scopeTip = snapshot.scopeLabel.empty()
+        ? missingTip
+        : tr("%1\n%2").arg(tr("Which binding the readback belongs to."),
+                            QString::fromStdString(snapshot.scopeLabel));
+    m_frameResourceScope->setText(snapshot.scopeLabel.empty() ? missing
+                                                              : QString::fromStdString(snapshot.scopeLabel));
+    m_frameResourceScope->setToolTip(scopeTip);
+    m_frameResourceScopeLabel->setToolTip(m_frameResourceScope->toolTip());
+    setCount(m_effectiveFrameCapacityLabel, m_effectiveFrameCapacity, snapshot.effectiveFrameCapacity,
+             tr("Buffers this class may actually hold after the global budget is applied."));
+    setCount(m_allocatedFrameBuffersLabel, m_allocatedFrameBuffers, snapshot.allocatedBuffers,
+             tr("Buffers currently allocated for this class."));
+    setCount(m_availableFrameBuffersLabel, m_availableFrameBuffers, snapshot.availableBuffers,
+             tr("Allocated buffers not currently holding a frame."));
+    setBytes(m_globalFrameBudgetLabel, m_globalFrameBudget, snapshot.globalMemoryBudgetBytes,
+             tr("Global frame-memory budget for all classes"));
+    setBytes(m_globalFrameChargeLabel, m_globalFrameCharge, snapshot.allocatedMemoryBytes,
+             tr("Frame memory allocated across all classes"));
 }
 
 QWidget* GraphicsSettingsPanel::createFrameResourcesSection(QWidget* parent)
@@ -667,58 +744,98 @@ QWidget* GraphicsSettingsPanel::createFrameResourcesSection(QWidget* parent)
     auto* section = new QGroupBox(tr("Frame resources"), parent);
     section->setObjectName(QStringLiteral("GraphicsSettingsFrameResources"));
     auto* layout = createSectionLayout(section);
-    auto* form = new QFormLayout;
-    configureFormLayout(form);
-    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    // One aligned grid: single-line labels (full meaning in tooltips), the
+    // input + Apply and every read-only value share the value column.
+    auto* form = new QGridLayout;
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setHorizontalSpacing(8);
+    form->setVerticalSpacing(8);
+    form->setColumnStretch(1, 1);
     layout->addLayout(form);
+    int row = 0;
 
-    m_requestedFrameCapacity = new QLineEdit(QString::number(m_frameResourceRequest.requestedFrameCapacity), section);
+    const auto fieldLabel = [&section](const QString& text, const QString& toolTip) {
+        auto* label = new QLabel(text, section);
+        label->setProperty("textRole", "fieldName");
+        label->setWordWrap(false);
+        label->setToolTip(toolTip);
+        return label;
+    };
+
+    const QString capacityTip = tr("Requested number of frame buffers for this class. "
+                                   "Whole number from 1 to %1; applies on Apply.")
+                                    .arg(QStringLiteral("%L1").arg(static_cast<qulonglong>(kMaximumFrameCapacity)));
+    auto* capacityRow = new QWidget(section);
+    auto* capacityLayout = new QHBoxLayout(capacityRow);
+    capacityLayout->setContentsMargins(0, 0, 0, 0);
+    capacityLayout->setSpacing(8);
+    m_requestedFrameCapacity = new QLineEdit(QString::number(m_frameResourceRequest.requestedFrameCapacity), capacityRow);
     m_requestedFrameCapacity->setObjectName(QStringLiteral("GraphicsSettingsRequestedFrameCapacity"));
     m_requestedFrameCapacity->setInputMethodHints(Qt::ImhDigitsOnly);
+    m_requestedFrameCapacity->setToolTip(capacityTip);
+    m_requestedFrameCapacity->setMinimumWidth(0);
+    m_requestedFrameCapacity->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_requestedFrameCapacity->setEnabled(false);
-    form->addRow(tr("Requested Frame Capacity"), m_requestedFrameCapacity);
-
-    m_applyFrameResources = new QPushButton(tr("Apply"), section);
+    capacityLayout->addWidget(m_requestedFrameCapacity, 1);
+    m_applyFrameResources = new QPushButton(tr("Apply"), capacityRow);
     m_applyFrameResources->setObjectName(QStringLiteral("GraphicsSettingsApplyFrameResources"));
     m_applyFrameResources->setEnabled(false);
-    form->addRow(QString(), m_applyFrameResources);
+    capacityLayout->addWidget(m_applyFrameResources, 0);
     connect(m_applyFrameResources, &QPushButton::clicked, this, [this] { applySettings(true); });
+    form->addWidget(fieldLabel(tr("Frame capacity"), capacityTip), row, 0);
+    form->addWidget(capacityRow, row++, 1);
 
-    m_frameResourceValidation = new QLabel(tr("Enter a whole number from 1 to 4294967295."), section);
+    m_frameResourceValidation = new QLabel(
+        tr("Enter a whole number from 1 to %1.").arg(kMaximumFrameCapacity), section);
     m_frameResourceValidation->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceValidation"));
     m_frameResourceValidation->setProperty("textRole", "error");
     m_frameResourceValidation->setWordWrap(true);
     m_frameResourceValidation->hide();
-    layout->addWidget(m_frameResourceValidation);
+    form->addWidget(m_frameResourceValidation, row++, 1);
     connect(m_requestedFrameCapacity, &QLineEdit::textEdited, m_frameResourceValidation, &QWidget::hide);
 
     m_frameResourceNotApplicable = new QLabel(tr("Not applicable"), section);
+    m_frameResourceNotApplicable->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceNotApplicable"));
     m_frameResourceNotApplicable->setProperty("textRole", "caption");
-    layout->addWidget(m_frameResourceNotApplicable);
+    m_frameResourceNotApplicable->setWordWrap(true);
+    form->addWidget(m_frameResourceNotApplicable, row++, 0, 1, 2);
 
-    m_frameResourceReadback = new QWidget(section);
-    m_frameResourceReadback->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceReadback"));
-    auto* readback = new QFormLayout;
-    configureFormLayout(readback);
-    readback->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    createSectionLayout(m_frameResourceReadback)->addLayout(readback);
-    const auto addReadback = [&](const QString& name, const QString& label) {
-        auto* value = new QLabel(m_frameResourceReadback);
+    m_frameResourceUnavailable = new QLabel(section);
+    m_frameResourceUnavailable->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceUnavailable"));
+    m_frameResourceUnavailable->setProperty("textRole", "caption");
+    m_frameResourceUnavailable->setWordWrap(true);
+    m_frameResourceUnavailable->setToolTip(tr("Effective capacity, buffer counts and global memory are reported here "
+                                               "once the class binding exists."));
+    form->addWidget(m_frameResourceUnavailable, row++, 0, 1, 2);
+
+    const auto addReadback = [&section, form, &row](const QString& name, const QString& labelText,
+                                                    QLabel*& labelOut) {
+        labelOut = new QLabel(labelText, section);
+        labelOut->setProperty("textRole", "fieldName");
+        labelOut->setWordWrap(false);
+        auto* value = new QLabel(section);
         value->setObjectName(name);
+        value->setProperty("textRole", "caption");
         value->setTextFormat(Qt::PlainText);
-        value->setWordWrap(true);
+        value->setWordWrap(false);
         value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         value->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        readback->addRow(label, value);
+        form->addWidget(labelOut, row, 0);
+        form->addWidget(value, row++, 1);
         return value;
     };
-    m_frameResourceScope = addReadback(QStringLiteral("GraphicsSettingsFrameResourceScope"), tr("Scope"));
-    m_effectiveFrameCapacity = addReadback(QStringLiteral("GraphicsSettingsEffectiveFrameCapacity"), tr("Effective capacity"));
-    m_allocatedFrameBuffers = addReadback(QStringLiteral("GraphicsSettingsAllocatedFrameBuffers"), tr("Allocated buffers"));
-    m_availableFrameBuffers = addReadback(QStringLiteral("GraphicsSettingsAvailableFrameBuffers"), tr("Available buffers"));
-    m_globalFrameBudget = addReadback(QStringLiteral("GraphicsSettingsGlobalFrameBudget"), tr("Global memory budget"));
-    m_globalFrameCharge = addReadback(QStringLiteral("GraphicsSettingsGlobalFrameCharge"), tr("Global allocated memory"));
-    layout->addWidget(m_frameResourceReadback);
+    m_frameResourceScope = addReadback(QStringLiteral("GraphicsSettingsFrameResourceScope"), tr("Scope"),
+                                       m_frameResourceScopeLabel);
+    m_effectiveFrameCapacity = addReadback(QStringLiteral("GraphicsSettingsEffectiveFrameCapacity"),
+                                           tr("Effective capacity"), m_effectiveFrameCapacityLabel);
+    m_allocatedFrameBuffers = addReadback(QStringLiteral("GraphicsSettingsAllocatedFrameBuffers"),
+                                          tr("Allocated buffers"), m_allocatedFrameBuffersLabel);
+    m_availableFrameBuffers = addReadback(QStringLiteral("GraphicsSettingsAvailableFrameBuffers"),
+                                          tr("Available buffers"), m_availableFrameBuffersLabel);
+    m_globalFrameBudget = addReadback(QStringLiteral("GraphicsSettingsGlobalFrameBudget"), tr("Memory budget"),
+                                      m_globalFrameBudgetLabel);
+    m_globalFrameCharge = addReadback(QStringLiteral("GraphicsSettingsGlobalFrameCharge"), tr("Memory allocated"),
+                                      m_globalFrameChargeLabel);
     refreshFrameResourceReadback();
     return section;
 }
@@ -1316,7 +1433,7 @@ void GraphicsSettingsPanel::applySettings(const bool applyFrameResources)
         bool converted = false;
         const auto capacity = text.toULongLong(&converted, 10);
         const bool valid = decimal && converted && capacity > 0U
-            && capacity <= (std::numeric_limits<std::uint32_t>::max)();
+            && capacity <= kMaximumFrameCapacity;
         m_frameResourceValidation->setVisible(!valid);
         if (!valid || capacity == m_frameResourceRequest.requestedFrameCapacity
             || m_frameResourceRequest.requestRevision == (std::numeric_limits<std::uint64_t>::max)())

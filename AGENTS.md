@@ -1,5 +1,9 @@
 # GraphicsEngine Agent Guide
 
+## Read Order
+
+For a standalone checkout, start here and open only the applicable section of the [development guide](docs/DEVELOPMENT_GUIDE.md). When working inside an enclosing repository, use its documentation index for shared workflow and acceptance; apply this file only for GraphicsEngine-specific rules and do not restart the shared reading order.
+
 ## Scope
 
 - Own neutral 2D image, organized range, point-cloud, surface, analysis, and presentation behavior.

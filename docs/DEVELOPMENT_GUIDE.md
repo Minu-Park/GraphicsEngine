@@ -373,6 +373,7 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 - Long-running analysis must not block the GUI thread.
 - Settings controls apply directly; tests must verify enabled state, mode synchronization, and option propagation.
 - Presentation styling stays consumer-owned; this library exposes stable semantic hooks only.
+- In UI tests, assert fixed pixel dimensions only when the product contract specifies them; otherwise verify observable behavior using the layout resolved for the current font, Qt style, and display scale.
 
 ### File Loading
 
