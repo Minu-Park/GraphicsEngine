@@ -1184,8 +1184,8 @@ void ImageViewBackend::endPresentationMutation(const bool unwinding)
         // The body did not settle. Return the taken batch ahead of any waiters registered
         // during the attempt so the next settled mutation drains them in registration order.
         // This runs while unwinding, so it must not throw: an empty destination swaps
-        // without allocating, and an allocator failure drops the batch instead of
-        // terminating. Partially restored waiters keep their relative order.
+        // without allocating. If insertion has to allocate and that fails, the taken batch
+        // is dropped instead of being partially restored.
         if (m_presentationCompletions.empty())
         {
             m_deferredPresentationCompletions.swap(m_presentationCompletions);
@@ -1231,8 +1231,8 @@ void ImageViewBackend::endPresentationMutation(const bool unwinding)
         {
             // Keep this batch's remaining waiters ahead of later registrations, then let
             // the exception reach the mutating caller. A waiter that destroyed the backend
-            // leaves nothing to restore, and a failed restore must not replace the original
-            // exception.
+            // leaves nothing to restore; a restore that fails to allocate drops the
+            // remaining batch and must not replace the original exception.
             if (self)
             {
                 try

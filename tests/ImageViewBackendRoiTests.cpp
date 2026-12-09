@@ -2107,6 +2107,59 @@ private slots:
         QCOMPARE(order, QStringLiteral("abcd"));
     }
 
+    void mutationBodyRegistrationKeepsTakenWaitersQueuedAhead()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(
+            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+        QVERIFY(backend.conversionBusy());
+
+        QString order;
+        backend.whenPresented([&order] { order += QLatin1Char('a'); });
+        backend.whenPresented([&order] { order += QLatin1Char('b'); });
+        backend.whenPresented([&order] { order += QLatin1Char('c'); });
+
+        // A waiter registered from inside the throwing mutation body lands on the backend
+        // queue, so unwinding must restore the taken batch ahead of it through the
+        // non-empty insertion branch instead of appending it after.
+        bool throwOnce = true;
+        bool registeredOnBackendQueue = false;
+        const auto hook = QObject::connect(
+            backend.widget(),
+            &ImageViewWidget::zoomChanged,
+            backend.widget(),
+            [&](qreal zoom)
+            {
+                if (!throwOnce || zoom != 0.0)
+                {
+                    return;
+                }
+                throwOnce = false;
+                // A live conversion keeps the scheduler busy so whenPresented() queues on
+                // the backend rather than running on the widget.
+                backend.setImage(
+                    makeSolidRgba32(1200, 900, 40, 50, 60, GraphicsImagePixelFormat::RGBX32));
+                registeredOnBackendQueue = backend.conversionBusy();
+                backend.whenPresented([&order] { order += QLatin1Char('X'); });
+                throw std::runtime_error("mutation body failed");
+            },
+            Qt::DirectConnection);
+
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, backend.clearData());
+        QObject::disconnect(hook);
+        QVERIFY(registeredOnBackendQueue);
+        QVERIFY(order.isEmpty());
+
+        backend.whenPresented([&order] { order += QLatin1Char('d'); });
+
+        // The taken batch stays ahead of both the in-body and the later registration.
+        backend.clearData();
+        QCOMPARE(order, QStringLiteral("abcXd"));
+        QTest::qWait(20);
+        QCOMPARE(order, QStringLiteral("abcXd"));
+    }
+
     void multiplePresentationWaitersCompleteInRegistrationOrder()
     {
         ImageViewBackend backend;
