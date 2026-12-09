@@ -760,6 +760,29 @@ void ImageViewWidget::setImage(
     updateHoverInfoAtCursor();
 }
 
+void ImageViewWidget::releaseDisplayBuffers()
+{
+    if (m_fitMode == false && m_hasContent && m_view != nullptr)
+    {
+        m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+    }
+    m_image = QImage();
+    m_previousTileImage = QImage();
+    m_hoverSourceImage = QImage();
+    m_logicalTileRect = QRect();
+    m_previousLogicalTileRect = QRect();
+    m_lastHoverX = -1;
+    m_lastHoverY = -1;
+    if (m_imageItem != nullptr)
+    {
+        static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(QImage(), m_logicalImageSize, QRect());
+    }
+    if (m_view != nullptr && m_view->viewport() != nullptr)
+    {
+        m_view->viewport()->update();
+    }
+}
+
 void ImageViewWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
 {
     auto* view = static_cast<ImageGraphicsView*>(m_view);

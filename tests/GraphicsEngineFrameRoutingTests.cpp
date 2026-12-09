@@ -2847,6 +2847,8 @@ private slots:
     void f1InactiveSourceCommitForwardsAllResourcesWithoutStealingSelectionOrCopyingBacking();
     void f1WarmedSameShapeCommitReusesPagesWithoutWidgetAllocation();
     void f1SingleViewAndHiddenCommitOrderingUnchanged();
+    void f2aCanonicalTwoTabIndependenceAndDisplayOptionsIsolation();
+    void f2aTotalStickyMaterializationCohortRevocationAndAnchorPinning();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -8636,6 +8638,474 @@ void GraphicsEngineFrameRoutingTests::f1SingleViewAndHiddenCommitOrderingUnchang
         QVERIFY(revealedSnapshot.has_value());
         QVERIFY(revealedSnapshot->revision == hiddenSnapshot->revision);
         QVERIFY(revealedSnapshot->root.get() == hiddenSnapshot->root.get());
+    }
+}
+
+
+namespace
+{
+struct F2aFrameSpec
+{
+    bool image = false;
+    std::string imageId = "image.b";
+    std::string imageGroup;
+    bool range = false;
+    std::string rangeId = "range.a";
+    std::string rangeGroup;
+    std::vector<std::string> clouds;
+    std::string cloudGroup;
+    std::vector<std::string> surfaces;
+    std::string surfaceGroup;
+};
+
+RangeFrame f2aRange(GraphicsFrameBuilder& builder, const float base, const bool intensity)
+{
+    RangeFrame range;
+    range.width = 4;
+    range.height = 4;
+    range.xScale = 0.1;
+    range.yScale = 0.1;
+    auto z = builder.reserve<float>(16).value();
+    for (std::size_t i = 0; i < 16; ++i) z.data()[i] = base + static_cast<float>(i);
+    range.zValues = builder.seal(std::move(z));
+    if (intensity)
+    {
+        auto samples = builder.reserve<float>(16).value();
+        for (std::size_t i = 0; i < 16; ++i) samples.data()[i] = base * 2.0F + static_cast<float>(i);
+        range.intensity = builder.seal(std::move(samples));
+    }
+    return range;
+}
+
+GraphicsFrame f2aFrame(const F2aFrameSpec& spec)
+{
+    return buildFrame([&spec](GraphicsFrameBuilder& builder) {
+        if (spec.image)
+        {
+            QImage image(4, 4, QImage::Format_RGB888);
+            image.fill(Qt::green);
+            builder.addImage(spec.imageId, graphicsImageFromQImage(builder, image).value(), "Image", spec.imageGroup);
+        }
+        if (spec.range)
+        {
+            builder.addRange(spec.rangeId, f2aRange(builder, 10.0F, true), "Range", spec.rangeGroup);
+        }
+        for (const std::string& id : spec.clouds)
+        {
+            builder.addPointCloud(id, makeCloud(builder), "Cloud", spec.cloudGroup);
+        }
+        for (const std::string& id : spec.surfaces)
+        {
+            builder.addSurface(id, makeSurface(builder), "Surface", spec.surfaceGroup);
+        }
+    });
+}
+
+GraphicsViewer& f2aShownViewer(GraphicsViewer& viewer)
+{
+    viewer.resize(800, 600);
+    viewer.show();
+    GraphicsDisplayOptions pacing;
+    pacing.limitToMonitorRefresh = false;
+    viewer.setDisplayOptions(pacing);
+    return viewer;
+}
+} // namespace
+
+void GraphicsEngineFrameRoutingTests::f2aCanonicalTwoTabIndependenceAndDisplayOptionsIsolation()
+{
+    // Unassociated Range A + Image B: every presentation facet is tab-local.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec spec;
+        spec.image = true;
+        spec.range = true;
+        QVERIFY(engine.setFrame(f2aFrame(spec)).admitted());
+        const auto& slot = engine.m_sourceState.sourceSlots.front();
+        QCOMPARE(slot.pages.size(), std::size_t(2));
+        const auto tabOf = [&slot](const std::string& id) -> const auto* {
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == id) return &entry;
+            return static_cast<const std::decay_t<decltype(slot.pages)>::value_type*>(nullptr);
+        };
+        QVERIFY(tabOf("range.a") != nullptr && tabOf("image.b") != nullptr);
+        const QString rangeTabId = tabOf("range.a")->pageId;
+        const QString imageTabId = tabOf("image.b")->pageId;
+
+        // Customize the Range tab: channel, visual options, appearances, 3D camera.
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        QCOMPARE(engine.m_activeView.activeTabId, rangeTabId);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+        engine.setActiveChannel(RangeFrameChannel::Intensity);
+        QCOMPARE(engine.activeChannel(), RangeFrameChannel::Intensity);
+        GraphicsDisplayOptions customA = engine.displayOptions();
+        customA.lengthDisplayUnit = GraphicsLengthDisplayUnit::Micrometer;
+        customA.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Manual;
+        customA.rainbowManualRanges.height = {-5.0, 50.0};
+        customA.imageScalarAutoRange = false;
+        customA.imageScalarMinimum = -2.0;
+        customA.imageScalarMaximum = 8.0;
+        engine.setDisplayOptions(customA);
+        SurfaceRenderOptions surfaceA = engine.surfaceRenderOptions();
+        surfaceA.opacity = 0.5;
+        surfaceA.shadingMode = SurfaceShadingMode::Flat;
+        engine.setSurfaceRenderOptions(surfaceA);
+        PointCloudRenderOptions cloudA = engine.pointCloudRenderOptions();
+        cloudA.pointSize = 3.0;
+        engine.setPointCloudRenderOptions(cloudA);
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+        auto* vtkWidget = engine.findChild<VtkViewWidget*>();
+        QVERIFY(vtkWidget);
+        QTRY_VERIFY(vtkWidget->currentPolyData());
+        vtkWidget->rotateCamera(20.0, 0.0);
+        const auto cameraA = engine.viewState().camera3D;
+        QVERIFY(cameraA.has_value());
+
+        // Customize the Image tab differently.
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        QCOMPARE(engine.m_activeView.activeTabId, imageTabId);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+        GraphicsDisplayOptions customB = engine.displayOptions();
+        customB.lengthDisplayUnit = GraphicsLengthDisplayUnit::Millimeter;
+        customB.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Automatic;
+        customB.imageScalarAutoRange = false;
+        customB.imageScalarMinimum = 0.0;
+        customB.imageScalarMaximum = 10.0;
+        engine.setDisplayOptions(customB);
+        SurfaceRenderOptions surfaceB = engine.surfaceRenderOptions();
+        surfaceB.opacity = 0.25;
+        engine.setSurfaceRenderOptions(surfaceB);
+
+        // The Range tab kept its own state without being mutated by the Image tab.
+        const auto* rangeEntry = tabOf("range.a");
+        QVERIFY(rangeEntry->tabModePreference.has_value());
+        QCOMPARE(*rangeEntry->tabModePreference, GraphicsDisplayMode::Surface3D);
+        QCOMPARE(rangeEntry->activeChannel, RangeFrameChannel::Intensity);
+        QCOMPARE(rangeEntry->visualOptions.lengthDisplayUnit, GraphicsLengthDisplayUnit::Micrometer);
+        QCOMPARE(rangeEntry->visualOptions.rainbowManualRanges.height.minimum, -5.0);
+        QCOMPARE(rangeEntry->visualOptions.rainbowManualRanges.height.maximum, 50.0);
+        QCOMPARE(rangeEntry->surfaceAppearance.opacity, 0.5);
+        QCOMPARE(rangeEntry->pointCloudAppearance.pointSize, 3.0);
+        QVERIFY(rangeEntry->saved3DCamera.has_value());
+        const auto* imageEntry = tabOf("image.b");
+        QCOMPARE(imageEntry->visualOptions.lengthDisplayUnit, GraphicsLengthDisplayUnit::Millimeter);
+        QCOMPARE(imageEntry->surfaceAppearance.opacity, 0.25);
+
+        // Switching back restores the Range tab's mode preference, channel, options, camera.
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        QCOMPARE(engine.activeChannel(), RangeFrameChannel::Intensity);
+        QCOMPARE(engine.displayOptions().lengthDisplayUnit, GraphicsLengthDisplayUnit::Micrometer);
+        QCOMPARE(engine.surfaceRenderOptions().opacity, 0.5);
+        QCOMPARE(engine.pointCloudRenderOptions().pointSize, 3.0);
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        const auto restoredCamera = engine.viewState().camera3D;
+        QVERIFY(restoredCamera.has_value());
+        QCOMPARE(restoredCamera->position, cameraA->position);
+        QCOMPARE(restoredCamera->focalPoint, cameraA->focalPoint);
+        // ...and the Image tab is still untouched behind it.
+        QCOMPARE(tabOf("image.b")->visualOptions.lengthDisplayUnit, GraphicsLengthDisplayUnit::Millimeter);
+        QCOMPARE(tabOf("image.b")->surfaceAppearance.opacity, 0.25);
+    }
+
+    // Registered Image B -> Range A: both tabs keep full cohort mode eligibility.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        GraphicsFrame frame = [&] {
+            F2aFrameSpec spec;
+            spec.image = true;
+            spec.range = true;
+            GraphicsFrameBuilder builder;
+            builder.revise(f2aFrame(spec));
+            auto& content = builder.content();
+            content.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+            content.images.front().descriptor.registeredResourceId = content.ranges.front().descriptor.id;
+            return std::move(builder).publish().value();
+        }();
+        QVERIFY(engine.setFrame(frame).admitted());
+        const auto& slot = engine.m_sourceState.sourceSlots.front();
+        QCOMPARE(slot.pages.size(), std::size_t(2));
+
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        QCOMPARE(engine.m_activeView.activeImageResourceId, QStringLiteral("image.b"));
+        QCOMPARE(engine.m_activeView.activeRangeResourceId, QStringLiteral("range.a"));
+        const auto imageModes = engine.viewState().availableModes;
+        QVERIFY(std::find(imageModes.begin(), imageModes.end(), GraphicsDisplayMode::Range2D) != imageModes.end());
+        QVERIFY(std::find(imageModes.begin(), imageModes.end(), GraphicsDisplayMode::Surface3D) != imageModes.end());
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        const auto rangeModes = engine.viewState().availableModes;
+        QVERIFY(std::find(rangeModes.begin(), rangeModes.end(), GraphicsDisplayMode::Image2D) != rangeModes.end());
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+
+        // The Image tab's preference survived the Range tab's mode edits.
+        for (const auto& entry : slot.pages)
+        {
+            if (entry.resourceId == "image.b")
+            {
+                QVERIFY(entry.tabModePreference.has_value());
+                QCOMPARE(*entry.tabModePreference, GraphicsDisplayMode::Range2D);
+            }
+            if (entry.resourceId == "range.a")
+            {
+                QVERIFY(entry.tabModePreference.has_value());
+                QCOMPARE(*entry.tabModePreference, GraphicsDisplayMode::Image2D);
+            }
+        }
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f2aTotalStickyMaterializationCohortRevocationAndAnchorPinning()
+{
+    const auto frontSlot = [](GraphicsViewer& viewer) -> const GraphicsViewer::SourceSlot& {
+        return viewer.m_sourceState.sourceSlots.front();
+    };
+    const auto tabIdOf = [&frontSlot](GraphicsViewer& viewer, const std::string& id) {
+        for (const auto& entry : frontSlot(viewer).pages)
+            if (entry.resourceId == id) return entry.pageId;
+        return QString();
+    };
+    const auto pageCount = [&frontSlot](GraphicsViewer& viewer) {
+        return frontSlot(viewer).pages.size();
+    };
+
+    // (a) Range A + sole PointCloud C arriving together: one tab, C is the cohort rep.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec spec;
+        spec.range = true; spec.rangeGroup = "g1";
+        spec.clouds = {"cloud.c"}; spec.cloudGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(spec)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        QCOMPARE(tabIdOf(engine, "range.a").isEmpty(), false);
+        QVERIFY(frontSlot(engine).cohortRepresentatives.size() == 1);
+        QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c")));
+        QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "range.a"));
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.c"));
+        QCOMPARE(engine.m_activeView.activeRangeResourceId, QStringLiteral("range.a"));
+    }
+
+    // (b) C alone first, then A added in the same group: C keeps its tab and state.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec onlyCloud;
+        onlyCloud.clouds = {"cloud.c"}; onlyCloud.cloudGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(onlyCloud)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        const QString cloudTab = tabIdOf(engine, "cloud.c");
+        QVERIFY(!cloudTab.isEmpty());
+        GraphicsDisplayOptions custom = engine.displayOptions();
+        custom.lengthDisplayUnit = GraphicsLengthDisplayUnit::Micrometer;
+        engine.setDisplayOptions(custom);
+        F2aFrameSpec both = onlyCloud;
+        both.range = true; both.rangeGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(both)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(2));
+        QCOMPARE(tabIdOf(engine, "cloud.c"), cloudTab);
+        for (const auto& entry : frontSlot(engine).pages)
+        {
+            if (entry.resourceId == "cloud.c")
+            {
+                QCOMPARE(entry.visualOptions.lengthDisplayUnit, GraphicsLengthDisplayUnit::Micrometer);
+                QCOMPARE(entry.rangeResourceId, std::string("range.a"));
+            }
+        }
+    }
+
+    // (c) A withdrawn leaving C: the cohort role is revoked, C promotes to a fresh tab.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec both;
+        both.range = true; both.rangeGroup = "g1";
+        both.clouds = {"cloud.c"}; both.cloudGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(both)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        F2aFrameSpec onlyCloud;
+        onlyCloud.clouds = {"cloud.c"}; onlyCloud.cloudGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(onlyCloud)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        QVERIFY(tabIdOf(engine, "cloud.c").startsWith(QStringLiteral("page.")));
+        QVERIFY(frontSlot(engine).cohortRepresentatives.empty());
+        QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c")));
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        QVERIFY(engine.m_activeView.activeRangeResourceId.isEmpty());
+    }
+
+    // (d) C changes groupId: cohort role revoked cleanly, C becomes independent.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec both;
+        both.range = true; both.rangeGroup = "g1";
+        both.clouds = {"cloud.c"}; both.cloudGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(both)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        F2aFrameSpec moved = both;
+        moved.cloudGroup = "g2";
+        QVERIFY(engine.setFrame(f2aFrame(moved)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(2));
+        QVERIFY(frontSlot(engine).cohortRepresentatives.empty());
+        QVERIFY(!tabIdOf(engine, "cloud.c").isEmpty());
+    }
+
+    // (e) Range A + two same-kind clouds arriving together: three tabs, exact pinning.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec spec;
+        spec.range = true; spec.rangeGroup = "g1";
+        spec.clouds = {"cloud.c1", "cloud.c2"}; spec.cloudGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(spec)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(3));
+        const QString tabC1 = tabIdOf(engine, "cloud.c1");
+        const QString tabC2 = tabIdOf(engine, "cloud.c2");
+        QVERIFY(!tabC1.isEmpty() && !tabC2.isEmpty() && tabC1 != tabC2);
+        QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
+        QCOMPARE(engine.m_activeView.activeTabId, tabC2);
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.c2"));
+        QCOMPARE(engine.m_activeView.activeRangeResourceId, QStringLiteral("range.a"));
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        const auto retainedModes = engine.viewState().availableModes;
+        QVERIFY(std::find(retainedModes.begin(), retainedModes.end(), GraphicsDisplayMode::Range2D) != retainedModes.end());
+        QVERIFY(std::find(retainedModes.begin(), retainedModes.end(), GraphicsDisplayMode::Surface3D) != retainedModes.end());
+        // C1 while C2 is active: switch to A or C1's tab, never render C1 inside C2.
+        QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
+        QVERIFY(engine.m_activeView.activeTabId != tabC2);
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.c1"));
+        // Reorder preserves exact tab IDs.
+        F2aFrameSpec reordered = spec;
+        reordered.clouds = {"cloud.c2", "cloud.c1"};
+        QVERIFY(engine.setFrame(f2aFrame(reordered)).admitted());
+        QCOMPARE(tabIdOf(engine, "cloud.c1"), tabC1);
+        QCOMPARE(tabIdOf(engine, "cloud.c2"), tabC2);
+        // Customize C2, then withdraw C1: C2 keeps tab ID and state.
+        QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
+        GraphicsDisplayOptions custom = engine.displayOptions();
+        custom.lengthDisplayUnit = GraphicsLengthDisplayUnit::Nanometer;
+        engine.setDisplayOptions(custom);
+        F2aFrameSpec withoutC1 = spec;
+        withoutC1.clouds = {"cloud.c2"};
+        QVERIFY(engine.setFrame(f2aFrame(withoutC1)).admitted());
+        QCOMPARE(tabIdOf(engine, "cloud.c2"), tabC2);
+        for (const auto& entry : frontSlot(engine).pages)
+        {
+            if (entry.resourceId == "cloud.c2")
+            {
+                QCOMPARE(entry.visualOptions.lengthDisplayUnit, GraphicsLengthDisplayUnit::Nanometer);
+            }
+        }
+    }
+
+    // (f) C2 added after C1 was bound to A: A keeps the sticky rep, C2 is independent.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec first;
+        first.range = true; first.rangeGroup = "g1";
+        first.clouds = {"cloud.c1"}; first.cloudGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(first)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        F2aFrameSpec second = first;
+        second.clouds = {"cloud.c1", "cloud.c2"};
+        QVERIFY(engine.setFrame(f2aFrame(second)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(2));
+        QVERIFY(!tabIdOf(engine, "cloud.c2").isEmpty());
+        QVERIFY(frontSlot(engine).cohortRepresentatives.size() == 1);
+        const auto rep = frontSlot(engine).cohortRepresentatives.begin();
+        QCOMPARE(rep->second, std::string("cloud.c1"));
+        QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
+        QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "cloud.c2"));
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.c2"));
+        QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
+        QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "range.a"));
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.c1"));
+    }
+
+    // (g) 3D-only group, standalone 3D + Image, and sole 3D.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec spec;
+        spec.clouds = {"cloud.c"}; spec.cloudGroup = "g3";
+        spec.surfaces = {"surface.d"}; spec.surfaceGroup = "g3";
+        QVERIFY(engine.setFrame(f2aFrame(spec)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(2));
+        const QString tabC = tabIdOf(engine, "cloud.c");
+        F2aFrameSpec withdrawn = spec;
+        withdrawn.surfaces.clear();
+        QVERIFY(engine.setFrame(f2aFrame(withdrawn)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        QCOMPARE(tabIdOf(engine, "cloud.c"), tabC);
+
+        GraphicsViewer other(GraphicsFrameContext::local());
+        f2aShownViewer(other);
+        F2aFrameSpec mixed;
+        mixed.image = true;
+        mixed.clouds = {"cloud.c"};
+        QVERIFY(other.setFrame(f2aFrame(mixed)).admitted());
+        QCOMPARE(frontSlot(other).pages.size(), std::size_t(2));
+        QVERIFY(selectResourceById(other, QStringLiteral("cloud.c")));
+        QCOMPARE(other.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        F2aFrameSpec sole;
+        sole.clouds = {"cloud.c"};
+        QVERIFY(other.setFrame(f2aFrame(sole)).admitted());
+        QCOMPARE(frontSlot(other).pages.size(), std::size_t(1));
+    }
+
+    // (h) Closed-independent materialization role seam (#844 preview, no Close UI).
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        F2aFrameSpec spec;
+        spec.range = true; spec.rangeGroup = "g1";
+        spec.clouds = {"cloud.c1"}; spec.cloudGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(spec)).admitted());
+        F2aFrameSpec withC2 = spec;
+        withC2.clouds = {"cloud.c1", "cloud.c2"};
+        QVERIFY(engine.setFrame(f2aFrame(withC2)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(2));
+        const QString retiredTab = tabIdOf(engine, "cloud.c2");
+        QVERIFY(engine.retireClosedIndependentTab(retiredTab));
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        QVERIFY(frontSlot(engine).closedIndependentRoles.size() == 1);
+        // Withdraw C1 while retaining C2: C2 is recreated, never absorbed as A's rep.
+        F2aFrameSpec recreated = spec;
+        recreated.clouds = {"cloud.c2"};
+        QVERIFY(engine.setFrame(f2aFrame(recreated)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(2));
+        const QString freshTab = tabIdOf(engine, "cloud.c2");
+        QVERIFY(!freshTab.isEmpty() && freshTab != retiredTab);
+        QVERIFY(frontSlot(engine).cohortRepresentatives.empty());
+        QVERIFY(frontSlot(engine).closedIndependentRoles.empty());
+        // Role invalidation on withdrawal: retire again, withdraw C2, then re-add as rep.
+        QVERIFY(engine.retireClosedIndependentTab(freshTab));
+        F2aFrameSpec rangeOnly;
+        rangeOnly.range = true; rangeOnly.rangeGroup = "g1";
+        QVERIFY(engine.setFrame(f2aFrame(rangeOnly)).admitted());
+        QVERIFY(frontSlot(engine).closedIndependentRoles.empty());
+        QVERIFY(engine.setFrame(f2aFrame(recreated)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
+        QVERIFY(frontSlot(engine).cohortRepresentatives.size() == 1);
+        // clearData() also invalidates retained roles.
+        F2aFrameSpec twoClouds = recreated;
+        twoClouds.clouds = {"cloud.c1", "cloud.c2"};
+        QVERIFY(engine.setFrame(f2aFrame(twoClouds)).admitted());
+        const QString tabC1 = tabIdOf(engine, "cloud.c1");
+        QVERIFY(!tabC1.isEmpty());
+        QVERIFY(engine.retireClosedIndependentTab(tabC1));
+        engine.clearData();
+        QVERIFY(frontSlot(engine).closedIndependentRoles.empty());
+        QVERIFY(engine.setFrame(f2aFrame(recreated)).admitted());
+        QCOMPARE(pageCount(engine), std::size_t(1));
     }
 }
 

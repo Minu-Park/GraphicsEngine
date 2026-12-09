@@ -3682,6 +3682,109 @@ private slots:
         QVERIFY(!scheduler.displayedSourceSerial());
     }
 
+    void f2aInactive2DBufferReleasePreservesViewportColorFirstFrameAndRois()
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(800, 600);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        GraphicsDisplayOptions pacing = engine.displayOptions();
+        pacing.limitToMonitorRefresh = false;
+        engine.setDisplayOptions(pacing);
+
+        const auto rangeFrame = [](GraphicsFrameBuilder& builder, const float base) {
+            RangeFrame range;
+            range.width = 64;
+            range.height = 64;
+            range.xScale = 0.1;
+            range.yScale = 0.1;
+            auto z = builder.reserve<float>(64U * 64U).value();
+            auto samples = builder.reserve<float>(64U * 64U).value();
+            for (std::size_t index = 0; index < 64U * 64U; ++index)
+            {
+                z.data()[index] = base + static_cast<float>(index % 97U);
+                samples.data()[index] = base * 2.0F + static_cast<float>(index % 89U);
+            }
+            range.zValues = builder.seal(std::move(z));
+            range.intensity = builder.seal(std::move(samples));
+            return range;
+        };
+        GraphicsFrameBuilder builder;
+        builder.addRange("range.a", rangeFrame(builder, 10.0F), "Range A");
+        builder.addRange("range.b", rangeFrame(builder, 100.0F), "Range B");
+        const GraphicsFrame frame = std::move(builder).publish().value();
+        QVERIFY(engine.setFrame(frame).admitted());
+        const auto state = engine.viewState();
+        QCOMPARE(state.pages.size(), std::size_t(2));
+        const QString pageA = QString::fromStdString(state.pages.front().id);
+        const QString pageB = QString::fromStdString(state.pages.back().id);
+        QVERIFY(engine.setActive2DSource(pageA));
+
+        const auto backendFor = [&engine](const QString& pageId) -> ImageViewBackend* {
+            for (ImageViewBackend* backend : engine.findChildren<ImageViewBackend*>())
+            {
+                if (backend->property("graphicsSourceId").toString() == pageId)
+                {
+                    return backend;
+                }
+            }
+            return nullptr;
+        };
+        ImageViewBackend* backendA = backendFor(pageA);
+        QVERIFY(backendA != nullptr);
+
+        // FirstFrame pin, non-default channel and color view on tab A.
+        RangeImageDisplayOptions firstFrame;
+        firstFrame.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        engine.setRangeDisplayOptions(firstFrame);
+        engine.setActiveChannel(RangeFrameChannel::Intensity);
+        QTRY_VERIFY(!backendA->widget()->image().isNull());
+        QTRY_VERIFY(backendA->m_resolvedRangeOptions.has_value());
+        const RangeImageDisplayOptions pinned = *backendA->m_resolvedRangeOptions;
+        ImageColorView colorView = backendA->colorView();
+        colorView.mask = 3;
+        backendA->setColorView(colorView);
+        const ImageColorView colorAfter = backendA->colorView();
+        QCOMPARE(colorAfter.mask, 3);
+
+        // Manual zoom, panned center and an ROI on tab A.
+        backendA->widget()->setZoomFactor(2.0);
+        QVERIFY(backendA->widget()->setViewportCenter(QPointF(24.5, 20.5)));
+        const auto viewportBefore = backendA->widget()->viewportState();
+        QVERIFY(!viewportBefore.fit);
+        AnalysisRegion geometry;
+        geometry.shape = AnalysisRegionShape::Rectangle;
+        geometry.center = QPointF(24.5, 20.5);
+        geometry.width = geometry.height = 8;
+        const auto roi = engine.createRoi(pageA, geometry);
+        QCOMPARE(roi.error, RoiError::None);
+        QVERIFY(roi.record);
+
+        // Switch A -> B: A's converted display buffers are released.
+        QVERIFY(engine.setActive2DSource(pageB));
+        QVERIFY2(backendA->widget()->image().isNull(),
+                 "inactive tab A must drop its displayed raster");
+        QVERIFY(!backendA->nativeTileDisplayed());
+
+        // Switch back: viewport, color, channel, FirstFrame pin and ROI survive.
+        QVERIFY(engine.setActive2DSource(pageA));
+        QTRY_VERIFY(!backendA->widget()->image().isNull());
+        const auto viewportAfter = backendA->widget()->viewportState();
+        QVERIFY(!viewportAfter.fit);
+        QVERIFY(qFuzzyCompare(viewportAfter.zoomPercent, viewportBefore.zoomPercent));
+        QVERIFY(std::abs(viewportAfter.centerX - viewportBefore.centerX) < 1.0);
+        QVERIFY(std::abs(viewportAfter.centerY - viewportBefore.centerY) < 1.0);
+        QCOMPARE(backendA->colorView().model, colorAfter.model);
+        QCOMPARE(backendA->colorView().mask, colorAfter.mask);
+        QCOMPARE(backendA->m_rangeHoverChannel, RangeFrameChannel::Intensity);
+        QVERIFY(backendA->m_resolvedRangeOptions.has_value());
+        QVERIFY(*backendA->m_resolvedRangeOptions == pinned);
+        const auto rois = engine.roiRecords(pageA);
+        QVERIFY(rois.has_value());
+        QCOMPARE(rois->size(), 1);
+        QCOMPARE(rois->front().id, roi.record->id);
+    }
+
     void regionIdsStayUniqueAfterClearRois()
     {
         // Results outlive their ROI, so a reused id would bind a new ROI to

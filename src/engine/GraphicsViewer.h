@@ -42,14 +42,17 @@ struct GraphicsSaveSnapshot;
 #include <QTimer>
 #include <QWidget>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <unordered_set>
 #include <unordered_map>
@@ -532,10 +535,21 @@ private:
     /** @brief Drops scene payload aliases and fences loads; sources and their topology stay registered. */
     void resetScenePayload();
 
+    /** Anchor kind of one logical data tab; identity is (binding, anchorKind, resourceId). */
+    enum class DataTabAnchorKind
+    {
+        Image,
+        Range,
+        PointCloud,
+        Surface
+    };
+
     /**
-     * One installed image or range page of one source. The page ID is created once, when the page
-     * first appears, from the source slot and a viewer-global serial; it never encodes the resource
-     * ID or the shape of the source, so it survives every revision of that resource.
+     * One materialized logical data tab of one source. The page ID is the opaque tab ID
+     * (`page.<slot>.<serial>`), created once when the tab first appears and never reused;
+     * it never encodes the resource ID or the shape of the source, so it survives every
+     * revision of that resource. Image/Range tabs also own a 2D backend page; 3D tabs
+     * carry saved 3D presentation state and bind to the host's single VTK backend.
      */
     struct PageEntry
     {
@@ -543,9 +557,30 @@ private:
         QString title;
         std::string resourceId;
         std::string displayName;
+        std::string groupId;
+        DataTabAnchorKind anchorKind = DataTabAnchorKind::Image;
         bool range = false;
         /** Authoritative source revision forwarded to this page by its latest commit. */
         std::uint64_t committedRevision = 0;
+        std::uint64_t tabGeneration = 0;
+        std::uint64_t hostBindingGeneration = 0;
+        GraphicsDisplayMode displayMode = GraphicsDisplayMode::Image2D;
+        std::optional<GraphicsDisplayMode> tabModePreference;
+        RangeFrameChannel activeChannel = RangeFrameChannel::Range;
+        /** True once a settings edit targeted this tab; uncustomized tabs follow the host seed. */
+        bool presentationCustomized = false;
+        GraphicsDisplayOptions visualOptions;
+        RangeImageDisplayOptions rangeDisplayOptions;
+        SurfaceAppearance surfaceAppearance;
+        PointCloudAppearance pointCloudAppearance;
+        std::optional<GraphicsCameraState> saved3DCamera;
+        std::optional<InitialView3D> saved3DInitialView;
+        std::optional<GraphicsScreenProjection::Transform> saved3DScreenProjection;
+        /** Resolved cohort binding of this tab inside its source root. */
+        std::string imageResourceId;
+        std::string rangeResourceId;
+        std::string pointCloudResourceId;
+        std::string surfaceResourceId;
     };
 
     /** One GUI-owned source: binding, descriptor, committed root and installed pages. Slot 0 is the implicit source. */
@@ -558,8 +593,15 @@ private:
         std::uint64_t revision = 0;
         std::shared_ptr<const GraphicsFrame> root;
         std::size_t producerSlot = static_cast<std::size_t>(-1);
-        /** Pages installed in the image backend for this source's current root, images first, then ranges. */
+        /** Tabs of this source's current root, in image, range, point-cloud, surface order. */
         std::vector<PageEntry> pages;
+        /**
+         * Retained non-anchor cohort representatives keyed by (groupId, anchor-kind value):
+         * sole-of-kind 3D resources bound into a 2D tab's cohort without their own tab.
+         */
+        std::map<std::pair<std::string, int>, std::string> cohortRepresentatives;
+        /** (anchor-kind value, resourceId) roles of independently materialized tabs closed by the user. */
+        std::set<std::pair<int, std::string>> closedIndependentRoles;
         /** Tab pre-registered by the topology for the source's first page; consumed when that page appears. */
         QString reservedPageId;
     };
@@ -589,6 +631,35 @@ private:
     void observeCommitted(GraphicsSourceRevision revision, GraphicsResourceKey key, std::function<void()> done);
     /** Reconciles one source's page identities with its committed root: warm reuse or cold adopt/withdraw. */
     void reconcileSourcePages(SourceSlot& slot);
+    /** Seeds a fresh tab entry's presentation state from the host defaults. */
+    void seedTabState(PageEntry& entry, DataTabAnchorKind anchorKind) const;
+    /** Copies tab-local visual fields (never host ingress/pacing) between option sets. */
+    static void copyTabVisualFields(GraphicsDisplayOptions& target, const GraphicsDisplayOptions& source);
+    /** Writes the Presentation Host mirrors into the active tab entry. */
+    void syncActiveTabState(bool presentationCustomized = false);
+    /** Snapshots the 3D camera/projection of the active tab when it shows a populated 3D scene. */
+    void saveActiveTabCameraState();
+    /** Loads one tab's state into the Presentation Host mirrors and applies it to the backends. */
+    void loadTabState(PageEntry& entry);
+    /** Saves the outgoing active tab and loads the incoming one; a no-op for the current tab. */
+    void switchActiveTab(SourceSlot& slot, const QString& tabId);
+    /** Finds a tab entry by opaque tab ID inside one slot, or null. */
+    [[nodiscard]] static PageEntry* findTabEntry(SourceSlot& slot, const QString& tabId) noexcept;
+    [[nodiscard]] static const PageEntry* findTabEntry(const SourceSlot& slot, const QString& tabId) noexcept;
+    /**
+     * Resolves the tab owning a resource selection: the exact anchor tab, or for a
+     * non-anchor cohort representative the tab whose resolved cohort binds it.
+     * Returns the tab ID (empty when none) and the effective resource ID to activate.
+     */
+    [[nodiscard]] std::pair<QString, QString> resolveTabForResource(const SourceSlot& slot,
+                                                                    const QString& resourceId) const;
+    /** Resolves one tab's cohort resource IDs inside its slot root (anchor-pinned, rep-aware). */
+    [[nodiscard]] std::array<std::string, 4> resolveTabCohort(const SourceSlot& slot, const PageEntry& tab) const;
+    /**
+     * Retires one live independent tab through the existing two-phase page retirement and
+     * records its independent materialization role (#844 seam; no Close UI in F2).
+     */
+    bool retireClosedIndependentTab(const QString& tabId);
     /** Forwards every committed resource payload to its existing page, in image-then-range order. */
     void forwardSourcePagePayloads(const SourceSlot& slot);
     /**
@@ -1034,6 +1105,7 @@ private:
         std::shared_ptr<const GraphicsFrame> root = std::make_shared<const GraphicsFrame>();
         std::uint32_t activeSlot = 0;
         bool hasActiveSource = false;
+        QString activeTabId;
         QString activeFrameResourceId;
         QString activeImageResourceId;
         QString activeRangeResourceId;
@@ -1084,6 +1156,10 @@ private:
 
     /** Bumped on every renderer switch or reset so an older target is stale. */
     std::uint64_t m_viewGeneration = 0;
+    /** Saved 3D camera of the just-loaded tab, restored after its payload is applied. */
+    std::optional<GraphicsCameraState> m_pendingTabCameraRestore;
+    /** True when a tab load set the display mode whose payload has not been applied yet. */
+    bool m_tabModePendingPayload = false;
     QString m_saveResultSummary;
     QString m_saveDestination;
 

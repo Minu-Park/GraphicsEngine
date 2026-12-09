@@ -723,6 +723,18 @@ void ImageViewBackend::clearData()
     m_widget->setPixelAspectRatio(1.0);
 }
 
+void ImageViewBackend::releaseDisplayBuffers()
+{
+    const PresentationMutation mutation(*this);
+    cancelPresentationWork(NativeTileScheduler::DropReason::Cancelled);
+    m_tileScheduler.forgetDisplayed();
+    m_viewTransform.clear();
+    m_nativeConversionBuffer = QImage();
+    m_nativeFullResolutionBuffer = QImage();
+    m_widget->setHoverSourceImage(QImage());
+    m_widget->releaseDisplayBuffers();
+}
+
 void ImageViewBackend::resetView(const GraphicsDisplayOptions& options)
 {
     if (options.fitOnUpdate)

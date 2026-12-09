@@ -111,8 +111,14 @@ public:
                        const QString& sourceId,
                        const QString& sourceTitle);
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
+    /** Applies range options to one page only; the stored options still seed new pages. */
+    void setRangeDisplayOptions(const RangeImageDisplayOptions& options, const QString& sourceId);
     /** Changes the displayed range channel without copying retained range payloads. */
     void setRangeChannel(RangeFrameChannel channel);
+    /** Changes one page's displayed range channel only. */
+    void setRangeChannel(RangeFrameChannel channel, const QString& sourceId);
+    /** Drops one page's converted display buffers while preserving its logical view state. */
+    void releaseDisplayBuffers(const QString& sourceId);
     void resetRangeDisplayState();
     void setColorView(ImageColorView view);
     /**
@@ -127,6 +133,8 @@ public:
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
+    /** Applies display options to one page only; the stored options still seed new pages. */
+    void setDisplayOptions(const GraphicsDisplayOptions& options, const QString& sourceId);
     /** Save source of the active page; materializes its latest payload when presentation is deferred. */
     [[nodiscard]] GraphicsSaveImageSource saveImageSource();
 

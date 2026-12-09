@@ -584,6 +584,24 @@ void MultiSourceImageBackend::setRangeDisplayOptions(const RangeImageDisplayOpti
     }
 }
 
+void MultiSourceImageBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& options,
+                                                     const QString& sourceId)
+{
+    m_rangeDisplayOptions = options;
+    if (ImageViewBackend* backend = pageBackend(sourceId))
+    {
+        backend->setRangeDisplayOptions(options);
+    }
+}
+
+void MultiSourceImageBackend::releaseDisplayBuffers(const QString& sourceId)
+{
+    if (ImageViewBackend* backend = pageBackend(sourceId))
+    {
+        backend->releaseDisplayBuffers();
+    }
+}
+
 void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
 {
     bool visibleRangeChanged = false;
@@ -598,6 +616,21 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
         visibleRangeChanged = visibleRangeChanged || presentsPage(entry.id);
     }
     if (visibleRangeChanged)
+    {
+        schedulePresentation();
+    }
+}
+
+void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel, const QString& sourceId)
+{
+    SourceEntry* entry = source(sourceId);
+    if (entry == nullptr || entry->latestRangeFrame == nullptr || !entry->latestRangeFrame->isValid())
+    {
+        return;
+    }
+    entry->latestRangeChannel = channel;
+    entry->presentationDirty = true;
+    if (presentsPage(entry->id))
     {
         schedulePresentation();
     }
@@ -703,6 +736,21 @@ void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& op
     for (SourceEntry& entry : m_sources)
     {
         entry.backend->setDisplayOptions(options);
+    }
+    if (pacingChanged && m_presentationTimer->isActive())
+    {
+        m_presentationTimer->stop();
+        schedulePresentation();
+    }
+}
+
+void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& options, const QString& sourceId)
+{
+    const bool pacingChanged = m_displayOptions.limitToMonitorRefresh != options.limitToMonitorRefresh;
+    m_displayOptions = options;
+    if (ImageViewBackend* backend = pageBackend(sourceId))
+    {
+        backend->setDisplayOptions(options);
     }
     if (pacingChanged && m_presentationTimer->isActive())
     {
@@ -1283,11 +1331,9 @@ void MultiSourceImageBackend::releaseInactiveImageBackends()
     for (SourceEntry& entry : m_sources)
     {
         if (entry.id != m_activeSourceId) drainPresentationCompletions(entry.deferredCompletions);
-        if (entry.id != m_activeSourceId
-            && entry.latestNativeImage.has_value()
-            && entry.latestNativeImage->isValid())
+        if (entry.id != m_activeSourceId && hasValidPayload(entry))
         {
-            entry.backend->clearData();
+            entry.backend->releaseDisplayBuffers();
         }
     }
 }
@@ -1627,7 +1673,7 @@ void MultiSourceImageBackend::releaseOutgoingTabsPage(const SourceEntry& outgoin
     {
         return;
     }
-    outgoing.backend->clearData();
+    outgoing.backend->releaseDisplayBuffers();
 }
 
 void MultiSourceImageBackend::notePendingPayloadDropped(

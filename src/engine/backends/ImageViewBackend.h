@@ -92,6 +92,13 @@ public:
     void setLineProfileLine(std::uint64_t lineProfileId, const QLine& line);
     void setActiveAnalysisRegion(std::uint64_t regionId);
     void clearData();
+    /**
+     * @brief Releases converted display rasters and tile work while keeping logical state.
+     * @details Color view, range channel/options (including the resolved
+     *          FirstFrame pin), source payload aliases, viewport fit/zoom/center,
+     *          and ROIs survive; only heavy display buffers are dropped.
+     */
+    void releaseDisplayBuffers();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
 

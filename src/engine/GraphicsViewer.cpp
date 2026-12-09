@@ -1924,6 +1924,385 @@ bool GraphicsViewer::namedImagePage(const SourceSlot& slot) const noexcept
     return slot.binding.slot != 0U && slot.root != nullptr && isImageOnlyRoot(*slot.root);
 }
 
+void GraphicsViewer::seedTabState(PageEntry& entry, DataTabAnchorKind anchorKind) const
+{
+    entry.displayMode = anchorKind == DataTabAnchorKind::Image ? GraphicsDisplayMode::Image2D
+        : anchorKind == DataTabAnchorKind::Range ? GraphicsDisplayMode::Range2D
+        : anchorKind == DataTabAnchorKind::PointCloud ? GraphicsDisplayMode::PointCloud3D
+        : GraphicsDisplayMode::Surface3D;
+    entry.tabModePreference.reset();
+    entry.activeChannel = RangeFrameChannel::Range;
+    entry.visualOptions = m_displayOptions;
+    entry.rangeDisplayOptions = rangeDisplayOptions();
+    entry.surfaceAppearance = m_surfaceAppearance;
+    entry.pointCloudAppearance = m_pointCloudAppearance;
+}
+
+void GraphicsViewer::copyTabVisualFields(GraphicsDisplayOptions& target, const GraphicsDisplayOptions& source)
+{
+    target.fitOnUpdate = source.fitOnUpdate;
+    target.imageScalarAutoRange = source.imageScalarAutoRange;
+    target.imageScalarMinimum = source.imageScalarMinimum;
+    target.imageScalarMaximum = source.imageScalarMaximum;
+    target.lengthDisplayUnit = source.lengthDisplayUnit;
+    target.colorOptions = source.colorOptions;
+    target.rainbowRangeMode = source.rainbowRangeMode;
+    target.rainbowRangeFirstFrame = source.rainbowRangeFirstFrame;
+    target.rainbowManualRanges = source.rainbowManualRanges;
+}
+
+GraphicsViewer::PageEntry* GraphicsViewer::findTabEntry(SourceSlot& slot, const QString& tabId) noexcept
+{
+    const auto found = std::find_if(slot.pages.begin(), slot.pages.end(),
+                                    [&tabId](const PageEntry& entry) { return entry.pageId == tabId; });
+    return found == slot.pages.end() ? nullptr : &*found;
+}
+
+const GraphicsViewer::PageEntry* GraphicsViewer::findTabEntry(const SourceSlot& slot, const QString& tabId) noexcept
+{
+    const auto found = std::find_if(slot.pages.begin(), slot.pages.end(),
+                                    [&tabId](const PageEntry& entry) { return entry.pageId == tabId; });
+    return found == slot.pages.end() ? nullptr : &*found;
+}
+
+void GraphicsViewer::syncActiveTabState(bool presentationCustomized)
+{
+    if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size())
+    {
+        return;
+    }
+    SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
+    PageEntry* entry = findTabEntry(slot, m_activeView.activeTabId);
+    if (entry == nullptr)
+    {
+        return;
+    }
+    entry->displayMode = m_displayMode;
+    entry->tabModePreference = m_displayModePreference;
+    entry->activeChannel = m_activeChannel;
+    copyTabVisualFields(entry->visualOptions, m_displayOptions);
+    entry->rangeDisplayOptions = rangeDisplayOptions();
+    entry->surfaceAppearance = m_surfaceAppearance;
+    entry->pointCloudAppearance = m_pointCloudAppearance;
+    if (presentationCustomized)
+    {
+        entry->presentationCustomized = true;
+    }
+}
+
+void GraphicsViewer::saveActiveTabCameraState()
+{
+    if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+        || !isThreeDimensionalMode() || m_vtkBackend == nullptr)
+    {
+        return;
+    }
+    SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
+    PageEntry* entry = findTabEntry(slot, m_activeView.activeTabId);
+    if (entry == nullptr)
+    {
+        return;
+    }
+    if (const auto camera = m_vtkBackend->cameraState())
+    {
+        entry->saved3DCamera = camera;
+    }
+    entry->saved3DInitialView = m_vtkBackend->establishedView();
+    entry->saved3DScreenProjection = m_vtkBackend->screenProjection();
+}
+
+void GraphicsViewer::loadTabState(PageEntry& entry)
+{
+    // Selecting another named image page while its scalar surface is shown is a
+    // source retarget, not a mode switch: the host Surface3D mode and preference
+    // carry over (baseline named-image-surface path).
+    const bool scalarImageRetarget = entry.anchorKind == DataTabAnchorKind::Image
+        && m_displayMode == GraphicsDisplayMode::Surface3D
+        && resolveSurfaceDisplaySource() == SurfaceDisplaySource::ScalarImage;
+    if (!scalarImageRetarget)
+    {
+        m_displayModePreference = entry.tabModePreference;
+        if (m_displayMode != entry.displayMode)
+        {
+            m_tabModePendingPayload = true;
+        }
+        m_displayMode = entry.displayMode;
+    }
+    m_activeChannel = entry.activeChannel;
+    if (entry.presentationCustomized)
+    {
+        copyTabVisualFields(m_displayOptions, entry.visualOptions);
+        m_surfaceAppearance = entry.surfaceAppearance;
+        m_pointCloudAppearance = entry.pointCloudAppearance;
+    }
+    else
+    {
+        // Never edited while active: follow the current host seed defaults.
+        copyTabVisualFields(entry.visualOptions, m_displayOptions);
+        entry.surfaceAppearance = m_surfaceAppearance;
+        entry.pointCloudAppearance = m_pointCloudAppearance;
+        entry.rangeDisplayOptions = rangeDisplayOptions();
+    }
+    m_pendingTabCameraRestore = entry.saved3DCamera;
+
+    QString pageId = entry.pageId;
+    if (entry.anchorKind == DataTabAnchorKind::PointCloud
+        || entry.anchorKind == DataTabAnchorKind::Surface)
+    {
+        pageId.clear();
+        if (!entry.rangeResourceId.empty())
+        {
+            pageId = pageIdOf(m_sourceState.sourceSlots[m_activeView.activeSlot], entry.rangeResourceId);
+        }
+        if (pageId.isEmpty() && !entry.imageResourceId.empty())
+        {
+            pageId = pageIdOf(m_sourceState.sourceSlots[m_activeView.activeSlot], entry.imageResourceId);
+        }
+    }
+    if (!pageId.isEmpty())
+    {
+        m_imageBackend->setDisplayOptions(m_displayOptions, pageId);
+        m_imageBackend->setRangeChannel(entry.activeChannel, pageId);
+    }
+    applyRenderOptions();
+}
+
+void GraphicsViewer::switchActiveTab(SourceSlot& slot, const QString& tabId)
+{
+    Q_UNUSED(slot);
+    syncActiveTabState();
+    saveActiveTabCameraState();
+    m_pendingTabCameraRestore.reset();
+    m_tabModePendingPayload = false;
+    m_activeView.activeTabId = tabId;
+}
+
+std::array<std::string, 4> GraphicsViewer::resolveTabCohort(const SourceSlot& slot, const PageEntry& tab) const
+{
+    std::array<std::string, 4> cohort;
+    if (slot.root == nullptr)
+    {
+        return cohort;
+    }
+    const GraphicsFrame& root = *slot.root;
+    const auto findById = [&tab](const auto& resources)
+        -> const typename std::decay_t<decltype(resources)>::value_type*
+    {
+        const auto it = std::find_if(resources.begin(), resources.end(),
+                                     [&tab](const auto& resource) { return resource.descriptor.id == tab.resourceId; });
+        return it == resources.end() ? nullptr : &*it;
+    };
+    const GraphicsImageResource* image = nullptr;
+    const GraphicsRangeResource* range = nullptr;
+    const GraphicsPointCloudResource* cloud = nullptr;
+    const GraphicsSurfaceResource* surface = nullptr;
+    std::string groupId;
+    const auto inheritGroup = [&groupId](const auto* resource)
+    {
+        if (resource != nullptr && groupId.empty())
+        {
+            groupId = resource->descriptor.groupId;
+        }
+    };
+    switch (tab.anchorKind)
+    {
+    case DataTabAnchorKind::Image:
+        image = findById(root.images());
+        inheritGroup(image);
+        if (image != nullptr && !image->descriptor.registeredResourceId.empty())
+        {
+            const auto target = std::find_if(root.ranges().begin(), root.ranges().end(),
+                [&image](const auto& resource) { return resource.descriptor.id == image->descriptor.registeredResourceId; });
+            if (target != root.ranges().end())
+            {
+                range = &*target;
+                inheritGroup(range);
+            }
+        }
+        break;
+    case DataTabAnchorKind::Range:
+        range = findById(root.ranges());
+        inheritGroup(range);
+        if (range != nullptr)
+        {
+            const auto registered = std::find_if(root.images().begin(), root.images().end(),
+                [&range](const auto& resource) { return resource.descriptor.registeredResourceId == range->descriptor.id; });
+            if (registered != root.images().end())
+            {
+                image = &*registered;
+                inheritGroup(image);
+            }
+        }
+        break;
+    case DataTabAnchorKind::PointCloud:
+        cloud = findById(root.pointClouds());
+        inheritGroup(cloud);
+        break;
+    case DataTabAnchorKind::Surface:
+        surface = findById(root.surfaces());
+        inheritGroup(surface);
+        break;
+    }
+    const auto representative = [&slot, &groupId](DataTabAnchorKind kind) -> const std::string*
+    {
+        if (groupId.empty())
+        {
+            return nullptr;
+        }
+        const auto found = slot.cohortRepresentatives.find({groupId, static_cast<int>(kind)});
+        return found == slot.cohortRepresentatives.end() ? nullptr : &found->second;
+    };
+    const auto chooseGroup = [&groupId](const auto& resources)
+        -> const typename std::decay_t<decltype(resources)>::value_type*
+    {
+        if (groupId.empty())
+        {
+            return nullptr;
+        }
+        const auto it = std::find_if(resources.begin(), resources.end(),
+                                     [&groupId](const auto& resource) { return resource.descriptor.groupId == groupId; });
+        return it == resources.end() ? nullptr : &*it;
+    };
+    if (cloud == nullptr && tab.anchorKind != DataTabAnchorKind::PointCloud)
+    {
+        if (const std::string* rep = representative(DataTabAnchorKind::PointCloud))
+        {
+            cloud = std::find_if(root.pointClouds().begin(), root.pointClouds().end(),
+                                 [&rep](const auto& resource) { return resource.descriptor.id == *rep; })
+                == root.pointClouds().end()
+                ? nullptr
+                : &*std::find_if(root.pointClouds().begin(), root.pointClouds().end(),
+                                  [&rep](const auto& resource) { return resource.descriptor.id == *rep; });
+        }
+    }
+    if (surface == nullptr && tab.anchorKind != DataTabAnchorKind::Surface)
+    {
+        if (const std::string* rep = representative(DataTabAnchorKind::Surface))
+        {
+            const auto it = std::find_if(root.surfaces().begin(), root.surfaces().end(),
+                                         [&rep](const auto& resource) { return resource.descriptor.id == *rep; });
+            surface = it == root.surfaces().end() ? nullptr : &*it;
+        }
+    }
+    if (image == nullptr) image = chooseGroup(root.images());
+    if (range == nullptr) range = chooseGroup(root.ranges());
+    if (cloud == nullptr) cloud = chooseGroup(root.pointClouds());
+    if (surface == nullptr) surface = chooseGroup(root.surfaces());
+    if (image != nullptr) cohort[0] = image->descriptor.id;
+    if (range != nullptr) cohort[1] = range->descriptor.id;
+    if (cloud != nullptr) cohort[2] = cloud->descriptor.id;
+    if (surface != nullptr) cohort[3] = surface->descriptor.id;
+    return cohort;
+}
+
+std::pair<QString, QString> GraphicsViewer::resolveTabForResource(const SourceSlot& slot,
+                                                                  const QString& resourceId) const
+{
+    if (slot.root == nullptr || resourceId.isEmpty())
+    {
+        return {QString(), resourceId};
+    }
+    const std::string id = resourceId.toStdString();
+    for (const PageEntry& tab : slot.pages)
+    {
+        if (tab.resourceId == id)
+        {
+            return {tab.pageId, resourceId};
+        }
+    }
+    int repKind = -1;
+    for (const auto& [key, repId] : slot.cohortRepresentatives)
+    {
+        if (repId == id)
+        {
+            repKind = key.second;
+            break;
+        }
+    }
+    if (repKind < 0)
+    {
+        return {QString(), resourceId};
+    }
+    const auto binds = [this, &slot, &id](const PageEntry& tab)
+    {
+        const std::array<std::string, 4> cohort = resolveTabCohort(slot, tab);
+        return std::find(cohort.begin(), cohort.end(), id) != cohort.end();
+    };
+    if (slot.binding.slot == m_activeView.activeSlot && !m_activeView.activeTabId.isEmpty())
+    {
+        if (const PageEntry* active = findTabEntry(slot, m_activeView.activeTabId))
+        {
+            if (binds(*active))
+            {
+                return {active->pageId, resourceId};
+            }
+        }
+    }
+    for (const DataTabAnchorKind preferred : {DataTabAnchorKind::Range, DataTabAnchorKind::Image})
+    {
+        for (const PageEntry& tab : slot.pages)
+        {
+            if (tab.anchorKind == preferred && binds(tab))
+            {
+                return {tab.pageId, resourceId};
+            }
+        }
+    }
+    for (const PageEntry& tab : slot.pages)
+    {
+        if (binds(tab))
+        {
+            return {tab.pageId, resourceId};
+        }
+    }
+    return {QString(), resourceId};
+}
+
+bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
+{
+    if (tabId.isEmpty())
+    {
+        return false;
+    }
+    for (SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        PageEntry* entry = findTabEntry(slot, tabId);
+        if (entry == nullptr)
+        {
+            continue;
+        }
+        const DataTabAnchorKind kind = entry->anchorKind;
+        const std::string resourceId = entry->resourceId;
+        const bool wasActive = m_activeView.hasActiveSource
+            && m_activeView.activeSlot == slot.binding.slot && m_activeView.activeTabId == tabId;
+        const auto position = std::find_if(slot.pages.begin(), slot.pages.end(),
+                                           [&tabId](const PageEntry& candidate) { return candidate.pageId == tabId; });
+        if (position != slot.pages.end())
+        {
+            slot.pages.erase(position);
+        }
+        withdrawSourcePage(tabId);
+        m_sourceState.removedPages.push_back(tabId);
+        invalidateLiveSource(tabId);
+        slot.closedIndependentRoles.insert({static_cast<int>(kind), resourceId});
+        if (wasActive)
+        {
+            m_activeView.activeTabId.clear();
+            m_pendingTabCameraRestore.reset();
+            if (!slot.pages.empty())
+            {
+                activateSlotResource(slot, QString::fromStdString(slot.pages.front().resourceId));
+            }
+            else
+            {
+                clearActiveViewProjection();
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 std::optional<std::pair<std::uint32_t, QString>> GraphicsViewer::pageKey(const QString& pageId) const
 {
     const auto found = m_sourceState.pageKeys.constFind(pageId);
@@ -1961,6 +2340,8 @@ void GraphicsViewer::withdrawSourcePages(SourceSlot& slot)
         withdrawSourcePage(page.pageId);
     }
     slot.pages.clear();
+    slot.cohortRepresentatives.clear();
+    slot.closedIndependentRoles.clear();
     if (!slot.reservedPageId.isEmpty())
     {
         withdrawSourcePage(slot.reservedPageId);
@@ -1973,71 +2354,289 @@ void GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
     const GraphicsFrame& root = *slot.root;
     const std::size_t producer = producerSlotOf(slot);
     m_sourceState.removedPages.clear();
+    const auto kindOf = [](DataTabAnchorKind kind) { return static_cast<int>(kind); };
 
-    // A warmed revision keeps the same resources in the same order: reuse every page entry and
-    // allocate nothing. The comparison reads only existing strings.
-    bool sameShape = slot.pages.size() == root.images().size() + root.ranges().size();
-    std::size_t index = 0;
-    for (const GraphicsImageResource& resource : root.images())
+    // Warm path: the same resources in the same order with the same groups reuse every
+    // tab entry and allocate nothing. A pending closed-independent role always takes
+    // the cold path so it is consumed or invalidated by this fresh commit.
+    if (slot.closedIndependentRoles.empty())
     {
-        if (!sameShape) break;
-        const PageEntry& page = slot.pages[index++];
-        sameShape = !page.range && page.resourceId == resource.descriptor.id
-            && page.displayName == resource.descriptor.displayName;
-    }
-    for (const GraphicsRangeResource& resource : root.ranges())
-    {
-        if (!sameShape) break;
-        const PageEntry& page = slot.pages[index++];
-        sameShape = page.range && page.resourceId == resource.descriptor.id
-            && page.displayName == resource.descriptor.displayName;
-    }
-    if (sameShape)
-    {
-        return;
-    }
-
-    // Cold path: a page appeared, disappeared or was renamed.
-    reserveContributionBuffers();
-    std::vector<PageEntry> next;
-    next.reserve(root.images().size() + root.ranges().size());
-    std::vector<bool> kept(slot.pages.size(), false);
-    const auto adopt = [&](const std::string& id, const std::string& displayName, const bool range)
-    {
-        PageEntry entry;
-        for (std::size_t old = 0; old < slot.pages.size(); ++old)
-        {
-            if (!kept[old] && slot.pages[old].range == range && slot.pages[old].resourceId == id)
+        bool sameShape = true;
+        std::size_t index = 0;
+        const auto checkTab = [&](DataTabAnchorKind kind, const std::string& id,
+                                  const std::string& displayName, const std::string& groupId) {
+            if (index >= slot.pages.size())
             {
-                kept[old] = true;
-                entry.pageId = slot.pages[old].pageId;
-                break;
+                sameShape = false;
+                return;
+            }
+            const PageEntry& page = slot.pages[index++];
+            sameShape = sameShape && page.anchorKind == kind && page.resourceId == id
+                && page.displayName == displayName && page.groupId == groupId;
+        };
+        for (const GraphicsImageResource& resource : root.images())
+        {
+            if (!sameShape) break;
+            checkTab(DataTabAnchorKind::Image, resource.descriptor.id,
+                     resource.descriptor.displayName, resource.descriptor.groupId);
+        }
+        for (const GraphicsRangeResource& resource : root.ranges())
+        {
+            if (!sameShape) break;
+            checkTab(DataTabAnchorKind::Range, resource.descriptor.id,
+                     resource.descriptor.displayName, resource.descriptor.groupId);
+        }
+        const auto check3D = [&](DataTabAnchorKind kind, const std::string& id,
+                                 const std::string& displayName, const std::string& groupId) {
+            if (index < slot.pages.size() && slot.pages[index].anchorKind == kind
+                && slot.pages[index].resourceId == id)
+            {
+                checkTab(kind, id, displayName, groupId);
+                return;
+            }
+            const auto rep = slot.cohortRepresentatives.find({groupId, kindOf(kind)});
+            sameShape = sameShape && !groupId.empty() && rep != slot.cohortRepresentatives.end()
+                && rep->second == id;
+        };
+        for (const GraphicsPointCloudResource& resource : root.pointClouds())
+        {
+            if (!sameShape) break;
+            check3D(DataTabAnchorKind::PointCloud, resource.descriptor.id,
+                    resource.descriptor.displayName, resource.descriptor.groupId);
+        }
+        for (const GraphicsSurfaceResource& resource : root.surfaces())
+        {
+            if (!sameShape) break;
+            check3D(DataTabAnchorKind::Surface, resource.descriptor.id,
+                    resource.descriptor.displayName, resource.descriptor.groupId);
+        }
+        if (sameShape && index == slot.pages.size())
+        {
+            return;
+        }
+    }
+
+    // Cold path: total, array-order-independent sticky reconciliation (F2a section 4.3).
+    reserveContributionBuffers();
+    std::vector<PageEntry> oldPages = std::move(slot.pages);
+    slot.pages.clear();
+    std::vector<bool> kept(oldPages.size(), false);
+    const auto findOld = [&](DataTabAnchorKind kind, const std::string& id) -> std::size_t
+    {
+        for (std::size_t old = 0; old < oldPages.size(); ++old)
+        {
+            if (!kept[old] && oldPages[old].anchorKind == kind && oldPages[old].resourceId == id)
+            {
+                return old;
             }
         }
-        if (entry.pageId.isEmpty())
+        return oldPages.size();
+    };
+    const auto present = [&root](DataTabAnchorKind kind, const std::string& id) -> const std::string*
+    {
+        const auto matches = [&id](const auto& resource) { return resource.descriptor.id == id; };
+        switch (kind)
+        {
+        case DataTabAnchorKind::Image:
+            for (const auto& resource : root.images()) if (matches(resource)) return &resource.descriptor.groupId;
+            return nullptr;
+        case DataTabAnchorKind::Range:
+            for (const auto& resource : root.ranges()) if (matches(resource)) return &resource.descriptor.groupId;
+            return nullptr;
+        case DataTabAnchorKind::PointCloud:
+            for (const auto& resource : root.pointClouds()) if (matches(resource)) return &resource.descriptor.groupId;
+            return nullptr;
+        case DataTabAnchorKind::Surface:
+            for (const auto& resource : root.surfaces()) if (matches(resource)) return &resource.descriptor.groupId;
+            return nullptr;
+        }
+        return nullptr;
+    };
+
+    std::set<std::string> groupsWith2D;
+    for (const auto& resource : root.images())
+        if (!resource.descriptor.groupId.empty()) groupsWith2D.insert(resource.descriptor.groupId);
+    for (const auto& resource : root.ranges())
+        if (!resource.descriptor.groupId.empty()) groupsWith2D.insert(resource.descriptor.groupId);
+    std::map<std::pair<std::string, int>, std::size_t> kindCountInGroup;
+    for (const auto& resource : root.pointClouds())
+        ++kindCountInGroup[{resource.descriptor.groupId, kindOf(DataTabAnchorKind::PointCloud)}];
+    for (const auto& resource : root.surfaces())
+        ++kindCountInGroup[{resource.descriptor.groupId, kindOf(DataTabAnchorKind::Surface)}];
+
+    // Step 1: surviving live 3D tabs stay; closed-independent roles are consumed by this
+    // fresh accepted commit or invalidated by actual withdrawal / kind change.
+    std::set<std::pair<int, std::string>> liveTabs;
+    std::set<std::pair<int, std::string>> recreatedTabs;
+    for (const auto& role : slot.closedIndependentRoles)
+    {
+        const auto kind = static_cast<DataTabAnchorKind>(role.first);
+        if (present(kind, role.second) != nullptr)
+        {
+            recreatedTabs.insert(role);
+        }
+    }
+    slot.closedIndependentRoles.clear();
+
+    // Step 2: retain or revoke previously bound non-anchor cohort representatives.
+    std::map<std::pair<std::string, int>, std::string> representatives;
+    std::set<std::pair<int, std::string>> representativeResources;
+    std::set<std::string> revokedGroups;
+    for (const auto& [key, repId] : slot.cohortRepresentatives)
+    {
+        const std::string& groupId = key.first;
+        const auto kind = static_cast<DataTabAnchorKind>(key.second);
+        const std::string* group = present(kind, repId);
+        if (group != nullptr && *group == groupId && !groupId.empty()
+            && groupsWith2D.count(groupId) != 0)
+        {
+            representatives[key] = repId;
+            representativeResources.insert({key.second, repId});
+        }
+        else
+        {
+            revokedGroups.insert(groupId);
+        }
+    }
+
+    // Step 3: classify every remaining unclassified 3D resource.
+    enum class Decision { Live, Recreated, FreshTab, Representative };
+    std::map<std::pair<int, std::string>, Decision> decisions;
+    const auto classify = [&](DataTabAnchorKind kind, const std::string& id, const std::string& groupId) {
+        const std::pair<int, std::string> identity{kindOf(kind), id};
+        if (findOld(kind, id) != oldPages.size())
+        {
+            decisions[identity] = Decision::Live;
+            return;
+        }
+        if (recreatedTabs.count(identity) != 0)
+        {
+            decisions[identity] = Decision::Recreated;
+            return;
+        }
+        if (representativeResources.count(identity) != 0)
+        {
+            decisions[identity] = Decision::Representative;
+            return;
+        }
+        const bool soleInGroup = kindCountInGroup[{groupId, kindOf(kind)}] == 1U;
+        if (!groupId.empty() && soleInGroup && groupsWith2D.count(groupId) != 0
+            && representatives.count({groupId, kindOf(kind)}) == 0)
+        {
+            representatives[{groupId, kindOf(kind)}] = id;
+            representativeResources.insert(identity);
+            decisions[identity] = Decision::Representative;
+            return;
+        }
+        decisions[identity] = Decision::FreshTab;
+    };
+    for (const auto& resource : root.pointClouds())
+        classify(DataTabAnchorKind::PointCloud, resource.descriptor.id, resource.descriptor.groupId);
+    for (const auto& resource : root.surfaces())
+        classify(DataTabAnchorKind::Surface, resource.descriptor.id, resource.descriptor.groupId);
+
+    std::vector<PageEntry> next;
+    next.reserve(root.images().size() + root.ranges().size() + root.pointClouds().size() + root.surfaces().size());
+    const auto freshEntry = [&](DataTabAnchorKind kind, const std::string& id,
+                                const std::string& displayName, const std::string& groupId) {
+        PageEntry entry;
+        if (kind == DataTabAnchorKind::Image || kind == DataTabAnchorKind::Range)
         {
             entry.pageId = !slot.reservedPageId.isEmpty() ? std::exchange(slot.reservedPageId, QString{})
                                                           : newPageId(slot);
-            m_imageBackend->setSourceSlotIndex(entry.pageId, producer);
+        }
+        else
+        {
+            entry.pageId = newPageId(slot);
         }
         entry.resourceId = id;
         entry.displayName = displayName;
-        entry.range = range;
+        entry.groupId = groupId;
+        entry.anchorKind = kind;
+        entry.range = kind == DataTabAnchorKind::Range;
+        seedTabState(entry, kind);
+        entry.title = pageTitle(slot, root, id, displayName);
+        m_imageBackend->setSourceSlotIndex(entry.pageId, producer);
+        m_sourceState.pageKeys.insert(entry.pageId, {slot.binding.slot, QString::fromStdString(id)});
+        return entry;
+    };
+    const auto adopt = [&](DataTabAnchorKind kind, const std::string& id,
+                           const std::string& displayName, const std::string& groupId) {
+        PageEntry entry;
+        const std::size_t old = findOld(kind, id);
+        if (old != oldPages.size())
+        {
+            kept[old] = true;
+            entry = std::move(oldPages[old]);
+        }
+        else
+        {
+            entry = freshEntry(kind, id, displayName, groupId);
+        }
+        entry.resourceId = id;
+        entry.displayName = displayName;
+        entry.groupId = groupId;
+        entry.anchorKind = kind;
+        entry.range = kind == DataTabAnchorKind::Range;
         entry.title = pageTitle(slot, root, id, displayName);
         m_sourceState.pageKeys.insert(entry.pageId, {slot.binding.slot, QString::fromStdString(id)});
         next.push_back(std::move(entry));
     };
     for (const GraphicsImageResource& resource : root.images())
-        adopt(resource.descriptor.id, resource.descriptor.displayName, false);
+        adopt(DataTabAnchorKind::Image, resource.descriptor.id,
+              resource.descriptor.displayName, resource.descriptor.groupId);
     for (const GraphicsRangeResource& resource : root.ranges())
-        adopt(resource.descriptor.id, resource.descriptor.displayName, true);
-    for (std::size_t old = 0; old < slot.pages.size(); ++old)
+        adopt(DataTabAnchorKind::Range, resource.descriptor.id,
+              resource.descriptor.displayName, resource.descriptor.groupId);
+    const auto adopt3D = [&](DataTabAnchorKind kind, const std::string& id,
+                             const std::string& displayName, const std::string& groupId) {
+        const Decision decision = decisions[{kindOf(kind), id}];
+        if (decision == Decision::Representative)
+        {
+            return;
+        }
+        if (decision == Decision::Live)
+        {
+            adopt(kind, id, displayName, groupId);
+        }
+        else
+        {
+            next.push_back(freshEntry(kind, id, displayName, groupId));
+        }
+    };
+    for (const GraphicsPointCloudResource& resource : root.pointClouds())
+        adopt3D(DataTabAnchorKind::PointCloud, resource.descriptor.id,
+                resource.descriptor.displayName, resource.descriptor.groupId);
+    for (const GraphicsSurfaceResource& resource : root.surfaces())
+        adopt3D(DataTabAnchorKind::Surface, resource.descriptor.id,
+                resource.descriptor.displayName, resource.descriptor.groupId);
+
+    if (!revokedGroups.empty())
+    {
+        for (PageEntry& entry : next)
+        {
+            if (revokedGroups.count(entry.groupId) != 0)
+            {
+                ++entry.tabGeneration;
+            }
+        }
+    }
+    for (std::size_t old = 0; old < oldPages.size(); ++old)
     {
         if (kept[old]) continue;
-        withdrawSourcePage(slot.pages[old].pageId);
-        m_sourceState.removedPages.push_back(slot.pages[old].pageId);
+        withdrawSourcePage(oldPages[old].pageId);
+        m_sourceState.removedPages.push_back(oldPages[old].pageId);
     }
+    slot.cohortRepresentatives = std::move(representatives);
     slot.pages = std::move(next);
+    for (PageEntry& entry : slot.pages)
+    {
+        const std::array<std::string, 4> cohort = resolveTabCohort(slot, entry);
+        entry.imageResourceId = cohort[0];
+        entry.rangeResourceId = cohort[1];
+        entry.pointCloudResourceId = cohort[2];
+        entry.surfaceResourceId = cohort[3];
+    }
 }
 
 void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
@@ -2058,7 +2657,7 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
     {
         const PageEntry& page = slot.pages[index++];
         m_imageBackend->setRangeFrame(std::shared_ptr<const RangeFrame>(slot.root, &resource.payload),
-                                      m_activeChannel, page.pageId, page.title);
+                                      page.activeChannel, page.pageId, page.title);
     }
 }
 
@@ -2100,7 +2699,31 @@ void GraphicsViewer::clearActiveViewProjection()
 
 void GraphicsViewer::activateSlotResource(SourceSlot& slot, const QString& resourceId)
 {
-    syncActiveViewProjection(slot, resourceId);
+    const auto [tabId, effectiveId] = resolveTabForResource(slot, resourceId);
+    const bool tabChanged = !tabId.isEmpty()
+        && (tabId != m_activeView.activeTabId || !m_activeView.hasActiveSource
+            || m_activeView.activeSlot != slot.binding.slot);
+    if (tabChanged)
+    {
+        switchActiveTab(slot, tabId);
+    }
+    else if (!tabId.isEmpty())
+    {
+        m_activeView.activeTabId = tabId;
+    }
+    else if (m_activeView.activeSlot != slot.binding.slot)
+    {
+        m_activeView.activeTabId.clear();
+        m_pendingTabCameraRestore.reset();
+    }
+    syncActiveViewProjection(slot, effectiveId);
+    if (tabChanged)
+    {
+        if (PageEntry* entry = findTabEntry(slot, tabId))
+        {
+            loadTabState(*entry);
+        }
+    }
 }
 
 bool GraphicsViewer::activateFirstResource(SourceSlot& slot)
@@ -2605,6 +3228,58 @@ void GraphicsViewer::activateFrameResource(const QString& resourceId)
         }
     }
 
+    // F2a: pin the active tab's own anchor kind and prefer retained cohort
+    // representatives for other 3D kinds over the array-order first match.
+    if (m_activeView.activeSlot < m_sourceState.sourceSlots.size())
+    {
+        SourceSlot& activeSlot = m_sourceState.sourceSlots[m_activeView.activeSlot];
+        if (PageEntry* tab = findTabEntry(activeSlot, m_activeView.activeTabId))
+        {
+            const auto findPinned = [&tab](const auto& resources)
+                -> const typename std::decay_t<decltype(resources)>::value_type*
+            {
+                const auto it = std::find_if(resources.begin(), resources.end(),
+                    [&tab](const auto& resource) { return resource.descriptor.id == tab->resourceId; });
+                return it == resources.end() ? nullptr : &*it;
+            };
+            switch (tab->anchorKind)
+            {
+            case DataTabAnchorKind::Image:
+                if (const auto* pinned = findPinned(m_activeView.root->images())) image = pinned;
+                break;
+            case DataTabAnchorKind::Range:
+                if (const auto* pinned = findPinned(m_activeView.root->ranges())) range = pinned;
+                break;
+            case DataTabAnchorKind::PointCloud:
+                if (const auto* pinned = findPinned(m_activeView.root->pointClouds())) cloud = pinned;
+                break;
+            case DataTabAnchorKind::Surface:
+                if (const auto* pinned = findPinned(m_activeView.root->surfaces())) surface = pinned;
+                break;
+            }
+            const auto findRepresentative = [&activeSlot, &groupId](DataTabAnchorKind kind, const auto& resources)
+                -> const typename std::decay_t<decltype(resources)>::value_type*
+            {
+                if (groupId.empty()) return nullptr;
+                const auto rep = activeSlot.cohortRepresentatives.find({groupId, static_cast<int>(kind)});
+                if (rep == activeSlot.cohortRepresentatives.end()) return nullptr;
+                const auto it = std::find_if(resources.begin(), resources.end(),
+                    [&rep](const auto& resource) { return resource.descriptor.id == rep->second; });
+                return it == resources.end() ? nullptr : &*it;
+            };
+            if (tab->anchorKind != DataTabAnchorKind::PointCloud && cloud == nullptr)
+            {
+                if (const auto* pinned = findRepresentative(DataTabAnchorKind::PointCloud, m_activeView.root->pointClouds()))
+                    cloud = pinned;
+            }
+            if (tab->anchorKind != DataTabAnchorKind::Surface && surface == nullptr)
+            {
+                if (const auto* pinned = findRepresentative(DataTabAnchorKind::Surface, m_activeView.root->surfaces()))
+                    surface = pinned;
+            }
+        }
+    }
+
     const auto chooseGroup = [&groupId](const auto& resources)
         -> const typename std::decay_t<decltype(resources)>::value_type*
     {
@@ -2648,6 +3323,17 @@ void GraphicsViewer::activateFrameResource(const QString& resourceId)
         ? m_activeView.surfaceMeshData->xyz.size() / 3U : 0U;
     m_activeView.surfaceMeshTriangleCount = m_activeView.surfaceMeshData != nullptr
         ? m_activeView.surfaceMeshData->triangles.size() / 3U : 0U;
+    if (m_activeView.activeSlot < m_sourceState.sourceSlots.size())
+    {
+        SourceSlot& activeSlot = m_sourceState.sourceSlots[m_activeView.activeSlot];
+        if (PageEntry* tab = findTabEntry(activeSlot, m_activeView.activeTabId))
+        {
+            tab->imageResourceId = m_activeView.activeImageResourceId.toStdString();
+            tab->rangeResourceId = m_activeView.activeRangeResourceId.toStdString();
+            tab->pointCloudResourceId = m_activeView.activePointCloudResourceId.toStdString();
+            tab->surfaceResourceId = m_activeView.activeSurfaceResourceId.toStdString();
+        }
+    }
 }
 
 void GraphicsViewer::beginPresentationShutdown()
@@ -3049,6 +3735,11 @@ bool GraphicsViewer::setDisplayModeInternal(const GraphicsDisplayMode mode,
 
     if (m_displayMode == mode)
     {
+        syncActiveTabState();
+        if (m_tabModePendingPayload)
+        {
+            refreshVisibleBackend();
+        }
         return true;
     }
 
@@ -3083,12 +3774,21 @@ void GraphicsViewer::setActiveChannel(const RangeFrameChannel channel)
     }
 
     m_activeChannel = channel;
+    syncActiveTabState();
     logGraphicsDiagnostic("range_channel_applied", {{"channel", static_cast<int>(channel)}});
     if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
         if (currentFrameView().hasValidRangeFrame())
         {
-            m_imageBackend->setRangeChannel(m_activeChannel);
+            const QString pageId = activeRangePageId();
+            if (!pageId.isEmpty())
+            {
+                m_imageBackend->setRangeChannel(m_activeChannel, pageId);
+            }
+            else
+            {
+                m_imageBackend->setRangeChannel(m_activeChannel);
+            }
         }
         updateModeActions();
         refreshStatusBar();
@@ -3193,6 +3893,7 @@ void GraphicsViewer::resetScenePayload()
         slot.revision = 0;
     }
     m_sourceState.pageKeys.clear();
+    m_pendingTabCameraRestore.reset();
     ++m_viewGeneration;
     clearActiveViewProjection();
     m_vtkBackend->clearData();
@@ -3469,7 +4170,21 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
         ++m_livePresentationRevision;
         m_analysisPanelManager->setLengthDisplayUnit(m_displayOptions.lengthDisplayUnit);
     }
-    if (visualDisplayChanged) m_imageBackend->setDisplayOptions(m_displayOptions);
+    if (visualDisplayChanged)
+    {
+        const QString pageId = !m_activeView.activeRangeResourceId.isEmpty()
+            ? activeRangePageId()
+            : (!m_activeView.activeImageResourceId.isEmpty() ? activeImagePageId() : QString());
+        if (!pageId.isEmpty())
+        {
+            m_imageBackend->setDisplayOptions(m_displayOptions, pageId);
+        }
+        else
+        {
+            m_imageBackend->setDisplayOptions(m_displayOptions);
+        }
+    }
+    syncActiveTabState(true);
     applyRenderOptions();
     if (visualDisplayChanged)
         logGraphicsDiagnostic("display_settings_applied", {{"fitOnUpdate", m_displayOptions.fitOnUpdate},
@@ -3523,7 +4238,17 @@ ColorMappingSettings GraphicsViewer::colorMapping() const
 
 void GraphicsViewer::applyRenderOptions()
 {
-    m_imageBackend->setRangeDisplayOptions(rangeDisplayOptions());
+    const QString pageId = !m_activeView.activeRangeResourceId.isEmpty()
+        ? activeRangePageId()
+        : (!m_activeView.activeImageResourceId.isEmpty() ? activeImagePageId() : QString());
+    if (!pageId.isEmpty())
+    {
+        m_imageBackend->setRangeDisplayOptions(rangeDisplayOptions(), pageId);
+    }
+    else
+    {
+        m_imageBackend->setRangeDisplayOptions(rangeDisplayOptions());
+    }
     m_vtkBackend->setSurfaceRenderOptions(surfaceRenderOptions());
     m_vtkBackend->setPointCloudRenderOptions(pointCloudRenderOptions());
 }
@@ -3563,11 +4288,13 @@ void GraphicsViewer::commitDisplayMode(const GraphicsDisplayMode mode)
 {
     if (m_displayMode != mode)
     {
+        saveActiveTabCameraState();
         ++m_viewGeneration;
         m_vtkBackend->cancelTargetObservations();
         m_imageBackend->cancelTargetObservations();
     }
     m_displayMode = mode;
+    syncActiveTabState();
 }
 
 void GraphicsViewer::reconcileDisplayState(const bool refreshChrome)
@@ -3951,6 +4678,13 @@ void GraphicsViewer::applyVisibleBackendPayload()
         }
         break;
     }
+    if (render && isThreeDimensionalMode() && m_pendingTabCameraRestore.has_value())
+    {
+        const GraphicsCameraState camera = *m_pendingTabCameraRestore;
+        m_pendingTabCameraRestore.reset();
+        (void)m_vtkBackend->setCameraState(camera);
+    }
+    m_tabModePendingPayload = false;
 }
 
 void GraphicsViewer::refreshPresentationChrome()

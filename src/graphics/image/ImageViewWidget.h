@@ -68,6 +68,13 @@ public:
     void setImage(const QImage& image,
                   QSize logicalImageSize = QSize(),
                   std::uint64_t conversionRevision = 0);
+    /**
+     * @brief Drops displayed pixmap/tile backing images without losing logical view state.
+     * @details Fit mode, manual zoom, viewport center, scrollbars, logical scene
+     *          rect, and ROI overlays are preserved, so applying the next image
+     *          of the same logical size restores the exact saved viewport.
+     */
+    void releaseDisplayBuffers();
     /** Completes after the current image viewport has painted once. */
     void whenPresented(std::function<void()> completion);
     /** Observation only: counts view paints; see PresentationPaintCounters. */
