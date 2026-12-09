@@ -285,6 +285,12 @@ private:
     void updateLineProfileControls();
     /** @brief Measures endpoint editors using the active style and their complete coordinate range. */
     [[nodiscard]] QSize lineProfileEditorSize() const;
+    /** @brief Right edge of the first legend row, where the coordinate group starts after a fixed gap. */
+    [[nodiscard]] qreal lineProfileLegendRight(const LayoutMetrics& layout) const;
+    /** @brief Left edge of the first visible tool action in the band/overlay row. */
+    [[nodiscard]] int lineProfileFirstToolLeft(const LayoutMetrics& layout) const;
+    /** @brief Whether the whole natural-width coordinate group fits before the first tool action. */
+    [[nodiscard]] bool lineProfileGroupFits() const;
     void updateLineProfileControlGeometry();
     void emitLineProfileLineEdited();
     void zoomX(double scale);
