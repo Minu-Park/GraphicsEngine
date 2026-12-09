@@ -282,6 +282,8 @@ private:
      * selection fallback, pageStates and sourceLayoutAvailable.
      */
     [[nodiscard]] bool isDisplayable(const SourceEntry& entry) const;
+    /** True when the active page keeps its selection (displayable, or still populated while 2D presentation and controls are hidden). */
+    [[nodiscard]] bool retainsActiveSelection(const SourceEntry& entry) const;
     /** Pages the attached layout shows: eligible pages, or the default page as the explicit fallback. */
     QVector<SourceEntry*> layoutPages();
     /** Repairs a missing or ineligible active page to the first layout page; never emits. */

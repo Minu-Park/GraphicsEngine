@@ -256,7 +256,7 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
         m_updatedSourceIds.insert(entry.id);
         return;
     }
-    const bool shouldActivate = valid && !isDisplayable(*activeEntry());
+    const bool shouldActivate = valid && !retainsActiveSelection(*activeEntry());
     if (shouldActivate)
     {
         activate(entry.id);
@@ -492,10 +492,10 @@ void MultiSourceImageBackend::resolveUpdatedActiveSource()
 {
     QString desiredId = m_preferredActiveSourceId;
     const SourceEntry* desired = source(desiredId);
-    if (desired == nullptr || !isDisplayable(*desired))
+    if (desired == nullptr || !retainsActiveSelection(*desired))
     {
         const SourceEntry* current = source(m_activeSourceId);
-        if (current != nullptr && isDisplayable(*current))
+        if (current != nullptr && retainsActiveSelection(*current))
         {
             desiredId = current->id;
         }
@@ -553,7 +553,7 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
         m_updatedSourceIds.insert(entry.id);
         return;
     }
-    const bool shouldActivate = valid && !isDisplayable(*activeEntry());
+    const bool shouldActivate = valid && !retainsActiveSelection(*activeEntry());
     if (shouldActivate)
     {
         activate(entry.id);
@@ -1496,12 +1496,16 @@ void MultiSourceImageBackend::rebuildLayout()
     arrangeLayoutPages(pages);
 }
 
+bool MultiSourceImageBackend::retainsActiveSelection(const SourceEntry& entry) const
+{
+    return isDisplayable(entry)
+        || (!m_presentationEnabled && !m_sourceControlsAllowed && hasValidPayload(entry));
+}
+
 void MultiSourceImageBackend::repairActiveSelection(const QVector<SourceEntry*>& pages)
 {
     const SourceEntry* current = source(m_activeSourceId);
-    if (current != nullptr
-        && (isDisplayable(*current)
-            || (!m_presentationEnabled && !m_sourceControlsAllowed && hasValidPayload(*current))))
+    if (current != nullptr && retainsActiveSelection(*current))
     {
         return;
     }

@@ -224,8 +224,10 @@ owns the visible range-source filter (`setRangeSourcesVisible(m_displayMode == G
 and source-controls eligibility across all display modes (`Image2D`, `Range2D`, `Surface3D`,
 `PointCloud3D`), applied on mode switches and primary commits. While 2D presentation and
 source controls are both hidden (`PointCloud3D` and non-scalar `Surface3D`),
-`MultiSourceImageBackend::repairActiveSelection` retains a still-populated active page so
-hiding range pages never relocates `activeSource()` to a different source's image page. `syncActiveViewProjection` and
+`MultiSourceImageBackend::retainsActiveSelection` keeps a still-populated active page
+across filter updates, inactive-source forwarding (`setImage`/`setRangeFrame`), and
+`repairActiveSelection`, so hiding range pages never relocates `activeSource()` to a
+different source's image page. `syncActiveViewProjection` and
 `clearActiveViewProjection` own root, slot and cohort selection projection updates, while
 primary commit/reset paths and derived-geometry completion (`applyDerivedRange`,
 `handleDerivedBuildFinished`) update derived point/triangle counts and transient
