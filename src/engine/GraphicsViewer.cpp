@@ -734,7 +734,7 @@ GraphicsViewer::~GraphicsViewer()
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         m_detachedHostRole.store(false, std::memory_order_release);
     }
-    else if (!m_detachedHosts.isEmpty() || !m_detachedTabHosts.isEmpty())
+    else if (!m_detachedHosts.isEmpty() || !m_detachedTabHosts.isEmpty() || !m_detachedTabBindings.isEmpty())
     {
         const QVector<QPointer<GraphicsViewer>> hosts = m_detachedHosts;
         m_detachedHosts.clear();
@@ -1995,7 +1995,7 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
     // The old slots still own their pages: drop payload, pages and selection first.
     // #854 F3: topology re-registration invalidates every binding, so mirrored tabs
     // retire cleanly on their Detached GVs before the authoritative slots are rebuilt.
-    if (!m_detachedHosts.isEmpty() || !m_detachedTabHosts.isEmpty())
+    if (!m_detachedHosts.isEmpty() || !m_detachedTabHosts.isEmpty() || !m_detachedTabBindings.isEmpty())
     {
         const QVector<QPointer<GraphicsViewer>> hosts = m_detachedHosts;
         m_detachedHosts.clear();
@@ -4008,54 +4008,8 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
         return false;
     }
     const bool attachBack = this == owner;
-    if (!attachBack && isDetachedHost() && authoritativeOwner() != owner)
-    {
-        return false;
-    }
-    SourceSlot* const ownerSlot = owner->slotFor(detached.sourceBinding);
-    if (ownerSlot == nullptr || ownerSlot->root == nullptr)
-    {
-        return false;
-    }
-    // Refuse a stale topology: the anchor must still exist with the same kind.
-    const std::string& anchorId = detached.tabEntry.resourceId;
-    const GraphicsFrame& ownerRoot = *ownerSlot->root;
-    bool anchorPresent = false;
-    switch (detached.tabEntry.anchorKind)
-    {
-    case DataTabAnchorKind::Image:
-        anchorPresent = std::any_of(ownerRoot.images().begin(), ownerRoot.images().end(),
-                                    [&anchorId](const GraphicsImageResource& r) { return r.descriptor.id == anchorId; });
-        break;
-    case DataTabAnchorKind::Range:
-        anchorPresent = std::any_of(ownerRoot.ranges().begin(), ownerRoot.ranges().end(),
-                                    [&anchorId](const GraphicsRangeResource& r) { return r.descriptor.id == anchorId; });
-        break;
-    case DataTabAnchorKind::PointCloud:
-        anchorPresent = std::any_of(ownerRoot.pointClouds().begin(), ownerRoot.pointClouds().end(),
-                                    [&anchorId](const GraphicsPointCloudResource& r) { return r.descriptor.id == anchorId; });
-        break;
-    case DataTabAnchorKind::Surface:
-        anchorPresent = std::any_of(ownerRoot.surfaces().begin(), ownerRoot.surfaces().end(),
-                                    [&anchorId](const GraphicsSurfaceResource& r) { return r.descriptor.id == anchorId; });
-        break;
-    }
-    if (!anchorPresent)
-    {
-        return false;
-    }
-    // The in-transit reservation must still be live on the owner: a withdrawal, a
-    // clear or a topology reset during transit removes it and refuses this attach.
-    const auto reservation = owner->m_detachedTabBindings.constFind(detached.tabEntry.pageId);
-    if (reservation == owner->m_detachedTabBindings.cend()
-        || !(reservation->binding == detached.sourceBinding)
-        || reservation->anchorKind != detached.tabEntry.anchorKind
-        || reservation->resourceId != detached.tabEntry.resourceId)
-    {
-        return false;
-    }
-    // Exactly one logical tab may own the anchor: neither the owner nor this host's
-    // mirrored slot may already carry a tab for the same (kind, resource) anchor.
+    const QPointer<GraphicsViewer> self(this);
+    const QPointer<GraphicsViewer> ownerGuard(owner);
     const auto ownsAnchor = [&detached](const SourceSlot* candidate) {
         if (candidate == nullptr)
         {
@@ -4067,28 +4021,94 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
                                    && entry.resourceId == detached.tabEntry.resourceId;
                            });
     };
-    if (ownsAnchor(ownerSlot) || (!attachBack && ownsAnchor(slotFor(detached.sourceBinding))))
+    const auto validateOwnerAttachState = [&]() -> SourceSlot* {
+        if (!self || !ownerGuard)
+        {
+            return nullptr;
+        }
+        GraphicsViewer* const currentOwner = ownerGuard.data();
+        if (tabEntryFor(detached.tabEntry.pageId) != nullptr)
+        {
+            return nullptr;
+        }
+        if (!attachBack && isDetachedHost() && authoritativeOwner() != currentOwner)
+        {
+            return nullptr;
+        }
+        SourceSlot* const currentOwnerSlot = currentOwner->slotFor(detached.sourceBinding);
+        if (currentOwnerSlot == nullptr || currentOwnerSlot->root == nullptr)
+        {
+            return nullptr;
+        }
+        // Refuse a stale topology: the anchor must still exist with the same kind.
+        const std::string& anchorId = detached.tabEntry.resourceId;
+        const GraphicsFrame& ownerRoot = *currentOwnerSlot->root;
+        bool anchorPresent = false;
+        switch (detached.tabEntry.anchorKind)
+        {
+        case DataTabAnchorKind::Image:
+            anchorPresent = std::any_of(ownerRoot.images().begin(), ownerRoot.images().end(),
+                                        [&anchorId](const GraphicsImageResource& r) { return r.descriptor.id == anchorId; });
+            break;
+        case DataTabAnchorKind::Range:
+            anchorPresent = std::any_of(ownerRoot.ranges().begin(), ownerRoot.ranges().end(),
+                                        [&anchorId](const GraphicsRangeResource& r) { return r.descriptor.id == anchorId; });
+            break;
+        case DataTabAnchorKind::PointCloud:
+            anchorPresent = std::any_of(ownerRoot.pointClouds().begin(), ownerRoot.pointClouds().end(),
+                                        [&anchorId](const GraphicsPointCloudResource& r) { return r.descriptor.id == anchorId; });
+            break;
+        case DataTabAnchorKind::Surface:
+            anchorPresent = std::any_of(ownerRoot.surfaces().begin(), ownerRoot.surfaces().end(),
+                                        [&anchorId](const GraphicsSurfaceResource& r) { return r.descriptor.id == anchorId; });
+            break;
+        }
+        if (!anchorPresent)
+        {
+            return nullptr;
+        }
+        // The in-transit reservation must still be live on the owner: a withdrawal, a
+        // clear or a topology reset during transit removes it and refuses this attach.
+        const auto reservation = currentOwner->m_detachedTabBindings.constFind(detached.tabEntry.pageId);
+        if (reservation == currentOwner->m_detachedTabBindings.cend()
+            || !(reservation->binding == detached.sourceBinding)
+            || reservation->anchorKind != detached.tabEntry.anchorKind
+            || reservation->resourceId != detached.tabEntry.resourceId)
+        {
+            return nullptr;
+        }
+        // Exactly one logical tab may own the anchor: neither the owner nor this host's
+        // mirrored slot may already carry a tab for the same (kind, resource) anchor.
+        if (ownsAnchor(currentOwnerSlot) || (!attachBack && ownsAnchor(slotFor(detached.sourceBinding))))
+        {
+            return nullptr;
+        }
+        return currentOwnerSlot;
+    };
+
+    SourceSlot* ownerSlot = validateOwnerAttachState();
+    if (ownerSlot == nullptr)
     {
         return false;
     }
-    const QPointer<GraphicsViewer> self(this);
+
     const GraphicsSourceBinding binding = detached.sourceBinding;
     const QString tabId = detached.tabEntry.pageId;
     const QString resourceId = QString::fromStdString(detached.tabEntry.resourceId);
-    std::shared_ptr<const GraphicsFrame> root = ownerSlot->root;
-    const std::uint64_t revision = ownerSlot->revision;
-    const bool revisionAdvanced = revision != detached.sourceRevision;
 
     SourceSlot* slot = nullptr;
+    std::shared_ptr<const GraphicsFrame> root;
+    std::uint64_t revision = 0;
     if (attachBack)
     {
+        root = ownerSlot->root;
+        revision = ownerSlot->revision;
         slot = ownerSlot;
         m_detachedTabHosts.remove(tabId);
         m_detachedTabBindings.remove(tabId);
     }
     else
     {
-        m_authoritativeOwner = owner;
         {
             std::vector<SchedulerItem> cancelled;
             {
@@ -4097,18 +4117,35 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
                 m_presentationScheduler->cancelAll("detached-host", cancelled);
                 ++m_presentationGeneration;
             }
-            dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "detached-host");
-            if (!self)
+            if (!cancelled.empty())
             {
-                return false;
+                dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "detached-host");
+                // Revalidate the owner, its slot, the live reservation and latest revision
+                // after application-owned cancellation handlers run: a handler may have
+                // cleared, replaced topology, withdrawn the anchor or committed a new frame.
+                ownerSlot = validateOwnerAttachState();
+                if (ownerSlot == nullptr)
+                {
+                    if (self && !isDetachedHost())
+                    {
+                        std::lock_guard<std::mutex> lock(m_ingressMutex);
+                        m_detachedHostRole.store(false, std::memory_order_release);
+                    }
+                    return false;
+                }
             }
         }
-        owner->registerDetachedHost(this);
+        GraphicsViewer* const currentOwner = ownerGuard.data();
+        root = ownerSlot->root;
+        revision = ownerSlot->revision;
+        m_authoritativeOwner = currentOwner;
+        currentOwner->registerDetachedHost(this);
         slot = ensureMirroredSlot(binding, ownerSlot->descriptor, root, revision);
-        owner->m_detachedTabHosts.insert(tabId, this);
-        owner->m_detachedTabBindings.insert(
+        currentOwner->m_detachedTabHosts.insert(tabId, this);
+        currentOwner->m_detachedTabBindings.insert(
             tabId, DetachedTabRecord{binding, detached.tabEntry.anchorKind, detached.tabEntry.resourceId});
     }
+    const bool revisionAdvanced = revision != detached.sourceRevision;
     if (slot == nullptr)
     {
         return false;
@@ -4190,10 +4227,10 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     syncAttachedTabStrip();
     // Reproject open analysis results (shared immutable handles, zero copy) and
     // rebind captured Live controls onto this host's panel bindings.
-    if (!detached.openAnalysisResultIds.isEmpty())
+    if (!detached.openAnalysisResultIds.isEmpty() && ownerGuard != nullptr)
     {
         QVector<AnalysisResultPtr> records;
-        const QVector<AnalysisResultPtr> stored = owner->analysisStore().results();
+        const QVector<AnalysisResultPtr> stored = ownerGuard->analysisStore().results();
         for (const QUuid& resultId : std::as_const(detached.openAnalysisResultIds))
         {
             for (const AnalysisResultPtr& candidate : stored)

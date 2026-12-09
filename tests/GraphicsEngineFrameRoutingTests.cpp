@@ -13026,4 +13026,143 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
     const auto saveSource = detached.m_imageBackend->saveImageSource();
     QVERIFY(saveSource.rangeFrame != nullptr);
     QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 55.0F);
+
+    // Revalidation after cancellation callbacks during attachDataTab:
+    // (a) A cancellation handler that calls engine.clearData() invalidates the
+    // in-transit reservation, so attach must fail without re-inserting it or
+    // leaving the standalone destination stuck in detached role.
+    {
+        GraphicsViewer origin(GraphicsFrameContext::local());
+        f2aShownViewer(origin);
+        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        GraphicsViewer dest(GraphicsFrameContext::local());
+        f2aShownViewer(dest);
+        QVERIFY(QTest::qWaitForWindowExposed(&dest));
+
+        QVERIFY(origin.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabId = f3TabIdOf(origin, "range.a");
+        QVERIFY(!tabId.isEmpty());
+        auto inTransit = origin.takeDataTab(tabId);
+        QVERIFY(inTransit.has_value());
+
+        int cancelledCount = 0;
+        GraphicsSubmitResult queuedResult;
+        GraphicsSubmitOptions pendingOptions;
+        pendingOptions.onOutcome = [&](const GraphicsFrameEvent& event) {
+            if (event.outcome == GraphicsFrameOutcome::Cancelled)
+            {
+                ++cancelledCount;
+                origin.clearData();
+            }
+        };
+        GraphicsFrame pendingFrame = f3RangeImageFrame(11.0F, 11);
+        std::thread enqueuer([&dest, &queuedResult, frame = std::move(pendingFrame),
+                              options = std::move(pendingOptions)]() mutable {
+            queuedResult = dest.setFrame(std::move(frame), std::move(options));
+        });
+        enqueuer.join();
+        QVERIFY(queuedResult.admitted());
+
+        QVERIFY(!dest.attachDataTab(std::move(*inTransit)));
+        QCOMPARE(cancelledCount, 1);
+        QVERIFY(!dest.isDetachedHost());
+        QCOMPARE(dest.attachedTabCount(), 0);
+        QVERIFY(!origin.m_detachedTabBindings.contains(tabId));
+        QVERIFY(!origin.m_detachedTabHosts.contains(tabId));
+        inTransit.reset();
+        // Destination rolled back detached role and remains a usable standalone viewer.
+        QVERIFY(dest.setFrame(f3RangeImageFrame(12.0F, 12)).admitted());
+    }
+
+    // (b) A cancellation handler that replaces the owner's source topology
+    // invalidates the previous ownerSlot pointer; attach must refuse safely.
+    {
+        GraphicsViewer origin(GraphicsFrameContext::local());
+        f2aShownViewer(origin);
+        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        GraphicsViewer dest(GraphicsFrameContext::local());
+        f2aShownViewer(dest);
+        QVERIFY(QTest::qWaitForWindowExposed(&dest));
+
+        QVERIFY(origin.setSources({{0U, "cam.a", "Camera A"}}));
+        QVERIFY(setFrameForSource(origin, "cam.a", "Camera A", f3RangeImageFrame(20.0F, 20)));
+        const QString tabId = f3TabIdOf(origin, "range.a");
+        QVERIFY(!tabId.isEmpty());
+        auto inTransit = origin.takeDataTab(tabId);
+        QVERIFY(inTransit.has_value());
+
+        int cancelledCount = 0;
+        GraphicsSubmitResult queuedResult;
+        GraphicsSubmitOptions pendingOptions;
+        pendingOptions.onOutcome = [&](const GraphicsFrameEvent& event) {
+            if (event.outcome == GraphicsFrameOutcome::Cancelled)
+            {
+                ++cancelledCount;
+                QVERIFY(origin.setSources({{0U, "cam.other", "Camera Other"}}));
+            }
+        };
+        GraphicsFrame pendingFrame = f3RangeImageFrame(21.0F, 21);
+        std::thread enqueuer([&dest, &queuedResult, frame = std::move(pendingFrame),
+                              options = std::move(pendingOptions)]() mutable {
+            queuedResult = dest.setFrame(std::move(frame), std::move(options));
+        });
+        enqueuer.join();
+        QVERIFY(queuedResult.admitted());
+
+        QVERIFY(!dest.attachDataTab(std::move(*inTransit)));
+        QCOMPARE(cancelledCount, 1);
+        QVERIFY(!dest.isDetachedHost());
+        QCOMPARE(dest.attachedTabCount(), 0);
+        QVERIFY(origin.m_detachedTabBindings.isEmpty());
+        QVERIFY(origin.m_detachedTabHosts.isEmpty());
+        inTransit.reset();
+    }
+
+    // (c) A cancellation handler that advances the owner to a newer valid
+    // revision keeps the reservation live; attach re-reads and displays it.
+    {
+        GraphicsViewer origin(GraphicsFrameContext::local());
+        f2aShownViewer(origin);
+        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        GraphicsViewer dest(GraphicsFrameContext::local());
+        f2aShownViewer(dest);
+        QVERIFY(QTest::qWaitForWindowExposed(&dest));
+
+        QVERIFY(origin.setFrame(f3RangeImageFrame(30.0F, 30)).admitted());
+        const QString tabId = f3TabIdOf(origin, "range.a");
+        QVERIFY(!tabId.isEmpty());
+        auto inTransit = origin.takeDataTab(tabId);
+        QVERIFY(inTransit.has_value());
+
+        int cancelledCount = 0;
+        GraphicsSubmitResult queuedResult;
+        GraphicsSubmitOptions pendingOptions;
+        pendingOptions.onOutcome = [&](const GraphicsFrameEvent& event) {
+            if (event.outcome == GraphicsFrameOutcome::Cancelled)
+            {
+                ++cancelledCount;
+                QVERIFY(origin.setFrame(f3RangeImageFrame(88.0F, 88)).admitted());
+            }
+        };
+        GraphicsFrame pendingFrame = f3RangeImageFrame(31.0F, 31);
+        std::thread enqueuer([&dest, &queuedResult, frame = std::move(pendingFrame),
+                              options = std::move(pendingOptions)]() mutable {
+            queuedResult = dest.setFrame(std::move(frame), std::move(options));
+        });
+        enqueuer.join();
+        QVERIFY(queuedResult.admitted());
+
+        QVERIFY(dest.attachDataTab(std::move(*inTransit)));
+        QCOMPARE(cancelledCount, 1);
+        QVERIFY(dest.isDetachedHost());
+        QCOMPARE(origin.attachedTabCount(), 1);
+        QCOMPARE(dest.attachedTabCount(), 1);
+        QCOMPARE(dest.m_sourceState.sourceSlots.front().revision,
+                 origin.m_sourceState.sourceSlots.front().revision);
+        QVERIFY(dest.m_sourceState.sourceSlots.front().root.get()
+                == origin.m_sourceState.sourceSlots.front().root.get());
+        const auto refreshed = dest.m_imageBackend->saveImageSource();
+        QVERIFY(refreshed.rangeFrame != nullptr);
+        QCOMPARE(refreshed.rangeFrame->zValues.data()[0], 88.0F);
+    }
 }
