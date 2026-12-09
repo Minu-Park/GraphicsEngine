@@ -10,6 +10,8 @@
 #include <QToolButton>
 #include <QFrame>
 #include <QDir>
+#include <QImage>
+#include <QPainter>
 #include <QtTest/QtTest>
 
 #include <limits>
@@ -58,6 +60,11 @@ private slots:
         AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.region.line = QLine(123456, 234567, 345678, 456789);
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray");
+        series.x = {0, 1};
+        series.y = {1, 2};
+        data.series.append(series);
         widget.setAnalysisDataset(data);
         widget.setLiveControlVisible(true);
         widget.show();
@@ -150,6 +157,22 @@ private slots:
         const auto mappedRect = [&widget](const QWidget* child) {
             return QRect(child->mapTo(&widget, QPoint(0, 0)), child->size());
         };
+        // The separator sits one standard gap (9px) right of the legend text,
+        // and P1 starts one more standard gap after it.
+        const int separatorX = static_cast<int>(std::ceil(widget.lineProfileLegendRight(layout) + 9.0));
+        const QRect p1 = mappedRect(labels.first());
+        QCOMPARE(p1.left(), separatorX + 9);
+        QVERIFY(separatorX > widget.lineProfileLegendRight(layout));
+        QImage image(widget.size(), QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        {
+            QPainter painter(&image);
+            widget.render(&painter);
+        }
+        const int centerY = p1.center().y();
+        QVERIFY(image.rect().contains(separatorX, centerY));
+        QVERIFY2(image.pixelColor(separatorX, centerY) != image.pixelColor(separatorX - 4, centerY),
+                 "band separator is not painted between legend and P1");
         for (auto* control : controls) {
             const QRect mapped = mappedRect(control);
             QVERIFY(mapped.bottom() <= layout.plotRect.top());
