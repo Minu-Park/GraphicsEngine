@@ -587,17 +587,24 @@ private:
                          const QHash<QString, QString>& titles, std::vector<SchedulerItem>& cancelled);
     /** Releases the Live pacing wait once the exact committed resource is painted or rendered. */
     void observeCommitted(GraphicsSourceRevision revision, GraphicsResourceKey key, std::function<void()> done);
-    /** Installs one source's image/range pages; pages of absent resources are withdrawn into `m_sourceState.removedPages`. */
-    void installSourcePages(SourceSlot& slot);
     /** Reconciles one source's page identities with its committed root: warm reuse or cold adopt/withdraw. */
     void reconcileSourcePages(SourceSlot& slot);
     /** Forwards every committed resource payload to its existing page, in image-then-range order. */
     void forwardSourcePagePayloads(const SourceSlot& slot);
     /**
-     * Authoritative Source Owner commit step: stores the immutable root, advances the source
-     * revision, reconciles and stamps the source pages, updates measurement/live epochs and
-     * forwards every payload to the source's pages. It never touches the Presentation Host
-     * active-view projection; selection is synced separately by the caller.
+     * Shared Authoritative Source Owner commit step used by both live source commits and
+     * document commits: stores the immutable shared root, advances `slot.revision`, notifies
+     * the scheduler, reconciles source pages, stamps `PageEntry::committedRevision` before
+     * forwarding, forwards every image/range payload, and advances measurement generations.
+     * It does not directly read or write `m_activeView`; preserving baseline F1 first-page
+     * behavior, `MultiSourceImageBackend` may synchronously emit `activeSourceChanged` during
+     * forwarding when no active source is selected yet, reentering `syncActiveViewProjection()`.
+     */
+    void commitAuthoritativeSlotRoot(SourceSlot& slot, std::shared_ptr<const GraphicsFrame> root);
+    /**
+     * Live-frame Authoritative Source Owner commit wrapper: commits `frame` via
+     * `commitAuthoritativeSlotRoot()`, clears a matching `fileOrigin`, records `committed`,
+     * and invalidates removed pages' live bindings.
      */
     void commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
                                         std::optional<GraphicsSourceRevision>& committed);
@@ -1017,8 +1024,10 @@ private:
      * Presentation Host active-view projection: a zero-copy mirror of the active source's
      * committed root and its selected cohort. `root` always aliases the active slot's root
      * (or a shared empty frame) and is never null, so mirrors alias resources instead of
-     * copying payloads. Only selection-sync helpers mutate this projection; an inactive
-     * source commit leaves it untouched.
+     * copying payloads. `syncActiveViewProjection()` and `clearActiveViewProjection()` own
+     * root, slot and cohort selection projection; derived-geometry completion and primary
+     * commit/reset paths update derived counts and transient live-mesh/pixel-text mirrors.
+     * Once an active source is selected, an inactive source commit leaves it untouched.
      */
     struct ActiveViewProjection
     {

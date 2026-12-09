@@ -1968,12 +1968,6 @@ void GraphicsViewer::withdrawSourcePages(SourceSlot& slot)
     }
 }
 
-void GraphicsViewer::installSourcePages(SourceSlot& slot)
-{
-    reconcileSourcePages(slot);
-    forwardSourcePagePayloads(slot);
-}
-
 void GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
 {
     const GraphicsFrame& root = *slot.root;
@@ -2050,8 +2044,9 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
 {
     // Authoritative forwarding is independent of the Presentation Host display mode: every
     // image and range resource reaches every page of this source by zero-copy aliasing. The
-    // visible range-source filter stays owned by applyVisibleBackendPayload(), which runs on
-    // mode switches and after primary commits and filters newly created pages the same way.
+    // visible range-source filter stays owned by applyVisibleBackendPayload(), which sets
+    // `setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D)` for every
+    // display mode on mode switches and primary commits.
     const GraphicsFrame& root = *slot.root;
     std::size_t index = 0;
     for (const GraphicsImageResource& resource : root.images())
@@ -2067,20 +2062,25 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
     }
 }
 
-void GraphicsViewer::commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
-                                                    std::optional<GraphicsSourceRevision>& committed)
+void GraphicsViewer::commitAuthoritativeSlotRoot(SourceSlot& slot,
+                                                 std::shared_ptr<const GraphicsFrame> root)
 {
-    slot.root = std::make_shared<const GraphicsFrame>(std::move(frame));
+    slot.root = std::move(root);
     slot.revision = ++m_sourceState.commitSerial;
-    committed = GraphicsSourceRevision{slot.binding, slot.revision};
     m_presentationScheduler->noteCommitted(slot.binding, slot.revision);
-    if (m_sourceState.fileOrigin.has_value() && m_sourceState.fileOrigin->source == slot.binding)
-        m_sourceState.fileOrigin.reset();
-
     reconcileSourcePages(slot);
     for (PageEntry& page : slot.pages) page.committedRevision = slot.revision;
     forwardSourcePagePayloads(slot);
     for (const PageEntry& page : std::as_const(slot.pages)) (void)advanceMeasurementGeneration(page.pageId);
+}
+
+void GraphicsViewer::commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
+                                                    std::optional<GraphicsSourceRevision>& committed)
+{
+    commitAuthoritativeSlotRoot(slot, std::make_shared<const GraphicsFrame>(std::move(frame)));
+    committed = GraphicsSourceRevision{slot.binding, slot.revision};
+    if (m_sourceState.fileOrigin.has_value() && m_sourceState.fileOrigin->source == slot.binding)
+        m_sourceState.fileOrigin.reset();
     for (const QString& page : std::as_const(m_sourceState.removedPages)) invalidateLiveSource(page);
 }
 
@@ -2494,12 +2494,7 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         SourceSlot* slot = slotFor(root.source);
         if (slot == nullptr) continue;
         // The item keeps its own handles: the scheduler attributes retained bytes per root from them.
-        slot->root = std::make_shared<const GraphicsFrame>(root.frame);
-        slot->revision = ++m_sourceState.commitSerial;
-        m_presentationScheduler->noteCommitted(slot->binding, slot->revision);
-        installSourcePages(*slot);
-        for (PageEntry& page : slot->pages) page.committedRevision = slot->revision;
-        for (const PageEntry& page : std::as_const(slot->pages)) (void)advanceMeasurementGeneration(page.pageId);
+        commitAuthoritativeSlotRoot(*slot, std::make_shared<const GraphicsFrame>(root.frame));
     }
     if (!item.request.document.empty())
         if (const SourceSlot* anchor = slotFor(item.request.document.front().source); anchor != nullptr)
@@ -3861,10 +3856,11 @@ void GraphicsViewer::applyVisibleBackendPayload()
         || (m_derivedBuildRunning && m_runningDerivedKind != kind))
         cancelDerivedBuild();
 
+    m_imageBackend->setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D);
+
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
-        m_imageBackend->setRangeSourcesVisible(false);
         m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (currentFrameView().hasValidImage() && !m_activeView.activeImageResourceId.isEmpty())
@@ -3878,7 +3874,6 @@ void GraphicsViewer::applyVisibleBackendPayload()
         break;
 
     case GraphicsDisplayMode::Range2D:
-        m_imageBackend->setRangeSourcesVisible(true);
         m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (currentFrameView().hasValidRangeFrame() && !m_activeView.activeRangeResourceId.isEmpty())
@@ -3897,7 +3892,6 @@ void GraphicsViewer::applyVisibleBackendPayload()
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
         if (surfaceSource == SurfaceDisplaySource::ScalarImage)
         {
-            m_imageBackend->setRangeSourcesVisible(false);
             m_imageBackend->setActiveSource(activeImagePageId());
         }
         if (surfaceSource == SurfaceDisplaySource::None)

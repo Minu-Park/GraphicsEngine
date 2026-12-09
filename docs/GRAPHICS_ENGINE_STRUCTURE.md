@@ -208,17 +208,25 @@ Inside `GraphicsViewer`, `AuthoritativeSourceState` owns the committed source to
 roots, revisions, page identities (`PageEntry::committedRevision` records the exact
 revision forwarded to each page) and live/measurement epochs, while
 `ActiveViewProjection` is a zero-copy mirror of the active slot's root and selected
-cohort. `commitAuthoritativeSourceFrame` is the single authoritative commit step: it
-stores the immutable root, advances the source revision, reconciles and stamps the
-source's pages, updates measurement/live epochs and forwards payloads.
-`forwardSourcePagePayloads` is independent of the Presentation Host display mode: it
-aliases every image and range resource of the committing source to that source's pages,
-active and inactive alike, and never mutates the active-view projection.
-`applyVisibleBackendPayload` owns the visible range-source filter for the Presentation
-Host (image pages in `Image2D`, range pages in `Range2D`, image pages for a scalar-image
-surface), applied on mode switches and primary commits, so newly created pages follow
-the same visible rule without coupling source forwarding to host mode. Only
-`syncActiveViewProjection` and `clearActiveViewProjection` mutate the projection.
+cohort. `commitAuthoritativeSlotRoot` is the shared authoritative commit step used by
+both `commitAuthoritativeSourceFrame` (live source commits) and `commitDocument`
+(document commits): it stores the immutable shared root, advances the source revision,
+notifies the scheduler, reconciles source pages, stamps `PageEntry::committedRevision`
+before forwarding, forwards payloads via `forwardSourcePagePayloads`, and advances
+measurement generations. `forwardSourcePagePayloads` is independent of the Presentation
+Host display mode and aliases every image and range resource of the committing source to
+that source's pages, active and inactive alike. Neither `commitAuthoritativeSlotRoot` nor
+`forwardSourcePagePayloads` directly reads or writes `ActiveViewProjection`; preserving
+baseline first-page activation ordering, `MultiSourceImageBackend` may synchronously emit
+`activeSourceChanged` when the first displayable page arrives with no active source
+selected, reentering `syncActiveViewProjection` on the GUI thread. `applyVisibleBackendPayload`
+owns the visible range-source filter (`setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D)`)
+across all display modes (`Image2D`, `Range2D`, `Surface3D`, `PointCloud3D`), applied on
+mode switches and primary commits. `syncActiveViewProjection` and
+`clearActiveViewProjection` own root, slot and cohort selection projection updates, while
+primary commit/reset paths and derived-geometry completion (`applyDerivedRange`,
+`handleDerivedBuildFinished`) update derived point/triangle counts and transient
+live-mesh/pixel-text mirrors in `ActiveViewProjection`.
 
 There is one running batch. While it computes, paints or waits for UI slack,
 LatestOnly retains its existing latest slot per source and preserves source arrival

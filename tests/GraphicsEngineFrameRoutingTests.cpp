@@ -8386,6 +8386,24 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
         QVERIFY(QString::fromStdString(page.id) != imagePageB);
     }
     QVERIFY(sawRangePageB);
+
+    // Switching from Range2D to PointCloud3D updates the hidden 2D backend's range filter
+    // to non-range via applyVisibleBackendPayload(), and an inactive source commit in 3D
+    // does not steal selection or alter that filter.
+    engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    const auto pagesIn3D = engine.m_imageBackend->pageStates();
+    QVERIFY(!pagesIn3D.empty());
+    for (const Graphics2DPageState& page : pagesIn3D) QVERIFY(!page.range);
+
+    const std::uint64_t revABefore3D = slotA.revision;
+    QVERIFY(setFrameForSource(engine, "source-a", "Source A",
+                              f1MultiResourceFrame("image.a", QColor(Qt::cyan), "range.a", 300.0F)));
+    QVERIFY(slotA.revision > revABefore3D);
+    for (const auto& page : slotA.pages) QCOMPARE(page.committedRevision, slotA.revision);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.m_activeView.activeSlot, bindingB->slot);
+    for (const Graphics2DPageState& page : engine.m_imageBackend->pageStates()) QVERIFY(!page.range);
 }
 
 void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutWidgetAllocation()
