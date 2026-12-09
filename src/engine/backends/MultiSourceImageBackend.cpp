@@ -412,10 +412,10 @@ void MultiSourceImageBackend::setAttachedTabs(const QVector<AttachedTab>& tabs, 
             }
         }
     }
-    m_attachedTabs = tabs;
-    m_activeAttachedTabId = activeTabId;
     if (changed)
     {
+        m_attachedTabs = tabs;
+        m_activeAttachedTabId = activeTabId;
         syncAttachedTabStripSelectors();
     }
     syncSourceControlsVisibility();
@@ -449,7 +449,10 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
 void MultiSourceImageBackend::setGridCells(const QStringList& cellPageIds)
 {
     const bool changed = m_gridCellPageIds != cellPageIds;
-    m_gridCellPageIds = cellPageIds;
+    if (changed)
+    {
+        m_gridCellPageIds = cellPageIds;
+    }
     m_gridEligibleCount = static_cast<int>(cellPageIds.size());
     if (changed && m_sourceLayout == GraphicsSourceLayout::Grid)
     {
@@ -500,6 +503,13 @@ void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
 
 void MultiSourceImageBackend::setGridOnlyPage(const QString& pageId, const QString& title)
 {
+    // Per-frame forwarding reaches this for every 3D-anchored tab; once the
+    // page exists with the same title there is nothing left to register.
+    if (SourceEntry* existing = source(pageId);
+        existing != nullptr && existing->gridOnly && existing->title == title.trimmed())
+    {
+        return;
+    }
     SourceEntry& entry = ensureSource(pageId, title);
     entry.gridOnly = true;
 }

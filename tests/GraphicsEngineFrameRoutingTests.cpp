@@ -9360,7 +9360,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     const auto claimIs = [](GraphicsViewer& viewer, const QString& tabId, bool isRange,
                             const std::string& resourceId) {
         const auto claim = viewer.claimForTab(tabId);
-        return claim.has_value() && claim->target.isRange == isRange
+        return claim != nullptr && claim->target.isRange == isRange
             && claim->target.resourceId == resourceId;
     };
 
@@ -9402,8 +9402,8 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     QVERIFY(claimIs(engine, tabB, false, "image.b"));
     QVERIFY(claimIs(engine, tabD, false, "image.d"));
     QVERIFY(claimIs(engine, tabA, true, "range.a"));
-    QVERIFY(!engine.claimForTab(tabC1).has_value());
-    QVERIFY(!engine.claimForTab(tabC2).has_value());
+    QVERIFY(engine.claimForTab(tabC1) == nullptr);
+    QVERIFY(engine.claimForTab(tabC2) == nullptr);
     QVERIFY(engine.viewState().sourceLayoutAvailable);
 
     // Save C1's 3D presentation, then enter Grid from B's compatible selection.
@@ -9433,7 +9433,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     QCOMPARE(engine.m_gridEligibleCount, 2);
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
     QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "image.d"));
-    QVERIFY(!engine.claimForTab(tabC1).has_value());
+    QVERIFY(engine.claimForTab(tabC1) == nullptr);
 
     // Withdraw D: eligible 2 -> 1 falls back to Tabs (preference preserved).
     F2bFrameSpec withoutBD = withoutB;
@@ -9564,11 +9564,11 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     QVERIFY(engine.retireClosedIndependentTab(tabA));
     QCOMPARE(engine.m_gridEligibleCount, 2);
     const auto claimC1 = engine.claimForTab(tabC1);
-    QVERIFY(claimC1.has_value() && claimC1->target.isRange
+    QVERIFY(claimC1 != nullptr && claimC1->target.isRange
             && claimC1->target.resourceId == "range.a");
-    QVERIFY(!engine.claimForTab(tabC2).has_value());
+    QVERIFY(engine.claimForTab(tabC2) == nullptr);
     const auto claimB = engine.claimForTab(tabB);
-    QVERIFY(claimB.has_value() && !claimB->target.isRange
+    QVERIFY(claimB != nullptr && !claimB->target.isRange
             && claimB->target.resourceId == "image.b");
 
     QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
@@ -9609,7 +9609,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     for (const auto& [tabId, claim] : claimsBeforeSelection)
     {
         const auto current = engine.claimForTab(tabId);
-        QVERIFY(current.has_value() && current->target == claim.target);
+        QVERIFY(current != nullptr && current->target == claim.target);
     }
     QCOMPARE(entryOf(engine, tabC2)->displayMode, GraphicsDisplayMode::PointCloud3D);
     QVERIFY(cameraMatches(entryOf(engine, tabC2)->saved3DCamera, c2Camera));

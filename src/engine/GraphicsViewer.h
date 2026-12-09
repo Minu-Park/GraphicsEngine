@@ -633,8 +633,10 @@ private:
                          const QHash<QString, QString>& titles, std::vector<SchedulerItem>& cancelled);
     /** Releases the Live pacing wait once the exact committed resource is painted or rendered. */
     void observeCommitted(GraphicsSourceRevision revision, GraphicsResourceKey key, std::function<void()> done);
-    /** Reconciles one source's page identities with its committed root: warm reuse or cold adopt/withdraw. */
-    void reconcileSourcePages(SourceSlot& slot);
+    /** Reconciles one source's page identities with its committed root: warm reuse or cold adopt/withdraw.
+     *  Returns true when the attached-tab set, titles, or resolved 2D eligibility changed
+     *  (cold path); a warmed same-shape commit returns false and allocates nothing. */
+    bool reconcileSourcePages(SourceSlot& slot);
     /** Seeds a fresh tab entry's presentation state from the host defaults. */
     void seedTabState(PageEntry& entry, DataTabAnchorKind anchorKind) const;
     /** Copies tab-local visual fields (never host ingress/pacing) between option sets. */
@@ -695,7 +697,8 @@ private:
     void syncEffectiveLayoutToBackend();
     /** True when the active tab's current representation matches its Grid claim. */
     [[nodiscard]] bool gridSelectionCompatible() const;
-    [[nodiscard]] std::optional<GridClaim> claimForTab(const QString& tabId) const;
+    /** Borrowed Grid claim of one tab, or null; never copies the claim on the warm path. */
+    [[nodiscard]] const GridClaim* claimForTab(const QString& tabId) const;
     [[nodiscard]] bool hostSourceLayoutAvailable() const noexcept
     {
         return !m_viewportOnly && m_gridEligibleCount >= 2;
@@ -742,25 +745,29 @@ private:
      * It does not directly read or write `m_activeView`; preserving baseline F1 first-page
      * behavior, `MultiSourceImageBackend` may synchronously emit `activeSourceChanged` during
      * forwarding when no active source is selected yet, reentering `syncActiveViewProjection()`.
+     * Returns whether page reconciliation changed the attached-tab topology; grid claims are
+     * recomputed only then, never on a warmed same-shape commit.
      */
-    void commitAuthoritativeSlotRoot(SourceSlot& slot, std::shared_ptr<const GraphicsFrame> root);
+    bool commitAuthoritativeSlotRoot(SourceSlot& slot, std::shared_ptr<const GraphicsFrame> root);
     /**
      * Live-frame Authoritative Source Owner commit wrapper: commits `frame` via
      * `commitAuthoritativeSlotRoot()`, clears a matching `fileOrigin`, records `committed`,
-     * and invalidates removed pages' live bindings.
+     * and invalidates removed pages' live bindings. Returns the topology-change flag.
      */
-    void commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
+    bool commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
                                         std::optional<GraphicsSourceRevision>& committed);
-    /** Syncs the Presentation Host active-view projection to one slot/resource without committing. */
-    void syncActiveViewProjection(SourceSlot& slot, const QString& resourceId);
+    /** Syncs the Presentation Host active-view projection to one slot/resource without committing.
+     *  `syncTabStrip` is false only on a warmed commit whose tab set and active tab are unchanged. */
+    void syncActiveViewProjection(SourceSlot& slot, const QString& resourceId, bool syncTabStrip = true);
     /** Clears the Presentation Host active-view projection; authoritative source state stays. */
     void clearActiveViewProjection();
     /** Removes one installed page from the image backend and forgets its qualified page key. */
     void withdrawSourcePage(const QString& pageId);
     /** Removes every page of one source from the image backend. */
     void withdrawSourcePages(SourceSlot& slot);
-    /** Qualified selection: makes `slot` and `resourceId` the active resource. */
-    void activateSlotResource(SourceSlot& slot, const QString& resourceId);
+    /** Qualified selection: makes `slot` and `resourceId` the active resource.
+     *  `syncTabStrip` is false only on a warmed commit whose tab set and active tab are unchanged. */
+    void activateSlotResource(SourceSlot& slot, const QString& resourceId, bool syncTabStrip = true);
     /** Selects the first eligible resource of `slot` in resource order; false when it holds none. */
     bool activateFirstResource(SourceSlot& slot);
     [[nodiscard]] static QString firstResourceId(const GraphicsFrame& root);
@@ -1247,8 +1254,6 @@ private:
     GraphicsSourceLayout m_effectiveSourceLayout = GraphicsSourceLayout::Tabs;
     /** Sticky temporary exit from effective Grid after an incompatible selection. */
     bool m_gridSelectionIncompatible = false;
-    /** Set by page reconciliation when attached-tab topology actually changed. */
-    bool m_gridTopologyChanged = false;
     /** Deterministic Grid claims by tab ID and in stable strip order (#854 F2b). */
     std::map<QString, GridClaim> m_gridClaimsByTab;
     /** Claims replaced by the latest topology recompute, for displaced-cell detection. */
