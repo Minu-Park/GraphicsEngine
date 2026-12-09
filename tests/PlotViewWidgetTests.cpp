@@ -102,6 +102,27 @@ private slots:
             widget.resize(width, 320);
             QApplication::processEvents();
             QVERIFY2(groupHidden(), qPrintable(QString("group shown at width %1").arg(width)));
+            if (width == 420) {
+                const auto narrowLayout = widget.layoutMetrics();
+                const int separator1X = static_cast<int>(std::ceil(widget.lineProfileLegendRight(narrowLayout) + 9.0));
+                int narrowFirstTool = width;
+                for (const QRectF& rect : {narrowLayout.zoomInRect, narrowLayout.zoomOutRect, narrowLayout.fitRect,
+                                           narrowLayout.inspectModeRect, narrowLayout.intervalCompareModeRect,
+                                           narrowLayout.clearComparisonRect})
+                    narrowFirstTool = std::min(narrowFirstTool, qRound(rect.center().x()) - 10);
+                const int separator2X = narrowFirstTool - 9;
+                QImage narrowImage(widget.size(), QImage::Format_ARGB32);
+                narrowImage.fill(Qt::white);
+                {
+                    QPainter painter(&narrowImage);
+                    widget.render(&painter);
+                }
+                const int centerY = static_cast<int>(narrowLayout.analysisBandHeight) / 2;
+                QVERIFY(narrowImage.pixelColor(separator1X, centerY)
+                        == narrowImage.pixelColor(separator1X - 4, centerY));
+                QVERIFY(narrowImage.pixelColor(separator2X, centerY)
+                        == narrowImage.pixelColor(separator2X - 4, centerY));
+            }
         }
 
         // Exact-fit boundary (binary search on widget width): hidden at
@@ -153,7 +174,9 @@ private slots:
             firstToolLeft = std::min(firstToolLeft, layout.projectionXRect.toAlignedRect().left());
         }
         toolRects.append(layout.liveToggleRect.toAlignedRect());
-        QVERIFY(group->geometry().right() + 1 <= firstToolLeft - 8);
+        // Group right edge plus the gap before separator 2 (itself one
+        // standard gap before the first tool) stays clear of the tools.
+        QVERIFY(group->geometry().right() + 1 + 9 <= firstToolLeft - 9);
         const auto mappedRect = [&widget](const QWidget* child) {
             return QRect(child->mapTo(&widget, QPoint(0, 0)), child->size());
         };
@@ -173,6 +196,14 @@ private slots:
         QVERIFY(image.rect().contains(separatorX, centerY));
         QVERIFY2(image.pixelColor(separatorX, centerY) != image.pixelColor(separatorX - 4, centerY),
                  "band separator is not painted between legend and P1");
+        // Second separator: after Y2 (one standard gap), one standard gap
+        // before the first tool action — the Projection band's pattern.
+        const int separator2X = firstToolLeft - 9;
+        const QRect y2 = mappedRect(controls.last());
+        QVERIFY(y2.right() + 1 + 9 <= separator2X);
+        QVERIFY(separator2X < firstToolLeft);
+        QVERIFY2(image.pixelColor(separator2X, centerY) != image.pixelColor(separator2X - 4, centerY),
+                 "band separator is not painted before the tool actions");
         for (auto* control : controls) {
             const QRect mapped = mappedRect(control);
             QVERIFY(mapped.bottom() <= layout.plotRect.top());

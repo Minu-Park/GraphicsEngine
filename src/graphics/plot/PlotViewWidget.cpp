@@ -984,7 +984,6 @@ inline constexpr qreal kRowProjectionGap = 26.0;
 inline constexpr int kCoordinateLabelWidth = 24;
 inline constexpr int kCoordinateEditorGap = 4;
 inline constexpr int kCoordinateGroupGap = 10;
-inline constexpr int kCoordinateToolGap = 8;
 } // namespace analysisBand
 
 namespace {
@@ -2696,7 +2695,11 @@ bool PlotViewWidget::lineProfileGroupFits() const
     const int naturalWidth = 2 * analysisBand::kCoordinateLabelWidth
         + 4 * lineProfileEditorSize().width()
         + 2 * analysisBand::kCoordinateEditorGap + analysisBand::kCoordinateGroupGap;
-    return groupX + naturalWidth <= lineProfileFirstToolLeft(layout) - analysisBand::kCoordinateToolGap;
+    // Reserve the second separator (same spacing as the Projection band's
+    // separator before the tools): group right + gap <= separator2 - gap,
+    // with separator2 itself one standard gap before the first tool.
+    const int separator2X = lineProfileFirstToolLeft(layout) - analysisBand::kSeparatorGap;
+    return groupX + naturalWidth + analysisBand::kSeparatorGap <= separator2X;
 }
 
 void PlotViewWidget::updateLineProfileControlGeometry()
@@ -4093,6 +4096,10 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                 static_cast<int>(std::ceil(lineProfileLegendRight(layout) + analysisBand::kSeparatorGap));
             painter.drawLine(QPointF(coordinateSeparatorX, separatorTop),
                              QPointF(coordinateSeparatorX, separatorBottom));
+            const qreal toolSeparatorX =
+                static_cast<qreal>(lineProfileFirstToolLeft(layout) - analysisBand::kSeparatorGap);
+            painter.drawLine(QPointF(toolSeparatorX, separatorTop),
+                             QPointF(toolSeparatorX, separatorBottom));
         }
     }
     else if (hasLineProfileControls() && lineProfileGroupFits())
@@ -4100,9 +4107,13 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         painter.setPen(QPen(borderColor, 1.0));
         const qreal coordinateSeparatorX =
             static_cast<int>(std::ceil(lineProfileLegendRight(layout) + analysisBand::kSeparatorGap));
+        const qreal toolSeparatorX =
+            static_cast<qreal>(lineProfileFirstToolLeft(layout) - analysisBand::kSeparatorGap);
         const qreal centerY = layout.inspectModeRect.center().y();
         painter.drawLine(QPointF(coordinateSeparatorX, centerY - 8.0),
                          QPointF(coordinateSeparatorX, centerY + 8.0));
+        painter.drawLine(QPointF(toolSeparatorX, centerY - 8.0),
+                         QPointF(toolSeparatorX, centerY + 8.0));
     }
 
 }
