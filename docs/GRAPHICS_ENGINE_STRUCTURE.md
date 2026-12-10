@@ -393,8 +393,19 @@ eligibility is a private seam (`canUserDetachDataTab` /
 attached tabs, Tabs mode, a visible source strip (backend
 `isSourceStripVisible`) and no viewport-only mode, rechecked at the action
 boundary, while the private internal `takeDataTab` remains available for
-non-user paths and Detached Attach Back is unrestricted; #844 must add
-UI-level click/action eligibility tests when wiring controls. A Detached GV also refuses producer
+non-user paths and Detached Attach Back is unrestricted. The owner-approved
+public seam (#844) layers on top: `setDetachedViewPlacement` opts an
+originating viewer into per-tab Detach/Close buttons on its source tab strip
+(backend `MultiSourceImageBackend`, created only on the cold strip-sync path);
+GE creates the Detached GV itself (same frame context, host-level non-tab
+options mirrored), transfers the exact tab through the seam above, and hands
+the view to the placement callback — refusal or failure restores the exact
+tab and deletes the new view. `isDetachedView()`, `attachBack()` and
+`closeDetachedView()` are the detached-view surface, and
+`detachedViewEmptied()` fires exactly once per transition to zero hosted tabs
+(attach back, detached close, withdrawal/kind change, owner clear/topology
+replacement/teardown) so the host can dispose its shell with `deleteLater()`.
+A Detached GV also refuses producer
 ingress at the shared admission boundary: `m_detachedHostRole` makes
 `submitRequest` return an unregistered-source refusal (GUI and worker threads,
 no ticket or outcome callback), `claimItem` and `setSteppedRoute` refuse
@@ -415,7 +426,13 @@ its projected records (attached, retired and untagged) without touching a live
 Detached GV. Detached Close (`retireClosedIndependentTab` on a Detached GV)
 retires the tab's Live bindings, records its independent materialization role on
 the authoritative slot (`closedIndependentRoles`), and immediately projects its
-historical records onto the originating panel; `clearData`, `setSources`
+historical records onto the originating panel. The role records the scheduler's
+latest admission sequence at close time: only a commit admitted after the close
+(newer sequence) consumes it and recreates the tab with a fresh page ID, so a
+pre-close frame that commits late, idle repaint/visibility/resource selection
+or same-shape re-forwarding never resurrects a closed view (#844 ordering
+fence, verified for attached and detached close across multiple sources and
+multiple resources of one source). `clearData`, `setSources`
 re-registration and originating-host destruction retire mirrored tabs cleanly on
 every registered Detached GV. A single-tab Detached GV shows full chrome with a
 hidden strip at zero height, and the originating host's strip and two-pass Grid
