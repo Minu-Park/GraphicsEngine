@@ -328,6 +328,14 @@ registrations; the default offscreen CTest run skips exactly these three and
 runs every other slot unchanged, including
 `vtkRenderIncrementsRenderedSupersededCancelledAndResets`, which is render
 bookkeeping with no framebuffer oracle and stays in the default run.
+`GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack`
+uses the same opt-in gate and is likewise skipped by default; run it by
+invoking that executable directly with the same environment (for example
+`QT_QPA_PLATFORM=cocoa GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1` on macOS). The
+adjacent `f4TabActionButtonsLogicalMetricsAtEffectiveDpr` slot runs in the
+default suite and additionally accepts `GRAPHICSENGINE_TEST_EXPECT_DPR`
+(fresh process per scale factor) plus `PLAYGROUND_844_EVIDENCE_DIR` to save
+the tab-strip grab under that directory.
 
 Run the three slots by invoking the test executable directly with
 `GRAPHICSENGINE_TEST_REQUIRE_NATIVE` set to exactly `1` and the native QPA

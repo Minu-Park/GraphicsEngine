@@ -197,6 +197,58 @@ ExpectedDevicePixelRatio expectedDevicePixelRatio()
     return result;
 }
 
+/** Native-window opt-in gate for frame-routing slots (mirrors VtkViewWidgetTests). */
+enum class NativeWindowGate
+{
+    NotRequested,
+    InvalidValue,
+    UnsupportedPlatform,
+    Ready
+};
+
+struct NativeWindowGateResult
+{
+    NativeWindowGate gate = NativeWindowGate::NotRequested;
+    QString message;
+};
+
+NativeWindowGateResult nativeWindowGate()
+{
+    const QString platform = QGuiApplication::platformName();
+    constexpr const char* variable = "GRAPHICSENGINE_TEST_REQUIRE_NATIVE";
+    if (!qEnvironmentVariableIsSet(variable) || qEnvironmentVariable(variable).isEmpty())
+    {
+        return {NativeWindowGate::NotRequested,
+                QStringLiteral("Requires a native window: set %1=1 and run with the native QPA "
+                               "(windows on Windows, cocoa on macOS) (QPA \"%2\")")
+                    .arg(QLatin1String(variable), platform)};
+    }
+    if (qEnvironmentVariable(variable) != QLatin1String("1"))
+    {
+        return {NativeWindowGate::InvalidValue,
+                QStringLiteral("%1 must be exactly \"1\" (or unset); got \"%2\" (QPA \"%3\")")
+                    .arg(QLatin1String(variable), qEnvironmentVariable(variable), platform)};
+    }
+    QString expectedPlatform;
+#if defined(Q_OS_WIN)
+    expectedPlatform = QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+    expectedPlatform = QStringLiteral("cocoa");
+#else
+    return {NativeWindowGate::UnsupportedPlatform,
+            QStringLiteral("%1=1 native runs are supported only on Windows (windows QPA) and "
+                           "macOS (cocoa QPA); Linux is unsupported (QPA \"%2\")")
+                .arg(QLatin1String(variable), platform)};
+#endif
+    if (platform != expectedPlatform)
+    {
+        return {NativeWindowGate::UnsupportedPlatform,
+                QStringLiteral("%1=1 requires the %2 QPA on this platform; got QPA \"%3\"")
+                    .arg(QLatin1String(variable), expectedPlatform, platform)};
+    }
+    return {NativeWindowGate::Ready, platform};
+}
+
 const GraphicsFrame& emptyFrame()
 {
     static const GraphicsFrame frame;
@@ -2904,6 +2956,8 @@ private slots:
     void f4AttachedAndDetachedCloseRecreationOrderingFence();
     void f4MultiTabOrdersMultiSourceWithdrawalAndEmptiedSafety();
     void f4CloseReentrancyDuringWithdrawal();
+    void f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack();
+    void f4TabActionButtonsLogicalMetricsAtEffectiveDpr();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -15490,5 +15544,222 @@ void GraphicsEngineFrameRoutingTests::f4CloseReentrancyDuringWithdrawal()
         QVERIFY(!freshB.isEmpty() && freshB != tabB);
         QVERIFY(!freshC.isEmpty() && freshC != tabC);
         QCOMPARE(tabIdOf(origin, "image.a"), tabA);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack()
+{
+    // Native-only (#844 acceptance): a Range tab detached in Surface3D mode
+    // must actually render on the shown Detached GV after Detach, after a
+    // new frame while detached, and on the originating GV after Attach
+    // Back. Skipped by the default offscreen CTest run; run directly with
+    // GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 and the native QPA.
+    const NativeWindowGateResult gate = nativeWindowGate();
+    if (gate.gate == NativeWindowGate::NotRequested) QSKIP(qPrintable(gate.message));
+    QVERIFY2(gate.gate == NativeWindowGate::Ready, qPrintable(gate.message));
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto nonBackgroundPixels = [](const QImage& image) {
+        const QImage normalized = image.convertToFormat(QImage::Format_RGB32);
+        QHash<QRgb, int> counts;
+        counts.reserve(4096);
+        for (int y = 0; y < normalized.height(); ++y)
+            for (int x = 0; x < normalized.width(); ++x)
+                ++counts[normalized.pixel(x, y)];
+        int dominant = 0;
+        for (const int count : counts)
+            dominant = qMax(dominant, count);
+        return normalized.width() * normalized.height() - dominant;
+    };
+    const auto differingPixels = [](const QImage& first, const QImage& second) {
+        const QImage a = first.convertToFormat(QImage::Format_RGB32);
+        const QImage b = second.convertToFormat(QImage::Format_RGB32);
+        int differing = 0;
+        for (int y = 0; y < a.height(); ++y)
+            for (int x = 0; x < a.width(); ++x)
+                if (a.pixel(x, y) != b.pixel(x, y)) ++differing;
+        return differing;
+    };
+
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+    const QString tabA = tabIdOf(engine, "range.a");
+    QVERIFY(!tabA.isEmpty());
+    QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+    std::unique_ptr<GraphicsViewer> detachedView;
+    engine.setDetachedViewPlacement(
+        [&detachedView](GraphicsViewer* view, const QString&) {
+            detachedView.reset(view);
+            return true;
+        });
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QTRY_VERIFY_WITH_TIMEOUT(!engine.derivedBuildInFlightForTest(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, 5000);
+    {
+        // Baseline: the originating viewer really draws the surface before
+        // detach. Pixel oracles use QWidget grabs: a nested native VTK
+        // widget's framebuffer capture stays blank under Cocoa even though
+        // the viewer grab contains the rendered scene.
+        QImage originGrabBefore;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                originGrabBefore = engine.grab().toImage();
+                return !originGrabBefore.isNull()
+                    && nonBackgroundPixels(originGrabBefore) > originGrabBefore.width() * originGrabBefore.height() / 100;
+            }(),
+            5000);
+    }
+
+    QVERIFY(engine.detachDataTabForUserAction(tabA));
+    QVERIFY(detachedView != nullptr);
+    f2aShownViewer(*detachedView);
+    QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+    QCOMPARE(detachedView->displayMode(), GraphicsDisplayMode::Surface3D);
+    QCOMPARE(detachedView->attachedTabCount(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!detachedView->derivedBuildInFlightForTest(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->viewState().camera3D.has_value(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > 0, 5000);
+    const std::uint64_t detachedRenderedAfterDetach = detachedView->presentationStats().rendered;
+    const QString evidenceDir = qEnvironmentVariable("PLAYGROUND_844_EVIDENCE_DIR");
+    const auto saveEvidence = [&evidenceDir](const QImage& image, const QString& name) {
+        if (!evidenceDir.isEmpty() && !image.isNull())
+        {
+            QDir().mkpath(evidenceDir);
+            image.save(QDir(evidenceDir).filePath(name));
+        }
+    };
+    // A native GL widget's framebuffer capture can lag its first paint;
+    // poll until scene pixels are actually present in the capture.
+    QImage detachedGrab1;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        [&] {
+            detachedGrab1 = detachedView->grab().toImage();
+            return !detachedGrab1.isNull()
+                && nonBackgroundPixels(detachedGrab1) > detachedGrab1.width() * detachedGrab1.height() / 100;
+        }(),
+        5000);
+
+    saveEvidence(detachedGrab1, QStringLiteral("ge-native3d-detached-after-detach.png"));
+    qInfo("f4 native 3D: detached grab1 %dx%d nonBg=%d rendered=%llu painted=%llu",
+          detachedGrab1.width(), detachedGrab1.height(), nonBackgroundPixels(detachedGrab1),
+          static_cast<unsigned long long>(detachedView->presentationStats().rendered),
+          static_cast<unsigned long long>(detachedView->presentationStats().painted));
+    QVERIFY(engine.setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > detachedRenderedAfterDetach, 5000);
+    QImage detachedGrab2;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        [&] {
+            detachedGrab2 = detachedView->grab().toImage();
+            return !detachedGrab2.isNull() && detachedGrab2.size() == detachedGrab1.size()
+                && differingPixels(detachedGrab1, detachedGrab2) > 0;
+        }(),
+        5000);
+    saveEvidence(detachedGrab2, QStringLiteral("ge-native3d-detached-after-frame.png"));
+
+    const std::uint64_t originRenderedBeforeAttach = engine.presentationStats().rendered;
+    QVERIFY(detachedView->attachBack());
+    QVERIFY(engine.setFrame(f3RangeImageFrame(30.0F, 30)).admitted());
+    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > originRenderedBeforeAttach, 5000);
+    QImage originGrab;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        [&] {
+            originGrab = engine.grab().toImage();
+            return !originGrab.isNull()
+                && nonBackgroundPixels(originGrab) > originGrab.width() * originGrab.height() / 100;
+        }(),
+        5000);
+    saveEvidence(originGrab, QStringLiteral("ge-native3d-origin-after-attachback.png"));
+    qInfo("f4 native 3D evidence: detached rendered=%llu, origin rendered=%llu",
+          static_cast<unsigned long long>(detachedView->presentationStats().rendered),
+          static_cast<unsigned long long>(engine.presentationStats().rendered));
+}
+
+void GraphicsEngineFrameRoutingTests::f4TabActionButtonsLogicalMetricsAtEffectiveDpr()
+{
+    // #844 DPR contract (fresh process per scale factor, precedent #881):
+    // tab action buttons stay 20x20 logical with a 16x16 logical icon at any
+    // effective DPR, while icon pixmaps resolve at the effective DPR.
+    // Set GRAPHICSENGINE_TEST_EXPECT_DPR=1 or 2 (and QT_SCALE_FACTOR to the
+    // same value) for a scaled evidence run; set PLAYGROUND_844_EVIDENCE_DIR
+    // to also save the tab-strip grab there.
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto buttonForTab = [](const GraphicsViewer& viewer, const QString& objectName,
+                                 const QString& tabId) -> QToolButton* {
+        for (QToolButton* button : viewer.findChildren<QToolButton*>(objectName))
+            if (button->isVisible() && button->property("detachedTabId").toString() == tabId)
+                return button;
+        return nullptr;
+    };
+
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+    const auto expectedDpr = expectedDevicePixelRatio();
+    QVERIFY2(expectedDpr.error.isEmpty(), qPrintable(expectedDpr.error));
+    engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return false; });
+    const QString tabA = tabIdOf(engine, "range.a");
+    QVERIFY(!tabA.isEmpty());
+    QToolButton* detach = buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA);
+    QToolButton* close = buttonForTab(engine, QStringLiteral("GraphicsSourceTabCloseButton"), tabA);
+    QVERIFY(detach != nullptr && close != nullptr);
+    const double dpr = detach->devicePixelRatioF();
+    QVERIFY(dpr >= 1.0);
+    if (expectedDpr.requested)
+    {
+        QVERIFY2(qAbs(engine.devicePixelRatioF() - expectedDpr.value) < 0.01,
+                 qPrintable(QStringLiteral("viewer DPR %1 != expected %2")
+                                .arg(engine.devicePixelRatioF()).arg(expectedDpr.value)));
+    }
+    QCOMPARE(detach->toolTip(), QStringLiteral("Detach"));
+    QCOMPARE(close->toolTip(), QStringLiteral("Close"));
+    QCOMPARE(detach->accessibleName(), QStringLiteral("Detach"));
+    QCOMPARE(close->accessibleName(), QStringLiteral("Close"));
+    for (QToolButton* button : {detach, close})
+    {
+        QCOMPARE(button->minimumSize().width(), 20);
+        QCOMPARE(button->maximumSize().width(), 20);
+        QCOMPARE(button->iconSize(), QSize(16, 16));
+        QVERIFY(button->autoRaise());
+        QCOMPARE(button->focusPolicy(), Qt::NoFocus);
+#ifdef GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES
+        const int expectedDevice = qRound(16.0 * button->devicePixelRatioF());
+        for (const QIcon::Mode mode : {QIcon::Normal, QIcon::Active})
+        {
+            const QPixmap pixmap = button->icon().pixmap(16, 16, mode);
+            QVERIFY(!pixmap.isNull());
+            QVERIFY2(pixmap.width() == expectedDevice
+                         || (pixmap.width() == 16
+                             && qAbs(pixmap.devicePixelRatio() - button->devicePixelRatioF()) < 0.01),
+                     qPrintable(QStringLiteral("icon pixmap %1x%2 @dpr %3, button dpr %4")
+                                    .arg(pixmap.width()).arg(pixmap.height())
+                                    .arg(pixmap.devicePixelRatio()).arg(button->devicePixelRatioF())));
+        }
+#endif
+    }
+    qInfo("f4 DPR evidence: platform=%s viewerDpr=%f buttonDpr=%f iconSize=%dx%d minimumWidth=%d",
+          qPrintable(QGuiApplication::platformName()), engine.devicePixelRatioF(), dpr,
+          detach->iconSize().width(), detach->iconSize().height(), detach->minimumSize().width());
+    const QString evidenceDir = qEnvironmentVariable("PLAYGROUND_844_EVIDENCE_DIR");
+    if (!evidenceDir.isEmpty())
+    {
+        QVERIFY(QDir().mkpath(evidenceDir));
+        auto* tabBar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(tabBar != nullptr);
+        const QString path = QDir(evidenceDir).filePath(
+            QStringLiteral("ge-tabstrip-dpr%1.png").arg(qRound(engine.devicePixelRatioF())));
+        QVERIFY2(tabBar->grab().save(path), qPrintable(QStringLiteral("failed to save %1").arg(path)));
+        qInfo("f4 DPR evidence grab: %s", qPrintable(path));
     }
 }
