@@ -4564,16 +4564,27 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
             if (source.sourceId == id) return source.presented;
         return std::uint64_t(0);
     };
-    const auto activeDrawableViewport = [&engine]() -> QGraphicsView* {
-        for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
-            if (candidate->isVisible() && candidate->viewport()->isVisible()
-                && candidate->viewport()->width() > 0 && candidate->viewport()->height() > 0)
+    const auto backendForPage = [&engine](const QString& pageId) -> ImageViewBackend* {
+        for (ImageViewBackend* candidate : engine.findChildren<ImageViewBackend*>())
+            if (candidate->property("graphicsSourceId").toString() == pageId)
                 return candidate;
         return nullptr;
+    };
+    const auto drawableActiveView = [&]() -> QGraphicsView* {
+        const QString pageA = pageOf(engine, "a");
+        if (pageA.isEmpty()) return nullptr;
+        ImageViewBackend* backend = backendForPage(pageA);
+        if (backend == nullptr || !backend->isVisible()) return nullptr;
+        auto* view = backend->widget()->findChild<QGraphicsView*>();
+        if (view == nullptr || !view->viewport()->isVisible()
+            || view->viewport()->width() <= 0 || view->viewport()->height() <= 0)
+            return nullptr;
+        return view;
     };
     const char* const sequence[] = {"a", "b", "a", "a"};
     std::uint64_t expectedA = 0;
     std::uint64_t expectedB = 0;
+    std::optional<std::uint64_t> previousActiveARevision;
     for (const char* id : sequence)
     {
         const bool isA = std::string(id) == "a";
@@ -4582,22 +4593,44 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
         QVERIFY(submitFrame(engine, sourceFrame(id), Lane::Ordered));
         QTRY_COMPARE(presentedFor("a"), expectedA);
         QTRY_COMPARE(presentedFor("b"), expectedB);
-        // Intended active source/revision and a drawable viewport, including
-        // after the tab strip appears (iteration 2 onward). Committing b must
-        // not switch the active source away from a.
+        // Intended active source and a drawable viewport resolved through
+        // a's opaque page, including after the tab strip appears (iteration 2
+        // onward). The snapshot revision is global across sources (b commits
+        // advance it too), so track the previous actual a revision: strictly
+        // advanced by a new a, identical after an inactive b commit.
         const auto active = engine.activeSourceSnapshot();
         QVERIFY(active.has_value());
         QCOMPARE(active->descriptor.id, std::string("a"));
-        QCOMPARE(active->revision.revision, expectedA);
+        if (previousActiveARevision.has_value())
+        {
+            if (isA)
+            {
+                QVERIFY2(active->revision.revision > *previousActiveARevision,
+                         qPrintable(QStringLiteral("active a revision %1 did not advance past %2")
+                                        .arg(active->revision.revision).arg(*previousActiveARevision)));
+            }
+            else
+            {
+                QCOMPARE(active->revision.revision, *previousActiveARevision);
+            }
+        }
+        previousActiveARevision = active->revision.revision;
         QVERIFY(engine.windowHandle() != nullptr && engine.windowHandle()->isExposed());
-        QVERIFY2(activeDrawableViewport() != nullptr,
-                 "active a viewport is not drawable/visible");
+        QVERIFY2(drawableActiveView() != nullptr,
+                 "active a viewport (by opaque page) is not drawable/visible");
+        QCOMPARE(findSourceStats(engine.presentationStats(), "b").painted,
+                 findSourceStats(before, "b").painted);
         if (isA)
         {
             bool activePainted = false;
             whenActivePresented(engine, [&activePainted] { activePainted = true; });
             QTRY_VERIFY(activePainted);
             QTRY_VERIFY(engine.presentationStats().painted > before.painted);
+            // Exact once-per-new-revision accrual for a, zero for b.
+            QTRY_COMPARE(findSourceStats(engine.presentationStats(), "a").painted,
+                         findSourceStats(before, "a").painted + 1);
+            QCOMPARE(findSourceStats(engine.presentationStats(), "b").painted,
+                     findSourceStats(before, "b").painted);
         }
     }
     GraphicsPresentationStats stats = engine.presentationStats();
@@ -4610,15 +4643,7 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
     QTRY_VERIFY(engine.presentationStats().queueDepth == 0U);
     const std::uint64_t painted = engine.presentationStats().painted;
     const std::uint64_t calls = engine.presentationStats().paintCalls;
-    QGraphicsView* activeEngineView = nullptr;
-    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
-    {
-        if (candidate->isVisible())
-        {
-            activeEngineView = candidate;
-            break;
-        }
-    }
+    QGraphicsView* activeEngineView = drawableActiveView();
     QVERIFY(activeEngineView != nullptr);
     for (int i = 0; i < 3; ++i)
     {
