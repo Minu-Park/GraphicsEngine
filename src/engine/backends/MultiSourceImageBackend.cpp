@@ -966,9 +966,15 @@ void MultiSourceImageBackend::clearAttachedTabActionButtons()
     {
         m_tabBar->setTabButton(index, QTabBar::RightSide, nullptr);
     }
+    // A button's own click can reach this through the Detach/Close request, so the
+    // widgets are hidden now and deleted later, never inside their clicked() emission.
     for (const QPointer<QWidget>& widget : std::as_const(m_attachedTabActionWidgets))
     {
-        delete widget.data();
+        if (widget != nullptr)
+        {
+            widget->hide();
+            widget->deleteLater();
+        }
     }
     m_attachedTabActionWidgets.clear();
 }
