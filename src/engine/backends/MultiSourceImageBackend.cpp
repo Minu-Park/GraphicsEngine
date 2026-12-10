@@ -86,34 +86,41 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     SourceEntry& defaultSource = ensureSource(kDefaultSourceId, tr("Default"));
     m_activeSourceId = defaultSource.id;
 
-    m_actionZoomIn = new QAction(defaultSource.backend->actionZoomIn()->icon(),
-                                 defaultSource.backend->actionZoomIn()->text(),
+    // The default backend was just created by createPage() above, so its guarded
+    // accessor returns the live backend here.
+    ImageViewBackend* const defaultBackend = defaultSource.liveBackend();
+    m_actionZoomIn = new QAction(defaultBackend->actionZoomIn()->icon(),
+                                 defaultBackend->actionZoomIn()->text(),
                                  this);
-    m_actionZoomOut = new QAction(defaultSource.backend->actionZoomOut()->icon(),
-                                  defaultSource.backend->actionZoomOut()->text(),
+    m_actionZoomOut = new QAction(defaultBackend->actionZoomOut()->icon(),
+                                  defaultBackend->actionZoomOut()->text(),
                                   this);
-    m_actionOriginal = new QAction(defaultSource.backend->actionOriginal()->icon(),
-                                   defaultSource.backend->actionOriginal()->text(),
+    m_actionOriginal = new QAction(defaultBackend->actionOriginal()->icon(),
+                                   defaultBackend->actionOriginal()->text(),
                                    this);
-    m_actionFit = new QAction(defaultSource.backend->actionFit()->icon(),
-                              defaultSource.backend->actionFit()->text(),
+    m_actionFit = new QAction(defaultBackend->actionFit()->icon(),
+                              defaultBackend->actionFit()->text(),
                               this);
     m_actionFit->setCheckable(true);
     connect(m_actionZoomIn, &QAction::triggered, this, [this]()
     {
-        activeBackend()->actionZoomIn()->trigger();
+        if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+            backend->actionZoomIn()->trigger();
     });
     connect(m_actionZoomOut, &QAction::triggered, this, [this]()
     {
-        activeBackend()->actionZoomOut()->trigger();
+        if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+            backend->actionZoomOut()->trigger();
     });
     connect(m_actionOriginal, &QAction::triggered, this, [this]()
     {
-        activeBackend()->actionOriginal()->trigger();
+        if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+            backend->actionOriginal()->trigger();
     });
     connect(m_actionFit, &QAction::toggled, this, [this](const bool checked)
     {
-        activeBackend()->actionFit()->setChecked(checked);
+        if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+            backend->actionFit()->setChecked(checked);
     });
     synchronizeActiveActions();
 
@@ -152,7 +159,8 @@ void MultiSourceImageBackend::setPaintCounters(std::shared_ptr<graphics::Present
 {
     m_paintCounters = std::move(counters);
     for (auto& entry : m_sources)
-        if (entry.backend != nullptr) entry.backend->setPaintCounters(m_paintCounters);
+        if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+            backend->setPaintCounters(m_paintCounters);
 }
 
 void MultiSourceImageBackend::setSourceSlotIndex(
@@ -163,9 +171,9 @@ void MultiSourceImageBackend::setSourceSlotIndex(
     if (SourceEntry* entry = source(id))
     {
         entry->sourceSlotIndex = slotIndex;
-        if (entry->backend != nullptr)
+        if (ImageViewBackend* const backend = entry->liveBackend(); backend != nullptr)
         {
-            entry->backend->setSourceSlotIndex(slotIndex);
+            backend->setSourceSlotIndex(slotIndex);
         }
     }
 }
@@ -174,9 +182,9 @@ void MultiSourceImageBackend::reserveContributionSlots(const std::size_t slotCou
 {
     for (SourceEntry& entry : m_sources)
     {
-        if (entry.backend != nullptr)
+        if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
         {
-            entry.backend->reserveContributionSlots(slotCount);
+            backend->reserveContributionSlots(slotCount);
         }
     }
 }
@@ -197,7 +205,8 @@ void MultiSourceImageBackend::observeTarget(const QString& pageId, std::uint64_t
 void MultiSourceImageBackend::cancelTargetObservations()
 {
     for (const auto& entry : m_sources)
-        if (entry.backend) entry.backend->cancelTargetObservations();
+        if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+            backend->cancelTargetObservations();
 }
 
 void MultiSourceImageBackend::cancelTargetObservations(const QString& pageId)
@@ -251,7 +260,16 @@ void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
         return;
     }
 
-    activeBackend()->whenPresented(std::move(completion));
+    if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+    {
+        backend->whenPresented(std::move(completion));
+    }
+    else if (completion)
+    {
+        // No live backend to present through: the display is cancelled, so the
+        // waiter settles immediately instead of dereferencing a destroyed backend.
+        completion();
+    }
 }
 
 void MultiSourceImageBackend::setImage(const GraphicsImage& image, const QString& sourcePixelText)
@@ -271,8 +289,11 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
         entry,
         valid ? graphics::PresentationPaintCounters::ContributionOutcome::Superseded
               : graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
-    if (valid) entry.backend->reserveTarget();
-    else entry.backend->cancelTargetObservations();
+    if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+    {
+        if (valid) backend->reserveTarget();
+        else backend->cancelTargetObservations();
+    }
     entry.latestNativeImage = valid ? std::optional<GraphicsImage>(image) : std::nullopt;
     entry.latestRangeFrame.reset();
     entry.latestSourcePixelText = valid ? sourcePixelText : QString();
@@ -374,9 +395,10 @@ MultiSourceImageBackend::takeSourcePage(const QString& sourceId, TakenPageSettle
     SourceEntry& entry = m_sources[index];
     std::deque<std::function<void()>> deferredCompletions = std::move(entry.deferredCompletions);
     entry.deferredCompletions.clear();
-    if (entry.backend != nullptr)
+    ImageViewBackend* const backend = entry.liveBackend();
+    if (backend != nullptr)
     {
-        auto backendCompletions = entry.backend->takePendingPresentationCompletions();
+        auto backendCompletions = backend->takePendingPresentationCompletions();
         for (auto& completion : backendCompletions)
         {
             deferredCompletions.push_back(std::move(completion));
@@ -386,12 +408,12 @@ MultiSourceImageBackend::takeSourcePage(const QString& sourceId, TakenPageSettle
         entry,
         graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
 
-    if (entry.backend != nullptr)
+    if (backend != nullptr)
     {
-        disconnect(entry.backend, nullptr, this, nullptr);
-        entry.backend->removeEventFilter(this);
+        disconnect(backend, nullptr, this, nullptr);
+        backend->removeEventFilter(this);
     }
-    QWidget* departingPage = entry.page;
+    QWidget* departingPage = entry.page.data();
     if (departingPage != nullptr)
     {
         // createPage() installed this host as event filter on the page and every child.
@@ -410,8 +432,8 @@ MultiSourceImageBackend::takeSourcePage(const QString& sourceId, TakenPageSettle
     detached.id = std::move(entry.id);
     detached.title = std::move(entry.title);
     detached.page = entry.page;
-    detached.titleLabel = entry.titleLabel;
-    detached.backend = entry.backend;
+    detached.titleLabel = entry.liveTitleLabel();
+    detached.backend = backend;
     detached.latestNativeImage = std::move(entry.latestNativeImage);
     detached.colorView = entry.colorView;
     detached.latestRangeFrame = std::move(entry.latestRangeFrame);
@@ -682,13 +704,20 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     entry.gridOnly = detached.gridOnly;
     entry.sourceSlotIndex = detached.sourceSlotIndex;
 
-    entry.backend->setPaintCounters(m_paintCounters);
-    entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
-    entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
-    entry.backend->setDiagnosticsEnabled(m_diagnosticsEnabled);
-    if (m_paintCounters != nullptr)
+    // Re-check the QPointer guard before every call: a configuration call may
+    // synchronously destroy the backend, and the raw pointer must never be reused.
+    if (backendGuard != nullptr) backendGuard->setPaintCounters(m_paintCounters);
+    if (backendGuard != nullptr) backendGuard->setSourceSlotIndex(entry.sourceSlotIndex);
+    if (backendGuard != nullptr) backendGuard->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
+    if (backendGuard != nullptr) backendGuard->setDiagnosticsEnabled(m_diagnosticsEnabled);
+    if (m_paintCounters != nullptr && backendGuard != nullptr)
     {
-        entry.backend->reserveContributionSlots(m_paintCounters->slotCount());
+        backendGuard->reserveContributionSlots(m_paintCounters->slotCount());
+    }
+    if (!attachStillValid() || pageGuard->parentWidget() != viewHostGuard.data())
+    {
+        cleanupFailedAttach();
+        return false;
     }
     m_sourceSlotIndices.insert(entry.id, entry.sourceSlotIndex);
 
@@ -717,8 +746,8 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
         const SourceEntry* const current = source(attachedId);
         return current != nullptr
             && current->attachGeneration == expectedAttachGeneration
-            && current->page == pageGuard.data()
-            && current->backend == backendGuard.data();
+            && current->page.data() == pageGuard.data()
+            && current->liveBackend() == backendGuard.data();
     };
     // Post-publication failure cleanup (#864 PR #867 P1): if a callback during
     // rebuildLayout() or schedulePresentation() invalidates this page/backend while
@@ -747,7 +776,7 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
         std::deque<std::function<void()>> movedCompletions;
         {
             SourceEntry& failed = m_sources[foundIndex];
-            if (backendGuard != nullptr && failed.backend == backendGuard.data())
+            if (backendGuard != nullptr && failed.liveBackend() == backendGuard.data())
             {
                 backendGuard->cancelTargetObservations();
             }
@@ -962,8 +991,9 @@ void MultiSourceImageBackend::setEffectiveLayout(const GraphicsSourceLayout layo
             // Reapplying an already-presented payload would allocate a second
             // conversion for the same revision and paint it twice; only dirty
             // or buffer-released pages need their latest payload applied.
+            ImageViewBackend* const backend = entry.liveBackend();
             const bool needsApply = entry.presentationDirty
-                || (hasValidPayload(entry) && !entry.backend->hasDisplayableImage());
+                || (backend != nullptr && hasValidPayload(entry) && !backend->hasDisplayableImage());
             if (needsApply && applyLatestPayload(entry)) entry.presentationDirty = false;
         }
     }
@@ -1176,8 +1206,11 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
         entry,
         valid ? graphics::PresentationPaintCounters::ContributionOutcome::Superseded
               : graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
-    if (valid) entry.backend->reserveTarget();
-    else entry.backend->cancelTargetObservations();
+    if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+    {
+        if (valid) backend->reserveTarget();
+        else backend->cancelTargetObservations();
+    }
     entry.latestNativeImage.reset();
     entry.latestRangeFrame = valid ? std::move(sharedFrame) : nullptr;
     entry.latestRangeChannel = channel;
@@ -1213,9 +1246,9 @@ void MultiSourceImageBackend::setRangeDisplayOptions(const RangeImageDisplayOpti
     m_rangeDisplayOptions = options;
     for (SourceEntry& entry : m_sources)
     {
-        if (entry.backend != nullptr)
+        if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
         {
-            entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
+            backend->setRangeDisplayOptions(m_rangeDisplayOptions);
         }
     }
 }
@@ -1274,14 +1307,27 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel, c
 
 void MultiSourceImageBackend::resetRangeDisplayState()
 {
-    activeBackend()->resetRangeDisplayState();
+    if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+        backend->resetRangeDisplayState();
 }
 
 void MultiSourceImageBackend::setColorView(const ImageColorView view)
 {
     materializeActivePage();
-    activeBackend()->setColorView(view);
-    activeEntry()->colorView = activeBackend()->colorView();
+    ImageViewBackend* const backend = activeBackend();
+    if (backend == nullptr)
+    {
+        return;
+    }
+    const QString activeId = activeEntry()->id;
+    backend->setColorView(view);
+    // The backend call may have destroyed the backend or replaced the entry:
+    // re-resolve both before reading the applied color view back.
+    if (SourceEntry* const current = source(activeId))
+    {
+        if (ImageViewBackend* const currentBackend = current->liveBackend(); currentBackend != nullptr)
+            current->colorView = currentBackend->colorView();
+    }
 }
 
 void MultiSourceImageBackend::setAnalysisAvailabilityCallback(std::function<bool()> callback)
@@ -1289,7 +1335,8 @@ void MultiSourceImageBackend::setAnalysisAvailabilityCallback(std::function<bool
     m_analysisAvailabilityCallback = std::move(callback);
     for (SourceEntry& entry : m_sources)
     {
-        entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
+        if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+            backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
     }
 }
 
@@ -1305,7 +1352,8 @@ void MultiSourceImageBackend::setLineProfileLine(const QString& sourceId,
 
 void MultiSourceImageBackend::setLineProfileLine(const std::uint64_t lineProfileId, const QLine& line)
 {
-    activeBackend()->setLineProfileLine(lineProfileId, line);
+    if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+        backend->setLineProfileLine(lineProfileId, line);
 }
 
 void MultiSourceImageBackend::setActiveAnalysisRegion(const AnalysisRegionKey& regionKey)
@@ -1313,9 +1361,9 @@ void MultiSourceImageBackend::setActiveAnalysisRegion(const AnalysisRegionKey& r
     const QString sourceId = normalizedSourceId(regionKey.sourceId);
     for (auto& entry : m_sources)
     {
-        if (entry.backend != nullptr)
+        if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
         {
-            entry.backend->setActiveAnalysisRegion(
+            backend->setActiveAnalysisRegion(
                 entry.id == sourceId ? regionKey.regionId : 0);
         }
     }
@@ -1351,7 +1399,8 @@ void MultiSourceImageBackend::clearData()
     SourceEntry& defaultEntry = m_sources.front();
     defaultEntry.sourceSlotIndex = m_sourceSlotIndices.value(
         kDefaultSourceId, graphics::PresentationPaintCounters::kInvalidSlotIndex);
-    defaultEntry.backend->setSourceSlotIndex(defaultEntry.sourceSlotIndex);
+    if (ImageViewBackend* const backend = defaultEntry.liveBackend(); backend != nullptr)
+        backend->setSourceSlotIndex(defaultEntry.sourceSlotIndex);
     m_activeSourceId = kDefaultSourceId;
     rebuildLayout();
     if (!self) return;
@@ -1362,7 +1411,8 @@ void MultiSourceImageBackend::clearData()
 
 void MultiSourceImageBackend::resetView(const GraphicsDisplayOptions& options)
 {
-    activeBackend()->resetView(options);
+    if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+        backend->resetView(options);
 }
 
 void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
@@ -1371,7 +1421,8 @@ void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& op
     m_displayOptions = options;
     for (SourceEntry& entry : m_sources)
     {
-        entry.backend->setDisplayOptions(options);
+        if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+            backend->setDisplayOptions(options);
     }
     if (pacingChanged && m_presentationTimer->isActive())
     {
@@ -1398,32 +1449,38 @@ void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& op
 GraphicsSaveImageSource MultiSourceImageBackend::saveImageSource()
 {
     materializeActivePage();
-    return activeBackend()->saveImageSource();
+    ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr ? backend->saveImageSource() : GraphicsSaveImageSource{};
 }
 
 QString MultiSourceImageBackend::statusSummary() const
 {
-    return activeBackend()->statusSummary();
+    const ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr ? backend->statusSummary() : QString();
 }
 
 ImageColorView MultiSourceImageBackend::colorView() const noexcept
 {
-    return activeBackend()->colorView();
+    const ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr ? backend->colorView() : ImageColorView{};
 }
 
 QString MultiSourceImageBackend::colorViewText() const
 {
-    return activeBackend()->colorViewText();
+    const ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr ? backend->colorViewText() : QString();
 }
 
 ColorLayerModel MultiSourceImageBackend::colorLayerModel() const
 {
-    return activeBackend()->colorLayerModel();
+    const ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr ? backend->colorLayerModel() : ColorLayerModel::Source;
 }
 
 bool MultiSourceImageBackend::hasColorLayerView() const
 {
-    return activeBackend()->hasColorLayerView();
+    const ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr && backend->hasColorLayerView();
 }
 
 bool MultiSourceImageBackend::hasDisplayableImage() const
@@ -1431,26 +1488,31 @@ bool MultiSourceImageBackend::hasDisplayableImage() const
     if (m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid)
     {
         const SourceEntry* entry = activeEntry();
-        return entry != nullptr && (hasValidPayload(*entry) || entry->backend->hasDisplayableImage());
+        const ImageViewBackend* const backend = entry != nullptr ? entry->liveBackend() : nullptr;
+        return entry != nullptr
+            && (hasValidPayload(*entry) || (backend != nullptr && backend->hasDisplayableImage()));
     }
     return isDisplayable(*activeEntry());
 }
 
 bool MultiSourceImageBackend::nativeTileDisplayed() const noexcept
 {
-    return activeBackend()->nativeTileDisplayed();
+    const ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr && backend->nativeTileDisplayed();
 }
 
 bool MultiSourceImageBackend::fitSamplingDisplayed() const noexcept
 {
-    return activeBackend()->fitSamplingDisplayed();
+    const ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr && backend->fitSamplingDisplayed();
 }
 
 QImage MultiSourceImageBackend::renderedSourceImage()
 {
     if (!m_presentationEnabled) applyLatestPayload(*activeEntry(), true);
     else materializeActivePage();
-    return activeBackend()->renderedSourceImage();
+    ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr ? backend->renderedSourceImage() : QImage();
 }
 
 std::optional<GraphicsImage> MultiSourceImageBackend::analysisSourceNativeImage() const
@@ -1466,13 +1528,15 @@ std::optional<RangeFrameChannel> MultiSourceImageBackend::analysisRangeChannel()
 
 qreal MultiSourceImageBackend::zoomPercent() const noexcept
 {
-    return activeBackend()->zoomPercent();
+    const ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr ? backend->zoomPercent() : 0.0;
 }
 
 ImageViewWidget* MultiSourceImageBackend::widget()
 {
     materializeActivePage();
-    return activeBackend()->widget();
+    ImageViewBackend* const backend = activeBackend();
+    return backend != nullptr ? backend->widget() : nullptr;
 }
 
 void MultiSourceImageBackend::setDiagnosticsEnabled(const bool enabled)
@@ -1480,7 +1544,8 @@ void MultiSourceImageBackend::setDiagnosticsEnabled(const bool enabled)
     m_diagnosticsEnabled = enabled;
     for (auto& entry : m_sources)
     {
-        if (entry.backend) entry.backend->setDiagnosticsEnabled(enabled);
+        if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+            backend->setDiagnosticsEnabled(enabled);
     }
 }
 
@@ -1557,13 +1622,13 @@ const MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::source(cons
 ImageViewBackend* MultiSourceImageBackend::pageBackend(const QString& pageId)
 {
     SourceEntry* entry = source(pageId);
-    return entry != nullptr ? entry->backend : nullptr;
+    return entry != nullptr ? entry->liveBackend() : nullptr;
 }
 
 const ImageViewBackend* MultiSourceImageBackend::pageBackend(const QString& pageId) const
 {
     const SourceEntry* entry = source(pageId);
-    return entry != nullptr ? entry->backend : nullptr;
+    return entry != nullptr ? entry->liveBackend() : nullptr;
 }
 
 void MultiSourceImageBackend::qualifyAnalysisRegion(AnalysisRegion& region, const QString& pageId) const
@@ -1580,7 +1645,8 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
         if (!title.trimmed().isEmpty() && existing->title != title.trimmed())
         {
             existing->title = title.trimmed();
-            existing->titleLabel->setText(existing->title);
+            if (QLabel* const titleLabel = existing->liveTitleLabel(); titleLabel != nullptr)
+                titleLabel->setText(existing->title);
             // The tab shows the same title; a retitled page must not keep the old tab text.
             for (int tab = 0; tab < m_tabBar->count(); ++tab)
                 if (m_tabBar->tabData(tab).toString() == existing->id) m_tabBar->setTabText(tab, existing->title);
@@ -1596,35 +1662,40 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::createPage(const 
     SourceEntry entry;
     entry.id = id;
     entry.title = title.trimmed().isEmpty() ? defaultTitle(id) : title.trimmed();
-    entry.page = new QWidget(m_viewHost);
-    entry.page->setObjectName(QStringLiteral("GraphicsSourcePage"));
-    auto* pageLayout = new QGridLayout(entry.page);
+    // Freshly constructed widgets are alive by construction; keep them in locals
+    // and publish only the owning pointers/guards into the entry.
+    QWidget* const page = new QWidget(m_viewHost);
+    entry.page = page;
+    page->setObjectName(QStringLiteral("GraphicsSourcePage"));
+    auto* pageLayout = new QGridLayout(page);
     pageLayout->setObjectName(QStringLiteral("GraphicsSourcePageLayout"));
     pageLayout->setProperty("layoutRole", "flush");
-    entry.titleLabel = new QLabel(entry.title, entry.page);
-    entry.titleLabelGuard = entry.titleLabel;
-    entry.titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
-    entry.backend = new ImageViewBackend(entry.page);
-    entry.backendGuard = entry.backend;
+    QLabel* const titleLabel = new QLabel(entry.title, page);
+    entry.titleLabel = titleLabel;
+    entry.titleLabelGuard = titleLabel;
+    titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
+    ImageViewBackend* const backend = new ImageViewBackend(page);
+    entry.backend = backend;
+    entry.backendGuard = backend;
     entry.sourceSlotIndex = m_sourceSlotIndices.value(
         id, graphics::PresentationPaintCounters::kInvalidSlotIndex);
-    entry.backend->setPaintCounters(m_paintCounters);
+    backend->setPaintCounters(m_paintCounters);
     if (m_paintCounters != nullptr)
     {
-        entry.backend->reserveContributionSlots(m_paintCounters->slotCount());
+        backend->reserveContributionSlots(m_paintCounters->slotCount());
     }
-    entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
-    entry.backend->setDisplayOptions(m_displayOptions);
-    entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
-    entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
-    pageLayout->addWidget(entry.backend, 0, 0);
-    pageLayout->addWidget(entry.titleLabel, 0, 0, Qt::AlignLeft | Qt::AlignTop);
-    entry.titleLabel->raise();
+    backend->setSourceSlotIndex(entry.sourceSlotIndex);
+    backend->setDisplayOptions(m_displayOptions);
+    backend->setRangeDisplayOptions(m_rangeDisplayOptions);
+    backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
+    pageLayout->addWidget(backend, 0, 0);
+    pageLayout->addWidget(titleLabel, 0, 0, Qt::AlignLeft | Qt::AlignTop);
+    titleLabel->raise();
     m_sources.push_back(entry);
     connectBackend(m_sources.back());
-    const QList<QObject*> sourceObjects = m_sources.back().page->findChildren<QObject*>();
-    m_sources.back().page->setProperty("graphicsSourceId", id);
-    m_sources.back().page->installEventFilter(this);
+    const QList<QObject*> sourceObjects = page->findChildren<QObject*>();
+    page->setProperty("graphicsSourceId", id);
+    page->installEventFilter(this);
     for (QObject* sourceObject : sourceObjects)
     {
         sourceObject->setProperty("graphicsSourceId", id);
@@ -1638,15 +1709,28 @@ MultiSourceImageBackend::RetiredPage MultiSourceImageBackend::retireSourcePage(c
     RetiredPage retired;
     SourceEntry& entry = m_sources[index];
     retired.page = entry.page;
-    retired.backend = entry.backend;
-    entry.backend->cancelTargetObservations();
+    // The backend may already be destroyed (a reentrant callback in the same
+    // event that is retiring this page deleted it): only the guarded accessor
+    // is safe to read, and a QPointer must never be constructed from the raw
+    // dangling raw backend pointer. Retirement still proceeds without a live backend:
+    // the pending contribution is recorded, deferred completions are moved for
+    // phase B to drain, and the entry is erased below.
+    ImageViewBackend* const backend = entry.liveBackend();
+    retired.backend = backend;
+    if (backend != nullptr)
+    {
+        backend->cancelTargetObservations();
+    }
     // Record the pending contribution before its payload is dropped.
     notePendingPayloadDropped(
         entry,
         graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
     retired.completions = std::move(entry.deferredCompletions);
     entry.deferredCompletions.clear();
-    m_viewLayout->removeWidget(entry.page);
+    if (entry.page != nullptr && m_viewLayout != nullptr)
+    {
+        m_viewLayout->removeWidget(entry.page.data());
+    }
     m_sources.removeAt(index);
     return retired;
 }
@@ -1656,8 +1740,15 @@ MultiSourceImageBackend::RetiredPage MultiSourceImageBackend::retireDefaultSourc
     RetiredPage retired;
     retired.retainedDefault = true;
     SourceEntry& entry = m_sources.front();
-    retired.backend = entry.backend;
-    entry.backend->cancelTargetObservations();
+    // As in retireSourcePage(): a destroyed backend must not be dereferenced or
+    // wrapped in a QPointer here; the retained entry still resets cleanly and
+    // its moved completions drain in phase B.
+    ImageViewBackend* const backend = entry.liveBackend();
+    retired.backend = backend;
+    if (backend != nullptr)
+    {
+        backend->cancelTargetObservations();
+    }
     notePendingPayloadDropped(
         entry,
         graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
@@ -1756,12 +1847,12 @@ const MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::activeEntry
 
 ImageViewBackend* MultiSourceImageBackend::activeBackend()
 {
-    return activeEntry()->backend;
+    return activeEntry()->liveBackend();
 }
 
 const ImageViewBackend* MultiSourceImageBackend::activeBackend() const
 {
-    return activeEntry()->backend;
+    return activeEntry()->liveBackend();
 }
 
 QVector<MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::displayableSources()
@@ -1809,7 +1900,8 @@ bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
         return entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid();
     }
 
-    return hasValidPayload(entry) || entry.backend->hasDisplayableImage();
+    const ImageViewBackend* const backend = entry.liveBackend();
+    return hasValidPayload(entry) || (backend != nullptr && backend->hasDisplayableImage());
 }
 
 QVector<MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::layoutPages()
@@ -1847,27 +1939,70 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
         entry.presentationDirty = true;
         return false;
     }
-    entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
-    if (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
+    // A backend destroyed while its entry stayed registered cannot be presented
+    // through: keep the payload dirty and its deferred completions on the entry
+    // (retirement moves and drains them in phase B) instead of dereferencing it.
+    ImageViewBackend* const backend = entry.liveBackend();
+    if (backend == nullptr)
     {
-        entry.backend->setImage(*entry.latestNativeImage, entry.latestSourcePixelText);
-        if (entry.colorView.has_value())
-        {
-            entry.backend->setColorView(*entry.colorView);
-            entry.colorView = entry.backend->colorView();
-        }
+        return false;
     }
-    else if (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid())
-    {
-        entry.backend->setRangeFrame(entry.latestRangeFrame, entry.latestRangeChannel);
-    }
-    else
-    {
-        entry.backend->clearData();
-    }
+    const QPointer<MultiSourceImageBackend> self(this);
+    const QPointer<ImageViewBackend> backendGuard(backend);
+    const QString entryId = entry.id;
+    const std::optional<GraphicsImage> nativeImage = entry.latestNativeImage;
+    const QString sourcePixelText = entry.latestSourcePixelText;
+    const std::optional<ImageColorView> colorView = entry.colorView;
+    const std::shared_ptr<const RangeFrame> rangeFrame = entry.latestRangeFrame;
+    const RangeFrameChannel rangeChannel = entry.latestRangeChannel;
+    const std::size_t sourceSlotIndex = entry.sourceSlotIndex;
     auto completions = std::move(entry.deferredCompletions);
     entry.deferredCompletions.clear();
-    for (auto& completion : completions) entry.backend->whenPresented(std::move(completion));
+
+    backend->setSourceSlotIndex(sourceSlotIndex);
+    if (nativeImage.has_value() && nativeImage->isValid())
+    {
+        if (backendGuard != nullptr)
+        {
+            backendGuard->setImage(*nativeImage, sourcePixelText);
+        }
+        if (colorView.has_value() && backendGuard != nullptr)
+        {
+            backendGuard->setColorView(*colorView);
+            if (self != nullptr && backendGuard != nullptr)
+            {
+                if (SourceEntry* const current = source(entryId);
+                    current != nullptr && current->liveBackend() == backendGuard.data())
+                {
+                    current->colorView = backendGuard->colorView();
+                }
+            }
+        }
+    }
+    else if (rangeFrame != nullptr && rangeFrame->isValid())
+    {
+        if (backendGuard != nullptr)
+        {
+            backendGuard->setRangeFrame(rangeFrame, rangeChannel);
+        }
+    }
+    else if (backendGuard != nullptr)
+    {
+        backendGuard->clearData();
+    }
+    for (auto& completion : completions)
+    {
+        if (backendGuard != nullptr)
+        {
+            backendGuard->whenPresented(std::move(completion));
+        }
+        else if (completion)
+        {
+            // The backend died mid-apply: its display is cancelled, so settle
+            // the waiter directly rather than dropping it on the floor.
+            completion();
+        }
+    }
     return true;
 }
 
@@ -1936,23 +2071,27 @@ void MultiSourceImageBackend::presentPendingImages()
         return;
     }
     bool didPresentActiveImage = false;
-    QVector<ImageViewBackend*> visibleBackends;
+    QVector<QPointer<ImageViewBackend>> visibleBackends;
     for (SourceEntry& entry : m_sources)
     {
         const bool visible = presentsPage(entry.id);
         if (!visible) continue;
-        visibleBackends.push_back(entry.backend);
+        ImageViewBackend* const backend = entry.liveBackend();
+        if (backend != nullptr)
+        {
+            visibleBackends.push_back(backend);
+        }
         if (!entry.presentationDirty) continue;
 
         // Keep the selected conversion current until it finishes. Incoming frames
         // replace only the existing latest payload slot, not the converting revision.
         // Empty input is a clear and must invalidate immediately.
-        if (entry.backend->conversionBusy()
+        if (backend != nullptr && backend->conversionBusy()
             && (entry.latestNativeImage.has_value() || entry.latestRangeFrame != nullptr))
         {
             // Viewport requests must not occupy the next conversion forever.
             // The next source reads the current viewport when it is selected.
-            entry.backend->prioritizePendingSource();
+            backend->prioritizePendingSource();
             continue;
         }
         if (!applyLatestPayload(entry)) continue;
@@ -1996,31 +2135,41 @@ void MultiSourceImageBackend::releaseInactiveImageBackends()
         if (entry.id != m_activeSourceId) drainPresentationCompletions(entry.deferredCompletions);
         if (entry.id != m_activeSourceId && hasValidPayload(entry))
         {
-            entry.backend->releaseDisplayBuffers();
+            if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+                backend->releaseDisplayBuffers();
         }
     }
 }
 
 void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
 {
-    entry.backend->setDiagnosticsEnabled(m_diagnosticsEnabled);
+    // Called only for a just-created or just-attached backend, but go through the
+    // guarded accessor so a backend destroyed before wiring is never dereferenced
+    // or wrapped in a QPointer.
+    ImageViewBackend* const backend = entry.liveBackend();
+    if (backend == nullptr)
+    {
+        return;
+    }
+    backend->setDiagnosticsEnabled(m_diagnosticsEnabled);
     const QString sourceId = entry.id;
     // The queued idle event may survive a remove/re-register of the same text id. Require the
     // current entry to still own the backend that emitted it.
-    const QPointer<ImageViewBackend> backend(entry.backend);
-    connect(entry.backend, &ImageViewBackend::conversionIdle, this, [this, sourceId, backend] {
+    const QPointer<ImageViewBackend> backendGuard(backend);
+    connect(backend, &ImageViewBackend::conversionIdle, this, [this, sourceId, backendGuard] {
         const auto* entry = source(sourceId);
-        if (backend && entry && entry->backend == backend && hasPendingPresentation(*entry))
+        if (backendGuard && entry && entry->liveBackend() == backendGuard.data()
+            && hasPendingPresentation(*entry))
             schedulePresentation();
     }, Qt::QueuedConnection);
-    connect(entry.backend, &ImageViewBackend::hoverInfoChanged, this, [this, sourceId](const QString& text)
+    connect(backend, &ImageViewBackend::hoverInfoChanged, this, [this, sourceId](const QString& text)
     {
         if (presentsPage(sourceId))
         {
             emit hoverInfoChanged(text);
         }
     });
-    connect(entry.backend, &ImageViewBackend::zoomChanged, this, [this, sourceId](const qreal zoom)
+    connect(backend, &ImageViewBackend::zoomChanged, this, [this, sourceId](const qreal zoom)
     {
         if (m_activeSourceId == sourceId)
         {
@@ -2028,7 +2177,7 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             emit zoomChanged(zoom);
         }
     });
-    connect(entry.backend,
+    connect(backend,
             &ImageViewBackend::nativeTileDisplayedChanged,
             this,
             [this, sourceId](const bool displayed)
@@ -2038,12 +2187,12 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
                     emit nativeTileDisplayedChanged(displayed);
                 }
             });
-    connect(entry.backend, &ImageViewBackend::fitSamplingDisplayedChanged, this, [this, sourceId]
+    connect(backend, &ImageViewBackend::fitSamplingDisplayedChanged, this, [this, sourceId]
     {
         if (m_activeSourceId == sourceId)
             emit fitSamplingDisplayedChanged();
     });
-    connect(entry.backend,
+    connect(backend,
             &ImageViewBackend::analysisRequestCreated,
             this,
             [this, sourceId](const AnalysisRequest& request)
@@ -2055,18 +2204,18 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
                 qualifyAnalysisRegion(qualifiedRequest.region, sourceId);
                 emit analysisRequestCreated(std::move(qualifiedRequest));
             });
-    connect(entry.backend,
+    connect(backend,
             &ImageViewBackend::analysisResultsClearRequested,
             this,
             &MultiSourceImageBackend::analysisResultsClearRequested);
-    connect(entry.backend,
+    connect(backend,
             &ImageViewBackend::lineProfileRemoved,
             this,
             [this, sourceId](const std::uint64_t lineProfileId)
             {
                 emit lineProfileRemoved({sourceId, lineProfileId});
             });
-    connect(entry.backend,
+    connect(backend,
             &ImageViewBackend::analysisRegionChanged,
             this,
             [this, sourceId](AnalysisRegion region)
@@ -2074,7 +2223,7 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
                 qualifyAnalysisRegion(region, sourceId);
                 emit analysisRegionChanged(std::move(region));
             });
-    connect(entry.backend,
+    connect(backend,
             &ImageViewBackend::analysisRegionRemoved,
             this,
             [this, sourceId](const std::uint64_t regionId)
@@ -2084,7 +2233,7 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
 }
 
 void MultiSourceImageBackend::completePendingPresentations(
-    const QVector<ImageViewBackend*>& presentedBackends)
+    const QVector<QPointer<ImageViewBackend>>& presentedBackends)
 {
     if (presentedBackends.isEmpty())
     {
@@ -2108,7 +2257,7 @@ void MultiSourceImageBackend::completePendingPresentations(
         auto group = std::make_shared<CompletionGroup>();
         group->remaining = presentedBackends.size();
         group->completion = std::move(completion);
-        for (ImageViewBackend* backend : presentedBackends)
+        for (const QPointer<ImageViewBackend>& presentedBackend : presentedBackends)
         {
             auto completion = [group]()
             {
@@ -2118,8 +2267,17 @@ void MultiSourceImageBackend::completePendingPresentations(
                     group->completion();
                 }
             };
+            // A presented backend may have been destroyed by a callback since the
+            // presentation pass collected it: its share settles immediately
+            // instead of dereferencing the dead backend.
+            ImageViewBackend* const backend = presentedBackend.data();
+            if (backend == nullptr)
+            {
+                completion();
+                continue;
+            }
             auto entry = std::find_if(m_sources.begin(), m_sources.end(), [backend](const auto& source) {
-                return source.backend == backend;
+                return source.liveBackend() == backend;
             });
             if (entry != m_sources.end() && entry->presentationDirty)
                 entry->deferredCompletions.push_back(std::move(completion));
@@ -2324,9 +2482,9 @@ void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pa
             {
                 return;
             }
-            if (entry->hasLiveTitleLabel())
+            if (QLabel* const titleLabel = entry->liveTitleLabel(); titleLabel != nullptr)
             {
-                entry->titleLabel->show();
+                titleLabel->show();
                 if (!self)
                 {
                     return;
@@ -2371,9 +2529,9 @@ void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pa
             {
                 return;
             }
-            if (entry->hasLiveTitleLabel())
+            if (QLabel* const titleLabel = entry->liveTitleLabel(); titleLabel != nullptr)
             {
-                entry->titleLabel->hide();
+                titleLabel->hide();
                 if (!self)
                 {
                     return;
@@ -2430,7 +2588,7 @@ void MultiSourceImageBackend::restoreHoverUnderPointer()
         {
             continue;
         }
-        candidates.push_back({entry.page, QPointer<ImageViewBackend>(entry.backend)});
+        candidates.push_back({entry.page, QPointer<ImageViewBackend>(entry.liveBackend())});
     }
     for (const auto& [page, backend] : std::as_const(candidates))
     {
@@ -2483,7 +2641,8 @@ void MultiSourceImageBackend::synchronizeSelectors(const QVector<SourceEntry*>& 
 void MultiSourceImageBackend::synchronizeActiveActions()
 {
     const QSignalBlocker fitBlocker(m_actionFit);
-    m_actionFit->setChecked(activeBackend()->actionFit()->isChecked());
+    if (ImageViewBackend* const backend = activeBackend(); backend != nullptr)
+        m_actionFit->setChecked(backend->actionFit()->isChecked());
 }
 
 void MultiSourceImageBackend::activate(const QString& sourceId)
@@ -2512,7 +2671,8 @@ void MultiSourceImageBackend::releaseOutgoingTabsPage(const SourceEntry& outgoin
     {
         return;
     }
-    outgoing.backend->releaseDisplayBuffers();
+    if (ImageViewBackend* const backend = outgoing.liveBackend(); backend != nullptr)
+        backend->releaseDisplayBuffers();
 }
 
 void MultiSourceImageBackend::notePendingPayloadDropped(

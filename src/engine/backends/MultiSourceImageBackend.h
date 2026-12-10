@@ -382,6 +382,17 @@ private:
             return titleLabelGuard != nullptr
                 && static_cast<const void*>(titleLabel) == static_cast<const void*>(titleLabelGuard.data());
         }
+        [[nodiscard]] ImageViewBackend* liveBackend() const noexcept
+        {
+            return (backendGuard != nullptr
+                    && static_cast<const void*>(backend) == static_cast<const void*>(backendGuard.data()))
+                ? backend
+                : nullptr;
+        }
+        [[nodiscard]] QLabel* liveTitleLabel() const noexcept
+        {
+            return hasLiveTitleLabel() ? titleLabel : nullptr;
+        }
     };
 
     /**
@@ -507,7 +518,7 @@ private:
     void notePendingPayloadDropped(
         const SourceEntry& entry,
         graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept;
-    void completePendingPresentations(const QVector<ImageViewBackend*>& presentedBackends);
+    void completePendingPresentations(const QVector<QPointer<ImageViewBackend>>& presentedBackends);
     void cancelPendingPresentations();
     /** Collects every page the current source update did not replace for phase A retirement. */
     void withdrawUnupdatedSourcePages(std::vector<RetiredPage>& retired);

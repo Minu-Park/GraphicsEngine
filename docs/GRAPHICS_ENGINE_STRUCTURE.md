@@ -318,6 +318,13 @@ state during settlement makes the take return no tab instead of reviving it.
 `GraphicsViewer::attachDataTab` disarms its handle as soon as the entry is
 committed and re-resolves the slot and tab entry after every callback-producing
 step, stopping cleanly when the tab did not survive attach.
+`SourceEntry` widget/backend liveness guards (`liveBackend()` / `liveTitleLabel()`,
+backed by the `QPointer` guards) apply across retirement/cleanup
+(`retireSourcePage`, `retireDefaultSourcePage`, `clearData`, `removeSource`) as
+well as layout/hover: a backend destroyed mid-event is never dereferenced or
+wrapped in a new `QPointer`, yet the entry is still erased/reset, its pending
+contribution recorded as cancelled, and its moved deferred completions drained
+by phase B, so re-registering the same page ID afterwards succeeds.
 `MultiSourceImageBackend::attachSourcePage` guards host, view host, page and
 backend survival across every reparenting/property/event-filter step, cleans up
 any partially reparented page on abort, and tags each published source entry

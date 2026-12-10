@@ -13781,6 +13781,67 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QVERIFY(engine.m_detachedTabBindings.isEmpty());
         QVERIFY(engine.m_imageBackend->hasSourcePage(replacementA));
     }
+
+    // 7g. Backend destroyed AND detached engine.clearData() in the same event
+    //     during attachDataTab -> attachSourcePage -> rebuildLayout() (#867 P0):
+    //     the MultiSource clear retires the just-published dead-backend entry
+    //     without dereferencing it, the clear releases the owner's in-transit
+    //     reservation, attachDataTab propagates false with no leaked
+    //     binding/host, the owner's sibling tab survives, and a later commit on
+    //     the owner recreates range.a. The triggering event is the detached
+    //     backend's retained default page HideToParent in arrangeLayoutPages'
+    //     hide pass: the default page survives clearData(), unlike the attached
+    //     page itself (deleting an event's receiver inside its own filter is
+    //     unsafe in Qt).
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        GraphicsViewer detached(GraphicsFrameContext::local());
+        makeTwoTabEngine(engine);
+        f2aShownViewer(detached);
+        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        auto taken = engine.takeDataTab(tabA);
+        QVERIFY(taken.has_value());
+        QVERIFY(taken->imagePage.has_value() && taken->imagePage->page != nullptr
+                && taken->imagePage->backend != nullptr);
+        QWidget* defaultPage = nullptr;
+        for (QWidget* candidate : detached.m_imageBackend->findChildren<QWidget*>())
+        {
+            if (candidate->objectName() == QStringLiteral("GraphicsSourcePage")
+                && candidate->property("graphicsSourceId").toString() == QStringLiteral("__default__"))
+            {
+                defaultPage = candidate;
+            }
+        }
+        QVERIFY(defaultPage != nullptr);
+        QVERIFY(defaultPage->isVisible());
+        ImageViewBackend* const rawBackend = taken->imagePage->backend;
+        AttachEventFilter destroyAndClear(QEvent::HideToParent, [&detached, rawBackend]() {
+            delete rawBackend;
+            detached.clearData();
+        });
+        defaultPage->installEventFilter(&destroyAndClear);
+        QVERIFY(!detached.attachDataTab(std::move(*taken)));
+        QVERIFY(destroyAndClear.fired);
+        QCOMPARE(detached.attachedTabCount(), 0);
+        QVERIFY(detached.tabEntryFor(tabA) == nullptr);
+        QVERIFY(!detached.m_imageBackend->hasSourcePage(tabA));
+        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.tabEntryFor(tabB) != nullptr);
+        // Clean recovery on the owner: a fresh commit recreates range.a.
+        F2bFrameSpec spec;
+        spec.ranges = {{"range.a", ""}};
+        spec.images = {{"image.b", "", ""}};
+        QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
+        const QString recreatedA = tabIdOf(engine, "range.a");
+        QVERIFY(!recreatedA.isEmpty() && recreatedA != tabA);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+    }
 }
 
 void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()

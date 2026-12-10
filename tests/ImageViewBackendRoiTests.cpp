@@ -4255,6 +4255,109 @@ private slots:
             QVERIFY(pageGuard == nullptr);
         }
 
+        // (f1) Backend destroyed AND clearData() re-entered in the same event during
+        //      attachSourcePage -> rebuildLayout() (#867 P0): retiring the
+        //      just-published entry must not dereference its destroyed backend, the
+        //      waiter queued in that event drains through clearData settlement, and
+        //      the host remains usable afterwards. The triggering event is the retained
+        //      default page's HideToParent in arrangeLayoutPages' hide pass: the
+        //      default page survives clearData(), unlike the attached page itself
+        //      (deleting an event's receiver inside its own filter is unsafe in Qt).
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            dest->removeSource(QStringLiteral("page.1.1"));
+            dest->removeSource(QStringLiteral("page.1.2"));
+            QWidget* defaultPage = nullptr;
+            for (QWidget* candidate : dest->findChildren<QWidget*>())
+            {
+                if (candidate->objectName() == QStringLiteral("GraphicsSourcePage")
+                    && candidate->property("graphicsSourceId").toString() == QStringLiteral("__default__"))
+                {
+                    defaultPage = candidate;
+                }
+            }
+            QVERIFY(defaultPage != nullptr);
+            QVERIFY(defaultPage->isVisible());
+            const QPointer<QWidget> pageGuard(detached->page.data());
+            ImageViewBackend* const rawBackend = detached->backend;
+            bool waitedCompletion = false;
+            LambdaEventFilter destroyAndClear(QEvent::HideToParent, [&dest, rawBackend, &waitedCompletion]() {
+                dest->whenPresented([&waitedCompletion]() { waitedCompletion = true; });
+                delete rawBackend;
+                dest->clearData();
+            });
+            defaultPage->installEventFilter(&destroyAndClear);
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(destroyAndClear.fired);
+            QVERIFY(!dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(!dest->hasSourcePage(QStringLiteral("page.1.2")));
+            QVERIFY(waitedCompletion);
+            QVERIFY(pageGuard == nullptr);
+            // The host remains usable: both pages re-register and present cleanly.
+            dest->setImage(makeSolidRgba32(32, 32, 44, 55, 66),
+                           QStringLiteral("page.1.1"), QStringLiteral("Recovered A"));
+            dest->setImage(makeSolidRgba32(32, 32, 77, 88, 99),
+                           QStringLiteral("page.1.2"), QStringLiteral("Recovered B"));
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.2")));
+            bool presented = false;
+            dest->whenPresented([&presented]() { presented = true; });
+            QTRY_VERIFY(presented);
+            QVERIFY(dest->hasDisplayableImage());
+        }
+
+        // (f2) Backend destroyed AND removeSource("page.1.1") re-entered in the same
+        //      event (#867 P0): the dead entry retires without a live backend, sibling
+        //      page.1.2 survives intact, the waiter queued in that event settles through
+        //      the recovery presentation, and page.1.1 can be re-registered under the
+        //      same ID. The triggering event is the sibling page's ShowToParent in the
+        //      Grid arrange pass (shown before the attached page): the sibling is not
+        //      deleted by removeSource("page.1.1"), unlike the attached page itself
+        //      (deleting an event's receiver inside its own filter is unsafe in Qt).
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
+            dest->removeSource(QStringLiteral("page.1.1"));
+            dest->setSourceLayout(GraphicsSourceLayout::Grid);
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            QWidget* siblingPage = nullptr;
+            for (QWidget* candidate : dest->findChildren<QWidget*>())
+            {
+                if (candidate->objectName() == QStringLiteral("GraphicsSourcePage")
+                    && candidate->property("graphicsSourceId").toString() == QStringLiteral("page.1.2"))
+                {
+                    siblingPage = candidate;
+                }
+            }
+            QVERIFY(siblingPage != nullptr);
+            const QPointer<QWidget> pageGuard(detached->page.data());
+            ImageViewBackend* const rawBackend = detached->backend;
+            bool waitedCompletion = false;
+            LambdaEventFilter destroyAndRemove(QEvent::ShowToParent, [&dest, rawBackend, &waitedCompletion]() {
+                dest->whenPresented([&waitedCompletion]() { waitedCompletion = true; });
+                delete rawBackend;
+                dest->removeSource(QStringLiteral("page.1.1"));
+            });
+            siblingPage->installEventFilter(&destroyAndRemove);
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(destroyAndRemove.fired);
+            QVERIFY(!dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.2")));
+            QVERIFY(focusedBackend(*dest, QStringLiteral("page.1.2")) != nullptr);
+            QVERIFY(dest->hasDisplayableImage());
+            QVERIFY(pageGuard == nullptr);
+            // Re-registering page.1.1 succeeds and the queued waiter settles cleanly.
+            dest->setImage(makeSolidRgba32(32, 32, 44, 55, 66),
+                           QStringLiteral("page.1.1"), QStringLiteral("Recovered"));
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(focusedBackend(*dest, QStringLiteral("page.1.1")) != nullptr);
+            QTRY_VERIFY(waitedCompletion);
+        }
+
         // (e) Post-publication replacement during rebuildLayout(): multiSourceAvailabilityChanged
         //     callback removes our entry and installs a replacement page with the same ID page.1.1.
         //     attachSourcePage returns false without removing the replacement page.
