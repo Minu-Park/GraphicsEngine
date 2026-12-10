@@ -15,6 +15,8 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QTabBar>
+#include <QHBoxLayout>
+#include <QToolButton>
 #include <QScreen>
 #include <QWindow>
 #include <QVBoxLayout>
@@ -948,8 +950,109 @@ void MultiSourceImageBackend::setAttachedTabs(const QVector<AttachedTab>& tabs, 
     syncSourceControlsVisibility();
 }
 
+void MultiSourceImageBackend::setAttachedTabActionsEnabled(const bool enabled)
+{
+    if (m_attachedTabActionsEnabled == enabled)
+    {
+        return;
+    }
+    m_attachedTabActionsEnabled = enabled;
+    refreshAttachedTabActionButtons();
+}
+
+void MultiSourceImageBackend::clearAttachedTabActionButtons()
+{
+    for (int index = 0; index < m_tabBar->count() && index < m_attachedTabActionWidgets.size(); ++index)
+    {
+        m_tabBar->setTabButton(index, QTabBar::RightSide, nullptr);
+    }
+    for (const QPointer<QWidget>& widget : std::as_const(m_attachedTabActionWidgets))
+    {
+        delete widget.data();
+    }
+    m_attachedTabActionWidgets.clear();
+}
+
+void MultiSourceImageBackend::refreshAttachedTabActionButtons()
+{
+    const bool eligible = m_hostManaged && m_attachedTabActionsEnabled
+        && m_sourceLayout == GraphicsSourceLayout::Tabs && !m_sourceControlsSuppressed
+        && m_attachedTabs.size() >= 2;
+    if (!eligible)
+    {
+        clearAttachedTabActionButtons();
+        return;
+    }
+    bool current = m_attachedTabActionWidgets.size() == m_attachedTabs.size();
+    for (qsizetype index = 0; current && index < m_attachedTabs.size(); ++index)
+    {
+        const QPointer<QWidget>& widget = m_attachedTabActionWidgets[index];
+        current = widget != nullptr
+            && widget->property("detachedTabId").toString() == m_attachedTabs[index].tabId;
+    }
+    if (current)
+    {
+        return;
+    }
+    clearAttachedTabActionButtons();
+
+    // Shared Resources icons: Normal paints the outline glyph and Active (the
+    // autoRaise hover paint) the rounded one; no local hover reimplementation.
+    QIcon detachIcon;
+    detachIcon.addFile(QStringLiteral(":/Resources/icon/maximize-window-outline-48.png"),
+                       QSize(), QIcon::Normal, QIcon::Off);
+    detachIcon.addFile(QStringLiteral(":/Resources/icon/maximize-window-rounded-48.png"),
+                       QSize(), QIcon::Active, QIcon::Off);
+    QIcon closeIcon;
+    closeIcon.addFile(QStringLiteral(":/Resources/icon/close-window-outline-48.png"),
+                      QSize(), QIcon::Normal, QIcon::Off);
+    closeIcon.addFile(QStringLiteral(":/Resources/icon/close-window-rounded-48.png"),
+                      QSize(), QIcon::Active, QIcon::Off);
+    const auto makeButton = [](const QIcon& icon, const QString& objectName, const QString& text,
+                               QWidget* parent) {
+        auto* button = new QToolButton(parent);
+        button->setObjectName(objectName);
+        button->setIcon(icon);
+        button->setIconSize(QSize(16, 16));
+        button->setFixedSize(20, 20);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setToolTip(text);
+        button->setAccessibleName(text);
+        return button;
+    };
+    m_attachedTabActionWidgets.reserve(m_attachedTabs.size());
+    for (int index = 0; index < m_attachedTabs.size(); ++index)
+    {
+        const QString tabId = m_attachedTabs[index].tabId;
+        auto* container = new QWidget(m_tabBar);
+        container->setProperty("detachedTabId", tabId);
+        container->setFixedSize(40, 20);
+        auto* layout = new QHBoxLayout(container);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        QToolButton* detachButton = makeButton(detachIcon,
+            QStringLiteral("GraphicsSourceTabDetachButton"), tr("Detach"), container);
+        detachButton->setProperty("detachedTabId", tabId);
+        QToolButton* closeButton = makeButton(closeIcon,
+            QStringLiteral("GraphicsSourceTabCloseButton"), tr("Close"), container);
+        closeButton->setProperty("detachedTabId", tabId);
+        layout->addWidget(detachButton, 0, Qt::AlignVCenter);
+        layout->addWidget(closeButton, 0, Qt::AlignVCenter);
+        connect(detachButton, &QToolButton::clicked, this, [this, tabId]() {
+            emit attachedTabDetachRequested(tabId);
+        });
+        connect(closeButton, &QToolButton::clicked, this, [this, tabId]() {
+            emit attachedTabCloseRequested(tabId);
+        });
+        m_tabBar->setTabButton(index, QTabBar::RightSide, container);
+        m_attachedTabActionWidgets.push_back(container);
+    }
+}
+
 void MultiSourceImageBackend::syncAttachedTabStripSelectors()
 {
+    clearAttachedTabActionButtons();
     const QSignalBlocker tabBlocker(m_tabBar);
     const QSignalBlocker layoutBlocker(m_sourceLayoutAction);
     while (m_tabBar->count() > 0)
@@ -971,6 +1074,7 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
         m_tabBar->setCurrentIndex(activeIndex);
     }
     m_sourceLayoutAction->setChecked(m_sourceLayout == GraphicsSourceLayout::Grid);
+    refreshAttachedTabActionButtons();
 }
 
 void MultiSourceImageBackend::setGridCells(const QStringList& cellPageIds)
@@ -1043,6 +1147,10 @@ void MultiSourceImageBackend::setEffectiveLayout(const GraphicsSourceLayout layo
         if (!self) return;
     }
     rebuildLayout();
+    if (self)
+    {
+        refreshAttachedTabActionButtons();
+    }
 }
 
 void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
@@ -2612,6 +2720,7 @@ void MultiSourceImageBackend::setSourceControlsSuppressed(const bool suppressed)
     }
     m_sourceControlsSuppressed = suppressed;
     syncSourceControlsVisibility();
+    refreshAttachedTabActionButtons();
 }
 
 void MultiSourceImageBackend::rebuildLayout()

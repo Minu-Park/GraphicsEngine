@@ -202,6 +202,14 @@ public:
     void setHostManaged(bool managed);
     /** Replaces the attached-tab strip content (all logical tabs, strip order) and active tab. */
     void setAttachedTabs(const QVector<AttachedTab>& tabs, const QString& activeTabId);
+    /**
+     * @brief Enables per-tab Detach/Close buttons on eligible attached tabs (#844).
+     * @details The host supplies eligibility (placement installed, originating host,
+     *          Tabs, not viewport-only); this backend additionally requires a visible
+     *          Tabs strip with at least two attached tabs. Buttons are created only on
+     *          the cold strip-sync path, never per frame.
+     */
+    void setAttachedTabActionsEnabled(bool enabled);
     /** Replaces the Grid cell backend pages in strip order; their count is the eligible count. */
     void setGridCells(const QStringList& cellPageIds);
     [[nodiscard]] int gridEligibleCount() const noexcept { return m_gridEligibleCount; }
@@ -341,6 +349,10 @@ signals:
     void multiSourceAvailabilityChanged(bool available);
     /** Reports a hosted tab-strip activation by opaque tab ID (#854 F2b). */
     void attachedTabActivated(const QString& tabId);
+    /** Reports a per-tab Detach request for the exact opaque tab ID (#844). */
+    void attachedTabDetachRequested(const QString& tabId);
+    /** Reports a per-tab Close request for the exact opaque tab ID (#844). */
+    void attachedTabCloseRequested(const QString& tabId);
     /** Reports an explicit user/API layout choice while host-managed (#854 F2b). */
     void sourceLayoutPreferenceRequested(GraphicsSourceLayout layout);
 
@@ -434,6 +446,9 @@ private:
     std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     QHash<QString, std::size_t> m_sourceSlotIndices;
     bool m_hostManaged = false;
+    bool m_attachedTabActionsEnabled = false;
+    /** Per-tab Detach/Close button containers in strip order (#844); empty while ineligible. */
+    QVector<QPointer<QWidget>> m_attachedTabActionWidgets;
     QVector<AttachedTab> m_attachedTabs;
     QString m_activeAttachedTabId;
     QStringList m_gridCellPageIds;
@@ -525,6 +540,10 @@ private:
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
     /** Rebuilds the hosted tab strip from the attached-tab list supplied by the host. */
     void syncAttachedTabStripSelectors();
+    /** Creates or removes per-tab Detach/Close buttons to match current eligibility (#844, cold path). */
+    void refreshAttachedTabActionButtons();
+    /** Deletes every per-tab Detach/Close button container without touching tab content. */
+    void clearAttachedTabActionButtons();
     /** Activates the frame layout when source-controls visibility actually changed. */
     void activateSourceControlsParentLayout(bool wasHidden);
     void synchronizeActiveActions();
