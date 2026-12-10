@@ -2915,48 +2915,103 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
     {
         return retireDetachedClosedTab(tabId);
     }
+    SourceSlot* foundSlot = nullptr;
+    PageEntry* foundEntry = nullptr;
     for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
-        PageEntry* entry = findTabEntry(slot, tabId);
-        if (entry == nullptr)
+        if (PageEntry* entry = findTabEntry(slot, tabId); entry != nullptr)
         {
-            continue;
+            foundSlot = &slot;
+            foundEntry = entry;
+            break;
         }
-        const DataTabAnchorKind kind = entry->anchorKind;
-        const std::string resourceId = entry->resourceId;
-        settleLiveBarrierTargetsForTab(tabId);
-        const bool wasActive = m_activeView.hasActiveSource
-            && m_activeView.activeSlot == slot.binding.slot && m_activeView.activeTabId == tabId;
-        const auto position = std::find_if(slot.pages.begin(), slot.pages.end(),
-                                           [&tabId](const PageEntry& candidate) { return candidate.pageId == tabId; });
-        if (position != slot.pages.end())
-        {
-            slot.pages.erase(position);
-        }
-        withdrawSourcePage(tabId);
-        m_sourceState.removedPages.push_back(tabId);
-        invalidateLiveSource(tabId);
-        slot.closedIndependentRoles[{static_cast<int>(kind), resourceId}]
-            = m_presentationScheduler->latestAdmissionSequence();
-        if (wasActive)
-        {
-            m_activeView.activeTabId.clear();
-            m_pendingTabCameraRestore.reset();
-            if (!slot.pages.empty())
-            {
-                activateSlotResource(slot, QString::fromStdString(slot.pages.front().resourceId));
-            }
-            else
-            {
-                clearActiveViewProjection();
-            }
-        }
-        recomputeGridClaims();
-        evaluateGridAfterTopology();
-        syncAttachedTabStrip();
+    }
+    if (foundSlot == nullptr || foundEntry == nullptr)
+    {
+        return false;
+    }
+
+    // Phase A (#844 close, #847 two-phase retirement contract): snapshot the
+    // close identity and commit the close — page erase, admission fence,
+    // pageKey removal, removed-page record, Live invalidation and active-tab
+    // clear — with zero external callbacks. `foundSlot`/`foundEntry` are
+    // never touched again after this phase: phase B completions may destroy
+    // this host or replace the topology, so every later step re-resolves by
+    // `binding` and rechecks `self` at each boundary.
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = foundSlot->binding;
+    const DataTabAnchorKind kind = foundEntry->anchorKind;
+    const std::string resourceId = foundEntry->resourceId;
+    const bool wasActive = m_activeView.hasActiveSource
+        && m_activeView.activeSlot == binding.slot && m_activeView.activeTabId == tabId;
+    const auto position = std::find_if(foundSlot->pages.begin(), foundSlot->pages.end(),
+                                       [&tabId](const PageEntry& candidate) { return candidate.pageId == tabId; });
+    if (position != foundSlot->pages.end())
+    {
+        foundSlot->pages.erase(position);
+    }
+    foundSlot->closedIndependentRoles[{static_cast<int>(kind), resourceId}]
+        = m_presentationScheduler->latestAdmissionSequence();
+    m_sourceState.pageKeys.remove(tabId);
+    m_sourceState.removedPages.push_back(tabId);
+    if (wasActive)
+    {
+        m_activeView.activeTabId.clear();
+        m_pendingTabCameraRestore.reset();
+    }
+    invalidateLiveSource(tabId);
+    if (!self)
+    {
         return true;
     }
-    return false;
+
+    // Phase B: guarded settlement. The tab is already retired above, so a
+    // destroyed host simply reports success without touching dead state.
+    settleLiveBarrierTargetsForTab(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    withdrawSourcePage(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    // Re-resolve by binding: a completion may have replaced or cleared the
+    // topology, in which case selection/Grid/strip repair belongs to the
+    // replacement path and the stale slot must not be touched.
+    SourceSlot* const currentSlot = slotFor(binding);
+    if (currentSlot == nullptr)
+    {
+        return true;
+    }
+    if (wasActive && m_activeView.activeTabId.isEmpty())
+    {
+        if (!currentSlot->pages.empty())
+        {
+            activateSlotResource(*currentSlot, QString::fromStdString(currentSlot->pages.front().resourceId));
+        }
+        else
+        {
+            clearActiveViewProjection();
+        }
+        if (!self)
+        {
+            return true;
+        }
+    }
+    recomputeGridClaims();
+    if (!self)
+    {
+        return true;
+    }
+    evaluateGridAfterTopology();
+    if (!self)
+    {
+        return true;
+    }
+    syncAttachedTabStrip();
+    return true;
 }
 
 GraphicsViewer* GraphicsViewer::authoritativeOwner() noexcept
@@ -3285,15 +3340,22 @@ void GraphicsViewer::handleAuthoritativeTeardown()
     const QPointer<GraphicsViewer> self(this);
     // Retire every mirrored tab on this host; the authoritative roots, store and Live
     // transaction are gone, so the Detached GV becomes an empty standalone host.
-    for (SourceSlot& slot : m_sourceState.sourceSlots)
+    // Snapshot the tab IDs first: settlement callbacks may replace the
+    // topology, which would invalidate slot/page references mid-loop.
+    QVector<QString> tabIds;
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
-        for (const PageEntry& entry : std::as_const(slot.pages))
+        for (const PageEntry& entry : slot.pages)
         {
-            settleLiveBarrierTargetsForTab(entry.pageId);
-            if (!self)
-            {
-                return;
-            }
+            tabIds.push_back(entry.pageId);
+        }
+    }
+    for (const QString& tabId : tabIds)
+    {
+        settleLiveBarrierTargetsForTab(tabId);
+        if (!self)
+        {
+            return;
         }
     }
     resetScenePayload();
@@ -3664,8 +3726,8 @@ bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
 
 bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
 {
-    GraphicsViewer* const owner = m_authoritativeOwner.data();
-    if (owner == nullptr)
+    const QPointer<GraphicsViewer> ownerGuard(m_authoritativeOwner.data());
+    if (ownerGuard == nullptr)
     {
         return false;
     }
@@ -3684,28 +3746,99 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
     {
         return false;
     }
+
+    // Phase A (#844 close, #847 two-phase retirement contract): snapshot the
+    // close identity and commit the close — page erase, admission fence on
+    // the Authoritative Source Owner, owner tracking removal, pageKey
+    // removal, Live invalidation and active-tab clear — with zero external
+    // callbacks. `foundSlot`/`foundEntry` and the raw owner are never touched
+    // again after this phase: phase B completions may destroy this host or
+    // the owner, so every later step rechecks both QPointers and re-resolves
+    // this host's slot by `binding`.
     const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = foundSlot->binding;
     const DataTabAnchorKind kind = foundEntry->anchorKind;
     const std::string resourceId = foundEntry->resourceId;
-    settleLiveBarrierTargetsForTab(tabId);
-    owner->settleLiveBarrierTargetsForTab(tabId);
-    cancelDerivedBuildForTab(tabId);
     const bool wasActive = m_activeView.hasActiveSource
-        && m_activeView.activeSlot == foundSlot->binding.slot && m_activeView.activeTabId == tabId;
-    // Close this tab's views here, then immediately project its immutable historical
-    // records onto the Originating GV so no result becomes a hidden orphan.
+        && m_activeView.activeSlot == binding.slot && m_activeView.activeTabId == tabId;
     restoreLivePlotResultIds(tabId);
+    const QVector<QUuid> drainedPending = drainPendingAnalysisPresentationsForSource(tabId);
+    const auto position = std::find_if(foundSlot->pages.begin(), foundSlot->pages.end(),
+                                       [&tabId](const PageEntry& candidate) { return candidate.pageId == tabId; });
+    if (position != foundSlot->pages.end())
+    {
+        foundSlot->pages.erase(position);
+    }
+    m_sourceState.pageKeys.remove(tabId);
+    if (foundSlot->pages.empty())
+    {
+        foundSlot->root.reset();
+        foundSlot->revision = 0;
+    }
+    // The independent materialization role lives on the Authoritative Source Owner.
+    if (SourceSlot* const ownerSlot = ownerGuard->slotFor(binding); ownerSlot != nullptr)
+    {
+        ownerSlot->closedIndependentRoles[{static_cast<int>(kind), resourceId}]
+            = ownerGuard->m_presentationScheduler->latestAdmissionSequence();
+    }
+    ownerGuard->m_detachedTabHosts.remove(tabId);
+    ownerGuard->m_detachedTabBindings.remove(tabId);
+    if (wasActive)
+    {
+        m_activeView.activeTabId.clear();
+        m_pendingTabCameraRestore.reset();
+    }
+    invalidateLiveSource(tabId);
+    if (!self)
+    {
+        return true;
+    }
+
+    // Phase B: guarded settlement. The tab is already retired above, so a
+    // destroyed host or owner simply stops the remaining steps.
+    cancelDerivedBuildForTab(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    settleLiveBarrierTargetsForTab(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    if (ownerGuard != nullptr)
+    {
+        ownerGuard->settleLiveBarrierTargetsForTab(tabId);
+        if (!self)
+        {
+            return true;
+        }
+    }
+    withdrawSourcePage(tabId);
+    if (!self)
+    {
+        return true;
+    }
+    // Close this tab's views here, then immediately project its immutable
+    // historical records onto the Originating GV so no result becomes a
+    // hidden orphan. The records belong to the owner's store independently
+    // of the current binding, so projection needs only a live owner.
     QVector<QUuid> projected = m_analysisPanelManager->closeResultsForSource(tabId);
-    for (const QUuid& resultId : drainPendingAnalysisPresentationsForSource(tabId))
+    if (!self)
+    {
+        return true;
+    }
+    for (const QUuid& resultId : drainedPending)
     {
         if (!projected.contains(resultId))
         {
             projected.push_back(resultId);
         }
     }
+    if (ownerGuard != nullptr)
     {
         QVector<AnalysisResultPtr> records;
-        const QVector<AnalysisResultPtr> stored = owner->analysisStore().results();
+        const QVector<AnalysisResultPtr> stored = ownerGuard->analysisStore().results();
         for (const QUuid& resultId : projected)
         {
             for (const AnalysisResultPtr& candidate : stored)
@@ -3716,50 +3849,52 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
                     break;
                 }
             }
-            if (!self)
+            if (!self || ownerGuard == nullptr)
             {
                 return true;
             }
         }
         if (!records.isEmpty())
         {
-            owner->m_analysisPanelManager->presentResults(records);
+            ownerGuard->m_analysisPanelManager->presentResults(records);
             if (!self)
             {
                 return true;
             }
         }
     }
-    const auto position = std::find_if(foundSlot->pages.begin(), foundSlot->pages.end(),
-                                       [&tabId](const PageEntry& candidate) { return candidate.pageId == tabId; });
-    if (position != foundSlot->pages.end())
+    // Re-resolve by binding before selection/Grid/strip repair and the
+    // emptied emission: a completion may have replaced or cleared the
+    // topology (or the owner teardown may have retired this tab already),
+    // in which case the replacement path owns those steps.
+    if (slotFor(binding) == nullptr)
     {
-        foundSlot->pages.erase(position);
+        return true;
     }
-    withdrawSourcePage(tabId);
-    invalidateLiveSource(tabId);
-    // The independent materialization role lives on the Authoritative Source Owner.
-    if (SourceSlot* const ownerSlot = owner->slotFor(foundSlot->binding); ownerSlot != nullptr)
+    if (wasActive && m_activeView.activeTabId.isEmpty())
     {
-        ownerSlot->closedIndependentRoles[{static_cast<int>(kind), resourceId}]
-            = owner->m_presentationScheduler->latestAdmissionSequence();
-    }
-    owner->m_detachedTabHosts.remove(tabId);
-    owner->m_detachedTabBindings.remove(tabId);
-    if (foundSlot->pages.empty())
-    {
-        foundSlot->root.reset();
-        foundSlot->revision = 0;
-    }
-    if (wasActive)
-    {
-        m_activeView.activeTabId.clear();
-        m_pendingTabCameraRestore.reset();
         (void)activateFirstRemainingTab();
+        if (!self)
+        {
+            return true;
+        }
     }
     recomputeGridClaims();
+    if (!self)
+    {
+        return true;
+    }
     evaluateGridAfterTopology();
+    if (!self)
+    {
+        return true;
+    }
     syncAttachedTabStrip();
+    if (!self)
+    {
+        return true;
+    }
+    // Last: the emission may delete this host (deferred shell disposal).
     notifyDetachedViewEmptiedIfNeeded(true);
     return true;
 }
@@ -3991,6 +4126,10 @@ bool GraphicsViewer::attachBack()
     bool attachedAny = false;
     for (const QString& tabId : tabIds)
     {
+        if (!self)
+        {
+            return attachedAny;
+        }
         GraphicsViewer* const owner = authoritativeOwner();
         if (owner == nullptr || owner == this)
         {
@@ -4951,24 +5090,52 @@ QString GraphicsViewer::firstResourceId(const GraphicsFrame& root)
 
 void GraphicsViewer::withdrawSourcePage(const QString& pageId)
 {
-    settleLiveBarrierTargetsForTab(pageId);
-    m_imageBackend->removeSource(pageId);
+    // Phase A: drop the page key before any callback-running settlement, so a
+    // reentrant completion never observes the withdrawn page as still keyed.
     m_sourceState.pageKeys.remove(pageId);
+    const QPointer<GraphicsViewer> self(this);
+    settleLiveBarrierTargetsForTab(pageId);
+    if (!self)
+    {
+        return;
+    }
+    const QPointer<MultiSourceImageBackend> backend(m_imageBackend);
+    if (backend != nullptr)
+    {
+        backend->removeSource(pageId);
+    }
+    // Phase B callbacks (backend completions) may have destroyed this viewer
+    // or replaced the topology: never touch member state after removeSource.
 }
 
 void GraphicsViewer::withdrawSourcePages(SourceSlot& slot)
 {
-    for (const PageEntry& page : std::as_const(slot.pages))
+    // Phase A: snapshot the page identities and clear the logical slot state
+    // before any withdrawal runs backend completions. `slot` is never touched
+    // again after the first callback-running withdrawal below.
+    QVector<QString> pageIds;
+    pageIds.reserve(static_cast<qsizetype>(slot.pages.size()));
+    for (const PageEntry& page : slot.pages)
     {
-        withdrawSourcePage(page.pageId);
+        pageIds.push_back(page.pageId);
     }
+    const QString reservedPageId = slot.reservedPageId;
     slot.pages.clear();
     slot.cohortRepresentatives.clear();
     slot.closedIndependentRoles.clear();
-    if (!slot.reservedPageId.isEmpty())
+    slot.reservedPageId.clear();
+    const QPointer<GraphicsViewer> self(this);
+    for (const QString& pageId : pageIds)
     {
-        withdrawSourcePage(slot.reservedPageId);
-        slot.reservedPageId.clear();
+        withdrawSourcePage(pageId);
+        if (!self)
+        {
+            return;
+        }
+    }
+    if (!reservedPageId.isEmpty())
+    {
+        withdrawSourcePage(reservedPageId);
     }
 }
 
@@ -7285,15 +7452,68 @@ void GraphicsViewer::clearData()
 
 void GraphicsViewer::resetScenePayload()
 {
+    const QPointer<GraphicsViewer> self(this);
     m_sourceState.fileOrigin.reset();
     ++m_sourceState.fileLoadSerial;
     cancelRangeProjection();
     cancelDerivedBuild();
-    for (SourceSlot& slot : m_sourceState.sourceSlots)
+    if (!self)
     {
-        withdrawSourcePages(slot);
-        slot.root.reset();
-        slot.revision = 0;
+        return;
+    }
+    // Withdrawals run backend completions synchronously; snapshot the slot
+    // bindings first and re-resolve by binding after every withdrawal, so a
+    // reentrant clear/replacement never leaves this loop touching a stale
+    // slot. A replaced topology owns its own trailing reset steps.
+    QVector<GraphicsSourceBinding> bindings;
+    bindings.reserve(static_cast<qsizetype>(m_sourceState.sourceSlots.size()));
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        bindings.push_back(slot.binding);
+    }
+    for (const GraphicsSourceBinding& binding : bindings)
+    {
+        if (!self)
+        {
+            return;
+        }
+        SourceSlot* const slot = slotFor(binding);
+        if (slot == nullptr)
+        {
+            continue;
+        }
+        withdrawSourcePages(*slot);
+        if (!self)
+        {
+            return;
+        }
+        if (SourceSlot* const current = slotFor(binding); current != nullptr)
+        {
+            current->root.reset();
+            current->revision = 0;
+        }
+    }
+    if (!self)
+    {
+        return;
+    }
+    const auto topologyReplaced = [&bindings, this]() {
+        if (m_sourceState.sourceSlots.size() != bindings.size())
+        {
+            return true;
+        }
+        for (std::size_t index = 0; index < bindings.size(); ++index)
+        {
+            if (!(m_sourceState.sourceSlots[index].binding == bindings[index]))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (topologyReplaced())
+    {
+        return;
     }
     m_sourceState.pageKeys.clear();
     ++m_viewGeneration;
