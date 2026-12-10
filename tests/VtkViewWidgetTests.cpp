@@ -98,6 +98,36 @@ public:
     QString first;
 };
 
+/** Samples actual GL culling state during mapper shader update (inside Render). */
+class AfCullStateObserver final : public vtkCommand
+{
+public:
+    static AfCullStateObserver* New() { return new AfCullStateObserver; }
+
+    void Execute(vtkObject*, unsigned long eventId, void*) override
+    {
+        if (eventId != vtkCommand::UpdateShaderEvent) return;
+        ++samples;
+        auto* context = QOpenGLContext::currentContext();
+        if (context == nullptr || context != expectedContext)
+        {
+            ++wrongContext;
+            return;
+        }
+        auto* functions = context->functions();
+        functions->glGetIntegerv(GL_CULL_FACE, &lastCullEnabled);
+        functions->glGetIntegerv(GL_CULL_FACE_MODE, &lastCullMode);
+        functions->glGetIntegerv(GL_FRONT_FACE, &lastFrontFace);
+    }
+
+    QOpenGLContext* expectedContext = nullptr;
+    int samples = 0;
+    int wrongContext = 0;
+    GLint lastCullEnabled = -1;
+    GLint lastCullMode = -1;
+    GLint lastFrontFace = -1;
+};
+
 /**
  * @brief Explicit opt-in gate for the genuine native-OpenGL slots.
  * @details Unset/empty skips; exactly "1" proceeds only on windows/cocoa QPA.
@@ -1516,14 +1546,46 @@ private slots:
         QVERIFY2(frontError.isEmpty() && frontBefore != -1,
                  qPrintable(QStringLiteral("GL_FRONT_FACE baseline sample failed: %1").arg(frontError)));
 
+        // Actual culling during draw, sampled at mapper UpdateShaderEvent
+        // inside Render on the widget's own current context (the callback
+        // never makes a context current itself).
+        auto* surfaceMapper = vtkPolyDataMapper::SafeDownCast(widget.m_surfacePath.actor()->GetMapper());
+        QVERIFY(surfaceMapper != nullptr);
+        auto afCullObserver = vtkSmartPointer<AfCullStateObserver>::New();
+        afCullObserver->expectedContext = widget.m_vtkWidget->context();
+        const unsigned long afCullObserverTag =
+            surfaceMapper->AddObserver(vtkCommand::UpdateShaderEvent, afCullObserver);
+        int afSamplesBefore = 0;
+        const auto checkCullingAtDraw = [&](const char* name, const bool expectCulled,
+                                            const bool reflected) {
+            QVERIFY2(afCullObserver->samples > afSamplesBefore,
+                     qPrintable(QStringLiteral("no UpdateShaderEvent sample during %1 render").arg(QLatin1String(name))));
+            QCOMPARE(afCullObserver->wrongContext, 0);
+            if (expectCulled)
+            {
+                QCOMPARE(afCullObserver->lastCullEnabled, GL_TRUE);
+                QCOMPARE(afCullObserver->lastCullMode, GL_BACK);
+            }
+            else
+            {
+                QCOMPARE(afCullObserver->lastCullEnabled, GL_FALSE);
+            }
+            QCOMPARE(afCullObserver->lastFrontFace, reflected ? GL_CW : GL_CCW);
+            afSamplesBefore = afCullObserver->samples;
+        };
+
         setCase(false, false);
         const int unreflectedUnculled = renderCoverage();
+        checkCullingAtDraw("unreflected-unculled", false, false);
         setCase(false, true);
         const int unreflectedCulled = renderCoverage();
+        checkCullingAtDraw("unreflected-culled", true, false);
         setCase(true, false);
         const int reflectedUnculled = renderCoverage();
+        checkCullingAtDraw("reflected-unculled", false, true);
         setCase(true, true);
         const int reflectedCulledFirst = renderCoverage();
+        checkCullingAtDraw("reflected-culled-first", true, true);
         // Restoration is checked immediately after each reflected render:
         // two leaked flips could cancel by the end of the sequence.
         const GLint frontAfterFirst = frontFaceNow(frontError);
@@ -1534,6 +1596,7 @@ private slots:
         // Recurrent identical render: identical result only if the winding
         // was restored after the first mirrored render.
         const int reflectedCulledSecond = renderCoverage();
+        checkCullingAtDraw("reflected-culled-second", true, true);
         const GLint frontAfterSecond = frontFaceNow(frontError);
         QVERIFY2(frontError.isEmpty(),
                  qPrintable(QStringLiteral("GL_FRONT_FACE sample after second reflected render failed: %1")
@@ -1543,6 +1606,8 @@ private slots:
         // match its own unreflected unculled reference.
         setCase(false, true);
         const int unreflectedCulledAgain = renderCoverage();
+        checkCullingAtDraw("unreflected-culled-again", true, false);
+        surfaceMapper->RemoveObserver(afCullObserverTag);
 
         // Two-sided parity with the same-projection unculled reference: the
         // diagnostic baseline matches exactly, so +-10% is a bounded margin
