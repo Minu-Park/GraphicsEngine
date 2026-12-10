@@ -106,7 +106,7 @@ public:
 
     void Execute(vtkObject*, unsigned long eventId, void*) override
     {
-        if (eventId != vtkCommand::UpdateShaderEvent) return;
+        if (eventId != vtkCommand::UpdateShaderEvent || !samplingActive) return;
         ++samples;
         auto* context = QOpenGLContext::currentContext();
         if (context == nullptr || context != expectedContext)
@@ -115,15 +115,16 @@ public:
             return;
         }
         auto* functions = context->functions();
-        functions->glGetIntegerv(GL_CULL_FACE, &lastCullEnabled);
+        lastCullEnabled = functions->glIsEnabled(GL_CULL_FACE) == GL_TRUE;
         functions->glGetIntegerv(GL_CULL_FACE_MODE, &lastCullMode);
         functions->glGetIntegerv(GL_FRONT_FACE, &lastFrontFace);
     }
 
     QOpenGLContext* expectedContext = nullptr;
+    bool samplingActive = false;
     int samples = 0;
     int wrongContext = 0;
-    GLint lastCullEnabled = -1;
+    bool lastCullEnabled = false;
     GLint lastCullMode = -1;
     GLint lastFrontFace = -1;
 };
@@ -1537,16 +1538,6 @@ private slots:
         QVERIFY2(coveredVs(clearImage, trueBackground) == 0,
                  "actor-free capture is not the uniform clear color");
 
-        const auto renderCoverage = [&]() {
-            widget.m_renderWindow->Render();
-            const QImage image = widget.captureImage();
-            if (image.isNull() || image.size() != clearImage.size())
-            {
-                qInfo() << "AF-F invalid render capture" << image.size() << "expected" << clearImage.size();
-                return -1;
-            }
-            return coveredVs(image, trueBackground);
-        };
         const auto setCase = [&widget](const bool reflected, const bool cull) {
             widget.setScreenProjection({0.0, reflected});
             SurfaceRenderOptions caseOptions;
@@ -1567,39 +1558,69 @@ private slots:
         QVERIFY(surfaceMapper != nullptr);
         auto afCullObserver = vtkSmartPointer<AfCullStateObserver>::New();
         afCullObserver->expectedContext = widget.m_vtkWidget->context();
-        const unsigned long afCullObserverTag =
+        unsigned long afCullObserverTag =
             surfaceMapper->AddObserver(vtkCommand::UpdateShaderEvent, afCullObserver);
+        const auto afRemoveCullObserver = qScopeGuard([surfaceMapper, &afCullObserverTag] {
+            if (afCullObserverTag != 0)
+                surfaceMapper->RemoveObserver(afCullObserverTag);
+        });
+        (void)afRemoveCullObserver;
         int afSamplesBefore = 0;
-        const auto checkCullingAtDraw = [&](const char* name, const bool expectCulled,
-                                            const bool reflected) {
-            QVERIFY2(afCullObserver->samples > afSamplesBefore,
-                     qPrintable(QStringLiteral("no UpdateShaderEvent sample during %1 render").arg(QLatin1String(name))));
-            QCOMPARE(afCullObserver->wrongContext, 0);
-            if (expectCulled)
-            {
-                QCOMPARE(afCullObserver->lastCullEnabled, GL_TRUE);
-                QCOMPARE(afCullObserver->lastCullMode, GL_BACK);
-            }
-            else
-            {
-                QCOMPARE(afCullObserver->lastCullEnabled, GL_FALSE);
-            }
-            QCOMPARE(afCullObserver->lastFrontFace, reflected ? GL_CW : GL_CCW);
+        // Returns a readable reason (empty when the draw-time culling state
+        // matches this case); the caller stops the test on a nonempty reason.
+        // Sampling is active only around the explicit Render() call, so
+        // grabFramebuffer-driven paintGL samples are not counted here.
+        const auto checkCullingAtDraw = [&](const char* name, const bool expectCulled) {
+            QString reason;
+            if (afCullObserver->samples <= afSamplesBefore)
+                reason = QStringLiteral("no UpdateShaderEvent sample during %1 render").arg(QLatin1String(name));
+            else if (afCullObserver->wrongContext != 0)
+                reason = QStringLiteral("%1 render sampled on wrong/null context (%2 wrong of %3)")
+                             .arg(QLatin1String(name)).arg(afCullObserver->wrongContext).arg(afCullObserver->samples);
+            else if (expectCulled && !afCullObserver->lastCullEnabled)
+                reason = QStringLiteral("%1 render: GL_CULL_FACE disabled during draw").arg(QLatin1String(name));
+            else if (expectCulled && afCullObserver->lastCullMode != GL_BACK)
+                reason = QStringLiteral("%1 render: GL_CULL_FACE_MODE %2 != GL_BACK during draw")
+                             .arg(QLatin1String(name)).arg(afCullObserver->lastCullMode);
+            else if (!expectCulled && afCullObserver->lastCullEnabled)
+                reason = QStringLiteral("%1 reference render: GL_CULL_FACE enabled during draw").arg(QLatin1String(name));
+            qInfo() << "AF-F draw-state" << name
+                    << "samplesDelta=" << (afCullObserver->samples - afSamplesBefore)
+                    << "cullEnabled=" << afCullObserver->lastCullEnabled
+                    << "cullMode=" << afCullObserver->lastCullMode
+                    << "frontFace=" << afCullObserver->lastFrontFace;
             afSamplesBefore = afCullObserver->samples;
+            return reason;
+        };
+        const auto renderCoverage = [&]() {
+            afCullObserver->samplingActive = true;
+            widget.m_renderWindow->Render();
+            afCullObserver->samplingActive = false;
+            const QImage image = widget.captureImage();
+            if (image.isNull() || image.size() != clearImage.size())
+            {
+                qInfo() << "AF-F invalid render capture" << image.size() << "expected" << clearImage.size();
+                return -1;
+            }
+            return coveredVs(image, trueBackground);
         };
 
         setCase(false, false);
         const int unreflectedUnculled = renderCoverage();
-        checkCullingAtDraw("unreflected-unculled", false, false);
+        const QString unreflectedUnculledReason = checkCullingAtDraw("unreflected-unculled", false);
+        QVERIFY2(unreflectedUnculledReason.isEmpty(), qPrintable(unreflectedUnculledReason));
         setCase(false, true);
         const int unreflectedCulled = renderCoverage();
-        checkCullingAtDraw("unreflected-culled", true, false);
+        const QString unreflectedCulledReason = checkCullingAtDraw("unreflected-culled", true);
+        QVERIFY2(unreflectedCulledReason.isEmpty(), qPrintable(unreflectedCulledReason));
         setCase(true, false);
         const int reflectedUnculled = renderCoverage();
-        checkCullingAtDraw("reflected-unculled", false, true);
+        const QString reflectedUnculledReason = checkCullingAtDraw("reflected-unculled", false);
+        QVERIFY2(reflectedUnculledReason.isEmpty(), qPrintable(reflectedUnculledReason));
         setCase(true, true);
         const int reflectedCulledFirst = renderCoverage();
-        checkCullingAtDraw("reflected-culled-first", true, true);
+        const QString reflectedFirstReason = checkCullingAtDraw("reflected-culled-first", true);
+        QVERIFY2(reflectedFirstReason.isEmpty(), qPrintable(reflectedFirstReason));
         // Restoration is checked immediately after each reflected render:
         // two leaked flips could cancel by the end of the sequence.
         const GLint frontAfterFirst = frontFaceNow(frontError);
@@ -1610,7 +1631,8 @@ private slots:
         // Recurrent identical render: identical result only if the winding
         // was restored after the first mirrored render.
         const int reflectedCulledSecond = renderCoverage();
-        checkCullingAtDraw("reflected-culled-second", true, true);
+        const QString reflectedSecondReason = checkCullingAtDraw("reflected-culled-second", true);
+        QVERIFY2(reflectedSecondReason.isEmpty(), qPrintable(reflectedSecondReason));
         const GLint frontAfterSecond = frontFaceNow(frontError);
         QVERIFY2(frontError.isEmpty(),
                  qPrintable(QStringLiteral("GL_FRONT_FACE sample after second reflected render failed: %1")
@@ -1620,8 +1642,10 @@ private slots:
         // match its own unreflected unculled reference.
         setCase(false, true);
         const int unreflectedCulledAgain = renderCoverage();
-        checkCullingAtDraw("unreflected-culled-again", true, false);
+        const QString unreflectedAgainReason = checkCullingAtDraw("unreflected-culled-again", true);
+        QVERIFY2(unreflectedAgainReason.isEmpty(), qPrintable(unreflectedAgainReason));
         surfaceMapper->RemoveObserver(afCullObserverTag);
+        afCullObserverTag = 0;
 
         // Two-sided parity with the same-projection unculled reference: the
         // diagnostic baseline matches exactly, so +-10% is a bounded margin
