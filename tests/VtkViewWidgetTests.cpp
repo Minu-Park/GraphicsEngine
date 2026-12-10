@@ -550,15 +550,29 @@ private slots:
         widget.setDiagnosticsEnabled(true);
         widget.setPointCloud(makePointCloud());
         QTRY_VERIFY_WITH_TIMEOUT(widget.m_diagnosticRender.count > 0, 5000);
-        const auto recorded = widget.m_diagnosticRender.count;
         QVERIFY(widget.m_diagnosticRender.maxUs > 0);
         const QImage rendered = widget.captureImage();
+        // Real actor-free clear reference on the same context, captured after
+        // the diagnostic scene frame; visibility is restored straight-line
+        // before any assertion below.
+        widget.m_pointCloudPath.actor()->SetVisibility(false);
+        widget.m_renderWindow->Render();
+        const QImage clearImage = widget.captureImage();
+        widget.m_pointCloudPath.actor()->SetVisibility(true);
+        // The clear render above ran with diagnostics enabled, so the frozen
+        // count baseline is taken here, after visibility restoration.
+        const auto recorded = widget.m_diagnosticRender.count;
+        QVERIFY2(!rendered.isNull() && !clearImage.isNull()
+                     && rendered.size() == clearImage.size(),
+                 qPrintable(QStringLiteral("scene capture %1x%2 vs clear capture %3x%4 must be valid and same-sized")
+                                .arg(rendered.width()).arg(rendered.height())
+                                .arg(clearImage.width()).arg(clearImage.height())));
         int visiblePixels = 0;
         for (int y = 0; y < rendered.height(); ++y)
             for (int x = 0; x < rendered.width(); ++x)
-                if (rendered.pixelColor(x, y) != QColor(28, 31, 36)) ++visiblePixels;
+                if (rendered.pixelColor(x, y) != clearImage.pixelColor(x, y)) ++visiblePixels;
         QVERIFY2(visiblePixels > 0,
-                 "the native diagnostic render drew no scene pixels over the background");
+                 "the native diagnostic render drew no scene pixels over the actor-free clear capture");
         widget.setDiagnosticsEnabled(false);
         widget.setPointCloud(makePointCloud());
         QTest::qWait(50);
