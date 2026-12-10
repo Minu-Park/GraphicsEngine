@@ -702,6 +702,8 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     detached.titleLabel = nullptr;
 
     const QString attachedId = entry.id;
+    const std::uint64_t expectedAttachGeneration = ++m_nextAttachGeneration;
+    entry.attachGeneration = expectedAttachGeneration;
     m_sources.push_back(std::move(entry));
     connectBackend(m_sources.back());
 
@@ -711,8 +713,92 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
             return false;
         }
         const SourceEntry* const current = source(attachedId);
-        return current != nullptr && current->page == pageGuard.data()
+        return current != nullptr
+            && current->attachGeneration == expectedAttachGeneration
+            && current->page == pageGuard.data()
             && current->backend == backendGuard.data();
+    };
+    // Post-publication failure cleanup (#864 PR #867 P1): if a callback during
+    // rebuildLayout() or schedulePresentation() invalidates this page/backend while
+    // the host survives, remove ONLY our exact `(attachedId, expectedAttachGeneration)`
+    // entry so the ID is never left dangling or blocked, while preserving any
+    // replacement page a reentrant callback registered under the same ID.
+    const auto rollbackPublishedEntry = [&]() {
+        if (self == nullptr)
+        {
+            return;
+        }
+        qsizetype foundIndex = -1;
+        for (qsizetype index = 0; index < m_sources.size(); ++index)
+        {
+            if (m_sources[index].id == attachedId
+                && m_sources[index].attachGeneration == expectedAttachGeneration)
+            {
+                foundIndex = index;
+                break;
+            }
+        }
+        if (foundIndex < 0)
+        {
+            return;
+        }
+        std::deque<std::function<void()>> movedCompletions;
+        {
+            SourceEntry& failed = m_sources[foundIndex];
+            if (backendGuard != nullptr && failed.backend == backendGuard.data())
+            {
+                backendGuard->cancelTargetObservations();
+            }
+            notePendingPayloadDropped(
+                failed,
+                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+            movedCompletions = std::move(failed.deferredCompletions);
+            failed.deferredCompletions.clear();
+            if (pageGuard != nullptr && m_viewLayout != nullptr)
+            {
+                m_viewLayout->removeWidget(pageGuard.data());
+            }
+            m_sources.removeAt(foundIndex);
+        }
+        if (source(attachedId) == nullptr)
+        {
+            m_sourceSlotIndices.remove(attachedId);
+        }
+        if (m_activeSourceId == attachedId)
+        {
+            const QVector<SourceEntry*> remaining = layoutPages();
+            m_activeSourceId = remaining.isEmpty() ? kDefaultSourceId : remaining.front()->id;
+        }
+        if (pageGuard != nullptr)
+        {
+            const bool ownedByViewHost = viewHostGuard != nullptr
+                && pageGuard->parentWidget() == viewHostGuard.data();
+            const bool unparented = pageGuard->parentWidget() == nullptr;
+            if (ownedByViewHost)
+            {
+                pageGuard->removeEventFilter(this);
+                const QList<QObject*> children = pageGuard->findChildren<QObject*>();
+                for (QObject* child : children)
+                {
+                    child->removeEventFilter(this);
+                }
+            }
+            if ((ownedByViewHost || unparented) && pageGuard != nullptr)
+            {
+                delete pageGuard.data();
+            }
+        }
+        for (auto& completion : movedCompletions)
+        {
+            if (completion)
+            {
+                completion();
+            }
+        }
+        if (self != nullptr)
+        {
+            rebuildLayout();
+        }
     };
 
     // No raw SourceEntry reference crosses rebuildLayout()/schedulePresentation():
@@ -720,6 +806,7 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     rebuildLayout();
     if (!exactPageSurvived())
     {
+        rollbackPublishedEntry();
         return false;
     }
     if (presentsPage(attachedId))
@@ -727,6 +814,7 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
         schedulePresentation();
         if (!exactPageSurvived())
         {
+            rollbackPublishedEntry();
             return false;
         }
     }
@@ -2181,42 +2269,95 @@ void MultiSourceImageBackend::repairActiveSelection(const QVector<SourceEntry*>&
 
 void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pages)
 {
-    for (SourceEntry& entry : m_sources)
+    QPointer<MultiSourceImageBackend> self(this);
+    QStringList pageIds;
+    pageIds.reserve(pages.size());
+    for (const SourceEntry* entry : pages)
     {
-        m_viewLayout->removeWidget(entry.page);
-        entry.page->hide();
+        pageIds.push_back(entry->id);
+    }
+    QVector<QPointer<QWidget>> existingPages;
+    existingPages.reserve(m_sources.size());
+    for (const SourceEntry& entry : m_sources)
+    {
+        existingPages.push_back(entry.page);
+    }
+    for (const QPointer<QWidget>& page : std::as_const(existingPages))
+    {
+        if (page != nullptr && m_viewLayout != nullptr)
+        {
+            m_viewLayout->removeWidget(page.data());
+            page->hide();
+        }
+        if (!self)
+        {
+            return;
+        }
     }
 
     syncSourceControlsVisibility();
-    const bool multipleSources = m_hostManaged
-        ? (m_sourceLayout == GraphicsSourceLayout::Grid ? pages.size() > 1 : m_attachedTabs.size() >= 2)
-        : pages.size() > 1;
-    synchronizeSelectors(pages);
-    if (m_hasMultipleSources != multipleSources)
+    if (!self)
     {
-        m_hasMultipleSources = multipleSources;
-        emit multiSourceAvailabilityChanged(multipleSources);
+        return;
+    }
+    const bool multipleSources = m_hostManaged
+        ? (m_sourceLayout == GraphicsSourceLayout::Grid ? pageIds.size() > 1 : m_attachedTabs.size() >= 2)
+        : pageIds.size() > 1;
+    synchronizeSelectors(layoutPages());
+    if (!self)
+    {
+        return;
     }
 
     if (multipleSources && m_sourceLayout == GraphicsSourceLayout::Grid)
     {
-        const int columns = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(pages.size()))));
-        for (int index = 0; index < pages.size(); ++index)
+        const int columns = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(pageIds.size()))));
+        for (int index = 0; index < pageIds.size(); ++index)
         {
-            SourceEntry* entry = pages[index];
-            entry->titleLabel->show();
+            SourceEntry* entry = source(pageIds[index]);
+            if (entry == nullptr || entry->page == nullptr)
+            {
+                continue;
+            }
+            if (entry->titleLabel != nullptr)
+            {
+                entry->titleLabel->show();
+            }
             m_viewLayout->addWidget(entry->page, index / columns, index % columns);
             entry->page->show();
+            if (!self)
+            {
+                return;
+            }
         }
     }
     else
     {
         SourceEntry* entry = activeEntry();
-        entry->titleLabel->hide();
-        m_viewLayout->addWidget(entry->page, 0, 0);
-        entry->page->show();
+        if (entry != nullptr && entry->page != nullptr)
+        {
+            if (entry->titleLabel != nullptr)
+            {
+                entry->titleLabel->hide();
+            }
+            m_viewLayout->addWidget(entry->page, 0, 0);
+            entry->page->show();
+            if (!self)
+            {
+                return;
+            }
+        }
     }
     restoreHoverUnderPointer();
+    if (!self)
+    {
+        return;
+    }
+    if (m_hasMultipleSources != multipleSources)
+    {
+        m_hasMultipleSources = multipleSources;
+        emit multiSourceAvailabilityChanged(multipleSources);
+    }
 }
 
 void MultiSourceImageBackend::restoreHoverUnderPointer()

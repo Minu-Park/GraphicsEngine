@@ -4193,6 +4193,67 @@ private slots:
             QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
             QVERIFY(focusedBackend(*dest, QStringLiteral("page.1.1")) != nullptr);
         }
+
+        // (d) Post-publication failure during rebuildLayout(): backend destroyed
+        //     after entry publication in m_sources while host stays alive. Lower-level
+        //     rollback must remove ONLY our failed entry so page.1.1 is not left
+        //     dangling or blocking a subsequent attach/setImage for page.1.1.
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
+            dest->removeSource(QStringLiteral("page.1.1"));
+            dest->removeSource(QStringLiteral("page.1.2"));
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            const QPointer<QWidget> pageGuard(detached->page.data());
+            ImageViewBackend* const rawBackend = detached->backend;
+            LambdaEventFilter destroyBackendInRebuild(QEvent::ShowToParent, [rawBackend]() {
+                delete rawBackend;
+            });
+            detached->page->installEventFilter(&destroyBackendInRebuild);
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(destroyBackendInRebuild.fired);
+            QVERIFY(!dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(pageGuard == nullptr);
+            // Re-registering page.1.1 afterwards must succeed cleanly.
+            dest->setImage(makeSolidRgba32(32, 32, 44, 55, 66),
+                           QStringLiteral("page.1.1"), QStringLiteral("Recovered"));
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(focusedBackend(*dest, QStringLiteral("page.1.1")) != nullptr);
+        }
+
+        // (e) Post-publication replacement during rebuildLayout(): multiSourceAvailabilityChanged
+        //     callback removes our entry and installs a replacement page with the same ID page.1.1.
+        //     attachSourcePage returns false without removing the replacement page.
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
+            dest->removeSource(QStringLiteral("page.1.1"));
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            detached->backend->setProperty("testTag", QStringLiteral("original"));
+            bool replaced = false;
+            connect(dest.get(), &MultiSourceImageBackend::multiSourceAvailabilityChanged, dest.get(),
+                    [&dest, &replaced](const bool available) {
+                        if (replaced || !available || !dest->hasSourcePage(QStringLiteral("page.1.1")))
+                            return;
+                        replaced = true;
+                        dest->removeSource(QStringLiteral("page.1.1"));
+                        dest->setImage(makeSolidRgba32(32, 32, 77, 88, 99),
+                                       QStringLiteral("page.1.1"), QStringLiteral("Replacement"));
+                    });
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(replaced);
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
+            ImageViewBackend* const replacement = focusedBackend(*dest, QStringLiteral("page.1.1"));
+            QVERIFY(replacement != nullptr);
+            QVERIFY(replacement->property("testTag").isNull());
+            dest->setActiveSource(QStringLiteral("page.1.1"));
+            bool presented = false;
+            dest->whenPresented([&presented] { presented = true; });
+            QTRY_VERIFY(presented);
+            QVERIFY(dest->hasDisplayableImage());
+        }
     }
 
     void regionIdsStayUniqueAfterClearRois()

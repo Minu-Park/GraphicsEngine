@@ -366,6 +366,7 @@ private:
         /** True for a 3D-anchored tab's own page: shown only as a Grid cell (#854 F2b). */
         bool gridOnly = false;
         std::size_t sourceSlotIndex = graphics::PresentationPaintCounters::kInvalidSlotIndex;
+        std::uint64_t attachGeneration = 0;
         // Completion for a deferred payload transfers to that payload's conversion/paint.
         std::deque<std::function<void()>> deferredCompletions;
     };
@@ -403,6 +404,7 @@ private:
     QString m_activeAttachedTabId;
     QStringList m_gridCellPageIds;
     int m_gridEligibleCount = 0;
+    std::uint64_t m_nextAttachGeneration = 0;
 
     SourceEntry* source(const QString& sourceId);
     const SourceEntry* source(const QString& sourceId) const;

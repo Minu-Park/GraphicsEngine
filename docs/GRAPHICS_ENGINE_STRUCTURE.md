@@ -319,11 +319,15 @@ state during settlement makes the take return no tab instead of reviving it.
 committed and re-resolves the slot and tab entry after every callback-producing
 step, stopping cleanly when the tab did not survive attach.
 `MultiSourceImageBackend::attachSourcePage` guards host, view host, page and
-backend survival across every reparenting/property/event-filter step and
-cleans up any partially reparented page on abort; if `attachSourcePage` fails,
-`GraphicsViewer::attachDataTab` propagates `false` and selectively rolls back
-only the inserted `(tabId, targetFenceToken)` entry and matching reservation
-while preserving any replacement tab installed by a reentrant callback.
+backend survival across every reparenting/property/event-filter step, cleans up
+any partially reparented page on abort, and tags each published source entry
+with a monotonic `attachGeneration` so post-publication `rebuildLayout()` /
+`schedulePresentation()` failures selectively roll back only that entry while
+preserving any replacement page registered under the same ID; if
+`attachSourcePage` fails, `GraphicsViewer::attachDataTab` propagates `false`
+and selectively rolls back only the inserted `(tabId, targetFenceToken)` entry
+and matching reservation while preserving any replacement tab installed by a
+reentrant callback.
 `GraphicsViewer::retireMirroredTabForWithdrawal` follows the same two-phase
 discipline: phase A snapshots the owner, binding and active state, erases the
 mirrored tab and its page key, drops the owner's host and reservation entries
