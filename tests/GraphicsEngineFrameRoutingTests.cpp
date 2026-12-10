@@ -12928,19 +12928,47 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         QCOMPARE(detached.attachedTabCount(), 1);
         QTRY_VERIFY(detached.presentationStats().painted > 0U);
         // #872 C: the shared-title transfer carries cam.b's revision and range
-        // marker (base 20) to the detached host, not just its tab shell.
+        // marker (base 20) to the detached host, not just its tab shell. Slot 0
+        // is the reserved default slot; the mirrored slot is found through the
+        // exact transferred page / the active snapshot, never front().
+        const auto rangeAMarker = [](const std::shared_ptr<const GraphicsFrame>& root, float& value) {
+            if (root == nullptr) return false;
+            for (const auto& range : root->ranges())
+                if (range.descriptor.id == "range.a")
+                {
+                    value = range.payload.zValues.front();
+                    return true;
+                }
+            return false;
+        };
+        const auto mirroredRoot = [&detached, &camBTab]() {
+            for (const auto& slot : detached.m_sourceState.sourceSlots)
+                for (const auto& entry : slot.pages)
+                    if (entry.pageId == camBTab) return slot.root;
+            return std::shared_ptr<const GraphicsFrame>();
+        };
         const auto* detachedCamEntry = f3EntryOf(detached, camBTab);
         QVERIFY(detachedCamEntry != nullptr);
         QVERIFY(detachedCamEntry->committedRevision > 0);
-        QTRY_VERIFY(detached.m_sourceState.sourceSlots.front().root != nullptr
-                    && detached.m_sourceState.sourceSlots.front().root->ranges().front().payload.zValues.front() == 20.0F);
+        const auto detachedActive = detached.activeSourceSnapshot();
+        QVERIFY(detachedActive.has_value() && detachedActive->root != nullptr);
+        QCOMPARE(detachedActive->root.get(), rootOfSource(engine, "cam.b").get());
+        QCOMPARE(mirroredRoot().get(), detachedActive->root.get());
+        float detachedMarker = 0.0F;
+        QVERIFY(rangeAMarker(detachedActive->root, detachedMarker));
+        QCOMPARE(detachedMarker, 20.0F);
+        float ownerAMarker = 0.0F;
+        QVERIFY(rangeAMarker(rootOfSource(engine, "cam.a"), ownerAMarker));
+        QCOMPARE(ownerAMarker, 10.0F);
 
         const std::uint64_t paintedBefore = detached.presentationStats().painted;
         QVERIFY(setFrameForSource(engine, "cam.b", "Camera", f3RangeImageFrame(30.0F, 30)));
         QTRY_VERIFY(detached.presentationStats().painted > paintedBefore);
         QVERIFY(f3EntryOf(detached, camBTab) != nullptr);
-        QTRY_VERIFY(detached.m_sourceState.sourceSlots.front().root != nullptr
-                    && detached.m_sourceState.sourceSlots.front().root->ranges().front().payload.zValues.front() == 30.0F);
+        float updatedMarker = 0.0F;
+        QTRY_VERIFY(rangeAMarker(mirroredRoot(), updatedMarker) && updatedMarker == 30.0F);
+        QVERIFY(rangeAMarker(rootOfSource(engine, "cam.a"), ownerAMarker));
+        QCOMPARE(ownerAMarker, 10.0F);
     }
 
     // Review hardening: two tabs of one source on one Detached GV both advance
