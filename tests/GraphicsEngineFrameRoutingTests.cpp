@@ -47,6 +47,7 @@
 #include <vtkOutputWindow.h>
 #include <QElapsedTimer>
 #include <QGraphicsView>
+#include <QWindow>
 #include <QImage>
 #include <QLabel>
 #include <QMouseEvent>
@@ -4550,7 +4551,10 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
-    engine.resize(320, 240);
+    // Deterministic host size with room for the tab strip plus a drawable
+    // viewport once both tabs exist; a 320x240 host squeezes the active
+    // viewport to zero height when the strip appears.
+    engine.resize(900, 600);
     engine.show();
     QVERIFY(QTest::qWaitForWindowExposed(&engine));
     engine.resetPresentationStats();
@@ -4559,6 +4563,13 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
         for (const auto& source : engine.presentationStats().perSource)
             if (source.sourceId == id) return source.presented;
         return std::uint64_t(0);
+    };
+    const auto activeDrawableViewport = [&engine]() -> QGraphicsView* {
+        for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+            if (candidate->isVisible() && candidate->viewport()->isVisible()
+                && candidate->viewport()->width() > 0 && candidate->viewport()->height() > 0)
+                return candidate;
+        return nullptr;
     };
     const char* const sequence[] = {"a", "b", "a", "a"};
     std::uint64_t expectedA = 0;
@@ -4571,8 +4582,21 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
         QVERIFY(submitFrame(engine, sourceFrame(id), Lane::Ordered));
         QTRY_COMPARE(presentedFor("a"), expectedA);
         QTRY_COMPARE(presentedFor("b"), expectedB);
+        // Intended active source/revision and a drawable viewport, including
+        // after the tab strip appears (iteration 2 onward). Committing b must
+        // not switch the active source away from a.
+        const auto active = engine.activeSourceSnapshot();
+        QVERIFY(active.has_value());
+        QCOMPARE(active->descriptor.id, std::string("a"));
+        QCOMPARE(active->revision.revision, expectedA);
+        QVERIFY(engine.windowHandle() != nullptr && engine.windowHandle()->isExposed());
+        QVERIFY2(activeDrawableViewport() != nullptr,
+                 "active a viewport is not drawable/visible");
         if (isA)
         {
+            bool activePainted = false;
+            whenActivePresented(engine, [&activePainted] { activePainted = true; });
+            QTRY_VERIFY(activePainted);
             QTRY_VERIFY(engine.presentationStats().painted > before.painted);
         }
     }
