@@ -4884,13 +4884,99 @@ private slots:
         QCOMPARE(graphicsImageScalarAt(*backendB->analysisSourceNativeImage(), 0, 0), 33.0);
     }
 
+    void emptyVisibleBackendsStillDrainsEntryDeferredWaiters()
+    {
+        // #867 P1: when presentationActive() is true, m_presentationCompletions
+        // is empty, and all visible backends have died while an entry still holds
+        // deferredCompletions, presentPendingImages() must still route through
+        // the empty-backend cancellation path so those deferred waiters settle.
+        const auto makeImage = [](const std::uint32_t sample) {
+            return buildNativeImage(
+                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                [sample](std::uint8_t* pixels) {
+                    for (int pixel = 0; pixel < 64; ++pixel)
+                        std::memcpy(pixels + pixel * 4, &sample, 4);
+                });
+        };
+        const auto backendFor = [](MultiSourceImageBackend& h, const QString& pageId) -> ImageViewBackend* {
+            for (ImageViewBackend* backend : h.findChildren<ImageViewBackend*>())
+            {
+                if (backend->property("graphicsSourceId").toString() == pageId)
+                {
+                    return backend;
+                }
+            }
+            return nullptr;
+        };
+        const auto fireTimer = [](MultiSourceImageBackend& h) {
+            QTimer* timer = h.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+            QVERIFY(timer != nullptr);
+            QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        };
+
+        MultiSourceImageBackend host;
+        host.resize(640, 240);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        GraphicsDisplayOptions options;
+        options.limitToMonitorRefresh = false;
+        host.setDisplayOptions(options);
+        host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+        ImageViewBackend* backendA = backendFor(host, QStringLiteral("a"));
+        QVERIFY(backendA != nullptr);
+        QTRY_VERIFY(!backendA->conversionBusy());
+
+        QSemaphore enteredA, releaseA;
+        backendA->m_tileScheduler.m_pool.start([&] { enteredA.release(); releaseA.acquire(); });
+        bool poolReleased = false;
+        const auto releasePool = [&] {
+            if (!poolReleased)
+            {
+                poolReleased = true;
+                releaseA.release();
+                if (backendA != nullptr) backendA->m_tileScheduler.m_pool.waitForDone();
+            }
+        };
+        const auto unblock = qScopeGuard([&] { releasePool(); });
+        QVERIFY(enteredA.tryAcquire(1, 5000));
+        backendA->widget()->setFitMode(false);
+
+        // Start a conversion on backendA so the next frame stays dirty, then
+        // move a waiter from m_presentationCompletions onto entry "a"'s
+        // deferredCompletions (leaving m_presentationCompletions empty).
+        host.setImage(makeImage(22), QStringLiteral("a"), QStringLiteral("A"));
+        QVERIFY(backendA->conversionBusy());
+        bool deferredSettled = false;
+        host.whenPresented([&] { deferredSettled = true; });
+        host.setImage(makeImage(33), QStringLiteral("a"), QStringLiteral("A"));
+        QVERIFY(!deferredSettled);
+
+        // Switch to timer-paced mode so we trigger the pass directly, finish
+        // the parked worker without pumping queued conversionIdle, and delete
+        // backendA so visibleBackends is empty on the next pass.
+        options.limitToMonitorRefresh = true;
+        host.setDisplayOptions(options);
+        releasePool();
+        delete backendA;
+        backendA = nullptr;
+
+        fireTimer(host);
+        QVERIFY(deferredSettled);
+    }
+
     void presentPendingImagesNoWaiterWarmPathAllocatesNothing()
     {
-        // #867 P1: with no completion waiters, the presentation pass must not
-        // move a queue or snapshot into heap-allocated containers. After the
-        // source has presented once (warm), repeated presentation passes
-        // (timer fires with nothing dirty and nobody waiting) perform zero
-        // heap allocations.
+        // #867 P1/P2: verify C++ `operator new` counts intercepted in this
+        // process (does not measure direct malloc() or Qt-internal allocators;
+        // on Windows DLL builds only executable-side `operator new` is counted):
+        //   (1) Positive control confirms the counter intercepts allocations
+        //       (both local and, on flat-namespace platforms, inside the library).
+        //   (2) 8 idle warm no-waiter `presentPendingImages()` timer fires
+        //       perform 0 `operator new` calls (no deque/snapshot heap allocs).
+        //   (3) 8 continuous fresh pre-built frames applied through
+        //       `setImage()` + `presentPendingImages()` with no waiters verify
+        //       each frame actually reaches the backend and stays within the
+        //       bounded per-frame conversion count (no extra pass-queue growth).
         const auto makeImage = [](const std::uint32_t sample) {
             return buildNativeImage(
                 GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
@@ -4905,6 +4991,16 @@ private slots:
             QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
         };
 
+        // (1) Instrumentation positive control.
+        std::size_t positiveControlAllocs = 0;
+        {
+            ScopedPresentAllocationCounter counter;
+            auto probe = std::make_unique<std::uint64_t>(0x12345678ULL);
+            Q_UNUSED(probe);
+            positiveControlAllocs = counter.count();
+        }
+        QVERIFY(positiveControlAllocs >= 1U);
+
         MultiSourceImageBackend host;
         host.resize(640, 240);
         host.show();
@@ -4913,7 +5009,9 @@ private slots:
         options.limitToMonitorRefresh = true;
         host.setDisplayOptions(options);
 
-        host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+        const QString sourceId = QStringLiteral("a");
+        const QString sourceTitle = QStringLiteral("A");
+        host.setImage(makeImage(11), sourceId, sourceTitle);
         bool presented = false;
         host.whenPresented([&] { presented = true; });
         QTRY_VERIFY(presented);
@@ -4921,7 +5019,7 @@ private slots:
         ImageViewBackend* backendA = nullptr;
         for (ImageViewBackend* candidate : host.findChildren<ImageViewBackend*>())
         {
-            if (candidate->property("graphicsSourceId").toString() == QStringLiteral("a"))
+            if (candidate->property("graphicsSourceId").toString() == sourceId)
             {
                 backendA = candidate;
                 break;
@@ -4938,7 +5036,8 @@ private slots:
         // presentation state is established before counting.
         fireTimer(host);
 
-        std::size_t allocations = 0;
+        // (2) Idle warm no-waiter passes: 0 C++ `operator new` calls across 8 fires.
+        std::size_t idleAllocations = 0;
         {
             ScopedPresentAllocationCounter counter;
             // No QVERIFY inside the measured window: QtTest's own logging
@@ -4949,11 +5048,52 @@ private slots:
                 invoked[pass] = QMetaObject::invokeMethod(
                     presentationTimer, "timeout", Qt::DirectConnection);
             }
-            allocations = counter.count();
+            idleAllocations = counter.count();
             for (const bool ok : invoked) QVERIFY(ok);
         }
-        qInfo() << "presentPendingImages warm no-waiter passes: allocations=" << allocations;
-        QCOMPARE(allocations, std::size_t(0));
+        qInfo() << "presentPendingImages warm no-waiter idle passes: operator_new=" << idleAllocations
+                << "positive_control=" << positiveControlAllocs;
+        QCOMPARE(idleAllocations, std::size_t(0));
+
+        // (3) Continuous warm frame admission + presentation with no waiters:
+        // pre-build 8 distinct frames outside the measured window, apply each
+        // frame through setImage() + timer pass, verify the new sample reached
+        // backendA, and record steady-state `operator new` counts per frame.
+        std::array<GraphicsImage, 8> frames;
+        for (std::size_t i = 0; i < frames.size(); ++i)
+        {
+            frames[i] = makeImage(static_cast<std::uint32_t>(20U + i));
+        }
+        // Warm one continuous replacement pass before measuring.
+        host.setImage(makeImage(19), sourceId, sourceTitle);
+        fireTimer(host);
+        QTRY_VERIFY(!backendA->conversionBusy());
+        QCoreApplication::processEvents();
+
+        std::array<std::size_t, 8> perFrameAllocs{};
+        for (std::size_t i = 0; i < frames.size(); ++i)
+        {
+            bool ok = false;
+            {
+                ScopedPresentAllocationCounter counter;
+                host.setImage(frames[i], sourceId, sourceTitle);
+                ok = QMetaObject::invokeMethod(
+                    presentationTimer, "timeout", Qt::DirectConnection);
+                perFrameAllocs[i] = counter.count();
+            }
+            QVERIFY(ok);
+            QTRY_VERIFY(!backendA->conversionBusy());
+            QTRY_VERIFY(backendA->analysisSourceNativeImage().has_value());
+            QCOMPARE(graphicsImageScalarAt(*backendA->analysisSourceNativeImage(), 0, 0),
+                     static_cast<double>(20U + i));
+            QCoreApplication::processEvents();
+        }
+        const auto [minIt, maxIt] = std::minmax_element(perFrameAllocs.begin(), perFrameAllocs.end());
+        qInfo() << "presentPendingImages continuous 8-frame no-waiter operator_new: min="
+                << *minIt << "max=" << *maxIt;
+        // Steady-state per-frame count must stay constant/bounded across the 8
+        // frames (no unbounded growth or extra queue allocation per pass).
+        QVERIFY(*maxIt <= *minIt + 2U);
     }
 
     void regionIdsStayUniqueAfterClearRois()

@@ -2309,9 +2309,12 @@ void MultiSourceImageBackend::presentPendingImages()
     // the old conversion. Grid completion also waits for already-applied pages.
     // Only the waiters detached at pass entry settle here; reentrant additions
     // during applyLatestPayload()/activeImagePresented stay for the next pass.
-    // With no detached waiters (the normal continuous-acquisition frame) skip
-    // the call entirely: `completePendingPresentations()` would only return.
-    if (!passCompletions.empty())
+    // With no detached waiters and at least one live visible backend (the normal
+    // continuous-acquisition frame), skip the call entirely. When no live visible
+    // backend survived the pass, still settle any entry-deferred completions so
+    // cancellation waiters cannot stall while the host stays alive.
+    if (!passCompletions.empty()
+        || (visibleBackends.isEmpty() && hasDeferredPresentationCompletions()))
     {
         completePendingPresentations(visibleBackends, std::move(passCompletions));
     }

@@ -350,11 +350,13 @@ current pass's waiters at pass entry, so a waiter registered during
 after registering a new source that has not presented yet) belongs to the
 next pass and is never settled against the current pass's backend snapshot;
 if the host dies mid-pass the detached waiters settle directly, exactly
-once. The no-waiter fast path stays at zero heap allocations: the pass
-snapshots into stack-backed `QVarLengthArray<..., 8>` targets/backends and
-moves the waiters into a `std::vector` only when
-`m_presentationCompletions` is non-empty; with no waiters it neither moves
-the queue nor calls `completePendingPresentations()`.
+once. The no-waiter fast path avoids per-pass C++ queue/snapshot heap allocations:
+the pass snapshots into stack-backed `QVarLengthArray<..., 8>` targets/backends
+and moves waiters into a `std::vector` only when `m_presentationCompletions` is
+non-empty; with no waiters and at least one live visible backend it neither
+moves the queue nor calls `completePendingPresentations()` (when no live
+visible backend survived the pass, it still settles any entry-deferred
+completions via `hasDeferredPresentationCompletions()`).
 `GraphicsViewer::applyVisibleBackendPayload()` re-checks viewer/backend
 survival (`QPointer` guards) immediately after every backend call that can
 synchronously drain a callback — including the Grid `setActiveSource()`
