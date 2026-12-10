@@ -1499,8 +1499,7 @@ void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& op
     const bool pacingChanged = m_displayOptions.limitToMonitorRefresh != options.limitToMonitorRefresh;
     m_displayOptions = options;
     QPointer<MultiSourceImageBackend> self(this);
-    QVector<QPointer<ImageViewBackend>> backends;
-    backends.reserve(m_sources.size());
+    QVarLengthArray<QPointer<ImageViewBackend>, 8> backends;
     for (const SourceEntry& entry : m_sources)
     {
         if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
@@ -2206,8 +2205,21 @@ void MultiSourceImageBackend::presentPendingImages()
     // (applyLatestPayload(), activeImagePresented, ...): a waiter registered
     // reentrantly during the pass lands in m_presentationCompletions and
     // belongs to the next pass, never to this pass's backend snapshot.
-    std::deque<std::function<void()>> passCompletions = std::move(m_presentationCompletions);
-    m_presentationCompletions.clear();
+    // The normal continuous-acquisition frame has no waiters: keep that path
+    // at zero heap allocations by leaving `m_presentationCompletions`
+    // untouched (a `std::vector` default-constructs without allocating on
+    // libstdc++/libc++/MSVC STL, unlike a moved-from `std::deque`) and by
+    // snapshotting into stack-backed `QVarLengthArray`s below.
+    std::vector<std::function<void()>> passCompletions;
+    if (!m_presentationCompletions.empty())
+    {
+        passCompletions.reserve(m_presentationCompletions.size());
+        while (!m_presentationCompletions.empty())
+        {
+            passCompletions.push_back(std::move(m_presentationCompletions.front()));
+            m_presentationCompletions.pop_front();
+        }
+    }
     // Settles the detached waiters directly, exactly once, without touching
     // a dead `this` or any waiter added reentrantly during the drain.
     const auto drainPassCompletions = [&passCompletions]() {
@@ -2217,13 +2229,16 @@ void MultiSourceImageBackend::presentPendingImages()
     };
     if (!presentationActive())
     {
-        // Preserve timer-delivered completion for work admitted before a mode switch or a hide.
-        completePendingPresentations({}, std::move(passCompletions));
+        if (!passCompletions.empty() || hasDeferredPresentationCompletions())
+        {
+            // Preserve timer-delivered completion for work admitted before a mode switch or a hide.
+            completePendingPresentations({}, std::move(passCompletions));
+        }
         return;
     }
     QPointer<MultiSourceImageBackend> self(this);
     bool didPresentActiveImage = false;
-    QVector<QPointer<ImageViewBackend>> visibleBackends;
+    QVarLengthArray<QPointer<ImageViewBackend>, 8> visibleBackends;
     // Snapshot identities before iterating: `applyLatestPayload()` and every
     // completion it drains may run callbacks that clear, replace or erase
     // entries, so no iterator or reference into `m_sources` may cross them.
@@ -2233,8 +2248,7 @@ void MultiSourceImageBackend::presentPendingImages()
         QString id;
         std::uint64_t entryGeneration = 0;
     };
-    QVector<Target> targets;
-    targets.reserve(m_sources.size());
+    QVarLengthArray<Target, 8> targets;
     for (const SourceEntry& entry : m_sources)
     {
         targets.push_back({entry.id, entry.entryGeneration});
@@ -2295,7 +2309,12 @@ void MultiSourceImageBackend::presentPendingImages()
     // the old conversion. Grid completion also waits for already-applied pages.
     // Only the waiters detached at pass entry settle here; reentrant additions
     // during applyLatestPayload()/activeImagePresented stay for the next pass.
-    completePendingPresentations(visibleBackends, std::move(passCompletions));
+    // With no detached waiters (the normal continuous-acquisition frame) skip
+    // the call entirely: `completePendingPresentations()` would only return.
+    if (!passCompletions.empty())
+    {
+        completePendingPresentations(visibleBackends, std::move(passCompletions));
+    }
 }
 
 int MultiSourceImageBackend::presentationIntervalMs() const
@@ -2423,8 +2442,8 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
 }
 
 void MultiSourceImageBackend::completePendingPresentations(
-    const QVector<QPointer<ImageViewBackend>>& presentedBackends,
-    std::deque<std::function<void()>> completions)
+    const QVarLengthArray<QPointer<ImageViewBackend>, 8>& presentedBackends,
+    std::vector<std::function<void()>> completions)
 {
     if (presentedBackends.isEmpty())
     {

@@ -17,6 +17,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QVarLengthArray>
 #include <QVector>
 #include <QWidget>
 
@@ -539,8 +540,8 @@ private:
      * reentrantly during the pass stay in `m_presentationCompletions` for the next pass.
      * An empty backend list cancels the pass waiters plus every entry-deferred waiter.
      */
-    void completePendingPresentations(const QVector<QPointer<ImageViewBackend>>& presentedBackends,
-                                      std::deque<std::function<void()>> completions);
+    void completePendingPresentations(const QVarLengthArray<QPointer<ImageViewBackend>, 8>& presentedBackends,
+                                      std::vector<std::function<void()>> completions);
     /** Collects every page the current source update did not replace for phase A retirement. */
     void withdrawUnupdatedSourcePages(std::vector<RetiredPage>& retired);
     /** Collects the retained default page when the update produced no payload for it. */

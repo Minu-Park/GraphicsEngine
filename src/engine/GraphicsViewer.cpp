@@ -7460,8 +7460,15 @@ void GraphicsViewer::requestDisplayRefresh(const bool reconcile, const bool chro
 void GraphicsViewer::flushDisplayUpdate()
 {
     if (m_flushingDisplayUpdate || m_displayUpdateDepth != 0) return;
+    // `applyDisplayModeFallback()`/`applyVisibleBackendPayload()` and chrome
+    // refresh may synchronously run callbacks that destroy this viewer; the
+    // guard must therefore check liveness before every member access and the
+    // scope guard must never dereference a dead `this`.
+    const QPointer<GraphicsViewer> self(this);
     m_flushingDisplayUpdate = true;
-    const auto flushing = qScopeGuard([this] { m_flushingDisplayUpdate = false; });
+    const auto flushing = qScopeGuard([self] {
+        if (self) self->m_flushingDisplayUpdate = false;
+    });
     while (m_displayPayloadPending || m_displayChromePending || m_displayReconcilePending
            || m_notifiedDisplayMode != m_displayMode)
     {
@@ -7470,14 +7477,18 @@ void GraphicsViewer::flushDisplayUpdate()
         const bool requestedChrome = std::exchange(m_displayChromePending, false);
         const auto previousMode = m_displayMode;
         if (reconcile) applyDisplayModeFallback();
+        if (!self) return;
         if (payload) applyVisibleBackendPayload();
+        if (!self) return;
         if (requestedChrome || previousMode != m_displayMode) refreshPresentationChrome();
+        if (!self) return;
         // Source selection can request another pass while backend inputs are applied.
         if (m_displayPayloadPending || m_displayReconcilePending || m_displayChromePending) continue;
         if (m_notifiedDisplayMode != m_displayMode)
         {
             m_notifiedDisplayMode = m_displayMode;
             emit displayModeChanged(m_displayMode);
+            if (!self) return;
         }
     }
 }
@@ -7707,9 +7718,15 @@ void GraphicsViewer::applyVisibleBackendPayload()
         m_hiddenRenderPending = true;
         deferDerivedBuildsWhileHidden();
     }
+    // Every backend or layout call below may synchronously drain completion
+    // callbacks that destroy this viewer (or the image backend): re-check
+    // survival immediately after each such call, before the next member
+    // access or argument evaluation on `this`.
+    if (!self || !imageBackendGuard) return;
     m_vtkBackend->setPreserveCameraOnHintChange(m_activeView.root->metadata().loadedFromFile);
     m_imageBackend->setPresentationEnabled(isTwoDimensionalMode()
         || m_effectiveSourceLayout == GraphicsSourceLayout::Grid);
+    if (!self || !imageBackendGuard) return;
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
     const bool rangeSurface = surfaceSource == SurfaceDisplaySource::RangeFrame;
@@ -7725,7 +7742,9 @@ void GraphicsViewer::applyVisibleBackendPayload()
     const bool sourceControlsAllowed = isTwoDimensionalMode()
         || surfaceSource == SurfaceDisplaySource::ScalarImage;
     m_imageBackend->setSourceControlsAllowed(sourceControlsAllowed);
+    if (!self || !imageBackendGuard) return;
     m_imageBackend->setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D);
+    if (!self || !imageBackendGuard) return;
 
     if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
     {
@@ -7734,12 +7753,18 @@ void GraphicsViewer::applyVisibleBackendPayload()
         // preference, or 3D camera is consulted or overwritten here; the
         // backend presents exactly the host-supplied claim cells.
         cancelDerivedBuild();
+        if (!self || !imageBackendGuard) return;
         m_imageBackend->setSourceControlsAllowed(true);
+        if (!self || !imageBackendGuard) return;
         m_stackedLayout->setCurrentWidget(m_imageBackend);
+        if (!self || !imageBackendGuard) return;
         if (!m_activeView.activeTabId.isEmpty()
             && m_imageBackend->activeSource() != m_activeView.activeTabId)
         {
             m_imageBackend->setActiveSource(m_activeView.activeTabId);
+            // `setActiveSource()` may have drained a callback that destroyed
+            // this viewer; never write `m_tabModePendingPayload` on it.
+            if (!self || !imageBackendGuard) return;
         }
         m_tabModePendingPayload = false;
         return;
@@ -7749,34 +7774,48 @@ void GraphicsViewer::applyVisibleBackendPayload()
     {
     case GraphicsDisplayMode::Image2D:
         m_stackedLayout->setCurrentWidget(m_imageBackend);
+        if (!self || !imageBackendGuard) return;
         if (currentFrameView().hasValidImage() && !m_activeView.activeImageResourceId.isEmpty())
         {
             m_imageBackend->setActiveSource(activeImagePageId());
+            if (!self || !imageBackendGuard) return;
         }
         else if (!hasImageDisplayResource())
         {
             m_imageBackend->clearData();
+            if (!self || !imageBackendGuard) return;
         }
         break;
 
     case GraphicsDisplayMode::Range2D:
         m_stackedLayout->setCurrentWidget(m_imageBackend);
+        if (!self || !imageBackendGuard) return;
         if (currentFrameView().hasValidRangeFrame() && !m_activeView.activeRangeResourceId.isEmpty())
         {
             m_imageBackend->setActiveSource(activeRangePageId());
+            if (!self || !imageBackendGuard) return;
         }
         else
         {
             m_imageBackend->clearData();
+            if (!self || !imageBackendGuard) return;
         }
         break;
 
     case GraphicsDisplayMode::Surface3D:
     {
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
+        if (!self || !imageBackendGuard) return;
         if (surfaceSource == SurfaceDisplaySource::ScalarImage)
         {
             m_imageBackend->setActiveSource(activeImagePageId());
+            // `setActiveSource()` may have drained a callback that destroyed
+            // this viewer, or cleared the scene while keeping it alive: never
+            // touch the VTK backend or the native image before re-verifying
+            // both (`currentFrameView()` itself dereferences the root, so the
+            // root check must short-circuit first).
+            if (!self || !imageBackendGuard) return;
+            if (m_activeView.root == nullptr || !currentFrameView().hasValidImage()) return;
         }
         if (surfaceSource == SurfaceDisplaySource::None)
         {
@@ -7789,7 +7828,10 @@ void GraphicsViewer::applyVisibleBackendPayload()
         else if (surfaceSource == SurfaceDisplaySource::ScalarImage)
         {
             m_vtkBackend->setInitialViewHint(std::nullopt);
+            if (!self) return;
             beginVtkRenderTask(tr("Building image surface..."));
+            if (!self) return;
+            if (m_activeView.root == nullptr || !currentFrameView().hasValidImage()) return;
             m_vtkBackend->setScalarImage(
                 *currentFrameView().nativeImage,
                 submitVtkConversionForResource());

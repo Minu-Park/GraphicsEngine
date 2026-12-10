@@ -350,7 +350,19 @@ current pass's waiters at pass entry, so a waiter registered during
 after registering a new source that has not presented yet) belongs to the
 next pass and is never settled against the current pass's backend snapshot;
 if the host dies mid-pass the detached waiters settle directly, exactly
-once. Public callers that cross a synchronous completion drain —
+once. The no-waiter fast path stays at zero heap allocations: the pass
+snapshots into stack-backed `QVarLengthArray<..., 8>` targets/backends and
+moves the waiters into a `std::vector` only when
+`m_presentationCompletions` is non-empty; with no waiters it neither moves
+the queue nor calls `completePendingPresentations()`.
+`GraphicsViewer::applyVisibleBackendPayload()` re-checks viewer/backend
+survival (`QPointer` guards) immediately after every backend call that can
+synchronously drain a callback — including the Grid `setActiveSource()`
+early return and the ScalarImage Surface3D branch, which also re-verifies
+the root and valid native image before dereferencing it — and
+`flushDisplayUpdate()` (its direct caller) stops before any further member
+access if the viewer died inside the payload application.
+Public callers that cross a synchronous completion drain —
 `setSources()` across `clearData()`, `endSourceUpdate()` across
 `schedulePresentation()`, and the `setImage`/`setRangeFrame`/
 `setGridCells`/`setDisplayOptions` continuations — re-check host survival

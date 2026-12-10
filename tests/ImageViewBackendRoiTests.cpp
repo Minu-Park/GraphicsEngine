@@ -34,12 +34,134 @@
 #include <QtTest/QtTest>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <algorithm>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <cstring>
+
+// Heap-allocation counter for the #867 P1 warm-path check below (same
+// malloc-forwarding pattern as GraphicsEngineBackendZeroAllocTests): the
+// replacement `operator new` counts only while the counter is armed.
+namespace
+{
+std::atomic<bool> gPresentCountNew{false};
+std::atomic<std::size_t> gPresentNewCount{0};
+
+void* presentAllocUnaligned(const std::size_t size) noexcept
+{
+    if (gPresentCountNew.load(std::memory_order_relaxed))
+        gPresentNewCount.fetch_add(1U, std::memory_order_relaxed);
+    return std::malloc(size == 0U ? 1U : size);
+}
+
+void* presentAllocAligned(const std::size_t size, const std::align_val_t alignment) noexcept
+{
+    if (gPresentCountNew.load(std::memory_order_relaxed))
+        gPresentNewCount.fetch_add(1U, std::memory_order_relaxed);
+    const std::size_t alignVal = static_cast<std::size_t>(alignment);
+#ifdef _WIN32
+    return _aligned_malloc(size == 0U ? 1U : size, alignVal < sizeof(void*) ? sizeof(void*) : alignVal);
+#else
+    const std::size_t effectiveAlign = alignVal < sizeof(void*) ? sizeof(void*) : alignVal;
+    const std::size_t requested = size == 0U ? 1U : size;
+    const std::size_t padded = ((requested + effectiveAlign - 1U) / effectiveAlign) * effectiveAlign;
+    void* ptr = nullptr;
+    if (posix_memalign(&ptr, effectiveAlign, padded) != 0) return nullptr;
+    return ptr;
+#endif
+}
+
+void presentFreeAligned(void* ptr) noexcept
+{
+#ifdef _WIN32
+    _aligned_free(ptr);
+#else
+    std::free(ptr);
+#endif
+}
+
+class ScopedPresentAllocationCounter final
+{
+public:
+    ScopedPresentAllocationCounter() noexcept
+    {
+        gPresentNewCount.store(0U, std::memory_order_relaxed);
+        gPresentCountNew.store(true, std::memory_order_release);
+    }
+    ~ScopedPresentAllocationCounter()
+    {
+        gPresentCountNew.store(false, std::memory_order_release);
+    }
+    [[nodiscard]] std::size_t count() const noexcept
+    {
+        return gPresentNewCount.load(std::memory_order_acquire);
+    }
+
+private:
+    ScopedPresentAllocationCounter(const ScopedPresentAllocationCounter&) = delete;
+    ScopedPresentAllocationCounter& operator=(const ScopedPresentAllocationCounter&) = delete;
+};
+} // namespace
+
+void* operator new(const std::size_t size)
+{
+    if (void* ptr = presentAllocUnaligned(size)) return ptr;
+    throw std::bad_alloc();
+}
+
+void* operator new[](const std::size_t size)
+{
+    return ::operator new(size);
+}
+
+void* operator new(const std::size_t size, const std::nothrow_t&) noexcept
+{
+    return presentAllocUnaligned(size);
+}
+
+void* operator new[](const std::size_t size, const std::nothrow_t&) noexcept
+{
+    return presentAllocUnaligned(size);
+}
+
+void* operator new(const std::size_t size, const std::align_val_t alignment)
+{
+    if (void* ptr = presentAllocAligned(size, alignment)) return ptr;
+    throw std::bad_alloc();
+}
+
+void* operator new[](const std::size_t size, const std::align_val_t alignment)
+{
+    return ::operator new(size, alignment);
+}
+
+void* operator new(const std::size_t size, const std::align_val_t alignment, const std::nothrow_t&) noexcept
+{
+    return presentAllocAligned(size, alignment);
+}
+
+void* operator new[](const std::size_t size, const std::align_val_t alignment, const std::nothrow_t&) noexcept
+{
+    return presentAllocAligned(size, alignment);
+}
+
+void operator delete(void* ptr) noexcept { std::free(ptr); }
+void operator delete[](void* ptr) noexcept { std::free(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+void operator delete[](void* ptr, std::size_t) noexcept { std::free(ptr); }
+void operator delete(void* ptr, const std::nothrow_t&) noexcept { std::free(ptr); }
+void operator delete[](void* ptr, const std::nothrow_t&) noexcept { std::free(ptr); }
+void operator delete(void* ptr, std::align_val_t) noexcept { presentFreeAligned(ptr); }
+void operator delete[](void* ptr, std::align_val_t) noexcept { presentFreeAligned(ptr); }
+void operator delete(void* ptr, std::size_t, std::align_val_t) noexcept { presentFreeAligned(ptr); }
+void operator delete[](void* ptr, std::size_t, std::align_val_t) noexcept { presentFreeAligned(ptr); }
+void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { presentFreeAligned(ptr); }
+void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { presentFreeAligned(ptr); }
 
 namespace
 {
@@ -4760,6 +4882,78 @@ private slots:
         QTRY_VERIFY(waiter2Settled);
         QTRY_VERIFY(backendB->analysisSourceNativeImage().has_value());
         QCOMPARE(graphicsImageScalarAt(*backendB->analysisSourceNativeImage(), 0, 0), 33.0);
+    }
+
+    void presentPendingImagesNoWaiterWarmPathAllocatesNothing()
+    {
+        // #867 P1: with no completion waiters, the presentation pass must not
+        // move a queue or snapshot into heap-allocated containers. After the
+        // source has presented once (warm), repeated presentation passes
+        // (timer fires with nothing dirty and nobody waiting) perform zero
+        // heap allocations.
+        const auto makeImage = [](const std::uint32_t sample) {
+            return buildNativeImage(
+                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                [sample](std::uint8_t* pixels) {
+                    for (int pixel = 0; pixel < 64; ++pixel)
+                        std::memcpy(pixels + pixel * 4, &sample, 4);
+                });
+        };
+        const auto fireTimer = [](MultiSourceImageBackend& h) {
+            QTimer* timer = h.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+            QVERIFY(timer != nullptr);
+            QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        };
+
+        MultiSourceImageBackend host;
+        host.resize(640, 240);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        GraphicsDisplayOptions options;
+        options.limitToMonitorRefresh = true;
+        host.setDisplayOptions(options);
+
+        host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+        bool presented = false;
+        host.whenPresented([&] { presented = true; });
+        QTRY_VERIFY(presented);
+
+        ImageViewBackend* backendA = nullptr;
+        for (ImageViewBackend* candidate : host.findChildren<ImageViewBackend*>())
+        {
+            if (candidate->property("graphicsSourceId").toString() == QStringLiteral("a"))
+            {
+                backendA = candidate;
+                break;
+            }
+        }
+        QVERIFY(backendA != nullptr);
+        QTRY_VERIFY(!backendA->conversionBusy());
+        QCoreApplication::processEvents();
+
+        QTimer* presentationTimer = host.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+        QVERIFY(presentationTimer != nullptr);
+
+        // Warm one full pass outside the measured window so any lazy
+        // presentation state is established before counting.
+        fireTimer(host);
+
+        std::size_t allocations = 0;
+        {
+            ScopedPresentAllocationCounter counter;
+            // No QVERIFY inside the measured window: QtTest's own logging
+            // may allocate. Record the invocation outcomes instead.
+            bool invoked[8] = {};
+            for (int pass = 0; pass < 8; ++pass)
+            {
+                invoked[pass] = QMetaObject::invokeMethod(
+                    presentationTimer, "timeout", Qt::DirectConnection);
+            }
+            allocations = counter.count();
+            for (const bool ok : invoked) QVERIFY(ok);
+        }
+        qInfo() << "presentPendingImages warm no-waiter passes: allocations=" << allocations;
+        QCOMPARE(allocations, std::size_t(0));
     }
 
     void regionIdsStayUniqueAfterClearRois()

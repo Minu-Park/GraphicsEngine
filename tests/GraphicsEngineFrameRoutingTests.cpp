@@ -2943,6 +2943,8 @@ private slots:
     void switchingBackendCancelsTarget();
     void targetCallbackMayDestroyViewer();
     void imageTargetCallbackMayDestroyViewer();
+    void gridActiveSourceCallbackDestroysViewerSafely();
+    void scalarSurfaceActiveSourceCallbackDestroysViewerSafely();
     void viewerDestructionCancelsTargetObserver();
     void revisionReplacedBeforePaintCountsSuperseded();
     void twelveSourcesLatestOnlyPaintOnceAfterOnePaint();
@@ -11475,6 +11477,115 @@ void GraphicsEngineFrameRoutingTests::imageTargetCallbackMayDestroyViewer()
     for (auto* view : viewer->findChildren<QGraphicsView*>())
         if (view->isVisible()) view->viewport()->update();
     QTRY_VERIFY(called);
+    QVERIFY(viewer.isNull());
+}
+
+void GraphicsEngineFrameRoutingTests::gridActiveSourceCallbackDestroysViewerSafely()
+{
+    // #867 P0: in the Grid branch of `applyVisibleBackendPayload()`,
+    // `setActiveSource()` synchronously runs callbacks (here the backend's
+    // `activeSourceChanged`, delivered at the end of `activate()`) before
+    // `m_tabModePendingPayload = false`. A callback that destroys the heap
+    // viewer must stop the branch before that write.
+    QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
+    viewer->resize(800, 600);
+    viewer->show();
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    GraphicsDisplayOptions pacing;
+    pacing.limitToMonitorRefresh = false;
+    viewer->setDisplayOptions(pacing);
+
+    const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
+        QImage image(16, 16, QImage::Format_RGB888);
+        image.fill(Qt::green);
+        builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "Image A");
+        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image B");
+    });
+    QVERIFY(viewer->setFrame(frame).admitted());
+    QVERIFY(viewer->setSourceLayout(GraphicsSourceLayout::Grid));
+    QCOMPARE(viewer->viewState().sourceLayout, GraphicsSourceLayout::Grid);
+
+    const auto& pages = viewer->m_sourceState.sourceSlots.front().pages;
+    QCOMPARE(pages.size(), std::size_t(2));
+    const QString activeTab = viewer->m_activeView.activeTabId;
+    QVERIFY(!activeTab.isEmpty());
+    const QString otherTab = pages.front().pageId == activeTab
+        ? pages.back().pageId : pages.front().pageId;
+    QVERIFY(!otherTab.isEmpty() && otherTab != activeTab);
+    QCOMPARE(viewer->m_imageBackend->activeSource(), activeTab);
+
+    bool fired = false;
+    const QPointer<GraphicsViewer> viewerGuard(viewer);
+    connect(viewer->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged,
+            viewer.data(), [viewerGuard, otherTab, &fired](const QString& pageId) {
+                if (pageId != otherTab) return;
+                fired = true;
+                delete viewerGuard.data();
+            });
+
+    // Desynchronise the viewer-side active tab from the backend's active
+    // page (a state a selection change presents before the backend follows),
+    // so the Grid branch must call `setActiveSource(otherTab)`.
+    viewer->m_activeView.activeTabId = otherTab;
+    viewer->refreshVisibleBackend();
+
+    QVERIFY(fired);
+    QVERIFY(viewer.isNull());
+    QCoreApplication::processEvents();
+    QVERIFY(viewer.isNull());
+}
+
+void GraphicsEngineFrameRoutingTests::scalarSurfaceActiveSourceCallbackDestroysViewerSafely()
+{
+    // #867 P0: in the Surface3D + ScalarImage branch of
+    // `applyVisibleBackendPayload()`, `setActiveSource()` synchronously runs
+    // callbacks before the branch touches `m_vtkBackend` /
+    // `beginVtkRenderTask()` / `*currentFrameView().nativeImage`. A callback
+    // that destroys the heap viewer must stop the branch at that call.
+    QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
+    viewer->resize(800, 600);
+    viewer->show();
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    GraphicsDisplayOptions pacing;
+    pacing.limitToMonitorRefresh = false;
+    viewer->setDisplayOptions(pacing);
+
+    const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
+        for (int i = 0; i < 2; ++i) {
+            auto region = builder.reserve<std::uint8_t>(16, alignof(float)).value();
+            const float init[4] = {-2.5F, 1.0F, 2.0F, 4.0F};
+            std::memcpy(region.data(), init, sizeof(init));
+            GraphicsImage image;
+            image.pixels = builder.seal(std::move(region));
+            image.width = image.height = 2;
+            image.stride = 8;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+            builder.addImage("image." + std::to_string(i), image,
+                             "Image " + std::to_string(i + 1), "stack");
+        }
+    });
+    QVERIFY(viewer->setFrame(frame).admitted());
+    viewer->setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(viewer->displayMode(), GraphicsDisplayMode::Surface3D);
+    QCOMPARE(viewer->m_activeView.activeImageResourceId, QStringLiteral("image.0"));
+
+    bool fired = false;
+    const QPointer<GraphicsViewer> viewerGuard(viewer);
+    connect(viewer->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged,
+            viewer.data(), [viewerGuard, &fired](const QString&) {
+                fired = true;
+                delete viewerGuard.data();
+            });
+
+    // Point the viewer at the second scalar page while the backend still
+    // presents the first, so the ScalarImage branch must call
+    // `setActiveSource()` for the second page.
+    viewer->m_activeView.activeImageResourceId = QStringLiteral("image.1");
+    viewer->refreshVisibleBackend();
+
+    QVERIFY(fired);
+    QVERIFY(viewer.isNull());
+    QCoreApplication::processEvents();
     QVERIFY(viewer.isNull());
 }
 
