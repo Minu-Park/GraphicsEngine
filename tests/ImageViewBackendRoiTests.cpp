@@ -2509,29 +2509,48 @@ private slots:
         backend.widget()->setZoomFactor(zoom);
         // #872 D: one representative row carries the effective-DPR evidence in
         // a fresh scale process; the other rows keep their logical coverage.
+        // Tile storage stays capped at the aligned source extent (one sample
+        // per source pixel), so no DPR growth is expected there; the exported
+        // logical transform must stay independent of DPR.
         const auto expectedDpr = expectedDevicePixelRatio();
         QVERIFY2(expectedDpr.error.isEmpty(), qPrintable(expectedDpr.error));
-        if (expectedDpr.requested
-            && QTest::currentDataTag() == QLatin1String("8x-aspect1.37-161x121"))
+        const bool representativeDprRow =
+            QTest::currentDataTag() == QLatin1String("8x-aspect1.37-161x121");
+        bool representativeDprDiagPrinted = false;
+        if (expectedDpr.requested && representativeDprRow)
         {
             const qreal widgetDpr = backend.widget()->devicePixelRatioF();
             QVERIFY2(qAbs(widgetDpr - expectedDpr.value) < 0.01,
                      qPrintable(QStringLiteral("widget DPR %1 != expected %2")
                                     .arg(widgetDpr).arg(expectedDpr.value)));
-            const double zoomPercent = backend.widget()->viewportState().zoomPercent;
-            QVERIFY2(std::abs(zoomPercent - zoom * 100.0) < 0.01,
+            const auto viewport = backend.widget()->viewportState();
+            QVERIFY2(std::abs(viewport.zoomPercent - zoom * 100.0) < 0.01,
                      qPrintable(QStringLiteral("logical zoomPercent %1 != independent %2")
-                                    .arg(zoomPercent).arg(zoom * 100.0)));
-            const QRectF visible = backend.widget()->visibleLogicalRect();
-            const double expectedBackingWidth = visible.width() * zoom * expectedDpr.value;
-            const double expectedBackingHeight = visible.height() * zoom * aspect * expectedDpr.value;
-            QTRY_VERIFY2(backend.widget()->image().width() >= expectedBackingWidth * 0.9
-                             && backend.widget()->image().height() >= expectedBackingHeight * 0.9,
-                         qPrintable(QStringLiteral("tile backing %1x%2 below DPR-scaled expectation %3x%4 (visible %5x%6, zoom %7, aspect %8, DPR %9)")
-                                        .arg(backend.widget()->image().width()).arg(backend.widget()->image().height())
-                                        .arg(expectedBackingWidth).arg(expectedBackingHeight)
-                                        .arg(visible.width()).arg(visible.height())
-                                        .arg(zoom).arg(aspect).arg(expectedDpr.value)));
+                                    .arg(viewport.zoomPercent).arg(zoom * 100.0)));
+            // Row-major exported transform (m11,m21,m31 / m12,m22,m32 / ...):
+            // source delta (2,1) maps to logical viewport delta
+            // (2*zoom, 1*zoom*aspect), independent of DPR.
+            const auto& toViewport = viewport.sourceToViewport;
+            const auto& toSource = viewport.viewportToSource;
+            QVERIFY2(std::abs(toViewport[0] - zoom) < 0.01
+                         && std::abs(toViewport[4] - zoom * aspect) < 0.01
+                         && std::abs(toViewport[1]) < 0.01 && std::abs(toViewport[3]) < 0.01,
+                     qPrintable(QStringLiteral("sourceToViewport diag/scale (%1,%2,%3,%4) != independent zoom %5 aspect %6")
+                                    .arg(toViewport[0]).arg(toViewport[1]).arg(toViewport[3]).arg(toViewport[4])
+                                    .arg(zoom).arg(aspect)));
+            const double mappedDeltaX = toViewport[0] * 2.0 + toViewport[3] * 1.0;
+            const double mappedDeltaY = toViewport[1] * 2.0 + toViewport[4] * 1.0;
+            QVERIFY2(std::abs(mappedDeltaX - 2.0 * zoom) < 0.01
+                         && std::abs(mappedDeltaY - zoom * aspect) < 0.01,
+                     qPrintable(QStringLiteral("source delta (2,1) mapped to (%1,%2), expected (%3,%4)")
+                                    .arg(mappedDeltaX).arg(mappedDeltaY)
+                                    .arg(2.0 * zoom).arg(zoom * aspect)));
+            const double inverseDeltaX = toSource[0] * (2.0 * zoom) + toSource[3] * (zoom * aspect);
+            const double inverseDeltaY = toSource[1] * (2.0 * zoom) + toSource[4] * (zoom * aspect);
+            QVERIFY2(std::abs(inverseDeltaX - 2.0) < 0.01 && std::abs(inverseDeltaY - 1.0) < 0.01,
+                     qPrintable(QStringLiteral("viewport delta (%1,%2) inverted to (%3,%4), expected (2,1)")
+                                    .arg(2.0 * zoom).arg(zoom * aspect)
+                                    .arg(inverseDeltaX).arg(inverseDeltaY)));
             const QSize renderedBacking = backend.widget()->grab().size();
             const QSize logicalWidgetSize = backend.widget()->size();
             QVERIFY2(qAbs(renderedBacking.width() - logicalWidgetSize.width() * expectedDpr.value) <= 1.0
@@ -2541,10 +2560,9 @@ private slots:
                                     .arg(logicalWidgetSize.width()).arg(logicalWidgetSize.height())
                                     .arg(expectedDpr.value)));
             qInfo("nativeTile DPR evidence (row %s): expected %f, widget DPR %f, zoomPercent %f, "
-                  "visible logical %fx%f, backing image %dx%d, rendered backing %dx%d, logical widget %dx%d",
-                  QTest::currentDataTag(), expectedDpr.value, widgetDpr, zoomPercent,
-                  visible.width(), visible.height(),
-                  backend.widget()->image().width(), backend.widget()->image().height(),
+                  "source delta (2,1) -> (%f,%f), rendered backing %dx%d, logical widget %dx%d",
+                  QTest::currentDataTag(), expectedDpr.value, widgetDpr, viewport.zoomPercent,
+                  mappedDeltaX, mappedDeltaY,
                   renderedBacking.width(), renderedBacking.height(),
                   logicalWidgetSize.width(), logicalWidgetSize.height());
         }
@@ -2569,6 +2587,51 @@ private slots:
                     .arg(backend.displayedNativeTileRect().width()).arg(backend.displayedNativeTileRect().height())
                     .arg(exposedPixels().x()).arg(exposedPixels().y())
                     .arg(exposedPixels().width()).arg(exposedPixels().height())));
+
+            if (expectedDpr.requested && representativeDprRow)
+            {
+                // Independent logical mapping: the exposed source rect is the
+                // viewport logical size unprojected by (zoom, zoom*aspect)
+                // around the set center, within one source pixel of alignment.
+                const QRect viewportRect = view->viewport()->rect();
+                const double halfWidth = viewportRect.width() / (2.0 * zoom);
+                const double halfHeight = viewportRect.height() / (2.0 * zoom * aspect);
+                const QRect expectedExposed =
+                    QRectF(center.x() - halfWidth, center.y() - halfHeight,
+                           2.0 * halfWidth, 2.0 * halfHeight)
+                        .toAlignedRect()
+                        .intersected(QRect(0, 0, 1024, 1024));
+                const QRect actualExposed = exposedPixels();
+                QVERIFY2(std::abs(actualExposed.x() - expectedExposed.x()) <= 1
+                             && std::abs(actualExposed.y() - expectedExposed.y()) <= 1
+                             && std::abs(actualExposed.width() - expectedExposed.width()) <= 1
+                             && std::abs(actualExposed.height() - expectedExposed.height()) <= 1,
+                         qPrintable(QStringLiteral("exposed source rect (%1,%2 %3x%4) != independent (%5,%6 %7x%8) at zoom %9 aspect %10")
+                                        .arg(actualExposed.x()).arg(actualExposed.y())
+                                        .arg(actualExposed.width()).arg(actualExposed.height())
+                                        .arg(expectedExposed.x()).arg(expectedExposed.y())
+                                        .arg(expectedExposed.width()).arg(expectedExposed.height())
+                                        .arg(zoom).arg(aspect)));
+                // Capped tile storage: after the tile sync above, the displayed
+                // tile raster equals the aligned source extent at any DPR.
+                QTRY_COMPARE(backend.widget()->image().size(),
+                             backend.displayedNativeTileRect().size());
+                if (!representativeDprDiagPrinted)
+                {
+                    representativeDprDiagPrinted = true;
+                    qInfo("nativeTile capped tile evidence (row %s): center (%f,%f), exposed %dx%d at (%d,%d), "
+                          "tile rect %dx%d at (%d,%d), backing image %dx%d, DPR %f",
+                          QTest::currentDataTag(), center.x(), center.y(),
+                          actualExposed.width(), actualExposed.height(),
+                          actualExposed.x(), actualExposed.y(),
+                          backend.displayedNativeTileRect().width(),
+                          backend.displayedNativeTileRect().height(),
+                          backend.displayedNativeTileRect().x(),
+                          backend.displayedNativeTileRect().y(),
+                          backend.widget()->image().width(), backend.widget()->image().height(),
+                          expectedDpr.value);
+                }
+            }
 
             // Render the actual view, including its clip at fractional source cells.
             QImage rendered(view->viewport()->size(), QImage::Format_RGB32);
@@ -3980,6 +4043,9 @@ private slots:
         // Switch back: viewport, color, channel, FirstFrame pin and ROI survive.
         QVERIFY(engine.setActive2DSource(pageA));
         QTRY_VERIFY(!backendA->widget()->image().isNull());
+        // Backing contract at zoom 2: storage stays capped at one sample per
+        // source pixel (64x64 source), independent of widget DPR.
+        QCOMPARE(backendA->widget()->image().size(), QSize(64, 64));
         const auto viewportAfter = backendA->widget()->viewportState();
         QVERIFY(!viewportAfter.fit);
         QVERIFY(qFuzzyCompare(viewportAfter.zoomPercent, viewportBefore.zoomPercent));
@@ -4019,14 +4085,6 @@ private slots:
                                     .arg(widgetDpr).arg(expectedDpr.value)));
             const QSize backing = backendA->widget()->image().size();
             const QRectF visible = backendA->widget()->visibleLogicalRect();
-            const double expectedBackingWidth = visible.width() * 2.0 * expectedDpr.value;
-            const double expectedBackingHeight = visible.height() * 2.0 * expectedDpr.value;
-            QVERIFY2(backing.width() >= expectedBackingWidth * 0.9
-                         && backing.height() >= expectedBackingHeight * 0.9,
-                     qPrintable(QStringLiteral("backing %1x%2 below DPR-scaled expectation %3x%4 (visible %5x%6, zoom 2, DPR %7)")
-                                    .arg(backing.width()).arg(backing.height())
-                                    .arg(expectedBackingWidth).arg(expectedBackingHeight)
-                                    .arg(visible.width()).arg(visible.height()).arg(expectedDpr.value)));
             const QSize renderedBacking = backendA->widget()->grab().size();
             const QSize logicalWidgetSize = backendA->widget()->size();
             QVERIFY2(qAbs(renderedBacking.width() - logicalWidgetSize.width() * expectedDpr.value) <= 1.0
