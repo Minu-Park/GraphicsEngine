@@ -3447,15 +3447,15 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 600);
     engine.show();
-    QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
+    QVERIFY(engine.setSources({{0, "a", "Camera"}, {1, "b", "Camera"}}));
     const auto frame = [](int value)
     {
         QImage pixels(32, 32, QImage::Format_Grayscale8);
         pixels.fill(value);
         return singleImageFrame("image", pixels);
     };
-    QVERIFY(setFrameForSource(engine, "a", "A", frame(10)));
-    QVERIFY(setFrameForSource(engine, "b", "B", frame(20)));
+    QVERIFY(setFrameForSource(engine, "a", "Camera", frame(10)));
+    QVERIFY(setFrameForSource(engine, "b", "Camera", frame(20)));
     for (const auto source : {QStringLiteral("a"), QStringLiteral("b")})
     {
         const QString page = pageOf(engine, source);
@@ -6887,6 +6887,14 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
     unknown.payload = singleImageFrame("image", image, "Image");
     unknown.sourceId = "dma.1";
     QVERIFY(!submitFrame(engine, std::move(unknown), Lane::Configured));
+
+    // Same visible title with distinct IDs registers successfully; identity
+    // follows the ID/slot, never the shared display title.
+    QVERIFY(engine.setSources({{0U, "a", "Camera"}, {1U, "b", "Camera"}}));
+    const auto bindingA = engine.sourceBinding("a");
+    const auto bindingB = engine.sourceBinding("b");
+    QVERIFY(bindingA.has_value() && bindingB.has_value());
+    QVERIFY(bindingA->slot != bindingB->slot);
 }
 
 // Run 2 preserves LatestOnly semantics and bounds.
@@ -11837,6 +11845,64 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
     QVERIFY(findSourceStats(stats, "a").painted >= 1U);
     QCOMPARE(findSourceStats(stats, "b").painted, std::uint64_t(0U));
     QVERIFY(!hasSourceStatsEntry(stats, "source.1:a/rng"));
+
+    // Same visible title, distinct IDs (#872 C): the same resource ID yields
+    // exactly two distinct opaque pages, both paint as Grid members, a
+    // per-source update leaves the other source untouched, and selection
+    // follows the opaque page. No tabData()==sourceId demand is made.
+    {
+        GraphicsViewer sameTitle(GraphicsFrameContext::local());
+        GraphicsDisplayOptions sameTitleOptions = sameTitle.displayOptions();
+        sameTitleOptions.limitToMonitorRefresh = false;
+        sameTitle.setDisplayOptions(sameTitleOptions);
+        QVERIFY(sameTitle.setSources({{0U, "a", "Camera"}, {1U, "b", "Camera"}}));
+        sameTitle.resize(800, 600);
+        sameTitle.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&sameTitle));
+        QCoreApplication::processEvents();
+        auto* sameTitleBackend = sameTitle.findChild<MultiSourceImageBackend*>();
+        QVERIFY(sameTitleBackend != nullptr);
+        sameTitleBackend->setSourceLayout(GraphicsSourceLayout::Grid);
+        QCoreApplication::processEvents();
+        const auto sameTitleFrame = [](const int value, const std::uint64_t sequence) {
+            QImage pixels(32, 32, QImage::Format_Grayscale8);
+            pixels.fill(value);
+            return singleImageFrame("image", pixels, "Image", {}, sequence);
+        };
+        sameTitle.resetPresentationStats();
+        QVERIFY(setFrameForSource(sameTitle, "a", "Camera", sameTitleFrame(30, 1)));
+        QVERIFY(setFrameForSource(sameTitle, "b", "Camera", sameTitleFrame(90, 2)));
+        for (QGraphicsView* candidate : sameTitle.findChildren<QGraphicsView*>())
+        {
+            if (candidate->isVisible())
+                candidate->viewport()->repaint();
+        }
+        QCoreApplication::processEvents();
+        const QString pageA = pageOf(sameTitle, "a", QStringLiteral("image"));
+        const QString pageB = pageOf(sameTitle, "b", QStringLiteral("image"));
+        QVERIFY(!pageA.isEmpty() && !pageB.isEmpty());
+        QVERIFY2(pageA != pageB, "same-title sources aliased to one logical tab");
+        QCOMPARE(rootOfSource(sameTitle, "a")->metadata().frameIndex, 1U);
+        QCOMPARE(rootOfSource(sameTitle, "b")->metadata().frameIndex, 2U);
+        const auto sameTitleStats = sameTitle.presentationStats();
+        QVERIFY(findSourceStats(sameTitleStats, "a").painted >= 1U);
+        QVERIFY(findSourceStats(sameTitleStats, "b").painted >= 1U);
+
+        const auto retainedB = rootOfSource(sameTitle, "b");
+        QVERIFY(setFrameForSource(sameTitle, "a", "Camera", sameTitleFrame(31, 3)));
+        QTRY_COMPARE(rootOfSource(sameTitle, "a")->metadata().frameIndex, 3U);
+        QCOMPARE(rootOfSource(sameTitle, "b").get(), retainedB.get());
+        QCOMPARE(rootOfSource(sameTitle, "b")->metadata().frameIndex, 2U);
+
+        QVERIFY(sameTitle.setActive2DSource(pageA));
+        const auto activeA = sameTitle.activeSourceSnapshot();
+        QVERIFY(activeA.has_value());
+        QCOMPARE(activeA->descriptor.id, std::string("a"));
+        QVERIFY(sameTitle.setActive2DSource(pageB));
+        const auto activeB = sameTitle.activeSourceSnapshot();
+        QVERIFY(activeB.has_value());
+        QCOMPARE(activeB->descriptor.id, std::string("b"));
+    }
 }
 
 void GraphicsEngineFrameRoutingTests::hiddenCommitCancelStaleAndResetObservationCounters()
@@ -12744,9 +12810,9 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         f2aShownViewer(detached);
         QVERIFY(QTest::qWaitForWindowExposed(&detached));
 
-        QVERIFY(engine.setSources({{0U, "cam.a", "Camera A"}, {1U, "cam.b", "Camera B"}}));
-        QVERIFY(setFrameForSource(engine, "cam.a", "Camera A", f3RangeImageFrame(10.0F, 10)));
-        QVERIFY(setFrameForSource(engine, "cam.b", "Camera B", f3RangeImageFrame(20.0F, 20)));
+        QVERIFY(engine.setSources({{0U, "cam.a", "Camera"}, {1U, "cam.b", "Camera"}}));
+        QVERIFY(setFrameForSource(engine, "cam.a", "Camera", f3RangeImageFrame(10.0F, 10)));
+        QVERIFY(setFrameForSource(engine, "cam.b", "Camera", f3RangeImageFrame(20.0F, 20)));
         QCOMPARE(engine.attachedTabCount(), 4);
         const auto tabIdForSlot = [](const GraphicsViewer& viewer, const std::size_t slotIndex,
                                      const std::string& resourceId) {
@@ -12767,7 +12833,7 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         QTRY_VERIFY(detached.presentationStats().painted > 0U);
 
         const std::uint64_t paintedBefore = detached.presentationStats().painted;
-        QVERIFY(setFrameForSource(engine, "cam.b", "Camera B", f3RangeImageFrame(30.0F, 30)));
+        QVERIFY(setFrameForSource(engine, "cam.b", "Camera", f3RangeImageFrame(30.0F, 30)));
         QTRY_VERIFY(detached.presentationStats().painted > paintedBefore);
         QVERIFY(f3EntryOf(detached, camBTab) != nullptr);
     }
