@@ -166,6 +166,33 @@ struct FrameInput
     }
 };
 
+struct ExpectedDevicePixelRatio
+{
+    bool requested = false;
+    double value = 0.0;
+    QString error;
+};
+
+/** Opt-in expected widget DPR for direct scale runs; unset means no check. */
+ExpectedDevicePixelRatio expectedDevicePixelRatio()
+{
+    constexpr const char* variable = "GRAPHICSENGINE_TEST_EXPECT_DPR";
+    ExpectedDevicePixelRatio result;
+    if (!qEnvironmentVariableIsSet(variable) || qEnvironmentVariable(variable).isEmpty())
+        return result;
+    bool ok = false;
+    const double value = qEnvironmentVariable(variable).toDouble(&ok);
+    if (!ok || value <= 0.0)
+    {
+        result.error = QStringLiteral("%1 must be a positive number (or unset); got \"%2\"")
+                           .arg(QLatin1String(variable), qEnvironmentVariable(variable));
+        return result;
+    }
+    result.requested = true;
+    result.value = value;
+    return result;
+}
+
 const GraphicsFrame& emptyFrame()
 {
     static const GraphicsFrame frame;
@@ -9269,6 +9296,26 @@ void GraphicsEngineFrameRoutingTests::f2bTabStripVisibilityZeroHeightAnd3DActive
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
     QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    // #872 D: in a fresh offscreen scale process the realized widget DPR must
+    // equal the requested numeric scale; zero-height strip and 3D tab
+    // isolation below are logical contracts and must not depend on it.
+    const auto expectedDpr = expectedDevicePixelRatio();
+    QVERIFY2(expectedDpr.error.isEmpty(), qPrintable(expectedDpr.error));
+    if (expectedDpr.requested)
+    {
+        QVERIFY2(qAbs(engine.devicePixelRatioF() - expectedDpr.value) < 0.01,
+                 qPrintable(QStringLiteral("viewer DPR %1 != expected %2")
+                                .arg(engine.devicePixelRatioF()).arg(expectedDpr.value)));
+        const QSize renderedBacking = engine.grab().size();
+        QVERIFY2(qAbs(renderedBacking.width() - engine.width() * expectedDpr.value) <= 1.0
+                     && qAbs(renderedBacking.height() - engine.height() * expectedDpr.value) <= 1.0,
+                 qPrintable(QStringLiteral("rendered backing %1x%2 != logical %3x%4 at DPR %5")
+                                .arg(renderedBacking.width()).arg(renderedBacking.height())
+                                .arg(engine.width()).arg(engine.height()).arg(expectedDpr.value)));
+        qInfo("f2b DPR evidence: expected %f, widget DPR %f, logical %dx%d, rendered backing %dx%d",
+              expectedDpr.value, engine.devicePixelRatioF(), engine.width(), engine.height(),
+              renderedBacking.width(), renderedBacking.height());
+    }
     auto* controls = engine.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
     auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
     QVERIFY(controls != nullptr && tabs != nullptr);

@@ -97,6 +97,33 @@ void presentFreeAligned(void* ptr) noexcept
 #endif
 }
 
+struct ExpectedDevicePixelRatio
+{
+    bool requested = false;
+    double value = 0.0;
+    QString error;
+};
+
+/** Opt-in expected widget DPR for direct scale runs; unset means no check. */
+ExpectedDevicePixelRatio expectedDevicePixelRatio()
+{
+    constexpr const char* variable = "GRAPHICSENGINE_TEST_EXPECT_DPR";
+    ExpectedDevicePixelRatio result;
+    if (!qEnvironmentVariableIsSet(variable) || qEnvironmentVariable(variable).isEmpty())
+        return result;
+    bool ok = false;
+    const double value = qEnvironmentVariable(variable).toDouble(&ok);
+    if (!ok || value <= 0.0)
+    {
+        result.error = QStringLiteral("%1 must be a positive number (or unset); got \"%2\"")
+                           .arg(QLatin1String(variable), qEnvironmentVariable(variable));
+        return result;
+    }
+    result.requested = true;
+    result.value = value;
+    return result;
+}
+
 class ScopedPresentAllocationCounter final
 {
 public:
@@ -2480,6 +2507,47 @@ private slots:
         QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setPixelAspectRatio(aspect);
         backend.widget()->setZoomFactor(zoom);
+        // #872 D: one representative row carries the effective-DPR evidence in
+        // a fresh scale process; the other rows keep their logical coverage.
+        const auto expectedDpr = expectedDevicePixelRatio();
+        QVERIFY2(expectedDpr.error.isEmpty(), qPrintable(expectedDpr.error));
+        if (expectedDpr.requested
+            && QTest::currentDataTag() == QLatin1String("8x-aspect1.37-161x121"))
+        {
+            const qreal widgetDpr = backend.widget()->devicePixelRatioF();
+            QVERIFY2(qAbs(widgetDpr - expectedDpr.value) < 0.01,
+                     qPrintable(QStringLiteral("widget DPR %1 != expected %2")
+                                    .arg(widgetDpr).arg(expectedDpr.value)));
+            const double zoomPercent = backend.widget()->viewportState().zoomPercent;
+            QVERIFY2(std::abs(zoomPercent - zoom * 100.0) < 0.01,
+                     qPrintable(QStringLiteral("logical zoomPercent %1 != independent %2")
+                                    .arg(zoomPercent).arg(zoom * 100.0)));
+            const QRectF visible = backend.widget()->visibleLogicalRect();
+            const double expectedBackingWidth = visible.width() * zoom * expectedDpr.value;
+            const double expectedBackingHeight = visible.height() * zoom * aspect * expectedDpr.value;
+            QTRY_VERIFY2(backend.widget()->image().width() >= expectedBackingWidth * 0.9
+                             && backend.widget()->image().height() >= expectedBackingHeight * 0.9,
+                         qPrintable(QStringLiteral("tile backing %1x%2 below DPR-scaled expectation %3x%4 (visible %5x%6, zoom %7, aspect %8, DPR %9)")
+                                        .arg(backend.widget()->image().width()).arg(backend.widget()->image().height())
+                                        .arg(expectedBackingWidth).arg(expectedBackingHeight)
+                                        .arg(visible.width()).arg(visible.height())
+                                        .arg(zoom).arg(aspect).arg(expectedDpr.value)));
+            const QSize renderedBacking = backend.widget()->grab().size();
+            const QSize logicalWidgetSize = backend.widget()->size();
+            QVERIFY2(qAbs(renderedBacking.width() - logicalWidgetSize.width() * expectedDpr.value) <= 1.0
+                         && qAbs(renderedBacking.height() - logicalWidgetSize.height() * expectedDpr.value) <= 1.0,
+                     qPrintable(QStringLiteral("rendered backing %1x%2 != logical %3x%4 at DPR %5")
+                                    .arg(renderedBacking.width()).arg(renderedBacking.height())
+                                    .arg(logicalWidgetSize.width()).arg(logicalWidgetSize.height())
+                                    .arg(expectedDpr.value)));
+            qInfo("nativeTile DPR evidence (row %s): expected %f, widget DPR %f, zoomPercent %f, "
+                  "visible logical %fx%f, backing image %dx%d, rendered backing %dx%d, logical widget %dx%d",
+                  QTest::currentDataTag(), expectedDpr.value, widgetDpr, zoomPercent,
+                  visible.width(), visible.height(),
+                  backend.widget()->image().width(), backend.widget()->image().height(),
+                  renderedBacking.width(), renderedBacking.height(),
+                  logicalWidgetSize.width(), logicalWidgetSize.height());
+        }
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view != nullptr);
         const QColor exposedBackground(255, 0, 255);
@@ -3917,6 +3985,14 @@ private slots:
         QVERIFY(qFuzzyCompare(viewportAfter.zoomPercent, viewportBefore.zoomPercent));
         QVERIFY(std::abs(viewportAfter.centerX - viewportBefore.centerX) < 1.0);
         QVERIFY(std::abs(viewportAfter.centerY - viewportBefore.centerY) < 1.0);
+        // Independent logical expectations (not merely before/after equality):
+        // zoom 2.0 set above is 200%, and the panned center is (24.5, 20.5).
+        QVERIFY2(std::abs(viewportAfter.zoomPercent - 200.0) < 0.01,
+                 qPrintable(QStringLiteral("restored zoomPercent %1 != independent 200").arg(viewportAfter.zoomPercent)));
+        QVERIFY2(std::abs(viewportAfter.centerX - 24.5) < 1.0
+                     && std::abs(viewportAfter.centerY - 20.5) < 1.0,
+                 qPrintable(QStringLiteral("restored center (%1,%2) != independent (24.5,20.5)")
+                                .arg(viewportAfter.centerX).arg(viewportAfter.centerY)));
         QCOMPARE(backendA->colorView().model, colorAfter.model);
         QCOMPARE(backendA->colorView().mask, colorAfter.mask);
         QCOMPARE(backendA->m_rangeHoverChannel, RangeFrameChannel::Intensity);
@@ -3926,6 +4002,47 @@ private slots:
         QVERIFY(rois.has_value());
         QCOMPARE(rois->size(), 1);
         QCOMPARE(rois->front().id, roi.record->id);
+        QCOMPARE(rois->front().region.center, roi.record->region.center);
+
+        // #872 D: in a fresh offscreen process with QT_SCALE_FACTOR set before
+        // QApplication creation and GRAPHICSENGINE_TEST_EXPECT_DPR matching it,
+        // the realized widget DPR must equal the requested numeric scale, the
+        // logical zoom/center above stay independent of that scale, and the
+        // presented backing is sized at the requested scale.
+        const auto expectedDpr = expectedDevicePixelRatio();
+        QVERIFY2(expectedDpr.error.isEmpty(), qPrintable(expectedDpr.error));
+        if (expectedDpr.requested)
+        {
+            const qreal widgetDpr = backendA->widget()->devicePixelRatioF();
+            QVERIFY2(qAbs(widgetDpr - expectedDpr.value) < 0.01,
+                     qPrintable(QStringLiteral("widget DPR %1 != expected %2")
+                                    .arg(widgetDpr).arg(expectedDpr.value)));
+            const QSize backing = backendA->widget()->image().size();
+            const QRectF visible = backendA->widget()->visibleLogicalRect();
+            const double expectedBackingWidth = visible.width() * 2.0 * expectedDpr.value;
+            const double expectedBackingHeight = visible.height() * 2.0 * expectedDpr.value;
+            QVERIFY2(backing.width() >= expectedBackingWidth * 0.9
+                         && backing.height() >= expectedBackingHeight * 0.9,
+                     qPrintable(QStringLiteral("backing %1x%2 below DPR-scaled expectation %3x%4 (visible %5x%6, zoom 2, DPR %7)")
+                                    .arg(backing.width()).arg(backing.height())
+                                    .arg(expectedBackingWidth).arg(expectedBackingHeight)
+                                    .arg(visible.width()).arg(visible.height()).arg(expectedDpr.value)));
+            const QSize renderedBacking = backendA->widget()->grab().size();
+            const QSize logicalWidgetSize = backendA->widget()->size();
+            QVERIFY2(qAbs(renderedBacking.width() - logicalWidgetSize.width() * expectedDpr.value) <= 1.0
+                         && qAbs(renderedBacking.height() - logicalWidgetSize.height() * expectedDpr.value) <= 1.0,
+                     qPrintable(QStringLiteral("rendered backing %1x%2 != logical %3x%4 at DPR %5")
+                                    .arg(renderedBacking.width()).arg(renderedBacking.height())
+                                    .arg(logicalWidgetSize.width()).arg(logicalWidgetSize.height())
+                                    .arg(expectedDpr.value)));
+            qInfo("f2a DPR evidence: expected %f, widget DPR %f, zoomPercent %f, center (%f,%f), "
+                  "visible logical %fx%f, backing image %dx%d, rendered backing %dx%d, logical widget %dx%d",
+                  expectedDpr.value, widgetDpr, viewportAfter.zoomPercent,
+                  viewportAfter.centerX, viewportAfter.centerY,
+                  visible.width(), visible.height(), backing.width(), backing.height(),
+                  renderedBacking.width(), renderedBacking.height(),
+                  logicalWidgetSize.width(), logicalWidgetSize.height());
+        }
     }
 
     void f3TakeAndAttachSourcePagePreservesRoisViewportColorFirstFrameAndBacking()

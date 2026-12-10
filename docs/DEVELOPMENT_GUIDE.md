@@ -383,6 +383,16 @@ Failure behavior is deliberate and never a silent pass:
   that summary, and the actual GL version/vendor/renderer (with the effective
   widget device-pixel ratio) are included only once an OpenGL context exists.
 
+For widget-scale evidence, run the focused routing/ROI slots in separate
+fresh offscreen processes with `QT_SCALE_FACTOR=1` or `2` set before process
+start and `GRAPHICSENGINE_TEST_EXPECT_DPR` set to the same numeric value
+(`GraphicsEngineFrameRoutingTests f2bTabStripVisibilityZeroHeightAnd3DActiveTab`;
+`GraphicsEngineImageViewBackendRoiTests f2aInactive2DBufferReleasePreservesViewportColorFirstFrameAndRois nativeTileCoversPartialViewportPixels:8x-aspect1.37-161x121`).
+Those slots assert the realized widget DPR, independent logical zoom/center,
+and DPR-scaled backing/rendered size, and print the values as diagnostics.
+The default CTest registration is unchanged; unset
+`GRAPHICSENGINE_TEST_EXPECT_DPR` keeps the original logical coverage only.
+
 ## Change Checklist
 
 ### Native Image
