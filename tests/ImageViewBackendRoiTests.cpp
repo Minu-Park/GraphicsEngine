@@ -2590,15 +2590,20 @@ private slots:
 
             if (expectedDpr.requested && representativeDprRow)
             {
-                // Independent logical mapping: the exposed source rect is the
-                // viewport logical size unprojected by (zoom, zoom*aspect)
-                // around the set center, within one source pixel of alignment.
+                // Independent logical mapping: the exposed source rect has the
+                // viewport logical size unprojected by (zoom, zoom*aspect),
+                // with its origin bounded so the full extent stays inside the
+                // 1024x1024 source at edge centers (interior centers remain
+                // centered), within one source pixel of alignment.
                 const QRect viewportRect = view->viewport()->rect();
-                const double halfWidth = viewportRect.width() / (2.0 * zoom);
-                const double halfHeight = viewportRect.height() / (2.0 * zoom * aspect);
+                const double fullWidth = viewportRect.width() / zoom;
+                const double fullHeight = viewportRect.height() / (zoom * aspect);
+                const double expectedX = std::min(std::max(center.x() - fullWidth / 2.0, 0.0),
+                                                  std::max(0.0, 1024.0 - fullWidth));
+                const double expectedY = std::min(std::max(center.y() - fullHeight / 2.0, 0.0),
+                                                  std::max(0.0, 1024.0 - fullHeight));
                 const QRect expectedExposed =
-                    QRectF(center.x() - halfWidth, center.y() - halfHeight,
-                           2.0 * halfWidth, 2.0 * halfHeight)
+                    QRectF(expectedX, expectedY, fullWidth, fullHeight)
                         .toAlignedRect()
                         .intersected(QRect(0, 0, 1024, 1024));
                 const QRect actualExposed = exposedPixels();
@@ -4052,12 +4057,27 @@ private slots:
         QVERIFY(std::abs(viewportAfter.centerX - viewportBefore.centerX) < 1.0);
         QVERIFY(std::abs(viewportAfter.centerY - viewportBefore.centerY) < 1.0);
         // Independent logical expectations (not merely before/after equality):
-        // zoom 2.0 set above is 200%, and the panned center is (24.5, 20.5).
-        QVERIFY2(std::abs(viewportAfter.zoomPercent - 200.0) < 0.01,
-                 qPrintable(QStringLiteral("restored zoomPercent %1 != independent 200").arg(viewportAfter.zoomPercent)));
-        QVERIFY2(std::abs(viewportAfter.centerX - 24.5) < 1.0
-                     && std::abs(viewportAfter.centerY - 20.5) < 1.0,
-                 qPrintable(QStringLiteral("restored center (%1,%2) != independent (24.5,20.5)")
+        // zoom 2.0 set above is 200%. The 64x64 source displayed at zoom 2
+        // (128x128 logical px) fits inside the backend viewport, so the
+        // requested pan (24.5, 20.5) is not realizable: the clamped center is
+        // the source center (32, 32) on both sides of the tab switch, within
+        // one logical unit of Qt pixel-center rounding. The ROI above still
+        // carries exactly its requested center (24.5, 20.5).
+        QVERIFY2(backendA->widget()->size().width() >= 128
+                     && backendA->widget()->size().height() >= 128,
+                 qPrintable(QStringLiteral("64x64 source at zoom 2 must fit the logical viewport (%1x%2) for the centered expectation")
+                                .arg(backendA->widget()->size().width())
+                                .arg(backendA->widget()->size().height())));
+        QVERIFY2(std::abs(viewportBefore.zoomPercent - 200.0) < 0.01
+                     && std::abs(viewportAfter.zoomPercent - 200.0) < 0.01,
+                 qPrintable(QStringLiteral("zoomPercent before %1 / after %2 != independent 200")
+                                .arg(viewportBefore.zoomPercent).arg(viewportAfter.zoomPercent)));
+        QVERIFY2(std::abs(viewportBefore.centerX - 32.0) < 1.0
+                     && std::abs(viewportBefore.centerY - 32.0) < 1.0
+                     && std::abs(viewportAfter.centerX - 32.0) < 1.0
+                     && std::abs(viewportAfter.centerY - 32.0) < 1.0,
+                 qPrintable(QStringLiteral("center before (%1,%2) / after (%3,%4) != centered source (32,32) within rounding")
+                                .arg(viewportBefore.centerX).arg(viewportBefore.centerY)
                                 .arg(viewportAfter.centerX).arg(viewportAfter.centerY)));
         QCOMPARE(backendA->colorView().model, colorAfter.model);
         QCOMPARE(backendA->colorView().mask, colorAfter.mask);
