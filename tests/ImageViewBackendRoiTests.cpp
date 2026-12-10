@@ -46,23 +46,35 @@
 
 // Heap-allocation counter for the #867 P1 warm-path check below (same
 // malloc-forwarding pattern as GraphicsEngineBackendZeroAllocTests): the
-// replacement `operator new` counts only while the counter is armed.
+// replacement `operator new` counts only while the counter is armed, and only
+// on the thread that armed it. The measured presentation path runs on the GUI
+// thread; worker threads (tile rendering, conversion pools) still finishing
+// earlier frames are tallied separately as diagnostics, never against it.
 namespace
 {
 std::atomic<bool> gPresentCountNew{false};
 std::atomic<std::size_t> gPresentNewCount{0};
+std::atomic<std::size_t> gPresentOtherThreadNewCount{0};
+thread_local bool tPresentCountingThread = false;
+
+void notePresentAllocation() noexcept
+{
+    if (!gPresentCountNew.load(std::memory_order_relaxed)) return;
+    if (tPresentCountingThread)
+        gPresentNewCount.fetch_add(1U, std::memory_order_relaxed);
+    else
+        gPresentOtherThreadNewCount.fetch_add(1U, std::memory_order_relaxed);
+}
 
 void* presentAllocUnaligned(const std::size_t size) noexcept
 {
-    if (gPresentCountNew.load(std::memory_order_relaxed))
-        gPresentNewCount.fetch_add(1U, std::memory_order_relaxed);
+    notePresentAllocation();
     return std::malloc(size == 0U ? 1U : size);
 }
 
 void* presentAllocAligned(const std::size_t size, const std::align_val_t alignment) noexcept
 {
-    if (gPresentCountNew.load(std::memory_order_relaxed))
-        gPresentNewCount.fetch_add(1U, std::memory_order_relaxed);
+    notePresentAllocation();
     const std::size_t alignVal = static_cast<std::size_t>(alignment);
 #ifdef _WIN32
     return _aligned_malloc(size == 0U ? 1U : size, alignVal < sizeof(void*) ? sizeof(void*) : alignVal);
@@ -91,15 +103,24 @@ public:
     ScopedPresentAllocationCounter() noexcept
     {
         gPresentNewCount.store(0U, std::memory_order_relaxed);
+        gPresentOtherThreadNewCount.store(0U, std::memory_order_relaxed);
+        tPresentCountingThread = true;
         gPresentCountNew.store(true, std::memory_order_release);
     }
     ~ScopedPresentAllocationCounter()
     {
         gPresentCountNew.store(false, std::memory_order_release);
+        tPresentCountingThread = false;
     }
+    /** `operator new` calls on the arming (measured) thread. */
     [[nodiscard]] std::size_t count() const noexcept
     {
         return gPresentNewCount.load(std::memory_order_acquire);
+    }
+    /** Diagnostic only: concurrent `operator new` calls on other threads. */
+    [[nodiscard]] std::size_t otherThreadCount() const noexcept
+    {
+        return gPresentOtherThreadNewCount.load(std::memory_order_acquire);
     }
 
 private:
@@ -5070,9 +5091,11 @@ private slots:
 
     void presentPendingImagesNoWaiterWarmPathAllocatesNothing()
     {
-        // #867 P1/P2: verify C++ `operator new` counts intercepted in this
-        // process (does not measure direct malloc() or Qt-internal allocators;
-        // on Windows DLL builds only executable-side `operator new` is counted):
+        // #867 P1/P2: verify C++ `operator new` counts intercepted on the
+        // measuring (GUI) thread (does not measure direct malloc(); Qt-internal
+        // allocations are counted only where Qt resolves to this replacement
+        // `operator new`, e.g. macOS flat lookup, not Windows Qt DLLs; other
+        // threads' concurrent allocations are reported separately):
         //   (1) Positive control confirms the counter intercepts allocations
         //       (both local and, on flat-namespace platforms, inside the library).
         //   (2) 8 idle warm no-waiter `presentPendingImages()` timer fires
@@ -5180,6 +5203,7 @@ private slots:
         QCoreApplication::processEvents();
         std::size_t directMaxAllocs = 0;
         std::size_t directMinAllocs = std::numeric_limits<std::size_t>::max();
+        std::size_t directOtherThreadAllocs = 0;
         for (std::size_t i = 0; i < directFrames.size(); ++i)
         {
             std::size_t count = 0;
@@ -5187,6 +5211,7 @@ private slots:
                 ScopedPresentAllocationCounter counter;
                 backendA->setImage(directFrames[i]);
                 count = counter.count();
+                directOtherThreadAllocs += counter.otherThreadCount();
             }
             directMinAllocs = std::min(directMinAllocs, count);
             directMaxAllocs = std::max(directMaxAllocs, count);
@@ -5205,6 +5230,7 @@ private slots:
 
         std::size_t multiMaxAllocs = 0;
         std::size_t multiMinAllocs = std::numeric_limits<std::size_t>::max();
+        std::size_t multiOtherThreadAllocs = 0;
         for (std::size_t i = 0; i < multiFrames.size(); ++i)
         {
             bool ok = false;
@@ -5215,6 +5241,7 @@ private slots:
                 ok = QMetaObject::invokeMethod(
                     presentationTimer, "timeout", Qt::DirectConnection);
                 count = counter.count();
+                multiOtherThreadAllocs += counter.otherThreadCount();
             }
             QVERIFY(ok);
             multiMinAllocs = std::min(multiMinAllocs, count);
@@ -5227,7 +5254,9 @@ private slots:
         }
         qInfo() << "presentPendingImages continuous 8-frame no-waiter operator_new:"
                 << "direct_min=" << directMinAllocs << "direct_max=" << directMaxAllocs
-                << "multi_min=" << multiMinAllocs << "multi_max=" << multiMaxAllocs;
+                << "multi_min=" << multiMinAllocs << "multi_max=" << multiMaxAllocs
+                << "other_thread_direct=" << directOtherThreadAllocs
+                << "other_thread_multi=" << multiOtherThreadAllocs;
         // MultiSourceImageBackend::setImage() + presentPendingImages() must add
         // zero extra C++ `operator new` calls over direct ImageViewBackend::setImage().
         QVERIFY(multiMaxAllocs <= directMaxAllocs);
