@@ -368,7 +368,16 @@ private:
         /** True for a 3D-anchored tab's own page: shown only as a Grid cell (#854 F2b). */
         bool gridOnly = false;
         std::size_t sourceSlotIndex = graphics::PresentationPaintCounters::kInvalidSlotIndex;
-        std::uint64_t attachGeneration = 0;
+        // Unique per-entry identity, stamped by both `createPage()` and
+        // `attachSourcePage()` so every entry (created or attached) carries a
+        // non-zero generation that no replacement entry can reuse.
+        std::uint64_t entryGeneration = 0;
+        // Incremented whenever this entry's payload changes (`setImage`,
+        // `setRangeFrame`, `resetSourcePayload`, channel/color updates, attach
+        // when dirty, ...), so a reentrant replacement of the same surviving
+        // entry during `applyLatestPayload()` is never mistaken for the payload
+        // that was being applied and its `presentationDirty` is preserved.
+        std::uint64_t payloadGeneration = 0;
         // Completion for a deferred payload transfers to that payload's conversion/paint.
         std::deque<std::function<void()>> deferredCompletions;
 
@@ -428,7 +437,7 @@ private:
     QString m_activeAttachedTabId;
     QStringList m_gridCellPageIds;
     int m_gridEligibleCount = 0;
-    std::uint64_t m_nextAttachGeneration = 0;
+    std::uint64_t m_nextEntryGeneration = 0;
 
     SourceEntry* source(const QString& sourceId);
     const SourceEntry* source(const QString& sourceId) const;
@@ -488,7 +497,13 @@ private:
     void repairActiveSelection(const QVector<SourceEntry*>& pages);
     /** Applies page geometry, controls and selectors for one layout page set. */
     void arrangeLayoutPages(const QVector<SourceEntry*>& pages);
-    /** Applies the entry's latest payload; returns false and keeps it dirty while presentation is off. */
+    /**
+     * Applies the entry's latest payload; returns false and keeps it dirty while presentation is off.
+     * Snapshots `(id, entryGeneration, payloadGeneration)` plus the live backend before any
+     * callback-producing call, settles every moved completion exactly once, then re-resolves the
+     * entry and clears `presentationDirty` only when that exact entry, payload and backend
+     * survived. Callers must never touch a pre-call `SourceEntry` after it returns.
+     */
     bool applyLatestPayload(SourceEntry& entry, bool force = false);
     [[nodiscard]] bool presentationActive() const noexcept { return m_presentationEnabled && !m_presentationSuspended; }
     /** True when the attached layout presents this page: every Grid page, or the active Tabs page. */

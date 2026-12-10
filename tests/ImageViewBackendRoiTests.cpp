@@ -4392,6 +4392,251 @@ private slots:
         }
     }
 
+    void reentrantClearDuringApplyPreservesWaitersAndHostUsability()
+    {
+        // (g1) #867 P0: a completion drained synchronously inside
+        // `applyLatestPayload()` reentrantly clears the host while other sources
+        // and waiters are pending. The triggering apply must revalidate instead
+        // of writing through its stale entry, every waiter settles exactly once,
+        // and the host stays usable.
+        MultiSourceImageBackend host;
+        host.resize(640, 240);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        GraphicsDisplayOptions options;
+        options.limitToMonitorRefresh = false;
+        host.setDisplayOptions(options);
+        host.setSources({{"a", "A"}, {"b", "B"}});
+
+        const auto backendFor = [](MultiSourceImageBackend& h, const QString& pageId) -> ImageViewBackend* {
+            for (ImageViewBackend* backend : h.findChildren<ImageViewBackend*>())
+            {
+                if (backend->property("graphicsSourceId").toString() == pageId)
+                {
+                    return backend;
+                }
+            }
+            return nullptr;
+        };
+        const auto makeImage = [](const std::uint32_t sample) {
+            return buildNativeImage(
+                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                [sample](std::uint8_t* pixels) {
+                    for (int pixel = 0; pixel < 64; ++pixel)
+                        std::memcpy(pixels + pixel * 4, &sample, 4);
+                });
+        };
+
+        // The retained default entry carries the busy conversion and the
+        // deferred waiters; sibling sources a/b exist so the reentrant clear
+        // below must retire and delete their pages mid-apply.
+        ImageViewBackend* backendD = backendFor(host, QStringLiteral("__default__"));
+        QVERIFY(backendD != nullptr);
+        QSemaphore enteredD, releaseD;
+        backendD->m_tileScheduler.m_pool.start([&] { enteredD.release(); releaseD.acquire(); });
+        const auto unblock = qScopeGuard([&] {
+            releaseD.release();
+            backendD->m_tileScheduler.m_pool.waitForDone();
+        });
+        QVERIFY(enteredD.tryAcquire(1, 5000));
+        // Manual zoom forces the tile-conversion path the parked pool blocks.
+        backendD->widget()->setFitMode(false);
+
+        host.setImage(makeImage(11));
+        host.setImage(makeImage(22));
+        QVERIFY(backendD->conversionBusy());
+
+        bool clearFired = false;
+        int siblingWaiters = 0;
+        host.whenPresented([&] {
+            clearFired = true;
+            // Unpark the worker first: the clear settles against this backend.
+            releaseD.release();
+            host.clearData();
+        });
+        host.whenPresented([&] { ++siblingWaiters; });
+        // Transfer both waiters onto the default entry's deferred completions.
+        host.setImage(makeImage(22));
+        QVERIFY(!clearFired && siblingWaiters == 0);
+
+        // The empty replacement applies through the backend-clear branch; the
+        // layout repair it triggers re-applies the retained default entry,
+        // whose drained completion runs clearData() synchronously inside the
+        // apply, retiring sibling sources a and b mid-flight.
+        host.setImage(GraphicsImage{});
+        QVERIFY(clearFired);
+        QCOMPARE(siblingWaiters, 1);
+        QVERIFY(!host.hasSourcePage(QStringLiteral("a")));
+        QVERIFY(!host.hasSourcePage(QStringLiteral("b")));
+        QVERIFY(host.hasSourcePage(QString()));
+
+        // The host stays usable: b re-registers and presents its fresh payload.
+        host.setImage(makeImage(77), QStringLiteral("b"), QStringLiteral("B"));
+        ImageViewBackend* recoveredB = backendFor(host, QStringLiteral("b"));
+        QVERIFY(recoveredB != nullptr);
+        QTRY_VERIFY(recoveredB->analysisSourceNativeImage().has_value());
+        QCOMPARE(graphicsImageScalarAt(*recoveredB->analysisSourceNativeImage(), 0, 0), 77.0);
+    }
+
+    void reentrantReplacementDuringApplyKeepsReplacementDirtyUntilPresented()
+    {
+        // (g2) #867 P0: a completion drained inside `applyLatestPayload()`
+        // overwrites the same surviving (default) entry with a fresh payload.
+        // The outer apply must return without clearing the replacement's dirty
+        // flag, so the replacement is presented afterwards instead of being lost.
+        MultiSourceImageBackend host;
+        host.resize(640, 240);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        GraphicsDisplayOptions options;
+        options.limitToMonitorRefresh = false;
+        host.setDisplayOptions(options);
+
+        const auto makeImage = [](const std::uint32_t sample) {
+            return buildNativeImage(
+                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                [sample](std::uint8_t* pixels) {
+                    for (int pixel = 0; pixel < 64; ++pixel)
+                        std::memcpy(pixels + pixel * 4, &sample, 4);
+                });
+        };
+
+        ImageViewBackend* backendD = host.findChild<ImageViewBackend*>();
+        QVERIFY(backendD != nullptr);
+        QSemaphore enteredD, releaseD;
+        backendD->m_tileScheduler.m_pool.start([&] { enteredD.release(); releaseD.acquire(); });
+        const auto unblock = qScopeGuard([&] {
+            releaseD.release();
+            backendD->m_tileScheduler.m_pool.waitForDone();
+        });
+        QVERIFY(enteredD.tryAcquire(1, 5000));
+        backendD->widget()->setFitMode(false);
+
+        host.setImage(makeImage(11));
+        host.setImage(makeImage(22));
+        QVERIFY(backendD->conversionBusy());
+
+        bool replacementFired = false;
+        int siblingWaiters = 0;
+        host.whenPresented([&] {
+            replacementFired = true;
+            // Suspend first so the fresh payload stays dirty (scheduled
+            // presentation is deferred) when the outer apply revalidates.
+            host.setPresentationSuspended(true);
+            host.setImage(makeImage(33));
+        });
+        host.whenPresented([&] { ++siblingWaiters; });
+        // Transfer both waiters onto the default entry's deferred completions.
+        host.setImage(makeImage(22));
+        QVERIFY(!replacementFired && siblingWaiters == 0);
+
+        // The empty replacement applies through the backend-clear branch; its
+        // drained completion overwrites this same entry synchronously inside
+        // the apply, which must then refuse to clear the new payload's flag.
+        host.setImage(GraphicsImage{});
+        QVERIFY(replacementFired);
+        QCOMPARE(siblingWaiters, 1);
+        QVERIFY(!backendD->analysisSourceNativeImage().has_value());
+
+        // Resuming presents the replacement payload that survived the apply.
+        releaseD.release();
+        host.setPresentationSuspended(false);
+        QTRY_VERIFY(backendD->analysisSourceNativeImage().has_value());
+        QCOMPARE(graphicsImageScalarAt(*backendD->analysisSourceNativeImage(), 0, 0), 33.0);
+    }
+
+    void reentrantCompletionDestructionSettlesRemainingWaiters()
+    {
+        // (g3) #867 P0: multiple queued waiters settle through
+        // `completePendingPresentations()` (and `activeImagePresented`) while an
+        // early callback destroys the heap host or clears the sources. Remaining
+        // waiters still settle exactly once and no dead host is touched.
+        const auto makeImage = [](const std::uint32_t sample) {
+            return buildNativeImage(
+                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                [sample](std::uint8_t* pixels) {
+                    for (int pixel = 0; pixel < 64; ++pixel)
+                        std::memcpy(pixels + pixel * 4, &sample, 4);
+                });
+        };
+        const auto backendFor = [](MultiSourceImageBackend& h, const QString& pageId) -> ImageViewBackend* {
+            for (ImageViewBackend* backend : h.findChildren<ImageViewBackend*>())
+            {
+                if (backend->property("graphicsSourceId").toString() == pageId)
+                {
+                    return backend;
+                }
+            }
+            return nullptr;
+        };
+        const auto fireTimer = [](MultiSourceImageBackend& h) {
+            QTimer* timer = h.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+            QVERIFY(timer != nullptr);
+            QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        };
+
+        // First waiter destroys the heap host from inside the completion loop.
+        {
+            auto* host = new MultiSourceImageBackend();
+            host->resize(640, 240);
+            host->show();
+            QVERIFY(QTest::qWaitForWindowExposed(host));
+            const QPointer<MultiSourceImageBackend> hostGuard(host);
+            MultiSourceImageBackend* const rawHost = host;
+            host->setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+            // Empty replacement: dirty, timer-scheduled, applied through the
+            // backend-clear branch so each forwarded share settles synchronously.
+            host->setImage(GraphicsImage{}, QStringLiteral("a"), QStringLiteral("A"));
+
+            auto siblingWaiters = std::make_shared<int>(0);
+            auto lastWaiter = std::make_shared<int>(0);
+            host->whenPresented([rawHost] { delete rawHost; });
+            host->whenPresented([siblingWaiters] { ++*siblingWaiters; });
+            host->whenPresented([lastWaiter] { ++*lastWaiter; });
+
+            fireTimer(*host);
+            QVERIFY(hostGuard == nullptr);
+            QCOMPARE(*siblingWaiters, 1);
+            QCOMPARE(*lastWaiter, 1);
+        }
+
+        // `activeImagePresented` listener clears the sources mid-presentation.
+        {
+            MultiSourceImageBackend host;
+            host.resize(640, 240);
+            host.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&host));
+            host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+            ImageViewBackend* backendA = backendFor(host, QStringLiteral("a"));
+            QVERIFY(backendA != nullptr);
+            QTRY_VERIFY(!backendA->conversionBusy());
+
+            host.setImage(makeImage(22), QStringLiteral("a"), QStringLiteral("A"));
+            int waiters = 0;
+            host.whenPresented([&] { ++waiters; });
+            host.whenPresented([&] { ++waiters; });
+            host.whenPresented([&] { ++waiters; });
+
+            bool cleared = false;
+            connect(&host, &MultiSourceImageBackend::activeImagePresented, &host, [&] {
+                if (cleared) return;
+                cleared = true;
+                host.clearData();
+            });
+            fireTimer(host);
+            QVERIFY(cleared);
+            QCOMPARE(waiters, 3);
+            QVERIFY(!host.hasSourcePage(QStringLiteral("a")));
+
+            // The host stays usable afterwards.
+            host.setImage(makeImage(33), QStringLiteral("a"), QStringLiteral("A"));
+            ImageViewBackend* recoveredA = backendFor(host, QStringLiteral("a"));
+            QVERIFY(recoveredA != nullptr);
+            QTRY_VERIFY(recoveredA->analysisSourceNativeImage().has_value());
+            QCOMPARE(graphicsImageScalarAt(*recoveredA->analysisSourceNativeImage(), 0, 0), 33.0);
+        }
+    }
+
     void regionIdsStayUniqueAfterClearRois()
     {
         // Results outlive their ROI, so a reused id would bind a new ROI to

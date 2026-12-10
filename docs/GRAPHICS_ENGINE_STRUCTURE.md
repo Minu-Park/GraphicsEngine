@@ -328,13 +328,23 @@ by phase B, so re-registering the same page ID afterwards succeeds.
 `MultiSourceImageBackend::attachSourcePage` guards host, view host, page and
 backend survival across every reparenting/property/event-filter step, cleans up
 any partially reparented page on abort, and tags each published source entry
-with a monotonic `attachGeneration` so post-publication `rebuildLayout()` /
+with a monotonic `entryGeneration` so post-publication `rebuildLayout()` /
 `schedulePresentation()` failures selectively roll back only that entry while
 preserving any replacement page registered under the same ID; if
 `attachSourcePage` fails, `GraphicsViewer::attachDataTab` propagates `false`
 and selectively rolls back only the inserted `(tabId, targetFenceToken)` entry
 and matching reservation while preserving any replacement tab installed by a
-reentrant callback.
+reentrant callback. Presentation applies follow the same discipline: every
+`SourceEntry` carries a unique `entryGeneration` (stamped by both `createPage()`
+and `attachSourcePage()`) and a `payloadGeneration` bumped on every payload
+change, and `applyLatestPayload()`, `presentPendingImages()`,
+`setEffectiveLayout()` and `completePendingPresentations()` snapshot
+`(id, entryGeneration, payloadGeneration)`, re-resolve the entry and re-check
+host/backend survival after every presentation or completion callback, settle
+moved waiters exactly once even when the host or backend dies mid-pass, and
+clear `presentationDirty` only for the exact entry, payload and backend that
+survived — so a reentrant clear or replacement never loses its dirty flag or
+invalidates a sibling source.
 `GraphicsViewer::retireMirroredTabForWithdrawal` follows the same two-phase
 discipline: phase A snapshots the owner, binding and active state, erases the
 mirrored tab and its page key, drops the owner's host and reservation entries

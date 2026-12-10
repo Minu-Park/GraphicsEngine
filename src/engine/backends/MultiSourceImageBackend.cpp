@@ -298,6 +298,7 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
     entry.latestRangeFrame.reset();
     entry.latestSourcePixelText = valid ? sourcePixelText : QString();
     entry.presentationDirty = true;
+    ++entry.payloadGeneration;
     if (m_sourceUpdateActive)
     {
         m_updatedSourceIds.insert(entry.id);
@@ -727,14 +728,18 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     {
         entry.presentationDirty = true;
     }
+    if (entry.presentationDirty)
+    {
+        ++entry.payloadGeneration;
+    }
 
     detached.page = nullptr;
     detached.backend = nullptr;
     detached.titleLabel = nullptr;
 
     const QString attachedId = entry.id;
-    const std::uint64_t expectedAttachGeneration = ++m_nextAttachGeneration;
-    entry.attachGeneration = expectedAttachGeneration;
+    const std::uint64_t expectedEntryGeneration = ++m_nextEntryGeneration;
+    entry.entryGeneration = expectedEntryGeneration;
     m_sources.push_back(std::move(entry));
     connectBackend(m_sources.back());
 
@@ -745,13 +750,13 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
         }
         const SourceEntry* const current = source(attachedId);
         return current != nullptr
-            && current->attachGeneration == expectedAttachGeneration
+            && current->entryGeneration == expectedEntryGeneration
             && current->page.data() == pageGuard.data()
             && current->liveBackend() == backendGuard.data();
     };
     // Post-publication failure cleanup (#864 PR #867 P1): if a callback during
     // rebuildLayout() or schedulePresentation() invalidates this page/backend while
-    // the host survives, remove ONLY our exact `(attachedId, expectedAttachGeneration)`
+    // the host survives, remove ONLY our exact `(attachedId, expectedEntryGeneration)`
     // entry so the ID is never left dangling or blocked, while preserving any
     // replacement page a reentrant callback registered under the same ID.
     const auto rollbackPublishedEntry = [&]() {
@@ -763,7 +768,7 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
         for (qsizetype index = 0; index < m_sources.size(); ++index)
         {
             if (m_sources[index].id == attachedId
-                && m_sources[index].attachGeneration == expectedAttachGeneration)
+                && m_sources[index].entryGeneration == expectedEntryGeneration)
             {
                 foundIndex = index;
                 break;
@@ -984,23 +989,40 @@ void MultiSourceImageBackend::setEffectiveLayout(const GraphicsSourceLayout layo
         return;
     }
     m_sourceLayout = layout;
+    QPointer<MultiSourceImageBackend> self(this);
     if (m_sourceLayout == GraphicsSourceLayout::Grid)
     {
-        for (SourceEntry& entry : m_sources)
+        // Snapshot identities before applying: each apply may run callbacks
+        // that clear or replace entries, invalidating any live iterator.
+        QVector<QPair<QString, std::uint64_t>> targets;
+        targets.reserve(m_sources.size());
+        for (const SourceEntry& entry : m_sources)
         {
+            targets.push_back({entry.id, entry.entryGeneration});
+        }
+        for (const auto& [id, entryGeneration] : std::as_const(targets))
+        {
+            if (!self) return;
+            SourceEntry* const entry = source(id);
+            if (entry == nullptr || entry->entryGeneration != entryGeneration) continue;
             // Reapplying an already-presented payload would allocate a second
             // conversion for the same revision and paint it twice; only dirty
             // or buffer-released pages need their latest payload applied.
-            ImageViewBackend* const backend = entry.liveBackend();
-            const bool needsApply = entry.presentationDirty
-                || (backend != nullptr && hasValidPayload(entry) && !backend->hasDisplayableImage());
-            if (needsApply && applyLatestPayload(entry)) entry.presentationDirty = false;
+            ImageViewBackend* const backend = entry->liveBackend();
+            const bool needsApply = entry->presentationDirty
+                || (backend != nullptr && hasValidPayload(*entry) && !backend->hasDisplayableImage());
+            if (!needsApply) continue;
+            // `applyLatestPayload()` clears `dirty` itself after revalidation.
+            (void)applyLatestPayload(*entry);
+            if (!self) return;
         }
     }
     else
     {
-        if (applyLatestPayload(*activeEntry())) activeEntry()->presentationDirty = false;
+        (void)applyLatestPayload(*activeEntry());
+        if (!self) return;
         releaseInactiveImageBackends();
+        if (!self) return;
     }
     rebuildLayout();
 }
@@ -1216,6 +1238,7 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
     entry.latestRangeChannel = channel;
     entry.latestSourcePixelText.clear();
     entry.presentationDirty = true;
+    ++entry.payloadGeneration;
     if (m_sourceUpdateActive)
     {
         m_updatedSourceIds.insert(entry.id);
@@ -1282,6 +1305,7 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
         }
         entry.latestRangeChannel = channel;
         entry.presentationDirty = true;
+        ++entry.payloadGeneration;
         visibleRangeChanged = visibleRangeChanged || presentsPage(entry.id);
     }
     if (visibleRangeChanged)
@@ -1299,6 +1323,7 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel, c
     }
     entry->latestRangeChannel = channel;
     entry->presentationDirty = true;
+    ++entry->payloadGeneration;
     if (presentsPage(entry->id))
     {
         schedulePresentation();
@@ -1313,7 +1338,12 @@ void MultiSourceImageBackend::resetRangeDisplayState()
 
 void MultiSourceImageBackend::setColorView(const ImageColorView view)
 {
+    QPointer<MultiSourceImageBackend> self(this);
     materializeActivePage();
+    if (!self)
+    {
+        return;
+    }
     ImageViewBackend* const backend = activeBackend();
     if (backend == nullptr)
     {
@@ -1321,12 +1351,19 @@ void MultiSourceImageBackend::setColorView(const ImageColorView view)
     }
     const QString activeId = activeEntry()->id;
     backend->setColorView(view);
-    // The backend call may have destroyed the backend or replaced the entry:
-    // re-resolve both before reading the applied color view back.
+    // The backend call may have destroyed this host, the backend or replaced
+    // the entry: re-check survival and re-resolve before reading back.
+    if (!self)
+    {
+        return;
+    }
     if (SourceEntry* const current = source(activeId))
     {
         if (ImageViewBackend* const currentBackend = current->liveBackend(); currentBackend != nullptr)
+        {
             current->colorView = currentBackend->colorView();
+            ++current->payloadGeneration;
+        }
     }
 }
 
@@ -1509,8 +1546,11 @@ bool MultiSourceImageBackend::fitSamplingDisplayed() const noexcept
 
 QImage MultiSourceImageBackend::renderedSourceImage()
 {
-    if (!m_presentationEnabled) applyLatestPayload(*activeEntry(), true);
+    QPointer<MultiSourceImageBackend> self(this);
+    if (!m_presentationEnabled) (void)applyLatestPayload(*activeEntry(), true);
     else materializeActivePage();
+    // Applying may have run callbacks that destroyed this host.
+    if (!self) return QImage();
     ImageViewBackend* const backend = activeBackend();
     return backend != nullptr ? backend->renderedSourceImage() : QImage();
 }
@@ -1677,6 +1717,7 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::createPage(const 
     ImageViewBackend* const backend = new ImageViewBackend(page);
     entry.backend = backend;
     entry.backendGuard = backend;
+    entry.entryGeneration = ++m_nextEntryGeneration;
     entry.sourceSlotIndex = m_sourceSlotIndices.value(
         id, graphics::PresentationPaintCounters::kInvalidSlotIndex);
     backend->setPaintCounters(m_paintCounters);
@@ -1824,6 +1865,7 @@ void MultiSourceImageBackend::resetSourcePayload(SourceEntry& entry)
     entry.latestRangeFrame.reset();
     entry.latestSourcePixelText.clear();
     entry.presentationDirty = false;
+    ++entry.payloadGeneration;
 }
 
 MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::activeEntry()
@@ -1950,6 +1992,8 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     const QPointer<MultiSourceImageBackend> self(this);
     const QPointer<ImageViewBackend> backendGuard(backend);
     const QString entryId = entry.id;
+    const std::uint64_t expectedEntryGeneration = entry.entryGeneration;
+    const std::uint64_t expectedPayloadGeneration = entry.payloadGeneration;
     const std::optional<GraphicsImage> nativeImage = entry.latestNativeImage;
     const QString sourcePixelText = entry.latestSourcePixelText;
     const std::optional<ImageColorView> colorView = entry.colorView;
@@ -1971,8 +2015,15 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
             backendGuard->setColorView(*colorView);
             if (self != nullptr && backendGuard != nullptr)
             {
+                // Write the applied color view back only to the exact entry and
+                // payload that was applied. This mirror write must not bump
+                // `payloadGeneration`: it records the payload just applied, so
+                // bumping would make this very apply look superseded.
                 if (SourceEntry* const current = source(entryId);
-                    current != nullptr && current->liveBackend() == backendGuard.data())
+                    current != nullptr
+                    && current->entryGeneration == expectedEntryGeneration
+                    && current->payloadGeneration == expectedPayloadGeneration
+                    && current->liveBackend() == backendGuard.data())
                 {
                     current->colorView = backendGuard->colorView();
                 }
@@ -1992,17 +2043,38 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     }
     for (auto& completion : completions)
     {
-        if (backendGuard != nullptr)
+        if (backendGuard != nullptr && self != nullptr)
         {
             backendGuard->whenPresented(std::move(completion));
         }
         else if (completion)
         {
-            // The backend died mid-apply: its display is cancelled, so settle
-            // the waiter directly rather than dropping it on the floor.
+            // The host or backend died mid-apply: its display is cancelled, so
+            // settle the waiter directly rather than dereferencing either or
+            // dropping it on the floor.
             completion();
         }
     }
+    // Every backend and completion call above may have run callbacks that
+    // cleared or replaced this entry (even under the same id, e.g. the retained
+    // default page) or destroyed this host or the backend. Clear `dirty` only
+    // after re-resolving and proving the exact snapshotted entry, payload and
+    // backend survived; otherwise the replacement payload stays dirty and is
+    // presented by its own scheduled path. No caller may touch the pre-call
+    // `SourceEntry` after this returns.
+    if (self == nullptr || backendGuard == nullptr)
+    {
+        return false;
+    }
+    SourceEntry* const current = source(entryId);
+    if (current == nullptr
+        || current->entryGeneration != expectedEntryGeneration
+        || current->payloadGeneration != expectedPayloadGeneration
+        || current->liveBackend() != backendGuard.data())
+    {
+        return false;
+    }
+    current->presentationDirty = false;
     return true;
 }
 
@@ -2042,10 +2114,13 @@ void MultiSourceImageBackend::materializeActivePage()
     // Only a 2D page deferred by a hidden viewer is materialized; a visible page or a page disabled
     // by a 3D mode keeps its own presentation path.
     if (!m_presentationEnabled || !m_presentationSuspended) return;
+    QPointer<MultiSourceImageBackend> self(this);
     SourceEntry& entry = *activeEntry();
     if (!entry.presentationDirty) return;
+    // `applyLatestPayload()` clears `dirty` itself, only after revalidating the
+    // exact entry/payload/backend; never write through the pre-call reference.
     (void)applyLatestPayload(entry, true);
-    entry.presentationDirty = false;
+    if (!self) return;
 }
 
 void MultiSourceImageBackend::schedulePresentation()
@@ -2070,38 +2145,59 @@ void MultiSourceImageBackend::presentPendingImages()
         completePendingPresentations({});
         return;
     }
+    QPointer<MultiSourceImageBackend> self(this);
     bool didPresentActiveImage = false;
     QVector<QPointer<ImageViewBackend>> visibleBackends;
-    for (SourceEntry& entry : m_sources)
+    // Snapshot identities before iterating: `applyLatestPayload()` and every
+    // completion it drains may run callbacks that clear, replace or erase
+    // entries, so no iterator or reference into `m_sources` may cross them.
+    // Each target is re-resolved and generation-checked afresh.
+    struct Target
     {
-        const bool visible = presentsPage(entry.id);
-        if (!visible) continue;
-        ImageViewBackend* const backend = entry.liveBackend();
+        QString id;
+        std::uint64_t entryGeneration = 0;
+    };
+    QVector<Target> targets;
+    targets.reserve(m_sources.size());
+    for (const SourceEntry& entry : m_sources)
+    {
+        targets.push_back({entry.id, entry.entryGeneration});
+    }
+    for (const Target& target : targets)
+    {
+        if (!self) return;
+        SourceEntry* const entry = source(target.id);
+        if (entry == nullptr || entry->entryGeneration != target.entryGeneration) continue;
+        if (!presentsPage(entry->id)) continue;
+        ImageViewBackend* const backend = entry->liveBackend();
         if (backend != nullptr)
         {
             visibleBackends.push_back(backend);
         }
-        if (!entry.presentationDirty) continue;
+        if (!entry->presentationDirty) continue;
 
         // Keep the selected conversion current until it finishes. Incoming frames
         // replace only the existing latest payload slot, not the converting revision.
         // Empty input is a clear and must invalidate immediately.
         if (backend != nullptr && backend->conversionBusy()
-            && (entry.latestNativeImage.has_value() || entry.latestRangeFrame != nullptr))
+            && (entry->latestNativeImage.has_value() || entry->latestRangeFrame != nullptr))
         {
             // Viewport requests must not occupy the next conversion forever.
             // The next source reads the current viewport when it is selected.
             backend->prioritizePendingSource();
             continue;
         }
-        if (!applyLatestPayload(entry)) continue;
-        entry.presentationDirty = false;
-        didPresentActiveImage = didPresentActiveImage || entry.id == m_activeSourceId;
+        const bool applied = applyLatestPayload(*entry);
+        if (!self) return;
+        if (!applied) continue;
+        didPresentActiveImage = didPresentActiveImage || target.id == m_activeSourceId;
     }
 
+    if (!self) return;
     if (didPresentActiveImage)
     {
         emit activeImagePresented();
+        if (!self) return;
     }
     // A waiter for a deferred replacement belongs to that replacement, not to
     // the old conversion. Grid completion also waits for already-applied pages.
@@ -2240,11 +2336,16 @@ void MultiSourceImageBackend::completePendingPresentations(
         cancelPendingPresentations();
         return;
     }
+    QPointer<MultiSourceImageBackend> self(this);
     if (m_presentationCompletions.empty())
     {
         return;
     }
 
+    // Move the waiters out first: every share below may synchronously run user
+    // callbacks (directly, deferred through a still-dirty entry, or through
+    // `backend->whenPresented()`) that mutate `m_sources` or destroy this host.
+    // No remaining waiter may be dropped or settled through a dead `this`.
     auto completions = std::move(m_presentationCompletions);
     m_presentationCompletions.clear();
     struct CompletionGroup
@@ -2259,7 +2360,7 @@ void MultiSourceImageBackend::completePendingPresentations(
         group->completion = std::move(completion);
         for (const QPointer<ImageViewBackend>& presentedBackend : presentedBackends)
         {
-            auto completion = [group]()
+            auto stepCompletion = [group]()
             {
                 --group->remaining;
                 if (group->remaining == 0 && group->completion)
@@ -2268,20 +2369,22 @@ void MultiSourceImageBackend::completePendingPresentations(
                 }
             };
             // A presented backend may have been destroyed by a callback since the
-            // presentation pass collected it: its share settles immediately
-            // instead of dereferencing the dead backend.
+            // presentation pass collected it, and an earlier waiter's callback may
+            // have destroyed this host: either way this share settles directly
+            // instead of dereferencing a dead backend or a dead `this`, and the
+            // loop proceeds to the remaining waiters and backends.
             ImageViewBackend* const backend = presentedBackend.data();
-            if (backend == nullptr)
+            if (backend == nullptr || self == nullptr)
             {
-                completion();
+                stepCompletion();
                 continue;
             }
             auto entry = std::find_if(m_sources.begin(), m_sources.end(), [backend](const auto& source) {
                 return source.liveBackend() == backend;
             });
             if (entry != m_sources.end() && entry->presentationDirty)
-                entry->deferredCompletions.push_back(std::move(completion));
-            else backend->whenPresented(std::move(completion));
+                entry->deferredCompletions.push_back(std::move(stepCompletion));
+            else backend->whenPresented(std::move(stepCompletion));
         }
     }
 }
@@ -2376,7 +2479,30 @@ void MultiSourceImageBackend::setSourceControlsSuppressed(const bool suppressed)
 void MultiSourceImageBackend::rebuildLayout()
 {
     QVector<SourceEntry*> pages = layoutPages();
+    // `repairActiveSelection()` applies a payload, whose synchronous callbacks
+    // may clear or replace entries and invalidate the raw `pages` pointers.
+    // Snapshot the ids first, then re-resolve every page afresh.
+    QStringList pageIds;
+    pageIds.reserve(pages.size());
+    for (const SourceEntry* entry : pages)
+    {
+        pageIds.push_back(entry->id);
+    }
+    QPointer<MultiSourceImageBackend> self(this);
     repairActiveSelection(pages);
+    if (!self) return;
+    pages.clear();
+    for (const QString& id : std::as_const(pageIds))
+    {
+        if (SourceEntry* entry = source(id))
+        {
+            pages.push_back(entry);
+        }
+    }
+    if (pages.isEmpty())
+    {
+        pages.push_back(&m_sources.front());
+    }
 
     QStringList visibleSourceIds;
     visibleSourceIds.reserve(pages.size());
@@ -2426,7 +2552,11 @@ void MultiSourceImageBackend::repairActiveSelection(const QVector<SourceEntry*>&
     }
     // The fallback page becomes active for presentation only; no selection notification is emitted.
     m_activeSourceId = pages.front()->id;
-    applyLatestPayload(*activeEntry());
+    QPointer<MultiSourceImageBackend> self(this);
+    (void)applyLatestPayload(*activeEntry());
+    // The apply may have run callbacks that mutated or destroyed host state;
+    // callers re-resolve entries by id instead of reusing `pages` pointers.
+    if (!self) return;
 }
 
 void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pages)
@@ -2652,11 +2782,23 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
     {
         return;
     }
+    QPointer<MultiSourceImageBackend> self(this);
     SourceEntry* previousEntry = activeEntry();
-    m_activeSourceId = entry->id;
+    const QString incomingId = entry->id;
+    m_activeSourceId = incomingId;
     releaseOutgoingTabsPage(*previousEntry, *entry);
-    if (applyLatestPayload(*entry)) entry->presentationDirty = false;
+    if (!self) return;
+    // The release above may have run callbacks that replaced the incoming
+    // entry: re-resolve it instead of reusing the pre-call pointer. Applying
+    // clears `dirty` itself after revalidation, so nothing writes through a
+    // stale entry here.
+    if (SourceEntry* const current = source(incomingId); current != nullptr)
+    {
+        (void)applyLatestPayload(*current);
+        if (!self) return;
+    }
     rebuildLayout();
+    if (!self) return;
     synchronizeActiveActions();
     emit activeSourceChanged(activeSource());
 }
