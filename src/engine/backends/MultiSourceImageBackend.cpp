@@ -2309,12 +2309,24 @@ void MultiSourceImageBackend::presentPendingImages()
     // the old conversion. Grid completion also waits for already-applied pages.
     // Only the waiters detached at pass entry settle here; reentrant additions
     // during applyLatestPayload()/activeImagePresented stay for the next pass.
-    // With no detached waiters and at least one live visible backend (the normal
-    // continuous-acquisition frame), skip the call entirely. When no live visible
-    // backend survived the pass, still settle any entry-deferred completions so
-    // cancellation waiters cannot stall while the host stays alive.
-    if (!passCompletions.empty()
-        || (visibleBackends.isEmpty() && hasDeferredPresentationCompletions()))
+    // Decide on live visible backends AFTER callbacks: a backend added to
+    // `visibleBackends` during the loop may have been destroyed inside
+    // `applyLatestPayload()` or `activeImagePresented`, nulling its QPointer
+    // without shrinking the array. With at least one live visible backend and
+    // no detached waiters (the normal continuous-acquisition frame), skip
+    // settlement entirely; with zero live visible backends, still route any
+    // detached or entry-deferred waiters through the empty-backend cancel path.
+    const bool hasLiveVisibleBackend = std::any_of(
+        visibleBackends.cbegin(), visibleBackends.cend(),
+        [](const QPointer<ImageViewBackend>& backend) { return backend != nullptr; });
+    if (!hasLiveVisibleBackend)
+    {
+        if (!passCompletions.empty() || hasDeferredPresentationCompletions())
+        {
+            completePendingPresentations({}, std::move(passCompletions));
+        }
+    }
+    else if (!passCompletions.empty())
     {
         completePendingPresentations(visibleBackends, std::move(passCompletions));
     }

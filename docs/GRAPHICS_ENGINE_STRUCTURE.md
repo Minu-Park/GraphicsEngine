@@ -353,10 +353,15 @@ if the host dies mid-pass the detached waiters settle directly, exactly
 once. The no-waiter fast path avoids per-pass C++ queue/snapshot heap allocations:
 the pass snapshots into stack-backed `QVarLengthArray<..., 8>` targets/backends
 and moves waiters into a `std::vector` only when `m_presentationCompletions` is
-non-empty; with no waiters and at least one live visible backend it neither
-moves the queue nor calls `completePendingPresentations()` (when no live
-visible backend survived the pass, it still settles any entry-deferred
-completions via `hasDeferredPresentationCompletions()`).
+non-empty. After callbacks it checks whether any snapshotted visible backend is
+still live (`QPointer != nullptr`; a backend destroyed mid-pass leaves a null
+entry, so array emptiness is not the criterion). With a live visible backend it
+settles only detached waiters against the visible backends and skips
+`completePendingPresentations()` entirely when none were detached; with no live
+visible backend it routes detached and entry-deferred completions through the
+empty-backend cancellation path. In a Grid layout that is not host-managed,
+every registered page, including the host default page, counts as visible
+(`presentsPage()`).
 `GraphicsViewer::applyVisibleBackendPayload()` re-checks viewer/backend
 survival (`QPointer` guards) immediately after every backend call that can
 synchronously drain a callback — including the Grid `setActiveSource()`
