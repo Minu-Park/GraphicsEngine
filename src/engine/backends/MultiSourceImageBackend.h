@@ -351,9 +351,11 @@ private:
     {
         QString id;
         QString title;
-        QWidget* page = nullptr;
+        QPointer<QWidget> page;
         QLabel* titleLabel = nullptr;
+        QPointer<QWidget> titleLabelGuard;
         ImageViewBackend* backend = nullptr;
+        QPointer<QWidget> backendGuard;
         std::optional<GraphicsImage> latestNativeImage;
         // Source-local display preferences survive inactive-backend payload release.
         std::optional<ImageColorView> colorView;
@@ -369,6 +371,17 @@ private:
         std::uint64_t attachGeneration = 0;
         // Completion for a deferred payload transfers to that payload's conversion/paint.
         std::deque<std::function<void()>> deferredCompletions;
+
+        [[nodiscard]] bool hasLiveWidgets() const noexcept
+        {
+            return page != nullptr && backendGuard != nullptr
+                && static_cast<const void*>(backend) == static_cast<const void*>(backendGuard.data());
+        }
+        [[nodiscard]] bool hasLiveTitleLabel() const noexcept
+        {
+            return titleLabelGuard != nullptr
+                && static_cast<const void*>(titleLabel) == static_cast<const void*>(titleLabelGuard.data());
+        }
     };
 
     /**

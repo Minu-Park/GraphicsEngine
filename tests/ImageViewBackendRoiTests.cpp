@@ -4195,14 +4195,20 @@ private slots:
         }
 
         // (d) Post-publication failure during rebuildLayout(): backend destroyed
-        //     after entry publication in m_sources while host stays alive. Lower-level
-        //     rollback must remove ONLY our failed entry so page.1.1 is not left
-        //     dangling or blocking a subsequent attach/setImage for page.1.1.
+        //     after entry publication in m_sources while host stays alive and the
+        //     pointer sits directly over the page (verifying arrangeLayoutPages aborts
+        //     before restoreHoverUnderPointer() touches entry.backend, and lower-level
+        //     rollback removes ONLY our failed entry so page.1.1 can be re-registered).
         {
             std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
             std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
             dest->removeSource(QStringLiteral("page.1.1"));
             dest->removeSource(QStringLiteral("page.1.2"));
+            // Position dest directly under the current global cursor so page->rect()
+            // contains mapFromGlobal(QCursor::pos()) without needing OS cursor-warp rights.
+            const QPoint cursorGlobal = QCursor::pos();
+            dest->move(cursorGlobal - QPoint(dest->width() / 2, dest->height() / 2));
+            QCoreApplication::processEvents();
             auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
             QVERIFY(detached.has_value());
             const QPointer<QWidget> pageGuard(detached->page.data());
@@ -4220,6 +4226,33 @@ private slots:
                            QStringLiteral("page.1.1"), QStringLiteral("Recovered"));
             QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
             QVERIFY(focusedBackend(*dest, QStringLiteral("page.1.1")) != nullptr);
+        }
+
+        // (d2) Title-label event during arrangeLayoutPages invalidates the backend
+        //      before addWidget/show/restoreHoverUnderPointer: arrangeLayoutPages
+        //      re-resolves and aborts cleanly, and attachSourcePage rolls back.
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
+            dest->removeSource(QStringLiteral("page.1.1"));
+            dest->removeSource(QStringLiteral("page.1.2"));
+            const QPoint cursorGlobal = QCursor::pos();
+            dest->move(cursorGlobal - QPoint(dest->width() / 2, dest->height() / 2));
+            QCoreApplication::processEvents();
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            QVERIFY(detached->titleLabel != nullptr);
+            detached->titleLabel->show();
+            const QPointer<QWidget> pageGuard(detached->page.data());
+            ImageViewBackend* const rawBackend = detached->backend;
+            LambdaEventFilter destroyBackendOnTitleHide(QEvent::HideToParent, [rawBackend]() {
+                delete rawBackend;
+            });
+            detached->titleLabel->installEventFilter(&destroyBackendOnTitleHide);
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(destroyBackendOnTitleHide.fired);
+            QVERIFY(!dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(pageGuard == nullptr);
         }
 
         // (e) Post-publication replacement during rebuildLayout(): multiSourceAvailabilityChanged

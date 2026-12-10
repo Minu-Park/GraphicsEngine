@@ -10285,6 +10285,13 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
         QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[indexB].bindingId, true));
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
         QCOMPARE(engine.m_activeView.activeTabId, tabA);
+        // Drain tabA's switch-back presentation before snapshotting paintedBefore so
+        // the prior 10.0F paint cannot complete mid-calculation of the 20.0F Live frame.
+        {
+            bool settled = false;
+            engine.m_imageBackend->whenPresented([&settled] { settled = true; });
+            QTRY_VERIFY(settled);
+        }
 
         const std::uint64_t paintedBefore = engine.presentationStats().painted;
         const std::uint64_t revisionBefore = slot.revision;

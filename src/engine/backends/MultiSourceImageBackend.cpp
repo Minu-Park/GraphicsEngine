@@ -670,7 +670,9 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     entry.title = detached.title.trimmed().isEmpty() ? defaultTitle(id) : detached.title.trimmed();
     entry.page = pageGuard.data();
     entry.titleLabel = titleLabelGuard.data();
+    entry.titleLabelGuard = titleLabelGuard.data();
     entry.backend = backendGuard.data();
+    entry.backendGuard = backendGuard.data();
     entry.latestNativeImage = std::move(detached.latestNativeImage);
     entry.colorView = detached.colorView;
     entry.latestRangeFrame = std::move(detached.latestRangeFrame);
@@ -1600,8 +1602,10 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::createPage(const 
     pageLayout->setObjectName(QStringLiteral("GraphicsSourcePageLayout"));
     pageLayout->setProperty("layoutRole", "flush");
     entry.titleLabel = new QLabel(entry.title, entry.page);
+    entry.titleLabelGuard = entry.titleLabel;
     entry.titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
     entry.backend = new ImageViewBackend(entry.page);
+    entry.backendGuard = entry.backend;
     entry.sourceSlotIndex = m_sourceSlotIndices.value(
         id, graphics::PresentationPaintCounters::kInvalidSlotIndex);
     entry.backend->setPaintCounters(m_paintCounters);
@@ -2314,18 +2318,43 @@ void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pa
         const int columns = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(pageIds.size()))));
         for (int index = 0; index < pageIds.size(); ++index)
         {
-            SourceEntry* entry = source(pageIds[index]);
-            if (entry == nullptr || entry->page == nullptr)
+            const QString& pageId = pageIds[index];
+            SourceEntry* entry = source(pageId);
+            if (entry == nullptr || !entry->hasLiveWidgets())
             {
-                continue;
+                return;
             }
-            if (entry->titleLabel != nullptr)
+            if (entry->hasLiveTitleLabel())
             {
                 entry->titleLabel->show();
+                if (!self)
+                {
+                    return;
+                }
+                entry = source(pageId);
+                if (entry == nullptr || !entry->hasLiveWidgets())
+                {
+                    return;
+                }
             }
-            m_viewLayout->addWidget(entry->page, index / columns, index % columns);
-            entry->page->show();
+            QWidget* const pageWidget = entry->page.data();
+            m_viewLayout->addWidget(pageWidget, index / columns, index % columns);
             if (!self)
+            {
+                return;
+            }
+            entry = source(pageId);
+            if (entry == nullptr || !entry->hasLiveWidgets() || entry->page.data() != pageWidget)
+            {
+                return;
+            }
+            pageWidget->show();
+            if (!self)
+            {
+                return;
+            }
+            entry = source(pageId);
+            if (entry == nullptr || !entry->hasLiveWidgets() || entry->page.data() != pageWidget)
             {
                 return;
             }
@@ -2333,16 +2362,46 @@ void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pa
     }
     else
     {
-        SourceEntry* entry = activeEntry();
-        if (entry != nullptr && entry->page != nullptr)
+        const SourceEntry* const initialActive = activeEntry();
+        const QString activeId = initialActive != nullptr ? initialActive->id : QString();
+        SourceEntry* entry = activeId.isEmpty() ? nullptr : source(activeId);
+        if (entry != nullptr)
         {
-            if (entry->titleLabel != nullptr)
+            if (!entry->hasLiveWidgets())
+            {
+                return;
+            }
+            if (entry->hasLiveTitleLabel())
             {
                 entry->titleLabel->hide();
+                if (!self)
+                {
+                    return;
+                }
+                entry = source(activeId);
+                if (entry == nullptr || !entry->hasLiveWidgets())
+                {
+                    return;
+                }
             }
-            m_viewLayout->addWidget(entry->page, 0, 0);
-            entry->page->show();
+            QWidget* const pageWidget = entry->page.data();
+            m_viewLayout->addWidget(pageWidget, 0, 0);
             if (!self)
+            {
+                return;
+            }
+            entry = source(activeId);
+            if (entry == nullptr || !entry->hasLiveWidgets() || entry->page.data() != pageWidget)
+            {
+                return;
+            }
+            pageWidget->show();
+            if (!self)
+            {
+                return;
+            }
+            entry = source(activeId);
+            if (entry == nullptr || !entry->hasLiveWidgets() || entry->page.data() != pageWidget)
             {
                 return;
             }
@@ -2363,18 +2422,31 @@ void MultiSourceImageBackend::arrangeLayoutPages(const QVector<SourceEntry*>& pa
 void MultiSourceImageBackend::restoreHoverUnderPointer()
 {
     const QPoint global = QCursor::pos();
-    for (SourceEntry& entry : m_sources)
+    QVector<QPair<QPointer<QWidget>, QPointer<ImageViewBackend>>> candidates;
+    candidates.reserve(m_sources.size());
+    for (const SourceEntry& entry : m_sources)
     {
-        if (entry.page == nullptr || !entry.page->isVisible())
+        if (!entry.hasLiveWidgets() || !entry.page->isVisible())
         {
             continue;
         }
-        const QPoint local = entry.page->mapFromGlobal(global);
-        if (!entry.page->rect().contains(local))
+        candidates.push_back({entry.page, QPointer<ImageViewBackend>(entry.backend)});
+    }
+    for (const auto& [page, backend] : std::as_const(candidates))
+    {
+        if (page == nullptr || backend == nullptr || !page->isVisible())
         {
             continue;
         }
-        entry.backend->widget()->republishHover();
+        const QPoint local = page->mapFromGlobal(global);
+        if (!page->rect().contains(local))
+        {
+            continue;
+        }
+        if (ImageViewWidget* const viewWidget = backend->widget(); viewWidget != nullptr)
+        {
+            viewWidget->republishHover();
+        }
         return;
     }
 }
