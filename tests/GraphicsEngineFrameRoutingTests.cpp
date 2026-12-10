@@ -77,6 +77,9 @@
 #include <vtkGenericOpenGLRenderWindow.h>
 #include "engine/GraphicsPresentationConfig.h"
 #include "engine/presentation/PresentationScheduler.h"
+#ifdef GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES
+#include "Resources.h"
+#endif
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -2811,6 +2814,9 @@ private slots:
     void livePresentationCallbackRunsOnceAfterPairedCommit();
     void initTestCase()
     {
+#ifdef GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES
+        Resources::installResources(*qApp);
+#endif
         GraphicsViewer::installDefaultSurfaceFormat();
         // Record before any slot loads a scene file, whose loader also installs the routing.
         m_outputWindowAfterSurfaceFormat = QString::fromLatin1(vtkOutputWindow::GetInstance()->GetClassName());
@@ -2894,6 +2900,9 @@ private slots:
     void f3DetachedHostRejectsProducerIngress();
     void f3TakeAndAttachReentrancyDiscipline();
     void f3UserDetachEligibilityBoundary();
+    void f4PlacementGatedButtonsDetachAttachBackAndRefusal();
+    void f4AttachedAndDetachedCloseRecreationOrderingFence();
+    void f4MultiTabOrdersMultiSourceWithdrawalAndEmptiedSafety();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -14384,6 +14393,722 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
         auto backAgain = detached.takeDataTabForUserAction(tabA);
         QVERIFY(backAgain.has_value());
         QVERIFY(engine.attachDataTab(std::move(*backAgain)));
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAndRefusal()
+{
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+    };
+    const auto buttonsOf = [](const GraphicsViewer& viewer, const QString& objectName) {
+        return viewer.findChildren<QToolButton*>(objectName);
+    };
+    const auto buttonForTab = [&](const GraphicsViewer& viewer, const QString& objectName,
+                                  const QString& tabId) -> QToolButton* {
+        for (QToolButton* button : buttonsOf(viewer, objectName))
+            if (button->property("detachedTabId").toString() == tabId) return button;
+        return nullptr;
+    };
+    const auto clickButton = [](QToolButton* button) {
+        QVERIFY(button != nullptr);
+        QVERIFY(button->isVisible());
+        QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, button->rect().center());
+    };
+    struct PlacementLog
+    {
+        QVector<GraphicsViewer*> views;
+        QStringList titles;
+        QString activeTabAtPlacement;
+        bool accept = true;
+    };
+
+    // No placement: no buttons at all. Installing shows one pair per eligible tab;
+    // clearing removes them again; Grid and viewport-only remove them; a sole
+    // attached tab has none and stale user requests are rejected without mutation.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).isEmpty());
+        QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabCloseButton")).isEmpty());
+
+        PlacementLog log;
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&log, &detachedView](GraphicsViewer* view, const QString& title) {
+                log.views.push_back(view);
+                log.titles.push_back(title);
+                detachedView.reset(view);
+                return log.accept;
+            });
+        QCOMPARE(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).size(), 2);
+        QCOMPARE(buttonsOf(engine, QStringLiteral("GraphicsSourceTabCloseButton")).size(), 2);
+
+        engine.setDetachedViewPlacement({});
+        QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).isEmpty());
+        QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabCloseButton")).isEmpty());
+        engine.setDetachedViewPlacement(
+            [&log, &detachedView](GraphicsViewer* view, const QString& title) {
+                log.views.push_back(view);
+                log.titles.push_back(title);
+                detachedView.reset(view);
+                return log.accept;
+            });
+        QCOMPARE(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).size(), 2);
+
+        QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
+        QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).isEmpty());
+        QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
+        QCOMPARE(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).size(), 2);
+
+        engine.setViewportOnly(true);
+        QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).isEmpty());
+        engine.setViewportOnly(false);
+        QCOMPARE(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).size(), 2);
+
+        // Detach one tab through its real button, leaving a sole attached tab.
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabB.isEmpty());
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabB));
+        settle();
+        QCOMPARE(log.views.size(), 1);
+        QVERIFY(detachedView != nullptr);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).isEmpty());
+        QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabCloseButton")).isEmpty());
+        // Stale/queued requests against the sole tab refuse without mutation.
+        const QString soleTab = tabIdOf(engine, "range.a");
+        QVERIFY(!soleTab.isEmpty());
+        QVERIFY(!engine.detachDataTabForUserAction(soleTab));
+        QVERIFY(!engine.closeAttachedTabForUserAction(soleTab));
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QCOMPARE(tabIdOf(engine, "range.a"), soleTab);
+
+        // Attach Back restores the exact tab even though the owner had one tab.
+        f2aShownViewer(*detachedView);
+        QVERIFY(detachedView->attachBack());
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QCOMPARE(tabIdOf(engine, "image.b"), tabB);
+        QCOMPARE(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).size(), 2);
+    }
+
+    // Button chrome contract: metrics, names, icon modes and left-to-right order.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return false; });
+        const QString tabA = tabIdOf(engine, "range.a");
+        QToolButton* detach = buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA);
+        QToolButton* close = buttonForTab(engine, QStringLiteral("GraphicsSourceTabCloseButton"), tabA);
+        QVERIFY(detach != nullptr && close != nullptr);
+        QCOMPARE(detach->toolTip(), QStringLiteral("Detach"));
+        QCOMPARE(detach->accessibleName(), QStringLiteral("Detach"));
+        QCOMPARE(close->toolTip(), QStringLiteral("Close"));
+        QCOMPARE(close->accessibleName(), QStringLiteral("Close"));
+        QCOMPARE(detach->iconSize(), QSize(16, 16));
+        QCOMPARE(close->iconSize(), QSize(16, 16));
+        // setFixedSize(20, 20) in the backend; QTabBar may raise the minimum
+        // height to the tab strip height, so the width is the fixed part here.
+        QCOMPARE(detach->minimumSize().width(), 20);
+        QCOMPARE(detach->maximumSize().width(), 20);
+        QCOMPARE(close->minimumSize().width(), 20);
+        QCOMPARE(close->maximumSize().width(), 20);
+        QVERIFY(detach->autoRaise() && close->autoRaise());
+        QCOMPARE(detach->focusPolicy(), Qt::NoFocus);
+        QCOMPARE(close->focusPolicy(), Qt::NoFocus);
+        QVERIFY(detach->mapToGlobal(QPoint(0, 0)).x() < close->mapToGlobal(QPoint(0, 0)).x());
+        auto* tabBar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(tabBar != nullptr);
+        QVERIFY(tabBar->tabButton(0, QTabBar::RightSide) != nullptr);
+#ifdef GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES
+        QVERIFY(!detach->icon().pixmap(16, 16, QIcon::Normal).isNull());
+        QVERIFY(!detach->icon().pixmap(16, 16, QIcon::Active).isNull());
+        QVERIFY(!close->icon().pixmap(16, 16, QIcon::Normal).isNull());
+        QVERIFY(!close->icon().pixmap(16, 16, QIcon::Active).isNull());
+        // Active (hover) paints the rounded glyph, Normal the outline one.
+        QVERIFY(detach->icon().pixmap(16, 16, QIcon::Normal).toImage()
+                != detach->icon().pixmap(16, 16, QIcon::Active).toImage());
+        QVERIFY(close->icon().pixmap(16, 16, QIcon::Normal).toImage()
+                != close->icon().pixmap(16, 16, QIcon::Active).toImage());
+#endif
+    }
+
+    // Inactive-tab Detach through the real button: placement fires once with the
+    // exact title, the click does not select the inactive tab first, identity and
+    // state survive, and attachBack emits detachedViewEmptied exactly once.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        const GraphicsViewer::PageEntry* entryA = engine.tabEntryFor(tabA);
+        QVERIFY(entryA != nullptr);
+        const QString titleA = entryA->title;
+        // Customize A (Range2D zoom/fit), then make B the active tab.
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        QVERIFY(engine.set2DZoom(200.0));
+        QVERIFY(engine.set2DFit(false));
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
+        QCOMPARE(engine.m_activeView.activeTabId, tabB);
+
+        PlacementLog log;
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&log, &detachedView, &engine](GraphicsViewer* view, const QString& title) {
+                log.views.push_back(view);
+                log.titles.push_back(title);
+                log.activeTabAtPlacement = engine.m_activeView.activeTabId;
+                detachedView.reset(view);
+                return log.accept;
+            });
+        auto* engineControls = engine.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
+        QVERIFY(engineControls != nullptr && engineControls->isVisible());
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA));
+        settle();
+        QCOMPARE(log.views.size(), 1);
+        QCOMPARE(log.titles.front(), titleA);
+        QCOMPARE(log.activeTabAtPlacement, tabB);
+        QVERIFY(detachedView != nullptr);
+        QVERIFY(detachedView->isDetachedView());
+        QVERIFY(!engine.isDetachedView());
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QCOMPARE(tabIdOf(engine, "image.b"), tabB);
+        QVERIFY(tabIdOf(engine, "range.a").isEmpty());
+        QVERIFY(!engineControls->isVisible());
+        QCOMPARE(engineControls->height(), 0);
+
+        f2aShownViewer(*detachedView);
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+        QCOMPARE(detachedView->attachedTabCount(), 1);
+        QCOMPARE(tabIdOf(*detachedView, "range.a"), tabA);
+        QCOMPARE(detachedView->displayMode(), GraphicsDisplayMode::Range2D);
+        auto* detachedControls = detachedView->findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
+        QVERIFY(detachedControls != nullptr && !detachedControls->isVisible());
+        QCOMPARE(detachedControls->height(), 0);
+        const auto detachedViewport = detachedView->viewState().viewport2D;
+        QVERIFY(detachedViewport.has_value());
+        QCOMPARE(detachedViewport->zoomPercent, 200.0);
+        QVERIFY(!detachedViewport->fit);
+        // No per-tab buttons on a detached single-tab host.
+        QVERIFY(buttonsOf(*detachedView, QStringLiteral("GraphicsSourceTabDetachButton")).isEmpty());
+
+        QVERIFY(detachedView->set2DZoom(300.0));
+        QSignalSpy emptied(detachedView.get(), &GraphicsViewer::detachedViewEmptied);
+        QVERIFY(detachedView->attachBack());
+        settle();
+        QCOMPARE(emptied.size(), 1);
+        QCOMPARE(detachedView->attachedTabCount(), 0);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QCOMPARE(tabIdOf(engine, "range.a"), tabA);
+        QCOMPARE(tabIdOf(engine, "image.b"), tabB);
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        const auto restoredViewport = engine.viewState().viewport2D;
+        QVERIFY(restoredViewport.has_value());
+        QCOMPARE(restoredViewport->zoomPercent, 300.0);
+        // A second attachBack and non-detached calls are no-ops; no second emission.
+        QVERIFY(!detachedView->attachBack());
+        QVERIFY(!engine.attachBack());
+        engine.closeDetachedView();
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QCOMPARE(emptied.size(), 1);
+    }
+
+    // Placement refusal restores the exact tab (identity and state) and deletes
+    // the refused view; the originating viewer is otherwise unchanged.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        QVERIFY(engine.set2DZoom(200.0));
+        QVERIFY(engine.set2DFit(false));
+        QPointer<GraphicsViewer> refusedView;
+        int placements = 0;
+        engine.setDetachedViewPlacement(
+            [&refusedView, &placements](GraphicsViewer* view, const QString&) {
+                refusedView = view;
+                ++placements;
+                return false;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA));
+        settle();
+        QCOMPARE(placements, 1);
+        QVERIFY(refusedView == nullptr);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QCOMPARE(tabIdOf(engine, "range.a"), tabA);
+        QCOMPARE(engine.m_activeView.activeTabId, tabA);
+        const auto viewport = engine.viewState().viewport2D;
+        QVERIFY(viewport.has_value());
+        QCOMPARE(viewport->zoomPercent, 200.0);
+        QVERIFY(!viewport->fit);
+    }
+
+    // Range tab detached while its 3D representation (Surface3D) is active keeps
+    // that mode on the detached view.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY(!engine.derivedBuildInFlightForTest());
+        QTRY_VERIFY(engine.viewState().camera3D.has_value());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA));
+        settle();
+        QVERIFY(detachedView != nullptr);
+        QCOMPARE(detachedView->displayMode(), GraphicsDisplayMode::Surface3D);
+        QCOMPARE(tabIdOf(*detachedView, "range.a"), tabA);
+        detachedView->closeDetachedView();
+        QCOMPARE(engine.attachedTabCount(), 1);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderingFence()
+{
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+    };
+    const auto buttonForTab = [](const GraphicsViewer& viewer, const QString& objectName,
+                                 const QString& tabId) -> QToolButton* {
+        for (QToolButton* button : viewer.findChildren<QToolButton*>(objectName))
+            if (button->property("detachedTabId").toString() == tabId) return button;
+        return nullptr;
+    };
+    const auto clickButton = [](QToolButton* button) {
+        QVERIFY(button != nullptr);
+        QVERIFY(button->isVisible());
+        QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, button->rect().center());
+    };
+
+    // Attached Close of the active first tab: idle/repaint/visibility/resource
+    // selection/same-shape re-forwarding never recreate; the next newly accepted
+    // frame recreates exactly one tab with a fresh ID, then reuses it.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabCloseButton"), tabA));
+        settle();
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QVERIFY(tabIdOf(engine, "range.a").isEmpty());
+        QCOMPARE(tabIdOf(engine, "image.b"), tabB);
+        QVERIFY(detachedView == nullptr);
+
+        // Idle paths must not recreate from cached data or the retired identity.
+        engine.repaint();
+        engine.hide();
+        settle();
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        const auto snapshot = engine.activeSourceSnapshot();
+        QVERIFY(snapshot.has_value());
+        (void)engine.setActiveFrameResource(
+            GraphicsResourceKey{snapshot->revision.source, "range.a"});
+        engine.forwardSourcePagePayloads(engine.m_sourceState.sourceSlots.front());
+        settle();
+        QVERIFY(tabIdOf(engine, "range.a").isEmpty());
+        QCOMPARE(engine.attachedTabCount(), 1);
+
+        QVERIFY(engine.setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
+        const QString recreatedA = tabIdOf(engine, "range.a");
+        QVERIFY(!recreatedA.isEmpty() && recreatedA != tabA);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QVERIFY(engine.setFrame(f3RangeImageFrame(30.0F, 30)).admitted());
+        QCOMPARE(tabIdOf(engine, "range.a"), recreatedA);
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+
+    // Ordering fence (attached Close): a frame accepted BEFORE the close but
+    // committed after it (paused ingress) must not recreate the closed tab;
+    // only a frame admitted after the close may. This fails if the fence is reverted.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+
+        engine.m_presentationScheduler->pause();
+        int terminals = 0;
+        GraphicsFrameOutcome terminalOutcome = GraphicsFrameOutcome::Cancelled;
+        FrameInput queued;
+        queued.payload = f3RangeImageFrame(20.0F, 20);
+        queued.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            terminalOutcome = outcome;
+            ++terminals;
+        };
+        QVERIFY(submitFrame(engine, std::move(queued), Lane::Ordered));
+        QVERIFY(engine.closeAttachedTabForUserAction(tabA));
+        QCOMPARE(engine.attachedTabCount(), 1);
+        engine.m_presentationScheduler->resume();
+        QTRY_VERIFY(terminals == 1);
+        QCOMPARE(terminalOutcome, GraphicsFrameOutcome::Applied);
+        settle();
+        QVERIFY(tabIdOf(engine, "range.a").isEmpty());
+        QCOMPARE(engine.attachedTabCount(), 1);
+
+        QVERIFY(engine.setFrame(f3RangeImageFrame(30.0F, 30)).admitted());
+        const QString recreatedA = tabIdOf(engine, "range.a");
+        QVERIFY(!recreatedA.isEmpty() && recreatedA != tabA);
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+
+    // Detached Close: the owner keeps the source, an idle repaint recreates
+    // nothing, a pre-close accepted queued frame does not recreate (fence), and
+    // the next newly admitted frame recreates exactly one fresh attached tab.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabB));
+        settle();
+        QVERIFY(detachedView != nullptr);
+        f2aShownViewer(*detachedView);
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+
+        engine.m_presentationScheduler->pause();
+        int terminals = 0;
+        FrameInput queued;
+        queued.payload = f3RangeImageFrame(20.0F, 20);
+        queued.onTerminal = [&](GraphicsFrameOutcome) { ++terminals; };
+        QVERIFY(submitFrame(engine, std::move(queued), Lane::Ordered));
+        QSignalSpy emptied(detachedView.get(), &GraphicsViewer::detachedViewEmptied);
+        detachedView->closeDetachedView();
+        settle();
+        QCOMPARE(emptied.size(), 1);
+        QCOMPARE(detachedView->attachedTabCount(), 0);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        // The source still carries B.
+        const auto ownerSnapshot = engine.activeSourceSnapshot();
+        QVERIFY(ownerSnapshot.has_value());
+        QVERIFY(std::any_of(ownerSnapshot->root->images().begin(), ownerSnapshot->root->images().end(),
+                            [](const GraphicsImageResource& r) { return r.descriptor.id == "image.b"; }));
+        engine.m_presentationScheduler->resume();
+        QTRY_VERIFY(terminals == 1);
+        settle();
+        QVERIFY(tabIdOf(engine, "image.b").isEmpty());
+
+        QVERIFY(engine.setFrame(f3RangeImageFrame(30.0F, 30)).admitted());
+        const QString recreatedB = tabIdOf(engine, "image.b");
+        QVERIFY(!recreatedB.isEmpty() && recreatedB != tabB);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QVERIFY(engine.setFrame(f3RangeImageFrame(40.0F, 40)).admitted());
+        QCOMPARE(tabIdOf(engine, "image.b"), recreatedB);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4MultiTabOrdersMultiSourceWithdrawalAndEmptiedSafety()
+{
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+    };
+    const auto buttonForTab = [](const GraphicsViewer& viewer, const QString& objectName,
+                                 const QString& tabId) -> QToolButton* {
+        for (QToolButton* button : viewer.findChildren<QToolButton*>(objectName))
+            if (button->property("detachedTabId").toString() == tabId) return button;
+        return nullptr;
+    };
+    const auto clickButton = [](QToolButton* button) {
+        QVERIFY(button != nullptr);
+        QVERIFY(button->isVisible());
+        QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, button->rect().center());
+    };
+
+    // A/B/C: detach two leaving one, then close one detached and attach the other
+    // back, in mixed order; identities preserved except the closed one, which is
+    // recreated exactly once on the next newly accepted frame.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        F2bFrameSpec spec;
+        spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
+        QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
+        const QString tabA = tabIdOf(engine, "image.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        const QString tabC = tabIdOf(engine, "image.c");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty() && !tabC.isEmpty());
+        QCOMPARE(engine.attachedTabCount(), 3);
+
+        std::vector<std::unique_ptr<GraphicsViewer>> detachedViews;
+        engine.setDetachedViewPlacement(
+            [&detachedViews](GraphicsViewer* view, const QString&) {
+                detachedViews.emplace_back(view);
+                return true;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabB));
+        settle();
+        QVERIFY(detachedViews.size() == 1U);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabC));
+        settle();
+        QVERIFY(detachedViews.size() == 2U);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QCOMPARE(tabIdOf(engine, "image.a"), tabA);
+        // Sole remaining tab: no buttons, stale requests refused without mutation.
+        QVERIFY(engine.findChildren<QToolButton*>(QStringLiteral("GraphicsSourceTabDetachButton")).isEmpty());
+        QVERIFY(!engine.detachDataTabForUserAction(tabA));
+        QVERIFY(!engine.closeAttachedTabForUserAction(tabA));
+        QCOMPARE(engine.attachedTabCount(), 1);
+
+        GraphicsViewer* viewB = detachedViews[0].get();
+        GraphicsViewer* viewC = detachedViews[1].get();
+        f2aShownViewer(*viewB);
+        f2aShownViewer(*viewC);
+        QSignalSpy emptiedB(viewB, &GraphicsViewer::detachedViewEmptied);
+        QSignalSpy emptiedC(viewC, &GraphicsViewer::detachedViewEmptied);
+        viewB->closeDetachedView();
+        settle();
+        QCOMPARE(emptiedB.size(), 1);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QVERIFY(viewC->attachBack());
+        settle();
+        QCOMPARE(emptiedC.size(), 1);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QCOMPARE(tabIdOf(engine, "image.a"), tabA);
+        QCOMPARE(tabIdOf(engine, "image.c"), tabC);
+        QVERIFY(tabIdOf(engine, "image.b").isEmpty());
+
+        QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
+        const QString recreatedB = tabIdOf(engine, "image.b");
+        QVERIFY(!recreatedB.isEmpty() && recreatedB != tabB);
+        QCOMPARE(tabIdOf(engine, "image.a"), tabA);
+        QCOMPARE(tabIdOf(engine, "image.c"), tabC);
+        QCOMPARE(engine.attachedTabCount(), 3);
+    }
+
+    // Owner clearData with a detached view: emptied once, nothing recreates while
+    // idle, and fresh data recreates attached tabs on the owner only.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA));
+        settle();
+        QVERIFY(detachedView != nullptr);
+        f2aShownViewer(*detachedView);
+        QSignalSpy emptied(detachedView.get(), &GraphicsViewer::detachedViewEmptied);
+        engine.clearData();
+        settle();
+        QCOMPARE(emptied.size(), 1);
+        QCOMPARE(detachedView->attachedTabCount(), 0);
+        QCOMPARE(engine.attachedTabCount(), 0);
+        engine.repaint();
+        settle();
+        QCOMPARE(engine.attachedTabCount(), 0);
+        QVERIFY(engine.setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QCOMPARE(detachedView->attachedTabCount(), 0);
+        QCOMPARE(emptied.size(), 1);
+    }
+
+    // Owner destruction with a detached view: emptied once, the detached view
+    // becomes a standalone empty host, and no frame path can recreate on it.
+    {
+        auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+        f2aShownViewer(*engine);
+        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(*engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine->setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        clickButton(buttonForTab(*engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA));
+        settle();
+        QVERIFY(detachedView != nullptr);
+        f2aShownViewer(*detachedView);
+        QSignalSpy emptied(detachedView.get(), &GraphicsViewer::detachedViewEmptied);
+        delete engine;
+        settle();
+        QCOMPARE(emptied.size(), 1);
+        QCOMPARE(detachedView->attachedTabCount(), 0);
+        QVERIFY(!detachedView->isDetachedView());
+        QVERIFY(!detachedView->attachBack());
+    }
+
+    // Source withdrawal of the detached anchor retires it on the detached view
+    // and empties it exactly once; the remaining attached tab is untouched.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA));
+        settle();
+        QVERIFY(detachedView != nullptr);
+        f2aShownViewer(*detachedView);
+        QSignalSpy emptied(detachedView.get(), &GraphicsViewer::detachedViewEmptied);
+        F2bFrameSpec imageOnly;
+        imageOnly.images = {{"image.b", "", ""}};
+        QVERIFY(engine.setFrame(f2bFrame(imageOnly)).admitted());
+        settle();
+        QCOMPARE(emptied.size(), 1);
+        QCOMPARE(detachedView->attachedTabCount(), 0);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QCOMPARE(tabIdOf(engine, "image.b"), tabB);
+    }
+
+    // Emptied safety: a host slot that deleteLater()s the shell from
+    // detachedViewEmptied leaves attachBack safe (deferred deletion, tab back).
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA));
+        settle();
+        QVERIFY(detachedView != nullptr);
+        f2aShownViewer(*detachedView);
+        QPointer<GraphicsViewer> detachedGuard = detachedView.get();
+        connect(detachedView.get(), &GraphicsViewer::detachedViewEmptied, detachedView.get(),
+                [view = detachedView.get()]() { view->deleteLater(); });
+        QVERIFY(detachedView->attachBack());
+        settle();
+        QTRY_VERIFY(detachedGuard == nullptr);
+        detachedView.release();
+        QCOMPARE(tabIdOf(engine, "range.a"), tabA);
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+
+    // Multiple registered sources: closing a detached tab of source B is fenced
+    // per source commit routing — a post-close frame of source A does not
+    // recreate B, the next source-B frame recreates exactly B with a fresh ID.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+        const auto imageFrame = [](const char* id, int value) {
+            QImage pixels(4, 4, QImage::Format_Grayscale8);
+            pixels.fill(static_cast<uchar>(value));
+            return singleImageFrame(id, pixels);
+        };
+        QVERIFY(setFrameForSource(engine, "a", "A", imageFrame("image.a", 10)));
+        QVERIFY(setFrameForSource(engine, "b", "B", imageFrame("image.b", 20)));
+        const QString tabA = pageOf(engine, QStringLiteral("a"), QStringLiteral("image.a"));
+        const QString tabB = pageOf(engine, QStringLiteral("b"), QStringLiteral("image.b"));
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        QCOMPARE(engine.attachedTabCount(), 2);
+
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabB));
+        settle();
+        QVERIFY(detachedView != nullptr);
+        f2aShownViewer(*detachedView);
+        QSignalSpy emptied(detachedView.get(), &GraphicsViewer::detachedViewEmptied);
+        detachedView->closeDetachedView();
+        settle();
+        QCOMPARE(emptied.size(), 1);
+        QCOMPARE(pageOf(engine, QStringLiteral("a"), QStringLiteral("image.a")), tabA);
+        QVERIFY(pageOf(engine, QStringLiteral("b"), QStringLiteral("image.b")).isEmpty());
+
+        QVERIFY(setFrameForSource(engine, "a", "A", imageFrame("image.a", 11)));
+        QVERIFY(pageOf(engine, QStringLiteral("b"), QStringLiteral("image.b")).isEmpty());
+        QCOMPARE(pageOf(engine, QStringLiteral("a"), QStringLiteral("image.a")), tabA);
+        QVERIFY(setFrameForSource(engine, "b", "B", imageFrame("image.b", 21)));
+        const QString recreatedB = pageOf(engine, QStringLiteral("b"), QStringLiteral("image.b"));
+        QVERIFY(!recreatedB.isEmpty() && recreatedB != tabB);
+        QCOMPARE(pageOf(engine, QStringLiteral("a"), QStringLiteral("image.a")), tabA);
         QCOMPARE(engine.attachedTabCount(), 2);
     }
 }

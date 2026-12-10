@@ -1417,6 +1417,9 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     if(TARGET Resources::Resources)
         target_compile_definitions(GraphicsEngineLiveHarness PRIVATE GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES=1)
         target_link_libraries(GraphicsEngineLiveHarness PRIVATE Resources::Resources)
+        # The #844 tab-button tests assert the shared Resources icon pixmaps.
+        target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES=1)
+        target_link_libraries(GraphicsEngineFrameRoutingTests PRIVATE Resources::Resources)
     endif()
 endif()
 
