@@ -930,22 +930,62 @@ private slots:
         series.x = {0, 1, 2}; series.y = {1, 4, 8}; data.series.append(series);
         widget.setAnalysisDataset(data);
         widget.show(); QApplication::processEvents();
-        widget.updateHover(QPoint(0, 0));
-        const QImage idle = widget.grab().toImage();
         const QRectF plot = widget.plotRect();
         const QPoint selected = widget.mapToPlot(1, 4, plot, widget.axisRange()).toPoint();
+        // Bounded logical rectangles sampled with grab(rect). At DPR > 1 a
+        // logical band copied out of a full-widget grab addresses the wrong
+        // physical pixels. Both bands stay clear of the crossing guide,
+        // marker and point annotation.
+        const QRect band(qRound(plot.right()) - 40, selected.y() - 2, 36, 5);
+        const QRect verticalBand(selected.x() - 2, qRound(plot.bottom()) - 40, 5, 36);
+        const qreal devicePixelRatio = widget.devicePixelRatioF();
+        QVERIFY2(devicePixelRatio > 0.0, "widget devicePixelRatio must be positive");
+        const auto grabBand = [&widget](const QRect& logicalRect) {
+            return widget.grab(logicalRect).toImage();
+        };
+        const auto verifyCapture = [&](const QImage& image, const QRect& logicalRect) {
+            QVERIFY2(!image.isNull(), "bounded widget grab returned a null image");
+            QVERIFY2(qAbs(image.devicePixelRatio() - devicePixelRatio) < 0.01,
+                     qPrintable(QStringLiteral("capture DPR %1 != widget DPR %2")
+                                    .arg(image.devicePixelRatio()).arg(devicePixelRatio)));
+            QVERIFY2(qAbs(image.width() - logicalRect.width() * devicePixelRatio) <= 1.0
+                         && qAbs(image.height() - logicalRect.height() * devicePixelRatio) <= 1.0,
+                     qPrintable(QStringLiteral("capture %1x%2 does not match logical %3x%4 at DPR %5")
+                                    .arg(image.width()).arg(image.height())
+                                    .arg(logicalRect.width()).arg(logicalRect.height())
+                                    .arg(devicePixelRatio)));
+        };
+        widget.updateHover(QPoint(0, 0));
+        const QImage idleBand = grabBand(band);
+        const QImage idleVerticalBand = grabBand(verticalBand);
         widget.updateHover(selected);
         QVERIFY(widget.m_hoverX.has_value());
-        const QImage inspected = widget.grab().toImage();
-        // This band is far from the vertical guide, marker and point annotation.
-        const QRect band(qRound(plot.right()) - 40, selected.y() - 2, 36, 5);
-        QVERIFY(inspected.copy(band) != idle.copy(band));
+        const QImage inspectedBand = grabBand(band);
+        const QImage inspectedVerticalBand = grabBand(verticalBand);
         QEvent leave(QEvent::Leave); QApplication::sendEvent(&widget, &leave);
         QVERIFY(!widget.m_hoverX.has_value());
-        const QImage cleared = widget.grab().toImage();
-        QCOMPARE(cleared.copy(band), idle.copy(band));
-        const QRect verticalBand(selected.x() - 2, qRound(plot.bottom()) - 40, 5, 36);
-        QCOMPARE(cleared.copy(verticalBand), idle.copy(verticalBand));
+        const QImage clearedBand = grabBand(band);
+        const QImage clearedVerticalBand = grabBand(verticalBand);
+        verifyCapture(idleBand, band);
+        verifyCapture(inspectedBand, band);
+        verifyCapture(clearedBand, band);
+        verifyCapture(idleVerticalBand, verticalBand);
+        verifyCapture(inspectedVerticalBand, verticalBand);
+        verifyCapture(clearedVerticalBand, verticalBand);
+        qInfo("Inspect guide: widget DPR %f, selected logical (%d,%d), "
+              "horizontal band logical (%d,%d %dx%d) physical %dx%d, "
+              "vertical band logical (%d,%d %dx%d) physical %dx%d",
+              devicePixelRatio, selected.x(), selected.y(),
+              band.x(), band.y(), band.width(), band.height(),
+              inspectedBand.width(), inspectedBand.height(),
+              verticalBand.x(), verticalBand.y(), verticalBand.width(), verticalBand.height(),
+              inspectedVerticalBand.width(), inspectedVerticalBand.height());
+        QVERIFY2(inspectedBand != idleBand,
+                 "horizontal guide did not change the selected-sample band");
+        QVERIFY2(inspectedVerticalBand != idleVerticalBand,
+                 "vertical guide did not change the selected-sample band");
+        QCOMPARE(clearedBand, idleBand);
+        QCOMPARE(clearedVerticalBand, idleVerticalBand);
         const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
         if (!captureDir.isEmpty()) {
             QDir().mkpath(captureDir);
