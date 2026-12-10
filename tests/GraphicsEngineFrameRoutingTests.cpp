@@ -13621,6 +13621,159 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QCOMPARE(engine.attachedTabCount(), 0);
         QVERIFY(engine.analysisResult(resultAId) != nullptr);
     }
+
+    // 7d-7f. Attach-side reparenting reentrancy & lower-level attachSourcePage
+    //        failure propagation/selective rollback (#864 PR #867 P0 & P1).
+    struct AttachEventFilter final : QObject
+    {
+        QEvent::Type triggerType;
+        std::function<void()> action;
+        bool fired = false;
+        AttachEventFilter(QEvent::Type type, std::function<void()> fn)
+            : triggerType(type), action(std::move(fn)) {}
+        bool eventFilter(QObject* watched, QEvent* event) override
+        {
+            if (!fired && event->type() == triggerType)
+            {
+                fired = true;
+                if (action) action();
+            }
+            return QObject::eventFilter(watched, event);
+        }
+    };
+
+    // 7d. Target viewer closed/deleted during DynamicPropertyChange on Attach Back.
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        GraphicsViewer detached(GraphicsFrameContext::local());
+        makeTwoTabEngine(*origin);
+        f2aShownViewer(detached);
+        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        auto taken = origin->takeDataTab(tabA);
+        QVERIFY(taken.has_value());
+        QVERIFY(detached.attachDataTab(std::move(*taken)));
+        auto takenBack = detached.takeDataTab(tabA);
+        QVERIFY(takenBack.has_value());
+        QVERIFY(takenBack->imagePage.has_value() && takenBack->imagePage->page != nullptr);
+        const QPointer<QWidget> pageGuard(takenBack->imagePage->page.data());
+        AttachEventFilter destroyOrigin(QEvent::DynamicPropertyChange, [&origin, pageGuard]() {
+            if (pageGuard != nullptr) pageGuard->setParent(nullptr);
+            delete origin;
+            origin = nullptr;
+        });
+        takenBack->imagePage->page->setProperty("graphicsSourceId", QStringLiteral("in-transit"));
+        takenBack->imagePage->page->installEventFilter(&destroyOrigin);
+        QVERIFY(!origin->attachDataTab(std::move(*takenBack)));
+        QVERIFY(destroyOrigin.fired);
+        QVERIFY(originGuard == nullptr);
+        QVERIFY(pageGuard == nullptr);
+    }
+
+    // 7e. attachSourcePage failure (backend destroyed during ParentChange) propagates
+    //     false and rolls back ONLY the inserted logical tab and reservation, on both
+    //     Attach Back and Detach, without leaving a pageless tab or leaked binding.
+    {
+        // Attach Back rollback: sibling tabB stays intact, no pageless tabA, no leaked binding.
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        makeTwoTabEngine(engine);
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        auto taken = engine.takeDataTab(tabA);
+        QVERIFY(taken.has_value());
+        QVERIFY(taken->imagePage.has_value() && taken->imagePage->page != nullptr
+                && taken->imagePage->backend != nullptr);
+        ImageViewBackend* const rawBackend = taken->imagePage->backend;
+        AttachEventFilter destroyBackend(QEvent::ParentChange, [rawBackend]() {
+            delete rawBackend;
+        });
+        taken->imagePage->page->installEventFilter(&destroyBackend);
+        QVERIFY(!engine.attachDataTab(std::move(*taken)));
+        QVERIFY(destroyBackend.fired);
+        QVERIFY(engine.tabEntryFor(tabA) == nullptr);
+        QVERIFY(engine.tabEntryFor(tabB) != nullptr);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+        QVERIFY(!engine.m_imageBackend->hasSourcePage(tabA));
+        // Future commit recreates range.a cleanly with a fresh tabId.
+        F2bFrameSpec spec;
+        spec.ranges = {{"range.a", ""}};
+        spec.images = {{"image.b", "", ""}};
+        QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
+        const QString recreatedA = tabIdOf(engine, "range.a");
+        QVERIFY(!recreatedA.isEmpty() && recreatedA != tabA);
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+    {
+        // Detach rollback on fresh Detached GV: mirrored slot/tab, owner host/binding,
+        // and detached-host role all roll back cleanly.
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        GraphicsViewer detached(GraphicsFrameContext::local());
+        makeTwoTabEngine(engine);
+        f2aShownViewer(detached);
+        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        auto taken = engine.takeDataTab(tabA);
+        QVERIFY(taken.has_value());
+        QVERIFY(taken->imagePage.has_value() && taken->imagePage->page != nullptr
+                && taken->imagePage->backend != nullptr);
+        ImageViewBackend* const rawBackend = taken->imagePage->backend;
+        AttachEventFilter destroyBackend(QEvent::ParentChange, [rawBackend]() {
+            delete rawBackend;
+        });
+        taken->imagePage->page->installEventFilter(&destroyBackend);
+        QVERIFY(!detached.attachDataTab(std::move(*taken)));
+        QVERIFY(destroyBackend.fired);
+        QCOMPARE(detached.attachedTabCount(), 0);
+        QVERIFY(detached.tabEntryFor(tabA) == nullptr);
+        QVERIFY(!detached.isDetachedHost());
+        QVERIFY(!detached.m_detachedHostRole.load(std::memory_order_acquire));
+        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        F2bFrameSpec spec;
+        spec.ranges = {{"range.a", ""}};
+        spec.images = {{"image.b", "", ""}};
+        QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
+        const QString recreatedA = tabIdOf(engine, "range.a");
+        QVERIFY(!recreatedA.isEmpty() && recreatedA != tabA);
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+
+    // 7f. Reentrant replacement tab created during ParentChange is preserved when
+    //     attachSourcePage fails and rolls back only the failed attach's state.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        makeTwoTabEngine(engine);
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        auto taken = engine.takeDataTab(tabA);
+        QVERIFY(taken.has_value());
+        QVERIFY(taken->imagePage.has_value() && taken->imagePage->page != nullptr
+                && taken->imagePage->backend != nullptr);
+        ImageViewBackend* const rawBackend = taken->imagePage->backend;
+        AttachEventFilter replaceAndDestroy(QEvent::ParentChange, [&engine, rawBackend]() {
+            delete rawBackend;
+            engine.clearData();
+            F2bFrameSpec replacement;
+            replacement.ranges = {{"range.a", ""}};
+            replacement.images = {{"image.b", "", ""}};
+            QVERIFY(engine.setFrame(f2bFrame(replacement)).admitted());
+        });
+        taken->imagePage->page->installEventFilter(&replaceAndDestroy);
+        QVERIFY(!engine.attachDataTab(std::move(*taken)));
+        QVERIFY(replaceAndDestroy.fired);
+        QVERIFY(engine.tabEntryFor(tabA) == nullptr);
+        const QString replacementA = tabIdOf(engine, "range.a");
+        QVERIFY(!replacementA.isEmpty() && replacementA != tabA);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_imageBackend->hasSourcePage(replacementA));
+    }
 }
 
 void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()

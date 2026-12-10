@@ -4208,12 +4208,19 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     {
         return false;
     }
+    if (detached.imagePage.has_value()
+        && (detached.imagePage->page == nullptr || detached.imagePage->backend == nullptr
+            || detached.imagePage->id.isEmpty()))
+    {
+        return false;
+    }
     GraphicsViewer* const owner = detached.authoritativeOwner.data();
     if (owner == nullptr || tabEntryFor(detached.tabEntry.pageId) != nullptr)
     {
         return false;
     }
     const bool attachBack = this == owner;
+    const bool wasDetachedHost = isDetachedHost();
     const QPointer<GraphicsViewer> self(this);
     const QPointer<GraphicsViewer> ownerGuard(owner);
     const auto ownsAnchor = [&detached](const SourceSlot* candidate) {
@@ -4300,7 +4307,9 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
 
     const GraphicsSourceBinding binding = detached.sourceBinding;
     const QString tabId = detached.tabEntry.pageId;
-    const QString resourceId = QString::fromStdString(detached.tabEntry.resourceId);
+    const DataTabAnchorKind anchorKind = detached.tabEntry.anchorKind;
+    const std::string rawResourceId = detached.tabEntry.resourceId;
+    const QString resourceId = QString::fromStdString(rawResourceId);
     // After every callback-producing step below, never trust a raw slot/entry pointer
     // captured before it: re-resolve fresh state and require the tab to have survived.
     // Survival also requires the exact fence token allocated for this attach, so a
@@ -4319,6 +4328,92 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
         }
         PageEntry* const currentEntry = findTabEntry(*currentSlot, tabId);
         return currentEntry != nullptr && currentEntry->targetFenceToken == expectedFenceToken;
+    };
+    // Selective rollback for a failed lower-level attach (`attachSourcePage` returning
+    // false or survival loss): removes ONLY the exact `(tabId, expectedFenceToken)`
+    // entry and matching reservation inserted by this attach, while preserving any
+    // replacement tab a reentrant callback installed.
+    const auto rollbackInsertedTab = [&]() {
+        if (!self)
+        {
+            return;
+        }
+        bool erasedOurEntry = false;
+        if (SourceSlot* const currentSlot = slotFor(binding); currentSlot != nullptr)
+        {
+            const auto position = std::find_if(
+                currentSlot->pages.begin(), currentSlot->pages.end(),
+                [&](const PageEntry& candidate) {
+                    return candidate.pageId == tabId
+                        && candidate.targetFenceToken == expectedFenceToken;
+                });
+            if (position != currentSlot->pages.end())
+            {
+                currentSlot->pages.erase(position);
+                erasedOurEntry = true;
+                if (findTabEntry(*currentSlot, tabId) == nullptr)
+                {
+                    m_sourceState.pageKeys.remove(tabId);
+                }
+                if (!attachBack && currentSlot->pages.empty())
+                {
+                    currentSlot->root.reset();
+                    currentSlot->revision = 0;
+                }
+            }
+        }
+        if (!attachBack && ownerGuard != nullptr)
+        {
+            const auto hostIt = ownerGuard->m_detachedTabHosts.find(tabId);
+            if (hostIt != ownerGuard->m_detachedTabHosts.end() && hostIt.value().data() == this)
+            {
+                ownerGuard->m_detachedTabHosts.erase(hostIt);
+                const auto resIt = ownerGuard->m_detachedTabBindings.find(tabId);
+                if (resIt != ownerGuard->m_detachedTabBindings.end()
+                    && resIt->binding == binding
+                    && resIt->anchorKind == anchorKind
+                    && resIt->resourceId == rawResourceId)
+                {
+                    ownerGuard->m_detachedTabBindings.erase(resIt);
+                }
+            }
+            if (!wasDetachedHost && attachedTabCount() == 0)
+            {
+                ownerGuard->unregisterDetachedHost(this);
+                m_authoritativeOwner = nullptr;
+                std::lock_guard<std::mutex> lock(m_ingressMutex);
+                m_detachedHostRole.store(false, std::memory_order_release);
+            }
+        }
+        if (erasedOurEntry)
+        {
+            if (m_activeView.activeTabId == tabId)
+            {
+                m_activeView.activeTabId.clear();
+                m_pendingTabCameraRestore.reset();
+                (void)activateFirstRemainingTab();
+                if (!self)
+                {
+                    return;
+                }
+            }
+            recomputeGridClaims();
+            if (!self)
+            {
+                return;
+            }
+            evaluateGridAfterTopology();
+            if (!self)
+            {
+                return;
+            }
+            syncAttachedTabStrip();
+            if (!self)
+            {
+                return;
+            }
+            reconcileDisplayState(false);
+        }
     };
 
     SourceSlot* slot = nullptr;
@@ -4439,6 +4534,7 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     recomputeGridClaims();
     if (!tabSurvived())
     {
+        rollbackInsertedTab();
         return false;
     }
     if (detached.imagePage.has_value())
@@ -4450,11 +4546,13 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
         reserveContributionBuffers();
         if (!tabSurvived())
         {
+            rollbackInsertedTab();
             return false;
         }
-        (void)m_imageBackend->attachSourcePage(std::move(*detached.imagePage));
-        if (!tabSurvived())
+        const bool pageAttached = m_imageBackend->attachSourcePage(std::move(*detached.imagePage));
+        if (!pageAttached || !tabSurvived())
         {
+            rollbackInsertedTab();
             return false;
         }
     }

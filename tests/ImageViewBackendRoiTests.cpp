@@ -4085,6 +4085,114 @@ private slots:
             QTRY_VERIFY(presented);
             QVERIFY(host->hasDisplayableImage());
         }
+
+        // Attach-side reparent/property reentrancy (#864 PR #867 P0): synchronous
+        // ParentChange or DynamicPropertyChange destroying the destination host,
+        // the page's backend, or installing a competing page with the same ID must
+        // abort safely without touching invalidated objects or leaking orphans.
+        struct LambdaEventFilter final : QObject
+        {
+            QEvent::Type triggerType;
+            std::function<void()> action;
+            bool fired = false;
+            LambdaEventFilter(QEvent::Type type, std::function<void()> fn)
+                : triggerType(type), action(std::move(fn)) {}
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                if (!fired && event->type() == triggerType)
+                {
+                    fired = true;
+                    if (action) action();
+                }
+                return QObject::eventFilter(watched, event);
+            }
+        };
+
+        // (a) Target host destroyed synchronously during setProperty() DynamicPropertyChange
+        //     (page detached first so Qt finishes delivering the event to a live receiver,
+        //     leaving attachSourcePage facing a destroyed `this` before installEventFilter).
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            auto* dest = new MultiSourceImageBackend();
+            const QPointer<MultiSourceImageBackend> destGuard(dest);
+            dest->resize(800, 600);
+            dest->show();
+            QVERIFY(QTest::qWaitForWindowExposed(dest));
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            const QPointer<QWidget> pageGuard(detached->page.data());
+            LambdaEventFilter destroyDestOnPropChange(QEvent::DynamicPropertyChange, [&dest, pageGuard]() {
+                if (pageGuard != nullptr) pageGuard->setParent(nullptr);
+                delete dest;
+                dest = nullptr;
+            });
+            detached->page->setProperty("graphicsSourceId", QStringLiteral("in-transit"));
+            detached->page->installEventFilter(&destroyDestOnPropChange);
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(destroyDestOnPropChange.fired);
+            QVERIFY(destGuard == nullptr);
+            QVERIFY(pageGuard == nullptr);
+        }
+
+        // (a2) Page detached/closed back to parentless during setParent() ParentChange.
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
+            dest->removeSource(QStringLiteral("page.1.1"));
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            const QPointer<QWidget> pageGuard(detached->page.data());
+            LambdaEventFilter unparentOnReparent(QEvent::ParentChange, [pageGuard]() {
+                if (pageGuard != nullptr) pageGuard->setParent(nullptr);
+            });
+            detached->page->installEventFilter(&unparentOnReparent);
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(unparentOnReparent.fired);
+            QVERIFY(!dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(pageGuard == nullptr);
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.2")));
+        }
+
+        // (b) Backend destroyed during ParentChange while destination host stays alive.
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
+            dest->removeSource(QStringLiteral("page.1.1"));
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            const QPointer<QWidget> pageGuard(detached->page.data());
+            ImageViewBackend* const rawBackend = detached->backend;
+            LambdaEventFilter destroyBackendOnReparent(QEvent::ParentChange, [rawBackend]() {
+                delete rawBackend;
+            });
+            detached->page->installEventFilter(&destroyBackendOnReparent);
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(destroyBackendOnReparent.fired);
+            QVERIFY(!dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(pageGuard == nullptr);
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.2")));
+        }
+
+        // (c) Competing page installed for the same ID during DynamicPropertyChange.
+        {
+            std::unique_ptr<MultiSourceImageBackend> src(makePresentedHost());
+            std::unique_ptr<MultiSourceImageBackend> dest(makePresentedHost());
+            dest->removeSource(QStringLiteral("page.1.1"));
+            auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
+            QVERIFY(detached.has_value());
+            const QPointer<QWidget> pageGuard(detached->page.data());
+            LambdaEventFilter competeOnPropChange(QEvent::DynamicPropertyChange, [&dest]() {
+                dest->setImage(makeSolidRgba32(32, 32, 11, 22, 33),
+                               QStringLiteral("page.1.1"), QStringLiteral("Competing"));
+            });
+            detached->page->setProperty("graphicsSourceId", QStringLiteral("in-transit"));
+            detached->page->installEventFilter(&competeOnPropChange);
+            QVERIFY(!dest->attachSourcePage(std::move(*detached)));
+            QVERIFY(competeOnPropChange.fired);
+            QVERIFY(pageGuard == nullptr);
+            QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
+            QVERIFY(focusedBackend(*dest, QStringLiteral("page.1.1")) != nullptr);
+        }
     }
 
     void regionIdsStayUniqueAfterClearRois()

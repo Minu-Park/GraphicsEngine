@@ -544,7 +544,8 @@ bool MultiSourceImageBackend::isSourceStripVisible() const noexcept
 
 bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
 {
-    if (detached.page == nullptr || detached.backend == nullptr || detached.id.isEmpty())
+    if (m_viewHost == nullptr || detached.page == nullptr || detached.backend == nullptr
+        || detached.id.isEmpty())
     {
         return false;
     }
@@ -555,28 +556,121 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     }
 
     QPointer<MultiSourceImageBackend> self(this);
-    // Reparenting transfers Qt widget ownership to this host's view host, which disarms
-    // DetachedImagePage's unattached-page deletion. Then reinstall this host as the event
-    // filter exactly as createPage() did.
-    detached.page->setParent(m_viewHost);
-    detached.page->setProperty("graphicsSourceId", id);
-    detached.page->installEventFilter(this);
-    for (QObject* child : detached.page->findChildren<QObject*>())
-    {
-        child->setProperty("graphicsSourceId", id);
-        child->installEventFilter(this);
-    }
-    if (!self)
+    QPointer<QWidget> viewHostGuard(m_viewHost);
+    QPointer<QWidget> pageGuard(detached.page.data());
+    // Verify backend/titleLabel against live QObject children of pageGuard before
+    // dereferencing them, in case either child was destroyed while in transit.
+    const QList<ImageViewBackend*> liveBackends = pageGuard->findChildren<ImageViewBackend*>();
+    if (!liveBackends.contains(detached.backend))
     {
         return false;
+    }
+    QPointer<ImageViewBackend> backendGuard(detached.backend);
+    QPointer<QLabel> titleLabelGuard(
+        detached.titleLabel != nullptr && pageGuard->findChildren<QLabel*>().contains(detached.titleLabel)
+            ? detached.titleLabel
+            : nullptr);
+
+    const auto attachStillValid = [&]() -> bool {
+        return self != nullptr
+            && viewHostGuard != nullptr
+            && m_viewHost == viewHostGuard.data()
+            && pageGuard != nullptr
+            && backendGuard != nullptr
+            && pageGuard->isAncestorOf(backendGuard.data())
+            && source(id) == nullptr;
+    };
+    const auto cleanupFailedAttach = [&]() {
+        detached.page = nullptr;
+        detached.backend = nullptr;
+        detached.titleLabel = nullptr;
+        if (pageGuard == nullptr)
+        {
+            return;
+        }
+        const bool ownedByViewHost = viewHostGuard != nullptr
+            && pageGuard->parentWidget() == viewHostGuard.data();
+        const bool unparented = pageGuard->parentWidget() == nullptr;
+        if (ownedByViewHost && self != nullptr)
+        {
+            pageGuard->removeEventFilter(this);
+            const QList<QObject*> children = pageGuard->findChildren<QObject*>();
+            for (QObject* child : children)
+            {
+                child->removeEventFilter(this);
+            }
+        }
+        if ((ownedByViewHost || unparented) && pageGuard != nullptr)
+        {
+            delete pageGuard.data();
+        }
+    };
+
+    if (!attachStillValid())
+    {
+        return false;
+    }
+
+    // Reparenting and property/filter wiring can synchronously deliver Qt events
+    // (ParentChange, ChildAdded, DynamicPropertyChange) that destroy or mutate
+    // this host, the page, or its backend. Revalidate host/page/backend survival
+    // and identity after every step so no invalidated pointer is accessed and a
+    // destroyed host is never installed as an event filter.
+    pageGuard->setParent(viewHostGuard.data());
+    if (!attachStillValid() || pageGuard->parentWidget() != viewHostGuard.data())
+    {
+        cleanupFailedAttach();
+        return false;
+    }
+    pageGuard->setProperty("graphicsSourceId", id);
+    if (!attachStillValid() || pageGuard->parentWidget() != viewHostGuard.data())
+    {
+        cleanupFailedAttach();
+        return false;
+    }
+    pageGuard->installEventFilter(this);
+    if (!attachStillValid() || pageGuard->parentWidget() != viewHostGuard.data())
+    {
+        cleanupFailedAttach();
+        return false;
+    }
+    QVector<QPointer<QObject>> childGuards;
+    const QList<QObject*> initialChildren = pageGuard->findChildren<QObject*>();
+    childGuards.reserve(initialChildren.size());
+    for (QObject* child : initialChildren)
+    {
+        childGuards.push_back(child);
+    }
+    for (const QPointer<QObject>& childGuard : std::as_const(childGuards))
+    {
+        if (childGuard == nullptr)
+        {
+            continue;
+        }
+        childGuard->setProperty("graphicsSourceId", id);
+        if (!attachStillValid() || pageGuard->parentWidget() != viewHostGuard.data())
+        {
+            cleanupFailedAttach();
+            return false;
+        }
+        if (childGuard == nullptr)
+        {
+            continue;
+        }
+        childGuard->installEventFilter(this);
+        if (!attachStillValid() || pageGuard->parentWidget() != viewHostGuard.data())
+        {
+            cleanupFailedAttach();
+            return false;
+        }
     }
 
     SourceEntry entry;
     entry.id = id;
     entry.title = detached.title.trimmed().isEmpty() ? defaultTitle(id) : detached.title.trimmed();
-    entry.page = detached.page.data();
-    entry.titleLabel = detached.titleLabel;
-    entry.backend = detached.backend;
+    entry.page = pageGuard.data();
+    entry.titleLabel = titleLabelGuard.data();
+    entry.backend = backendGuard.data();
     entry.latestNativeImage = std::move(detached.latestNativeImage);
     entry.colorView = detached.colorView;
     entry.latestRangeFrame = std::move(detached.latestRangeFrame);
@@ -611,16 +705,30 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     m_sources.push_back(std::move(entry));
     connectBackend(m_sources.back());
 
+    const auto exactPageSurvived = [&]() -> bool {
+        if (self == nullptr || pageGuard == nullptr || backendGuard == nullptr)
+        {
+            return false;
+        }
+        const SourceEntry* const current = source(attachedId);
+        return current != nullptr && current->page == pageGuard.data()
+            && current->backend == backendGuard.data();
+    };
+
     // No raw SourceEntry reference crosses rebuildLayout()/schedulePresentation():
     // both may run callbacks that mutate or destroy this host, so re-resolve by id.
     rebuildLayout();
-    if (!self)
+    if (!exactPageSurvived())
     {
-        return true;
+        return false;
     }
     if (presentsPage(attachedId))
     {
         schedulePresentation();
+        if (!exactPageSurvived())
+        {
+            return false;
+        }
     }
     return true;
 }
