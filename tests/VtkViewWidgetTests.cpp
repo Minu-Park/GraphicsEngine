@@ -2,6 +2,7 @@
 #include <QScopeGuard>
 #include <QTimer>
 #include <QApplication>
+#include <QHash>
 #include <QGuiApplication>
 #include <QRegularExpression>
 #include <QVTKOpenGLNativeWidget.h>
@@ -1381,11 +1382,13 @@ private slots:
      * or incrementing a counter proves nothing: a mutation can do either without
      * touching OpenGL.
      *
-     * @details A plain-vs-mirrored comparison is not enough on its own. Removing only
-     *          the restore guard leaves `GL_FRONT_FACE` flipped after the mirrored
-     *          render, so the following control render is corrupted too and both
-     *          sides shrink together. Each render is therefore compared against an
-     *          unculled reference of the same scene, which is independent of winding.
+     * @details Each culled render is compared against an independently rendered
+     *          unculled reference of the same projection, measured against a
+     *          true actor-free clear reference (no hardcoded background or
+     *          absolute pixel cutoff). Removing only the restore guard leaves
+     *          `GL_FRONT_FACE` flipped after the mirrored render, which the
+     *          recurrent render and the sampled front-face restore check catch;
+     *          cull mode is reported separately from front-face winding.
      */
     void reflectedRenderKeepsFrontFacesWithBackfaceCulling()
     {
@@ -1412,29 +1415,125 @@ private slots:
         QVERIFY2(QTest::qWaitForWindowExposed(&widget),
                  qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the native window was not exposed (%1)")
                                 .arg(nativeGlBackendSummary())));
-        QTest::qWait(80);
+        // Readiness is the observable valid context (bounded wait on events),
+        // not a fixed setup sleep.
+        QTRY_VERIFY(widget.m_vtkWidget != nullptr && widget.m_vtkWidget->context() != nullptr
+                    && widget.m_vtkWidget->context()->isValid());
         QString contextError;
         QVERIFY2(verifyNativeGlContext(widget.m_vtkWidget, contextError), qPrintable(contextError));
 
-        const auto covered = [](const QImage& image) {
+        const auto modeColor = [](const QImage& image) {
+            QHash<QRgb, int> counts;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    ++counts[image.pixel(x, y)];
+            QRgb best = 0;
+            int bestCount = -1;
+            for (auto it = counts.constBegin(); it != counts.constEnd(); ++it)
+            {
+                if (it.value() > bestCount)
+                {
+                    bestCount = it.value();
+                    best = it.key();
+                }
+            }
+            return QColor::fromRgb(best);
+        };
+        const auto coveredVs = [](const QImage& image, const QColor& background) {
             int count = 0;
             for (int y = 0; y < image.height(); ++y)
                 for (int x = 0; x < image.width(); ++x)
-                    if (image.pixelColor(x, y) != QColor(28, 31, 36)) ++count;
+                    if (image.pixelColor(x, y) != background) ++count;
             return count;
         };
+        const auto frontFaceNow = [&widget]() {
+            GLint value = -1;
+            auto* nativeWidget = widget.m_vtkWidget;
+            if (nativeWidget == nullptr || nativeWidget->context() == nullptr) return value;
+            QOpenGLContext* previous = QOpenGLContext::currentContext();
+            QSurface* previousSurface = previous != nullptr ? previous->surface() : nullptr;
+            const bool alreadyCurrent = previous == nativeWidget->context();
+            if (!alreadyCurrent)
+                nativeWidget->makeCurrent();
+            if (QOpenGLContext::currentContext() == nativeWidget->context())
+                nativeWidget->context()->functions()->glGetIntegerv(GL_FRONT_FACE, &value);
+            if (!alreadyCurrent)
+            {
+                if (QOpenGLContext::currentContext() == nativeWidget->context())
+                    nativeWidget->doneCurrent();
+                if (previous != nullptr && previousSurface != nullptr)
+                    previous->makeCurrent(previousSurface);
+            }
+            return value;
+        };
 
+        // True clear reference: an actor-free capture defines the background.
+        widget.m_surfacePath.actor()->SetVisibility(false);
         widget.m_renderWindow->Render();
-        const int first = covered(widget.captureImage());
-        QVERIFY(first > 500);
+        const QImage clearImage = widget.captureImage();
+        widget.m_surfacePath.actor()->SetVisibility(true);
+        const QColor trueBackground = modeColor(clearImage);
+        QVERIFY2(coveredVs(clearImage, trueBackground) == 0,
+                 "actor-free capture is not the uniform clear color");
 
-        // Second identical render: identical result only if the winding was restored.
-        widget.m_renderWindow->Render();
-        const int second = covered(widget.captureImage());
+        const auto renderCoverage = [&]() {
+            widget.m_renderWindow->Render();
+            return coveredVs(widget.captureImage(), trueBackground);
+        };
+        const auto setCase = [&widget](const bool reflected, const bool cull) {
+            widget.setScreenProjection({0.0, reflected});
+            SurfaceRenderOptions caseOptions;
+            caseOptions.backfaceCulling = cull;
+            caseOptions.showEdges = false;
+            caseOptions.wireframe = false;
+            widget.setSurfaceRenderOptions(caseOptions);
+        };
+        const GLint frontBefore = frontFaceNow();
 
-        QVERIFY2(second > first / 2,
+        setCase(false, false);
+        const int unreflectedUnculled = renderCoverage();
+        setCase(false, true);
+        const int unreflectedCulled = renderCoverage();
+        setCase(true, false);
+        const int reflectedUnculled = renderCoverage();
+        setCase(true, true);
+        const int reflectedCulledFirst = renderCoverage();
+        // Recurrent identical render: identical result only if the winding
+        // was restored after the first mirrored render.
+        const int reflectedCulledSecond = renderCoverage();
+        const GLint frontAfterReflected = frontFaceNow();
+        // A further render independent of the reflected state must still
+        // match its own unreflected unculled reference.
+        setCase(false, true);
+        const int unreflectedCulledAgain = renderCoverage();
+
+        qInfo() << "AF-F final oracle coverages vs true clear" << trueBackground.name()
+                << "unreflectedUnculled=" << unreflectedUnculled
+                << "unreflectedCulled=" << unreflectedCulled
+                << "reflectedUnculled=" << reflectedUnculled
+                << "reflectedCulledFirst=" << reflectedCulledFirst
+                << "reflectedCulledSecond=" << reflectedCulledSecond
+                << "unreflectedCulledAgain=" << unreflectedCulledAgain
+                << "frontFace before=" << frontBefore << "afterReflected=" << frontAfterReflected;
+        QVERIFY2(unreflectedUnculled > 0 && reflectedUnculled > 0,
+                 qPrintable(QStringLiteral("unculled references are empty (bg %1, unreflected %2, reflected %3)")
+                                .arg(trueBackground.name()).arg(unreflectedUnculled).arg(reflectedUnculled)));
+        QVERIFY2(unreflectedCulled * 10 >= unreflectedUnculled * 9,
+                 qPrintable(QStringLiteral("unreflected culled %1 lost coverage vs unculled %2")
+                                .arg(unreflectedCulled).arg(unreflectedUnculled)));
+        QVERIFY2(reflectedCulledFirst * 10 >= reflectedUnculled * 9,
+                 qPrintable(QStringLiteral("reflected culled %1 lost coverage vs same-projection unculled %2 "
+                                           "(front faces culled: winding flip missing?)")
+                                .arg(reflectedCulledFirst).arg(reflectedUnculled)));
+        QVERIFY2(reflectedCulledSecond * 10 >= reflectedCulledFirst * 9,
                  qPrintable(QStringLiteral("repeat mirrored render lost coverage: %1 then %2 "
-                                           "(winding was not restored)").arg(first).arg(second)));
+                                           "(winding was not restored)")
+                                .arg(reflectedCulledFirst).arg(reflectedCulledSecond)));
+        QCOMPARE(frontAfterReflected, frontBefore);
+        QVERIFY2(unreflectedCulledAgain * 10 >= unreflectedUnculled * 9,
+                 qPrintable(QStringLiteral("post-reflection unreflected culled %1 lost coverage vs unculled %2 "
+                                           "(reflected state leaked)")
+                                .arg(unreflectedCulledAgain).arg(unreflectedUnculled)));
     }
 
     /** Surface and PointCloud views of one grid must not flip between modes. */
