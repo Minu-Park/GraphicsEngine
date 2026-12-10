@@ -353,7 +353,10 @@ if the host dies mid-pass the detached waiters settle directly, exactly
 once. The no-waiter fast path avoids per-pass C++ queue/snapshot heap allocations:
 the pass snapshots into stack-backed `QVarLengthArray<..., 8>` targets/backends
 and moves waiters into a `std::vector` only when `m_presentationCompletions` is
-non-empty. After callbacks it checks whether any snapshotted visible backend is
+non-empty; `applyLatestPayload()` likewise constructs its `std::deque` snapshot of
+an entry's `deferredCompletions` only when that deque is non-empty (MSVC's
+`std::deque` allocates a container proxy on every construction or move, even in
+Release). After callbacks it checks whether any snapshotted visible backend is
 still live (`QPointer != nullptr`; a backend destroyed mid-pass leaves a null
 entry, so array emptiness is not the criterion). With a live visible backend it
 settles only detached waiters against the visible backends and skips

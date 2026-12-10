@@ -2062,8 +2062,18 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     const std::shared_ptr<const RangeFrame> rangeFrame = entry.latestRangeFrame;
     const RangeFrameChannel rangeChannel = entry.latestRangeChannel;
     const std::size_t sourceSlotIndex = entry.sourceSlotIndex;
-    auto completions = std::move(entry.deferredCompletions);
-    entry.deferredCompletions.clear();
+    // Detach this payload's deferred completions before any callback runs, so
+    // reentrant registrations stay on the entry for the next apply. Keep the
+    // snapshot unconstructed on the normal empty path: creating or
+    // move-constructing a `std::deque` allocates its container proxy on MSVC
+    // (`_Container_base12` is used even in Release), one `operator new` per
+    // frame, while libc++'s move is allocation-free.
+    std::optional<std::deque<std::function<void()>>> completions;
+    if (!entry.deferredCompletions.empty())
+    {
+        completions.emplace(std::move(entry.deferredCompletions));
+        entry.deferredCompletions.clear();
+    }
 
     backend->setSourceSlotIndex(sourceSlotIndex);
     if (nativeImage.has_value() && nativeImage->isValid())
@@ -2103,18 +2113,21 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     {
         backendGuard->clearData();
     }
-    for (auto& completion : completions)
+    if (completions.has_value())
     {
-        if (backendGuard != nullptr && self != nullptr)
+        for (auto& completion : *completions)
         {
-            backendGuard->whenPresented(std::move(completion));
-        }
-        else if (completion)
-        {
-            // The host or backend died mid-apply: its display is cancelled, so
-            // settle the waiter directly rather than dereferencing either or
-            // dropping it on the floor.
-            completion();
+            if (backendGuard != nullptr && self != nullptr)
+            {
+                backendGuard->whenPresented(std::move(completion));
+            }
+            else if (completion)
+            {
+                // The host or backend died mid-apply: its display is cancelled, so
+                // settle the waiter directly rather than dereferencing either or
+                // dropping it on the floor.
+                completion();
+            }
         }
     }
     // Every backend and completion call above may have run callbacks that
