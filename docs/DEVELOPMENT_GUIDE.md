@@ -318,6 +318,71 @@ Alternate baseline and candidate invocations when the machine may drift (thermal
 
 Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offscreen suite does not establish native OpenGL composition, GPU-driver behavior, or visual acceptance.
 
+### Native OpenGL VTK tests (explicit opt-in)
+
+Three `GraphicsEngineVtkViewWidgetTests` slots genuinely need a native OpenGL
+window and framebuffer: `debugRenderTimingFollowsNativeOptIn`,
+`reflectedRenderKeepsFrontFacesWithBackfaceCulling`, and
+`pointCloudGpuHeightColorMatchesCpuLookupTable`. They are not separate CTest
+registrations; the default offscreen CTest run skips exactly these three and
+runs every other slot unchanged, including
+`vtkRenderIncrementsRenderedSupersededCancelledAndResets`, which is render
+bookkeeping with no framebuffer oracle and stays in the default run.
+
+Run the three slots by invoking the test executable directly with
+`GRAPHICSENGINE_TEST_REQUIRE_NATIVE` set to exactly `1` and the native QPA
+(`windows` on Windows, `cocoa` on macOS), using the same Qt/VTK runtime paths
+as the configure step and a distinct `-o` report file per slot so native
+outputs never collide with each other or with CTest's `Testing/QtTest`
+reports. Substitute the configured build directory (for example `ge-build`
+in a Playground workspace, `build` standalone), and restore the shell
+variables afterwards (the cleanup lines in each block) so native settings
+cannot leak into later default CTest runs:
+
+```powershell
+# Windows (PowerShell, multi-config build)
+$savedPath = $env:PATH
+$env:GRAPHICSENGINE_TEST_REQUIRE_NATIVE = '1'
+$env:QT_QPA_PLATFORM = 'windows'
+$env:PATH = "<Qt prefix>\bin;<VTK prefix>\bin;$env:PATH"
+.\build\Release\GraphicsEngineVtkViewWidgetTests.exe debugRenderTimingFollowsNativeOptIn -o native-debugRenderTiming.txt,txt
+.\build\Release\GraphicsEngineVtkViewWidgetTests.exe reflectedRenderKeepsFrontFacesWithBackfaceCulling -o native-reflectedRender.txt,txt
+.\build\Release\GraphicsEngineVtkViewWidgetTests.exe pointCloudGpuHeightColorMatchesCpuLookupTable -o native-pointCloudGpuHeight.txt,txt
+Remove-Item Env:GRAPHICSENGINE_TEST_REQUIRE_NATIVE, Env:QT_QPA_PLATFORM
+$env:PATH = $savedPath
+```
+
+```sh
+# macOS (single-config build)
+saved_path="$PATH"
+export GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1
+export QT_QPA_PLATFORM=cocoa
+export PATH="<Qt prefix>/bin:$PATH"   # plus the VTK runtime path if not already resolvable
+./build/GraphicsEngineVtkViewWidgetTests debugRenderTimingFollowsNativeOptIn -o native-debugRenderTiming.txt,txt
+./build/GraphicsEngineVtkViewWidgetTests reflectedRenderKeepsFrontFacesWithBackfaceCulling -o native-reflectedRender.txt,txt
+./build/GraphicsEngineVtkViewWidgetTests pointCloudGpuHeightColorMatchesCpuLookupTable -o native-pointCloudGpuHeight.txt,txt
+export PATH="$saved_path"
+unset GRAPHICSENGINE_TEST_REQUIRE_NATIVE QT_QPA_PLATFORM
+```
+
+Failure behavior is deliberate and never a silent pass:
+
+- Opt-in unset or empty: the three slots `SKIP` (including on a native QPA);
+  the rest of the suite is unaffected. This is the default CTest behavior.
+- Opt-in set to anything other than exactly `1`: the three slots `FAIL`.
+- Opt-in `1` with `offscreen`, `minimal`, or any QPA other than `windows` on
+  Windows / `cocoa` on macOS: the slots `FAIL`. Linux is unsupported for
+  requested native runs and `FAIL`s the same way, while the default Linux
+  run keeps skipping these slots.
+- Opt-in `1` but the window is not exposed, or the actual
+  `QVTKOpenGLNativeWidget` context is missing, invalid, cannot be made
+  current, reports empty version/vendor/renderer strings, or is below
+  OpenGL 3.2: the slots `FAIL`.
+- Diagnostics are reported with what is available at the failure point: a
+  wrong-QPA gate failure reports Qt/VTK/QPA, an unexposed-window failure adds
+  that summary, and the actual GL version/vendor/renderer (with the effective
+  widget device-pixel ratio) are included only once an OpenGL context exists.
+
 ## Change Checklist
 
 ### Native Image

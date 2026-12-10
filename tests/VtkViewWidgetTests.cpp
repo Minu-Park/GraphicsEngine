@@ -2,6 +2,8 @@
 #include <QScopeGuard>
 #include <QTimer>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QRegularExpression>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QSurfaceFormat>
 #include <QColorSpace>
@@ -15,6 +17,7 @@
 #include <vtkOutputWindow.h>
 #include <vtkRenderer.h>
 #include <vtkSmartPointer.h>
+#include <vtkVersion.h>
 
 #include <vtkActor.h>
 #include <vtkActor2D.h>
@@ -94,6 +97,174 @@ public:
     int count = 0;
     QString first;
 };
+
+/**
+ * @brief Explicit opt-in gate for the genuine native-OpenGL slots.
+ * @details Unset/empty skips; exactly "1" proceeds only on windows/cocoa QPA.
+ */
+QString nativeGlBackendSummary()
+{
+    return QStringLiteral("Qt %1, VTK %2, QPA %3")
+        .arg(QLatin1String(qVersion()),
+             QLatin1String(vtkVersion::GetVTKVersion()),
+             QGuiApplication::platformName());
+}
+
+enum class NativeGlGate
+{
+    NotRequested,
+    Ready,
+    InvalidValue,
+    UnsupportedPlatform
+};
+
+struct NativeGlGateResult
+{
+    NativeGlGate gate = NativeGlGate::NotRequested;
+    QString message;
+};
+
+NativeGlGateResult nativeGlGate()
+{
+    const QString platform = QGuiApplication::platformName();
+    const QString backend = nativeGlBackendSummary();
+    constexpr const char* variable = "GRAPHICSENGINE_TEST_REQUIRE_NATIVE";
+    if (!qEnvironmentVariableIsSet(variable)
+        || qEnvironmentVariable(variable).isEmpty())
+    {
+        return {NativeGlGate::NotRequested,
+                QStringLiteral("Requires a native OpenGL window: set %1=1 and run "
+                               "with the native QPA (windows on Windows, cocoa on "
+                               "macOS) (%2)")
+                    .arg(QLatin1String(variable), backend)};
+    }
+    if (qEnvironmentVariable(variable) != QLatin1String("1"))
+    {
+        return {NativeGlGate::InvalidValue,
+                QStringLiteral("%1 must be exactly \"1\" (or unset); got \"%2\" (%3)")
+                    .arg(QLatin1String(variable), qEnvironmentVariable(variable), backend)};
+    }
+    QString expectedPlatform;
+#if defined(Q_OS_WIN)
+    expectedPlatform = QStringLiteral("windows");
+#elif defined(Q_OS_MACOS)
+    expectedPlatform = QStringLiteral("cocoa");
+#else
+    return {NativeGlGate::UnsupportedPlatform,
+            QStringLiteral("%1=1 native runs are supported only on Windows "
+                           "(windows QPA) and macOS (cocoa QPA); Linux is "
+                           "unsupported (%2)")
+                .arg(QLatin1String(variable), backend)};
+#endif
+    if (platform != expectedPlatform)
+    {
+        return {NativeGlGate::UnsupportedPlatform,
+                QStringLiteral("%1=1 requires the %2 QPA on this platform; got "
+                               "QPA \"%3\" (%4)")
+                    .arg(QLatin1String(variable), expectedPlatform, platform, backend)};
+    }
+    return {NativeGlGate::Ready, backend};
+}
+
+/**
+ * @brief Verifies the actual `QVTKOpenGLNativeWidget` desktop GL context.
+ * @details An already-current target stays current without make/done; after a
+ *          switch the previous context/surface is restored on every path.
+ */
+bool verifyNativeGlContext(QVTKOpenGLNativeWidget* nativeWidget, QString& error)
+{
+    const QString platform = QGuiApplication::platformName();
+    double widgetDevicePixelRatio = -1.0;
+    QString glVersion;
+    QString glVendor;
+    QString glRenderer;
+    const auto report = [&](const bool ok, const QString& message) {
+        error = message;
+        qInfo("Native GL diagnostics: Qt %s, VTK %s, QPA %s, widget DPR %f, "
+              "GL version \"%s\", vendor \"%s\", renderer \"%s\"",
+              qVersion(), vtkVersion::GetVTKVersion(), qPrintable(platform),
+              widgetDevicePixelRatio, qPrintable(glVersion),
+              qPrintable(glVendor), qPrintable(glRenderer));
+        return ok;
+    };
+    if (nativeWidget == nullptr)
+        return report(false, QStringLiteral("QVTKOpenGLNativeWidget is null"));
+    widgetDevicePixelRatio = nativeWidget->devicePixelRatioF();
+    QOpenGLContext* const context = nativeWidget->context();
+    if (context == nullptr)
+        return report(false, QStringLiteral("QVTKOpenGLNativeWidget has no OpenGL context"));
+    if (!context->isValid() || !nativeWidget->isValid())
+        return report(false, QStringLiteral("QVTKOpenGLNativeWidget OpenGL context is invalid"));
+
+    QOpenGLContext* const previous = QOpenGLContext::currentContext();
+    const bool alreadyCurrent = previous == context;
+    if (!alreadyCurrent)
+        nativeWidget->makeCurrent();
+    const bool current = QOpenGLContext::currentContext() == context;
+    QString failure;
+    if (!current)
+    {
+        failure = QStringLiteral("QVTKOpenGLNativeWidget context could not be made current");
+    }
+    else
+    {
+        QOpenGLFunctions* const functions = context->functions();
+        if (functions == nullptr)
+        {
+            failure = QStringLiteral("QVTKOpenGLNativeWidget context has no OpenGL functions");
+        }
+        else
+        {
+            const auto readString = [functions](const GLenum name) {
+                const unsigned char* const text = functions->glGetString(name);
+                return text != nullptr
+                    ? QString::fromLatin1(reinterpret_cast<const char*>(text)).trimmed()
+                    : QString();
+            };
+            glVersion = readString(GL_VERSION);
+            glVendor = readString(GL_VENDOR);
+            glRenderer = readString(GL_RENDERER);
+            static const QRegularExpression versionPattern(QStringLiteral("(\\d+)\\.(\\d+)"));
+            const QRegularExpressionMatch match = versionPattern.match(glVersion);
+            if (context->isOpenGLES())
+            {
+                failure = QStringLiteral("requires desktop OpenGL, got OpenGL ES \"%1\"").arg(glVersion);
+            }
+            else if (glVersion.isEmpty() || glVendor.isEmpty() || glRenderer.isEmpty())
+            {
+                failure = QStringLiteral("OpenGL context reported an empty version, vendor or renderer string");
+            }
+            else if (!match.hasMatch())
+            {
+                failure = QStringLiteral("could not parse OpenGL version \"%1\"").arg(glVersion);
+            }
+            else if (match.captured(1).toInt() < 3
+                     || (match.captured(1).toInt() == 3 && match.captured(2).toInt() < 2))
+            {
+                failure = QStringLiteral("Native OpenGL %1 is below the required desktop 3.2").arg(glVersion);
+            }
+        }
+    }
+
+    if (!alreadyCurrent)
+    {
+        if (current)
+            nativeWidget->doneCurrent();
+        if (previous != nullptr)
+        {
+            QSurface* const previousSurface = previous->surface();
+            if (previousSurface == nullptr || !previous->makeCurrent(previousSurface)
+                || QOpenGLContext::currentContext() != previous)
+            {
+                const QString restoreFailure =
+                    QStringLiteral("failed to restore the previous OpenGL context");
+                failure = failure.isEmpty() ? restoreFailure
+                                            : failure + QStringLiteral("; ") + restoreFailure;
+            }
+        }
+    }
+    return report(failure.isEmpty(), failure);
+}
 
 /**
  * @brief Dense, origin-centered point grid whose Height spans [zBase, zBase + 10].
@@ -332,23 +503,32 @@ private slots:
     }
     void debugRenderTimingFollowsNativeOptIn()
     {
-        if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
+        const NativeGlGateResult gate = nativeGlGate();
+        if (gate.gate == NativeGlGate::NotRequested) QSKIP(qPrintable(gate.message));
+        QVERIFY2(gate.gate == NativeGlGate::Ready, qPrintable(gate.message));
         VtkViewWidget widget;
         widget.resize(320, 240);
         widget.setPointCloud(makePointCloud());
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY2(QTest::qWaitForWindowExposed(&widget),
+                 qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the native window was not exposed (%1)")
+                                .arg(nativeGlBackendSummary())));
         QTest::qWait(50);
-        int major = 0, minor = 0;
-        widget.m_renderWindow->GetOpenGLVersion(major, minor);
-        qInfo("Active native VTK context: OpenGL %d.%d", major, minor);
-        if (major < 3 || (major == 3 && minor < 2)) QSKIP("Native VTK requires OpenGL 3.2 or later.");
+        QString contextError;
+        QVERIFY2(verifyNativeGlContext(widget.m_vtkWidget, contextError), qPrintable(contextError));
         QCOMPARE(widget.m_diagnosticRender.count, quint64(0));
         widget.setDiagnosticsEnabled(true);
         widget.setPointCloud(makePointCloud());
         QTRY_VERIFY_WITH_TIMEOUT(widget.m_diagnosticRender.count > 0, 5000);
         const auto recorded = widget.m_diagnosticRender.count;
         QVERIFY(widget.m_diagnosticRender.maxUs > 0);
+        const QImage rendered = widget.captureImage();
+        int visiblePixels = 0;
+        for (int y = 0; y < rendered.height(); ++y)
+            for (int x = 0; x < rendered.width(); ++x)
+                if (rendered.pixelColor(x, y) != QColor(28, 31, 36)) ++visiblePixels;
+        QVERIFY2(visiblePixels > 0,
+                 "the native diagnostic render drew no scene pixels over the background");
         widget.setDiagnosticsEnabled(false);
         widget.setPointCloud(makePointCloud());
         QTest::qWait(50);
@@ -1209,7 +1389,9 @@ private slots:
      */
     void reflectedRenderKeepsFrontFacesWithBackfaceCulling()
     {
-        if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
+        const NativeGlGateResult gate = nativeGlGate();
+        if (gate.gate == NativeGlGate::NotRequested) QSKIP(qPrintable(gate.message));
+        QVERIFY2(gate.gate == NativeGlGate::Ready, qPrintable(gate.message));
 
         // The reflected render must restore GL_FRONT_FACE, because it shares GL state
         // with everything else in the process. Comparing against a separate control
@@ -1227,8 +1409,12 @@ private slots:
         widget.setScreenProjection({0.0, true});
         widget.setRangeFrame(makeWaveFrame(0));
         widget.show();
-        if (!QTest::qWaitForWindowExposed(&widget)) QSKIP("No native window.");
+        QVERIFY2(QTest::qWaitForWindowExposed(&widget),
+                 qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the native window was not exposed (%1)")
+                                .arg(nativeGlBackendSummary())));
         QTest::qWait(80);
+        QString contextError;
+        QVERIFY2(verifyNativeGlContext(widget.m_vtkWidget, contextError), qPrintable(contextError));
 
         const auto covered = [](const QImage& image) {
             int count = 0;
@@ -1504,7 +1690,9 @@ private slots:
      */
     void pointCloudGpuHeightColorMatchesCpuLookupTable()
     {
-        if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
+        const NativeGlGateResult gate = nativeGlGate();
+        if (gate.gate == NativeGlGate::NotRequested) QSKIP(qPrintable(gate.message));
+        QVERIFY2(gate.gate == NativeGlGate::Ready, qPrintable(gate.message));
 
         VtkViewWidget widget;
         widget.resize(320, 240);
@@ -1517,12 +1705,12 @@ private slots:
         widget.setPointCloudRenderOptions(options);
         widget.setPointCloud(makeGpuHeightCloud(0.0F));
         widget.show();
-        if (!QTest::qWaitForWindowExposed(&widget)) QSKIP("No native window.");
+        QVERIFY2(QTest::qWaitForWindowExposed(&widget),
+                 qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the native window was not exposed (%1)")
+                                .arg(nativeGlBackendSummary())));
         QTest::qWait(80);
-        int major = 0;
-        int minor = 0;
-        widget.m_renderWindow->GetOpenGLVersion(major, minor);
-        if (major < 3 || (major == 3 && minor < 2)) QSKIP("Native VTK requires OpenGL 3.2 or later.");
+        QString contextError;
+        QVERIFY2(verifyNativeGlContext(widget.m_vtkWidget, contextError), qPrintable(contextError));
 
         auto* outputWindow = vtkOutputWindow::GetInstance();
         QVERIFY(outputWindow != nullptr);
