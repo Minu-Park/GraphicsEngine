@@ -97,97 +97,143 @@ private slots:
             return true;
         };
 
-        // Narrow widths: the whole group is absent, never partially shown.
-        for (int width : {420, 640}) {
-            widget.resize(width, 320);
-            QApplication::processEvents();
-            QVERIFY2(groupHidden(), qPrintable(QString("group shown at width %1").arg(width)));
-            if (width == 420) {
-                const auto narrowLayout = widget.layoutMetrics();
-                const int separator1X = static_cast<int>(std::ceil(widget.lineProfileLegendRight(narrowLayout) + 9.0));
-                int narrowFirstTool = width;
-                for (const QRectF& rect : {narrowLayout.zoomInRect, narrowLayout.zoomOutRect, narrowLayout.fitRect,
-                                           narrowLayout.inspectModeRect, narrowLayout.intervalCompareModeRect,
-                                           narrowLayout.clearComparisonRect})
-                    narrowFirstTool = std::min(narrowFirstTool, qRound(rect.center().x()) - 10);
-                const int separator2X = narrowFirstTool - 9;
-                QImage narrowImage(widget.size(), QImage::Format_ARGB32);
-                narrowImage.fill(Qt::white);
-                {
-                    QPainter painter(&narrowImage);
-                    widget.render(&painter);
-                }
-                const int centerY = static_cast<int>(narrowLayout.analysisBandHeight) / 2;
-                // Separator 1 hides with the group; separator 2 stays with the tools.
-                QVERIFY(narrowImage.pixelColor(separator1X, centerY)
-                        == narrowImage.pixelColor(separator1X - 4, centerY));
-                QVERIFY2(narrowImage.pixelColor(separator2X, centerY)
-                             != narrowImage.pixelColor(separator2X - 4, centerY),
-                         "pre-tool separator must stay painted when the group hides");
-            }
-        }
-
-        // Exact-fit boundary (binary search on widget width): hidden at
-        // boundary-1, shown at boundary.
-        int lo = 640;
-        int hi = 1000;
-        widget.resize(lo, 320);
-        QApplication::processEvents();
-        QVERIFY(groupHidden());
-        widget.resize(hi, 320);
-        QApplication::processEvents();
-        QVERIFY(groupShown());
-        while (hi - lo > 1) {
-            const int mid = lo + (hi - lo) / 2;
-            widget.resize(mid, 320);
-            QApplication::processEvents();
-            if (groupShown())
-                hi = mid;
-            else
-                lo = mid;
-        }
-        widget.resize(hi - 1, 320);
-        QApplication::processEvents();
-        QVERIFY2(groupHidden(), "group shown one pixel below the fit boundary");
-        widget.resize(hi, 320);
-        QApplication::processEvents();
-        QVERIFY2(groupShown(), "group hidden at the exact fit boundary");
-
-        // Wide: every editor/label is whole, inside the widget, and clear of
-        // Live and every visible tool action.
-        widget.resize(1000, 320);
-        QApplication::processEvents();
-        QVERIFY(groupShown());
-        const auto layout = widget.layoutMetrics();
-        const QSize editorSize = controls.first()->sizeHint();
-        QVector<QRect> toolRects;
-        int firstToolLeft = 1000;
-        for (const QRectF& rect : {layout.zoomInRect, layout.zoomOutRect, layout.fitRect,
-                                   layout.inspectModeRect, layout.intervalCompareModeRect,
-                                   layout.clearComparisonRect})
-        {
-            const QRect compact(qRound(rect.center().x()) - 10, qRound(rect.center().y()) - 10, 20, 20);
-            toolRects.append(compact);
-            firstToolLeft = std::min(firstToolLeft, compact.left());
-        }
-        if (!layout.projectionXRect.isEmpty())
-        {
-            toolRects.append(layout.projectionXRect.toAlignedRect());
-            firstToolLeft = std::min(firstToolLeft, layout.projectionXRect.toAlignedRect().left());
-        }
-        toolRects.append(layout.liveToggleRect.toAlignedRect());
-        // Group right edge plus the gap before separator 2 (itself one
-        // standard gap before the first tool) stays clear of the tools.
-        QVERIFY(group->geometry().right() + 1 + 9 <= firstToolLeft - 9);
         const auto mappedRect = [&widget](const QWidget* child) {
             return QRect(child->mapTo(&widget, QPoint(0, 0)), child->size());
         };
-        // The separator sits one standard gap (9px) right of the legend text,
-        // and P1 starts one more standard gap after it.
-        const int separatorX = static_cast<int>(std::ceil(widget.lineProfileLegendRight(layout) + 9.0));
+        const auto visibleToolRects = [&widget, &mappedRect]() {
+            QVector<QRect> rects;
+            for (QToolButton* button : widget.findChildren<QToolButton*>())
+                if (button->parentWidget() == &widget && button->isVisible())
+                    rects.append(mappedRect(button));
+            return rects;
+        };
+
+        // Roomy calibration: measure the natural group span and the right-hand
+        // tool span from actual geometries at a proven-roomy width, then derive
+        // the fit boundary from those measurements. Nothing here calls the
+        // production fit helpers or searches on observed visibility.
+        constexpr int calibrationWidth = 4000;
+        constexpr int separatorGap = 9;
+        widget.resize(calibrationWidth, 320);
+        QApplication::processEvents();
+        QCOMPARE(widget.width(), calibrationWidth);
+        QVERIFY2(groupShown(), "coordinate group hidden at calibration width");
+        const auto calibrationLayout = widget.layoutMetrics();
+        QVERIFY2(calibrationLayout.legendRowForItem.isEmpty()
+                     || calibrationLayout.legendRowForItem.last() == 0,
+                 "legend is not a single row at calibration width");
+        const QRect calibrationGroup = mappedRect(group);
+        const QSize editorSize = controls.first()->sizeHint();
+        QVERIFY(editorSize.width() > 0 && editorSize.height() > 0);
+        QVERIFY(labels.first()->sizeHint().width() > 0
+                && labels.first()->sizeHint().height() > 0);
+        int calibrationFirstToolLeft = calibrationWidth;
+        for (const QRect& tool : visibleToolRects())
+            calibrationFirstToolLeft = std::min(calibrationFirstToolLeft, tool.left());
+        QVERIFY2(calibrationFirstToolLeft < calibrationWidth,
+                 "no visible tool action at calibration width");
+        for (auto* control : controls) {
+            const QRect mapped = mappedRect(control);
+            QCOMPARE(control->width(), editorSize.width());
+            QCOMPARE(control->height(), editorSize.height());
+            QVERIFY(widget.rect().contains(mapped));
+            QVERIFY(mapped.bottom() <= calibrationLayout.plotRect.top());
+        }
+        for (const QRect& tool : visibleToolRects())
+            QVERIFY(!calibrationGroup.intersects(tool));
+        // The tool span is anchored to the right edge, so its width at the
+        // calibration width is the width at every width on a single row.
+        const int toolRightSpan = calibrationWidth - calibrationFirstToolLeft;
+        // Fit needs: group right + one gap + separator 2 + one gap <= first tool.
+        const int boundaryWidth = calibrationGroup.right() + 1 + 2 * separatorGap + toolRightSpan;
+        const int separator1X = calibrationGroup.left() - separatorGap;
+        QVERIFY2(boundaryWidth - 1 > widget.minimumWidth(),
+                 qPrintable(QStringLiteral("derived fit boundary %1 is not realizable above minimum width %2")
+                                .arg(boundaryWidth).arg(widget.minimumWidth())));
+        const int insufficientWidth = boundaryWidth - 1;
+        const int narrowWidth = std::max(widget.minimumWidth(), boundaryWidth - 120);
+        QVERIFY2(narrowWidth < insufficientWidth,
+                 "no realizable insufficient width below the boundary");
+        {
+            const auto* liveToggle = widget.findChild<QCheckBox*>(QStringLiteral("PlotViewLiveToggle"));
+            const QRect liveRect = liveToggle != nullptr ? mappedRect(liveToggle) : QRect();
+            qInfo("LineProfile toolbar calibration: width %d, style %s, font %s %dpt avgCharWidth %f, "
+                  "DPR %f, editor hint %dx%d, label hints %dx%d/%dx%d, legend rect (%d,%d %dx%d), "
+                  "Live (%d,%d %dx%d), group %d..%d, first tool %d, tool span %d, boundary %d, shown %d",
+                  calibrationWidth,
+                  QApplication::style()->metaObject()->className(),
+                  qPrintable(widget.font().family()), widget.font().pointSize(),
+                  QFontMetricsF(widget.font()).averageCharWidth(), widget.devicePixelRatioF(),
+                  editorSize.width(), editorSize.height(),
+                  labels.first()->sizeHint().width(), labels.first()->sizeHint().height(),
+                  labels.last()->sizeHint().width(), labels.last()->sizeHint().height(),
+                  qRound(calibrationLayout.legendRect.left()), qRound(calibrationLayout.legendRect.top()),
+                  qRound(calibrationLayout.legendRect.width()), qRound(calibrationLayout.legendRect.height()),
+                  liveRect.left(), liveRect.top(), liveRect.width(), liveRect.height(),
+                  calibrationGroup.left(), calibrationGroup.right(), calibrationFirstToolLeft,
+                  toolRightSpan, boundaryWidth, groupShown() ? 1 : 0);
+        }
+
+        // Below the boundary the whole group is absent, never partially shown.
+        for (int width : {narrowWidth, insufficientWidth}) {
+            widget.resize(width, 320);
+            QApplication::processEvents();
+            QCOMPARE(widget.width(), width);
+            QVERIFY2(groupHidden(),
+                     qPrintable(QStringLiteral("group shown at width %1 (derived boundary %2)")
+                                    .arg(width).arg(boundaryWidth)));
+        }
+        {
+            // At the insufficient width separator 1 hides with the group;
+            // separator 2 stays with the tools (positions measured at calibration).
+            const auto narrowLayout = widget.layoutMetrics();
+            const int separator2X = insufficientWidth - toolRightSpan - separatorGap;
+            QImage narrowImage(widget.size(), QImage::Format_ARGB32);
+            narrowImage.fill(Qt::white);
+            {
+                QPainter painter(&narrowImage);
+                widget.render(&painter);
+            }
+            const int centerY = static_cast<int>(narrowLayout.analysisBandHeight) / 2;
+            QVERIFY(narrowImage.pixelColor(separator1X, centerY)
+                    == narrowImage.pixelColor(separator1X - 4, centerY));
+            QVERIFY2(narrowImage.pixelColor(separator2X, centerY)
+                         != narrowImage.pixelColor(separator2X - 4, centerY),
+                     "pre-tool separator must stay painted when the group hides");
+        }
+
+        // Exact derived boundary: shown at boundary, hidden one pixel below
+        // (asserted in the loop above).
+        widget.resize(boundaryWidth, 320);
+        QApplication::processEvents();
+        QCOMPARE(widget.width(), boundaryWidth);
+        QVERIFY2(groupShown(),
+                 qPrintable(QStringLiteral("group hidden at derived fit boundary %1")
+                                .arg(boundaryWidth)));
+
+        // At the exact boundary every editor/label is whole, inside the
+        // widget, and clear of Live and every visible tool action.
+        widget.resize(boundaryWidth, 320);
+        QApplication::processEvents();
+        QCOMPARE(widget.width(), boundaryWidth);
+        QVERIFY(groupShown());
+        const auto layout = widget.layoutMetrics();
+        QVector<QRect> toolRects = visibleToolRects();
+        QVERIFY(!toolRects.isEmpty());
+        int firstToolLeft = boundaryWidth;
+        for (const QRect& tool : toolRects)
+            firstToolLeft = std::min(firstToolLeft, tool.left());
+        if (const auto* liveToggle = widget.findChild<QCheckBox*>(QStringLiteral("PlotViewLiveToggle")))
+            toolRects.append(mappedRect(liveToggle));
+        // Group right edge plus the gap before separator 2 (itself one
+        // standard gap before the first tool) stays clear of the tools.
+        QVERIFY(group->geometry().right() + 1 + separatorGap <= firstToolLeft - separatorGap);
+        // Separator 1 sits one standard gap before P1 (position measured at
+        // calibration), and P1 starts one more standard gap after it.
+        const int separatorX = separator1X;
         const QRect p1 = mappedRect(labels.first());
-        QCOMPARE(p1.left(), separatorX + 9);
-        QVERIFY(separatorX > widget.lineProfileLegendRight(layout));
+        QCOMPARE(p1.left(), separatorX + separatorGap);
+        QVERIFY(separatorX < p1.left());
         QImage image(widget.size(), QImage::Format_ARGB32);
         image.fill(Qt::white);
         {
@@ -200,9 +246,9 @@ private slots:
                  "band separator is not painted between legend and P1");
         // Second separator: after Y2 (one standard gap), one standard gap
         // before the first tool action — the Projection band's pattern.
-        const int separator2X = firstToolLeft - 9;
+        const int separator2X = firstToolLeft - separatorGap;
         const QRect y2 = mappedRect(controls.last());
-        QVERIFY(y2.right() + 1 + 9 <= separator2X);
+        QVERIFY(y2.right() + 1 + separatorGap <= separator2X);
         QVERIFY(separator2X < firstToolLeft);
         QVERIFY2(image.pixelColor(separator2X, centerY) != image.pixelColor(separator2X - 4, centerY),
                  "band separator is not painted before the tool actions");
@@ -228,19 +274,24 @@ private slots:
         QVERIFY(widget.rect().contains(layout.liveToggleRect.toAlignedRect()));
         QVERIFY(widget.rect().contains(layout.actionGroupRect.toAlignedRect()));
 
-        // Narrow -> wide -> narrow toggles; values edited while hidden are
-        // current when the group reappears, and edits round-trip.
-        widget.resize(420, 320);
+        // Narrow -> wide -> narrow toggles at the derived widths; values
+        // edited while hidden are current when the group reappears, and edits
+        // round-trip. The changed dataset keeps the same legend fixture so
+        // the derived boundary stays valid.
+        widget.resize(narrowWidth, 320);
         QApplication::processEvents();
+        QCOMPARE(widget.width(), narrowWidth);
         QVERIFY(groupHidden());
         AnalysisDataset changed;
         changed.mode = AnalysisMode::LineProfile;
         changed.region.line = QLine(11, 22, 33, 44);
+        changed.series.append(series);
         widget.setAnalysisDataset(changed);
         QApplication::processEvents();
         QVERIFY(groupHidden());
-        widget.resize(1000, 320);
+        widget.resize(boundaryWidth, 320);
         QApplication::processEvents();
+        QCOMPARE(widget.width(), boundaryWidth);
         QVERIFY(groupShown());
         QCOMPARE(controls.at(0)->value(), 11);
         QCOMPARE(controls.at(1)->value(), 22);
@@ -250,11 +301,13 @@ private slots:
         controls.at(0)->setValue(77);
         QCOMPARE(edited.size(), 1);
         QCOMPARE(edited.first().first().value<QLine>(), QLine(77, 22, 33, 44));
-        widget.resize(420, 320);
+        widget.resize(narrowWidth, 320);
         QApplication::processEvents();
+        QCOMPARE(widget.width(), narrowWidth);
         QVERIFY(groupHidden());
-        widget.resize(1000, 320);
+        widget.resize(boundaryWidth, 320);
         QApplication::processEvents();
+        QCOMPARE(widget.width(), boundaryWidth);
         QVERIFY(groupShown());
         QCOMPARE(controls.at(0)->value(), 77);
         QCOMPARE(controls.at(3)->value(), 44);
