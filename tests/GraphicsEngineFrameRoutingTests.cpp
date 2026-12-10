@@ -4544,8 +4544,11 @@ void GraphicsEngineFrameRoutingTests::reparentPreservesCurrentFrame()
 }
 
 // Defined later in this translation unit (same unnamed namespace).
+namespace
+{
 GraphicsSourcePresentationStats findSourceStats(const GraphicsPresentationStats& stats,
                                                 const std::string& sourceId);
+} // namespace
 
 // Observation-only paint counters: sum over views of paints that drew content newly installed in
 // that view (each Grid view counts on its own), repaints of a view's unchanged revision only
