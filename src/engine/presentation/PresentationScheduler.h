@@ -196,6 +196,8 @@ public:
     void resetCommittedRevisions();
     /** Scene barrier: advanced by clear, observed by the viewer when it claims an item. */
     [[nodiscard]] std::uint64_t sceneGeneration() const;
+    /** Latest admission sequence handed out so far (0 before the first admission); lock-ordered with admission. */
+    [[nodiscard]] std::uint64_t latestAdmissionSequence() const;
 
     /** Validates and applies a new capacity/policy configuration. */
     bool setConfig(const GraphicsPresentationConfig& config);

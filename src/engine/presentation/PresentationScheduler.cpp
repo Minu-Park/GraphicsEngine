@@ -1241,6 +1241,12 @@ std::uint64_t PresentationScheduler::sceneGeneration() const
     return m_sceneGeneration.load(std::memory_order_acquire);
 }
 
+std::uint64_t PresentationScheduler::latestAdmissionSequence() const
+{
+    const Lock lock(*this);
+    return m_admissionSequence;
+}
+
 bool PresentationScheduler::setConfig(const GraphicsPresentationConfig& config)
 {
     if (!config.isValid())

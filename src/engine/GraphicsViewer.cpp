@@ -429,6 +429,10 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             &GraphicsViewer::clearAnalysisResults);
     connect(m_imageBackend, &MultiSourceImageBackend::attachedTabActivated, this,
             [this](const QString& tabId) { activateLogicalTab(tabId); });
+    connect(m_imageBackend, &MultiSourceImageBackend::attachedTabDetachRequested, this,
+            [this](const QString& tabId) { (void)detachDataTabForUserAction(tabId); });
+    connect(m_imageBackend, &MultiSourceImageBackend::attachedTabCloseRequested, this,
+            [this](const QString& tabId) { (void)closeAttachedTabForUserAction(tabId); });
     connect(m_imageBackend, &MultiSourceImageBackend::sourceLayoutPreferenceRequested, this,
             [this](const GraphicsSourceLayout layout) { applySourceLayoutPreference(layout); });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& pageId)
@@ -904,12 +908,14 @@ void GraphicsViewer::setViewportOnly(const bool enabled)
     if (m_viewportOnly)
     {
         applyViewportOnlyVisibility();
+        syncAttachedTabStrip();
         return;
     }
 
     // Rebuild the normal backend layout so source-control visibility follows
     // the current display mode instead of a stale HMI-era widget state.
     refreshVisibleBackend();
+    syncAttachedTabStrip();
 }
 
 bool GraphicsViewer::isViewportOnly() const noexcept
@@ -2421,6 +2427,13 @@ void GraphicsViewer::syncAttachedTabStrip()
             tabs.push_back({entry.pageId, entry.title});
         }
     }
+    // #844: per-tab Detach/Close buttons exist only on an opted-in originating
+    // viewer in Tabs mode with a visible strip's worth of tabs; the backend
+    // rechecks its own layout/suppression state before creating any button.
+    const bool tabActionsEnabled = !isDetachedHost() && m_detachedViewPlacement != nullptr
+        && m_effectiveSourceLayout == GraphicsSourceLayout::Tabs && !m_viewportOnly
+        && attachedTabCount() >= 2;
+    m_imageBackend->setAttachedTabActionsEnabled(tabActionsEnabled);
     m_imageBackend->setAttachedTabs(tabs, m_activeView.activeTabId);
     QStringList cells;
     cells.reserve(static_cast<qsizetype>(m_gridClaimsInStripOrder.size()));
@@ -2923,7 +2936,8 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
         withdrawSourcePage(tabId);
         m_sourceState.removedPages.push_back(tabId);
         invalidateLiveSource(tabId);
-        slot.closedIndependentRoles.insert({static_cast<int>(kind), resourceId});
+        slot.closedIndependentRoles[{static_cast<int>(kind), resourceId}]
+            = m_presentationScheduler->latestAdmissionSequence();
         if (wasActive)
         {
             m_activeView.activeTabId.clear();
@@ -3262,6 +3276,7 @@ bool GraphicsViewer::activateFirstRemainingTab()
 
 void GraphicsViewer::handleAuthoritativeTeardown()
 {
+    const bool wasDetachedHost = isDetachedHost();
     m_authoritativeOwner = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
@@ -3292,7 +3307,12 @@ void GraphicsViewer::handleAuthoritativeTeardown()
         return;
     }
     m_analysisPanelManager->closeAll();
+    if (!self)
+    {
+        return;
+    }
     m_pendingAnalysisPresentations.clear();
+    notifyDetachedViewEmptiedIfNeeded(wasDetachedHost);
 }
 
 void GraphicsViewer::forwardCommittedRevisionToDetachedHosts(const GraphicsSourceBinding& binding)
@@ -3638,6 +3658,7 @@ bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
     {
         return true;
     }
+    notifyDetachedViewEmptiedIfNeeded(true);
     return true;
 }
 
@@ -3720,7 +3741,8 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
     // The independent materialization role lives on the Authoritative Source Owner.
     if (SourceSlot* const ownerSlot = owner->slotFor(foundSlot->binding); ownerSlot != nullptr)
     {
-        ownerSlot->closedIndependentRoles.insert({static_cast<int>(kind), resourceId});
+        ownerSlot->closedIndependentRoles[{static_cast<int>(kind), resourceId}]
+            = owner->m_presentationScheduler->latestAdmissionSequence();
     }
     owner->m_detachedTabHosts.remove(tabId);
     owner->m_detachedTabBindings.remove(tabId);
@@ -3738,6 +3760,7 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
     recomputeGridClaims();
     evaluateGridAfterTopology();
     syncAttachedTabStrip();
+    notifyDetachedViewEmptiedIfNeeded(true);
     return true;
 }
 
@@ -3923,6 +3946,202 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTabForUse
         return std::nullopt;
     }
     return takeDataTab(tabId);
+}
+
+void GraphicsViewer::setDetachedViewPlacement(DetachedViewPlacement placement)
+{
+    m_detachedViewPlacement = std::move(placement);
+    if (m_imageBackend != nullptr)
+    {
+        // Cold strip-sync path only: creates or removes the per-tab buttons now.
+        syncAttachedTabStrip();
+    }
+}
+
+void GraphicsViewer::notifyDetachedViewEmptiedIfNeeded(const bool wasDetachedHost)
+{
+    if (attachedTabCount() > 0)
+    {
+        m_detachedViewHostedTab = true;
+        return;
+    }
+    if ((!wasDetachedHost && !isDetachedHost()) || !m_detachedViewHostedTab)
+    {
+        return;
+    }
+    m_detachedViewHostedTab = false;
+    emit detachedViewEmptied();
+}
+
+bool GraphicsViewer::attachBack()
+{
+    if (!isDetachedView())
+    {
+        return false;
+    }
+    const QPointer<GraphicsViewer> self(this);
+    QVector<QString> tabIds;
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        for (const PageEntry& entry : slot.pages)
+        {
+            tabIds.push_back(entry.pageId);
+        }
+    }
+    bool attachedAny = false;
+    for (const QString& tabId : tabIds)
+    {
+        GraphicsViewer* const owner = authoritativeOwner();
+        if (owner == nullptr || owner == this)
+        {
+            return false;
+        }
+        const QPointer<GraphicsViewer> ownerGuard(owner);
+        auto taken = takeDataTabForUserAction(tabId);
+        if (!taken.has_value())
+        {
+            return false;
+        }
+        const bool attached = ownerGuard != nullptr && ownerGuard->attachDataTab(std::move(*taken));
+        if (!self)
+        {
+            return attached;
+        }
+        if (!attached)
+        {
+            // The tab must stay intact here: restore it while the transfer handle survives.
+            if (taken.has_value() && !taken->tabEntry.pageId.isEmpty())
+            {
+                (void)attachDataTab(std::move(*taken));
+            }
+            return false;
+        }
+        attachedAny = true;
+    }
+    if (attachedAny)
+    {
+        // Last action: a slot may deleteLater() this view.
+        notifyDetachedViewEmptiedIfNeeded(true);
+    }
+    return attachedAny;
+}
+
+void GraphicsViewer::closeDetachedView()
+{
+    if (!isDetachedView())
+    {
+        return;
+    }
+    const QPointer<GraphicsViewer> self(this);
+    QVector<QString> tabIds;
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        for (const PageEntry& entry : slot.pages)
+        {
+            tabIds.push_back(entry.pageId);
+        }
+    }
+    for (const QString& tabId : tabIds)
+    {
+        (void)retireDetachedClosedTab(tabId);
+        if (!self)
+        {
+            return;
+        }
+    }
+    notifyDetachedViewEmptiedIfNeeded(true);
+}
+
+bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
+{
+    if (isDetachedHost() || m_detachedViewPlacement == nullptr || !canUserDetachDataTab(tabId))
+    {
+        return false;
+    }
+    const PageEntry* const entry = tabEntryFor(tabId);
+    if (entry == nullptr)
+    {
+        return false;
+    }
+    const QPointer<GraphicsViewer> self(this);
+    const QString title = entry->title;
+    auto* const detachedView = new GraphicsViewer(m_frameContext);
+    const QPointer<GraphicsViewer> detachedGuard(detachedView);
+    // Mirror the originating host's non-tab options so uncustomized tab state
+    // (which follows the host seed on load) keeps parity on the new host.
+    detachedView->setDisplayOptions(m_displayOptions);
+    detachedView->setRangeDisplayOptions(rangeDisplayOptions());
+    detachedView->setSurfaceRenderOptions(surfaceRenderOptions());
+    detachedView->setPointCloudRenderOptions(pointCloudRenderOptions());
+    detachedView->setLiveAnalysisMaxHz(m_liveAnalysisMaxHz);
+    detachedView->setDiagnosticsEnabled(m_diagnosticsEnabled);
+
+    auto detachedTab = takeDataTabForUserAction(tabId);
+    if (!detachedTab.has_value())
+    {
+        delete detachedView;
+        return false;
+    }
+    if (detachedGuard == nullptr || !detachedGuard->attachDataTab(std::move(*detachedTab)))
+    {
+        if (detachedTab.has_value() && !detachedTab->tabEntry.pageId.isEmpty() && self != nullptr)
+        {
+            (void)attachDataTab(std::move(*detachedTab));
+        }
+        if (detachedGuard != nullptr)
+        {
+            delete detachedGuard.data();
+        }
+        return false;
+    }
+
+    const DetachedViewPlacement placement = m_detachedViewPlacement;
+    bool placed = false;
+    try
+    {
+        placed = placement(detachedGuard.data(), title);
+    }
+    catch (...)
+    {
+        placed = false;
+    }
+    if (placed)
+    {
+        // Ownership transferred to the host; touch neither view nor this again.
+        return true;
+    }
+    if (self == nullptr || detachedGuard == nullptr)
+    {
+        if (detachedGuard != nullptr)
+        {
+            delete detachedGuard.data();
+        }
+        return false;
+    }
+    auto backTab = detachedGuard->takeDataTabForUserAction(tabId);
+    bool restored = false;
+    if (backTab.has_value())
+    {
+        restored = attachDataTab(std::move(*backTab));
+    }
+    if (!restored)
+    {
+        qWarning() << "GraphicsViewer: placement refused and the detached tab could not be restored intact.";
+    }
+    if (detachedGuard != nullptr)
+    {
+        delete detachedGuard.data();
+    }
+    return false;
+}
+
+bool GraphicsViewer::closeAttachedTabForUserAction(const QString& tabId)
+{
+    if (isDetachedHost() || m_detachedViewPlacement == nullptr || !canUserDetachDataTab(tabId))
+    {
+        return false;
+    }
+    return retireClosedIndependentTab(tabId);
 }
 
 std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const QString& tabId)
@@ -4668,6 +4887,10 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     }
     detached.authoritativeOwner = nullptr;
     detached.tabEntry.pageId.clear();
+    if (!attachBack && isDetachedHost())
+    {
+        m_detachedViewHostedTab = true;
+    }
     return true;
 }
 
@@ -4749,24 +4972,48 @@ void GraphicsViewer::withdrawSourcePages(SourceSlot& slot)
     }
 }
 
-bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
+bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot, const std::uint64_t admissionSequence)
 {
     const GraphicsFrame& root = *slot.root;
     const std::size_t producer = producerSlotOf(slot);
     m_sourceState.removedPages.clear();
     const auto kindOf = [](DataTabAnchorKind kind) { return static_cast<int>(kind); };
+    // #844 close/commit fence: a closed role is consumable only by a commit whose
+    // admission sequence is newer than the latest admission at close time. Older
+    // (pre-close accepted, late-committed) revisions neither recreate nor consume it.
+    std::set<std::pair<int, std::string>> fencedRoles;
+    bool hasConsumableClosedRole = false;
+    for (const auto& [role, admissionCutoff] : slot.closedIndependentRoles)
+    {
+        if (admissionSequence > admissionCutoff)
+        {
+            hasConsumableClosedRole = true;
+        }
+        else
+        {
+            fencedRoles.insert(role);
+        }
+    }
+    const auto isFenced = [&fencedRoles](DataTabAnchorKind kind, const std::string& id) {
+        return fencedRoles.count({static_cast<int>(kind), id}) != 0;
+    };
 
     // Warm path: the same resources in the same order with the same groups reuse every
-    // tab entry and allocate nothing. A pending closed-independent role always takes
-    // the cold path so it is consumed or invalidated by this fresh commit. A slot with
+    // tab entry and allocate nothing. A consumable closed-independent role always takes
+    // the cold path so it is recreated by this fresh commit; a still-fenced role's
+    // resources are skipped by the warm check and stay pending. A slot with
     // live detached tabs also takes the cold path so detached identities are kept out
     // of this host's pages without ever being recreated here (#854 F3).
-    if (slot.closedIndependentRoles.empty() && !hasDetachedTabsForSlot(slot))
+    if (!hasConsumableClosedRole && !hasDetachedTabsForSlot(slot))
     {
         bool sameShape = true;
         std::size_t index = 0;
         const auto checkTab = [&](DataTabAnchorKind kind, const std::string& id,
                                   const std::string& displayName, const std::string& groupId) {
+            if (isFenced(kind, id))
+            {
+                return;
+            }
             if (index >= slot.pages.size())
             {
                 sameShape = false;
@@ -4790,6 +5037,10 @@ bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
         }
         const auto check3D = [&](DataTabAnchorKind kind, const std::string& id,
                                  const std::string& displayName, const std::string& groupId) {
+            if (isFenced(kind, id))
+            {
+                return;
+            }
             if (index < slot.pages.size() && slot.pages[index].anchorKind == kind
                 && slot.pages[index].resourceId == id)
             {
@@ -4925,18 +5176,34 @@ bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
     std::set<QString> detachedKept;
 
     // Step 1: surviving live 3D tabs stay; closed-independent roles are consumed by this
-    // fresh accepted commit or invalidated by actual withdrawal / kind change.
+    // fresh accepted commit or invalidated by actual withdrawal / kind change. Fenced roles
+    // (admission at or before close) survive this reconcile untouched: no recreation, no
+    // consumption and no invalidation, so a later post-close admission still recreates.
     std::set<std::pair<int, std::string>> liveTabs;
     std::set<std::pair<int, std::string>> recreatedTabs;
-    for (const auto& role : slot.closedIndependentRoles)
+    for (const auto& [role, admissionCutoff] : slot.closedIndependentRoles)
     {
+        if (admissionSequence <= admissionCutoff)
+        {
+            continue;
+        }
         const auto kind = static_cast<DataTabAnchorKind>(role.first);
         if (present(kind, role.second) != nullptr)
         {
             recreatedTabs.insert(role);
         }
     }
-    slot.closedIndependentRoles.clear();
+    for (auto it = slot.closedIndependentRoles.begin(); it != slot.closedIndependentRoles.end();)
+    {
+        if (fencedRoles.count(it->first) != 0)
+        {
+            ++it;
+        }
+        else
+        {
+            it = slot.closedIndependentRoles.erase(it);
+        }
+    }
 
     // Step 2: retain or revoke previously bound non-anchor cohort representatives.
     std::map<std::pair<std::string, int>, std::string> representatives;
@@ -4964,6 +5231,13 @@ bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
     std::map<std::pair<int, std::string>, Decision> decisions;
     const auto classify = [&](DataTabAnchorKind kind, const std::string& id, const std::string& groupId) {
         const std::pair<int, std::string> identity{kindOf(kind), id};
+        if (isFenced(kind, id))
+        {
+            // Live routes through adopt(), whose fenced guard suppresses creation here
+            // while the role stays pending for a post-close admission.
+            decisions[identity] = Decision::Live;
+            return;
+        }
         if (detachedInfoFor(kind, id) != nullptr)
         {
             decisions[identity] = Decision::Live;
@@ -5028,6 +5302,10 @@ bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot)
     };
     const auto adopt = [&](DataTabAnchorKind kind, const std::string& id,
                            const std::string& displayName, const std::string& groupId) {
+        if (isFenced(kind, id))
+        {
+            return;
+        }
         if (const DetachedTabInfo* const info = detachedInfoFor(kind, id); info != nullptr)
         {
             detachedKept.insert(info->tabId);
@@ -5214,12 +5492,13 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
 }
 
 bool GraphicsViewer::commitAuthoritativeSlotRoot(SourceSlot& slot,
-                                                 std::shared_ptr<const GraphicsFrame> root)
+                                                 std::shared_ptr<const GraphicsFrame> root,
+                                                 const std::uint64_t admissionSequence)
 {
     slot.root = std::move(root);
     slot.revision = ++m_sourceState.commitSerial;
     m_presentationScheduler->noteCommitted(slot.binding, slot.revision);
-    const bool tabsChanged = reconcileSourcePages(slot);
+    const bool tabsChanged = reconcileSourcePages(slot, admissionSequence);
     for (PageEntry& page : slot.pages) page.committedRevision = slot.revision;
     if (tabsChanged)
     {
@@ -5241,9 +5520,11 @@ bool GraphicsViewer::commitAuthoritativeSlotRoot(SourceSlot& slot,
 }
 
 bool GraphicsViewer::commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
-                                                    std::optional<GraphicsSourceRevision>& committed)
+                                                    std::optional<GraphicsSourceRevision>& committed,
+                                                    const std::uint64_t admissionSequence)
 {
-    const bool tabsChanged = commitAuthoritativeSlotRoot(slot, std::make_shared<const GraphicsFrame>(std::move(frame)));
+    const bool tabsChanged = commitAuthoritativeSlotRoot(
+        slot, std::make_shared<const GraphicsFrame>(std::move(frame)), admissionSequence);
     committed = GraphicsSourceRevision{slot.binding, slot.revision};
     if (m_sourceState.fileOrigin.has_value() && m_sourceState.fileOrigin->source == slot.binding)
         m_sourceState.fileOrigin.reset();
@@ -5638,7 +5919,7 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
     // Captured before the authoritative commit: forwarding may activate this slot through
     // the backend's first-page hook, which the selection step below must still observe.
     const bool noActiveBefore = !m_activeView.hasActiveSource;
-    const bool tabsChanged = commitAuthoritativeSourceFrame(slot, std::move(frame), committed);
+    const bool tabsChanged = commitAuthoritativeSourceFrame(slot, std::move(frame), committed, item.admissionSequence);
 
     // Selection: keep the same qualified resource when it is still present, otherwise the first
     // compatible resource of this source; an inactive source never changes the selection.
@@ -5773,7 +6054,8 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         SourceSlot* slot = slotFor(root.source);
         if (slot == nullptr) continue;
         // The item keeps its own handles: the scheduler attributes retained bytes per root from them.
-        commitAuthoritativeSlotRoot(*slot, std::make_shared<const GraphicsFrame>(root.frame));
+        commitAuthoritativeSlotRoot(*slot, std::make_shared<const GraphicsFrame>(root.frame),
+                                    item.admissionSequence);
     }
     if (!item.request.document.empty())
         if (const SourceSlot* anchor = slotFor(item.request.document.front().source); anchor != nullptr)
@@ -6905,6 +7187,7 @@ void GraphicsViewer::clearData()
         ++m_presentationGeneration;
     }
     const bool hadScene = m_activeView.hasActiveSource;
+    const bool wasDetachedHost = isDetachedHost();
     (void)advanceMeasurementGeneration(QString());
     QSet<QString> invalidatedSources;
     for (const LiveAnalysisBinding& binding : std::as_const(m_liveAnalysisBindings))
@@ -6994,6 +7277,10 @@ void GraphicsViewer::clearData()
         if (!self) return;
     }
     dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "clear");
+    if (self)
+    {
+        notifyDetachedViewEmptiedIfNeeded(wasDetachedHost);
+    }
 }
 
 void GraphicsViewer::resetScenePayload()

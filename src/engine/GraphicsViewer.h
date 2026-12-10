@@ -205,6 +205,31 @@ public:
     void setViewportOnly(bool enabled);
     [[nodiscard]] bool isViewportOnly() const noexcept;
 
+    /**
+     * @brief Host placement callback for a GE-created detached view (#844).
+     * @details Receives the new detached `GraphicsViewer` (already hosting the
+     *          detached tab) and its title. Returning true transfers widget
+     *          ownership to the host (for example an MDI shell); returning
+     *          false refuses placement, and GE restores the exact tab to the
+     *          originating viewer and deletes the detached view.
+     */
+    using DetachedViewPlacement = std::function<bool(GraphicsViewer* view, const QString& title)>;
+    /** @brief Opts this originating viewer into per-tab Detach/Close (#844).
+     *  @details Host opt-in on a non-detached viewer; an empty placement disables
+     *          the per-tab Detach and Close affordances entirely, leaving other
+     *          viewers (script output, detached views) unchanged. GUI thread only. */
+    void setDetachedViewPlacement(DetachedViewPlacement placement);
+    /** @brief True while this viewer is a detached view hosting a transferred tab (#844). */
+    [[nodiscard]] bool isDetachedView() const noexcept { return m_authoritativeOwner != nullptr; }
+    /** @brief Moves this detached view's tab back to its Authoritative Source Owner (#844).
+     *  @details Allowed even when the owner currently has zero or one attached tabs.
+     *          On failure the tab stays intact in this detached view. GUI thread only. */
+    bool attachBack();
+    /** @brief Retires this detached view's tab without attaching back (#844).
+     *  @details The closed role is recorded on the owner, so only data newly
+     *          accepted after this close recreates the tab. GUI thread only. */
+    void closeDetachedView();
+
     void loadFile(const QString& filePath);
 
     /** Reports whether the active cohort contains explicit geometry. GUI thread only. */
@@ -521,6 +546,15 @@ signals:
      * @param error Writer diagnostic; empty on success.
      */
     void saveFinished(quint64 jobId, const QString& filePath, bool success, const QString& error);
+    /**
+     * @brief Reports that a detached view stopped hosting any tab (#844).
+     * @details Emitted exactly once per transition to zero hosted tabs: after a
+     *          successful `attachBack()`, `closeDetachedView()`, source
+     *          withdrawal or kind change, owner clear/topology replacement, or
+     *          owner teardown. It never fires while the view still hosts a tab.
+     *          Safe to delete the view with `deleteLater()` from a slot.
+     */
+    void detachedViewEmptied();
 
 protected:
     bool event(QEvent* event) override;
@@ -604,8 +638,10 @@ private:
          * sole-of-kind 3D resources bound into a 2D tab's cohort without their own tab.
          */
         std::map<std::pair<std::string, int>, std::string> cohortRepresentatives;
-        /** (anchor-kind value, resourceId) roles of independently materialized tabs closed by the user. */
-        std::set<std::pair<int, std::string>> closedIndependentRoles;
+        /** (anchor-kind value, resourceId) roles of independently materialized tabs closed by the user,
+         *  mapped to the latest scheduler admission sequence at close time: only a commit whose
+         *  admission sequence is newer may recreate the tab (#844 close/commit ordering fence). */
+        std::map<std::pair<int, std::string>, std::uint64_t> closedIndependentRoles;
         /** Tab pre-registered by the topology for the source's first page; consumed when that page appears. */
         QString reservedPageId;
     };
@@ -682,7 +718,7 @@ private:
     /** Reconciles one source's page identities with its committed root: warm reuse or cold adopt/withdraw.
      *  Returns true when the attached-tab set, titles, or resolved 2D eligibility changed
      *  (cold path); a warmed same-shape commit returns false and allocates nothing. */
-    bool reconcileSourcePages(SourceSlot& slot);
+    bool reconcileSourcePages(SourceSlot& slot, std::uint64_t admissionSequence);
     /** Seeds a fresh tab entry's presentation state from the host defaults. */
     void seedTabState(PageEntry& entry, DataTabAnchorKind anchorKind) const;
     /** Copies tab-local visual fields (never host ingress/pacing) between option sets. */
@@ -855,6 +891,16 @@ private:
     bool retireMirroredTabForWithdrawal(const QString& tabId);
     /** Detached Close (#844 seam): retires the tab through this host, records its role on the owner. */
     bool retireDetachedClosedTab(const QString& tabId);
+    /**
+     * @brief User-action Detach (#844): creates the Detached GV, transfers the exact tab, places it.
+     * @details Rechecks placement + `canUserDetachDataTab` at the action boundary. On attach or
+     *          placement failure the exact tab is restored to this viewer and the new view deleted.
+     */
+    bool detachDataTabForUserAction(const QString& tabId);
+    /** @brief User-action attached-tab Close (#844): rechecks eligibility, then retires the exact tab. */
+    bool closeAttachedTabForUserAction(const QString& tabId);
+    /** @brief Emits `detachedViewEmptied()` once when a previously hosting detached view reaches zero tabs. */
+    void notifyDetachedViewEmptiedIfNeeded(bool wasDetachedHost);
     /** Ensures a mirrored slot for `binding` exists on this Detached GV and mirrors its header. */
     SourceSlot* ensureMirroredSlot(const GraphicsSourceBinding& binding,
                                   const GraphicsSourceDescriptor& descriptor,
@@ -894,14 +940,16 @@ private:
      * Returns whether page reconciliation changed the attached-tab topology; grid claims are
      * recomputed only then, never on a warmed same-shape commit.
      */
-    bool commitAuthoritativeSlotRoot(SourceSlot& slot, std::shared_ptr<const GraphicsFrame> root);
+    bool commitAuthoritativeSlotRoot(SourceSlot& slot, std::shared_ptr<const GraphicsFrame> root,
+                                     std::uint64_t admissionSequence);
     /**
      * Live-frame Authoritative Source Owner commit wrapper: commits `frame` via
      * `commitAuthoritativeSlotRoot()`, clears a matching `fileOrigin`, records `committed`,
      * and invalidates removed pages' live bindings. Returns the topology-change flag.
      */
     bool commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
-                                        std::optional<GraphicsSourceRevision>& committed);
+                                        std::optional<GraphicsSourceRevision>& committed,
+                                        std::uint64_t admissionSequence);
     /** Syncs the Presentation Host active-view projection to one slot/resource without committing.
      *  `syncTabStrip` is false only on a warmed commit whose tab set and active tab are unchanged. */
     void syncActiveViewProjection(SourceSlot& slot, const QString& resourceId, bool syncTabStrip = true);
@@ -1392,6 +1440,10 @@ private:
     QHash<QString, DetachedTabRecord> m_detachedTabBindings;
     /** True while this viewer is a Detached GV: producer ingress is refused at admission. */
     std::atomic<bool> m_detachedHostRole{false};
+    /** Host opt-in placement for GE-created detached views (#844); empty disables per-tab Detach/Close. */
+    DetachedViewPlacement m_detachedViewPlacement;
+    /** True once this detached view hosted a tab and has not yet reported emptying (#844). */
+    bool m_detachedViewHostedTab = false;
     /** Presentation Host active-view projection of the active source slot. */
     ActiveViewProjection m_activeView;
     /** @brief Derives active image/range references from the authoritative accepted frame. */
