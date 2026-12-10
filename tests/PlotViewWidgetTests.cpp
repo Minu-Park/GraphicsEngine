@@ -175,6 +175,8 @@ private slots:
         }
 
         // Below the boundary the whole group is absent, never partially shown.
+        // The actual visible tool bounds at each narrow width must reproduce
+        // the calibration right-anchor span; the boundary derivation assumes it.
         for (int width : {narrowWidth, insufficientWidth}) {
             widget.resize(width, 320);
             QApplication::processEvents();
@@ -182,12 +184,22 @@ private slots:
             QVERIFY2(groupHidden(),
                      qPrintable(QStringLiteral("group shown at width %1 (derived boundary %2)")
                                     .arg(width).arg(boundaryWidth)));
+            int actualFirstToolLeft = width;
+            for (const QRect& tool : visibleToolRects())
+                actualFirstToolLeft = std::min(actualFirstToolLeft, tool.left());
+            QVERIFY2(actualFirstToolLeft == width - toolRightSpan,
+                     qPrintable(QStringLiteral("tool span moved at width %1: first tool %2, expected %3 from calibration span %4")
+                                    .arg(width).arg(actualFirstToolLeft)
+                                    .arg(width - toolRightSpan).arg(toolRightSpan)));
         }
         {
             // At the insufficient width separator 1 hides with the group;
             // separator 2 stays with the tools (positions measured at calibration).
             const auto narrowLayout = widget.layoutMetrics();
-            const int separator2X = insufficientWidth - toolRightSpan - separatorGap;
+            int narrowFirstToolLeft = insufficientWidth;
+            for (const QRect& tool : visibleToolRects())
+                narrowFirstToolLeft = std::min(narrowFirstToolLeft, tool.left());
+            const int separator2X = narrowFirstToolLeft - separatorGap;
             QImage narrowImage(widget.size(), QImage::Format_ARGB32);
             narrowImage.fill(Qt::white);
             {
@@ -210,11 +222,13 @@ private slots:
         QVERIFY2(groupShown(),
                  qPrintable(QStringLiteral("group hidden at derived fit boundary %1")
                                 .arg(boundaryWidth)));
+        const auto boundaryLayout = widget.layoutMetrics();
+        QVERIFY2(boundaryLayout.legendRowForItem.isEmpty()
+                     || boundaryLayout.legendRowForItem.last() == 0,
+                 "legend is not a single row at the derived boundary");
 
         // At the exact boundary every editor/label is whole, inside the
         // widget, and clear of Live and every visible tool action.
-        widget.resize(boundaryWidth, 320);
-        QApplication::processEvents();
         QCOMPARE(widget.width(), boundaryWidth);
         QVERIFY(groupShown());
         const auto layout = widget.layoutMetrics();
@@ -991,40 +1005,61 @@ private slots:
         // marker and point annotation.
         const QRect band(qRound(plot.right()) - 40, selected.y() - 2, 36, 5);
         const QRect verticalBand(selected.x() - 2, qRound(plot.bottom()) - 40, 5, 36);
+        QVERIFY2(!band.isEmpty() && widget.rect().contains(band),
+                 qPrintable(QStringLiteral("horizontal band (%1,%2 %3x%4) is empty or outside widget rect (%5,%6 %7x%8)")
+                                .arg(band.x()).arg(band.y()).arg(band.width()).arg(band.height())
+                                .arg(widget.rect().x()).arg(widget.rect().y())
+                                .arg(widget.rect().width()).arg(widget.rect().height())));
+        QVERIFY2(!verticalBand.isEmpty() && widget.rect().contains(verticalBand),
+                 qPrintable(QStringLiteral("vertical band (%1,%2 %3x%4) is empty or outside widget rect (%5,%6 %7x%8)")
+                                .arg(verticalBand.x()).arg(verticalBand.y())
+                                .arg(verticalBand.width()).arg(verticalBand.height())
+                                .arg(widget.rect().x()).arg(widget.rect().y())
+                                .arg(widget.rect().width()).arg(widget.rect().height())));
         const qreal devicePixelRatio = widget.devicePixelRatioF();
         QVERIFY2(devicePixelRatio > 0.0, "widget devicePixelRatio must be positive");
         const auto grabBand = [&widget](const QRect& logicalRect) {
             return widget.grab(logicalRect).toImage();
         };
-        const auto verifyCapture = [&](const QImage& image, const QRect& logicalRect) {
-            QVERIFY2(!image.isNull(), "bounded widget grab returned a null image");
-            QVERIFY2(qAbs(image.devicePixelRatio() - devicePixelRatio) < 0.01,
-                     qPrintable(QStringLiteral("capture DPR %1 != widget DPR %2")
-                                    .arg(image.devicePixelRatio()).arg(devicePixelRatio)));
-            QVERIFY2(qAbs(image.width() - logicalRect.width() * devicePixelRatio) <= 1.0
-                         && qAbs(image.height() - logicalRect.height() * devicePixelRatio) <= 1.0,
-                     qPrintable(QStringLiteral("capture %1x%2 does not match logical %3x%4 at DPR %5")
-                                    .arg(image.width()).arg(image.height())
-                                    .arg(logicalRect.width()).arg(logicalRect.height())
-                                    .arg(devicePixelRatio)));
+        const auto collectCaptureProblems = [&](const QImage& image, const QRect& logicalRect,
+                                                const QString& label, QStringList& problems) {
+            if (image.isNull())
+                problems << QStringLiteral("%1 capture is null").arg(label);
+            if (qAbs(image.devicePixelRatio() - devicePixelRatio) >= 0.01)
+            {
+                problems << QStringLiteral("%1 capture DPR %2 != widget DPR %3")
+                                .arg(label).arg(image.devicePixelRatio()).arg(devicePixelRatio);
+            }
+            if (qAbs(image.width() - logicalRect.width() * devicePixelRatio) > 1.0
+                || qAbs(image.height() - logicalRect.height() * devicePixelRatio) > 1.0)
+            {
+                problems << QStringLiteral("%1 capture %2x%3 does not match logical %4x%5 at DPR %6")
+                                .arg(label).arg(image.width()).arg(image.height())
+                                .arg(logicalRect.width()).arg(logicalRect.height())
+                                .arg(devicePixelRatio);
+            }
         };
         widget.updateHover(QPoint(0, 0));
         const QImage idleBand = grabBand(band);
         const QImage idleVerticalBand = grabBand(verticalBand);
         widget.updateHover(selected);
         QVERIFY(widget.m_hoverX.has_value());
+        QCOMPARE(*widget.m_hoverX, 1.0);
         const QImage inspectedBand = grabBand(band);
         const QImage inspectedVerticalBand = grabBand(verticalBand);
         QEvent leave(QEvent::Leave); QApplication::sendEvent(&widget, &leave);
         QVERIFY(!widget.m_hoverX.has_value());
         const QImage clearedBand = grabBand(band);
         const QImage clearedVerticalBand = grabBand(verticalBand);
-        verifyCapture(idleBand, band);
-        verifyCapture(inspectedBand, band);
-        verifyCapture(clearedBand, band);
-        verifyCapture(idleVerticalBand, verticalBand);
-        verifyCapture(inspectedVerticalBand, verticalBand);
-        verifyCapture(clearedVerticalBand, verticalBand);
+        QStringList captureProblems;
+        collectCaptureProblems(idleBand, band, QStringLiteral("idle horizontal"), captureProblems);
+        collectCaptureProblems(inspectedBand, band, QStringLiteral("inspected horizontal"), captureProblems);
+        collectCaptureProblems(clearedBand, band, QStringLiteral("cleared horizontal"), captureProblems);
+        collectCaptureProblems(idleVerticalBand, verticalBand, QStringLiteral("idle vertical"), captureProblems);
+        collectCaptureProblems(inspectedVerticalBand, verticalBand, QStringLiteral("inspected vertical"), captureProblems);
+        collectCaptureProblems(clearedVerticalBand, verticalBand, QStringLiteral("cleared vertical"), captureProblems);
+        QVERIFY2(captureProblems.isEmpty(),
+                 qPrintable(QStringLiteral("invalid bounded grabs: %1").arg(captureProblems.join(QStringLiteral("; ")))));
         qInfo("Inspect guide: widget DPR %f, selected logical (%d,%d), "
               "horizontal band logical (%d,%d %dx%d) physical %dx%d, "
               "vertical band logical (%d,%d %dx%d) physical %dx%d",
