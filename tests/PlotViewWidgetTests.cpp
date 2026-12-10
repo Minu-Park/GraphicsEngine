@@ -111,12 +111,16 @@ private slots:
         // Roomy calibration: measure the natural group span and the right-hand
         // tool span from actual geometries at a proven-roomy width, then derive
         // the fit boundary from those measurements. Nothing here calls the
-        // production fit helpers or searches on observed visibility.
+        // production fit helpers or searches on observed visibility. A native
+        // screen may clamp the requested roomy width, so all calibration math
+        // below uses the realized widget width.
         constexpr int calibrationWidth = 4000;
         constexpr int separatorGap = 9;
         widget.resize(calibrationWidth, 320);
         QApplication::processEvents();
-        QCOMPARE(widget.width(), calibrationWidth);
+        const int actualCalibrationWidth = widget.width();
+        QVERIFY2(actualCalibrationWidth > 0,
+                 "calibration resize produced a zero-width widget");
         QVERIFY2(groupShown(), "coordinate group hidden at calibration width");
         const auto calibrationLayout = widget.layoutMetrics();
         QVERIFY2(calibrationLayout.legendRowForItem.isEmpty()
@@ -127,10 +131,10 @@ private slots:
         QVERIFY(editorSize.width() > 0 && editorSize.height() > 0);
         QVERIFY(labels.first()->sizeHint().width() > 0
                 && labels.first()->sizeHint().height() > 0);
-        int calibrationFirstToolLeft = calibrationWidth;
+        int calibrationFirstToolLeft = actualCalibrationWidth;
         for (const QRect& tool : visibleToolRects())
             calibrationFirstToolLeft = std::min(calibrationFirstToolLeft, tool.left());
-        QVERIFY2(calibrationFirstToolLeft < calibrationWidth,
+        QVERIFY2(calibrationFirstToolLeft < actualCalibrationWidth,
                  "no visible tool action at calibration width");
         for (auto* control : controls) {
             const QRect mapped = mappedRect(control);
@@ -143,10 +147,13 @@ private slots:
             QVERIFY(!calibrationGroup.intersects(tool));
         // The tool span is anchored to the right edge, so its width at the
         // calibration width is the width at every width on a single row.
-        const int toolRightSpan = calibrationWidth - calibrationFirstToolLeft;
+        const int toolRightSpan = actualCalibrationWidth - calibrationFirstToolLeft;
         // Fit needs: group right + one gap + separator 2 + one gap <= first tool.
         const int boundaryWidth = calibrationGroup.right() + 1 + 2 * separatorGap + toolRightSpan;
         const int separator1X = calibrationGroup.left() - separatorGap;
+        QVERIFY2(boundaryWidth < actualCalibrationWidth,
+                 qPrintable(QStringLiteral("derived boundary %1 is not roomier than realized calibration width %2 (requested %3)")
+                                .arg(boundaryWidth).arg(actualCalibrationWidth).arg(calibrationWidth)));
         QVERIFY2(boundaryWidth - 1 > widget.minimumWidth(),
                  qPrintable(QStringLiteral("derived fit boundary %1 is not realizable above minimum width %2")
                                 .arg(boundaryWidth).arg(widget.minimumWidth())));
@@ -157,10 +164,10 @@ private slots:
         {
             const auto* liveToggle = widget.findChild<QCheckBox*>(QStringLiteral("PlotViewLiveToggle"));
             const QRect liveRect = liveToggle != nullptr ? mappedRect(liveToggle) : QRect();
-            qInfo("LineProfile toolbar calibration: width %d, style %s, font %s %dpt avgCharWidth %f, "
+            qInfo("LineProfile toolbar calibration: requested width %d, actual width %d, style %s, font %s %dpt avgCharWidth %f, "
                   "DPR %f, editor hint %dx%d, label hints %dx%d/%dx%d, legend rect (%d,%d %dx%d), "
                   "Live (%d,%d %dx%d), group %d..%d, first tool %d, tool span %d, boundary %d, shown %d",
-                  calibrationWidth,
+                  calibrationWidth, actualCalibrationWidth,
                   QApplication::style()->metaObject()->className(),
                   qPrintable(widget.font().family()), widget.font().pointSize(),
                   QFontMetricsF(widget.font()).averageCharWidth(), widget.devicePixelRatioF(),
