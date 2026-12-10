@@ -6922,6 +6922,18 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
     const auto bindingB = engine.sourceBinding("b");
     QVERIFY(bindingA.has_value() && bindingB.has_value());
     QVERIFY(bindingA->slot != bindingB->slot);
+
+    // Bounded removal/re-registration: dropping "b" removes only its binding;
+    // "a" keeps its exact slot, and re-registering the pair restores distinct slots.
+    QVERIFY(engine.setSources({{0U, "a", "Camera"}}));
+    QVERIFY(!engine.sourceBinding("b"));
+    const auto survivingA = engine.sourceBinding("a");
+    QVERIFY(survivingA.has_value());
+    QCOMPARE(survivingA->slot, bindingA->slot);
+    QVERIFY(engine.setSources({{0U, "a", "Camera"}, {1U, "b", "Camera"}}));
+    const auto restoredB = engine.sourceBinding("b");
+    QVERIFY(restoredB.has_value());
+    QVERIFY(restoredB->slot != survivingA->slot);
 }
 
 // Run 2 preserves LatestOnly semantics and bounds.
@@ -11931,6 +11943,24 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
         QVERIFY2(pageA != pageB, "same-title sources aliased to one logical tab");
         QCOMPARE(rootOfSource(sameTitle, "a")->metadata().frameIndex, 1U);
         QCOMPARE(rootOfSource(sameTitle, "b")->metadata().frameIndex, 2U);
+        QCOMPARE(sameTitle.attachedTabCount(), 2);
+        auto* sameTitleTabs = sameTitle.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(sameTitleTabs != nullptr);
+        QCOMPARE(sameTitleTabs->count(), 2);
+        const auto sameTitleBackendFor = [&sameTitle](const QString& pageId) -> ImageViewBackend* {
+            for (ImageViewBackend* candidate : sameTitle.findChildren<ImageViewBackend*>())
+                if (candidate->property("graphicsSourceId").toString() == pageId)
+                    return candidate;
+            return nullptr;
+        };
+        ImageViewBackend* sameTitleBackendA = sameTitleBackendFor(pageA);
+        ImageViewBackend* sameTitleBackendB = sameTitleBackendFor(pageB);
+        QVERIFY(sameTitleBackendA != nullptr && sameTitleBackendB != nullptr);
+        QVERIFY(sameTitleBackendA->isVisible() && sameTitleBackendB->isVisible());
+        QTRY_VERIFY(!sameTitleBackendA->widget()->image().isNull()
+                    && sameTitleBackendA->widget()->image().pixelColor(16, 16).red() == 30);
+        QTRY_VERIFY(!sameTitleBackendB->widget()->image().isNull()
+                    && sameTitleBackendB->widget()->image().pixelColor(16, 16).red() == 90);
         const auto sameTitleStats = sameTitle.presentationStats();
         QVERIFY(findSourceStats(sameTitleStats, "a").painted >= 1U);
         QVERIFY(findSourceStats(sameTitleStats, "b").painted >= 1U);
@@ -11940,6 +11970,9 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
         QTRY_COMPARE(rootOfSource(sameTitle, "a")->metadata().frameIndex, 3U);
         QCOMPARE(rootOfSource(sameTitle, "b").get(), retainedB.get());
         QCOMPARE(rootOfSource(sameTitle, "b")->metadata().frameIndex, 2U);
+        // Exact per-page markers: A advanced to 31, B's visible raster stays 90.
+        QTRY_VERIFY(sameTitleBackendA->widget()->image().pixelColor(16, 16).red() == 31);
+        QCOMPARE(sameTitleBackendB->widget()->image().pixelColor(16, 16).red(), 90);
 
         QVERIFY(sameTitle.setActive2DSource(pageA));
         const auto activeA = sameTitle.activeSourceSnapshot();
@@ -11949,6 +11982,22 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
         const auto activeB = sameTitle.activeSourceSnapshot();
         QVERIFY(activeB.has_value());
         QCOMPARE(activeB->descriptor.id, std::string("b"));
+
+        // Decorated tab-strip selection: switching strip indexes activates the
+        // corresponding opaque page's source (no tab-data format is assumed).
+        sameTitleBackend->setSourceLayout(GraphicsSourceLayout::Tabs);
+        QCoreApplication::processEvents();
+        QCOMPARE(sameTitleTabs->count(), 2);
+        sameTitleTabs->setCurrentIndex(0);
+        QCoreApplication::processEvents();
+        const auto stripActiveA = sameTitle.activeSourceSnapshot();
+        QVERIFY(stripActiveA.has_value());
+        QCOMPARE(stripActiveA->descriptor.id, std::string("a"));
+        sameTitleTabs->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+        const auto stripActiveB = sameTitle.activeSourceSnapshot();
+        QVERIFY(stripActiveB.has_value());
+        QCOMPARE(stripActiveB->descriptor.id, std::string("b"));
     }
 }
 
@@ -12878,11 +12927,20 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         QVERIFY(detached.isDetachedHost());
         QCOMPARE(detached.attachedTabCount(), 1);
         QTRY_VERIFY(detached.presentationStats().painted > 0U);
+        // #872 C: the shared-title transfer carries cam.b's revision and range
+        // marker (base 20) to the detached host, not just its tab shell.
+        const auto* detachedCamEntry = f3EntryOf(detached, camBTab);
+        QVERIFY(detachedCamEntry != nullptr);
+        QVERIFY(detachedCamEntry->committedRevision > 0);
+        QTRY_VERIFY(detached.m_sourceState.sourceSlots.front().root != nullptr
+                    && detached.m_sourceState.sourceSlots.front().root->ranges().front().payload.zValues.front() == 20.0F);
 
         const std::uint64_t paintedBefore = detached.presentationStats().painted;
         QVERIFY(setFrameForSource(engine, "cam.b", "Camera", f3RangeImageFrame(30.0F, 30)));
         QTRY_VERIFY(detached.presentationStats().painted > paintedBefore);
         QVERIFY(f3EntryOf(detached, camBTab) != nullptr);
+        QTRY_VERIFY(detached.m_sourceState.sourceSlots.front().root != nullptr
+                    && detached.m_sourceState.sourceSlots.front().root->ranges().front().payload.zValues.front() == 30.0F);
     }
 
     // Review hardening: two tabs of one source on one Detached GV both advance
