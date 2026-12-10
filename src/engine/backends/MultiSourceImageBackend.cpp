@@ -304,19 +304,28 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
         m_updatedSourceIds.insert(entry.id);
         return;
     }
+    const QString entryId = entry.id;
+    QPointer<MultiSourceImageBackend> self(this);
     const bool shouldActivate = valid && !retainsActiveSelection(*activeEntry())
         && !(m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid);
     if (shouldActivate)
     {
-        activate(entry.id);
+        activate(entryId);
     }
     else
     {
-        if (presentsPage(entry.id))
+        if (presentsPage(entryId))
         {
             schedulePresentation();
         }
-        if (wasDisplayable != isDisplayable(entry))
+        // schedulePresentation() may present synchronously and run completion
+        // callbacks that destroy this host or replace the entry: re-resolve.
+        if (!self)
+        {
+            return;
+        }
+        SourceEntry* const current = source(entryId);
+        if (current != nullptr && wasDisplayable != isDisplayable(*current))
         {
             rebuildLayout();
         }
@@ -966,6 +975,7 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
 
 void MultiSourceImageBackend::setGridCells(const QStringList& cellPageIds)
 {
+    QPointer<MultiSourceImageBackend> self(this);
     const bool changed = m_gridCellPageIds != cellPageIds;
     if (changed)
     {
@@ -975,9 +985,17 @@ void MultiSourceImageBackend::setGridCells(const QStringList& cellPageIds)
     if (changed && m_sourceLayout == GraphicsSourceLayout::Grid)
     {
         rebuildLayout();
+        if (!self)
+        {
+            return;
+        }
         // A cell that joined while Grid was already effective may hold a
         // payload forwarded before it was presented; present it now.
         schedulePresentation();
+        if (!self)
+        {
+            return;
+        }
     }
     syncSourceControlsVisibility();
 }
@@ -1105,10 +1123,20 @@ void MultiSourceImageBackend::setRangeSourcesVisible(const bool ranges)
 
 void MultiSourceImageBackend::setSources(const QVector<QPair<QString, QString>>& sources)
 {
+    QPointer<MultiSourceImageBackend> self(this);
     clearData();
+    // clearData() drains completions synchronously; one may destroy this host.
+    if (!self)
+    {
+        return;
+    }
     for (const auto& source : sources)
     {
         ensureSource(source.first, source.second);
+        if (!self)
+        {
+            return;
+        }
     }
 }
 
@@ -1140,6 +1168,11 @@ void MultiSourceImageBackend::endSourceUpdate()
     if (m_sourceLayout == GraphicsSourceLayout::Grid)
     {
         schedulePresentation();
+        // The synchronous pass may run callbacks that destroy this host.
+        if (!self)
+        {
+            return;
+        }
     }
     rebuildLayout();
     if (!self) return;
@@ -1244,19 +1277,28 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
         m_updatedSourceIds.insert(entry.id);
         return;
     }
+    const QString entryId = entry.id;
+    QPointer<MultiSourceImageBackend> self(this);
     const bool shouldActivate = valid && !retainsActiveSelection(*activeEntry())
         && !(m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Grid);
     if (shouldActivate)
     {
-        activate(entry.id);
+        activate(entryId);
     }
     else
     {
-        if (presentsPage(entry.id))
+        if (presentsPage(entryId))
         {
             schedulePresentation();
         }
-        if (wasDisplayable != isDisplayable(entry))
+        // schedulePresentation() may present synchronously and run completion
+        // callbacks that destroy this host or replace the entry: re-resolve.
+        if (!self)
+        {
+            return;
+        }
+        SourceEntry* const current = source(entryId);
+        if (current != nullptr && wasDisplayable != isDisplayable(*current))
         {
             rebuildLayout();
         }
@@ -1456,10 +1498,26 @@ void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& op
 {
     const bool pacingChanged = m_displayOptions.limitToMonitorRefresh != options.limitToMonitorRefresh;
     m_displayOptions = options;
-    for (SourceEntry& entry : m_sources)
+    QPointer<MultiSourceImageBackend> self(this);
+    QVector<QPointer<ImageViewBackend>> backends;
+    backends.reserve(m_sources.size());
+    for (const SourceEntry& entry : m_sources)
     {
         if (ImageViewBackend* const backend = entry.liveBackend(); backend != nullptr)
+        {
+            backends.push_back(backend);
+        }
+    }
+    for (const QPointer<ImageViewBackend>& backend : std::as_const(backends))
+    {
+        if (backend != nullptr)
+        {
             backend->setDisplayOptions(options);
+            if (!self)
+            {
+                return;
+            }
+        }
     }
     if (pacingChanged && m_presentationTimer->isActive())
     {
@@ -1472,9 +1530,14 @@ void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& op
 {
     const bool pacingChanged = m_displayOptions.limitToMonitorRefresh != options.limitToMonitorRefresh;
     m_displayOptions = options;
+    QPointer<MultiSourceImageBackend> self(this);
     if (ImageViewBackend* backend = pageBackend(sourceId))
     {
         backend->setDisplayOptions(options);
+    }
+    if (!self)
+    {
+        return;
     }
     if (pacingChanged && m_presentationTimer->isActive())
     {
@@ -2139,10 +2202,23 @@ void MultiSourceImageBackend::schedulePresentation()
 
 void MultiSourceImageBackend::presentPendingImages()
 {
+    // Detach only this pass's waiters before any callback-producing step
+    // (applyLatestPayload(), activeImagePresented, ...): a waiter registered
+    // reentrantly during the pass lands in m_presentationCompletions and
+    // belongs to the next pass, never to this pass's backend snapshot.
+    std::deque<std::function<void()>> passCompletions = std::move(m_presentationCompletions);
+    m_presentationCompletions.clear();
+    // Settles the detached waiters directly, exactly once, without touching
+    // a dead `this` or any waiter added reentrantly during the drain.
+    const auto drainPassCompletions = [&passCompletions]() {
+        auto completions = std::move(passCompletions);
+        passCompletions.clear();
+        drainPresentationCompletions(completions);
+    };
     if (!presentationActive())
     {
         // Preserve timer-delivered completion for work admitted before a mode switch or a hide.
-        completePendingPresentations({});
+        completePendingPresentations({}, std::move(passCompletions));
         return;
     }
     QPointer<MultiSourceImageBackend> self(this);
@@ -2165,7 +2241,11 @@ void MultiSourceImageBackend::presentPendingImages()
     }
     for (const Target& target : targets)
     {
-        if (!self) return;
+        if (!self)
+        {
+            drainPassCompletions();
+            return;
+        }
         SourceEntry* const entry = source(target.id);
         if (entry == nullptr || entry->entryGeneration != target.entryGeneration) continue;
         if (!presentsPage(entry->id)) continue;
@@ -2188,20 +2268,34 @@ void MultiSourceImageBackend::presentPendingImages()
             continue;
         }
         const bool applied = applyLatestPayload(*entry);
-        if (!self) return;
+        if (!self)
+        {
+            drainPassCompletions();
+            return;
+        }
         if (!applied) continue;
         didPresentActiveImage = didPresentActiveImage || target.id == m_activeSourceId;
     }
 
-    if (!self) return;
+    if (!self)
+    {
+        drainPassCompletions();
+        return;
+    }
     if (didPresentActiveImage)
     {
         emit activeImagePresented();
-        if (!self) return;
+        if (!self)
+        {
+            drainPassCompletions();
+            return;
+        }
     }
     // A waiter for a deferred replacement belongs to that replacement, not to
     // the old conversion. Grid completion also waits for already-applied pages.
-    completePendingPresentations(visibleBackends);
+    // Only the waiters detached at pass entry settle here; reentrant additions
+    // during applyLatestPayload()/activeImagePresented stay for the next pass.
+    completePendingPresentations(visibleBackends, std::move(passCompletions));
 }
 
 int MultiSourceImageBackend::presentationIntervalMs() const
@@ -2329,25 +2423,37 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
 }
 
 void MultiSourceImageBackend::completePendingPresentations(
-    const QVector<QPointer<ImageViewBackend>>& presentedBackends)
+    const QVector<QPointer<ImageViewBackend>>& presentedBackends,
+    std::deque<std::function<void()>> completions)
 {
     if (presentedBackends.isEmpty())
     {
-        cancelPendingPresentations();
+        // Cancelled display: settle this pass's detached waiters plus every
+        // entry-deferred waiter. All are moved out before any callback runs,
+        // so waiters added reentrantly during the drain stay queued in
+        // m_presentationCompletions for the next pass.
+        for (auto& entry : m_sources)
+        {
+            while (!entry.deferredCompletions.empty())
+            {
+                completions.push_back(std::move(entry.deferredCompletions.front()));
+                entry.deferredCompletions.pop_front();
+            }
+        }
+        drainPresentationCompletions(completions);
         return;
     }
     QPointer<MultiSourceImageBackend> self(this);
-    if (m_presentationCompletions.empty())
+    if (completions.empty())
     {
         return;
     }
 
-    // Move the waiters out first: every share below may synchronously run user
-    // callbacks (directly, deferred through a still-dirty entry, or through
-    // `backend->whenPresented()`) that mutate `m_sources` or destroy this host.
-    // No remaining waiter may be dropped or settled through a dead `this`.
-    auto completions = std::move(m_presentationCompletions);
-    m_presentationCompletions.clear();
+    // The pass waiters were detached at pass entry: every share below may
+    // synchronously run user callbacks (directly, deferred through a
+    // still-dirty entry, or through `backend->whenPresented()`) that mutate
+    // `m_sources` or destroy this host. No remaining waiter may be dropped
+    // or settled through a dead `this`.
     struct CompletionGroup
     {
         qsizetype remaining = 0;
@@ -2387,21 +2493,6 @@ void MultiSourceImageBackend::completePendingPresentations(
             else backend->whenPresented(std::move(stepCompletion));
         }
     }
-}
-
-void MultiSourceImageBackend::cancelPendingPresentations()
-{
-    auto completions = std::move(m_presentationCompletions);
-    m_presentationCompletions.clear();
-    for (auto& entry : m_sources)
-    {
-        while (!entry.deferredCompletions.empty())
-        {
-            completions.push_back(std::move(entry.deferredCompletions.front()));
-            entry.deferredCompletions.pop_front();
-        }
-    }
-    drainPresentationCompletions(completions);
 }
 
 void MultiSourceImageBackend::activateSourceControlsParentLayout(const bool wasHidden)

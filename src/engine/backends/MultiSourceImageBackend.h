@@ -533,8 +533,14 @@ private:
     void notePendingPayloadDropped(
         const SourceEntry& entry,
         graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept;
-    void completePendingPresentations(const QVector<QPointer<ImageViewBackend>>& presentedBackends);
-    void cancelPendingPresentations();
+    /**
+     * @brief Settles one presentation pass's detached waiters against its backends.
+     * @details `completions` are the waiters detached at pass entry; waiters registered
+     * reentrantly during the pass stay in `m_presentationCompletions` for the next pass.
+     * An empty backend list cancels the pass waiters plus every entry-deferred waiter.
+     */
+    void completePendingPresentations(const QVector<QPointer<ImageViewBackend>>& presentedBackends,
+                                      std::deque<std::function<void()>> completions);
     /** Collects every page the current source update did not replace for phase A retirement. */
     void withdrawUnupdatedSourcePages(std::vector<RetiredPage>& retired);
     /** Collects the retained default page when the update produced no payload for it. */

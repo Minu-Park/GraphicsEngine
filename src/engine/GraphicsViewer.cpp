@@ -2034,7 +2034,15 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
         m_imageBackend->setSourceSlotIndex(slot.reservedPageId, producerSlotOf(slot));
         backendSources.push_back({slot.reservedPageId, slot.title});
     }
+    const QPointer<GraphicsViewer> self(this);
+    const QPointer<MultiSourceImageBackend> imageBackendGuard(m_imageBackend);
     m_imageBackend->setSources(backendSources);
+    // setSources() drains completions synchronously (via clearData()); one may
+    // destroy the image backend or this viewer, so never dereference either after.
+    if (!self || !imageBackendGuard)
+    {
+        return false;
+    }
     m_imageBackend->setSourceControlsAllowed(m_sourceState.sourceSlots.size() > 2U);
     return true;
 }
@@ -6962,8 +6970,15 @@ void GraphicsViewer::clearData()
         // DetachedDataTab can never attach after clearData().
         m_detachedTabBindings.clear();
     }
+    const QPointer<MultiSourceImageBackend> imageBackendGuard(m_imageBackend);
     resetScenePayload();
     m_imageBackend->clearData();
+    // clearData() drains completions synchronously; one may destroy the image
+    // backend or this viewer, so never dereference either afterwards.
+    if (!self || !imageBackendGuard)
+    {
+        return;
+    }
     m_viewRateSamples.clear();
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
@@ -7684,6 +7699,8 @@ void GraphicsViewer::applyVisibleBackendPayload()
     // only the 3D build and upload (2D pages defer their own conversion while suspended) and
     // records one pending refresh: showEvent() renders the latest state once, so hidden commits
     // never build a render backlog.
+    const QPointer<GraphicsViewer> self(this);
+    const QPointer<MultiSourceImageBackend> imageBackendGuard(m_imageBackend);
     const bool render = isVisible() || m_materializingHiddenRender;
     if (!render)
     {
@@ -7817,6 +7834,12 @@ void GraphicsViewer::applyVisibleBackendPayload()
             applyPointCloudFromRangeFrame();
         }
         break;
+    }
+    // The setActiveSource()/clearData() calls above may have run completion
+    // callbacks that destroyed the image backend or this viewer.
+    if (!self || !imageBackendGuard)
+    {
+        return;
     }
     if (render && isThreeDimensionalMode() && m_pendingTabCameraRestore.has_value())
     {

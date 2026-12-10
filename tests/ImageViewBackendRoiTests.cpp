@@ -4637,6 +4637,131 @@ private slots:
         }
     }
 
+    void setSourcesDestructionFromClearCallbackStopsSafely()
+    {
+        // (h1) #867 P0: setSources() calls clearData(), which drains a queued
+        // whenPresented completion synchronously; that callback deletes the
+        // heap host. setSources() must stop there instead of calling
+        // ensureSource() on the destroyed host.
+        const auto makeImage = [](const std::uint32_t sample) {
+            return buildNativeImage(
+                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                [sample](std::uint8_t* pixels) {
+                    for (int pixel = 0; pixel < 64; ++pixel)
+                        std::memcpy(pixels + pixel * 4, &sample, 4);
+                });
+        };
+        auto* host = new MultiSourceImageBackend();
+        host->resize(640, 240);
+        host->show();
+        QVERIFY(QTest::qWaitForWindowExposed(host));
+        const QPointer<MultiSourceImageBackend> hostGuard(host);
+        MultiSourceImageBackend* const rawHost = host;
+        GraphicsDisplayOptions options;
+        options.limitToMonitorRefresh = true;
+        host->setDisplayOptions(options);
+        host->setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+        // Second admission takes the timer-scheduled path, so the waiter below
+        // queues in the host presentation completions (no event loop runs
+        // before setSources(), so the timer cannot fire first).
+        host->setImage(makeImage(22), QStringLiteral("a"), QStringLiteral("A"));
+        auto callbackFired = std::make_shared<bool>(false);
+        host->whenPresented([rawHost, callbackFired] {
+            *callbackFired = true;
+            delete rawHost;
+        });
+
+        host->setSources({{"b", "B"}, {"c", "C"}});
+
+        QVERIFY(*callbackFired);
+        QVERIFY(hostGuard == nullptr);
+    }
+
+    void reentrantWaiterRegisteredDuringActiveImagePresentedWaitsForNextPass()
+    {
+        // (h2) #867 P1: presentPendingImages() detaches the current pass's
+        // waiters at pass entry. An activeImagePresented listener that
+        // registers a new Grid source (not yet presented) and calls
+        // whenPresented() during pass 1 must not settle against pass 1's
+        // backend snapshot; it settles only when its source presents in
+        // pass 2.
+        const auto makeImage = [](const std::uint32_t sample) {
+            return buildNativeImage(
+                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                [sample](std::uint8_t* pixels) {
+                    for (int pixel = 0; pixel < 64; ++pixel)
+                        std::memcpy(pixels + pixel * 4, &sample, 4);
+                });
+        };
+        const auto backendFor = [](MultiSourceImageBackend& h, const QString& pageId) -> ImageViewBackend* {
+            for (ImageViewBackend* backend : h.findChildren<ImageViewBackend*>())
+            {
+                if (backend->property("graphicsSourceId").toString() == pageId)
+                {
+                    return backend;
+                }
+            }
+            return nullptr;
+        };
+        const auto fireTimer = [](MultiSourceImageBackend& h) {
+            QTimer* timer = h.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+            QVERIFY(timer != nullptr);
+            QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        };
+
+        MultiSourceImageBackend host;
+        host.resize(640, 240);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        GraphicsDisplayOptions options;
+        options.limitToMonitorRefresh = true;
+        host.setDisplayOptions(options);
+        host.setSourceLayout(GraphicsSourceLayout::Grid);
+        host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+        ImageViewBackend* backendA = backendFor(host, QStringLiteral("a"));
+        QVERIFY(backendA != nullptr);
+        QTRY_VERIFY(!backendA->conversionBusy());
+
+        // Timer-scheduled replacement: pass 1 presents this revision.
+        host.setImage(makeImage(22), QStringLiteral("a"), QStringLiteral("A"));
+        bool waiter1Settled = false;
+        bool waiter2Settled = false;
+        host.whenPresented([&] { waiter1Settled = true; });
+
+        bool registeredB = false;
+        connect(&host, &MultiSourceImageBackend::activeImagePresented, &host, [&] {
+            if (registeredB)
+            {
+                return;
+            }
+            registeredB = true;
+            // Register and admit a new source that has NOT presented yet,
+            // then queue a waiter for it, all inside pass 1.
+            host.setImage(makeImage(33), QStringLiteral("b"), QStringLiteral("B"));
+            host.whenPresented([&] { waiter2Settled = true; });
+        });
+
+        fireTimer(host); // Pass 1.
+        QVERIFY(registeredB);
+        // The listener restarted the presentation timer for "b"; hold pass 2
+        // until the assertions below have run.
+        QTimer* timer = host.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+        QVERIFY(timer != nullptr);
+        timer->stop();
+
+        QTRY_VERIFY(waiter1Settled);
+        QVERIFY(!waiter2Settled);
+
+        ImageViewBackend* backendB = backendFor(host, QStringLiteral("b"));
+        QVERIFY(backendB != nullptr);
+        QVERIFY(!backendB->analysisSourceNativeImage().has_value());
+
+        fireTimer(host); // Pass 2 presents "b".
+        QTRY_VERIFY(waiter2Settled);
+        QTRY_VERIFY(backendB->analysisSourceNativeImage().has_value());
+        QCOMPARE(graphicsImageScalarAt(*backendB->analysisSourceNativeImage(), 0, 0), 33.0);
+    }
+
     void regionIdsStayUniqueAfterClearRois()
     {
         // Results outlive their ROI, so a reused id would bind a new ROI to

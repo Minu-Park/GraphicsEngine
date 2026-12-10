@@ -344,7 +344,18 @@ host/backend survival after every presentation or completion callback, settle
 moved waiters exactly once even when the host or backend dies mid-pass, and
 clear `presentationDirty` only for the exact entry, payload and backend that
 survived — so a reentrant clear or replacement never loses its dirty flag or
-invalidates a sibling source.
+invalidates a sibling source. `presentPendingImages()` detaches only the
+current pass's waiters at pass entry, so a waiter registered during
+`applyLatestPayload()` or an `activeImagePresented` listener (for example
+after registering a new source that has not presented yet) belongs to the
+next pass and is never settled against the current pass's backend snapshot;
+if the host dies mid-pass the detached waiters settle directly, exactly
+once. Public callers that cross a synchronous completion drain —
+`setSources()` across `clearData()`, `endSourceUpdate()` across
+`schedulePresentation()`, and the `setImage`/`setRangeFrame`/
+`setGridCells`/`setDisplayOptions` continuations — re-check host survival
+(and re-resolve the entry by id) before touching `this` again, so a
+completion callback that destroys the host stops the caller safely.
 `GraphicsViewer::retireMirroredTabForWithdrawal` follows the same two-phase
 discipline: phase A snapshots the owner, binding and active state, erases the
 mirrored tab and its page key, drops the owner's host and reservation entries
