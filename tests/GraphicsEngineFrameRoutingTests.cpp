@@ -14407,10 +14407,17 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
     };
     const auto settle = []() {
         QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCoreApplication::processEvents();
     };
+    // Tab-strip rebuilds hide the removed buttons and delete them later (a
+    // button's own click can drive the rebuild), so only visible buttons count
+    // as attached here; settle() flushes their deferred deletion.
     const auto buttonsOf = [](const GraphicsViewer& viewer, const QString& objectName) {
-        return viewer.findChildren<QToolButton*>(objectName);
+        QList<QToolButton*> visible;
+        for (QToolButton* button : viewer.findChildren<QToolButton*>(objectName))
+            if (button->isVisible()) visible.push_back(button);
+        return visible;
     };
     const auto buttonForTab = [&](const GraphicsViewer& viewer, const QString& objectName,
                                   const QString& tabId) -> QToolButton* {
@@ -14689,6 +14696,47 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
         detachedView->closeDetachedView();
         QCOMPARE(engine.attachedTabCount(), 1);
     }
+
+    // Regression: a tab button's own real mouse click drives the strip rebuild.
+    // The clicked button must survive its clicked() emission (hidden, deleted
+    // later) instead of being deleted synchronously inside the emission.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+
+        QPointer<QToolButton> detachButton =
+            buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA);
+        QVERIFY(detachButton != nullptr);
+        clickButton(detachButton.data());
+        settle();
+        QVERIFY(detachButton == nullptr);
+        QVERIFY(detachedView != nullptr);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QVERIFY(detachedView->attachBack());
+        settle();
+        QCOMPARE(engine.attachedTabCount(), 2);
+
+        QPointer<QToolButton> closeButton =
+            buttonForTab(engine, QStringLiteral("GraphicsSourceTabCloseButton"), tabB);
+        QVERIFY(closeButton != nullptr);
+        clickButton(closeButton.data());
+        settle();
+        QVERIFY(closeButton == nullptr);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QVERIFY(tabIdOf(engine, "image.b").isEmpty());
+        QCOMPARE(tabIdOf(engine, "range.a"), tabA);
+    }
 }
 
 void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderingFence()
@@ -14701,12 +14749,14 @@ void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderi
     };
     const auto settle = []() {
         QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCoreApplication::processEvents();
     };
     const auto buttonForTab = [](const GraphicsViewer& viewer, const QString& objectName,
                                  const QString& tabId) -> QToolButton* {
         for (QToolButton* button : viewer.findChildren<QToolButton*>(objectName))
-            if (button->property("detachedTabId").toString() == tabId) return button;
+            if (button->isVisible() && button->property("detachedTabId").toString() == tabId)
+                return button;
         return nullptr;
     };
     const auto clickButton = [](QToolButton* button) {
@@ -14865,12 +14915,14 @@ void GraphicsEngineFrameRoutingTests::f4MultiTabOrdersMultiSourceWithdrawalAndEm
     };
     const auto settle = []() {
         QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCoreApplication::processEvents();
     };
     const auto buttonForTab = [](const GraphicsViewer& viewer, const QString& objectName,
                                  const QString& tabId) -> QToolButton* {
         for (QToolButton* button : viewer.findChildren<QToolButton*>(objectName))
-            if (button->property("detachedTabId").toString() == tabId) return button;
+            if (button->isVisible() && button->property("detachedTabId").toString() == tabId)
+                return button;
         return nullptr;
     };
     const auto clickButton = [](QToolButton* button) {
