@@ -4635,8 +4635,7 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
             // cannot dangle; the stored result must be the actual Painted2D.
             struct AfPaintedObservation
             {
-                bool finished = false;
-                GraphicsRenderResult result = GraphicsRenderResult::Cancelled;
+                std::optional<GraphicsRenderResult> result;
             };
             auto observation = std::make_shared<AfPaintedObservation>();
             const auto activeKey = engine.activeFrameResource();
@@ -4645,13 +4644,12 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
             QVERIFY(target.has_value());
             QVERIFY(engine.observePresentation(active->revision, *target,
                                                [observation](GraphicsRenderResult result) {
-                                                   observation->finished = true;
                                                    observation->result = result;
                                                }));
-            QTRY_VERIFY(observation->finished);
-            QVERIFY2(observation->result == GraphicsRenderResult::Painted2D,
+            QTRY_VERIFY(observation->result.has_value());
+            QVERIFY2(*observation->result == GraphicsRenderResult::Painted2D,
                      qPrintable(QStringLiteral("active a observation result %1 != Painted2D")
-                                    .arg(static_cast<int>(observation->result))));
+                                    .arg(static_cast<int>(*observation->result))));
             QTRY_VERIFY(engine.presentationStats().painted > before.painted);
             // Exact once-per-new-revision accrual for a, zero for b.
             QTRY_COMPARE(findSourceStats(engine.presentationStats(), "a").painted,
