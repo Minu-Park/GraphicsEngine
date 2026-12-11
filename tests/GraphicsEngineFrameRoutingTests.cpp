@@ -79,9 +79,6 @@
 #include <vtkVersion.h>
 #include "engine/GraphicsPresentationConfig.h"
 #include "engine/presentation/PresentationScheduler.h"
-#ifdef GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES
-#include "Resources.h"
-#endif
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -2976,7 +2973,11 @@ private slots:
     void initTestCase()
     {
 #ifdef GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES
-        Resources::installResources(*qApp);
+        // Register only the shared icon resources the #844 tab-button checks read.
+        // Installing the full application theme would restyle every widget of the
+        // suite (a several-fold slowdown and extra QSS-driven repaints that change
+        // paint-count expectations); host theming is not this suite's subject.
+        Q_INIT_RESOURCE(Resources);
 #endif
         GraphicsViewer::installDefaultSurfaceFormat();
         // Record before any slot loads a scene file, whose loader also installs the routing.
