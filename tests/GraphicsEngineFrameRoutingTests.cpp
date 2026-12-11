@@ -15677,10 +15677,11 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
     };
 
     // 1. Topology replacement: setSources() -> replaceTopology() ->
-    //    resetScenePayload() withdraws the seeded pages. A ticket queued before
-    //    the replacement is moved into the local cancelled vector; its terminal
-    //    must still arrive exactly once as Cancelled (#844 P1-b) even though the
-    //    viewer is deleted during settlement.
+    //    resetScenePayload() withdraws the seeded pages. The deletion lands in
+    //    the old topology's teardown, before the replacement registers anything,
+    //    so the ticket queued before it is drained by the destructor; its
+    //    terminal must still arrive exactly once as Cancelled (#844 P1-b). The
+    //    local cancelled-vector path is covered by the clearData() case below.
     {
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> engineGuard(engine);
