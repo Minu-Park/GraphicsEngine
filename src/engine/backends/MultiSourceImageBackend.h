@@ -461,6 +461,8 @@ private:
     bool m_tabDragActive = false;
     bool m_tabDragCancelled = false;
     bool m_tabDragOutside = false;
+    /** True while the application-wide drag-cancel observer is installed (only during a strip drag). */
+    bool m_tabDragCancelObserver = false;
     QVector<AttachedTab> m_attachedTabs;
     QString m_activeAttachedTabId;
     QStringList m_gridCellPageIds;
@@ -552,6 +554,8 @@ private:
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
     /** Rebuilds the hosted tab strip from the attached-tab list supplied by the host. */
     void syncAttachedTabStripSelectors();
+    /** Installs/removes the application-wide Escape/deactivation observer for an in-flight strip drag (#843). */
+    void setTabDragCancelObserver(bool observing);
     /** Creates or removes per-tab Detach/Close buttons to match current eligibility (#844, cold path). */
     void refreshAttachedTabActionButtons();
     /** Deletes every per-tab Detach/Close button container without touching tab content. */

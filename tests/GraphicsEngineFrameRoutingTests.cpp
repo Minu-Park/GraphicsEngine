@@ -3079,6 +3079,7 @@ private slots:
     void f4TabStripReorderPersistenceModesGridAndMultiSource();
     void f4AttachBackAppendsEndAndCloseRecreateOrdering();
     void f4TabDragOutDetachCancelAndBoundary();
+    void f4PagePressActivatesOnlyItsOwnViewer();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -17526,6 +17527,55 @@ void GraphicsEngineFrameRoutingTests::f4AttachBackAppendsEndAndCloseRecreateOrde
     }
 }
 
+void GraphicsEngineFrameRoutingTests::f4PagePressActivatesOnlyItsOwnViewer()
+{
+    // #843 review: a press on one viewer's source page activates that page in
+    // its own viewer only, even while another viewer observes the whole
+    // application (its in-flight strip-drag cancel observer) and holds a page
+    // with the same source id.
+    const auto makeFrame = []() {
+        QImage first(2, 2, QImage::Format_RGB888);
+        QImage second(2, 2, QImage::Format_RGB888);
+        first.fill(Qt::red);
+        second.fill(Qt::blue);
+        return buildFrame([&](GraphicsFrameBuilder& builder) {
+            builder.addImage("image.a", graphicsImageFromQImage(builder, first).value(), "Image A", "a")
+                .addImage("image.b", graphicsImageFromQImage(builder, second).value(), "Image B", "b");
+        });
+    };
+    const auto sourcePage = [](GraphicsViewer& engine, const QString& id) -> QWidget* {
+        for (QWidget* page : engine.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
+        {
+            if (page->property("graphicsSourceId").toString() == id) return page;
+        }
+        return nullptr;
+    };
+
+    GraphicsViewer pressed(GraphicsFrameContext::local());
+    GraphicsViewer bystander(GraphicsFrameContext::local());
+    pressed.setFrame(makeFrame());
+    bystander.setFrame(makeFrame());
+    QVERIFY(selectResourceById(pressed, QStringLiteral("image.a")));
+    QVERIFY(selectResourceById(bystander, QStringLiteral("image.a")));
+    const QString pageB = pageOf(pressed, {}, QStringLiteral("image.b"));
+    QVERIFY(!pageB.isEmpty());
+    QCOMPARE(pageOf(bystander, {}, QStringLiteral("image.b")), pageB);
+    QWidget* const pressedPageB = sourcePage(pressed, pageB);
+    QVERIFY(pressedPageB != nullptr);
+    auto* const bystanderBackend = bystander.findChild<MultiSourceImageBackend*>();
+    QVERIFY(bystanderBackend != nullptr);
+
+    QCoreApplication::instance()->installEventFilter(bystanderBackend);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(1, 1), QPointF(pressedPageB->mapToGlobal(QPoint(1, 1))),
+        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(pressedPageB, &press);
+    QCoreApplication::processEvents();
+    QCoreApplication::instance()->removeEventFilter(bystanderBackend);
+
+    QCOMPARE(activeResourceId(pressed), QStringLiteral("image.b"));
+    QCOMPARE(activeResourceId(bystander), QStringLiteral("image.a"));
+}
+
 void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
 {
     // #843 drag-out: releasing a drag outside the strip requests Detach of the
@@ -17634,6 +17684,29 @@ void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
         QCoreApplication::sendEvent(bar, &escape);
         QCoreApplication::processEvents();
         sendMouse(bar, QEvent::MouseButtonRelease, to, Qt::NoButton);
+        settle();
+    }
+    QCOMPARE(placements, 1);
+    QCOMPARE(engine.attachedTabCount(), 2);
+    QCOMPARE(stripOrder(engine), beforeEscape);
+
+    // Escape delivered to another widget (not the bar), followed by a release
+    // before the queued restore runs, stores no moved order (#843 review).
+    {
+        const QPoint from = bar->tabRect(0).center();
+        const QPoint to = bar->tabRect(bar->count() - 1).center();
+        sendMouse(bar, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        for (const double step : {0.34, 0.67, 1.0})
+        {
+            const QPoint pos = from + QPoint(qRound((to.x() - from.x()) * step), 0);
+            sendMouse(bar, QEvent::MouseMove, pos, Qt::LeftButton);
+        }
+        QVERIFY(stripOrder(engine) != beforeEscape);
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QCoreApplication::sendEvent(&engine, &escape);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(to), QPointF(bar->mapToGlobal(to)),
+            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(bar, &release);
         settle();
     }
     QCOMPARE(placements, 1);

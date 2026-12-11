@@ -63,6 +63,9 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     m_tabBar->setExpanding(false);
     m_tabBar->setUsesScrollButtons(true);
     m_tabBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    // Strip drag tracking (#843) observes the bar's own input; the
+    // application-wide observer exists only while a drag is in flight.
+    m_tabBar->installEventFilter(this);
     sourceControlsLayout->addWidget(m_tabBar);
 
     // The glyph names the current layout: bottom tab strip for tabs, split frame for the grid.
@@ -141,11 +144,6 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
             setSourceLayout(requested);
         }
     });
-    if (QCoreApplication* app = QCoreApplication::instance())
-    {
-        // Strip drags cancel on application deactivation (#843 drag-out rule).
-        app->installEventFilter(this);
-    }
     connect(m_tabBar, &QTabBar::currentChanged, this, [this](const int index)
     {
         if (index < 0)
@@ -1263,6 +1261,10 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
                     m_tabDragActive = !m_dragTabId.isEmpty();
                 }
             }
+            // Escape and application deactivation cancel the drag wherever
+            // they are delivered, so observe the application only while a
+            // strip drag is in flight (never other viewers' input otherwise).
+            setTabDragCancelObserver(m_tabDragActive);
         }
         else if (event->type() == QEvent::MouseMove && m_tabDragActive)
         {
@@ -1270,21 +1272,6 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
             if (mouse->buttons() & Qt::LeftButton)
             {
                 m_tabDragOutside = !insideBar(mouse->position().toPoint());
-            }
-        }
-        else if (event->type() == QEvent::KeyPress && m_tabDragActive)
-        {
-            const auto* key = static_cast<const QKeyEvent*>(event);
-            if (key->key() == Qt::Key_Escape && !m_tabDragCancelled)
-            {
-                m_tabDragCancelled = true;
-                const QPointer<MultiSourceImageBackend> self(this);
-                QMetaObject::invokeMethod(this, [self]() {
-                    if (self != nullptr)
-                    {
-                        self->syncAttachedTabStripSelectors();
-                    }
-                }, Qt::QueuedConnection);
             }
         }
         else if (event->type() == QEvent::MouseButtonRelease && m_tabDragActive)
@@ -1301,12 +1288,20 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
             m_tabDragCancelled = false;
             m_tabDragOutside = false;
             m_dragTabId.clear();
+            setTabDragCancelObserver(false);
             if (mouse->button() == Qt::LeftButton && !draggedTabId.isEmpty())
             {
                 const QPointer<MultiSourceImageBackend> self(this);
-                QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, barOrder]() {
+                QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, cancelled, barOrder]() {
                     if (self == nullptr)
                     {
+                        return;
+                    }
+                    if (cancelled)
+                    {
+                        // A cancelled drag never stores the moved bar order,
+                        // even when the release precedes the queued restore.
+                        self->syncAttachedTabStripSelectors();
                         return;
                     }
                     if (draggedOut)
@@ -1333,7 +1328,10 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
             }
         }
     }
-    if (event != nullptr && event->type() == QEvent::ApplicationDeactivate && m_tabDragActive)
+    const bool escapePressed = event != nullptr && event->type() == QEvent::KeyPress
+        && static_cast<const QKeyEvent*>(event)->key() == Qt::Key_Escape;
+    if (event != nullptr && m_tabDragActive && !m_tabDragCancelled
+        && (escapePressed || event->type() == QEvent::ApplicationDeactivate))
     {
         m_tabDragCancelled = true;
         const QPointer<MultiSourceImageBackend> self(this);
@@ -1347,12 +1345,23 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
     if (event && event->type() == QEvent::MouseButtonPress)
     {
         const QString sourceId = watched->property("graphicsSourceId").toString();
-        if (!sourceId.isEmpty() && sourceId != m_activeSourceId)
+        const SourceEntry* entry = sourceId.isEmpty() ? nullptr : source(sourceId);
+        // Only a press on this backend's own page (or its descendants)
+        // activates: another viewer may hold a page with the same source id.
+        bool ownPage = false;
+        for (const QObject* object = watched; entry != nullptr && object != nullptr; object = object->parent())
+        {
+            if (object == entry->page)
+            {
+                ownPage = true;
+                break;
+            }
+        }
+        if (ownPage && sourceId != m_activeSourceId)
         {
             // The queued activation must target the page that received the press, not a page
             // that later reused the same text id.
-            const SourceEntry* entry = source(sourceId);
-            const QPointer<QWidget> page = entry != nullptr ? entry->page : nullptr;
+            const QPointer<QWidget> page = entry->page;
             QMetaObject::invokeMethod(this, [this, sourceId, page]()
             {
                 const SourceEntry* current = source(sourceId);
@@ -1361,6 +1370,29 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+void MultiSourceImageBackend::setTabDragCancelObserver(const bool observing)
+{
+    if (m_tabDragCancelObserver == observing)
+    {
+        return;
+    }
+    QCoreApplication* const app = QCoreApplication::instance();
+    if (app == nullptr)
+    {
+        m_tabDragCancelObserver = false;
+        return;
+    }
+    m_tabDragCancelObserver = observing;
+    if (observing)
+    {
+        app->installEventFilter(this);
+    }
+    else
+    {
+        app->removeEventFilter(this);
+    }
 }
 
 bool MultiSourceImageBackend::hasAnyDisplayableImage() const
