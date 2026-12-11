@@ -6,11 +6,14 @@
 #include "graphics/image/ImageViewWidget.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QCursor>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QGridLayout>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QMetaObject>
 #include <QSignalBlocker>
 #include <QSizePolicy>
@@ -138,6 +141,11 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
             setSourceLayout(requested);
         }
     });
+    if (QCoreApplication* app = QCoreApplication::instance())
+    {
+        // Strip drags cancel on application deactivation (#843 drag-out rule).
+        app->installEventFilter(this);
+    }
     connect(m_tabBar, &QTabBar::currentChanged, this, [this](const int index)
     {
         if (index < 0)
@@ -1018,6 +1026,11 @@ void MultiSourceImageBackend::refreshAttachedTabActionButtons()
                                QWidget* parent) {
         auto* button = new QToolButton(parent);
         button->setObjectName(objectName);
+        // Title-bar parity (#843): keep the supplied monochrome artwork on
+        // hover (explicit Active rounded glyph, untinted) instead of the
+        // generic hoverBorder glyph tint. `glyphStateTint=false` is the
+        // Resources-owned opt-out; plain Qt without Resources ignores it.
+        button->setProperty("glyphStateTint", false);
         button->setIcon(icon);
         button->setIconSize(QSize(16, 16));
         button->setFixedSize(20, 20);
@@ -1081,6 +1094,40 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
     }
     m_sourceLayoutAction->setChecked(m_sourceLayout == GraphicsSourceLayout::Grid);
     refreshAttachedTabActionButtons();
+    updateTabBarDragMode();
+}
+
+void MultiSourceImageBackend::updateTabBarDragMode()
+{
+    if (m_tabBar == nullptr)
+    {
+        return;
+    }
+    // Dragging follows the hosted strip rule (#843): host-managed Tabs strip
+    // with at least two attached tabs and unsuppressed source controls. The
+    // Detach-button placement opt-in does not gate reordering; drag-out
+    // Detach itself is rechecked at the viewer's user-action boundary.
+    const bool movable = m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Tabs
+        && !m_sourceControlsSuppressed && m_attachedTabs.size() >= 2;
+    if (m_tabBar->isMovable() != movable)
+    {
+        m_tabBar->setMovable(movable);
+    }
+}
+
+QStringList MultiSourceImageBackend::tabBarTabIdsInOrder() const
+{
+    QStringList tabIds;
+    if (m_tabBar == nullptr)
+    {
+        return tabIds;
+    }
+    tabIds.reserve(m_tabBar->count());
+    for (int index = 0; index < m_tabBar->count(); ++index)
+    {
+        tabIds.push_back(m_tabBar->tabData(index).toString());
+    }
+    return tabIds;
 }
 
 void MultiSourceImageBackend::setGridCells(const QStringList& cellPageIds)
@@ -1189,6 +1236,114 @@ GraphicsSourceLayout MultiSourceImageBackend::sourceLayout() const noexcept
 
 bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
 {
+    // Strip tab drag (#843): reorder inside the strip, Detach when released
+    // outside it. Tracking only observes; QTabBar's movable drag owns the
+    // live visual shift, and settlement runs queued after the release so the
+    // bar is never rebuilt underneath an active drag.
+    if (event != nullptr && watched == m_tabBar)
+    {
+        const auto insideBar = [this](const QPoint& pos) {
+            return pos.x() >= 0 && pos.y() >= 0 && pos.x() < m_tabBar->width()
+                && pos.y() < m_tabBar->height();
+        };
+        if (event->type() == QEvent::MouseButtonPress)
+        {
+            const auto* mouse = static_cast<const QMouseEvent*>(event);
+            m_tabDragActive = false;
+            m_tabDragCancelled = false;
+            m_tabDragOutside = false;
+            m_dragTabId.clear();
+            if (mouse->button() == Qt::LeftButton && m_tabBar->isMovable())
+            {
+                const int index = m_tabBar->tabAt(mouse->position().toPoint());
+                if (index >= 0)
+                {
+                    m_dragTabId = m_tabBar->tabData(index).toString();
+                    m_dragPressPos = mouse->position().toPoint();
+                    m_tabDragActive = !m_dragTabId.isEmpty();
+                }
+            }
+        }
+        else if (event->type() == QEvent::MouseMove && m_tabDragActive)
+        {
+            const auto* mouse = static_cast<const QMouseEvent*>(event);
+            if (mouse->buttons() & Qt::LeftButton)
+            {
+                m_tabDragOutside = !insideBar(mouse->position().toPoint());
+            }
+        }
+        else if (event->type() == QEvent::KeyPress && m_tabDragActive)
+        {
+            const auto* key = static_cast<const QKeyEvent*>(event);
+            if (key->key() == Qt::Key_Escape && !m_tabDragCancelled)
+            {
+                m_tabDragCancelled = true;
+                const QPointer<MultiSourceImageBackend> self(this);
+                QMetaObject::invokeMethod(this, [self]() {
+                    if (self != nullptr)
+                    {
+                        self->syncAttachedTabStripSelectors();
+                    }
+                }, Qt::QueuedConnection);
+            }
+        }
+        else if (event->type() == QEvent::MouseButtonRelease && m_tabDragActive)
+        {
+            const auto* mouse = static_cast<const QMouseEvent*>(event);
+            const QPoint releasePos = mouse->position().toPoint();
+            const QString draggedTabId = m_dragTabId;
+            const bool cancelled = m_tabDragCancelled;
+            const bool releasedOutside = !insideBar(releasePos);
+            const bool draggedOut = !cancelled && releasedOutside
+                && (releasePos - m_dragPressPos).manhattanLength() > QApplication::startDragDistance();
+            const QStringList barOrder = tabBarTabIdsInOrder();
+            m_tabDragActive = false;
+            m_tabDragCancelled = false;
+            m_tabDragOutside = false;
+            m_dragTabId.clear();
+            if (mouse->button() == Qt::LeftButton && !draggedTabId.isEmpty())
+            {
+                const QPointer<MultiSourceImageBackend> self(this);
+                QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, barOrder]() {
+                    if (self == nullptr)
+                    {
+                        return;
+                    }
+                    if (draggedOut)
+                    {
+                        // Restore the pre-drag order first; the request then
+                        // runs the exact Detach-button path, whose boundary
+                        // rechecks eligibility (a refusal leaves the tab in
+                        // place). An in-strip release never reaches this.
+                        self->syncAttachedTabStripSelectors();
+                        emit self->attachedTabDetachRequested(draggedTabId);
+                        return;
+                    }
+                    QStringList attachedOrder;
+                    attachedOrder.reserve(self->m_attachedTabs.size());
+                    for (const AttachedTab& attached : std::as_const(self->m_attachedTabs))
+                    {
+                        attachedOrder.push_back(attached.tabId);
+                    }
+                    if (barOrder != attachedOrder && barOrder.size() == attachedOrder.size())
+                    {
+                        emit self->attachedTabStripReordered(barOrder);
+                    }
+                }, Qt::QueuedConnection);
+            }
+        }
+    }
+    if (event != nullptr && event->type() == QEvent::ApplicationDeactivate && m_tabDragActive)
+    {
+        m_tabDragCancelled = true;
+        const QPointer<MultiSourceImageBackend> self(this);
+        QMetaObject::invokeMethod(this, [self]() {
+            if (self != nullptr)
+            {
+                self->syncAttachedTabStripSelectors();
+            }
+        }, Qt::QueuedConnection);
+    }
     if (event && event->type() == QEvent::MouseButtonPress)
     {
         const QString sourceId = watched->property("graphicsSourceId").toString();
@@ -2682,6 +2837,7 @@ void MultiSourceImageBackend::activateSourceControlsParentLayout(const bool wasH
 
 void MultiSourceImageBackend::syncSourceControlsVisibility()
 {
+    updateTabBarDragMode();
     const bool wasHidden = m_sourceControls->isHidden();
     if (m_sourceControlsSuppressed)
     {

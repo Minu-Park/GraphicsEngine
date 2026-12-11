@@ -240,6 +240,8 @@ public:
     [[nodiscard]] bool isDetachedView() const noexcept { return m_authoritativeOwner != nullptr; }
     /** @brief Moves this detached view's tab back to its Authoritative Source Owner (#844).
      *  @details Allowed even when the owner currently has zero or one attached tabs.
+     *          The tab is appended at the end of the owner's strip user order
+     *          (owner decision 2026-12-11; no remembered relative position).
      *          On failure the tab stays intact in this detached view. GUI thread only. */
     bool attachBack();
     /** @brief Retires this detached view's tab without attaching back (#844).
@@ -799,6 +801,22 @@ private:
     void recomputeGridClaims();
     /** Pushes attached tabs, active tab and claimed Grid cells to the image backend. */
     void syncAttachedTabStrip();
+    /**
+     * @brief Applies a user strip reorder reported by the image backend (#843).
+     * @details Only currently attached tab IDs are kept, in reported order;
+     *          the result becomes this host's user order for strip and Grid.
+     */
+    void applyAttachedTabReorder(const QStringList& tabIdsInOrder);
+    /**
+     * @brief Attached tab IDs in effective strip order (#843).
+     * @details User-ordered tabs first (in `m_userTabOrder`), then every other
+     *          attached tab in materialization (slot page) order. A tab
+     *          recreated after Close therefore follows the existing layout
+     *          ordering among unordered tabs, appended after ordered ones.
+     */
+    [[nodiscard]] QStringList userOrderedAttachedTabIds() const;
+    /** Attached (slot, entry) pairs in effective strip order; see userOrderedAttachedTabIds(). */
+    [[nodiscard]] std::vector<std::pair<const SourceSlot*, const PageEntry*>> userOrderedTabEntries() const;
     /** Recomputes effective presentation from preference, eligibility and compatibility. */
     void updateEffectiveSourceLayout();
     /** Applies a changed effective layout to the backend (no preference write). */
@@ -1522,6 +1540,13 @@ private:
     int m_gridEligibleCount = 0;
     /** Number of attached-tab strip pushes; warmed same-shape commits must not increase it. */
     std::uint64_t m_tabStripSyncCount = 0;
+    /**
+     * @brief User-defined strip order of attached tab IDs on this host (#843).
+     * @details Written only by a completed strip reorder; pruned to attached
+     *          tabs at every strip sync. Tabs absent here keep materialization
+     *          order after the ordered ones (see userOrderedAttachedTabIds()).
+     */
+    QStringList m_userTabOrder;
     /** True when a tab load set the display mode whose payload has not been applied yet. */
     bool m_tabModePendingPayload = false;
     QString m_saveResultSummary;

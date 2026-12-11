@@ -3076,6 +3076,9 @@ private slots:
     void f4CommitCallbackDeletingViewerDeliversTerminalOnce();
     void f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack();
     void f4TabActionButtonsLogicalMetricsAtEffectiveDpr();
+    void f4TabStripReorderPersistenceModesGridAndMultiSource();
+    void f4AttachBackAppendsEndAndCloseRecreateOrdering();
+    void f4TabDragOutDetachCancelAndBoundary();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -17226,4 +17229,433 @@ void GraphicsEngineFrameRoutingTests::f4TabActionButtonsLogicalMetricsAtEffectiv
         QVERIFY2(tabBar->grab().save(path), qPrintable(QStringLiteral("failed to save %1").arg(path)));
         qInfo("f4 DPR evidence grab: %s", qPrintable(path));
     }
+}
+
+void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMultiSource()
+{
+    // #843: dragging attached tabs reorders the strip; the user order is
+    // GE-owned logical state that survives new revisions, warm-path commits,
+    // activation (inactive-buffer release) and Grid/Tabs switches, and Grid
+    // cell order follows it. Dragging works without a Detach placement.
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+    };
+    const auto stripOrder = [](const GraphicsViewer& viewer) {
+        auto* bar = viewer.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QStringList order;
+        if (bar != nullptr)
+        {
+            for (int index = 0; index < bar->count(); ++index)
+                order.push_back(bar->tabData(index).toString());
+        }
+        return order;
+    };
+    const auto sendMouse = [&settle](QTabBar* bar, QEvent::Type type, const QPoint& pos,
+                                     Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(pos), QPointF(bar->mapToGlobal(pos)),
+            Qt::LeftButton, buttons, Qt::NoModifier);
+        QCoreApplication::sendEvent(bar, &event);
+        QCoreApplication::processEvents();
+    };
+    const auto dragTabTo = [&](QTabBar* bar, const QString& tabId, const QPoint& releasePos) {
+        int index = -1;
+        for (int candidate = 0; candidate < bar->count(); ++candidate)
+            if (bar->tabData(candidate).toString() == tabId) index = candidate;
+        QVERIFY(index >= 0);
+        const QPoint from = bar->tabRect(index).center();
+        sendMouse(bar, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        for (const double step : {0.34, 0.67, 1.0})
+        {
+            const QPoint pos = from + QPoint(qRound((releasePos.x() - from.x()) * step),
+                                             qRound((releasePos.y() - from.y()) * step));
+            sendMouse(bar, QEvent::MouseMove, pos, Qt::LeftButton);
+        }
+        sendMouse(bar, QEvent::MouseButtonRelease, releasePos, Qt::NoButton);
+        settle();
+    };
+    const auto threeImageFrame = [] {
+        F2bFrameSpec spec;
+        spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
+        return f2bFrame(spec);
+    };
+
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(threeImageFrame()).admitted());
+        QCOMPARE(engine.attachedTabCount(), 3);
+        auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(bar != nullptr && bar->isVisible() && bar->isMovable());
+        const QString tabA = tabIdOf(engine, "image.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        const QString tabC = tabIdOf(engine, "image.c");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty() && !tabC.isEmpty());
+        QCOMPARE(stripOrder(engine), QStringList({tabA, tabB, tabC}));
+
+        // Drag the first tab onto the last tab's center: A lands at the end.
+        dragTabTo(bar, tabA, bar->tabRect(2).center());
+        const QStringList reordered = stripOrder(engine);
+        QCOMPARE(reordered.size(), 3);
+        QCOMPARE(reordered.last(), tabA);
+        QVERIFY(reordered != QStringList({tabA, tabB, tabC}));
+
+        // Same-shape warm revision keeps the user order.
+        QVERIFY(engine.setFrame(threeImageFrame()).admitted());
+        settle();
+        QCOMPARE(stripOrder(engine), reordered);
+
+        // Activating every tab (inactive-buffer release on switch-away) too.
+        for (const QString& tabId : reordered)
+        {
+            int index = -1;
+            for (int candidate = 0; candidate < bar->count(); ++candidate)
+                if (bar->tabData(candidate).toString() == tabId) index = candidate;
+            QVERIFY(index >= 0);
+            QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->tabRect(index).center());
+            settle();
+        }
+        QCOMPARE(stripOrder(engine), reordered);
+
+        // Grid cells follow the strip order; returning to Tabs keeps it.
+        QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
+        settle();
+        QStringList gridOrder;
+        for (const auto& claim : engine.m_gridClaimsInStripOrder)
+            gridOrder.push_back(claim.tabId);
+        QCOMPARE(gridOrder, reordered);
+        QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
+        settle();
+        QCOMPARE(stripOrder(engine), reordered);
+    }
+
+    // Multi-source strip: tabs from several producer sources reorder globally.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setSources({{0U, "cam.a", "Camera"}, {1U, "cam.b", "Camera"}}));
+        QVERIFY(setFrameForSource(engine, "cam.a", "Camera", f3RangeImageFrame(10.0F, 10)));
+        QVERIFY(setFrameForSource(engine, "cam.b", "Camera", f3RangeImageFrame(20.0F, 20)));
+        QCOMPARE(engine.attachedTabCount(), 4);
+        auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(bar != nullptr && bar->isVisible() && bar->isMovable());
+        const QStringList before = stripOrder(engine);
+        QCOMPARE(before.size(), 4);
+        dragTabTo(bar, before.first(), bar->tabRect(bar->count() - 1).center());
+        const QStringList after = stripOrder(engine);
+        QCOMPARE(after.size(), 4);
+        QCOMPARE(after.last(), before.first());
+        QVERIFY(after != before);
+        // A fresh revision of one source does not reset the user order.
+        QVERIFY(setFrameForSource(engine, "cam.b", "Camera", f3RangeImageFrame(30.0F, 30)));
+        settle();
+        QCOMPARE(stripOrder(engine), after);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4AttachBackAppendsEndAndCloseRecreateOrdering()
+{
+    // #843 (owner decision 2026-12-11): Attach Back appends at the END of the
+    // originating strip — after any user reorder, also on multi-source strips.
+    // A tab recreated after Close gets a fresh identity and follows the
+    // existing layout ordering among unordered tabs (appended after ordered
+    // ones). Grid order follows the resulting strip order.
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+    };
+    const auto stripOrder = [](const GraphicsViewer& viewer) {
+        auto* bar = viewer.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QStringList order;
+        if (bar != nullptr)
+        {
+            for (int index = 0; index < bar->count(); ++index)
+                order.push_back(bar->tabData(index).toString());
+        }
+        return order;
+    };
+    const auto sendMouse = [](QTabBar* bar, QEvent::Type type, const QPoint& pos,
+                              Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(pos), QPointF(bar->mapToGlobal(pos)),
+            Qt::LeftButton, buttons, Qt::NoModifier);
+        QCoreApplication::sendEvent(bar, &event);
+        QCoreApplication::processEvents();
+    };
+    const auto dragTabTo = [&](QTabBar* bar, const QString& tabId, const QPoint& releasePos) {
+        int index = -1;
+        for (int candidate = 0; candidate < bar->count(); ++candidate)
+            if (bar->tabData(candidate).toString() == tabId) index = candidate;
+        QVERIFY(index >= 0);
+        const QPoint from = bar->tabRect(index).center();
+        sendMouse(bar, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        for (const double step : {0.34, 0.67, 1.0})
+        {
+            const QPoint pos = from + QPoint(qRound((releasePos.x() - from.x()) * step),
+                                             qRound((releasePos.y() - from.y()) * step));
+            sendMouse(bar, QEvent::MouseMove, pos, Qt::LeftButton);
+        }
+        sendMouse(bar, QEvent::MouseButtonRelease, releasePos, Qt::NoButton);
+        settle();
+    };
+    const auto buttonForTab = [](const GraphicsViewer& viewer, const QString& objectName,
+                                 const QString& tabId) -> QToolButton* {
+        for (QToolButton* button : viewer.findChildren<QToolButton*>(objectName))
+            if (button->isVisible() && button->property("detachedTabId").toString() == tabId)
+                return button;
+        return nullptr;
+    };
+    const auto threeImageFrame = [] {
+        F2bFrameSpec spec;
+        spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
+        return f2bFrame(spec);
+    };
+
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(threeImageFrame()).admitted());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        int placements = 0;
+        engine.setDetachedViewPlacement(
+            [&detachedView, &placements](GraphicsViewer* view, const QString&) {
+                ++placements;
+                detachedView.reset(view);
+                return true;
+            });
+        auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(bar != nullptr);
+        const QString tabA = tabIdOf(engine, "image.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        const QString tabC = tabIdOf(engine, "image.c");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty() && !tabC.isEmpty());
+
+        // Reorder, detach the middle tab, reorder again, then Attach Back:
+        // the tab lands at the end regardless of its original position.
+        dragTabTo(bar, tabA, bar->tabRect(2).center());
+        const QStringList afterFirstDrag = stripOrder(engine);
+        QCOMPARE(afterFirstDrag.last(), tabA);
+        QToolButton* detachB = buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabB);
+        QVERIFY(detachB != nullptr);
+        QTest::mouseClick(detachB, Qt::LeftButton, Qt::NoModifier, detachB->rect().center());
+        settle();
+        QCOMPARE(placements, 1);
+        QVERIFY(detachedView != nullptr && detachedView->isDetachedHost());
+        QCOMPARE(engine.attachedTabCount(), 2);
+        dragTabTo(bar, stripOrder(engine).first(), bar->tabRect(bar->count() - 1).center());
+        const QStringList beforeAttachBack = stripOrder(engine);
+        QVERIFY(detachedView->attachBack());
+        settle();
+        QCOMPARE(engine.attachedTabCount(), 3);
+        const QStringList afterAttachBack = stripOrder(engine);
+        QCOMPARE(afterAttachBack.size(), 3);
+        QCOMPARE(afterAttachBack.last(), tabB);
+        QCOMPARE(afterAttachBack.first(2), beforeAttachBack);
+
+        // Close the first tab and feed the same source again: the recreated
+        // tab is a fresh identity appended after the ordered tabs.
+        QToolButton* closeFirst = buttonForTab(engine, QStringLiteral("GraphicsSourceTabCloseButton"),
+                                               afterAttachBack.first());
+        QVERIFY(closeFirst != nullptr);
+        QTest::mouseClick(closeFirst, Qt::LeftButton, Qt::NoModifier, closeFirst->rect().center());
+        settle();
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QVERIFY(engine.setFrame(threeImageFrame()).admitted());
+        settle();
+        QCOMPARE(engine.attachedTabCount(), 3);
+        const QStringList afterRecreate = stripOrder(engine);
+        QCOMPARE(afterRecreate.size(), 3);
+        QCOMPARE(afterRecreate.first(2), afterAttachBack.mid(1));
+        QVERIFY(afterRecreate.last() != afterAttachBack.first());
+        QVERIFY(!tabIdOf(engine, "image.a").isEmpty());
+        QCOMPARE(afterRecreate.last(), tabIdOf(engine, "image.a"));
+        (void)tabC;
+    }
+
+    // Multi-source: Attach Back appends at the end of the global strip.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&detachedView](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                return true;
+            });
+        QVERIFY(engine.setSources({{0U, "cam.a", "Camera"}, {1U, "cam.b", "Camera"}}));
+        QVERIFY(setFrameForSource(engine, "cam.a", "Camera", f3RangeImageFrame(10.0F, 10)));
+        QVERIFY(setFrameForSource(engine, "cam.b", "Camera", f3RangeImageFrame(20.0F, 20)));
+        QCOMPARE(engine.attachedTabCount(), 4);
+        auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(bar != nullptr);
+        const QStringList before = stripOrder(engine);
+        const QString detachTabId = before.at(1);
+        QToolButton* detach = buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), detachTabId);
+        QVERIFY(detach != nullptr);
+        QTest::mouseClick(detach, Qt::LeftButton, Qt::NoModifier, detach->rect().center());
+        settle();
+        QVERIFY(detachedView != nullptr);
+        QCOMPARE(engine.attachedTabCount(), 3);
+        QVERIFY(detachedView->attachBack());
+        settle();
+        const QStringList after = stripOrder(engine);
+        QCOMPARE(after.size(), 4);
+        QCOMPARE(after.last(), detachTabId);
+        // Grid claims follow the resulting strip order.
+        QStringList gridOrder;
+        for (const auto& claim : engine.m_gridClaimsInStripOrder)
+            gridOrder.push_back(claim.tabId);
+        QCOMPARE(gridOrder, after);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
+{
+    // #843 drag-out: releasing a drag outside the strip requests Detach of the
+    // exact tab via the same eligibility-checked user-action path as the
+    // Detach button. Inside releases only reorder; Escape cancels; at the
+    // one-remaining-tab boundary nothing detaches (stale requests refuse).
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+    };
+    const auto stripOrder = [](const GraphicsViewer& viewer) {
+        auto* bar = viewer.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QStringList order;
+        if (bar != nullptr)
+        {
+            for (int index = 0; index < bar->count(); ++index)
+                order.push_back(bar->tabData(index).toString());
+        }
+        return order;
+    };
+    const auto sendMouse = [](QTabBar* bar, QEvent::Type type, const QPoint& pos,
+                              Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(pos), QPointF(bar->mapToGlobal(pos)),
+            Qt::LeftButton, buttons, Qt::NoModifier);
+        QCoreApplication::sendEvent(bar, &event);
+        QCoreApplication::processEvents();
+    };
+    const auto dragTab = [&](QTabBar* bar, const QString& tabId, const QPoint& releasePos) {
+        int index = -1;
+        for (int candidate = 0; candidate < bar->count(); ++candidate)
+            if (bar->tabData(candidate).toString() == tabId) index = candidate;
+        QVERIFY(index >= 0);
+        const QPoint from = bar->tabRect(index).center();
+        sendMouse(bar, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        for (const double step : {0.34, 0.67, 1.0})
+        {
+            const QPoint pos = from + QPoint(qRound((releasePos.x() - from.x()) * step),
+                                             qRound((releasePos.y() - from.y()) * step));
+            sendMouse(bar, QEvent::MouseMove, pos, Qt::LeftButton);
+        }
+        sendMouse(bar, QEvent::MouseButtonRelease, releasePos, Qt::NoButton);
+        settle();
+    };
+    const auto threeImageFrame = [] {
+        F2bFrameSpec spec;
+        spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
+        return f2bFrame(spec);
+    };
+
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(engine.setFrame(threeImageFrame()).admitted());
+    std::vector<std::unique_ptr<GraphicsViewer>> detachedViews;
+    int placements = 0;
+    engine.setDetachedViewPlacement(
+        [&detachedViews, &placements](GraphicsViewer* view, const QString&) {
+            ++placements;
+            detachedViews.push_back(std::unique_ptr<GraphicsViewer>(view));
+            return true;
+        });
+    auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+    QVERIFY(bar != nullptr && bar->isVisible() && bar->isMovable());
+    const QString tabA = tabIdOf(engine, "image.a");
+    const QString tabB = tabIdOf(engine, "image.b");
+    const QString tabC = tabIdOf(engine, "image.c");
+    QVERIFY(!tabA.isEmpty() && !tabB.isEmpty() && !tabC.isEmpty());
+    const std::shared_ptr<const GraphicsFrame> originRootBefore =
+        engine.m_sourceState.sourceSlots.front().root;
+    const std::uint64_t submittedBefore = engine.presentationStats().input;
+
+    // Eligible drag-out detaches the exact tab; no new ingress is admitted and
+    // the originating source root is shared, never copied.
+    const QPoint outsideBelow(bar->tabRect(1).center().x(), bar->height() + 40);
+    dragTab(bar, tabB, outsideBelow);
+    QCOMPARE(placements, 1);
+    QCOMPARE(engine.attachedTabCount(), 2);
+    QCOMPARE(stripOrder(engine), QStringList({tabA, tabC}));
+    QVERIFY(detachedViews.size() == 1 && detachedViews.front() != nullptr
+            && detachedViews.front()->isDetachedHost());
+    QCOMPARE(detachedViews.front()->attachedTabCount(), 1);
+    QCOMPARE(engine.presentationStats().input, submittedBefore);
+    QCOMPARE(engine.m_sourceState.sourceSlots.front().root.get(), originRootBefore.get());
+
+    // Release inside the strip only reorders.
+    dragTab(bar, tabA, bar->tabRect(1).center());
+    QCOMPARE(placements, 1);
+    QCOMPARE(engine.attachedTabCount(), 2);
+    QCOMPARE(stripOrder(engine).last(), tabA);
+
+    // Escape cancels the drag: order and attachments stay untouched.
+    const QStringList beforeEscape = stripOrder(engine);
+    {
+        const QPoint from = bar->tabRect(0).center();
+        const QPoint to = bar->tabRect(bar->count() - 1).center();
+        sendMouse(bar, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        sendMouse(bar, QEvent::MouseMove, to, Qt::LeftButton);
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QCoreApplication::sendEvent(bar, &escape);
+        QCoreApplication::processEvents();
+        sendMouse(bar, QEvent::MouseButtonRelease, to, Qt::NoButton);
+        settle();
+    }
+    QCOMPARE(placements, 1);
+    QCOMPARE(engine.attachedTabCount(), 2);
+    QCOMPARE(stripOrder(engine), beforeEscape);
+
+    // Drag the next tab out, leaving a sole attached tab; the strip hides and
+    // further drags (and stale queued requests) detach nothing.
+    dragTab(bar, stripOrder(engine).first(), QPoint(bar->tabRect(0).center().x(), bar->height() + 40));
+    settle();
+    QCOMPARE(placements, 2);
+    QCOMPARE(engine.attachedTabCount(), 1);
+    QVERIFY(!bar->isVisible() || !bar->isMovable());
+    const QString soleTab = stripOrder(engine).isEmpty() ? tabIdOf(engine, "image.a") : stripOrder(engine).first();
+    const QString soleId = soleTab.isEmpty() ? tabIdOf(engine, "image.b") : soleTab;
+    QVERIFY(!soleId.isEmpty());
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    QVERIFY(backend != nullptr);
+    emit backend->attachedTabDetachRequested(soleId);
+    settle();
+    QCOMPARE(placements, 2);
+    QCOMPARE(engine.attachedTabCount(), 1);
+    QVERIFY(!engine.detachDataTabForUserAction(soleId));
+    QCOMPARE(engine.attachedTabCount(), 1);
 }

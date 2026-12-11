@@ -487,6 +487,11 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             [this](const QString& tabId) { (void)detachDataTabForUserAction(tabId); }, Qt::QueuedConnection);
     connect(m_imageBackend, &MultiSourceImageBackend::attachedTabCloseRequested, this,
             [this](const QString& tabId) { (void)closeAttachedTabForUserAction(tabId); }, Qt::QueuedConnection);
+    // #843 reorder: queued like Detach/Close so the strip is never rebuilt
+    // underneath the backend's own drag handling; applyAttachedTabReorder
+    // revalidates the reported order against the attached set at execution.
+    connect(m_imageBackend, &MultiSourceImageBackend::attachedTabStripReordered, this,
+            &GraphicsViewer::applyAttachedTabReorder, Qt::QueuedConnection);
     connect(m_imageBackend, &MultiSourceImageBackend::sourceLayoutPreferenceRequested, this,
             [this](const GraphicsSourceLayout layout) { applySourceLayoutPreference(layout); });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& pageId)
@@ -2530,6 +2535,88 @@ const GraphicsViewer::GridClaim* GraphicsViewer::claimForTab(const QString& tabI
     return found == m_gridClaimsByTab.end() ? nullptr : &found->second;
 }
 
+QStringList GraphicsViewer::userOrderedAttachedTabIds() const
+{
+    QStringList ordered;
+    const QSet<QString> attached = attachedTabIds();
+    QSet<QString> placed;
+    for (const QString& tabId : m_userTabOrder)
+    {
+        if (attached.contains(tabId) && !placed.contains(tabId))
+        {
+            ordered.push_back(tabId);
+            placed.insert(tabId);
+        }
+    }
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        for (const PageEntry& entry : slot.pages)
+        {
+            if (!placed.contains(entry.pageId))
+            {
+                ordered.push_back(entry.pageId);
+                placed.insert(entry.pageId);
+            }
+        }
+    }
+    return ordered;
+}
+
+std::vector<std::pair<const GraphicsViewer::SourceSlot*, const GraphicsViewer::PageEntry*>>
+GraphicsViewer::userOrderedTabEntries() const
+{
+    std::vector<std::pair<const SourceSlot*, const PageEntry*>> materialized;
+    QHash<QString, std::size_t> indexByTabId;
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        for (const PageEntry& entry : slot.pages)
+        {
+            indexByTabId.insert(entry.pageId, materialized.size());
+            materialized.push_back({&slot, &entry});
+        }
+    }
+    std::vector<std::pair<const SourceSlot*, const PageEntry*>> ordered;
+    ordered.reserve(materialized.size());
+    QSet<QString> placed;
+    for (const QString& tabId : userOrderedAttachedTabIds())
+    {
+        const auto found = indexByTabId.constFind(tabId);
+        if (found != indexByTabId.cend() && !placed.contains(tabId))
+        {
+            ordered.push_back(materialized.at(found.value()));
+            placed.insert(tabId);
+        }
+    }
+    return ordered;
+}
+
+void GraphicsViewer::applyAttachedTabReorder(const QStringList& tabIdsInOrder)
+{
+    const QSet<QString> attached = attachedTabIds();
+    QStringList nextOrder;
+    QSet<QString> placed;
+    for (const QString& tabId : tabIdsInOrder)
+    {
+        if (attached.contains(tabId) && !placed.contains(tabId))
+        {
+            nextOrder.push_back(tabId);
+            placed.insert(tabId);
+        }
+    }
+    if (nextOrder == userOrderedAttachedTabIds())
+    {
+        return;
+    }
+    m_userTabOrder = nextOrder;
+    const QPointer<GraphicsViewer> self(this);
+    recomputeGridClaims();
+    if (!self)
+    {
+        return;
+    }
+    syncAttachedTabStrip();
+}
+
 void GraphicsViewer::recomputeGridClaims()
 {
     m_previousGridClaims = m_gridClaimsByTab;
@@ -2541,59 +2628,64 @@ void GraphicsViewer::recomputeGridClaims()
         claimed.insert(target);
     };
 
+    // #843: claim passes and the claims-in-strip-order list follow the
+    // effective (user) strip order, so Grid cells follow a reordered strip.
+    const auto orderedEntries = userOrderedTabEntries();
     // Pass 1: every attached Image/Range-anchored tab claims its own anchor.
-    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    for (const auto& [slot, entry] : orderedEntries)
     {
-        for (const PageEntry& entry : slot.pages)
+        if (entry->anchorKind == DataTabAnchorKind::Image || entry->anchorKind == DataTabAnchorKind::Range)
         {
-            if (entry.anchorKind == DataTabAnchorKind::Image || entry.anchorKind == DataTabAnchorKind::Range)
-            {
-                claimTab(entry.pageId,
-                         GridTargetKey{slot.binding, entry.anchorKind == DataTabAnchorKind::Range, entry.resourceId});
-            }
+            claimTab(entry->pageId,
+                     GridTargetKey{slot->binding, entry->anchorKind == DataTabAnchorKind::Range, entry->resourceId});
         }
     }
     // Pass 2: 3D-anchored tabs in stable strip order claim at most one unclaimed
     // cohort 2D target, Image2D before Range2D. Genuinely 3D-only tabs (no Image
     // or Range in their resolved cohort) are always excluded (D-854-4).
-    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    for (const auto& [slot, entry] : orderedEntries)
     {
-        for (const PageEntry& entry : slot.pages)
+        if (entry->anchorKind == DataTabAnchorKind::Image || entry->anchorKind == DataTabAnchorKind::Range)
         {
-            if (entry.anchorKind == DataTabAnchorKind::Image || entry.anchorKind == DataTabAnchorKind::Range)
+            continue;
+        }
+        const std::array<std::string, 4> cohort = resolveTabCohort(*slot, *entry);
+        const std::array<GridTargetKey, 2> candidates{
+            GridTargetKey{slot->binding, false, cohort[0]},
+            GridTargetKey{slot->binding, true, cohort[1]}};
+        for (const GridTargetKey& candidate : candidates)
+        {
+            if (candidate.resourceId.empty() || claimed.count(candidate) != 0)
             {
                 continue;
             }
-            const std::array<std::string, 4> cohort = resolveTabCohort(slot, entry);
-            const std::array<GridTargetKey, 2> candidates{
-                GridTargetKey{slot.binding, false, cohort[0]},
-                GridTargetKey{slot.binding, true, cohort[1]}};
-            for (const GridTargetKey& candidate : candidates)
-            {
-                if (candidate.resourceId.empty() || claimed.count(candidate) != 0)
-                {
-                    continue;
-                }
-                claimTab(entry.pageId, candidate);
-                break;
-            }
+            claimTab(entry->pageId, candidate);
+            break;
         }
     }
 
     std::vector<GridClaim> ordered;
     ordered.reserve(claims.size());
-    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    for (const auto& [slot, entry] : orderedEntries)
     {
-        for (const PageEntry& entry : slot.pages)
+        (void)slot;
+        const auto found = claims.find(entry->pageId);
+        if (found != claims.end())
         {
-            const auto found = claims.find(entry.pageId);
-            if (found != claims.end())
-            {
-                ordered.push_back(found->second);
-            }
+            ordered.push_back(found->second);
         }
     }
-    m_gridClaimsChanged = claims.size() != m_gridClaimsByTab.size()
+    const bool stripOrderChanged = ordered.size() != m_gridClaimsInStripOrder.size()
+        || std::any_of(ordered.begin(), ordered.end(), [this, &ordered](const GridClaim& item) {
+               const auto position = std::find_if(m_gridClaimsInStripOrder.begin(),
+                   m_gridClaimsInStripOrder.end(),
+                   [&item](const GridClaim& previous) { return previous.tabId == item.tabId; });
+               return position == m_gridClaimsInStripOrder.end()
+                   || !(position->target == item.target)
+                   || (position - m_gridClaimsInStripOrder.begin())
+                       != (&item - ordered.data());
+           });
+    m_gridClaimsChanged = stripOrderChanged || claims.size() != m_gridClaimsByTab.size()
         || std::any_of(claims.begin(), claims.end(), [this](const auto& item) {
                const auto previous = m_gridClaimsByTab.find(item.first);
                return previous == m_gridClaimsByTab.end() || !(previous->second.target == item.second.target);
@@ -2606,13 +2698,37 @@ void GraphicsViewer::recomputeGridClaims()
 void GraphicsViewer::syncAttachedTabStrip()
 {
     ++m_tabStripSyncCount;
-    QVector<MultiSourceImageBackend::AttachedTab> tabs;
+    // Strip order is the effective user order (#843): tabs the user pinned by
+    // reordering first, then the rest in materialization order. The stored
+    // order is pruned to attached tabs here so detached/closed/withdrawn tabs
+    // never linger (a later Attach Back appends at the end instead).
+    const QStringList orderedTabIds = userOrderedAttachedTabIds();
+    {
+        const QSet<QString> attached(orderedTabIds.begin(), orderedTabIds.end());
+        QStringList pruned;
+        pruned.reserve(m_userTabOrder.size());
+        for (const QString& tabId : m_userTabOrder)
+        {
+            if (attached.contains(tabId) && !pruned.contains(tabId))
+            {
+                pruned.push_back(tabId);
+            }
+        }
+        m_userTabOrder = pruned;
+    }
+    QHash<QString, QString> titleByTabId;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
         for (const PageEntry& entry : slot.pages)
         {
-            tabs.push_back({entry.pageId, entry.title});
+            titleByTabId.insert(entry.pageId, entry.title);
         }
+    }
+    QVector<MultiSourceImageBackend::AttachedTab> tabs;
+    tabs.reserve(orderedTabIds.size());
+    for (const QString& tabId : orderedTabIds)
+    {
+        tabs.push_back({tabId, titleByTabId.value(tabId)});
     }
     // #844: per-tab Detach/Close buttons exist only on an opted-in originating
     // viewer in Tabs mode with a visible strip's worth of tabs; the backend
@@ -5041,6 +5157,7 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
             if (position != currentSlot->pages.end())
             {
                 currentSlot->pages.erase(position);
+                m_userTabOrder.removeAll(tabId);
                 erasedOurEntry = true;
                 if (findTabEntry(*currentSlot, tabId) == nullptr)
                 {
@@ -5209,6 +5326,15 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
         }
     }
     slot->pages.insert(slot->pages.begin() + static_cast<std::ptrdiff_t>(insertAt), std::move(entry));
+    // #843 (owner decision 2026-12-11): Attach Back (and any reattach without
+    // an explicit index) appends at the END of the originating strip's user
+    // order; it never restores a remembered relative position. Snapshot the
+    // full current order and move this tab to its end so the placement also
+    // holds when the user never reordered (empty prior order).
+    QStringList orderSnapshot = userOrderedAttachedTabIds();
+    orderSnapshot.removeAll(tabId);
+    orderSnapshot.push_back(tabId);
+    m_userTabOrder = orderSnapshot;
     m_sourceState.pageKeys.insert(tabId, {binding.slot, resourceId});
     if (PageEntry* const inserted = findTabEntry(*slot, tabId); inserted != nullptr)
     {

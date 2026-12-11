@@ -351,6 +351,12 @@ signals:
     void attachedTabActivated(const QString& tabId);
     /** Reports a per-tab Detach request for the exact opaque tab ID (#844). */
     void attachedTabDetachRequested(const QString& tabId);
+    /**
+     * @brief Reports a completed strip reorder as tab IDs in their new order (#843).
+     * @details Emitted once when a tab drag released inside the strip settles;
+     *          intermediate `QTabBar::tabMoved` shifts during the drag never emit.
+     */
+    void attachedTabStripReordered(const QStringList& tabIdsInOrder);
     /** Reports a per-tab Close request for the exact opaque tab ID (#844). */
     void attachedTabCloseRequested(const QString& tabId);
     /** Reports an explicit user/API layout choice while host-managed (#854 F2b). */
@@ -449,6 +455,12 @@ private:
     bool m_attachedTabActionsEnabled = false;
     /** Per-tab Detach/Close button containers in strip order (#844); empty while ineligible. */
     QVector<QPointer<QWidget>> m_attachedTabActionWidgets;
+    /** In-flight strip tab drag (#843): pressed tab, origin point and cancellation. */
+    QString m_dragTabId;
+    QPoint m_dragPressPos;
+    bool m_tabDragActive = false;
+    bool m_tabDragCancelled = false;
+    bool m_tabDragOutside = false;
     QVector<AttachedTab> m_attachedTabs;
     QString m_activeAttachedTabId;
     QStringList m_gridCellPageIds;
@@ -544,6 +556,10 @@ private:
     void refreshAttachedTabActionButtons();
     /** Deletes every per-tab Detach/Close button container without touching tab content. */
     void clearAttachedTabActionButtons();
+    /** Enables tab-bar drag (reorder + drag-out Detach) exactly while the hosted strip allows it (#843). */
+    void updateTabBarDragMode();
+    /** Current strip order as opaque tab IDs, read back from the tab bar widgets. */
+    [[nodiscard]] QStringList tabBarTabIdsInOrder() const;
     /** Activates the frame layout when source-controls visibility actually changed. */
     void activateSourceControlsParentLayout(bool wasHidden);
     void synchronizeActiveActions();

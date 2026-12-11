@@ -235,6 +235,15 @@ representative or materialized as a new independent tab. Mode switches never
 create or remove tabs. The unified attached-tab strip counts only tabs attached
 to this host: zero or one attached tab hides the strip with zero reserved height,
 and two or more show it in Tabs mode even while the active tab is in a 3D mode.
+Strip order is host-owned logical state (`m_userTabOrder` in `GraphicsViewer`):
+tabs pinned by a user drag keep that relative order across revisions, mode
+switches and inactive-buffer release, globally across source slots, and Grid
+claims are computed in that effective order; tabs without a user position
+(new and recreated-after-Close tabs) follow materialization order after the
+ordered ones. Reordering changes no identity or state and admits no ingress.
+Dragging a tab out of the strip and releasing it outside requests Detach
+through the same `detachDataTabForUserAction` boundary as the Detach button;
+inside releases only reorder, and Escape or app deactivation cancels.
 Grid participation is a deterministic two-pass claim over attached tabs
 (`recomputeGridClaims`): Image/Range-anchored tabs claim their own anchor first,
 then 3D-anchored tabs in stable strip order claim at most one unclaimed cohort
@@ -286,7 +295,8 @@ allocator, result store or worker pool); the owner tracks `m_detachedHosts`,
 `m_detachedTabHosts` and `m_detachedTabBindings` so reconciliation never recreates
 a detached tab on the originating host, withdrawal or kind change retires it on
 its host through the two-phase retirement, and Attach Back re-inserts it against
-the owner's current slot root. On attach, the 2D page is reparented through
+the owner's current slot root, appended at the end of the owner's strip user
+order (owner decision 2026-12-11; no remembered relative position is restored). On attach, the 2D page is reparented through
 `attachSourcePage` (ROIs, viewport, color/range state and the FirstFrame pin move
 with the page widget), while 3D state binds directly to the destination host's
 single preinitialized `VtkViewBackend` (GE-07) via `loadTabState`; analysis
@@ -396,7 +406,9 @@ boundary, while the private internal `takeDataTab` remains available for
 non-user paths and Detached Attach Back is unrestricted. The owner-approved
 public seam (#844) layers on top: `setDetachedViewPlacement` opts an
 originating viewer into per-tab Detach/Close buttons on its source tab strip
-(backend `MultiSourceImageBackend`, created only on the cold strip-sync path);
+(backend `MultiSourceImageBackend`, created only on the cold strip-sync path;
+the buttons carry the Resources `glyphStateTint=false` opt-out so hover keeps
+the supplied monochrome title-bar ink instead of the generic glyph tint);
 GE creates the Detached GV itself (same frame context, host-level non-tab
 options mirrored), transfers the exact tab through the seam above, and hands
 the view to the placement callback — refusal or failure restores the exact
