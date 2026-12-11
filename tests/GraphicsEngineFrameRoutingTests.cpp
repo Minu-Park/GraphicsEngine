@@ -3069,6 +3069,7 @@ private slots:
     void f4RetireMirroredProjectionOwnerLiveness();
     void f4TabActionButtonQueuedDeliveryAndEligibility();
     void f4TopologyReplacementGenerationGuard();
+    void f4CommitCallbackDeletingViewerDeliversTerminalOnce();
     void f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack();
     void f4TabActionButtonsLogicalMetricsAtEffectiveDpr();
     void reparentPreservesCurrentFrame();
@@ -16688,6 +16689,257 @@ void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
         QVERIFY(engine.m_detachedHosts.isEmpty());
         QVERIFY(engine.m_detachedTabHosts.isEmpty());
         QVERIFY(engine.m_detachedTabBindings.isEmpty());
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerminalOnce()
+{
+    // #844 caller liveness on the commit path: a claimed item lives on the
+    // committing stack, out of the scheduler's and the destructor's reach. When a
+    // supported destruction point during the commit (primaryFrameCommitted, a
+    // frame terminal callback, or the backend activation/withdrawal completion
+    // that reaches them) deletes the viewer, the commit must not touch the viewer
+    // again (ASan) and the item's terminal must still arrive exactly once,
+    // matching the commit result. Progress and state notifications
+    // (longTaskStarted, displayModeChanged, ...) are outside the destruction
+    // contract (deleteLater only) and are not swept.
+    const auto submitTracked = [](GraphicsViewer& viewer, GraphicsFrame frame, Lane lane,
+                                  std::vector<GraphicsFrameOutcome>& outcomes) {
+        FrameInput input;
+        input.payload = std::move(frame);
+        input.onTerminal = [&outcomes](GraphicsFrameOutcome outcome) { outcomes.push_back(outcome); };
+        return submitFrame(viewer, std::move(input), lane);
+    };
+
+    // 1. primaryFrameCommitted deletes the viewer after the data commit: Applied once.
+    {
+        auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> guard(engine);
+        f2aShownViewer(*engine);
+        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        bool acted = false;
+        connect(engine, &GraphicsViewer::primaryFrameCommitted, engine, [&acted, engine]() {
+            if (acted) return;
+            acted = true;
+            delete engine;
+        });
+        std::vector<GraphicsFrameOutcome> outcomes;
+        QVERIFY(submitTracked(*engine, f3RangeImageFrame(20.0F, 20), Lane::Ordered, outcomes));
+        QTRY_VERIFY(acted);
+        QTRY_COMPARE(outcomes.size(), std::size_t(1));
+        QVERIFY(guard == nullptr);
+        QCOMPARE(outcomes.front(), GraphicsFrameOutcome::Applied);
+        QCoreApplication::processEvents();
+        QCOMPARE(outcomes.size(), std::size_t(1));
+    }
+
+    // 2. The first activation of a new source (backend activeSourceChanged) deletes
+    //    the viewer mid-commit: Cancelled once.
+    {
+        auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> guard(engine);
+        f2aShownViewer(*engine);
+        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        bool acted = false;
+        connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
+                [&acted, engine]() {
+                    if (acted) return;
+                    acted = true;
+                    delete engine;
+                });
+        std::vector<GraphicsFrameOutcome> outcomes;
+        QVERIFY(submitTracked(*engine, f3RangeImageFrame(10.0F, 10), Lane::Ordered, outcomes));
+        QTRY_VERIFY(acted);
+        QTRY_COMPARE(outcomes.size(), std::size_t(1));
+        QVERIFY(guard == nullptr);
+        QCOMPARE(outcomes.front(), GraphicsFrameOutcome::Cancelled);
+        QCoreApplication::processEvents();
+        QCOMPARE(outcomes.size(), std::size_t(1));
+    }
+
+    // 3. The active source's reselection (its active resource withdrawn) deletes the
+    //    viewer mid-commit: exactly one terminal.
+    {
+        auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> guard(engine);
+        f2aShownViewer(*engine);
+        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        F2bFrameSpec both;
+        both.images = {{"image.a", "", ""}, {"image.b", "", ""}};
+        QVERIFY(engine->setFrame(f2bFrame(both)).admitted());
+        QVERIFY(selectResourceById(*engine, QStringLiteral("image.a")));
+        bool acted = false;
+        connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
+                [&acted, engine]() {
+                    if (acted) return;
+                    acted = true;
+                    delete engine;
+                });
+        F2bFrameSpec onlyB;
+        onlyB.images = {{"image.b", "", ""}};
+        std::vector<GraphicsFrameOutcome> outcomes;
+        QVERIFY(submitTracked(*engine, f2bFrame(onlyB), Lane::Ordered, outcomes));
+        QTRY_VERIFY(acted);
+        QTRY_COMPARE(outcomes.size(), std::size_t(1));
+        QVERIFY(guard == nullptr);
+        QCoreApplication::processEvents();
+        QCOMPARE(outcomes.size(), std::size_t(1));
+    }
+
+    // 4. Live completion: the paired commit's primaryFrameCommitted deletes the
+    //    viewer after the data commit; the stack-held item reports Applied once
+    //    (the destructor cannot see it).
+    {
+        auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
+        engine->resize(640, 480);
+        engine->show();
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(10);
+        const GraphicsFrame root = singleImageFrame("image", pixels);
+        engine->setFrame(root);
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.width = request.region.height = 32;
+        request.region.center = QPointF(15.5, 15.5);
+        engine->showAnalysisFromRequest(request);
+        QTRY_COMPARE(engine->m_liveAnalysisBindings.size(), 1);
+        engine->handleLivePlotModeRequested(engine->m_liveAnalysisBindings.front().plot, true);
+        engine->m_liveAnalysisPool.setMaxThreadCount(1);
+        const QPointer<GraphicsViewer> guard(engine.get());
+        bool acted = false;
+        connect(engine.get(), &GraphicsViewer::primaryFrameCommitted, engine.get(), [&acted, &engine]() {
+            if (acted) return;
+            acted = true;
+            engine.reset();
+        });
+        std::vector<GraphicsFrameOutcome> outcomes;
+        {
+            AnalysisPoolGate gate(engine->m_liveAnalysisPool);
+            QVERIFY(gate.waitForEntry());
+            QVERIFY(submitTracked(*engine,
+                                  buildFrame([&](GraphicsFrameBuilder& builder) {
+                                      builder.revise(root);
+                                      builder.content().metadata.frameIndex = 1U;
+                                  }),
+                                  Lane::Configured, outcomes));
+            QTRY_VERIFY(engine->m_livePresentationWork != nullptr);
+            QVERIFY(outcomes.empty());
+        }
+        QTRY_VERIFY(acted);
+        QTRY_COMPARE(outcomes.size(), std::size_t(1));
+        QVERIFY(guard == nullptr);
+        QCOMPARE(outcomes.front(), GraphicsFrameOutcome::Applied);
+        QCoreApplication::processEvents();
+        QCOMPARE(outcomes.size(), std::size_t(1));
+    }
+
+    // 5. Sweep: the active resource is withdrawn, and reselection, Grid evaluation,
+    //    strip sync and display reconciliation run callbacks after the
+    //    authoritative commit. Count every emission of the supported destruction
+    //    points (primaryFrameCommitted, detachedViewEmptied) and of the backend's
+    //    activeSourceChanged (the GE-emitted withdrawal/activation completion that
+    //    reaches them, used by the other reentrancy slots) during one undisturbed
+    //    commit, then delete the viewer at each emission in turn (Tabs and Grid
+    //    layouts): no access to the deleted viewer, exactly one terminal each time.
+    for (const GraphicsSourceLayout layout : {GraphicsSourceLayout::Tabs, GraphicsSourceLayout::Grid})
+    {
+        const auto run = [&submitTracked, layout](int deleteAt, int& emissions,
+                                                  std::vector<GraphicsFrameOutcome>& outcomes) {
+            auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+            const QPointer<GraphicsViewer> guard(engine);
+            f2aShownViewer(*engine);
+            if (!QTest::qWaitForWindowExposed(engine)) return false;
+            F2bFrameSpec three;
+            three.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
+            if (!engine->setFrame(f2bFrame(three)).admitted()) return false;
+            if (layout == GraphicsSourceLayout::Grid && !engine->setSourceLayout(layout)) return false;
+            if (!selectResourceById(*engine, QStringLiteral("image.b"))) return false;
+            QCoreApplication::processEvents();
+            emissions = 0;
+            const auto hit = [&emissions, deleteAt, engine](auto&&...) {
+                if (++emissions == deleteAt) delete engine;
+            };
+            connect(engine, &GraphicsViewer::detachedViewEmptied, engine, hit);
+            connect(engine, &GraphicsViewer::primaryFrameCommitted, engine, hit);
+            connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine, hit);
+            F2bFrameSpec withoutB;
+            withoutB.images = {{"image.a", "", ""}, {"image.c", "", ""}};
+            if (!submitTracked(*engine, f2bFrame(withoutB), Lane::Ordered, outcomes)) return false;
+            QElapsedTimer timer;
+            timer.start();
+            while (outcomes.empty() && timer.elapsed() < 5000) QCoreApplication::processEvents();
+            QCoreApplication::processEvents();
+            if (deleteAt == 0)
+            {
+                delete guard.data();
+                return true;
+            }
+            return guard == nullptr;
+        };
+        int total = 0;
+        std::vector<GraphicsFrameOutcome> undisturbed;
+        QVERIFY(run(0, total, undisturbed));
+        QCOMPARE(undisturbed.size(), std::size_t(1));
+        QCOMPARE(undisturbed.front(), GraphicsFrameOutcome::Applied);
+        QVERIFY2(total > 0, "the reselection commit must run at least one callback");
+        qInfo("commit callback sweep: layout=%d emissions=%d", static_cast<int>(layout), total);
+        for (int deleteAt = 1; deleteAt <= total; ++deleteAt)
+        {
+            int emissions = 0;
+            std::vector<GraphicsFrameOutcome> outcomes;
+            QVERIFY2(run(deleteAt, emissions, outcomes), qPrintable(QStringLiteral("deleteAt=%1").arg(deleteAt)));
+            QVERIFY2(outcomes.size() == 1U, qPrintable(QStringLiteral("deleteAt=%1 terminals=%2")
+                                                       .arg(deleteAt).arg(outcomes.size())));
+        }
+    }
+
+    // 6. Same sweep for the first commit of a 3D-only frame: no 2D page activates
+    //    during forwarding, so selection runs activateFirstResource and display
+    //    reconciliation after the authoritative commit.
+    {
+        const auto run = [&submitTracked](int deleteAt, int& emissions, std::vector<GraphicsFrameOutcome>& outcomes) {
+            auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+            const QPointer<GraphicsViewer> guard(engine);
+            f2aShownViewer(*engine);
+            if (!QTest::qWaitForWindowExposed(engine)) return false;
+            emissions = 0;
+            const auto hit = [&emissions, deleteAt, engine](auto&&...) {
+                if (++emissions == deleteAt) delete engine;
+            };
+            connect(engine, &GraphicsViewer::detachedViewEmptied, engine, hit);
+            connect(engine, &GraphicsViewer::primaryFrameCommitted, engine, hit);
+            connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine, hit);
+            F2bFrameSpec cloudOnly;
+            cloudOnly.clouds = {"cloud.a"};
+            if (!submitTracked(*engine, f2bFrame(cloudOnly), Lane::Ordered, outcomes)) return false;
+            QElapsedTimer timer;
+            timer.start();
+            while (outcomes.empty() && timer.elapsed() < 5000) QCoreApplication::processEvents();
+            QCoreApplication::processEvents();
+            if (deleteAt == 0)
+            {
+                delete guard.data();
+                return true;
+            }
+            return guard == nullptr;
+        };
+        int total = 0;
+        std::vector<GraphicsFrameOutcome> undisturbed;
+        QVERIFY(run(0, total, undisturbed));
+        QCOMPARE(undisturbed.size(), std::size_t(1));
+        QCOMPARE(undisturbed.front(), GraphicsFrameOutcome::Applied);
+        qInfo("first 3D commit callback sweep: emissions=%d", total);
+        QVERIFY2(total > 0, "the first 3D commit must run at least one callback");
+        for (int deleteAt = 1; deleteAt <= total; ++deleteAt)
+        {
+            int emissions = 0;
+            std::vector<GraphicsFrameOutcome> outcomes;
+            QVERIFY2(run(deleteAt, emissions, outcomes), qPrintable(QStringLiteral("deleteAt=%1").arg(deleteAt)));
+            QVERIFY2(outcomes.size() == 1U, qPrintable(QStringLiteral("deleteAt=%1 terminals=%2")
+                                                       .arg(deleteAt).arg(outcomes.size())));
+        }
     }
 }
 

@@ -142,6 +142,18 @@ private:
  *
  * @details Combines the lightweight image backend and the VTK 3D backend under
  *          one shared chrome and exposes only a sensor-neutral public API.
+ *
+ * @par Destroying the viewer from a callback
+ * A host may delete the viewer synchronously only from these callback points:
+ * a frame terminal callback (`GraphicsSubmitOptions::onOutcome`),
+ * `primaryFrameCommitted`, `detachedViewEmptied` and the `DetachedViewPlacement`
+ * callback. The viewer stops touching itself after each of them and still
+ * delivers every pending frame terminal exactly once. Every other signal
+ * (progress, display-mode, option and request notifications such as
+ * `longTaskStarted`, `longTaskFinished`, `displayModeChanged` or
+ * `displayOptionsApplied`) may be emitted from inside rendering or Qt widget
+ * event delivery; a host that wants to dispose the viewer from one of them must
+ * use `deleteLater()`.
  */
 class GRAPHICSENGINE_EXPORT GraphicsViewer final : public QWidget
 {

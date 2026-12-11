@@ -196,6 +196,28 @@ void deliverCancelledSchedulerItems(std::vector<graphics::presentation::Presenta
     }
 }
 
+/**
+ * @brief Delivers one scheduler item's terminal outcome exactly once.
+ * @details Touches only item-owned state and never dereferences a viewer, so a caller
+ * holding an already-claimed item on its stack can settle it after a commit callback
+ * destroyed the viewer (#844).
+ */
+void deliverSchedulerItemOutcome(graphics::presentation::PresentationItem& item, const GraphicsFrameOutcome outcome,
+                                 std::optional<GraphicsSourceRevision> committed,
+                                 std::shared_ptr<const GraphicsFrame> root)
+{
+    if (!item.request.onOutcome) return;
+    // Move the observer out first: a reentrant call can then never deliver a second terminal event.
+    auto handler = std::move(item.request.onOutcome);
+    item.request.onOutcome = nullptr;
+    GraphicsFrameEvent event;
+    event.ticket = GraphicsFrameTicket{item.request.source, item.admissionSequence};
+    event.outcome = outcome;
+    event.committed = std::move(committed);
+    event.root = std::move(root);
+    handler(event);
+}
+
 /** Logs a refused admission; the refused request has already been consumed by the scheduler. */
 void logPresentationRefusal(const char* outcome, const char* reason, const std::uint32_t slot)
 {
@@ -467,8 +489,12 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             [this](const GraphicsSourceLayout layout) { applySourceLayoutPreference(layout); });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& pageId)
     {
+        // #844: the Selection emission and activation below run host callbacks that may
+        // destroy this viewer or replace its topology; recheck liveness after each and
+        // never keep a slot reference across them.
+        const QPointer<GraphicsViewer> self(this);
         beginDisplayUpdate();
-        const auto update = qScopeGuard([this] { endDisplayUpdate(); });
+        const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
         if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
         {
             // A Grid cell click (or a 2D page command in Grid) retargets host
@@ -480,6 +506,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                     || m_activeView.activeTabId != claim->tabId
                     || m_activeView.activeFrameResourceId != QString::fromStdString(claim->target.resourceId);
                 lightActivateGridClaim(*claim);
+                if (!self) return;
                 if (selectionChanged && m_activeView.activeSlot < m_sourceState.sourceSlots.size())
                 {
                     const SourceSlot& activeSlot = m_sourceState.sourceSlots[m_activeView.activeSlot];
@@ -489,6 +516,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                         commit.change = GraphicsPrimaryChange::Selection;
                         commit.snapshot = GraphicsSourceSnapshot{{activeSlot.binding, activeSlot.revision}, activeSlot.descriptor, activeSlot.root};
                         emit primaryFrameCommitted(std::move(commit));
+                        if (!self) return;
                     }
                 }
                 updateModeActions();
@@ -524,12 +552,18 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             if (!sameSelection)
             {
                 const bool rootChanged = !m_activeView.hasActiveSource || m_activeView.activeSlot != key->first;
+                const GraphicsSourceBinding binding = slot.binding;
                 activateSlotResource(slot, key->second);
+                if (!self) return;
                 if (rootChanged || imageSurface || namedPage) reconcileDisplayState();
+                if (!self) return;
+                const SourceSlot* const current = slotFor(binding);
+                if (current == nullptr) return;
                 GraphicsPrimaryCommit commit;
                 commit.change = GraphicsPrimaryChange::Selection;
-                commit.snapshot = GraphicsSourceSnapshot{{slot.binding, slot.revision}, slot.descriptor, slot.root};
+                commit.snapshot = GraphicsSourceSnapshot{{current->binding, current->revision}, current->descriptor, current->root};
                 emit primaryFrameCommitted(std::move(commit));
+                if (!self) return;
             }
         }
         m_cachedFpsText.clear();
@@ -1816,14 +1850,25 @@ GraphicsSubmitResult GraphicsViewer::submitRequest(graphics::presentation::Prese
     if (result.submission.status == GraphicsSubmitStatus::InvalidPayload && !request.isDocument())
         qWarning().noquote() << "[GraphicsFrame] rejected by setFrame:"
             << QString::fromStdString(request.frame.validationFailureReason());
+    // #844: applyNow items left this method's scheduler, so the destructor cannot
+    // see them. When a callback destroys this viewer, every item not yet claimed is
+    // delivered Cancelled exactly once from item state.
+    std::size_t nextUnclaimed = 0;
+    const auto cancelUnclaimed = qScopeGuard([&result, &nextUnclaimed]() {
+        for (std::size_t index = nextUnclaimed; index < result.applyNow.size(); ++index)
+        {
+            deliverSchedulerItemOutcome(result.applyNow[index], GraphicsFrameOutcome::Cancelled, std::nullopt, nullptr);
+        }
+    });
     if (result.replaced)
     {
         logPresentationDrop(*result.replaced, "coalesced", "latest-only-replaced-by-newer-frame");
         deliverOutcome(*result.replaced, GraphicsFrameOutcome::Superseded);
         if (!self) return result.submission;
     }
-    for (auto& item : result.applyNow)
+    while (nextUnclaimed < result.applyNow.size())
     {
+        auto& item = result.applyNow[nextUnclaimed++];
         // The new GUI frame applies directly, even for a hidden viewer; queued older
         // worker frames keep their hidden-view skip contract.
         const bool isNewGuiFrame = result.submission.ticket.has_value()
@@ -1909,8 +1954,13 @@ bool GraphicsViewer::setActiveFrameResource(const GraphicsResourceKey& key)
     const bool isSurface = std::any_of(root.surfaces().begin(), root.surfaces().end(), matches);
     if (!isImage && !isRange && !isPointCloud && !isSurface) return false;
 
+    // #844: activation, mode change, backend selection and the Selection emission run
+    // callbacks that may destroy this viewer or replace its topology: recheck
+    // liveness after each and re-resolve the slot by binding.
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = key.source;
     beginDisplayUpdate();
-    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
+    const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
     const GraphicsDisplayMode resourceMode = isImage ? GraphicsDisplayMode::Image2D
         : (isRange ? GraphicsDisplayMode::Range2D
             : (isPointCloud ? GraphicsDisplayMode::PointCloud3D
@@ -1933,10 +1983,17 @@ bool GraphicsViewer::setActiveFrameResource(const GraphicsResourceKey& key)
         m_gridSelectionIncompatible = !compatible;
         updateEffectiveSourceLayout();
         syncEffectiveLayoutToBackend();
+        if (!self) return false;
+        slot = slotFor(binding);
+        if (slot == nullptr) return false;
     }
     activateSlotResource(*slot, QString::fromStdString(id));
+    if (!self) return false;
     // Apply the target mode filter before selecting its 2D page.
     (void)setDisplayModeInternal(resourceMode, true);
+    if (!self) return false;
+    slot = slotFor(binding);
+    if (slot == nullptr) return false;
     if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
     {
         if (!m_activeView.activeTabId.isEmpty() && m_imageBackend->activeSource() != m_activeView.activeTabId)
@@ -1948,6 +2005,9 @@ bool GraphicsViewer::setActiveFrameResource(const GraphicsResourceKey& key)
         if (!page.isEmpty() && m_imageBackend->activeSource() != page)
             m_imageBackend->setActiveSource(page);
     }
+    if (!self) return false;
+    slot = slotFor(binding);
+    if (slot == nullptr) return false;
     if (!modeChanged)
     {
         requestDisplayRefresh(false, true);
@@ -2679,8 +2739,11 @@ void GraphicsViewer::restoreActiveTabSavedPresentation()
 void GraphicsViewer::applySourceLayoutPreference(const GraphicsSourceLayout layout)
 {
     const bool wasGrid = m_effectiveSourceLayout == GraphicsSourceLayout::Grid;
+    // #844: activation, strip sync and backend layout/selection run callbacks that
+    // may destroy this viewer; recheck liveness after each.
+    const QPointer<GraphicsViewer> self(this);
     beginDisplayUpdate();
-    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
+    const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
     m_sourceLayoutPreference = layout;
     if (layout == GraphicsSourceLayout::Grid)
     {
@@ -2699,6 +2762,7 @@ void GraphicsViewer::applySourceLayoutPreference(const GraphicsSourceLayout layo
                 m_gridSelectionIncompatible = false;
                 updateEffectiveSourceLayout();
                 lightActivateGridClaim(*claim);
+                if (!self) return;
             }
             else if (!m_gridClaimsInStripOrder.empty())
             {
@@ -2706,7 +2770,9 @@ void GraphicsViewer::applySourceLayoutPreference(const GraphicsSourceLayout layo
                 saveActiveTabCameraState();
                 m_gridSelectionIncompatible = false;
                 updateEffectiveSourceLayout();
-                lightActivateGridClaim(m_gridClaimsInStripOrder.front());
+                const GridClaim first = m_gridClaimsInStripOrder.front();
+                lightActivateGridClaim(first);
+                if (!self) return;
             }
             else
             {
@@ -2720,15 +2786,19 @@ void GraphicsViewer::applySourceLayoutPreference(const GraphicsSourceLayout layo
     }
     updateEffectiveSourceLayout();
     syncAttachedTabStrip();
+    if (!self) return;
     syncEffectiveLayoutToBackend();
+    if (!self) return;
     if (wasGrid && m_effectiveSourceLayout != GraphicsSourceLayout::Grid)
     {
         restoreActiveTabSavedPresentation();
+        if (!self) return;
     }
     if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid
         && m_activeView.activeSlot < m_sourceState.sourceSlots.size())
     {
         m_imageBackend->setActiveSource(m_activeView.activeTabId);
+        if (!self) return;
     }
     requestDisplayRefresh(true, true);
 }
@@ -2750,8 +2820,13 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
     {
         return;
     }
+    // #844: activation, backend selection and the Selection emission run callbacks
+    // that may destroy this viewer or replace its topology: recheck liveness after
+    // each and re-resolve the slot by binding (never keep foundSlot/foundEntry).
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = foundSlot->binding;
     beginDisplayUpdate();
-    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
+    const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
 
     if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
     {
@@ -2759,7 +2834,9 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
         {
             const bool selectionChanged = m_activeView.activeTabId != tabId;
             lightActivateGridClaim(*claim);
+            if (!self) return;
             m_imageBackend->setActiveSource(tabId);
+            if (!self) return;
             if (selectionChanged && m_activeView.activeSlot < m_sourceState.sourceSlots.size())
             {
                 const SourceSlot& activeSlot = m_sourceState.sourceSlots[m_activeView.activeSlot];
@@ -2769,9 +2846,11 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
                     commit.change = GraphicsPrimaryChange::Selection;
                     commit.snapshot = GraphicsSourceSnapshot{{activeSlot.binding, activeSlot.revision}, activeSlot.descriptor, activeSlot.root};
                     emit primaryFrameCommitted(std::move(commit));
+                    if (!self) return;
                 }
             }
             syncAttachedTabStrip();
+            if (!self) return;
             requestDisplayRefresh(false, true);
         }
         return;
@@ -2789,8 +2868,12 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
         m_gridSelectionIncompatible = !(claim != nullptr && claim->mode() == savedMode);
         updateEffectiveSourceLayout();
         syncEffectiveLayoutToBackend();
+        if (!self) return;
+        foundSlot = slotFor(binding);
+        if (foundSlot == nullptr) return;
     }
     activateSlotResource(*foundSlot, resourceId);
+    if (!self) return;
     if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
     {
         // The saved mode matched the claim, but host mirrors must present the
@@ -2804,12 +2887,15 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
     {
         reconcileDisplayState();
     }
-    if (!sameSelection && foundSlot->root != nullptr)
+    if (!self) return;
+    const SourceSlot* const current = slotFor(binding);
+    if (!sameSelection && current != nullptr && current->root != nullptr)
     {
         GraphicsPrimaryCommit commit;
         commit.change = GraphicsPrimaryChange::Selection;
-        commit.snapshot = GraphicsSourceSnapshot{{foundSlot->binding, foundSlot->revision}, foundSlot->descriptor, foundSlot->root};
+        commit.snapshot = GraphicsSourceSnapshot{{current->binding, current->revision}, current->descriptor, current->root};
         emit primaryFrameCommitted(std::move(commit));
+        if (!self) return;
     }
     syncAttachedTabStrip();
 }
@@ -3642,8 +3728,8 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
             return;
         }
     }
-    slot = slotFor(binding);
-    if (slot == nullptr || !self)
+    slot = self ? slotFor(binding) : nullptr;
+    if (slot == nullptr)
     {
         return;
     }
@@ -6302,16 +6388,7 @@ void GraphicsViewer::deliverOutcome(SchedulerItem& item, const GraphicsFrameOutc
                                     std::optional<GraphicsSourceRevision> committed,
                                     std::shared_ptr<const GraphicsFrame> root)
 {
-    if (!item.request.onOutcome) return;
-    // Move the observer out first: a reentrant call can then never deliver a second terminal event.
-    auto handler = std::move(item.request.onOutcome);
-    item.request.onOutcome = nullptr;
-    GraphicsFrameEvent event;
-    event.ticket = GraphicsFrameTicket{item.request.source, item.admissionSequence};
-    event.outcome = outcome;
-    event.committed = std::move(committed);
-    event.root = std::move(root);
-    handler(event);
+    deliverSchedulerItemOutcome(item, outcome, std::move(committed), std::move(root));
 }
 
 void GraphicsViewer::dispatchSchedulerCancelled(std::vector<SchedulerItem>& items, const GraphicsFrameOutcome outcome,
@@ -6393,9 +6470,11 @@ void GraphicsViewer::claimItem(SchedulerItem&& item, const bool allowAsync, cons
     if (allowAsync && !direct && startLivePresentation(item)) return;
     const QPointer<GraphicsViewer> self(this);
     CommitReceipt receipt = commitItem(item);
-    if (!self) return;
-    deliverOutcome(item, receipt.applied ? GraphicsFrameOutcome::Applied : GraphicsFrameOutcome::Cancelled,
-                   std::move(receipt.committed), std::move(receipt.root));
+    // The claimed item lives on this stack, out of the scheduler's reach: its terminal
+    // event is delivered exactly once from item state, even when a commit callback
+    // destroyed this viewer (#844).
+    deliverSchedulerItemOutcome(item, receipt.applied ? GraphicsFrameOutcome::Applied : GraphicsFrameOutcome::Cancelled,
+                                std::move(receipt.committed), std::move(receipt.root));
 }
 
 GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
@@ -6405,14 +6484,21 @@ GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
 #endif
     CommitReceipt receipt;
     const QPointer<GraphicsViewer> self(this);
-    m_applyingRoute = item.request.routeToken ? item.request.routeToken->state : nullptr;
+    // #844: the route is restored on exit only while this viewer survives and still
+    // holds this commit's own route; a nested commit restores the outer route.
+    const std::shared_ptr<const GraphicsPresentationRouteState> previousRoute = m_applyingRoute;
+    const std::shared_ptr<const GraphicsPresentationRouteState> ownRoute =
+        item.request.routeToken ? item.request.routeToken->state : nullptr;
+    m_applyingRoute = ownRoute;
+    const auto restoreRoute = qScopeGuard([self, previousRoute, ownRoute]() {
+        if (self && self->m_applyingRoute == ownRoute) self->m_applyingRoute = previousRoute;
+    });
     const std::uint32_t slotIndex = item.request.source.slot;
     const std::shared_ptr<const GraphicsFrame> rootBefore = m_activeView.root;
     const bool isDocument = item.request.isDocument();
     receipt.applied = isDocument ? commitDocument(item, receipt.committed)
                                  : commitSourceFrame(item, receipt.committed);
     if (!self) return receipt;
-    const auto clearRoute = qScopeGuard([this]() { m_applyingRoute.reset(); });
     if (receipt.applied)
     {
         const SourceSlot* slot = slotFor(receipt.committed.has_value() ? receipt.committed->source
@@ -6521,8 +6607,8 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
     if (!m_activeView.hasActiveSource)
     {
         becameActive = activateFirstResource(*currentSlot);
-        currentSlot = slotFor(binding);
-        if (!self || currentSlot == nullptr)
+        currentSlot = self ? slotFor(binding) : nullptr;
+        if (currentSlot == nullptr)
         {
             return false;
         }
@@ -6555,8 +6641,8 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
         {
             (void)activateFirstResource(*currentSlot);
         }
-        currentSlot = slotFor(binding);
-        if (!self || currentSlot == nullptr)
+        currentSlot = self ? slotFor(binding) : nullptr;
+        if (currentSlot == nullptr)
         {
             return false;
         }
@@ -6609,8 +6695,8 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
     if (tabsChanged)
     {
         evaluateGridAfterTopology();
-        currentSlot = slotFor(binding);
-        if (!self || currentSlot == nullptr)
+        currentSlot = self ? slotFor(binding) : nullptr;
+        if (currentSlot == nullptr)
         {
             return false;
         }
@@ -6629,8 +6715,8 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
             return false;
         }
     }
-    currentSlot = slotFor(binding);
-    if (!self || currentSlot == nullptr)
+    currentSlot = self ? slotFor(binding) : nullptr;
+    if (currentSlot == nullptr)
     {
         return false;
     }
@@ -6639,6 +6725,10 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
         noteViewInput(viewInputSourceId());
         const GraphicsDisplayMode modeBeforeFallback = m_displayMode;
         reconcileDisplayState(false);
+        if (!self)
+        {
+            return false;
+        }
         const bool availabilityChanged = previousHasImage != currentFrameView().hasValidImage()
             || previousHasRange != currentFrameView().hasValidRangeFrame()
             || previousHasPointCloud != hasPointCloudData()
@@ -7575,6 +7665,15 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
     const QPointer<GraphicsViewer> self(this);
     m_livePresentationCommitting = true;
     CommitReceipt receipt = commitItem(item);
+    // #844: the claimed item lives on this stack. Every exit before the normal
+    // Applied/Cancelled delivery below (including one where a commit, analysis or
+    // barrier callback destroyed this viewer) still delivers its terminal exactly
+    // once from item state; the normal delivery moves the handler out first.
+    const auto deliverOnEarlyExit = qScopeGuard([&item, &receipt]() {
+        deliverSchedulerItemOutcome(item,
+                                    receipt.applied ? GraphicsFrameOutcome::Applied : GraphicsFrameOutcome::Cancelled,
+                                    receipt.committed, receipt.root);
+    });
     if (!self) return;
     m_livePresentationCommitting = false;
     const bool applied = receipt.applied;
