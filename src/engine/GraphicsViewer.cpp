@@ -170,6 +170,32 @@ void logPresentationDrop(const graphics::presentation::PresentationItem& item, c
         .arg(frame.pointClouds().size()).arg(frame.surfaces().size());
 }
 
+/**
+ * @brief Delivers one terminal outcome to every not-yet-delivered cancelled item.
+ * @details Touches only item-owned completion state (the handler is moved out before
+ * invocation, so delivery is exactly-once) and never dereferences a viewer: callers
+ * hold the items in a local vector across callback-running steps, and a completion
+ * callback may destroy the viewer before the normal dispatch point is reached.
+ */
+void deliverCancelledSchedulerItems(std::vector<graphics::presentation::PresentationItem>& items,
+                                    const GraphicsFrameOutcome outcome, const char* reason)
+{
+    for (graphics::presentation::PresentationItem& item : items)
+    {
+        if (!item.request.onOutcome)
+        {
+            continue;
+        }
+        logPresentationDrop(item, "cancelled", reason);
+        auto handler = std::move(item.request.onOutcome);
+        item.request.onOutcome = nullptr;
+        GraphicsFrameEvent event;
+        event.ticket = GraphicsFrameTicket{item.request.source, item.admissionSequence};
+        event.outcome = outcome;
+        handler(event);
+    }
+}
+
 /** Logs a refused admission; the refused request has already been consumed by the scheduler. */
 void logPresentationRefusal(const char* outcome, const char* reason, const std::uint32_t slot)
 {
@@ -429,10 +455,14 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             &GraphicsViewer::clearAnalysisResults);
     connect(m_imageBackend, &MultiSourceImageBackend::attachedTabActivated, this,
             [this](const QString& tabId) { activateLogicalTab(tabId); });
+    // #844 F5: Detach/Close transfer, placement and retirement run host callbacks that
+    // may destroy this viewer. Queued delivery keeps that work out of the tab button's
+    // own clicked() emission (the button must survive its click); eligibility is
+    // rechecked at execution by detach/closeAttachedTabForUserAction.
     connect(m_imageBackend, &MultiSourceImageBackend::attachedTabDetachRequested, this,
-            [this](const QString& tabId) { (void)detachDataTabForUserAction(tabId); });
+            [this](const QString& tabId) { (void)detachDataTabForUserAction(tabId); }, Qt::QueuedConnection);
     connect(m_imageBackend, &MultiSourceImageBackend::attachedTabCloseRequested, this,
-            [this](const QString& tabId) { (void)closeAttachedTabForUserAction(tabId); });
+            [this](const QString& tabId) { (void)closeAttachedTabForUserAction(tabId); }, Qt::QueuedConnection);
     connect(m_imageBackend, &MultiSourceImageBackend::sourceLayoutPreferenceRequested, this,
             [this](const GraphicsSourceLayout layout) { applySourceLayoutPreference(layout); });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& pageId)
@@ -732,8 +762,14 @@ GraphicsViewer::~GraphicsViewer()
     {
         if (GraphicsViewer* const owner = m_authoritativeOwner.data())
         {
-            owner->settleLiveBarrierTargetsForHost(this, true);
-            owner->unregisterDetachedHost(this);
+            // #844 F3: barrier settlement may run callbacks that destroy the owner;
+            // never touch the raw owner pointer afterwards.
+            const QPointer<GraphicsViewer> ownerGuard(owner);
+            ownerGuard->settleLiveBarrierTargetsForHost(this, true);
+            if (ownerGuard != nullptr)
+            {
+                ownerGuard->unregisterDetachedHost(this);
+            }
         }
         m_authoritativeOwner = nullptr;
         std::lock_guard<std::mutex> lock(m_ingressMutex);
@@ -1978,6 +2014,11 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         if (m_presentationScheduler->isShuttingDown()) return false;
     }
+    // #844 P1-a: liveness is not validity. Capture the presentation generation before
+    // the first callback-running call; a reentrant replacement/clear that completes
+    // during this operation bumps it, and this stale outer operation must then abort
+    // without overwriting the newer configuration.
+    const std::uint64_t entryGeneration = m_presentationGeneration;
     if (m_sourceState.liveSourceRegistryEpoch < (std::numeric_limits<std::uint64_t>::max)())
     {
         ++m_sourceState.liveSourceRegistryEpoch;
@@ -1991,28 +2032,28 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
         if (epoch < (std::numeric_limits<std::uint64_t>::max)()) ++epoch;
     }
     refreshLiveAnalysisAvailability();
-    if (!self)
+    if (!self || m_presentationGeneration != entryGeneration)
     {
         return false;
     }
-    {
-        std::lock_guard<std::mutex> lock(m_ingressMutex);
-        if (m_presentationScheduler->isShuttingDown()) return false;
-        std::vector<std::string> registeredIds;
-        registeredIds.reserve(ids.size());
-        for (const QString& id : ids) registeredIds.push_back(id.toStdString());
-        m_presentationScheduler->setRegisteredSources(registeredIds, cancelled);
-        ++m_presentationGeneration;
-    }
+    // #844 P1-a: validate-then-commit. Every callback-running teardown step runs on
+    // the current topology first; the replacement is committed only afterwards, in
+    // one section that runs no callback. A reentrant operation that completes during
+    // teardown therefore always finds a consistent viewer/scheduler pair, and this
+    // stale outer operation aborts without having registered anything, so there is
+    // nothing to roll back.
     // The old slots still own their pages: drop payload, pages and selection first.
-    // #854 F3: topology re-registration invalidates every binding, so mirrored tabs
-    // retire cleanly on their Detached GVs before the authoritative slots are rebuilt.
+    // #854 F3: the replacement invalidates every binding, so mirrored tabs retire
+    // cleanly on their Detached GVs before the authoritative slots are rebuilt.
     if (!m_detachedHosts.isEmpty() || !m_detachedTabHosts.isEmpty() || !m_detachedTabBindings.isEmpty())
     {
         const QVector<QPointer<GraphicsViewer>> hosts = m_detachedHosts;
         m_detachedHosts.clear();
         m_detachedTabHosts.clear();
         m_detachedTabBindings.clear();
+        // The owner no longer tracks these hosts, so every captured host is retired
+        // even when a reentrant operation overtakes this replacement midway; aborting
+        // inside the loop would orphan the remaining hosts' mirrored bindings.
         for (const QPointer<GraphicsViewer>& host : hosts)
         {
             if (host != nullptr)
@@ -2024,10 +2065,38 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
                 return false;
             }
         }
+        if (m_presentationGeneration != entryGeneration)
+        {
+            return false;
+        }
     }
-    if (!resetScenePayload())
+    if (!resetScenePayload() || !self || m_presentationGeneration != entryGeneration)
     {
         return false;
+    }
+    // Teardown must have quiesced: a callback that committed data or detached a tab
+    // on the old topology after its withdrawal overtook this replacement. Abort and
+    // leave that newer, consistent state in place.
+    if (!m_detachedHosts.isEmpty() || !m_detachedTabHosts.isEmpty() || !m_detachedTabBindings.isEmpty())
+    {
+        return false;
+    }
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        if (!slot.pages.empty() || slot.root != nullptr)
+        {
+            return false;
+        }
+    }
+    std::uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_ingressMutex);
+        if (m_presentationScheduler->isShuttingDown()) return false;
+        std::vector<std::string> registeredIds;
+        registeredIds.reserve(ids.size());
+        for (const QString& id : ids) registeredIds.push_back(id.toStdString());
+        m_presentationScheduler->setRegisteredSources(registeredIds, cancelled);
+        generation = ++m_presentationGeneration;
     }
     m_sourceState.sourceSlots.clear();
     SourceSlot implicit;
@@ -2060,6 +2129,12 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
     {
         return false;
     }
+    if (m_presentationGeneration != generation)
+    {
+        // Overtaken after this replacement committed: the newer operation ran on a
+        // consistent topology and owns the final state.
+        return false;
+    }
     m_imageBackend->setSourceControlsAllowed(m_sourceState.sourceSlots.size() > 2U);
     return true;
 }
@@ -2072,14 +2147,24 @@ bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
     QHash<QString, QString> titles;
     if (!validateSources(sources, ids, titles)) return false;
     std::vector<SchedulerItem> cancelled;
+    // #844 P1-b: items cancelled by the re-registration below must be delivered
+    // exactly once on every exit, including exits where a completion callback
+    // destroyed this viewer or a reentrant operation overtook this one. The
+    // normal dispatch moves each handler out first, so the guard cannot
+    // double-deliver.
+    const auto deliverCancelledOnExit = qScopeGuard([&cancelled]() {
+        deliverCancelledSchedulerItems(cancelled, GraphicsFrameOutcome::Cancelled,
+                                       "source-reregistration");
+    });
     const bool hadScene = m_activeView.hasActiveSource;
     if (!replaceTopology(sources, ids, titles, cancelled)) return false;
     if (!self)
     {
         return false;
     }
+    const std::uint64_t generation = m_presentationGeneration;
     dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "source-reregistration");
-    if (!self)
+    if (!self || m_presentationGeneration != generation)
     {
         return false;
     }
@@ -2088,14 +2173,14 @@ bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
         GraphicsPrimaryCommit commit;
         commit.change = GraphicsPrimaryChange::Cleared;
         emit primaryFrameCommitted(std::move(commit));
-        if (!self)
+        if (!self || m_presentationGeneration != generation)
         {
             return false;
         }
     }
     if (m_livePresentationWork && m_livePresentationWork->applied)
         finishLivePresentation(false);
-    return self != nullptr;
+    return self != nullptr && m_presentationGeneration == generation;
 }
 
 std::size_t GraphicsViewer::producerSlotOf(SourceSlot& slot)
@@ -2343,8 +2428,18 @@ void GraphicsViewer::loadTabState(PageEntry& entry)
     }
     if (!pageId.isEmpty())
     {
+        const QPointer<GraphicsViewer> self(this);
+        const RangeFrameChannel channel = entry.activeChannel;
         m_imageBackend->setDisplayOptions(m_displayOptions, pageId);
-        m_imageBackend->setRangeChannel(entry.activeChannel, pageId);
+        if (!self)
+        {
+            return;
+        }
+        m_imageBackend->setRangeChannel(channel, pageId);
+        if (!self)
+        {
+            return;
+        }
     }
     applyRenderOptions();
 }
@@ -2355,7 +2450,13 @@ void GraphicsViewer::switchActiveTab(SourceSlot& slot, const QString& tabId)
     syncActiveTabState();
     saveActiveTabCameraState();
     // Switching away settles only the outgoing tab's pending barrier targets.
+    // Settlement may run callbacks that destroy this host (#844 F2 chain).
+    const QPointer<GraphicsViewer> self(this);
     settleLiveBarrierTargetsForTab(m_activeView.activeTabId);
+    if (!self)
+    {
+        return;
+    }
     m_pendingTabCameraRestore.reset();
     m_tabModePendingPayload = false;
     m_activeView.activeTabId = tabId;
@@ -2457,8 +2558,21 @@ void GraphicsViewer::syncAttachedTabStrip()
     const bool tabActionsEnabled = !isDetachedHost() && m_detachedViewPlacement != nullptr
         && m_effectiveSourceLayout == GraphicsSourceLayout::Tabs && !m_viewportOnly
         && attachedTabCount() >= 2;
+    // Backend setters may run callbacks that destroy this viewer (#844 F2 chain);
+    // recheck liveness between them instead of touching the backend again.
+    const QPointer<GraphicsViewer> self(this);
+    const QPointer<MultiSourceImageBackend> backendGuard(m_imageBackend);
+    const QString activeTabId = m_activeView.activeTabId;
     m_imageBackend->setAttachedTabActionsEnabled(tabActionsEnabled);
-    m_imageBackend->setAttachedTabs(tabs, m_activeView.activeTabId);
+    if (!self || !backendGuard)
+    {
+        return;
+    }
+    m_imageBackend->setAttachedTabs(tabs, activeTabId);
+    if (!self || !backendGuard)
+    {
+        return;
+    }
     QStringList cells;
     cells.reserve(static_cast<qsizetype>(m_gridClaimsInStripOrder.size()));
     for (const GridClaim& claim : m_gridClaimsInStripOrder)
@@ -2507,21 +2621,32 @@ bool GraphicsViewer::gridSelectionCompatible() const
 
 void GraphicsViewer::lightActivateGridClaim(const GridClaim& claim)
 {
-    m_activeView.activeTabId = claim.tabId;
-    m_activeView.activeSlot = claim.target.binding.slot;
-    if (SourceSlot* slot = slotFor(claim.target.binding); slot != nullptr)
+    const QPointer<GraphicsViewer> self(this);
+    // Snapshot the claim first: projection sync runs backend callbacks that may
+    // recompute (and replace) the claim map the reference points into.
+    const QString tabId = claim.tabId;
+    const GraphicsSourceBinding binding = claim.target.binding;
+    const QString resourceId = QString::fromStdString(claim.target.resourceId);
+    const GraphicsDisplayMode mode = claim.mode();
+    m_activeView.activeTabId = tabId;
+    m_activeView.activeSlot = binding.slot;
+    if (SourceSlot* slot = slotFor(binding); slot != nullptr)
     {
-        syncActiveViewProjection(*slot, QString::fromStdString(claim.target.resourceId));
+        syncActiveViewProjection(*slot, resourceId);
     }
-    if (PageEntry* entry = slotFor(claim.target.binding) != nullptr
-            ? findTabEntry(*slotFor(claim.target.binding), claim.tabId)
+    if (!self)
+    {
+        return;
+    }
+    if (PageEntry* entry = slotFor(binding) != nullptr
+            ? findTabEntry(*slotFor(binding), tabId)
             : nullptr)
     {
         m_activeChannel = entry->activeChannel;
     }
     // Host mirrors follow the claimed 2D target; the tab entry (saved Tabs
     // mode, preference, camera) is deliberately left untouched.
-    m_displayMode = claim.mode();
+    m_displayMode = mode;
     m_pendingTabCameraRestore.reset();
     m_tabModePendingPayload = false;
 }
@@ -2691,6 +2816,7 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
 
 void GraphicsViewer::evaluateGridAfterTopology()
 {
+    const QPointer<GraphicsViewer> self(this);
     const bool wasGrid = m_effectiveSourceLayout == GraphicsSourceLayout::Grid;
     if (wasGrid && m_sourceLayoutPreference == GraphicsSourceLayout::Grid && m_gridEligibleCount >= 2
         && !m_activeView.activeTabId.isEmpty())
@@ -2718,6 +2844,10 @@ void GraphicsViewer::evaluateGridAfterTopology()
             {
                 m_gridSelectionIncompatible = false;
                 lightActivateGridClaim(*target);
+                if (!self)
+                {
+                    return;
+                }
             }
         }
     }
@@ -2733,8 +2863,16 @@ void GraphicsViewer::evaluateGridAfterTopology()
     {
         m_gridClaimsChanged = false;
         syncAttachedTabStrip();
+        if (!self)
+        {
+            return;
+        }
     }
     syncEffectiveLayoutToBackend();
+    if (!self)
+    {
+        return;
+    }
     if (wasGrid && m_effectiveSourceLayout != GraphicsSourceLayout::Grid && !m_gridSelectionIncompatible)
     {
         // Eligibility-loss fallback to Tabs: restore the active tab's saved
@@ -3362,6 +3500,9 @@ void GraphicsViewer::handleAuthoritativeTeardown()
         m_detachedHostRole.store(false, std::memory_order_release);
     }
     const QPointer<GraphicsViewer> self(this);
+    // #844 P1-a: a reentrant clear/replacement on this host during settlement owns
+    // the trailing steps; stop when the presentation generation moves.
+    const std::uint64_t generation = m_presentationGeneration;
     // Retire every mirrored tab on this host; the authoritative roots, store and Live
     // transaction are gone, so the Detached GV becomes an empty standalone host.
     // Snapshot the tab IDs first: settlement callbacks may replace the
@@ -3377,22 +3518,22 @@ void GraphicsViewer::handleAuthoritativeTeardown()
     for (const QString& tabId : tabIds)
     {
         settleLiveBarrierTargetsForTab(tabId);
-        if (!self)
+        if (!self || m_presentationGeneration != generation)
         {
             return;
         }
     }
-    if (!resetScenePayload())
+    if (!resetScenePayload() || m_presentationGeneration != generation)
     {
         return;
     }
     clearLiveAnalysisBindings();
-    if (!self)
+    if (!self || m_presentationGeneration != generation)
     {
         return;
     }
     m_analysisPanelManager->closeAll();
-    if (!self)
+    if (!self || m_presentationGeneration != generation)
     {
         return;
     }
@@ -3551,56 +3692,83 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
 
 void GraphicsViewer::forwardPayloadsToMirroredPages(const SourceSlot& slot)
 {
-    for (const PageEntry& entry : slot.pages)
+    // #844 F2 chain: backend setters in each single-page forward may destroy this
+    // host or replace the mirrored slot, so iterate by index and re-resolve the
+    // slot by binding before every page.
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = slot.binding;
+    for (std::size_t pageIndex = 0;;)
     {
-        forwardPayloadToSinglePage(slot, entry);
+        const SourceSlot* const current = slotFor(binding);
+        if (current == nullptr || pageIndex >= current->pages.size())
+        {
+            return;
+        }
+        const PageEntry& entry = current->pages[pageIndex++];
+        forwardPayloadToSinglePage(*current, entry);
+        if (!self)
+        {
+            return;
+        }
     }
 }
 
 void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const PageEntry& entry)
 {
-    if (slot.root == nullptr)
+    const std::shared_ptr<const GraphicsFrame> rootPtr = slot.root;
+    if (rootPtr == nullptr)
     {
         return;
     }
-    const GraphicsFrame& root = *slot.root;
+    const GraphicsFrame& root = *rootPtr;
+    // Snapshot every entry field before the first backend call: completions may
+    // replace this slot and invalidate the entry reference between calls.
+    const QString pageId = entry.pageId;
+    const QString title = entry.title;
+    const RangeFrameChannel channel = entry.activeChannel;
+    const std::string resourceId = entry.resourceId;
     if (entry.anchorKind == DataTabAnchorKind::Image)
     {
         const auto resource = std::find_if(root.images().begin(), root.images().end(),
-            [&entry](const GraphicsImageResource& r) { return r.descriptor.id == entry.resourceId; });
+            [&resourceId](const GraphicsImageResource& r) { return r.descriptor.id == resourceId; });
         if (resource != root.images().end())
         {
-            m_imageBackend->setImage(resource->payload, entry.pageId, entry.title);
+            m_imageBackend->setImage(resource->payload, pageId, title);
         }
         return;
     }
     if (entry.anchorKind == DataTabAnchorKind::Range)
     {
         const auto resource = std::find_if(root.ranges().begin(), root.ranges().end(),
-            [&entry](const GraphicsRangeResource& r) { return r.descriptor.id == entry.resourceId; });
+            [&resourceId](const GraphicsRangeResource& r) { return r.descriptor.id == resourceId; });
         if (resource != root.ranges().end())
         {
-            m_imageBackend->setRangeFrame(std::shared_ptr<const RangeFrame>(slot.root, &resource->payload),
-                                          entry.activeChannel, entry.pageId, entry.title);
+            m_imageBackend->setRangeFrame(std::shared_ptr<const RangeFrame>(rootPtr, &resource->payload),
+                                          channel, pageId, title);
         }
         return;
     }
     // 3D-anchored tab: its own Grid-only page carries the claimed (or first cohort) 2D target.
-    const GridClaim* const claim = claimForTab(entry.pageId);
+    const GridClaim* const claim = claimForTab(pageId);
     const std::string_view imageId = claim != nullptr
         ? (claim->target.isRange ? std::string_view{} : std::string_view(claim->target.resourceId))
         : std::string_view(entry.imageResourceId);
     const std::string_view rangeId = claim != nullptr
         ? (claim->target.isRange ? std::string_view(claim->target.resourceId) : std::string_view{})
         : (imageId.empty() ? std::string_view(entry.rangeResourceId) : std::string_view{});
+    const QPointer<GraphicsViewer> self(this);
     if (!imageId.empty())
     {
         const auto resource = std::find_if(root.images().begin(), root.images().end(),
             [&imageId](const GraphicsImageResource& r) { return std::string_view(r.descriptor.id) == imageId; });
         if (resource != root.images().end())
         {
-            m_imageBackend->setGridOnlyPage(entry.pageId, entry.title);
-            m_imageBackend->setImage(resource->payload, entry.pageId, entry.title);
+            m_imageBackend->setGridOnlyPage(pageId, title);
+            if (!self)
+            {
+                return;
+            }
+            m_imageBackend->setImage(resource->payload, pageId, title);
             return;
         }
     }
@@ -3610,9 +3778,13 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
             [&rangeId](const GraphicsRangeResource& r) { return std::string_view(r.descriptor.id) == rangeId; });
         if (resource != root.ranges().end())
         {
-            m_imageBackend->setGridOnlyPage(entry.pageId, entry.title);
-            m_imageBackend->setRangeFrame(std::shared_ptr<const RangeFrame>(slot.root, &resource->payload),
-                                          entry.activeChannel, entry.pageId, entry.title);
+            const std::shared_ptr<const RangeFrame> rangeFrame(rootPtr, &resource->payload);
+            m_imageBackend->setGridOnlyPage(pageId, title);
+            if (!self)
+            {
+                return;
+            }
+            m_imageBackend->setRangeFrame(rangeFrame, channel, pageId, title);
         }
     }
 }
@@ -3713,6 +3885,12 @@ bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
     {
         for (const QUuid& resultId : projected)
         {
+            // #844 F4: presentation may destroy the owner (synchronously on a live
+            // presentation path); recheck both guards every iteration before reuse.
+            if (!self || ownerGuard == nullptr)
+            {
+                return true;
+            }
             ownerGuard->presentAnalysisResult(resultId);
             if (!self)
             {
@@ -4241,7 +4419,22 @@ bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
     auto detachedTab = takeDataTabForUserAction(tabId);
     if (!detachedTab.has_value())
     {
-        delete detachedView;
+        // #844 F1(c): the take settlement may have destroyed the new view; delete
+        // through the guard, never the raw pointer captured before callbacks.
+        if (detachedGuard != nullptr)
+        {
+            delete detachedGuard.data();
+        }
+        return false;
+    }
+    if (self == nullptr)
+    {
+        // The take settlement destroyed this originating viewer: the tab cannot be
+        // restored here, so the detached view is deleted and the handle dropped.
+        if (detachedGuard != nullptr)
+        {
+            delete detachedGuard.data();
+        }
         return false;
     }
     if (detachedGuard == nullptr || !detachedGuard->attachDataTab(std::move(*detachedTab)))
@@ -4257,7 +4450,18 @@ bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
         return false;
     }
 
-    const DetachedViewPlacement placement = m_detachedViewPlacement;
+    // #844 F1(a): attach callbacks may have destroyed this viewer; never read the
+    // placement member without rechecking liveness. A dead origin owns no restore,
+    // so the freshly attached detached view is deleted instead of leaked/placed.
+    if (self == nullptr || detachedGuard == nullptr)
+    {
+        if (detachedGuard != nullptr)
+        {
+            delete detachedGuard.data();
+        }
+        return false;
+    }
+    const DetachedViewPlacement placement = self.data()->m_detachedViewPlacement;
     bool placed = false;
     try
     {
@@ -4281,10 +4485,20 @@ bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
         return false;
     }
     auto backTab = detachedGuard->takeDataTabForUserAction(tabId);
+    // #844 F1(b): the restore-take settlement may have destroyed this viewer;
+    // recheck before calling attachDataTab on it.
+    if (self == nullptr)
+    {
+        if (detachedGuard != nullptr)
+        {
+            delete detachedGuard.data();
+        }
+        return false;
+    }
     bool restored = false;
     if (backTab.has_value())
     {
-        restored = attachDataTab(std::move(*backTab));
+        restored = self.data()->attachDataTab(std::move(*backTab));
     }
     if (!restored)
     {
@@ -5162,8 +5376,13 @@ void GraphicsViewer::withdrawSourcePages(SourceSlot& slot)
     }
 }
 
-bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot, const std::uint64_t admissionSequence)
+std::optional<bool> GraphicsViewer::reconcileSourcePages(SourceSlot& slot,
+                                                         const std::uint64_t admissionSequence)
 {
+    // #844 F2: after any callback-running withdrawal below, `slot` is never reused;
+    // the binding is the only stable identity and liveness is rechecked via `self`.
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = slot.binding;
     const GraphicsFrame& root = *slot.root;
     const std::size_t producer = producerSlotOf(slot);
     m_sourceState.removedPages.clear();
@@ -5561,10 +5780,17 @@ bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot, const std::uint64_t 
             }
         }
     }
+    // Phase A (#844 F2, #847 two-phase contract): commit the logical topology —
+    // withdrawn page keys, removedPages, representatives, the new page list with
+    // resolved cohorts, and detached-tracking removal for host-less reservations —
+    // with zero external callbacks. Phase B withdrawals below may destroy this host
+    // or replace the topology, so `slot` is never touched again after this point.
+    QVector<QString> withdrawnPageIds;
     for (std::size_t old = 0; old < oldPages.size(); ++old)
     {
         if (kept[old]) continue;
-        withdrawSourcePage(oldPages[old].pageId);
+        withdrawnPageIds.push_back(oldPages[old].pageId);
+        m_sourceState.pageKeys.remove(oldPages[old].pageId);
         m_sourceState.removedPages.push_back(oldPages[old].pageId);
     }
     slot.cohortRepresentatives = std::move(representatives);
@@ -5587,14 +5813,34 @@ bool GraphicsViewer::reconcileSourcePages(SourceSlot& slot, const std::uint64_t 
             continue;
         }
         m_sourceState.removedPages.push_back(info.tabId);
-        if (info.host != nullptr)
-        {
-            (void)info.host->retireMirroredTabForWithdrawal(info.tabId);
-        }
-        else
+        if (info.host == nullptr)
         {
             m_detachedTabHosts.remove(info.tabId);
             m_detachedTabBindings.remove(info.tabId);
+        }
+    }
+
+    // Phase B: guarded settlement. Every step may run completion callbacks that
+    // destroy this host or replace the topology; recheck liveness and re-resolve
+    // the slot by binding after each one, and abort the commit chain on either.
+    for (const QString& pageId : withdrawnPageIds)
+    {
+        withdrawSourcePage(pageId);
+        if (!self || slotFor(binding) == nullptr)
+        {
+            return std::nullopt;
+        }
+    }
+    for (const DetachedTabInfo& info : detachedInfos)
+    {
+        if (detachedKept.count(info.tabId) != 0 || info.host == nullptr)
+        {
+            continue;
+        }
+        (void)info.host->retireMirroredTabForWithdrawal(info.tabId);
+        if (!self || slotFor(binding) == nullptr)
+        {
+            return std::nullopt;
         }
     }
     return true;
@@ -5611,9 +5857,27 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
     // attached page here; forwarding resolves entries by anchor identity (never by
     // index into the attached-pages vector) and skips detached resources, which reach
     // their host through the mirrored slot instead.
-    const GraphicsFrame& root = *slot.root;
-    const auto entryFor = [&slot](DataTabAnchorKind kind, const std::string& resourceId) -> const PageEntry* {
-        for (const PageEntry& page : slot.pages)
+    // #844 F2: backend setters run completion callbacks synchronously, so no
+    // slot/page/claim reference is held across a call: the frame is kept alive by a
+    // local shared copy, page fields are snapshotted first, and the slot is
+    // re-resolved by binding (index iteration only) before every step. This stays
+    // allocation-free on the warmed same-shape path.
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = slot.binding;
+    const std::shared_ptr<const GraphicsFrame> rootPtr = slot.root;
+    if (rootPtr == nullptr)
+    {
+        return;
+    }
+    const GraphicsFrame& root = *rootPtr;
+    const auto entryFor = [this, binding](DataTabAnchorKind kind,
+                                          const std::string& resourceId) -> const PageEntry* {
+        const SourceSlot* const current = slotFor(binding);
+        if (current == nullptr)
+        {
+            return nullptr;
+        }
+        for (const PageEntry& page : current->pages)
         {
             if (page.anchorKind == kind && page.resourceId == resourceId)
             {
@@ -5622,75 +5886,152 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
         }
         return nullptr;
     };
-    for (const GraphicsImageResource& resource : root.images())
+    for (std::size_t index = 0; index < root.images().size(); ++index)
     {
+        const GraphicsImageResource& resource = root.images()[index];
         const PageEntry* page = entryFor(DataTabAnchorKind::Image, resource.descriptor.id);
-        if (page != nullptr)
+        if (page == nullptr)
         {
-            m_imageBackend->setImage(resource.payload, page->pageId, page->title);
+            continue;
+        }
+        const QString pageId = page->pageId;
+        const QString title = page->title;
+        m_imageBackend->setImage(resource.payload, pageId, title);
+        if (!self)
+        {
+            return;
         }
     }
-    for (const GraphicsRangeResource& resource : root.ranges())
+    for (std::size_t index = 0; index < root.ranges().size(); ++index)
     {
+        const GraphicsRangeResource& resource = root.ranges()[index];
         const PageEntry* page = entryFor(DataTabAnchorKind::Range, resource.descriptor.id);
-        if (page != nullptr)
+        if (page == nullptr)
         {
-            m_imageBackend->setRangeFrame(std::shared_ptr<const RangeFrame>(slot.root, &resource.payload),
-                                          page->activeChannel, page->pageId, page->title);
+            continue;
+        }
+        const QString pageId = page->pageId;
+        const QString title = page->title;
+        const RangeFrameChannel channel = page->activeChannel;
+        const std::shared_ptr<const RangeFrame> rangeFrame(rootPtr, &resource.payload);
+        m_imageBackend->setRangeFrame(rangeFrame, channel, pageId, title);
+        if (!self)
+        {
+            return;
         }
     }
     // #854 F2b: each 3D-anchored tab owns its own 2D backend page displaying its
     // claimed Grid target (or, when deduplicated out of Grid, its first cohort 2D
     // resource by Image2D-before-Range2D priority). The page is Grid-only: it never
     // appears in the Tabs 2D page list and never shares another tab's page/state.
-    for (const PageEntry& page : slot.pages)
+    for (std::size_t pageIndex = 0;;)
     {
+        const SourceSlot* const current = slotFor(binding);
+        if (current == nullptr)
+        {
+            return;
+        }
+        if (pageIndex >= current->pages.size())
+        {
+            break;
+        }
+        const PageEntry& page = current->pages[pageIndex++];
         if (page.anchorKind == DataTabAnchorKind::Image || page.anchorKind == DataTabAnchorKind::Range)
         {
             continue;
         }
-        const GridClaim* const claim = claimForTab(page.pageId);
+        const QString pageId = page.pageId;
+        const QString title = page.title;
+        const RangeFrameChannel channel = page.activeChannel;
+        const GridClaim* const claim = claimForTab(pageId);
         const std::string_view imageId = claim != nullptr
             ? (claim->target.isRange ? std::string_view{} : std::string_view(claim->target.resourceId))
             : std::string_view(page.imageResourceId);
         const std::string_view rangeId = claim != nullptr
             ? (claim->target.isRange ? std::string_view(claim->target.resourceId) : std::string_view{})
             : (imageId.empty() ? std::string_view(page.rangeResourceId) : std::string_view{});
+        bool forwarded = false;
         if (!imageId.empty())
         {
             const auto resource = std::find_if(root.images().begin(), root.images().end(),
                 [&imageId](const GraphicsImageResource& candidate) { return std::string_view(candidate.descriptor.id) == imageId; });
             if (resource != root.images().end())
             {
-                m_imageBackend->setGridOnlyPage(page.pageId, page.title);
-                m_imageBackend->setImage(resource->payload, page.pageId, page.title);
-                continue;
+                m_imageBackend->setGridOnlyPage(pageId, title);
+                forwarded = true;
+                if (!self)
+                {
+                    return;
+                }
+                const SourceSlot* const afterGridPage = slotFor(binding);
+                if (afterGridPage == nullptr)
+                {
+                    return;
+                }
+                if (findTabEntry(*afterGridPage, pageId) != nullptr)
+                {
+                    m_imageBackend->setImage(resource->payload, pageId, title);
+                    if (!self)
+                    {
+                        return;
+                    }
+                }
             }
         }
-        if (!rangeId.empty())
+        if (forwarded || rangeId.empty())
         {
-            const auto resource = std::find_if(root.ranges().begin(), root.ranges().end(),
-                [&rangeId](const GraphicsRangeResource& candidate) { return std::string_view(candidate.descriptor.id) == rangeId; });
-            if (resource != root.ranges().end())
+            continue;
+        }
+        const auto resource = std::find_if(root.ranges().begin(), root.ranges().end(),
+            [&rangeId](const GraphicsRangeResource& candidate) { return std::string_view(candidate.descriptor.id) == rangeId; });
+        if (resource != root.ranges().end())
+        {
+            const std::shared_ptr<const RangeFrame> rangeFrame(rootPtr, &resource->payload);
+            m_imageBackend->setGridOnlyPage(pageId, title);
+            if (!self)
             {
-                m_imageBackend->setGridOnlyPage(page.pageId, page.title);
-                m_imageBackend->setRangeFrame(std::shared_ptr<const RangeFrame>(slot.root, &resource->payload),
-                                              page.activeChannel, page.pageId, page.title);
+                return;
+            }
+            const SourceSlot* const afterGridPage = slotFor(binding);
+            if (afterGridPage == nullptr)
+            {
+                return;
+            }
+            if (findTabEntry(*afterGridPage, pageId) != nullptr)
+            {
+                m_imageBackend->setRangeFrame(rangeFrame, channel, pageId, title);
+                if (!self)
+                {
+                    return;
+                }
             }
         }
     }
 }
 
-bool GraphicsViewer::commitAuthoritativeSlotRoot(SourceSlot& slot,
-                                                 std::shared_ptr<const GraphicsFrame> root,
-                                                 const std::uint64_t admissionSequence)
+std::optional<bool> GraphicsViewer::commitAuthoritativeSlotRoot(SourceSlot& slot,
+                                                                std::shared_ptr<const GraphicsFrame> root,
+                                                                const std::uint64_t admissionSequence)
 {
+    // #844 F2: every step after a completion-running call re-resolves this slot by
+    // binding; a dead host or replaced topology aborts the chain (nullopt).
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = slot.binding;
     slot.root = std::move(root);
     slot.revision = ++m_sourceState.commitSerial;
-    m_presentationScheduler->noteCommitted(slot.binding, slot.revision);
-    const bool tabsChanged = reconcileSourcePages(slot, admissionSequence);
-    for (PageEntry& page : slot.pages) page.committedRevision = slot.revision;
-    if (tabsChanged)
+    m_presentationScheduler->noteCommitted(binding, slot.revision);
+    const std::optional<bool> tabsChanged = reconcileSourcePages(slot, admissionSequence);
+    if (!tabsChanged.has_value() || !self)
+    {
+        return std::nullopt;
+    }
+    SourceSlot* const reconciledSlot = slotFor(binding);
+    if (reconciledSlot == nullptr)
+    {
+        return std::nullopt;
+    }
+    for (PageEntry& page : reconciledSlot->pages) page.committedRevision = reconciledSlot->revision;
+    if (*tabsChanged)
     {
         // Claims must be current before 3D-anchored pages are forwarded their
         // claimed payloads. Selection-level effects (fallback/displacement)
@@ -5699,26 +6040,57 @@ bool GraphicsViewer::commitAuthoritativeSlotRoot(SourceSlot& slot,
         recomputeGridClaims();
     }
     forwardSourcePagePayloads(slot);
-    for (const PageEntry& page : std::as_const(slot.pages)) (void)advanceMeasurementGeneration(page.pageId);
+    if (!self)
+    {
+        return std::nullopt;
+    }
+    SourceSlot* const forwardedSlot = slotFor(binding);
+    if (forwardedSlot == nullptr)
+    {
+        return std::nullopt;
+    }
+    for (const PageEntry& page : std::as_const(forwardedSlot->pages))
+    {
+        (void)advanceMeasurementGeneration(page.pageId);
+    }
     // #854 F3: the same zero-copy committed root/revision reaches every Detached GV
     // hosting a tab of this source, independent of this host's visibility.
     if (!isDetachedHost())
     {
-        forwardCommittedRevisionToDetachedHosts(slot.binding);
+        forwardCommittedRevisionToDetachedHosts(binding);
+        if (!self || slotFor(binding) == nullptr)
+        {
+            return std::nullopt;
+        }
     }
     return tabsChanged;
 }
 
-bool GraphicsViewer::commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
-                                                    std::optional<GraphicsSourceRevision>& committed,
-                                                    const std::uint64_t admissionSequence)
+std::optional<bool> GraphicsViewer::commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
+                                                                   std::optional<GraphicsSourceRevision>& committed,
+                                                                   const std::uint64_t admissionSequence)
 {
-    const bool tabsChanged = commitAuthoritativeSlotRoot(
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = slot.binding;
+    const std::optional<bool> tabsChanged = commitAuthoritativeSlotRoot(
         slot, std::make_shared<const GraphicsFrame>(std::move(frame)), admissionSequence);
-    committed = GraphicsSourceRevision{slot.binding, slot.revision};
-    if (m_sourceState.fileOrigin.has_value() && m_sourceState.fileOrigin->source == slot.binding)
+    if (!tabsChanged.has_value() || !self || slotFor(binding) == nullptr)
+    {
+        return std::nullopt;
+    }
+    const SourceSlot& current = *slotFor(binding);
+    committed = GraphicsSourceRevision{current.binding, current.revision};
+    if (m_sourceState.fileOrigin.has_value() && m_sourceState.fileOrigin->source == binding)
         m_sourceState.fileOrigin.reset();
-    for (const QString& page : std::as_const(m_sourceState.removedPages)) invalidateLiveSource(page);
+    const std::vector<QString> removedPages = m_sourceState.removedPages;
+    for (const QString& page : removedPages)
+    {
+        invalidateLiveSource(page);
+        if (!self || slotFor(binding) == nullptr)
+        {
+            return std::nullopt;
+        }
+    }
     return tabsChanged;
 }
 
@@ -5744,31 +6116,50 @@ void GraphicsViewer::clearActiveViewProjection()
 
 void GraphicsViewer::activateSlotResource(SourceSlot& slot, const QString& resourceId, bool syncTabStrip)
 {
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = slot.binding;
     const auto [tabId, effectiveId] = resolveTabForResource(slot, resourceId);
     const bool tabChanged = !tabId.isEmpty()
         && (tabId != m_activeView.activeTabId || !m_activeView.hasActiveSource
-            || m_activeView.activeSlot != slot.binding.slot);
+            || m_activeView.activeSlot != binding.slot);
     if (tabChanged)
     {
         switchActiveTab(slot, tabId);
+        if (!self)
+        {
+            return;
+        }
     }
     else if (!tabId.isEmpty())
     {
         m_activeView.activeTabId = tabId;
     }
-    else if (m_activeView.activeSlot != slot.binding.slot)
+    else if (m_activeView.activeSlot != binding.slot)
     {
         m_activeView.activeTabId.clear();
         m_pendingTabCameraRestore.reset();
     }
+    SourceSlot* const currentSlot = slotFor(binding);
+    if (currentSlot == nullptr)
+    {
+        return;
+    }
     // A caller on a warmed commit may skip the strip push only while the tab
     // stays put; an actual tab change always re-syncs it.
-    syncActiveViewProjection(slot, effectiveId, syncTabStrip || tabChanged);
+    syncActiveViewProjection(*currentSlot, effectiveId, syncTabStrip || tabChanged);
+    if (!self)
+    {
+        return;
+    }
     if (tabChanged)
     {
-        if (PageEntry* entry = findTabEntry(slot, tabId))
+        SourceSlot* const refreshedSlot = slotFor(binding);
+        if (refreshedSlot != nullptr)
         {
-            loadTabState(*entry);
+            if (PageEntry* entry = findTabEntry(*refreshedSlot, tabId))
+            {
+                loadTabState(*entry);
+            }
         }
     }
 }
@@ -5926,13 +6317,9 @@ void GraphicsViewer::deliverOutcome(SchedulerItem& item, const GraphicsFrameOutc
 void GraphicsViewer::dispatchSchedulerCancelled(std::vector<SchedulerItem>& items, const GraphicsFrameOutcome outcome,
                                                 const char* reason)
 {
-    const QPointer<GraphicsViewer> self(this);
-    for (SchedulerItem& item : items)
-    {
-        logPresentationDrop(item, "cancelled", reason);
-        deliverOutcome(item, outcome);
-        if (!self) return;
-    }
+    // #844 P1-b: every item is delivered exactly once even when a completion
+    // handler destroys this viewer mid-loop; delivery touches only item state.
+    deliverCancelledSchedulerItems(items, outcome, reason);
 }
 
 std::optional<GraphicsFrameOutcome> GraphicsViewer::commitFenceOutcome(const SchedulerItem& item) const
@@ -6076,21 +6463,25 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
             << "frameId=" << QString::fromStdString(frame.metadata().frameId);
         return false;
     }
-    const std::uint32_t slotIndex = slot.binding.slot;
+    const QPointer<GraphicsViewer> self(this);
+    const GraphicsSourceBinding binding = slot.binding;
+    const std::uint32_t slotIndex = binding.slot;
     const bool wasActive = m_activeView.hasActiveSource && m_activeView.activeSlot == slotIndex;
     if (!m_livePresentationCommitting) ++m_livePresentationEpoch;
     // The private commit owns the GUI analysis flush. A paired Live commit keeps its own result handling.
-    const auto flushAnalysis = qScopeGuard([this]()
+    // #844 F2: scope guards capture a QPointer, never raw this, because completion
+    // callbacks below may destroy this viewer before the guards run.
+    const auto flushAnalysis = qScopeGuard([self]()
     {
-        if (!m_livePresentationCommitting) flushLiveAnalysisAcrossHosts();
+        if (self && !self->m_livePresentationCommitting) self->flushLiveAnalysisAcrossHosts();
     });
     QElapsedTimer diagnosticTimer;
     if (m_diagnosticsEnabled) diagnosticTimer.start();
-    const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
-        if (diagnosticTimer.isValid()) m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
+    const auto diagnosticFinish = qScopeGuard([self, &diagnosticTimer] {
+        if (self && diagnosticTimer.isValid()) self->m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
     });
     beginDisplayUpdate();
-    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
+    const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
 
     if (wasActive) cancelRangeProjection();
     const bool trackAvailability = wasActive || !m_activeView.hasActiveSource;
@@ -6109,14 +6500,32 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
     // Captured before the authoritative commit: forwarding may activate this slot through
     // the backend's first-page hook, which the selection step below must still observe.
     const bool noActiveBefore = !m_activeView.hasActiveSource;
-    const bool tabsChanged = commitAuthoritativeSourceFrame(slot, std::move(frame), committed, item.admissionSequence);
+    const std::optional<bool> tabsChangedResult =
+        commitAuthoritativeSourceFrame(slot, std::move(frame), committed, item.admissionSequence);
+    if (!tabsChangedResult.has_value() || !self)
+    {
+        return false;
+    }
+    SourceSlot* currentSlot = slotFor(binding);
+    if (currentSlot == nullptr)
+    {
+        return false;
+    }
+    const bool tabsChanged = *tabsChangedResult;
 
     // Selection: keep the same qualified resource when it is still present, otherwise the first
     // compatible resource of this source; an inactive source never changes the selection.
+    // Activation runs backend setters and barrier settlement, so the slot is
+    // re-resolved by binding after every activation call below.
     bool becameActive = false;
     if (!m_activeView.hasActiveSource)
     {
-        becameActive = activateFirstResource(slot);
+        becameActive = activateFirstResource(*currentSlot);
+        currentSlot = slotFor(binding);
+        if (!self || currentSlot == nullptr)
+        {
+            return false;
+        }
     }
     else if (noActiveBefore && m_activeView.activeSlot == slotIndex)
     {
@@ -6131,15 +6540,26 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
             return QStringView(previousResourceId).compare(
                 QUtf8StringView(resource.descriptor.id.data(), resource.descriptor.id.size())) == 0;
         };
-        const GraphicsFrame& root = *slot.root;
+        const GraphicsFrame& root = *currentSlot->root;
         const bool present = std::any_of(root.images().begin(), root.images().end(), matches)
             || std::any_of(root.ranges().begin(), root.ranges().end(), matches)
             || std::any_of(root.pointClouds().begin(), root.pointClouds().end(), matches)
             || std::any_of(root.surfaces().begin(), root.surfaces().end(), matches);
         // A warmed same-shape commit keeps the same tab and strip metadata:
         // only a topology-changing commit re-syncs the attached-tab strip.
-        if (present) activateSlotResource(slot, previousResourceId, tabsChanged);
-        else (void)activateFirstResource(slot);
+        if (present)
+        {
+            activateSlotResource(*currentSlot, previousResourceId, tabsChanged);
+        }
+        else
+        {
+            (void)activateFirstResource(*currentSlot);
+        }
+        currentSlot = slotFor(binding);
+        if (!self || currentSlot == nullptr)
+        {
+            return false;
+        }
     }
     const bool primary = wasActive || becameActive;
     if (primary)
@@ -6153,12 +6573,31 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
         {
             // #854 F2b: the backend active page is the active cell's own page,
             // never the anchor page of a 3D tab's claimed target.
-            if (!m_activeView.activeTabId.isEmpty()) m_imageBackend->setActiveSource(m_activeView.activeTabId);
+            if (!m_activeView.activeTabId.isEmpty())
+            {
+                m_imageBackend->setActiveSource(m_activeView.activeTabId);
+                if (!self)
+                {
+                    return false;
+                }
+            }
         }
         else if (!preferredResource.isEmpty())
         {
-            const QString page = pageIdOf(slot, QStringView(preferredResource));
-            if (!page.isEmpty()) m_imageBackend->setActiveSource(page);
+            const QString page = pageIdOf(*currentSlot, QStringView(preferredResource));
+            if (!page.isEmpty())
+            {
+                m_imageBackend->setActiveSource(page);
+                if (!self)
+                {
+                    return false;
+                }
+            }
+        }
+        currentSlot = slotFor(binding);
+        if (currentSlot == nullptr)
+        {
+            return false;
         }
         m_activeView.hasLiveSurfaceMeshData = false;
         m_activeView.imageSourcePixelText.clear();
@@ -6167,8 +6606,34 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
     // fallback/displacement and refresh the attached-tab strip. Only a
     // topology-changing commit re-evaluates; a warmed same-shape commit
     // leaves claims, eligibility and the strip untouched.
-    if (tabsChanged) evaluateGridAfterTopology();
-    for (const PageEntry& page : std::as_const(slot.pages)) refreshLiveAnalysisForSource(page.pageId);
+    if (tabsChanged)
+    {
+        evaluateGridAfterTopology();
+        currentSlot = slotFor(binding);
+        if (!self || currentSlot == nullptr)
+        {
+            return false;
+        }
+    }
+    for (std::size_t pageIndex = 0;;)
+    {
+        currentSlot = slotFor(binding);
+        if (currentSlot == nullptr || pageIndex >= currentSlot->pages.size())
+        {
+            break;
+        }
+        const QString pageId = currentSlot->pages[pageIndex++].pageId;
+        refreshLiveAnalysisForSource(pageId);
+        if (!self)
+        {
+            return false;
+        }
+    }
+    currentSlot = slotFor(binding);
+    if (!self || currentSlot == nullptr)
+    {
+        return false;
+    }
     if (primary)
     {
         noteViewInput(viewInputSourceId());
@@ -6188,9 +6653,9 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
             m_displayChromePending = true;
         }
     }
-    else if (!slot.pages.empty())
+    else if (!currentSlot->pages.empty())
     {
-        noteViewInput(slot.pages.front().pageId);
+        noteViewInput(currentSlot->pages.front().pageId);
     }
     return true;
 }
@@ -6213,11 +6678,20 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
     const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
 
     const bool hadPayload = currentDisplayHasPayload();
-    for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
     {
-        for (const PageEntry& page : slot.pages)
+        // Snapshot page identities first: invalidation callbacks may replace the
+        // topology, which would invalidate a range-for over the slot vector.
+        QVector<QString> pageIds;
+        for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
         {
-            invalidateLiveSource(page.pageId);
+            for (const PageEntry& page : slot.pages)
+            {
+                pageIds.push_back(page.pageId);
+            }
+        }
+        for (const QString& pageId : pageIds)
+        {
+            invalidateLiveSource(pageId);
             if (!self)
             {
                 return false;
@@ -6228,6 +6702,12 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
     // arrived meanwhile keeps its own serial.
     const std::uint64_t openSerial = m_sourceState.fileLoadSerial;
     std::vector<SchedulerItem> adoptCancelled;
+    // #844 P1-b: adopt-cancelled items are delivered exactly once on every exit,
+    // including early returns after a callback destroyed this viewer.
+    const auto deliverAdoptCancelledOnExit = qScopeGuard([&adoptCancelled]() {
+        deliverCancelledSchedulerItems(adoptCancelled, GraphicsFrameOutcome::Cancelled,
+                                       "source-reregistration");
+    });
     if (!item.request.adoptTopology.empty())
     {
         // The topology swap and the scene swap form one transaction on the GUI thread, after every
@@ -6245,8 +6725,18 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         item.request.adoptTopology.clear();
         item.request.documentContext.reset();
     }
+    const std::uint64_t serialBeforeReset = m_sourceState.fileLoadSerial;
+    const std::uint64_t generationBeforeReset = m_presentationGeneration;
     if (!resetScenePayload())
     {
+        return false;
+    }
+    if (m_sourceState.fileLoadSerial != serialBeforeReset + 1U
+        || m_presentationGeneration != generationBeforeReset)
+    {
+        // #844 P1-a: a reentrant reset/replacement/load overtook this document
+        // commit during the reset. Abort without restoring the serial (the newer
+        // operation owns it) and without installing this document's roots.
         return false;
     }
     m_sourceState.fileLoadSerial = openSerial;
@@ -6261,9 +6751,9 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         SourceSlot* slot = slotFor(root.source);
         if (slot == nullptr) continue;
         // The item keeps its own handles: the scheduler attributes retained bytes per root from them.
-        commitAuthoritativeSlotRoot(*slot, std::make_shared<const GraphicsFrame>(root.frame),
-                                    item.admissionSequence);
-        if (!self)
+        const std::optional<bool> committedRoot = commitAuthoritativeSlotRoot(
+            *slot, std::make_shared<const GraphicsFrame>(root.frame), item.admissionSequence);
+        if (!committedRoot.has_value() || !self)
         {
             return false;
         }
@@ -6272,14 +6762,23 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         if (const SourceSlot* anchor = slotFor(item.request.document.front().source); anchor != nullptr)
             committed = GraphicsSourceRevision{anchor->binding, anchor->revision};
     // The active selection is viewer state: reopen selects the first eligible resource in descriptor order.
-    for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
-        const bool activated = activateFirstResource(slot);
-        if (!self)
+        QVector<GraphicsSourceBinding> slotBindings;
+        for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
         {
-            return false;
+            slotBindings.push_back(slot.binding);
         }
-        if (activated) break;
+        for (const GraphicsSourceBinding& slotBinding : slotBindings)
+        {
+            SourceSlot* const slot = slotFor(slotBinding);
+            if (slot == nullptr) continue;
+            const bool activated = activateFirstResource(*slot);
+            if (!self)
+            {
+                return false;
+            }
+            if (activated) break;
+        }
     }
     if (m_activeView.hasActiveSource)
     {
@@ -6307,11 +6806,18 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         return false;
     }
     m_activeView.imageSourcePixelText.clear();
-    for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
     {
-        for (const PageEntry& page : slot.pages)
+        QVector<QString> pageIds;
+        for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
         {
-            refreshLiveAnalysisForSource(page.pageId);
+            for (const PageEntry& page : slot.pages)
+            {
+                pageIds.push_back(page.pageId);
+            }
+        }
+        for (const QString& pageId : pageIds)
+        {
+            refreshLiveAnalysisForSource(pageId);
             if (!self)
             {
                 return false;
@@ -6559,12 +7065,10 @@ void GraphicsViewer::beginPresentationShutdown()
         m_presentationScheduler->shutdown(cancelled);
         ++m_presentationGeneration;
     }
-    // Terminal events run on the shutdown caller, outside every lock and ingress guard.
-    for (SchedulerItem& item : cancelled)
-    {
-        logPresentationDrop(item, "cancelled", "shutdown");
-        deliverOutcome(item, GraphicsFrameOutcome::Cancelled);
-    }
+    // Terminal events run on the shutdown caller, outside every lock and ingress
+    // guard; delivery touches only item-owned state, so a handler destroying this
+    // viewer cannot stop the remaining items from being delivered (#844 P1-b).
+    deliverCancelledSchedulerItems(cancelled, GraphicsFrameOutcome::Cancelled, "shutdown");
 }
 
 GraphicsPresentationStats GraphicsViewer::presentationStats() const
@@ -7417,13 +7921,19 @@ void GraphicsViewer::clearData()
     const QPointer<GraphicsViewer> self(this);
     ++m_livePresentationEpoch;
     std::vector<SchedulerItem> cancelled;
+    // #844 P1-b: cancelled items are delivered exactly once on every exit,
+    // including exits where a completion callback destroyed this viewer.
+    const auto deliverCancelledOnExit = qScopeGuard([&cancelled]() {
+        deliverCancelledSchedulerItems(cancelled, GraphicsFrameOutcome::Cancelled, "clear");
+    });
+    std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         // The clear barrier covers queued, pending and claimed work; a worker blocked on credit
         // is admitted in the post-clear epoch.
         m_presentationScheduler->cancelAll("gui-clear", cancelled);
         m_presentationScheduler->releaseCurrent();
-        ++m_presentationGeneration;
+        generation = ++m_presentationGeneration;
     }
     const bool hadScene = m_activeView.hasActiveSource;
     const bool wasDetachedHost = isDetachedHost();
@@ -7435,7 +7945,7 @@ void GraphicsViewer::clearData()
         {
             invalidatedSources.insert(binding.sourceId);
             invalidateLiveSource(binding.sourceId);
-            if (!self)
+            if (!self || m_presentationGeneration != generation)
             {
                 return;
             }
@@ -7488,7 +7998,7 @@ void GraphicsViewer::clearData()
                 (void)host->retireMirroredTabForWithdrawal(detachedTabId);
             }
         }
-        if (!self)
+        if (!self || m_presentationGeneration != generation)
         {
             return;
         }
@@ -7497,14 +8007,15 @@ void GraphicsViewer::clearData()
         m_detachedTabBindings.clear();
     }
     const QPointer<MultiSourceImageBackend> imageBackendGuard(m_imageBackend);
-    if (!resetScenePayload() || !self || !imageBackendGuard)
+    if (!resetScenePayload() || !self || !imageBackendGuard
+        || m_presentationGeneration != generation)
     {
         return;
     }
     m_imageBackend->clearData();
     // clearData() drains completions synchronously; one may destroy the image
     // backend or this viewer, so never dereference either afterwards.
-    if (!self || !imageBackendGuard)
+    if (!self || !imageBackendGuard || m_presentationGeneration != generation)
     {
         return;
     }
@@ -7512,13 +8023,13 @@ void GraphicsViewer::clearData()
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
     refreshVisibleBackend();
-    if (!self)
+    if (!self || m_presentationGeneration != generation)
     {
         return;
     }
     if (m_livePresentationWork && m_livePresentationWork->applied)
         finishLivePresentation(false);
-    if (!self)
+    if (!self || m_presentationGeneration != generation)
     {
         return;
     }
@@ -7528,10 +8039,10 @@ void GraphicsViewer::clearData()
         GraphicsPrimaryCommit commit;
         commit.change = GraphicsPrimaryChange::Cleared;
         emit primaryFrameCommitted(std::move(commit));
-        if (!self) return;
+        if (!self || m_presentationGeneration != generation) return;
     }
     dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "clear");
-    if (self)
+    if (self && m_presentationGeneration == generation)
     {
         notifyDetachedViewEmptiedIfNeeded(wasDetachedHost);
     }
@@ -7541,7 +8052,9 @@ bool GraphicsViewer::resetScenePayload()
 {
     const QPointer<GraphicsViewer> self(this);
     m_sourceState.fileOrigin.reset();
-    ++m_sourceState.fileLoadSerial;
+    // #844 P1-a: this reset's own serial increment fences older loads; any later
+    // change means a reentrant reset (clear/replacement/load) overtook this one.
+    const std::uint64_t resetSerial = ++m_sourceState.fileLoadSerial;
     cancelRangeProjection();
     cancelDerivedBuild();
     if (!self)
@@ -7560,7 +8073,7 @@ bool GraphicsViewer::resetScenePayload()
     }
     for (const GraphicsSourceBinding& binding : bindings)
     {
-        if (!self)
+        if (!self || m_sourceState.fileLoadSerial != resetSerial)
         {
             return false;
         }
@@ -7569,13 +8082,21 @@ bool GraphicsViewer::resetScenePayload()
         {
             continue;
         }
+        const GraphicsFrame* const rootBefore = slot->root.get();
+        const std::uint64_t revisionBefore = slot->revision;
         withdrawSourcePages(*slot);
-        if (!self)
+        if (!self || m_sourceState.fileLoadSerial != resetSerial)
         {
             return false;
         }
         if (SourceSlot* const current = slotFor(binding); current != nullptr)
         {
+            if (current->root.get() != rootBefore || current->revision != revisionBefore)
+            {
+                // A withdrawal callback committed newer data on this slot: that commit
+                // overtook this reset, so leave its root and pages intact (#844 P1-a).
+                return false;
+            }
             current->root.reset();
             current->revision = 0;
         }
@@ -7598,10 +8119,12 @@ bool GraphicsViewer::resetScenePayload()
         }
         return false;
     };
-    if (topologyReplaced())
+    if (topologyReplaced() || m_sourceState.fileLoadSerial != resetSerial)
     {
-        // Alive, but a reentrant replacement owns its own trailing reset steps.
-        return true;
+        // Alive, but overtaken: a reentrant replacement/clear/load owns its own
+        // trailing reset steps and this operation must report not-applied so its
+        // caller aborts without overwriting the newer configuration (#844 P1-a).
+        return false;
     }
     m_sourceState.pageKeys.clear();
     ++m_viewGeneration;
@@ -7621,12 +8144,12 @@ bool GraphicsViewer::resetScenePayload()
     recomputeGridClaims();
     updateEffectiveSourceLayout();
     syncEffectiveLayoutToBackend();
-    if (!self)
+    if (!self || m_sourceState.fileLoadSerial != resetSerial)
     {
         return false;
     }
     syncAttachedTabStrip();
-    return self != nullptr;
+    return self != nullptr && m_sourceState.fileLoadSerial == resetSerial;
 }
 
 GraphicsViewState GraphicsViewer::viewState() const

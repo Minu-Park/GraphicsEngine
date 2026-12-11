@@ -268,6 +268,10 @@ public:
     [[nodiscard]] std::vector<GraphicsSourceDescriptor> sources() const;
     /** @brief Replaces the fixed source registry used by source-aware presentation ingress.
      *  Every older binding becomes stale, even for an identical source ID. GUI thread only.
+     *  @return false when refused, or when a callback run by the old topology's teardown
+     *          (withdrawal completion, Detached GV retirement) re-entered with a newer
+     *          clear, replacement or frame commit; that newer state stands and nothing
+     *          of this replacement is registered.
      */
     bool setSources(std::vector<GraphicsSourceDescriptor> sources);
     /** @brief Shares the active source's last committed immutable root without copying its payload.
@@ -569,8 +573,9 @@ private:
 
     friend class GraphicsEngineFrameRoutingTests;
     /** @brief Drops scene payload aliases and fences loads; sources and their topology stay registered.
-     *  Returns false when a page-withdrawal completion callback destroyed this viewer; callers must
-     *  return immediately without touching members. */
+     *  Returns false when a page-withdrawal completion callback destroyed this viewer or a
+     *  reentrant replacement/clear/load overtook this reset; callers must return immediately
+     *  without touching members or mutating the newer configuration (liveness is not validity). */
     bool resetScenePayload();
 
     /** Anchor kind of one logical data tab; identity is (binding, anchorKind, resourceId). */
@@ -719,8 +724,10 @@ private:
     void observeCommitted(GraphicsSourceRevision revision, GraphicsResourceKey key, std::function<void()> done);
     /** Reconciles one source's page identities with its committed root: warm reuse or cold adopt/withdraw.
      *  Returns true when the attached-tab set, titles, or resolved 2D eligibility changed
-     *  (cold path); a warmed same-shape commit returns false and allocates nothing. */
-    bool reconcileSourcePages(SourceSlot& slot, std::uint64_t admissionSequence);
+     *  (cold path); a warmed same-shape commit returns false and allocates nothing.
+     *  Returns nullopt when a phase-B withdrawal callback destroyed this host or replaced
+     *  the topology: the caller must abort the commit chain without touching the slot. */
+    std::optional<bool> reconcileSourcePages(SourceSlot& slot, std::uint64_t admissionSequence);
     /** Seeds a fresh tab entry's presentation state from the host defaults. */
     void seedTabState(PageEntry& entry, DataTabAnchorKind anchorKind) const;
     /** Copies tab-local visual fields (never host ingress/pacing) between option sets. */
@@ -940,18 +947,21 @@ private:
      * behavior, `MultiSourceImageBackend` may synchronously emit `activeSourceChanged` during
      * forwarding when no active source is selected yet, reentering `syncActiveViewProjection()`.
      * Returns whether page reconciliation changed the attached-tab topology; grid claims are
-     * recomputed only then, never on a warmed same-shape commit.
+     * recomputed only then, never on a warmed same-shape commit. Returns nullopt when a
+     * completion-running step destroyed this host or replaced the topology: the slot
+     * reference must never be reused and the caller must abort immediately.
      */
-    bool commitAuthoritativeSlotRoot(SourceSlot& slot, std::shared_ptr<const GraphicsFrame> root,
-                                     std::uint64_t admissionSequence);
+    std::optional<bool> commitAuthoritativeSlotRoot(SourceSlot& slot, std::shared_ptr<const GraphicsFrame> root,
+                                                    std::uint64_t admissionSequence);
     /**
      * Live-frame Authoritative Source Owner commit wrapper: commits `frame` via
      * `commitAuthoritativeSlotRoot()`, clears a matching `fileOrigin`, records `committed`,
-     * and invalidates removed pages' live bindings. Returns the topology-change flag.
+     * and invalidates removed pages' live bindings. Returns the topology-change flag, or
+     * nullopt when the commit was aborted by host death or topology replacement.
      */
-    bool commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
-                                        std::optional<GraphicsSourceRevision>& committed,
-                                        std::uint64_t admissionSequence);
+    std::optional<bool> commitAuthoritativeSourceFrame(SourceSlot& slot, GraphicsFrame&& frame,
+                                                       std::optional<GraphicsSourceRevision>& committed,
+                                                       std::uint64_t admissionSequence);
     /** Syncs the Presentation Host active-view projection to one slot/resource without committing.
      *  `syncTabStrip` is false only on a warmed commit whose tab set and active tab are unchanged. */
     void syncActiveViewProjection(SourceSlot& slot, const QString& resourceId, bool syncTabStrip = true);

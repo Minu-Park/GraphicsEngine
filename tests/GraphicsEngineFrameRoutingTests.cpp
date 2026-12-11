@@ -3063,6 +3063,12 @@ private slots:
     void f4MultiTabOrdersMultiSourceWithdrawalAndEmptiedSafety();
     void f4CloseReentrancyDuringWithdrawal();
     void f4ResetPayloadCallerLivenessAfterWithdrawalCallback();
+    void f4DetachPlacementCallbackCallerLiveness();
+    void f4OwnerCommitWithdrawalCallbackCallerLiveness();
+    void f4DetachedDestructionBarrierSettlementOwnerLiveness();
+    void f4RetireMirroredProjectionOwnerLiveness();
+    void f4TabActionButtonQueuedDeliveryAndEligibility();
+    void f4TopologyReplacementGenerationGuard();
     void f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack();
     void f4TabActionButtonsLogicalMetricsAtEffectiveDpr();
     void reparentPreservesCurrentFrame();
@@ -15671,13 +15677,26 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
     };
 
     // 1. Topology replacement: setSources() -> replaceTopology() ->
-    //    resetScenePayload() withdraws the seeded pages.
+    //    resetScenePayload() withdraws the seeded pages. A ticket queued before
+    //    the replacement is moved into the local cancelled vector; its terminal
+    //    must still arrive exactly once as Cancelled (#844 P1-b) even though the
+    //    viewer is deleted during settlement.
     {
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> engineGuard(engine);
         f2aShownViewer(*engine);
         QVERIFY(QTest::qWaitForWindowExposed(engine));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        engine->m_presentationScheduler->pause();
+        int pendingTerminals = 0;
+        GraphicsFrameOutcome pendingOutcome = GraphicsFrameOutcome::Applied;
+        FrameInput queued;
+        queued.payload = f3RangeImageFrame(11.0F, 11);
+        queued.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            pendingOutcome = outcome;
+            ++pendingTerminals;
+        };
+        QVERIFY(submitFrame(*engine, std::move(queued), Lane::Ordered));
         bool acted = false;
         connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
                 [&acted, engine]() {
@@ -15689,18 +15708,32 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
         QVERIFY(acted);
         QVERIFY(!accepted);
         QVERIFY(engineGuard == nullptr);
+        QCOMPARE(pendingTerminals, 1);
+        QCOMPARE(pendingOutcome, GraphicsFrameOutcome::Cancelled);
         settle();
+        QCOMPARE(pendingTerminals, 1);
     }
 
     // 2. clearData(): the reset runs before the image backend clear, so the
     //    caller must stop at the reset boundary instead of dereferencing the
-    //    (deleted) backend.
+    //    (deleted) backend. The ticket queued before the clear is cancelled into
+    //    a local vector and must still arrive exactly once (#844 P1-b).
     {
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> engineGuard(engine);
         f2aShownViewer(*engine);
         QVERIFY(QTest::qWaitForWindowExposed(engine));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        engine->m_presentationScheduler->pause();
+        int pendingTerminals = 0;
+        GraphicsFrameOutcome pendingOutcome = GraphicsFrameOutcome::Applied;
+        FrameInput queued;
+        queued.payload = f3RangeImageFrame(11.0F, 11);
+        queued.onTerminal = [&](GraphicsFrameOutcome outcome) {
+            pendingOutcome = outcome;
+            ++pendingTerminals;
+        };
+        QVERIFY(submitFrame(*engine, std::move(queued), Lane::Ordered));
         bool acted = false;
         connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
                 [&acted, engine]() {
@@ -15711,7 +15744,10 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
         engine->clearData();
         QVERIFY(acted);
         QVERIFY(engineGuard == nullptr);
+        QCOMPARE(pendingTerminals, 1);
+        QCOMPARE(pendingOutcome, GraphicsFrameOutcome::Cancelled);
         settle();
+        QCOMPARE(pendingTerminals, 1);
     }
 
     // 3. File-load document commit: commitDocument() resets the seeded scene
@@ -15740,6 +15776,917 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
         QTRY_VERIFY_WITH_TIMEOUT(engineGuard.isNull(), 10000);
         QVERIFY(acted);
         settle();
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4DetachPlacementCallbackCallerLiveness()
+{
+    // #844 F1: detachDataTabForUserAction() runs callback-running steps (take
+    // settlement, attach settlement/presentation, the host placement callback,
+    // and the refusal-restore take). Deleting the originating viewer at any of
+    // those boundaries must stop the operation without touching the dead
+    // viewer, and the freshly created detached view must be deleted (never
+    // leaked) unless ownership was transferred to the placement host.
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto makeTwoTabOrigin = [](GraphicsViewer& engine) -> bool {
+        f2aShownViewer(engine);
+        if (!QTest::qWaitForWindowExposed(&engine)) return false;
+        if (!engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted()) return false;
+        return selectResourceById(engine, QStringLiteral("range.a"));
+    };
+
+    // 1. Take-time deletion: the take settlement callback deletes the origin
+    //    before attach; no placement happens and the new view is deleted.
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        QVERIFY(makeTwoTabOrigin(*origin));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        int placements = 0;
+        origin->setDetachedViewPlacement(
+            [&placements](GraphicsViewer*, const QString&) { ++placements; return true; });
+        bool acted = false;
+        QPointer<GraphicsViewer> detachedGuard;
+        connect(origin->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, origin,
+                [&acted, &detachedGuard, origin]() {
+                    if (acted) return;
+                    acted = true;
+                    for (QWidget* widget : QApplication::allWidgets())
+                    {
+                        auto* candidate = qobject_cast<GraphicsViewer*>(widget);
+                        if (candidate != nullptr && candidate != origin
+                            && !candidate->isDetachedView() && candidate->attachedTabCount() == 0)
+                        {
+                            detachedGuard = candidate;
+                            break;
+                        }
+                    }
+                    delete origin;
+                });
+        const bool detached = origin->detachDataTabForUserAction(tabA);
+        QVERIFY(acted);
+        QVERIFY(!detached);
+        QCOMPARE(placements, 0);
+        QVERIFY(originGuard == nullptr);
+        QVERIFY(detachedGuard == nullptr);
+    }
+
+    // 2. Attach-time deletion: during attach settlement on the new view (its
+    //    analysis presentation), the origin is deleted; the placement member is
+    //    never read on the dead origin and the attached view is deleted.
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        QVERIFY(makeTwoTabOrigin(*origin));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        origin->showAnalysisFromRequest(f2cHistogramRequest(true, 4));
+        QTRY_VERIFY([&]() {
+            for (const auto& result : origin->analysisResults())
+                if (result->source.sourceId == tabA) return true;
+            return false;
+        }());
+        int placements = 0;
+        origin->setDetachedViewPlacement(
+            [&placements](GraphicsViewer*, const QString&) { ++placements; return true; });
+        bool acted = false;
+        bool attachActed = false;
+        QPointer<GraphicsViewer> detachedGuard;
+        connect(origin->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, origin,
+                [&acted, &attachActed, &detachedGuard, origin]() {
+                    if (acted) return;
+                    acted = true;
+                    for (QWidget* widget : QApplication::allWidgets())
+                    {
+                        auto* candidate = qobject_cast<GraphicsViewer*>(widget);
+                        if (candidate != nullptr && candidate != origin
+                            && !candidate->isDetachedView() && candidate->attachedTabCount() == 0)
+                        {
+                            detachedGuard = candidate;
+                            connect(candidate->m_analysisPanelManager,
+                                    &AnalysisPanelManager::resultPresented, candidate,
+                                    [&attachActed, origin]() {
+                                        if (attachActed) return;
+                                        attachActed = true;
+                                        delete origin;
+                                    });
+                            connect(candidate->m_imageBackend,
+                                    &MultiSourceImageBackend::activeSourceChanged, candidate,
+                                    [&attachActed, origin]() {
+                                        if (attachActed) return;
+                                        attachActed = true;
+                                        delete origin;
+                                    });
+                            break;
+                        }
+                    }
+                });
+        const bool detached = origin->detachDataTabForUserAction(tabA);
+        QVERIFY(acted);
+        QVERIFY(attachActed);
+        QVERIFY(!detached);
+        QCOMPARE(placements, 0);
+        QVERIFY(originGuard == nullptr);
+        QVERIFY(detachedGuard == nullptr);
+    }
+
+    // 3. Placement deletes the origin and refuses: the refused view is deleted.
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        QVERIFY(makeTwoTabOrigin(*origin));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        QPointer<GraphicsViewer> detachedGuard;
+        int placements = 0;
+        origin->setDetachedViewPlacement(
+            [&placements, &detachedGuard, origin](GraphicsViewer* view, const QString&) {
+                ++placements;
+                detachedGuard = view;
+                delete origin;
+                return false;
+            });
+        const bool detached = origin->detachDataTabForUserAction(tabA);
+        QVERIFY(!detached);
+        QCOMPARE(placements, 1);
+        QVERIFY(originGuard == nullptr);
+        QVERIFY(detachedGuard == nullptr);
+    }
+
+    // 4. Placement deletes the origin and accepts: ownership transferred to the
+    //    host, so the detached view survives intact with its tab.
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        QVERIFY(makeTwoTabOrigin(*origin));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        std::unique_ptr<GraphicsViewer> detachedView;
+        origin->setDetachedViewPlacement(
+            [&detachedView, origin](GraphicsViewer* view, const QString&) {
+                detachedView.reset(view);
+                delete origin;
+                return true;
+            });
+        const bool detached = origin->detachDataTabForUserAction(tabA);
+        QVERIFY(detached);
+        QVERIFY(originGuard == nullptr);
+        QVERIFY(detachedView != nullptr);
+        // The origin's teardown emptied the mirrored tab (no leak): the view the
+        // host accepted survives as an empty standalone host.
+        QCOMPARE(detachedView->attachedTabCount(), 0);
+        QVERIFY(!detachedView->isDetachedView());
+    }
+
+    // 5. Refusal-restore take deletes the origin: attachDataTab is never called
+    //    on the dead origin and the detached view is deleted.
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        QVERIFY(makeTwoTabOrigin(*origin));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        QPointer<GraphicsViewer> detachedGuard;
+        bool acted = false;
+        origin->setDetachedViewPlacement(
+            [&detachedGuard, &acted, origin](GraphicsViewer* view, const QString&) {
+                detachedGuard = view;
+                connect(view->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, view,
+                        [&acted, origin]() {
+                            if (acted) return;
+                            acted = true;
+                            delete origin;
+                        });
+                return false;
+            });
+        const bool detached = origin->detachDataTabForUserAction(tabA);
+        QVERIFY(acted);
+        QVERIFY(!detached);
+        QVERIFY(originGuard == nullptr);
+        QVERIFY(detachedGuard == nullptr);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4OwnerCommitWithdrawalCallbackCallerLiveness()
+{
+    // #844 F2: the owner commit chain (commitSourceFrame ->
+    // commitAuthoritativeSourceFrame -> commitAuthoritativeSlotRoot ->
+    // reconcileSourcePages / forwardSourcePagePayloads) commits logical state
+    // before callback-running withdrawals/forwards. A completion callback that
+    // deletes the viewer, replaces sources, or clears data mid-commit must
+    // abort the chain without touching the stale slot; when the viewer
+    // survives, the replacement state stays consistent and fresh frames work.
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+    };
+    const auto makeTwoTabOrigin = [](GraphicsViewer& engine) -> bool {
+        f2aShownViewer(engine);
+        if (!QTest::qWaitForWindowExposed(&engine)) return false;
+        if (!engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted()) return false;
+        return selectResourceById(engine, QStringLiteral("range.a"));
+    };
+
+    // Withdrawal of an attached resource, per callback action.
+    for (int action = 0; action < 3; ++action)
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        QVERIFY(makeTwoTabOrigin(*origin));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        const QString tabB = tabIdOf(*origin, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        bool acted = false;
+        bool phaseAInside = false;
+        connect(origin->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, origin,
+                [&acted, &phaseAInside, origin, tabIdOf, action]() {
+                    if (acted) return;
+                    acted = true;
+                    phaseAInside = tabIdOf(*origin, "range.a").isEmpty()
+                        && !tabIdOf(*origin, "image.b").isEmpty();
+                    if (action == 0)
+                    {
+                        delete origin;
+                    }
+                    else if (action == 1)
+                    {
+                        origin->setSources({{0U, "cam.x", "Camera X"}});
+                    }
+                    else
+                    {
+                        origin->clearData();
+                    }
+                });
+        F2bFrameSpec imageOnly;
+        imageOnly.images = {{"image.b", "", ""}};
+        const bool admitted = origin->setFrame(f2bFrame(imageOnly)).admitted();
+        QVERIFY(admitted);
+        QVERIFY(acted);
+        QVERIFY(phaseAInside);
+        settle();
+        if (action == 0)
+        {
+            QVERIFY(originGuard == nullptr);
+        }
+        else
+        {
+            QVERIFY(originGuard != nullptr);
+            QCOMPARE(origin->attachedTabCount(), 0);
+            if (action == 1)
+            {
+                QVERIFY(setFrameForSource(*origin, "cam.x", "Camera X", f3RangeImageFrame(20.0F, 20)));
+            }
+            else
+            {
+                QVERIFY(origin->setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
+            }
+            QCOMPARE(origin->attachedTabCount(), 2);
+            delete origin;
+        }
+        settle();
+    }
+
+    // Kind change of an anchor (range.a becomes an Image), per callback action.
+    for (int action = 0; action < 3; ++action)
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        QVERIFY(makeTwoTabOrigin(*origin));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        bool acted = false;
+        bool phaseAInside = false;
+        connect(origin->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, origin,
+                [&acted, &phaseAInside, origin, tabA, tabIdOf, action]() {
+                    if (acted) return;
+                    acted = true;
+                    const QString freshA = tabIdOf(*origin, "range.a");
+                    phaseAInside = !freshA.isEmpty() && freshA != tabA;
+                    if (action == 0)
+                    {
+                        delete origin;
+                    }
+                    else if (action == 1)
+                    {
+                        origin->setSources({{0U, "cam.x", "Camera X"}});
+                    }
+                    else
+                    {
+                        origin->clearData();
+                    }
+                });
+        F2bFrameSpec kindChanged;
+        kindChanged.images = {{"range.a", "", ""}, {"image.b", "", ""}};
+        const bool admitted = origin->setFrame(f2bFrame(kindChanged)).admitted();
+        QVERIFY(admitted);
+        QVERIFY(acted);
+        QVERIFY(phaseAInside);
+        settle();
+        if (action == 0)
+        {
+            QVERIFY(originGuard == nullptr);
+        }
+        else
+        {
+            QVERIFY(originGuard != nullptr);
+            QCOMPARE(origin->attachedTabCount(), 0);
+            if (action == 1)
+            {
+                QVERIFY(setFrameForSource(*origin, "cam.x", "Camera X", f3RangeImageFrame(20.0F, 20)));
+            }
+            else
+            {
+                QVERIFY(origin->setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
+            }
+            QCOMPARE(origin->attachedTabCount(), 2);
+            delete origin;
+        }
+        settle();
+    }
+
+    // Detached tab whose anchor is withdrawn by the owner commit: the mirrored
+    // retirement on the detached host runs the callback against the owner.
+    for (int action = 0; action < 3; ++action)
+    {
+        auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> originGuard(origin);
+        GraphicsViewer detached(GraphicsFrameContext::local());
+        QVERIFY(makeTwoTabOrigin(*origin));
+        f2aShownViewer(detached);
+        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        const QString tabA = tabIdOf(*origin, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        auto taken = origin->takeDataTab(tabA);
+        QVERIFY(taken.has_value());
+        QVERIFY(detached.attachDataTab(std::move(*taken)));
+        QSignalSpy emptied(&detached, &GraphicsViewer::detachedViewEmptied);
+        bool acted = false;
+        bool phaseAInside = false;
+        connect(detached.m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, &detached,
+                [&acted, &phaseAInside, origin, tabA, action]() {
+                    if (acted) return;
+                    acted = true;
+                    phaseAInside = !origin->m_detachedTabHosts.contains(tabA)
+                        && !origin->m_detachedTabBindings.contains(tabA);
+                    if (action == 0)
+                    {
+                        delete origin;
+                    }
+                    else if (action == 1)
+                    {
+                        origin->setSources({{0U, "cam.x", "Camera X"}});
+                    }
+                    else
+                    {
+                        origin->clearData();
+                    }
+                });
+        F2bFrameSpec imageOnly;
+        imageOnly.images = {{"image.b", "", ""}};
+        const bool admitted = origin->setFrame(f2bFrame(imageOnly)).admitted();
+        QVERIFY(admitted);
+        QVERIFY(acted);
+        QVERIFY(phaseAInside);
+        settle();
+        QCOMPARE(detached.attachedTabCount(), 0);
+        QCOMPARE(emptied.size(), 1);
+        if (action == 0)
+        {
+            QVERIFY(originGuard == nullptr);
+        }
+        else
+        {
+            QVERIFY(originGuard != nullptr);
+            QCOMPARE(origin->attachedTabCount(), 0);
+            if (action == 1)
+            {
+                QVERIFY(setFrameForSource(*origin, "cam.x", "Camera X", f3RangeImageFrame(20.0F, 20)));
+            }
+            else
+            {
+                QVERIFY(origin->setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
+            }
+            QCOMPARE(origin->attachedTabCount(), 2);
+            delete origin;
+        }
+        settle();
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4DetachedDestructionBarrierSettlementOwnerLiveness()
+{
+    // #844 F3: ~GraphicsViewer on a detached host settles the owner's live
+    // barrier targets before unregistering. Settlement resumes the scheduler;
+    // a synchronous-wake host (installed here through the friend-visible
+    // scheduler member, armed only for the destruction below) destroys the
+    // owner inside that settlement. The destructor must then skip the raw
+    // unregister call on the dead owner.
+    struct WakeState
+    {
+        GraphicsViewer* owner = nullptr;
+        bool armed = false;
+        bool fired = false;
+    };
+    static WakeState* wakeState = nullptr;
+    const auto bindingIndexFor = [](const GraphicsViewer& viewer, const QString& tabId) {
+        for (int index = 0; index < viewer.m_liveAnalysisBindings.size(); ++index)
+            if (viewer.m_liveAnalysisBindings[index].sourceId == tabId) return index;
+        return -1;
+    };
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+
+    auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+    const QPointer<GraphicsViewer> originGuard(origin);
+    wakeState = new WakeState{origin, false, false};
+    {
+        std::vector<graphics::presentation::PresentationScheduler::Item> discarded;
+        origin->m_presentationScheduler->shutdown(discarded);
+        origin->m_presentationScheduler =
+            std::make_unique<graphics::presentation::PresentationScheduler>(
+                [](const graphics::presentation::PresentationScheduler::WakeClass wake) {
+                    WakeState* state = wakeState;
+                    if (state == nullptr || state->owner == nullptr)
+                    {
+                        return;
+                    }
+                    if (state->armed)
+                    {
+                        state->armed = false;
+                        state->fired = true;
+                        GraphicsViewer* const owner = state->owner;
+                        state->owner = nullptr;
+                        delete owner;
+                        return;
+                    }
+                    GraphicsViewer* const owner = state->owner;
+                    QMetaObject::invokeMethod(owner,
+                        [owner, wake]() {
+                            const QPointer<GraphicsViewer> guard(owner);
+                            auto pending = guard->m_presentationScheduler->take(wake);
+                            if (pending) guard->claimItem(std::move(*pending), true, false);
+                            if (guard) guard->m_presentationScheduler->rearm();
+                        },
+                        Qt::QueuedConnection);
+                },
+                origin->m_paintCounters, 0ULL);
+    }
+    auto* detached = new GraphicsViewer(GraphicsFrameContext::local());
+    const QPointer<GraphicsViewer> detachedGuard(detached);
+    f2aShownViewer(*origin);
+    QVERIFY(QTest::qWaitForWindowExposed(origin));
+    f2aShownViewer(*detached);
+    QVERIFY(QTest::qWaitForWindowExposed(detached));
+    QVERIFY(origin->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+    const QString tabA = tabIdOf(*origin, "range.a");
+    const QString tabB = tabIdOf(*origin, "image.b");
+    QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+    QVERIFY(selectResourceById(*origin, QStringLiteral("image.b")));
+    origin->showAnalysisFromRequest(f2cHistogramRequest(false, 4));
+    QTRY_VERIFY(bindingIndexFor(*origin, tabB) >= 0);
+    QVERIFY(origin->setLiveAnalysisBinding(
+        origin->m_liveAnalysisBindings[bindingIndexFor(*origin, tabB)].bindingId, true));
+    auto detachedTab = origin->takeDataTab(tabA);
+    QVERIFY(detachedTab.has_value());
+    QVERIFY(detached->attachDataTab(std::move(*detachedTab)));
+    QCOMPARE(origin->m_activeView.activeTabId, tabB);
+    QCOMPARE(detached->m_activeView.activeTabId, tabA);
+
+    int terminals = 0;
+    FrameInput input;
+    input.payload = f3RangeImageFrame(20.0F, 20);
+    input.onApplied = [&]() {
+        origin->resetView();
+        detached->setUpdatesEnabled(false);
+    };
+    input.onTerminal = [&](GraphicsFrameOutcome outcome) {
+        QCOMPARE(outcome, GraphicsFrameOutcome::Applied);
+        ++terminals;
+    };
+    QVERIFY(submitFrame(*origin, std::move(input), Lane::Configured));
+    QTRY_COMPARE(terminals, 1);
+    QCoreApplication::processEvents();
+    QTest::qWait(50);
+    // The Detached GV barrier target is still pending on the owner.
+    QVERIFY(origin->m_livePresentationWork != nullptr);
+    // Queue one more frame so the settlement resume has an eligible wake to post.
+    FrameInput queuedNext;
+    queuedNext.payload = f3RangeImageFrame(30.0F, 30);
+    QVERIFY(submitFrame(*origin, std::move(queuedNext), Lane::Ordered));
+
+    wakeState->armed = true;
+    delete detached;
+    QVERIFY(wakeState->fired);
+    QVERIFY(originGuard == nullptr);
+    QVERIFY(detachedGuard == nullptr);
+    delete wakeState;
+    wakeState = nullptr;
+    QCoreApplication::processEvents();
+}
+
+void GraphicsEngineFrameRoutingTests::f4RetireMirroredProjectionOwnerLiveness()
+{
+    // #844 F4: retiring a mirrored tab projects its closed historical results
+    // onto the owner one by one. With two projected results, the first
+    // presentation deletes the heap owner; the loop must recheck the owner
+    // guard before the second present and stop without touching dead state.
+    // (Presentations are queued, so the deletion lands when the queued
+    // presentation is delivered during the retirement processing.)
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+    };
+    const auto resultsForTab = [](const GraphicsViewer& viewer, const QString& tabId) {
+        int count = 0;
+        for (const auto& result : viewer.analysisResults())
+            if (result->source.sourceId == tabId) ++count;
+        return count;
+    };
+
+    auto* origin = new GraphicsViewer(GraphicsFrameContext::local());
+    const QPointer<GraphicsViewer> originGuard(origin);
+    GraphicsViewer detached(GraphicsFrameContext::local());
+    f2aShownViewer(*origin);
+    QVERIFY(QTest::qWaitForWindowExposed(origin));
+    f2aShownViewer(detached);
+    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    QVERIFY(origin->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+    const QString tabA = tabIdOf(*origin, "range.a");
+    QVERIFY(!tabA.isEmpty());
+    QVERIFY(selectResourceById(*origin, QStringLiteral("range.a")));
+    auto taken = origin->takeDataTab(tabA);
+    QVERIFY(taken.has_value());
+    QVERIFY(detached.attachDataTab(std::move(*taken)));
+    detached.showAnalysisFromRequest(f2cHistogramRequest(true, 4));
+    QTRY_VERIFY(resultsForTab(detached, tabA) >= 1);
+    detached.showAnalysisFromRequest(f2cHistogramRequest(true, 6));
+    QTRY_VERIFY(resultsForTab(detached, tabA) >= 2);
+
+    QSignalSpy emptied(&detached, &GraphicsViewer::detachedViewEmptied);
+    bool acted = false;
+    connect(origin->m_analysisPanelManager, &AnalysisPanelManager::resultPresented, origin,
+            [&acted, origin]() {
+                if (acted) return;
+                acted = true;
+                delete origin;
+            });
+    F2bFrameSpec imageOnly;
+    imageOnly.images = {{"image.b", "", ""}};
+    const bool admitted = origin->setFrame(f2bFrame(imageOnly)).admitted();
+    QVERIFY(admitted);
+    QTRY_VERIFY(acted);
+    QVERIFY(originGuard == nullptr);
+    settle();
+    QCOMPARE(detached.attachedTabCount(), 0);
+    QCOMPARE(emptied.size(), 1);
+    QVERIFY(!detached.isDetachedView());
+}
+
+void GraphicsEngineFrameRoutingTests::f4TabActionButtonQueuedDeliveryAndEligibility()
+{
+    // #844 F5: Detach/Close button requests are delivered to the viewer queued,
+    // after the button's own click emission completes. A real mouse click must
+    // not act synchronously; eligibility is rechecked at execution, so a queued
+    // request for a tab that became the sole tab in the meantime is rejected.
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+    };
+    const auto buttonForTab = [](const GraphicsViewer& viewer, const QString& objectName,
+                                 const QString& tabId) -> QToolButton* {
+        for (QToolButton* button : viewer.findChildren<QToolButton*>(objectName))
+            if (button->isVisible() && button->property("detachedTabId").toString() == tabId)
+                return button;
+        return nullptr;
+    };
+    const auto clickButton = [](QToolButton* button) {
+        QVERIFY(button != nullptr);
+        QVERIFY(button->isVisible());
+        QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, button->rect().center());
+    };
+    const auto makeTwoTabEngine = [](GraphicsViewer& engine) -> bool {
+        f2aShownViewer(engine);
+        if (!QTest::qWaitForWindowExposed(&engine)) return false;
+        if (!engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted()) return false;
+        return engine.attachedTabCount() == 2;
+    };
+
+    // Detach acts only after the event-loop turn.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        QVERIFY(makeTwoTabEngine(engine));
+        int placements = 0;
+        std::unique_ptr<GraphicsViewer> detachedView;
+        engine.setDetachedViewPlacement(
+            [&placements, &detachedView](GraphicsViewer* view, const QString&) {
+                ++placements;
+                detachedView.reset(view);
+                return true;
+            });
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA));
+        QCOMPARE(placements, 0);
+        QCOMPARE(engine.attachedTabCount(), 2);
+        settle();
+        QCOMPARE(placements, 1);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QVERIFY(detachedView != nullptr);
+        QCOMPARE(tabIdOf(*detachedView, "range.a"), tabA);
+    }
+
+    // Close acts only after the event-loop turn.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        QVERIFY(makeTwoTabEngine(engine));
+        engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+        const QString tabA = tabIdOf(engine, "range.a");
+        QVERIFY(!tabA.isEmpty());
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabCloseButton"), tabA));
+        QCOMPARE(engine.attachedTabCount(), 2);
+        QVERIFY(!tabIdOf(engine, "range.a").isEmpty());
+        settle();
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QVERIFY(tabIdOf(engine, "range.a").isEmpty());
+    }
+
+    // Stale queued Detach for a now-sole tab is rejected at execution.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        QVERIFY(makeTwoTabEngine(engine));
+        int placements = 0;
+        engine.setDetachedViewPlacement(
+            [&placements](GraphicsViewer* view, const QString&) {
+                ++placements;
+                delete view;
+                return true;
+            });
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabB));
+        // Before the queued delivery runs, close A directly: B becomes sole.
+        QVERIFY(engine.closeAttachedTabForUserAction(tabA));
+        QCOMPARE(engine.attachedTabCount(), 1);
+        settle();
+        QCOMPARE(placements, 0);
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QCOMPARE(tabIdOf(engine, "image.b"), tabB);
+    }
+
+    // Stale queued Close for a now-sole tab is rejected at execution.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        QVERIFY(makeTwoTabEngine(engine));
+        engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+        const QString tabA = tabIdOf(engine, "range.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
+        clickButton(buttonForTab(engine, QStringLiteral("GraphicsSourceTabCloseButton"), tabB));
+        QVERIFY(engine.closeAttachedTabForUserAction(tabA));
+        QCOMPARE(engine.attachedTabCount(), 1);
+        settle();
+        QCOMPARE(engine.attachedTabCount(), 1);
+        QCOMPARE(tabIdOf(engine, "image.b"), tabB);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
+{
+    // #844 P1-a: liveness is not validity. When a completion callback re-enters
+    // with a newer setSources()/clearData() during an outer operation's page
+    // settlement, the outer operation must abort as not-applied without
+    // overwriting the newer configuration; viewer slots and scheduler bindings
+    // must stay consistent with each other.
+    const auto slotsConsistent = [](const GraphicsViewer& viewer) {
+        if (viewer.m_sourceState.sourceSlots.size()
+            != viewer.m_presentationScheduler->registeredSourceCount() + 1U)
+        {
+            return false;
+        }
+        for (std::size_t index = 0; index < viewer.m_sourceState.sourceSlots.size(); ++index)
+        {
+            if (!(viewer.m_sourceState.sourceSlots[index].binding
+                  == viewer.m_presentationScheduler->bindingForSlot(
+                         static_cast<std::uint32_t>(index))))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // 1. Outer setSources(A) overtaken by reentrant setSources(B) during the
+    //    reset withdrawals: final state is B on both sides, A not applied.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QImage image(4, 4, QImage::Format_RGB888);
+        image.fill(Qt::red);
+        QVERIFY(engine.setFrame(singleImageFrame("seed", image)).admitted());
+        bool acted = false;
+        bool innerApplied = false;
+        connect(engine.m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, &engine,
+                [&acted, &innerApplied, &engine]() {
+                    if (acted) return;
+                    acted = true;
+                    innerApplied = engine.setSources({{0U, "cam.b", "Camera B"}});
+                });
+        const bool appliedA = engine.setSources({{0U, "cam.a", "Camera A"}});
+        QVERIFY(acted);
+        QVERIFY(innerApplied);
+        QVERIFY(!appliedA);
+        QVERIFY(slotsConsistent(engine));
+        QCOMPARE(engine.m_sourceState.sourceSlots.size(), std::size_t(2));
+        QCOMPARE(engine.m_sourceState.sourceSlots[1].id, QStringLiteral("cam.b"));
+        QVERIFY(engine.m_presentationScheduler->bindingForId("cam.b").has_value());
+        QVERIFY(!engine.m_presentationScheduler->bindingForId("cam.a").has_value());
+        QVERIFY(setFrameForSource(engine, "cam.b", "Camera B", f3RangeImageFrame(20.0F, 20)));
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+
+    // 2. clearData() overtaken by reentrant setSources(B): the clear aborts
+    //    before its trailing backend clear and Cleared emission; B stands.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        QSignalSpy primaryCommits(&engine, &GraphicsViewer::primaryFrameCommitted);
+        bool acted = false;
+        bool innerApplied = false;
+        connect(engine.m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, &engine,
+                [&acted, &innerApplied, &engine]() {
+                    if (acted) return;
+                    acted = true;
+                    innerApplied = engine.setSources({{0U, "cam.b", "Camera B"}});
+                });
+        engine.clearData();
+        QVERIFY(acted);
+        QVERIFY(innerApplied);
+        int clearedCount = 0;
+        for (const QList<QVariant>& arguments : primaryCommits)
+        {
+            if (arguments.front().value<GraphicsPrimaryCommit>().change
+                == GraphicsPrimaryChange::Cleared)
+            {
+                ++clearedCount;
+            }
+        }
+        QCOMPARE(clearedCount, 1);
+        QVERIFY(slotsConsistent(engine));
+        QCOMPARE(engine.m_sourceState.sourceSlots.size(), std::size_t(2));
+        QCOMPARE(engine.m_sourceState.sourceSlots[1].id, QStringLiteral("cam.b"));
+        QCOMPARE(engine.attachedTabCount(), 0);
+        QVERIFY(setFrameForSource(engine, "cam.b", "Camera B", f3RangeImageFrame(20.0F, 20)));
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+
+    // 3. Outer setSources(A) overtaken by reentrant clearData(): A is not
+    //    applied and was never registered, so the previous topology stands
+    //    untouched on both the viewer and the scheduler (same bindings, no A ids).
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setSources({{0U, "cam.old", "Camera Old"}}));
+        QVERIFY(setFrameForSource(engine, "cam.old", "Camera Old", f3RangeImageFrame(10.0F, 10)));
+        QCOMPARE(engine.attachedTabCount(), 2);
+        const GraphicsSourceBinding oldBinding = engine.m_sourceState.sourceSlots[1].binding;
+        bool acted = false;
+        connect(engine.m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, &engine,
+                [&acted, &engine]() {
+                    if (acted) return;
+                    acted = true;
+                    engine.clearData();
+                });
+        const bool appliedA = engine.setSources({{0U, "cam.a", "Camera A"}});
+        QVERIFY(acted);
+        QVERIFY(!appliedA);
+        QVERIFY(slotsConsistent(engine));
+        QVERIFY(engine.m_sourceState.sourceSlots[1].binding == oldBinding);
+        QCOMPARE(engine.m_sourceState.sourceSlots.size(), std::size_t(2));
+        QCOMPARE(engine.m_sourceState.sourceSlots[1].id, QStringLiteral("cam.old"));
+        QVERIFY(engine.m_presentationScheduler->bindingForId("cam.old").has_value());
+        QVERIFY(!engine.m_presentationScheduler->bindingForId("cam.a").has_value());
+        QCOMPARE(engine.attachedTabCount(), 0);
+        QVERIFY(setFrameForSource(engine, "cam.old", "Camera Old", f3RangeImageFrame(20.0F, 20)));
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+
+    // 4. Outer setSources(A) overtaken by a reentrant GUI frame commit on the old
+    //    topology after its withdrawal: teardown did not quiesce, so A is not
+    //    registered and the newer committed data stays presented and consistent.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setSources({{0U, "cam.old", "Camera Old"}}));
+        QVERIFY(setFrameForSource(engine, "cam.old", "Camera Old", f3RangeImageFrame(10.0F, 10)));
+        QCOMPARE(engine.attachedTabCount(), 2);
+        const GraphicsSourceBinding oldBinding = engine.m_sourceState.sourceSlots[1].binding;
+        bool acted = false;
+        bool innerAdmitted = false;
+        connect(engine.m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, &engine,
+                [&acted, &innerAdmitted, &engine]() {
+                    if (acted) return;
+                    acted = true;
+                    innerAdmitted = setFrameForSource(engine, "cam.old", "Camera Old",
+                                                      f3RangeImageFrame(30.0F, 30));
+                });
+        const bool appliedA = engine.setSources({{0U, "cam.a", "Camera A"}});
+        QVERIFY(acted);
+        QVERIFY(innerAdmitted);
+        QVERIFY(!appliedA);
+        QVERIFY(slotsConsistent(engine));
+        QCOMPARE(engine.m_sourceState.sourceSlots.size(), std::size_t(2));
+        QCOMPARE(engine.m_sourceState.sourceSlots[1].id, QStringLiteral("cam.old"));
+        QVERIFY(engine.m_sourceState.sourceSlots[1].binding == oldBinding);
+        QVERIFY(!engine.m_presentationScheduler->bindingForId("cam.a").has_value());
+        QVERIFY(engine.m_sourceState.sourceSlots[1].root != nullptr);
+        QCOMPARE(engine.attachedTabCount(), 2);
+    }
+
+    // 5. Outer setSources(A) overtaken by a reentrant clearData() while it retires
+    //    the first of two Detached GVs: the owner already stopped tracking both
+    //    hosts, so the second host must still be retired (no orphaned mirror).
+    {
+        const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+            for (const auto& slot : viewer.m_sourceState.sourceSlots)
+                for (const auto& entry : slot.pages)
+                    if (entry.resourceId == resourceId) return entry.pageId;
+            return QString();
+        };
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        GraphicsViewer hostA(GraphicsFrameContext::local());
+        f2aShownViewer(hostA);
+        GraphicsViewer hostB(GraphicsFrameContext::local());
+        f2aShownViewer(hostB);
+        F2bFrameSpec three;
+        three.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
+        QVERIFY(engine.setFrame(f2bFrame(three)).admitted());
+        QCOMPARE(engine.attachedTabCount(), 3);
+        auto tabA = engine.takeDataTab(tabIdOf(engine, "image.a"));
+        QVERIFY(tabA.has_value());
+        QVERIFY(hostA.attachDataTab(std::move(*tabA)));
+        auto tabB = engine.takeDataTab(tabIdOf(engine, "image.b"));
+        QVERIFY(tabB.has_value());
+        QVERIFY(hostB.attachDataTab(std::move(*tabB)));
+        QVERIFY(hostA.isDetachedHost() && hostB.isDetachedHost());
+        QCOMPARE(engine.m_detachedHosts.size(), qsizetype(2));
+        bool acted = false;
+        const auto clearOnce = [&acted, &engine]() {
+            if (acted) return;
+            acted = true;
+            engine.clearData();
+        };
+        connect(hostA.m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, &engine, clearOnce);
+        connect(hostB.m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, &engine, clearOnce);
+        const bool appliedA = engine.setSources({{0U, "cam.a", "Camera A"}});
+        QVERIFY(acted);
+        QVERIFY(!appliedA);
+        QVERIFY(slotsConsistent(engine));
+        QVERIFY(!hostA.isDetachedHost());
+        QVERIFY(!hostB.isDetachedHost());
+        QCOMPARE(hostA.attachedTabCount(), 0);
+        QCOMPARE(hostB.attachedTabCount(), 0);
+        QVERIFY(engine.m_detachedHosts.isEmpty());
+        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+        QVERIFY(engine.m_detachedTabBindings.isEmpty());
     }
 }
 
