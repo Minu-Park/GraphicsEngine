@@ -1248,7 +1248,7 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
         {
             const auto* mouse = static_cast<const QMouseEvent*>(event);
             m_tabDragActive = false;
-            m_tabDragCancelled = false;
+            m_tabDragEndedEarly = false;
             m_tabDragOutside = false;
             m_dragTabId.clear();
             if (mouse->button() == Qt::LeftButton && m_tabBar->isMovable())
@@ -1261,9 +1261,10 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
                     m_tabDragActive = !m_dragTabId.isEmpty();
                 }
             }
-            // Escape and application deactivation cancel the drag wherever
-            // they are delivered, so observe the application only while a
-            // strip drag is in flight (never other viewers' input otherwise).
+            // Escape, application/window deactivation and a release that
+            // never reaches the bar end the drag wherever they are delivered,
+            // so observe the application only while a strip drag is in
+            // flight (never other viewers' input otherwise).
             setTabDragCancelObserver(m_tabDragActive);
         }
         else if (event->type() == QEvent::MouseMove && m_tabDragActive)
@@ -1279,29 +1280,20 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
             const auto* mouse = static_cast<const QMouseEvent*>(event);
             const QPoint releasePos = mouse->position().toPoint();
             const QString draggedTabId = m_dragTabId;
-            const bool cancelled = m_tabDragCancelled;
             const bool releasedOutside = !insideBar(releasePos);
-            const bool draggedOut = !cancelled && releasedOutside
+            const bool draggedOut = releasedOutside
                 && (releasePos - m_dragPressPos).manhattanLength() > QApplication::startDragDistance();
             const QStringList barOrder = tabBarTabIdsInOrder();
             m_tabDragActive = false;
-            m_tabDragCancelled = false;
             m_tabDragOutside = false;
             m_dragTabId.clear();
             setTabDragCancelObserver(false);
             if (mouse->button() == Qt::LeftButton && !draggedTabId.isEmpty())
             {
                 const QPointer<MultiSourceImageBackend> self(this);
-                QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, cancelled, barOrder]() {
+                QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, barOrder]() {
                     if (self == nullptr)
                     {
-                        return;
-                    }
-                    if (cancelled)
-                    {
-                        // A cancelled drag never stores the moved bar order,
-                        // even when the release precedes the queued restore.
-                        self->syncAttachedTabStripSelectors();
                         return;
                     }
                     if (draggedOut)
@@ -1327,20 +1319,28 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
                 }, Qt::QueuedConnection);
             }
         }
+        else if (event->type() == QEvent::MouseButtonRelease && m_tabDragEndedEarly)
+        {
+            // A drag that already ended (cancel or lost release) stores
+            // nothing; QTabBar may finish its own move on this late release,
+            // so restore the logical order once more.
+            m_tabDragEndedEarly = false;
+            queueTabStripRestore();
+        }
     }
     const bool escapePressed = event != nullptr && event->type() == QEvent::KeyPress
         && static_cast<const QKeyEvent*>(event)->key() == Qt::Key_Escape;
-    if (event != nullptr && m_tabDragActive && !m_tabDragCancelled
-        && (escapePressed || event->type() == QEvent::ApplicationDeactivate))
+    if (event != nullptr && m_tabDragActive)
     {
-        m_tabDragCancelled = true;
-        const QPointer<MultiSourceImageBackend> self(this);
-        QMetaObject::invokeMethod(this, [self]() {
-            if (self != nullptr)
-            {
-                self->syncAttachedTabStripSelectors();
-            }
-        }, Qt::QueuedConnection);
+        const bool releasedElsewhere = event->type() == QEvent::MouseButtonRelease && watched != m_tabBar;
+        const bool barWindowDeactivated = event->type() == QEvent::WindowDeactivate
+            && watched == m_tabBar->window();
+        const bool barHidden = event->type() == QEvent::Hide && watched == m_tabBar;
+        if (escapePressed || event->type() == QEvent::ApplicationDeactivate || releasedElsewhere
+            || barWindowDeactivated || barHidden)
+        {
+            endTabDragWithoutSettling();
+        }
     }
     if (event && event->type() == QEvent::MouseButtonPress)
     {
@@ -1370,6 +1370,30 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+void MultiSourceImageBackend::queueTabStripRestore()
+{
+    const QPointer<MultiSourceImageBackend> self(this);
+    QMetaObject::invokeMethod(this, [self]() {
+        if (self != nullptr)
+        {
+            self->syncAttachedTabStripSelectors();
+        }
+    }, Qt::QueuedConnection);
+}
+
+void MultiSourceImageBackend::endTabDragWithoutSettling()
+{
+    // Cancel, lost release or deactivation (#843): the drag ends here, the
+    // previous logical order is restored, observation stops, and a late
+    // release on the bar stores nothing.
+    m_tabDragActive = false;
+    m_tabDragOutside = false;
+    m_dragTabId.clear();
+    m_tabDragEndedEarly = true;
+    setTabDragCancelObserver(false);
+    queueTabStripRestore();
 }
 
 void MultiSourceImageBackend::setTabDragCancelObserver(const bool observing)

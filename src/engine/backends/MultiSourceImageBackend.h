@@ -459,7 +459,8 @@ private:
     QString m_dragTabId;
     QPoint m_dragPressPos;
     bool m_tabDragActive = false;
-    bool m_tabDragCancelled = false;
+    /** The drag ended before its release (cancel, lost release, deactivation); a late bar release only restores. */
+    bool m_tabDragEndedEarly = false;
     bool m_tabDragOutside = false;
     /** True while the application-wide drag-cancel observer is installed (only during a strip drag). */
     bool m_tabDragCancelObserver = false;
@@ -556,6 +557,10 @@ private:
     void syncAttachedTabStripSelectors();
     /** Installs/removes the application-wide Escape/deactivation observer for an in-flight strip drag (#843). */
     void setTabDragCancelObserver(bool observing);
+    /** Ends an in-flight strip drag without storing an order and restores the logical order (#843). */
+    void endTabDragWithoutSettling();
+    /** Queues a rebuild of the strip from the logical attached-tab order. */
+    void queueTabStripRestore();
     /** Creates or removes per-tab Detach/Close buttons to match current eligibility (#844, cold path). */
     void refreshAttachedTabActionButtons();
     /** Deletes every per-tab Detach/Close button container without touching tab content. */

@@ -17713,6 +17713,53 @@ void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
     QCOMPARE(engine.attachedTabCount(), 2);
     QCOMPARE(stripOrder(engine), beforeEscape);
 
+    // Application deactivation and a release delivered elsewhere (the bar
+    // lost its implicit grab) each end the drag at once: the previous order is
+    // restored, and the late release on the bar stores nothing. A fresh drag
+    // afterwards still reorders, so no drag state or observer is left behind.
+    const auto moveFirstTabToEnd = [&]() {
+        const QPoint from = bar->tabRect(0).center();
+        const QPoint to = bar->tabRect(bar->count() - 1).center();
+        sendMouse(bar, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        for (const double step : {0.34, 0.67, 1.0})
+        {
+            const QPoint pos = from + QPoint(qRound((to.x() - from.x()) * step), 0);
+            sendMouse(bar, QEvent::MouseMove, pos, Qt::LeftButton);
+        }
+        return to;
+    };
+    {
+        const QPoint to = moveFirstTabToEnd();
+        QVERIFY(stripOrder(engine) != beforeEscape);
+        QEvent deactivate(QEvent::ApplicationDeactivate);
+        QCoreApplication::sendEvent(QCoreApplication::instance(), &deactivate);
+        settle();
+        QCOMPARE(stripOrder(engine), beforeEscape);
+        sendMouse(bar, QEvent::MouseButtonRelease, to, Qt::NoButton);
+        settle();
+        QCOMPARE(stripOrder(engine), beforeEscape);
+        QCOMPARE(placements, 1);
+    }
+    {
+        const QPoint to = moveFirstTabToEnd();
+        QVERIFY(stripOrder(engine) != beforeEscape);
+        QMouseEvent elsewhere(QEvent::MouseButtonRelease, QPointF(1, 1), QPointF(engine.mapToGlobal(QPoint(1, 1))),
+            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&engine, &elsewhere);
+        settle();
+        QCOMPARE(stripOrder(engine), beforeEscape);
+        sendMouse(bar, QEvent::MouseButtonRelease, to, Qt::NoButton);
+        settle();
+        QCOMPARE(stripOrder(engine), beforeEscape);
+        QCOMPARE(placements, 1);
+    }
+    {
+        const QString moved = beforeEscape.first();
+        dragTab(bar, moved, bar->tabRect(bar->count() - 1).center());
+        QCOMPARE(placements, 1);
+        QCOMPARE(stripOrder(engine).last(), moved);
+    }
+
     // Drag the next tab out, leaving a sole attached tab; the strip hides and
     // further drags (and stale queued requests) detach nothing.
     dragTab(bar, stripOrder(engine).first(), QPoint(bar->tabRect(0).center().x(), bar->height() + 40));
