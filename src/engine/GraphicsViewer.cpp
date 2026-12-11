@@ -171,6 +171,35 @@ void logPresentationDrop(const graphics::presentation::PresentationItem& item, c
 }
 
 /**
+ * @brief Delivers one scheduler item's terminal outcome exactly once.
+ * @details Touches only item-owned state and never dereferences a viewer, so a caller
+ * holding an already-claimed item on its stack can settle it after a commit callback
+ * destroyed the viewer (#844). This is the single place that builds the terminal
+ * event: `committed` and `root` are attached for `Applied` only.
+ */
+void deliverSchedulerItemOutcome(graphics::presentation::PresentationItem& item, const GraphicsFrameOutcome outcome,
+                                 std::optional<GraphicsSourceRevision> committed,
+                                 std::shared_ptr<const GraphicsFrame> root)
+{
+    if (!item.request.onOutcome) return;
+    // Move the observer out first: a reentrant call can then never deliver a second terminal event.
+    auto handler = std::move(item.request.onOutcome);
+    item.request.onOutcome = nullptr;
+    GraphicsFrameEvent event;
+    event.ticket = GraphicsFrameTicket{item.request.source, item.admissionSequence};
+    event.outcome = outcome;
+    // The public contract carries the committed revision and root for Applied only: a
+    // commit that failed after a callback destroyed the viewer or replaced the binding
+    // may have produced a partial receipt, which never reaches the observer.
+    if (outcome == GraphicsFrameOutcome::Applied)
+    {
+        event.committed = std::move(committed);
+        event.root = std::move(root);
+    }
+    handler(event);
+}
+
+/**
  * @brief Delivers one terminal outcome to every not-yet-delivered cancelled item.
  * @details Touches only item-owned completion state (the handler is moved out before
  * invocation, so delivery is exactly-once) and never dereferences a viewer: callers
@@ -187,35 +216,8 @@ void deliverCancelledSchedulerItems(std::vector<graphics::presentation::Presenta
             continue;
         }
         logPresentationDrop(item, "cancelled", reason);
-        auto handler = std::move(item.request.onOutcome);
-        item.request.onOutcome = nullptr;
-        GraphicsFrameEvent event;
-        event.ticket = GraphicsFrameTicket{item.request.source, item.admissionSequence};
-        event.outcome = outcome;
-        handler(event);
+        deliverSchedulerItemOutcome(item, outcome, std::nullopt, nullptr);
     }
-}
-
-/**
- * @brief Delivers one scheduler item's terminal outcome exactly once.
- * @details Touches only item-owned state and never dereferences a viewer, so a caller
- * holding an already-claimed item on its stack can settle it after a commit callback
- * destroyed the viewer (#844).
- */
-void deliverSchedulerItemOutcome(graphics::presentation::PresentationItem& item, const GraphicsFrameOutcome outcome,
-                                 std::optional<GraphicsSourceRevision> committed,
-                                 std::shared_ptr<const GraphicsFrame> root)
-{
-    if (!item.request.onOutcome) return;
-    // Move the observer out first: a reentrant call can then never deliver a second terminal event.
-    auto handler = std::move(item.request.onOutcome);
-    item.request.onOutcome = nullptr;
-    GraphicsFrameEvent event;
-    event.ticket = GraphicsFrameTicket{item.request.source, item.admissionSequence};
-    event.outcome = outcome;
-    event.committed = std::move(committed);
-    event.root = std::move(root);
-    handler(event);
 }
 
 /** Logs a refused admission; the refused request has already been consumed by the scheduler. */

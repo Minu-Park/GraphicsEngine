@@ -179,7 +179,10 @@ struct GraphicsFrameEvent
  * the GUI thread for an apply, a commit rejection or a GUI clear, and on the displacing
  * ingress thread for a `Superseded` ticket displaced from a worker call, and on
  * the shutdown caller for a worker shutdown cancellation. A worker-thread
- * handler must not touch widgets.
+ * handler must not touch widgets, including deleting the viewer; it requests
+ * disposal on the GUI thread. Only a GUI-thread handler of a viewer that is not
+ * already being destroyed may delete the viewer synchronously (see the
+ * `GraphicsViewer` class documentation).
  */
 struct GraphicsSubmitOptions
 {

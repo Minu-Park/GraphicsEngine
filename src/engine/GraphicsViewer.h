@@ -144,11 +144,16 @@ private:
  *          one shared chrome and exposes only a sensor-neutral public API.
  *
  * @par Destroying the viewer from a callback
- * A host may delete the viewer synchronously only from these callback points:
- * a frame terminal callback (`GraphicsSubmitOptions::onOutcome`),
- * `primaryFrameCommitted`, `detachedViewEmptied` and the `DetachedViewPlacement`
- * callback. The viewer stops touching itself after each of them and still
- * delivers every pending frame terminal exactly once. Every other signal
+ * A host may delete the viewer synchronously only on the GUI thread, only while
+ * the viewer is not already being destroyed, and only from these callback points:
+ * a frame terminal callback (`GraphicsSubmitOptions::onOutcome`) delivered on the
+ * GUI thread, `primaryFrameCommitted`, `detachedViewEmptied` and the
+ * `DetachedViewPlacement` callback. The viewer stops touching itself after each of
+ * them and still delivers every pending frame terminal exactly once. A terminal
+ * callback that runs on a worker thread (a `Superseded` ticket displaced by a
+ * worker submission, or a cancellation during a worker-requested shutdown) must
+ * not touch widgets; it requests disposal on the GUI thread instead (for example
+ * the thread-safe `deleteLater()`). Every other signal
  * (progress, display-mode, option and request notifications such as
  * `longTaskStarted`, `longTaskFinished`, `displayModeChanged` or
  * `displayOptionsApplied`) may be emitted from inside rendering or Qt widget

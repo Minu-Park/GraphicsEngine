@@ -165,6 +165,8 @@ struct FrameInput
     std::function<void()> onAppliedAndVisible;
     /** Runs once with the ticket's terminal outcome (GUI thread, or the shutdown caller). */
     std::function<void(GraphicsFrameOutcome)> onTerminal;
+    /** Runs once with the complete terminal event, before onTerminal. */
+    std::function<void(const GraphicsFrameEvent&)> onEvent;
 
     [[nodiscard]] bool isRouteCurrent() const noexcept
     {
@@ -511,10 +513,11 @@ bool submitFrame(GraphicsViewer& viewer, FrameInput&& frame, const Lane policy)
     }
     const QPointer<GraphicsViewer> guard(&viewer);
     options.onOutcome = [guard, applied = std::move(frame.onApplied), presented = std::move(frame.onAppliedAndVisible),
-                         terminal = std::move(frame.onTerminal)](const GraphicsFrameEvent& event)
+                         terminal = std::move(frame.onTerminal), observed = std::move(frame.onEvent)](const GraphicsFrameEvent& event)
     {
         if (event.outcome == GraphicsFrameOutcome::Applied && guard && guard->isVisible() && presented) presented();
         if (event.outcome == GraphicsFrameOutcome::Applied && applied) applied();
+        if (observed) observed(event);
         if (terminal) terminal(event.outcome);
     };
     return viewer.setFrame(std::move(frame.payload), std::move(options)).admitted();
@@ -16702,11 +16705,20 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
     // again (ASan) and the item's terminal must still arrive exactly once,
     // matching the commit result. Progress and state notifications
     // (longTaskStarted, displayModeChanged, ...) are outside the destruction
-    // contract (deleteLater only) and are not swept.
-    const auto submitTracked = [](GraphicsViewer& viewer, GraphicsFrame frame, Lane lane,
-                                  std::vector<GraphicsFrameOutcome>& outcomes) {
+    // contract (deleteLater only) and are not swept. Every terminal event also
+    // honors the receipt contract: `committed` and `root` for Applied only, never
+    // a partial receipt on a Cancelled commit.
+    int receiptViolations = 0;
+    const auto submitTracked = [&receiptViolations](GraphicsViewer& viewer, GraphicsFrame frame, Lane lane,
+                                                    std::vector<GraphicsFrameOutcome>& outcomes) {
         FrameInput input;
         input.payload = std::move(frame);
+        input.onEvent = [&receiptViolations](const GraphicsFrameEvent& event) {
+            const bool applied = event.outcome == GraphicsFrameOutcome::Applied;
+            const bool hasReceipt = event.committed.has_value() || event.root != nullptr;
+            const bool completeReceipt = event.committed.has_value() && event.root != nullptr;
+            if (applied ? !completeReceipt : hasReceipt) ++receiptViolations;
+        };
         input.onTerminal = [&outcomes](GraphicsFrameOutcome outcome) { outcomes.push_back(outcome); };
         return submitFrame(viewer, std::move(input), lane);
     };
@@ -16940,6 +16952,36 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
             QVERIFY2(outcomes.size() == 1U, qPrintable(QStringLiteral("deleteAt=%1 terminals=%2")
                                                        .arg(deleteAt).arg(outcomes.size())));
         }
+    }
+    QCOMPARE(receiptViolations, 0);
+
+    // 7. The single terminal-event construction point attaches the committed
+    //    revision and root for Applied only: a commit that failed after a callback
+    //    destroyed the viewer or replaced the binding can hold a partial receipt,
+    //    which never reaches the observer (direct and Live paths share it).
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        const auto snapshot = engine.activeSourceSnapshot();
+        QVERIFY(snapshot.has_value() && snapshot->root != nullptr);
+        const GraphicsSourceRevision partial{snapshot->revision};
+        std::vector<GraphicsFrameEvent> events;
+        for (const GraphicsFrameOutcome outcome : {GraphicsFrameOutcome::Cancelled, GraphicsFrameOutcome::Superseded,
+                                                   GraphicsFrameOutcome::StaleBinding, GraphicsFrameOutcome::Applied})
+        {
+            GraphicsViewer::SchedulerItem item;
+            item.request.onOutcome = [&events](const GraphicsFrameEvent& event) { events.push_back(event); };
+            engine.deliverOutcome(item, outcome, partial, snapshot->root);
+            engine.deliverOutcome(item, outcome, partial, snapshot->root);
+        }
+        QCOMPARE(events.size(), std::size_t(4));
+        for (std::size_t index = 0; index + 1U < events.size(); ++index)
+        {
+            QVERIFY(!events[index].committed.has_value());
+            QVERIFY(events[index].root == nullptr);
+        }
+        QCOMPARE(events.back().outcome, GraphicsFrameOutcome::Applied);
+        QVERIFY(events.back().committed.has_value() && events.back().root == snapshot->root);
     }
 }
 
