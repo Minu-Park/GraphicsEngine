@@ -568,8 +568,10 @@ private:
     struct LiveBindingEpochs;
 
     friend class GraphicsEngineFrameRoutingTests;
-    /** @brief Drops scene payload aliases and fences loads; sources and their topology stay registered. */
-    void resetScenePayload();
+    /** @brief Drops scene payload aliases and fences loads; sources and their topology stay registered.
+     *  Returns false when a page-withdrawal completion callback destroyed this viewer; callers must
+     *  return immediately without touching members. */
+    bool resetScenePayload();
 
     /** Anchor kind of one logical data tab; identity is (binding, anchorKind, resourceId). */
     enum class DataTabAnchorKind

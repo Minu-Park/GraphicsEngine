@@ -1969,6 +1969,7 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
                                      const QHash<QString, QString>& titles,
                                      std::vector<SchedulerItem>& cancelled)
 {
+    const QPointer<GraphicsViewer> self(this);
     if (isDetachedHost())
     {
         return false;
@@ -1990,6 +1991,10 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
         if (epoch < (std::numeric_limits<std::uint64_t>::max)()) ++epoch;
     }
     refreshLiveAnalysisAvailability();
+    if (!self)
+    {
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         if (m_presentationScheduler->isShuttingDown()) return false;
@@ -2014,9 +2019,16 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
             {
                 host->handleAuthoritativeTeardown();
             }
+            if (!self)
+            {
+                return false;
+            }
         }
     }
-    resetScenePayload();
+    if (!resetScenePayload())
+    {
+        return false;
+    }
     m_sourceState.sourceSlots.clear();
     SourceSlot implicit;
     implicit.binding = m_presentationScheduler->bindingForSlot(0);
@@ -2040,7 +2052,6 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
         m_imageBackend->setSourceSlotIndex(slot.reservedPageId, producerSlotOf(slot));
         backendSources.push_back({slot.reservedPageId, slot.title});
     }
-    const QPointer<GraphicsViewer> self(this);
     const QPointer<MultiSourceImageBackend> imageBackendGuard(m_imageBackend);
     m_imageBackend->setSources(backendSources);
     // setSources() drains completions synchronously (via clearData()); one may
@@ -2056,22 +2067,35 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
 bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
 {
     if (thread() != QThread::currentThread()) return false;
+    const QPointer<GraphicsViewer> self(this);
     std::vector<QString> ids;
     QHash<QString, QString> titles;
     if (!validateSources(sources, ids, titles)) return false;
     std::vector<SchedulerItem> cancelled;
     const bool hadScene = m_activeView.hasActiveSource;
     if (!replaceTopology(sources, ids, titles, cancelled)) return false;
+    if (!self)
+    {
+        return false;
+    }
     dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "source-reregistration");
+    if (!self)
+    {
+        return false;
+    }
     if (hadScene)
     {
         GraphicsPrimaryCommit commit;
         commit.change = GraphicsPrimaryChange::Cleared;
         emit primaryFrameCommitted(std::move(commit));
+        if (!self)
+        {
+            return false;
+        }
     }
     if (m_livePresentationWork && m_livePresentationWork->applied)
         finishLivePresentation(false);
-    return true;
+    return self != nullptr;
 }
 
 std::size_t GraphicsViewer::producerSlotOf(SourceSlot& slot)
@@ -3358,8 +3382,7 @@ void GraphicsViewer::handleAuthoritativeTeardown()
             return;
         }
     }
-    resetScenePayload();
-    if (!self)
+    if (!resetScenePayload())
     {
         return;
     }
@@ -6176,21 +6199,31 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
 {
     // Every root was validated at admission and every fence was revalidated at the claim.
     ++m_livePresentationEpoch;
-    const auto flushAnalysis = qScopeGuard([this]()
+    const QPointer<GraphicsViewer> self(this);
+    const auto flushAnalysis = qScopeGuard([self]()
     {
-        if (!m_livePresentationCommitting) flushLiveAnalysisAcrossHosts();
+        if (self && !self->m_livePresentationCommitting) self->flushLiveAnalysisAcrossHosts();
     });
     QElapsedTimer diagnosticTimer;
     if (m_diagnosticsEnabled) diagnosticTimer.start();
-    const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
-        if (diagnosticTimer.isValid()) m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
+    const auto diagnosticFinish = qScopeGuard([self, &diagnosticTimer] {
+        if (self && diagnosticTimer.isValid()) self->m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
     });
     beginDisplayUpdate();
-    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
+    const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
 
     const bool hadPayload = currentDisplayHasPayload();
     for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
-        for (const PageEntry& page : slot.pages) invalidateLiveSource(page.pageId);
+    {
+        for (const PageEntry& page : slot.pages)
+        {
+            invalidateLiveSource(page.pageId);
+            if (!self)
+            {
+                return false;
+            }
+        }
+    }
     // Replace the visible scene in one step; host bindings stay registered. A newer Open that
     // arrived meanwhile keeps its own serial.
     const std::uint64_t openSerial = m_sourceState.fileLoadSerial;
@@ -6212,10 +6245,17 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         item.request.adoptTopology.clear();
         item.request.documentContext.reset();
     }
-    resetScenePayload();
+    if (!resetScenePayload())
+    {
+        return false;
+    }
     m_sourceState.fileLoadSerial = openSerial;
     m_presentationScheduler->resetCommittedRevisions();
     reserveContributionBuffers();
+    if (!self)
+    {
+        return false;
+    }
     for (auto& root : item.request.document)
     {
         SourceSlot* slot = slotFor(root.source);
@@ -6223,13 +6263,24 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         // The item keeps its own handles: the scheduler attributes retained bytes per root from them.
         commitAuthoritativeSlotRoot(*slot, std::make_shared<const GraphicsFrame>(root.frame),
                                     item.admissionSequence);
+        if (!self)
+        {
+            return false;
+        }
     }
     if (!item.request.document.empty())
         if (const SourceSlot* anchor = slotFor(item.request.document.front().source); anchor != nullptr)
             committed = GraphicsSourceRevision{anchor->binding, anchor->revision};
     // The active selection is viewer state: reopen selects the first eligible resource in descriptor order.
     for (SourceSlot& slot : m_sourceState.sourceSlots)
-        if (activateFirstResource(slot)) break;
+    {
+        const bool activated = activateFirstResource(slot);
+        if (!self)
+        {
+            return false;
+        }
+        if (activated) break;
+    }
     if (m_activeView.hasActiveSource)
     {
         const SourceSlot& active = m_sourceState.sourceSlots[m_activeView.activeSlot];
@@ -6246,16 +6297,37 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
             if (!page.isEmpty()) m_imageBackend->setActiveSource(page);
         }
     }
+    if (!self)
+    {
+        return false;
+    }
     evaluateGridAfterTopology();
+    if (!self)
+    {
+        return false;
+    }
     m_activeView.imageSourcePixelText.clear();
     for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
-        for (const PageEntry& page : slot.pages) refreshLiveAnalysisForSource(page.pageId);
+    {
+        for (const PageEntry& page : slot.pages)
+        {
+            refreshLiveAnalysisForSource(page.pageId);
+            if (!self)
+            {
+                return false;
+            }
+        }
+    }
     noteViewInput(viewInputSourceId());
     reconcileDisplayState(false);
+    if (!self)
+    {
+        return false;
+    }
     (void)hadPayload;
     m_displayChromePending = true;
     dispatchSchedulerCancelled(adoptCancelled, GraphicsFrameOutcome::Cancelled, "source-reregistration");
-    return m_activeView.hasActiveSource;
+    return self != nullptr && m_activeView.hasActiveSource;
 }
 
 GraphicsFrameView GraphicsViewer::currentFrameView() const
@@ -7363,6 +7435,10 @@ void GraphicsViewer::clearData()
         {
             invalidatedSources.insert(binding.sourceId);
             invalidateLiveSource(binding.sourceId);
+            if (!self)
+            {
+                return;
+            }
         }
     }
     // #854 F3: clearing the authoritative scene retires mirrored tabs on their
@@ -7421,7 +7497,10 @@ void GraphicsViewer::clearData()
         m_detachedTabBindings.clear();
     }
     const QPointer<MultiSourceImageBackend> imageBackendGuard(m_imageBackend);
-    resetScenePayload();
+    if (!resetScenePayload() || !self || !imageBackendGuard)
+    {
+        return;
+    }
     m_imageBackend->clearData();
     // clearData() drains completions synchronously; one may destroy the image
     // backend or this viewer, so never dereference either afterwards.
@@ -7433,8 +7512,16 @@ void GraphicsViewer::clearData()
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
     refreshVisibleBackend();
+    if (!self)
+    {
+        return;
+    }
     if (m_livePresentationWork && m_livePresentationWork->applied)
         finishLivePresentation(false);
+    if (!self)
+    {
+        return;
+    }
     // Notifications follow the state change: the primary commit first, then every cancelled ticket.
     if (hadScene)
     {
@@ -7450,7 +7537,7 @@ void GraphicsViewer::clearData()
     }
 }
 
-void GraphicsViewer::resetScenePayload()
+bool GraphicsViewer::resetScenePayload()
 {
     const QPointer<GraphicsViewer> self(this);
     m_sourceState.fileOrigin.reset();
@@ -7459,7 +7546,7 @@ void GraphicsViewer::resetScenePayload()
     cancelDerivedBuild();
     if (!self)
     {
-        return;
+        return false;
     }
     // Withdrawals run backend completions synchronously; snapshot the slot
     // bindings first and re-resolve by binding after every withdrawal, so a
@@ -7475,7 +7562,7 @@ void GraphicsViewer::resetScenePayload()
     {
         if (!self)
         {
-            return;
+            return false;
         }
         SourceSlot* const slot = slotFor(binding);
         if (slot == nullptr)
@@ -7485,7 +7572,7 @@ void GraphicsViewer::resetScenePayload()
         withdrawSourcePages(*slot);
         if (!self)
         {
-            return;
+            return false;
         }
         if (SourceSlot* const current = slotFor(binding); current != nullptr)
         {
@@ -7495,7 +7582,7 @@ void GraphicsViewer::resetScenePayload()
     }
     if (!self)
     {
-        return;
+        return false;
     }
     const auto topologyReplaced = [&bindings, this]() {
         if (m_sourceState.sourceSlots.size() != bindings.size())
@@ -7513,19 +7600,33 @@ void GraphicsViewer::resetScenePayload()
     };
     if (topologyReplaced())
     {
-        return;
+        // Alive, but a reentrant replacement owns its own trailing reset steps.
+        return true;
     }
     m_sourceState.pageKeys.clear();
     ++m_viewGeneration;
     m_pendingTabCameraRestore.reset();
     clearActiveViewProjection();
+    if (!self)
+    {
+        return false;
+    }
     m_vtkBackend->clearData();
+    if (!self)
+    {
+        return false;
+    }
     // #854 F2b: no attached tabs remain; Grid eligibility falls back to Tabs
     // while the stored host layout preference is preserved.
     recomputeGridClaims();
     updateEffectiveSourceLayout();
     syncEffectiveLayoutToBackend();
+    if (!self)
+    {
+        return false;
+    }
     syncAttachedTabStrip();
+    return self != nullptr;
 }
 
 GraphicsViewState GraphicsViewer::viewState() const

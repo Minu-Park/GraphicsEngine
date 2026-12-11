@@ -74,7 +74,9 @@
 #include <QScrollArea>
 #include <QTableWidget>
 #include <QVTKOpenGLNativeWidget.h>
+#include <QOpenGLFunctions>
 #include <vtkGenericOpenGLRenderWindow.h>
+#include <vtkVersion.h>
 #include "engine/GraphicsPresentationConfig.h"
 #include "engine/presentation/PresentationScheduler.h"
 #ifdef GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES
@@ -247,6 +249,110 @@ NativeWindowGateResult nativeWindowGate()
                     .arg(QLatin1String(variable), expectedPlatform, platform)};
     }
     return {NativeWindowGate::Ready, platform};
+}
+
+/**
+ * @brief Verifies the actual `QVTKOpenGLNativeWidget` desktop GL context.
+ * @details Mirrors `verifyNativeGlContext` in VtkViewWidgetTests: an
+ *          already-current target stays current without make/done; after a
+ *          switch the previous context/surface is restored on every path.
+ *          A context below desktop OpenGL 3.2 fails here so native slots
+ *          report the platform limitation promptly instead of hanging in
+ *          render/grab waits on a non-qualifying driver (e.g. RDP GL 3.0).
+ */
+bool verifyNativeGlContext(QVTKOpenGLNativeWidget* nativeWidget, QString& error)
+{
+    const QString platform = QGuiApplication::platformName();
+    double widgetDevicePixelRatio = -1.0;
+    QString glVersion;
+    QString glVendor;
+    QString glRenderer;
+    const auto report = [&](const bool ok, const QString& message) {
+        error = message;
+        qInfo("Native GL diagnostics: Qt %s, VTK %s, QPA %s, widget DPR %f, "
+              "GL version \"%s\", vendor \"%s\", renderer \"%s\"",
+              qVersion(), vtkVersion::GetVTKVersion(), qPrintable(platform),
+              widgetDevicePixelRatio, qPrintable(glVersion),
+              qPrintable(glVendor), qPrintable(glRenderer));
+        return ok;
+    };
+    if (nativeWidget == nullptr)
+        return report(false, QStringLiteral("QVTKOpenGLNativeWidget is null"));
+    widgetDevicePixelRatio = nativeWidget->devicePixelRatioF();
+    QOpenGLContext* const context = nativeWidget->context();
+    if (context == nullptr)
+        return report(false, QStringLiteral("QVTKOpenGLNativeWidget has no OpenGL context"));
+    if (!context->isValid() || !nativeWidget->isValid())
+        return report(false, QStringLiteral("QVTKOpenGLNativeWidget OpenGL context is invalid"));
+
+    QOpenGLContext* const previous = QOpenGLContext::currentContext();
+    const bool alreadyCurrent = previous == context;
+    if (!alreadyCurrent)
+        nativeWidget->makeCurrent();
+    const bool current = QOpenGLContext::currentContext() == context;
+    QString failure;
+    if (!current)
+    {
+        failure = QStringLiteral("QVTKOpenGLNativeWidget context could not be made current");
+    }
+    else
+    {
+        QOpenGLFunctions* const functions = context->functions();
+        if (functions == nullptr)
+        {
+            failure = QStringLiteral("QVTKOpenGLNativeWidget context has no OpenGL functions");
+        }
+        else
+        {
+            const auto readString = [functions](const GLenum name) {
+                const unsigned char* const text = functions->glGetString(name);
+                return text != nullptr
+                    ? QString::fromLatin1(reinterpret_cast<const char*>(text)).trimmed()
+                    : QString();
+            };
+            glVersion = readString(GL_VERSION);
+            glVendor = readString(GL_VENDOR);
+            glRenderer = readString(GL_RENDERER);
+            static const QRegularExpression versionPattern(QStringLiteral("(\\d+)\\.(\\d+)"));
+            const QRegularExpressionMatch match = versionPattern.match(glVersion);
+            if (context->isOpenGLES())
+            {
+                failure = QStringLiteral("requires desktop OpenGL, got OpenGL ES \"%1\"").arg(glVersion);
+            }
+            else if (glVersion.isEmpty() || glVendor.isEmpty() || glRenderer.isEmpty())
+            {
+                failure = QStringLiteral("OpenGL context reported an empty version, vendor or renderer string");
+            }
+            else if (!match.hasMatch())
+            {
+                failure = QStringLiteral("could not parse OpenGL version \"%1\"").arg(glVersion);
+            }
+            else if (match.captured(1).toInt() < 3
+                     || (match.captured(1).toInt() == 3 && match.captured(2).toInt() < 2))
+            {
+                failure = QStringLiteral("Native OpenGL %1 is below the required desktop 3.2").arg(glVersion);
+            }
+        }
+    }
+
+    if (!alreadyCurrent)
+    {
+        if (current)
+            nativeWidget->doneCurrent();
+        if (previous != nullptr)
+        {
+            QSurface* const previousSurface = previous->surface();
+            if (previousSurface == nullptr || !previous->makeCurrent(previousSurface)
+                || QOpenGLContext::currentContext() != previous)
+            {
+                const QString restoreFailure =
+                    QStringLiteral("failed to restore the previous OpenGL context");
+                failure = failure.isEmpty() ? restoreFailure
+                                             : failure + QStringLiteral("; ") + restoreFailure;
+            }
+        }
+    }
+    return report(failure.isEmpty(), failure);
 }
 
 const GraphicsFrame& emptyFrame()
@@ -2956,6 +3062,7 @@ private slots:
     void f4AttachedAndDetachedCloseRecreationOrderingFence();
     void f4MultiTabOrdersMultiSourceWithdrawalAndEmptiedSafety();
     void f4CloseReentrancyDuringWithdrawal();
+    void f4ResetPayloadCallerLivenessAfterWithdrawalCallback();
     void f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack();
     void f4TabActionButtonsLogicalMetricsAtEffectiveDpr();
     void reparentPreservesCurrentFrame();
@@ -15547,6 +15654,95 @@ void GraphicsEngineFrameRoutingTests::f4CloseReentrancyDuringWithdrawal()
     }
 }
 
+void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawalCallback()
+{
+    // #844 P0 caller-liveness boundary: resetScenePayload() withdraws pages
+    // whose backend completions run synchronously, so a completion callback
+    // can delete the viewer in the middle of the reset. resetScenePayload()
+    // reports the death (false) and every caller must return immediately
+    // without touching members. Each sub-case deletes the heap viewer from
+    // the backend activeSourceChanged completion during the reset triggered
+    // by setSources() topology replacement, clearData(), and the file-load
+    // document commit; dropping a caller guard is a use-after-free under ASan.
+    const auto settle = []() {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+    };
+
+    // 1. Topology replacement: setSources() -> replaceTopology() ->
+    //    resetScenePayload() withdraws the seeded pages.
+    {
+        auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> engineGuard(engine);
+        f2aShownViewer(*engine);
+        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        bool acted = false;
+        connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
+                [&acted, engine]() {
+                    if (acted) return;
+                    acted = true;
+                    delete engine;
+                });
+        const bool accepted = engine->setSources({{0U, "cam.x", "Camera X"}});
+        QVERIFY(acted);
+        QVERIFY(!accepted);
+        QVERIFY(engineGuard == nullptr);
+        settle();
+    }
+
+    // 2. clearData(): the reset runs before the image backend clear, so the
+    //    caller must stop at the reset boundary instead of dereferencing the
+    //    (deleted) backend.
+    {
+        auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> engineGuard(engine);
+        f2aShownViewer(*engine);
+        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+        bool acted = false;
+        connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
+                [&acted, engine]() {
+                    if (acted) return;
+                    acted = true;
+                    delete engine;
+                });
+        engine->clearData();
+        QVERIFY(acted);
+        QVERIFY(engineGuard == nullptr);
+        settle();
+    }
+
+    // 3. File-load document commit: commitDocument() resets the seeded scene
+    //    before installing the loaded document; the deletion lands inside
+    //    that reset, before any trailing commit step runs.
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QImage image(4, 4, QImage::Format_RGB888);
+        image.fill(Qt::red);
+        const QString path = directory.filePath("frame.png");
+        QVERIFY(image.save(path));
+        auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+        const QPointer<GraphicsViewer> engineGuard(engine);
+        f2aShownViewer(*engine);
+        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(engine->setFrame(singleImageFrame("seed", image)).admitted());
+        bool acted = false;
+        connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
+                [&acted, engine]() {
+                    if (acted) return;
+                    acted = true;
+                    delete engine;
+                });
+        engine->loadFile(path);
+        QTRY_VERIFY_WITH_TIMEOUT(engineGuard.isNull(), 10000);
+        QVERIFY(acted);
+        settle();
+    }
+}
+
 void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack()
 {
     // Native-only (#844 acceptance): a Range tab detached in Surface3D mode
@@ -15587,7 +15783,9 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY2(QTest::qWaitForWindowExposed(&engine, 5000),
+             qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the native window was not exposed (%1)")
+                            .arg(gate.message)));
     QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
     const QString tabA = tabIdOf(engine, "range.a");
     QVERIFY(!tabA.isEmpty());
@@ -15600,6 +15798,18 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
         });
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QTRY_VERIFY_WITH_TIMEOUT(!engine.derivedBuildInFlightForTest(), 5000);
+    {
+        // The VTK widget only creates its GL context once Surface3D makes it
+        // visible; verify it qualifies (desktop GL 3.2+) before any grab or
+        // render wait below can hang on a non-qualifying driver.
+        auto* nativeWidget = engine.findChild<QVTKOpenGLNativeWidget*>();
+        QVERIFY2(nativeWidget != nullptr,
+                 "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the viewer has no QVTKOpenGLNativeWidget");
+        QTRY_VERIFY_WITH_TIMEOUT(nativeWidget->context() != nullptr, 5000);
+        QTest::qWait(50);
+        QString contextError;
+        QVERIFY2(verifyNativeGlContext(nativeWidget, contextError), qPrintable(contextError));
+    }
     QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, 5000);
     {
         // Baseline: the originating viewer really draws the surface before
@@ -15619,7 +15829,18 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
     QVERIFY(engine.detachDataTabForUserAction(tabA));
     QVERIFY(detachedView != nullptr);
     f2aShownViewer(*detachedView);
-    QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+    QVERIFY2(QTest::qWaitForWindowExposed(detachedView.get(), 5000),
+             qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached native window was not exposed (%1)")
+                            .arg(gate.message)));
+    {
+        auto* nativeWidget = detachedView->findChild<QVTKOpenGLNativeWidget*>();
+        QVERIFY2(nativeWidget != nullptr,
+                 "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached viewer has no QVTKOpenGLNativeWidget");
+        QTRY_VERIFY_WITH_TIMEOUT(nativeWidget->context() != nullptr, 5000);
+        QTest::qWait(50);
+        QString contextError;
+        QVERIFY2(verifyNativeGlContext(nativeWidget, contextError), qPrintable(contextError));
+    }
     QCOMPARE(detachedView->displayMode(), GraphicsDisplayMode::Surface3D);
     QCOMPARE(detachedView->attachedTabCount(), 1);
     QTRY_VERIFY_WITH_TIMEOUT(!detachedView->derivedBuildInFlightForTest(), 5000);
