@@ -594,7 +594,7 @@ Per-source observations use producer identities, not resource or page ids. A rev
 | `setFrame` | `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `setFrameUsesConfiguredPolicy`, `hiddenViewerCommitsLatestDataAndRendersItOnReveal` |
 | `setFrame` with a source binding | `presentsMixedSourceFrames`, `clearBarrierCancelsClaimedOldWorkOnly`, `terminalHandlerCanDestroyViewer`, `GraphicsEnginePresentationSchedulerTests::warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent` |
 | Named single-image sources | `buildsThreeIndependentPreviewSources` |
-| Ordered and LatestOnly admission | `guiOrderedSubmissionKeepsFifoOrder`, `coalescesLatestFramesPerSource` |
+| Ordered and LatestOnly admission | `guiOrderedSubmissionKeepsFifoOrder`, `latestCoalescesPerSourceKeepsOrder` |
 | `loadFile` and Open | `fileLoadUsesIngressAccounting`, `failedFileOpenPreservesCommittedScene`, `overlappingOpenAndClearFenceOldDecode`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
 | `projectRange` | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange` |
 | `setSources` and `sources` | `validatesExplicitSourceRegistry`, `sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity` |

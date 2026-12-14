@@ -3010,7 +3010,6 @@ private slots:
     void presentsMixedSourceFrames();
     void logsOperationalPresentationDrops();
     void validatesExplicitSourceRegistry();
-    void coalescesLatestFramesPerSource();
     void waitsForFullInputFpsWindowAndRestartsAfterPause();
     void reportsInputFpsForNamedRangeResource();
     void analyzesRangeFrameFromSurfaceDisplay();
@@ -5297,30 +5296,36 @@ void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    QVERIFY(engine.setSources({{0U, "dma.0", "DMA 0"}, {1U, "dma.1", "DMA 1"}}));
     std::vector<std::pair<std::string, std::uint64_t>> applied;
     const auto submit = [&engine, &applied](const char* sourceId, const std::uint64_t index)
     {
-        return submitFrame(engine,
-            presentationFor(index, [&applied, sourceId, index]()
-            {
-                applied.emplace_back(sourceId, index);
-            }, sourceId),
-            Lane::Configured);
+        QImage image(2, 2, QImage::Format_RGB888);
+        image.fill(index % 2U == 0U ? Qt::red : Qt::blue);
+        FrameInput presentation;
+        presentation.payload = singleImageFrame("image", image, "Image", {}, index);
+        presentation.sourceId = sourceId;
+        presentation.onApplied = [&applied, sourceId, index]()
+        {
+            applied.emplace_back(sourceId, index);
+        };
+        return submitFrame(engine, std::move(presentation), Lane::Configured);
     };
 
-    QVERIFY(submit("a", 1U));
-    QVERIFY(submit("b", 2U));
-    QVERIFY(submit("a", 3U));
+    QVERIFY(submit("dma.0", 1U));
+    QVERIFY(submit("dma.1", 2U));
+    QVERIFY(submit("dma.0", 3U));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
 
     QTRY_COMPARE_WITH_TIMEOUT(applied.size(), std::size_t(2U), 2000);
-    QCOMPARE(applied[0].first, std::string("a"));
+    QCOMPARE(applied[0].first, std::string("dma.0"));
     QCOMPARE(applied[0].second, std::uint64_t(3U));
-    QCOMPARE(applied[1].first, std::string("b"));
+    QCOMPARE(applied[1].first, std::string("dma.1"));
     QCOMPARE(applied[1].second, std::uint64_t(2U));
-    const auto sourceA = rootOfSource(engine, QStringLiteral("a"));
-    const auto sourceB = rootOfSource(engine, QStringLiteral("b"));
+    QCOMPARE(engine.sceneSnapshot().sources.size(), std::size_t(2));
+    QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
+    const auto sourceA = rootOfSource(engine, QStringLiteral("dma.0"));
+    const auto sourceB = rootOfSource(engine, QStringLiteral("dma.1"));
     QVERIFY(sourceA != nullptr && sourceB != nullptr);
     QCOMPARE(sourceA->metadata().frameIndex, std::uint64_t(3U));
     QCOMPARE(sourceB->metadata().frameIndex, std::uint64_t(2U));
@@ -7194,32 +7199,6 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
     const auto restoredB = engine.sourceBinding("b");
     QVERIFY(restoredB.has_value());
     QVERIFY(restoredB->slot != survivingA->slot);
-}
-
-// Run 2 preserves LatestOnly semantics and bounds.
-void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
-{
-    GraphicsViewer engine(GraphicsFrameContext::local());
-    engine.resize(640, 480);
-    engine.show();
-    QVERIFY(engine.setSources({{0U, "dma.0", "DMA 0"}, {1U, "dma.1", "DMA 1"}}));
-    const auto submit = [&engine](const char* sourceId, const std::uint64_t sequence)
-    {
-        QImage image(2, 2, QImage::Format_RGB888);
-        image.fill(sequence % 2U == 0U ? Qt::red : Qt::blue);
-        FrameInput presentation;
-        presentation.payload = singleImageFrame("image", image, "Image", {}, sequence);
-        presentation.sourceId = sourceId;
-        return submitFrame(engine, std::move(presentation), Lane::Configured);
-    };
-
-    QVERIFY(submit("dma.0", 1U));
-    QVERIFY(submit("dma.1", 2U));
-    QVERIFY(submit("dma.0", 3U));
-    QTRY_COMPARE(engine.sceneSnapshot().sources.size(), std::size_t(2));
-    QCOMPARE(rootOfSource(engine, QStringLiteral("dma.0"))->metadata().frameIndex, 3U);
-    QCOMPARE(rootOfSource(engine, QStringLiteral("dma.1"))->metadata().frameIndex, 2U);
-    QCOMPARE(engine.presentationStats().coalesced, 1U);
 }
 
 void GraphicsEngineFrameRoutingTests::analyzesRangeFrameFromSurfaceDisplay()
