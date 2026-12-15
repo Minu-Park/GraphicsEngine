@@ -322,6 +322,8 @@ public:
      *        first live detached view hosting a tab of that source, or null. GUI thread only.
      */
     [[nodiscard]] GraphicsViewer* hostViewerForSource(GraphicsSourceBinding binding) const noexcept;
+    /** @brief Returns all live tab/page IDs of `binding`, including attached and live detached tabs. GUI thread only. */
+    [[nodiscard]] QStringList pageIdsForSource(GraphicsSourceBinding binding) const;
     /**
      * @brief Returns the view state of one source without changing the active visible tab.
      * @details Returns nullopt for a stale binding; delegates to a detached host when the
@@ -388,6 +390,8 @@ public:
     [[nodiscard]] int liveAnalysisMaxHz() const noexcept { return m_liveAnalysisMaxHz; }
     /** @brief Copies source-qualified plot/Measure binding state; GUI thread only. IDs survive Live refresh, not removal. */
     [[nodiscard]] QJsonArray liveAnalysisBindings() const;
+    /** @brief Copies live-binding state whose owning tab belongs to `binding`, across attached and detached hosts. GUI thread only. */
+    [[nodiscard]] QJsonArray liveAnalysisBindingsForSource(GraphicsSourceBinding binding) const;
     /** @brief Changes an exact existing binding through the same command as GUI controls. Returns false for missing/unavailable bindings. */
     bool setLiveAnalysisBinding(const QUuid& bindingId, bool live);
     /** @brief Samples CPU payload metadata and bounded timing; empty when disabled. GUI thread only.
@@ -505,6 +509,8 @@ public:
     [[nodiscard]] static AnalysisResult calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot snapshot);
     /** @brief Copies immutable retained-result handles in publication order on the GUI thread. */
     [[nodiscard]] QVector<AnalysisResultPtr> analysisResults() const;
+    /** @brief Copies retained results whose source provenance names `binding`, in publication order. GUI thread only. */
+    [[nodiscard]] QVector<AnalysisResultPtr> analysisResultsForSource(GraphicsSourceBinding binding) const;
     /** @brief Finds an exact retained result without consulting panel visibility. */
     [[nodiscard]] AnalysisResultPtr analysisResult(const QUuid& id) const;
     /** @brief Uses the existing explicit Results action to release retained records and close their views. */
@@ -1344,8 +1350,14 @@ private:
      * @param request Updated Histogram request from the plot editor.
      */
     void recalculateHistogramFromPlot(const QUuid& resultId, AnalysisRequest request);
+    /** @brief Copies one live binding through the public JSON schema. */
+    [[nodiscard]] QJsonObject liveAnalysisBindingJson(const LiveAnalysisBinding& binding) const;
+    /** @brief Resolves the live source binding owning a page/tab ID across attached and detached hosts. */
+    [[nodiscard]] std::optional<GraphicsSourceBinding> liveSourceBindingForPage(const QString& sourceId) const noexcept;
+    /** @brief Stamps a live page/tab result's exact source binding when resolved. */
+    void stampLiveSourceBinding(AnalysisResult& result) const noexcept;
     /** @brief Publishes an immutable result and optionally queues existing presentation. */
-    AnalysisResultPtr queueAnalysisResult(AnalysisResult result, bool present = true);
+    AnalysisResultPtr queueAnalysisResult(AnalysisResult result, bool present = true, bool stampSourceBinding = true);
     void queueAnalysisPresentation(AnalysisResultPtr result);
     /** @brief Drains queued presentations for one tab so transfer/withdrawal can reroute them. */
     QVector<QUuid> drainPendingAnalysisPresentationsForSource(const QString& tabId);

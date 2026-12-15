@@ -5,6 +5,7 @@
  * @brief Defines immutable analysis-result state and source provenance.
  */
 
+#include "engine/GraphicsViewerTypes.h"
 #include "engine/analysis/AnalysisTypes.h"
 
 
@@ -75,6 +76,8 @@ struct AnalysisSourceIdentity
     QString producerFrameId;
     QDateTime capturedAtUtc;
     QString sourceFormat;
+    /** Owning live viewer source binding; empty for viewer-free or captured-snapshot calculations. */
+    std::optional<GraphicsSourceBinding> sourceBinding;
 };
 
 /**

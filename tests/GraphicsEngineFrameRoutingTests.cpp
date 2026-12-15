@@ -3085,6 +3085,7 @@ private slots:
     void sourceViewsClosedOnlyAfterLastUserClose();
     void closingActiveSinglePageSourceFallsBackToRemainingTab();
     void sourceScopedViewStateHostAndActivation();
+    void sourceScopedAnalysisQueriesIsolateLiveSources();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -18305,4 +18306,110 @@ void GraphicsEngineFrameRoutingTests::sourceScopedViewStateHostAndActivation()
     QVERIFY(!engine.viewStateForSource(*bindingB).has_value());
     QVERIFY(engine.hostViewerForSource(*bindingB) == nullptr);
     QVERIFY(engine.viewStateForSource(*bindingA).has_value());
+}
+
+void GraphicsEngineFrameRoutingTests::sourceScopedAnalysisQueriesIsolateLiveSources()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    GraphicsViewer detached(GraphicsFrameContext::local());
+    f2aShownViewer(detached);
+    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+
+    const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
+    const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
+    QVERIFY(bindingA.has_value() && bindingB.has_value());
+    QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A",
+        singleImageFrame("img.a", solidTestImage(8, 8, 33), "Image A")));
+    QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+        singleImageFrame("img.b", solidTestImage(8, 8, 44), "Image B")));
+    QVERIFY(engine.activateSource(*bindingA));
+    const QString pageA = pageOf(engine, "dyn.a");
+    const QString pageB = pageOf(engine, "dyn.b");
+    QVERIFY(!pageA.isEmpty() && !pageB.isEmpty());
+    QCOMPARE(engine.pageIdsForSource(*bindingA), QStringList{pageA});
+    QCOMPARE(engine.pageIdsForSource(*bindingB), QStringList{pageB});
+    QVERIFY(engine.pageIdsForSource(GraphicsSourceBinding{}).isEmpty());
+
+    auto taken = engine.takeDataTab(pageB);
+    QVERIFY(taken.has_value());
+    QVERIFY(detached.attachDataTab(std::move(*taken)));
+    QCOMPARE(detached.attachedTabCount(), 1);
+    QCOMPARE(engine.pageIdsForSource(*bindingA), QStringList{pageA});
+    QCOMPARE(engine.pageIdsForSource(*bindingB), QStringList{pageB});
+    QCOMPARE(detached.pageIdsForSource(*bindingB), QStringList{pageB});
+
+    const auto resultA = engine.requestAnalysis(f2cHistogramRequest(false, 8), false);
+    QVERIFY(resultA && resultA->isReady());
+    QCOMPARE(resultA->source.sourceId, pageA);
+    QVERIFY(resultA->source.sourceBinding.has_value());
+    QVERIFY(*resultA->source.sourceBinding == *bindingA);
+    QVERIFY(detached.activateSource(*bindingB));
+    const auto resultB = detached.requestAnalysis(f2cHistogramRequest(false, 8), false);
+    QVERIFY(resultB && resultB->isReady());
+    QCOMPARE(resultB->source.sourceId, pageB);
+    QVERIFY(resultB->source.sourceBinding.has_value());
+    QVERIFY(*resultB->source.sourceBinding == *bindingB);
+
+    QImage captured(8, 8, QImage::Format_Grayscale8);
+    captured.fill(7);
+    const auto snapshotResult = engine.requestAnalysis(f2cHistogramRequest(false, 8),
+        MeasurementSnapshot::fromImage(QStringLiteral("captured.source"), 3, captured), false);
+    QVERIFY(snapshotResult && snapshotResult->isReady());
+    QVERIFY(!snapshotResult->source.sourceBinding.has_value());
+
+    const QVector<AnalysisResultPtr> resultsA = engine.analysisResultsForSource(*bindingA);
+    QCOMPARE(resultsA.size(), 1);
+    QCOMPARE(resultsA.front().get(), resultA.get());
+    const QVector<AnalysisResultPtr> resultsB = engine.analysisResultsForSource(*bindingB);
+    QCOMPARE(resultsB.size(), 1);
+    QCOMPARE(resultsB.front().get(), resultB.get());
+    const QVector<AnalysisResultPtr> detachedResultsA = detached.analysisResultsForSource(*bindingA);
+    QCOMPARE(detachedResultsA.size(), 1);
+    QCOMPARE(detachedResultsA.front().get(), resultA.get());
+    QVERIFY(engine.analysisResultsForSource(GraphicsSourceBinding{}).isEmpty());
+    QVERIFY(engine.analysisResultsForSource(GraphicsSourceBinding{bindingA->slot, bindingA->incarnation + 1U}).isEmpty());
+
+    const auto bindingIndexFor = [](const GraphicsViewer& viewer, const QString& tabId) {
+        for (int index = 0; index < viewer.m_liveAnalysisBindings.size(); ++index)
+            if (viewer.m_liveAnalysisBindings[index].sourceId == tabId) return index;
+        return -1;
+    };
+    engine.showAnalysisFromRequest(f2cHistogramRequest(false, 8));
+    QTRY_VERIFY(bindingIndexFor(engine, pageA) >= 0);
+    detached.showAnalysisFromRequest(f2cHistogramRequest(false, 8));
+    QTRY_VERIFY(bindingIndexFor(detached, pageB) >= 0);
+    const QUuid liveIdA = engine.m_liveAnalysisBindings[bindingIndexFor(engine, pageA)].bindingId;
+    const QUuid liveIdB = detached.m_liveAnalysisBindings[bindingIndexFor(detached, pageB)].bindingId;
+    QVERIFY(engine.setLiveAnalysisBinding(liveIdA, true));
+    QVERIFY(engine.setLiveAnalysisBinding(liveIdB, true));
+
+    const QJsonArray liveA = engine.liveAnalysisBindingsForSource(*bindingA);
+    QCOMPARE(liveA.size(), 1);
+    QCOMPARE(liveA.first().toObject().value("sourceId").toString(), pageA);
+    QCOMPARE(liveA.first().toObject().value("bindingId").toString(), liveIdA.toString(QUuid::WithoutBraces));
+    QVERIFY(liveA == engine.liveAnalysisBindings());
+    const QJsonArray liveB = engine.liveAnalysisBindingsForSource(*bindingB);
+    QCOMPARE(liveB.size(), 1);
+    QCOMPARE(liveB.first().toObject().value("sourceId").toString(), pageB);
+    QCOMPARE(liveB.first().toObject().value("bindingId").toString(), liveIdB.toString(QUuid::WithoutBraces));
+    QVERIFY(liveB.first().toObject().value("live").toBool());
+    QVERIFY(liveB == detached.liveAnalysisBindings());
+    QVERIFY(detached.liveAnalysisBindingsForSource(*bindingB) == liveB);
+    QVERIFY(engine.liveAnalysisBindingsForSource(GraphicsSourceBinding{}).isEmpty());
+
+    QVERIFY(engine.removeSource(*bindingB));
+    QVERIFY(engine.pageIdsForSource(*bindingB).isEmpty());
+    QVERIFY(detached.pageIdsForSource(*bindingB).isEmpty());
+    QVERIFY(engine.analysisResultsForSource(*bindingB).isEmpty());
+    QVERIFY(engine.liveAnalysisBindingsForSource(*bindingB).isEmpty());
+    const QVector<AnalysisResultPtr> resultsAAfter = engine.analysisResultsForSource(*bindingA);
+    QCOMPARE(resultsAAfter.size(), 2);
+    QCOMPARE(resultsAAfter.front().get(), resultA.get());
+    for (const AnalysisResultPtr& entry : resultsAAfter)
+    {
+        QVERIFY(entry != nullptr && entry->source.sourceBinding.has_value());
+        QVERIFY(*entry->source.sourceBinding == *bindingA);
+    }
 }

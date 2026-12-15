@@ -1959,6 +1959,33 @@ qreal MultiSourceImageBackend::zoomPercent() const noexcept
     return backend != nullptr ? backend->zoomPercent() : 0.0;
 }
 
+std::optional<Graphics2DViewportState> MultiSourceImageBackend::viewportStateForSource(const QString& sourceId) const
+{
+    const SourceEntry* const entry = source(sourceId);
+    if (entry == nullptr)
+    {
+        return std::nullopt;
+    }
+    const ImageViewBackend* const backend = entry->liveBackend();
+    if (backend == nullptr || backend->widget() == nullptr)
+    {
+        return std::nullopt;
+    }
+    if (!hasValidPayload(*entry) && !backend->hasDisplayableImage())
+    {
+        return std::nullopt;
+    }
+    const Graphics2DViewportState viewport = backend->widget()->viewportState();
+    if (viewport.sourceWidth <= 0 || viewport.sourceHeight <= 0
+        || viewport.viewportWidth < 0 || viewport.viewportHeight < 0
+        || viewport.width < 0 || viewport.height < 0
+        || !std::isfinite(viewport.zoomPercent) || viewport.zoomPercent < 0.0)
+    {
+        return std::nullopt;
+    }
+    return viewport;
+}
+
 ImageViewWidget* MultiSourceImageBackend::widget()
 {
     materializeActivePage();

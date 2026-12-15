@@ -2703,6 +2703,45 @@ GraphicsViewer* GraphicsViewer::hostViewerForSource(const GraphicsSourceBinding 
     return detachedHostForBinding(binding);
 }
 
+QStringList GraphicsViewer::pageIdsForSource(const GraphicsSourceBinding binding) const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (const GraphicsViewer* const owner = authoritativeOwner(); owner != nullptr && owner != this)
+    {
+        return owner->pageIdsForSource(binding);
+    }
+    if (slotFor(binding) == nullptr)
+    {
+        return {};
+    }
+    QStringList ids;
+    QSet<QString> seen;
+    auto collectHost = [&](const GraphicsViewer* host) {
+        const SourceSlot* const hostSlot = host != nullptr ? host->slotFor(binding) : nullptr;
+        if (hostSlot == nullptr)
+        {
+            return;
+        }
+        for (const PageEntry& entry : hostSlot->pages)
+        {
+            if (!seen.contains(entry.pageId))
+            {
+                seen.insert(entry.pageId);
+                ids.append(entry.pageId);
+            }
+        }
+    };
+    collectHost(this);
+    for (const QPointer<GraphicsViewer>& host : m_detachedHosts)
+    {
+        if (host != nullptr && host.data() != this)
+        {
+            collectHost(host.data());
+        }
+    }
+    return ids;
+}
+
 bool GraphicsViewer::activateSource(const GraphicsSourceBinding binding)
 {
     if (thread() != QThread::currentThread())
@@ -2946,6 +2985,16 @@ std::optional<GraphicsViewState> GraphicsViewer::viewStateForSource(const Graphi
             : (!rangePage.isEmpty() ? rangePage
                 : (state.pages.empty() ? QString() : QString::fromStdString(state.pages.front().id)));
         state.active2DSourceId = activePage.toStdString();
+    }
+    if ((state.mode == GraphicsDisplayMode::Image2D || state.mode == GraphicsDisplayMode::Range2D)
+        && !state.active2DSourceId.empty())
+    {
+        if (const auto viewport = m_imageBackend->viewportStateForSource(
+                QString::fromStdString(state.active2DSourceId)))
+        {
+            state.viewport2D = *viewport;
+            state.zoomPercent = viewport->zoomPercent;
+        }
     }
     if ((state.mode == GraphicsDisplayMode::Surface3D || state.mode == GraphicsDisplayMode::PointCloud3D)
         && front.saved3DCamera.has_value())
@@ -11201,6 +11250,25 @@ void GraphicsViewer::handleLiveStatisticsModeRequested(const int row, const bool
     setLiveAnalysisBinding(it->bindingId, live);
 }
 
+QJsonObject GraphicsViewer::liveAnalysisBindingJson(const LiveAnalysisBinding& binding) const
+{
+    const auto mode = binding.statisticsRow >= 0 ? QStringLiteral("measure")
+        : binding.request.mode == AnalysisMode::Histogram ? QStringLiteral("histogram")
+        : binding.request.mode == AnalysisMode::ProjectionProfile ? QStringLiteral("projection") : QStringLiteral("line-profile");
+    QJsonArray fields;
+    if (binding.statisticsRow >= 0) fields.append(binding.fieldId);
+    else for (const auto& field : binding.fieldIds) fields.append(field);
+    const bool available = liveBindingAvailable(binding);
+    return QJsonObject{{"bindingId", binding.bindingId.toString(QUuid::WithoutBraces)},
+        {"kind", binding.statisticsRow >= 0 ? "measure-row" : "plot"}, {"mode", mode},
+        {"sourceId", binding.sourceId}, {"sourceKind", binding.sourceKind == AnalysisSourceKind::Image ? "image" : "range"},
+        {"rangeChannel", binding.rangeChannel ? QJsonValue(*binding.rangeChannel == RangeFrameChannel::Range ? "range"
+            : *binding.rangeChannel == RangeFrameChannel::Intensity ? "intensity" : "confidence") : QJsonValue(QJsonValue::Null)},
+        {"roiId", QString::number(binding.request.region.id)}, {"fieldIds", fields},
+        {"live", binding.live && available}, {"available", available},
+        {"displayedGeneration", QString::number(binding.displayedGeneration)}, {"refreshPending", binding.refreshPending}};
+}
+
 QJsonArray GraphicsViewer::liveAnalysisBindings() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
@@ -11208,21 +11276,52 @@ QJsonArray GraphicsViewer::liveAnalysisBindings() const
     for (const auto& binding : m_liveAnalysisBindings)
     {
         if (binding.statisticsRow < 0 && binding.plot.isNull()) continue;
-        const auto mode = binding.statisticsRow >= 0 ? QStringLiteral("measure")
-            : binding.request.mode == AnalysisMode::Histogram ? QStringLiteral("histogram")
-            : binding.request.mode == AnalysisMode::ProjectionProfile ? QStringLiteral("projection") : QStringLiteral("line-profile");
-        QJsonArray fields;
-        if (binding.statisticsRow >= 0) fields.append(binding.fieldId);
-        else for (const auto& field : binding.fieldIds) fields.append(field);
-        const bool available = liveBindingAvailable(binding);
-        copied.append(QJsonObject{{"bindingId", binding.bindingId.toString(QUuid::WithoutBraces)},
-            {"kind", binding.statisticsRow >= 0 ? "measure-row" : "plot"}, {"mode", mode},
-            {"sourceId", binding.sourceId}, {"sourceKind", binding.sourceKind == AnalysisSourceKind::Image ? "image" : "range"},
-            {"rangeChannel", binding.rangeChannel ? QJsonValue(*binding.rangeChannel == RangeFrameChannel::Range ? "range"
-                : *binding.rangeChannel == RangeFrameChannel::Intensity ? "intensity" : "confidence") : QJsonValue(QJsonValue::Null)},
-            {"roiId", QString::number(binding.request.region.id)}, {"fieldIds", fields},
-            {"live", binding.live && available}, {"available", available},
-            {"displayedGeneration", QString::number(binding.displayedGeneration)}, {"refreshPending", binding.refreshPending}});
+        copied.append(liveAnalysisBindingJson(binding));
+    }
+    return copied;
+}
+
+QJsonArray GraphicsViewer::liveAnalysisBindingsForSource(const GraphicsSourceBinding binding) const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (const GraphicsViewer* const owner = authoritativeOwner(); owner != nullptr && owner != this)
+    {
+        return owner->liveAnalysisBindingsForSource(binding);
+    }
+    if (slotFor(binding) == nullptr)
+    {
+        return {};
+    }
+    const QStringList pageIds = pageIdsForSource(binding);
+    if (pageIds.isEmpty())
+    {
+        return {};
+    }
+    QSet<QString> tabIds;
+    for (const QString& pageId : pageIds)
+    {
+        tabIds.insert(pageId);
+    }
+    QJsonArray copied;
+    auto collectHost = [&](const GraphicsViewer* host) {
+        if (host == nullptr)
+        {
+            return;
+        }
+        for (const LiveAnalysisBinding& liveBinding : host->m_liveAnalysisBindings)
+        {
+            if (liveBinding.statisticsRow < 0 && liveBinding.plot.isNull()) continue;
+            if (!tabIds.contains(AnalysisSourceResolver::canonicalSourceId(liveBinding.sourceId))) continue;
+            copied.append(host->liveAnalysisBindingJson(liveBinding));
+        }
+    };
+    collectHost(this);
+    for (const QPointer<GraphicsViewer>& host : m_detachedHosts)
+    {
+        if (host != nullptr && host.data() != this)
+        {
+            collectHost(host.data());
+        }
     }
     return copied;
 }
@@ -11230,16 +11329,23 @@ QJsonArray GraphicsViewer::liveAnalysisBindings() const
 bool GraphicsViewer::setLiveAnalysisBinding(const QUuid& bindingId, const bool live)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
-        [&bindingId](const LiveAnalysisBinding& binding) { return binding.bindingId == bindingId; });
-    if (it == m_liveAnalysisBindings.end() || !liveBindingAvailable(*it)) return false;
-    ++m_livePresentationRevision;
+    GraphicsViewer* owningHost = nullptr;
+    LiveAnalysisBinding* it = findLiveBinding(bindingId, &owningHost);
+    if (it == nullptr && isDetachedHost())
+    {
+        if (GraphicsViewer* const owner = authoritativeOwner(); owner != nullptr)
+        {
+            it = owner->findLiveBinding(bindingId, &owningHost);
+        }
+    }
+    if (it == nullptr || owningHost == nullptr || !owningHost->liveBindingAvailable(*it)) return false;
+    ++owningHost->m_livePresentationRevision;
     ++it->requestGeneration;
     it->live = live;
     if (it->plot) it->plot->setLiveControlState(live, true);
-    else if (it->statisticsRow >= 0) m_analysisPanelManager->setStatisticsLiveModeState(it->statisticsRow, live, true);
-    if (live) recalculateLiveBinding(*it);
-    return !live || (it->live && liveBindingAvailable(*it));
+    else if (it->statisticsRow >= 0) owningHost->m_analysisPanelManager->setStatisticsLiveModeState(it->statisticsRow, live, true);
+    if (live) owningHost->recalculateLiveBinding(*it);
+    return !live || (it->live && owningHost->liveBindingAvailable(*it));
 }
 
 void GraphicsViewer::handleHistogramBinSettingsRequested(
@@ -11632,6 +11738,29 @@ QVector<AnalysisResultPtr> GraphicsViewer::analysisResults() const
     return scoped;
 }
 
+QVector<AnalysisResultPtr> GraphicsViewer::analysisResultsForSource(const GraphicsSourceBinding binding) const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (const GraphicsViewer* const owner = authoritativeOwner(); owner != nullptr && owner != this)
+    {
+        return owner->analysisResultsForSource(binding);
+    }
+    if (slotFor(binding) == nullptr)
+    {
+        return {};
+    }
+    QVector<AnalysisResultPtr> matching;
+    for (const AnalysisResultPtr& result : analysisStore().results())
+    {
+        if (result != nullptr && result->source.sourceBinding.has_value()
+            && *result->source.sourceBinding == binding)
+        {
+            matching.push_back(result);
+        }
+    }
+    return matching;
+}
+
 AnalysisResultPtr GraphicsViewer::analysisResult(const QUuid& id) const
 {
     Q_ASSERT(QThread::currentThread() == thread());
@@ -11693,15 +11822,19 @@ AnalysisResultPtr GraphicsViewer::requestAnalysis(AnalysisRequest request, Measu
 {
     Q_ASSERT(QThread::currentThread() == thread());
     const auto unit = snapshot.rangeFrame ? std::optional<GraphicsLengthDisplayUnit>(GraphicsLengthDisplayUnit::Automatic) : std::nullopt;
-    return queueAnalysisResult(calculateCapturedAnalysis(std::move(request), std::move(snapshot), unit), present);
+    return queueAnalysisResult(calculateCapturedAnalysis(std::move(request), std::move(snapshot), unit), present, false);
 }
 
 AnalysisResult GraphicsViewer::calculateAnalysisRequest(AnalysisRequest request)
 {
+    const auto withLiveBinding = [this](AnalysisResult result) {
+        stampLiveSourceBinding(result);
+        return result;
+    };
     const QString unsupportedReason = AnalysisCalculator::unsupportedReason(request);
     if (!unsupportedReason.isEmpty())
     {
-        return (AnalysisResultFactory::error(
+        return withLiveBinding(AnalysisResultFactory::error(
             request,
             std::nullopt,
             AnalysisErrorCode::InvalidRequest,
@@ -11712,7 +11845,7 @@ AnalysisResult GraphicsViewer::calculateAnalysisRequest(AnalysisRequest request)
     std::optional<MeasurementSnapshot> snapshot = resolver.capture(request);
     if (!snapshot.has_value())
     {
-        return (resolver.missingSource(
+        return withLiveBinding(resolver.missingSource(
             request,
             QStringLiteral("No accepted GraphicsFrame source is available for this analysis.")));
     }
@@ -11723,7 +11856,7 @@ AnalysisResult GraphicsViewer::calculateAnalysisRequest(AnalysisRequest request)
     }
     else if (AnalysisSourceResolver::canonicalSourceId(request.region.sourceId) != snapshot->sourceId)
     {
-        return (AnalysisResultFactory::error(
+        return withLiveBinding(AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::UnsupportedSource,
@@ -11739,7 +11872,7 @@ AnalysisResult GraphicsViewer::calculateAnalysisRequest(AnalysisRequest request)
         }
     }
 
-    return calculateCapturedAnalysis(std::move(request), std::move(snapshot));
+    return withLiveBinding(calculateCapturedAnalysis(std::move(request), std::move(snapshot)));
 }
 
 AnalysisResult GraphicsViewer::calculateCapturedAnalysis(AnalysisRequest request, std::optional<MeasurementSnapshot> snapshot,
@@ -11822,10 +11955,11 @@ AnalysisResultPtr GraphicsViewer::recalculateAnalysis(const QUuid& resultId, Ana
 {
     Q_ASSERT(QThread::currentThread() == thread());
     const auto parent = analysisResult(resultId); if (!parent) return nullptr;
+    const bool explicitCapture = snapshot.has_value();
     const auto refuse = [&](AnalysisErrorCode code, const QString& diagnostic) {
         auto result = AnalysisResultFactory::error(request, snapshot, code, diagnostic);
         result.parentResultId = resultId;
-        return queueAnalysisResult(std::move(result), present);
+        return queueAnalysisResult(std::move(result), present, !explicitCapture);
     };
     if (request.mode != parent->request.mode || request.sourceKind.value_or(parent->source.kind) != parent->source.kind
         || request.rangeChannel.value_or(parent->source.rangeChannel.value_or(RangeFrameChannel::Range)) != parent->source.rangeChannel.value_or(RangeFrameChannel::Range))
@@ -11835,7 +11969,6 @@ AnalysisResultPtr GraphicsViewer::recalculateAnalysis(const QUuid& resultId, Ana
     if (!request.rangeChannel) request.rangeChannel = parent->source.rangeChannel;
     const auto unsupported = AnalysisCalculator::unsupportedReason(request);
     if (!unsupported.isEmpty()) return refuse(AnalysisErrorCode::InvalidRequest, unsupported);
-    const bool explicitCapture = snapshot.has_value();
     if (!snapshot) snapshot = analysisSourceResolver().capture(request);
     if (!snapshot) return refuse(AnalysisErrorCode::EmptySource, "The original analysis input is unavailable.");
     if (parent->source.sourceId != snapshot->sourceId || parent->source.generation != snapshot->generation
@@ -11852,7 +11985,7 @@ AnalysisResultPtr GraphicsViewer::recalculateAnalysis(const QUuid& resultId, Ana
         error.source = result.source; result = std::move(error);
     }
     result.parentResultId = resultId;
-    return queueAnalysisResult(std::move(result), present);
+    return queueAnalysisResult(std::move(result), present, !explicitCapture);
 }
 
 bool GraphicsViewer::presentAnalysisResult(const QUuid& resultId)
@@ -11889,13 +12022,91 @@ bool GraphicsViewer::removeAnalysisResult(const QUuid& resultId)
     return removeAnalysisResultFromAuthoritativeStore(resultId);
 }
 
-AnalysisResultPtr GraphicsViewer::queueAnalysisResult(AnalysisResult result, bool present)
+std::optional<GraphicsSourceBinding> GraphicsViewer::liveSourceBindingForPage(const QString& sourceId) const noexcept
+{
+    const QString key = AnalysisSourceResolver::canonicalSourceId(sourceId);
+    if (key == QStringLiteral("__default__"))
+    {
+        if (m_activeView.hasActiveSource && m_activeView.activeSlot < m_sourceState.sourceSlots.size())
+        {
+            const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
+            if (slot.active && slot.binding.valid())
+            {
+                return slot.binding;
+            }
+        }
+        return std::nullopt;
+    }
+    const auto page = m_sourceState.pageKeys.constFind(key);
+    if (page != m_sourceState.pageKeys.cend() && page->first < m_sourceState.sourceSlots.size())
+    {
+        const SourceSlot& slot = m_sourceState.sourceSlots[page->first];
+        if (slot.active && slot.binding.valid())
+        {
+            return slot.binding;
+        }
+    }
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        if (!slot.active)
+        {
+            continue;
+        }
+        for (const PageEntry& entry : slot.pages)
+        {
+            if (entry.pageId == key && slot.binding.valid())
+            {
+                return slot.binding;
+            }
+        }
+    }
+    if (!isDetachedHost())
+    {
+        const auto detached = m_detachedTabBindings.constFind(key);
+        if (detached != m_detachedTabBindings.cend() && detached->binding.valid())
+        {
+            return detached->binding;
+        }
+    }
+    else if (const GraphicsViewer* const owner = authoritativeOwner(); owner != nullptr && owner != this)
+    {
+        return owner->liveSourceBindingForPage(key);
+    }
+    return std::nullopt;
+}
+
+void GraphicsViewer::stampLiveSourceBinding(AnalysisResult& result) const noexcept
+{
+    if (result.source.sourceBinding.has_value())
+    {
+        return;
+    }
+    std::optional<GraphicsSourceBinding> binding;
+    if (!result.source.sourceId.trimmed().isEmpty())
+    {
+        binding = liveSourceBindingForPage(result.source.sourceId);
+    }
+    if (!binding.has_value() && !result.region.sourceId.trimmed().isEmpty())
+    {
+        binding = liveSourceBindingForPage(result.region.sourceId);
+    }
+    if (binding.has_value())
+    {
+        result.source.sourceBinding = *binding;
+    }
+}
+
+AnalysisResultPtr GraphicsViewer::queueAnalysisResult(AnalysisResult result, bool present, bool stampSourceBinding)
 {
     // Tab-originated records are tab-qualified by their region's tab identity;
     // explicit captured snapshots and legacy default-source records keep theirs.
     if (result.source.sourceId.isEmpty() && tabEntryFor(result.region.sourceId) != nullptr)
     {
         result.source.sourceId = result.region.sourceId;
+    }
+    if (stampSourceBinding)
+    {
+        stampLiveSourceBinding(result);
     }
     const auto published = analysisStore().append(std::move(result));
     const QString sourceId = AnalysisSourceResolver::canonicalSourceId(published->source.sourceId);
