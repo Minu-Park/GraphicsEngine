@@ -327,20 +327,6 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     return std::nullopt;
 }
 
-[[nodiscard]] float rangeLineAxisValue(const RangeFrame& frame,
-                                       const int x,
-                                       const int y,
-                                       const bool useXCoordinate,
-                                       const GraphicsLengthUnit outputUnit) noexcept
-{
-    const std::size_t index = static_cast<std::size_t>(y)
-        * static_cast<std::size_t>(frame.width)
-        + static_cast<std::size_t>(x);
-    return useXCoordinate
-        ? frame.physicalXAt(index, x, outputUnit)
-        : frame.physicalYAt(index, y, outputUnit);
-}
-
 /** @brief Reads calibrated X/Y coordinates at one RangeFrame pixel. */
 [[nodiscard]] std::optional<QPointF> rangeXYAt(const RangeFrame& frame,
                                                const QPoint& point,
@@ -364,58 +350,59 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     return QPointF(static_cast<double>(x), static_cast<double>(y));
 }
 
-/** @brief Projects a calibrated sample onto a Rectangle-local physical axis. */
-[[nodiscard]] std::optional<double> rangeLocalAxisValue(
+struct RangeProjectionAxes
+{
+    QPointF center;
+    QPointF x;
+    QPointF y;
+};
+
+/** @brief Resolves the calibrated center and local directions once per Rectangle. */
+[[nodiscard]] std::optional<RangeProjectionAxes> rangeProjectionAxes(
     const RangeFrame& frame,
     const AnalysisRegion& region,
-    const QPoint& point,
-    const bool useXCoordinate,
     const GraphicsLengthUnit outputUnit) noexcept
 {
+    if (!frame.hasPhysicalXY())
+    {
+        return std::nullopt;
+    }
+
     const QPointF center = rectangleCenterForSource(region, frame.width, frame.height);
     const QPoint centerPoint = clampRangeFramePoint(
         frame,
         QPoint(static_cast<int>(std::round(center.x())),
                static_cast<int>(std::round(center.y()))));
-    const std::optional<QPointF> centerPhysical = rangeXYAt(frame, centerPoint, outputUnit);
-    const std::optional<QPointF> samplePhysical = rangeXYAt(frame, point, outputUnit);
-    if (!centerPhysical.has_value() || !samplePhysical.has_value())
+    const auto centerPhysical = rangeXYAt(frame, centerPoint, outputUnit);
+    if (!centerPhysical)
     {
         return std::nullopt;
     }
+
+    const auto direction = [&](const QPointF& pixelAxis)
+    {
+        const QPoint axisPoint = clampRangeFramePoint(
+            frame,
+            QPoint(static_cast<int>(std::round(center.x() + pixelAxis.x())),
+                   static_cast<int>(std::round(center.y() + pixelAxis.y()))));
+        const auto axisPhysical = rangeXYAt(frame, axisPoint, outputUnit);
+        QPointF physicalAxis = axisPhysical ? *axisPhysical - *centerPhysical : pixelAxis;
+        const double axisLength = std::hypot(physicalAxis.x(), physicalAxis.y());
+        if (!std::isfinite(axisLength) || axisLength <= 1.0e-12)
+        {
+            return pixelAxis;
+        }
+        physicalAxis /= axisLength;
+        return physicalAxis;
+    };
 
     constexpr double kPi = 3.14159265358979323846;
     const double angle = normalizedRectangleAngle(region) * (kPi / 180.0);
     const double cosine = std::cos(angle);
     const double sine = std::sin(angle);
-    const QPointF pixelAxis = useXCoordinate
-        ? QPointF(cosine, sine)
-        : QPointF(-sine, cosine);
-    const QPoint axisPoint = clampRangeFramePoint(
-        frame,
-        QPoint(static_cast<int>(std::round(center.x() + pixelAxis.x())),
-               static_cast<int>(std::round(center.y() + pixelAxis.y()))));
-    const std::optional<QPointF> axisPhysical = rangeXYAt(frame, axisPoint, outputUnit);
-
-    QPointF physicalAxis = pixelAxis;
-    if (axisPhysical.has_value())
-    {
-        physicalAxis = *axisPhysical - *centerPhysical;
-    }
-    const double axisLength = std::hypot(physicalAxis.x(), physicalAxis.y());
-    if (!std::isfinite(axisLength) || axisLength <= 1.0e-12)
-    {
-        physicalAxis = pixelAxis;
-    }
-    else
-    {
-        physicalAxis /= axisLength;
-    }
-
-    const QPointF delta = *samplePhysical - *centerPhysical;
-    const double origin = useXCoordinate ? centerPhysical->x() : centerPhysical->y();
-    const double value = origin + delta.x() * physicalAxis.x() + delta.y() * physicalAxis.y();
-    return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
+    return RangeProjectionAxes{*centerPhysical,
+                               direction(QPointF(cosine, sine)),
+                               direction(QPointF(-sine, cosine))};
 }
 
 /** @brief Returns whether the QImage storage contract is monochrome, independent of pixel content. */
@@ -1919,7 +1906,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
         return data;
     }
 
-    const QPointF center = rectangleCenterForSource(request.region, frame.width, frame.height);
+    const auto axes = rangeProjectionAxes(frame, request.region, outputUnit);
     const double rectangleWidth = rectangleWidthForSource(request.region, frame.width);
     const double rectangleHeight = rectangleHeightForSource(request.region, frame.height);
     const int columnCount = std::max(1, static_cast<int>(std::ceil(rectangleWidth)));
@@ -1942,20 +1929,25 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     {
         ++xTotals[column];
         ++yTotals[row];
-        if (frame.hasPhysicalXY())
+        // Axis support includes pixels without a valid channel measurement.
+        const auto sample = axes ? rangeXYAt(frame, point, outputUnit) : std::nullopt;
+        if (sample)
         {
-            const std::optional<double> xCoordinate = rangeLocalAxisValue(
-                frame, request.region, point, true, outputUnit);
-            const std::optional<double> yCoordinate = rangeLocalAxisValue(
-                frame, request.region, point, false, outputUnit);
-            if (xCoordinate.has_value())
+            const QPointF delta = *sample - axes->center;
+            const auto project = [&delta](const double origin, const QPointF& axis)
             {
-                xCoordinateSums[column] += *xCoordinate;
+                return origin + delta.x() * axis.x() + delta.y() * axis.y();
+            };
+            const double xCoordinate = project(axes->center.x(), axes->x);
+            const double yCoordinate = project(axes->center.y(), axes->y);
+            if (std::isfinite(xCoordinate))
+            {
+                xCoordinateSums[column] += xCoordinate;
                 ++xCoordinateCounts[column];
             }
-            if (yCoordinate.has_value())
+            if (std::isfinite(yCoordinate))
             {
-                yCoordinateSums[row] += *yCoordinate;
+                yCoordinateSums[row] += yCoordinate;
                 ++yCoordinateCounts[row];
             }
         }
@@ -1977,7 +1969,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
         ++yCounts[row];
     });
 
-    bool usePhysicalAxes = frame.hasPhysicalXY();
+    bool usePhysicalAxes = axes.has_value();
     if (usePhysicalAxes)
     {
         for (int column = 0; column < columnCount; ++column)

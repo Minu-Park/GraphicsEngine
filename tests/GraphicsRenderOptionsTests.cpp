@@ -2090,6 +2090,52 @@ private slots:
         QCOMPARE(projectionY->x, QVector<double>({1.5, 4.5}));
     }
 
+    void rotatedRangeProjectionSeparatesAxisAndMeasurementSupport()
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        RangeFrame frame;
+        frame.width = frame.height = 3;
+        frame.lengthUnit = GraphicsLengthUnit::Micrometer;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        // A column advances (3, 4), a row (-8, 6). At 90 degrees local X follows
+        // rows (pitch 10) and local Y follows columns in reverse (pitch 5).
+        frame.xValues = makeSpan<float>({100, 103, 106, 92, 95, 98, 84, 87, 90});
+        frame.yValues = makeSpan<float>({50, 54, 58, 56, 60, 64, 62, 66, 70});
+        frame.zValues = makeSpan<float>({nan, 2, 3, 4, 5, 6, 7, 8, 9});
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::ProjectionProfile;
+        setRectangle(request.region, QRect(0, 0, 3, 3), 90.0);
+        const auto project = [&]
+        {
+            return AnalysisCalculator::fromRangeFrame(
+                frame, RangeFrameChannel::Range, request, GraphicsLengthDisplayUnit::Automatic);
+        };
+
+        const auto physical = project();
+        QCOMPARE(physical.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
+        QCOMPARE(physical.series.size(), 2);
+        QCOMPARE(physical.series.front().x, QVector<double>({5.0, 15.0, 25.0}));
+        QCOMPARE(physical.series.back().x, QVector<double>({2.5, 7.5, 12.5}));
+        QCOMPARE(physical.series.front().y, QVector<double>({2.5, 5.0, 8.0}));
+        QCOMPARE(physical.series.back().y, QVector<double>({6.0, 5.0, 5.5}));
+        QCOMPARE(physical.sourceSampleValid, std::uint64_t{8});
+        QCOMPARE(physical.sourceSampleTotal, std::uint64_t{9});
+
+        // A missing coordinate invalidates both axes, but not the valid Z at that pixel.
+        frame.xValues = makeSpan<float>({100, 103, 106, 92, 95, 98, 84, 87, nan});
+        const auto pixels = project();
+        QVERIFY(!pixels.xUnit.has_value());
+        QCOMPARE(pixels.series.size(), 2);
+        QCOMPARE(pixels.series.front().x, QVector<double>({0.5, 1.5, 2.5}));
+        QCOMPARE(pixels.series.back().x, pixels.series.front().x);
+        QCOMPARE(pixels.series.front().y, physical.series.front().y);
+        QCOMPARE(pixels.series.back().y, physical.series.back().y);
+
+        setRectangle(request.region, QRect(8, 8, 3, 3), 90.0);
+        QVERIFY(project().series.isEmpty());
+    }
+
     void pixelGridIgnoresStoredPitchAndKeepsPhysicalZ()
     {
         RangeFrame frame = makePhysicalRangeFrame();
