@@ -526,6 +526,18 @@ void PresentationByteLedger::releaseCurrent()
     updatePeaks();
 }
 
+void PresentationByteLedger::releaseCurrentSource(const std::string& sourceId)
+{
+    const auto found = m_current.find(sourceId);
+    if (found == m_current.end())
+    {
+        return;
+    }
+    releaseCurrentRefs(found->second);
+    m_current.erase(found);
+    updatePeaks();
+}
+
 void PresentationByteLedger::retainAnalysis(
     const GraphicsFrame& frame, const std::uint64_t admissionSequence)
 {

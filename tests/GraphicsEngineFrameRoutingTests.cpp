@@ -3079,6 +3079,12 @@ private slots:
     void f4AttachBackAppendsEndAndCloseRecreateOrdering();
     void f4TabDragOutDetachCancelAndBoundary();
     void f4PagePressActivatesOnlyItsOwnViewer();
+    void dynamicSourceAddNoReservedTabAndFirstCommitKeepsSelection();
+    void dynamicSourceRemoveCancelsOnlyItsSourceAndRetiresViews();
+    void setSourceTitleRenamesAttachedAndDetachedTabs();
+    void sourceViewsClosedOnlyAfterLastUserClose();
+    void closingActiveSinglePageSourceFallsBackToRemainingTab();
+    void sourceScopedViewStateHostAndActivation();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -17802,4 +17808,501 @@ void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
     QCOMPARE(engine.attachedTabCount(), 1);
     QVERIFY(!engine.detachDataTabForUserAction(soleId));
     QCOMPARE(engine.attachedTabCount(), 1);
+}
+
+void GraphicsEngineFrameRoutingTests::dynamicSourceAddNoReservedTabAndFirstCommitKeepsSelection()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+    const auto activeBefore = engine.activeSourceSnapshot();
+    QVERIFY(activeBefore.has_value());
+    const QString activeTabBefore = engine.m_activeView.activeTabId;
+    const int attachedBefore = engine.attachedTabCount();
+    const std::uint64_t inputBefore = engine.presentationStats().input;
+
+    const auto bindingA = engine.addSource({7U, "dyn.a", "Dynamic A"});
+    QVERIFY(bindingA.has_value());
+    QVERIFY(bindingA->valid());
+    QVERIFY(bindingA->slot >= 1U);
+    QCOMPARE(engine.attachedTabCount(), attachedBefore);
+    QCOMPARE(engine.m_activeView.activeSlot, activeBefore->revision.source.slot);
+    QCOMPARE(engine.m_activeView.activeTabId, activeTabBefore);
+    QVERIFY(engine.activeSourceSnapshot()->revision.source == activeBefore->revision.source);
+    QCOMPARE(engine.presentationStats().input, inputBefore);
+    QCOMPARE(engine.sources().size(), std::size_t(1));
+    QCOMPARE(engine.sources().front().id, std::string("dyn.a"));
+    QCOMPARE(engine.sources().front().displayName, std::string("Dynamic A"));
+    QVERIFY(!engine.addSource({8U, "dyn.a", "Duplicate ID"}).has_value());
+    QVERIFY(!engine.addSource({7U, "dyn.b", "Duplicate Index"}).has_value());
+
+    QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A",
+        singleImageFrame("img.a", solidTestImage(8, 8, 33), "Image A")));
+    QCOMPARE(engine.attachedTabCount(), attachedBefore + 1);
+    QCOMPARE(engine.m_activeView.activeSlot, activeBefore->revision.source.slot);
+    QCOMPARE(engine.m_activeView.activeTabId, activeTabBefore);
+    QCOMPARE(engine.activeSourceSnapshot()->descriptor.id, std::string());
+    const QString pageA = pageOf(engine, "dyn.a");
+    QVERIFY(!pageA.isEmpty());
+    QVERIFY(engine.tabEntryFor(pageA) != nullptr);
+    QCOMPARE(engine.tabEntryFor(pageA)->title, QStringLiteral("Dynamic A"));
+
+    // A refused first frame followed by removeSource leaves no reserved tab and
+    // no retained ledger accounting.
+    GraphicsViewer clean(GraphicsFrameContext::local());
+    const auto binding = clean.addSource({0U, "dyn.only", "Dynamic Only"});
+    QVERIFY(binding.has_value());
+    QCOMPARE(clean.attachedTabCount(), 0);
+    QVERIFY(pageOf(clean, "dyn.only").isEmpty());
+    GraphicsSubmitOptions options;
+    options.source = *binding;
+    const GraphicsSubmitResult refused = clean.setFrame(GraphicsFrame(), options);
+    QVERIFY(!refused.admitted());
+    QCOMPARE(refused.status, GraphicsSubmitStatus::InvalidPayload);
+    QVERIFY(clean.removeSource(*binding));
+    QCOMPARE(clean.attachedTabCount(), 0);
+    QCOMPARE(clean.presentationStats().retainedBytes, std::uint64_t(0));
+    QCOMPARE(clean.presentationStats().pendingBytes, std::uint64_t(0));
+    QCOMPARE(clean.presentationStats().physicalBytes, std::uint64_t(0));
+    QVERIFY(!clean.sourceBinding("dyn.only"));
+}
+
+void GraphicsEngineFrameRoutingTests::dynamicSourceRemoveCancelsOnlyItsSourceAndRetiresViews()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    const auto bindingA = engine.addSource({5U, "dyn.a", "Dynamic A"});
+    const auto bindingB = engine.addSource({6U, "dyn.b", "Dynamic B"});
+    QVERIFY(bindingA.has_value() && bindingB.has_value());
+    QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A", f3RangeImageFrame(10.0F, 10)));
+    QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+        singleImageFrame("img.b", solidTestImage(8, 8, 77), "Image B")));
+    QCOMPARE(engine.activeSourceSnapshot()->descriptor.id, std::string("dyn.a"));
+    const QString pageAImage = pageOf(engine, "dyn.a", "image.b");
+    const QString pageARange = pageOf(engine, "dyn.a", "range.a");
+    const QString pageB = pageOf(engine, "dyn.b");
+    QVERIFY(!pageAImage.isEmpty() && !pageARange.isEmpty() && !pageB.isEmpty());
+    const auto rootB = engine.sourceSnapshot(*bindingB)->root;
+    QVERIFY(rootB != nullptr);
+
+    GraphicsViewer detached(GraphicsFrameContext::local());
+    f2aShownViewer(detached);
+    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    auto taken = engine.takeDataTab(pageARange);
+    QVERIFY(taken.has_value());
+    QVERIFY(detached.attachDataTab(std::move(*taken)));
+    QCOMPARE(detached.attachedTabCount(), 1);
+    QCOMPARE(engine.attachedTabCount(), 2);
+    QVERIFY(engine.activateSource(*bindingA));
+    QCOMPARE(engine.m_activeView.activeTabId, pageAImage);
+
+    QSignalSpy emptied(&detached, &GraphicsViewer::detachedViewEmptied);
+    QVector<GraphicsPrimaryCommit> primaryCommits;
+    QObject::connect(&engine, &GraphicsViewer::primaryFrameCommitted, &engine,
+        [&primaryCommits](GraphicsPrimaryCommit commit) { primaryCommits.push_back(std::move(commit)); });
+    const std::uint64_t retainedBefore = engine.presentationStats().retainedBytes;
+    QVERIFY(retainedBefore > 0U);
+
+    engine.m_presentationScheduler->pause();
+    int terminalsA = 0;
+    int terminalsB = 0;
+    GraphicsFrameOutcome outcomeA = GraphicsFrameOutcome::Applied;
+    GraphicsFrameOutcome outcomeB = GraphicsFrameOutcome::Applied;
+    FrameInput pendingA = sourceFrame("dyn.a");
+    pendingA.payload = singleImageFrame("img.a.pending", solidTestImage(4, 4, 12), "Pending A");
+    pendingA.onTerminal = [&](GraphicsFrameOutcome outcome) { outcomeA = outcome; ++terminalsA; };
+    FrameInput pendingB = sourceFrame("dyn.b");
+    pendingB.payload = singleImageFrame("img.b.pending", solidTestImage(4, 4, 13), "Pending B");
+    pendingB.onTerminal = [&](GraphicsFrameOutcome outcome) { outcomeB = outcome; ++terminalsB; };
+    QVERIFY(submitFrame(engine, std::move(pendingA), Lane::Configured));
+    QVERIFY(submitFrame(engine, std::move(pendingB), Lane::Configured));
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(2U));
+    QVERIFY(engine.presentationStats().pendingBytes > 0U);
+
+    QVERIFY(engine.removeSource(*bindingA));
+    QCOMPARE(terminalsA, 1);
+    QCOMPARE(outcomeA, GraphicsFrameOutcome::Cancelled);
+    QCOMPARE(terminalsB, 0);
+    QCOMPARE(emptied.size(), 1);
+    QCOMPARE(detached.attachedTabCount(), 0);
+    QCOMPARE(engine.attachedTabCount(), 1);
+    QVERIFY(pageOf(engine, "dyn.a", "image.b").isEmpty());
+    QVERIFY(!engine.sourceBinding("dyn.a"));
+    QVERIFY(!engine.sourceSnapshot(*bindingA));
+    QVERIFY(!engine.removeSource(*bindingA));
+    QVERIFY(engine.sourceSnapshot(*bindingB)->root.get() == rootB.get());
+    QVERIFY(engine.sourceBinding("dyn.b") == bindingB);
+    QVERIFY(engine.m_activeView.hasActiveSource);
+    QCOMPARE(engine.m_activeView.activeSlot, bindingB->slot);
+    QCOMPARE(engine.m_activeView.activeTabId, pageB);
+    QVERIFY(!primaryCommits.isEmpty());
+    QCOMPARE(primaryCommits.back().change, GraphicsPrimaryChange::Selection);
+    QVERIFY(primaryCommits.back().snapshot.has_value());
+    QCOMPARE(primaryCommits.back().snapshot->descriptor.id, std::string("dyn.b"));
+    const GraphicsPresentationStats statsAfterRemove = engine.presentationStats();
+    QVERIFY(statsAfterRemove.retainedBytes < retainedBefore);
+    QVERIFY(statsAfterRemove.retainedBytes > 0U);
+    QVERIFY(statsAfterRemove.pendingBytes > 0U);
+
+    GraphicsSubmitOptions staleOptions;
+    staleOptions.source = *bindingA;
+    const GraphicsSubmitResult stale = engine.setFrame(
+        singleImageFrame("img.a.stale", solidTestImage(4, 4, 14), "Stale"), staleOptions);
+    QVERIFY(!stale.admitted());
+    QCOMPARE(stale.status, GraphicsSubmitStatus::StaleBinding);
+
+    engine.m_presentationScheduler->resume();
+    QTRY_COMPARE(terminalsB, 1);
+    QCOMPARE(outcomeB, GraphicsFrameOutcome::Applied);
+    QVERIFY(engine.sourceSnapshot(*bindingB)->root.get() != rootB.get());
+    const auto readded = engine.addSource({5U, "dyn.a", "Dynamic A Again"});
+    QVERIFY(readded.has_value());
+    QCOMPARE(readded->slot, bindingA->slot);
+    QVERIFY(readded->incarnation != bindingA->incarnation);
+    QVERIFY(engine.sourceBinding("dyn.a") == readded);
+}
+
+void GraphicsEngineFrameRoutingTests::setSourceTitleRenamesAttachedAndDetachedTabs()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
+    const GraphicsSourceBinding slot0Binding = engine.m_sourceState.sourceSlots.front().binding;
+    const QString page0Image = pageOf(engine, QString(), "image.b");
+    const QString page0Range = pageOf(engine, QString(), "range.a");
+    QVERIFY(!page0Image.isEmpty() && !page0Range.isEmpty());
+    QCOMPARE(engine.tabEntryFor(page0Image)->title, QStringLiteral("Image"));
+    QCOMPARE(engine.tabEntryFor(page0Range)->title, QStringLiteral("Range"));
+    const auto root0 = engine.activeSourceSnapshot()->root;
+    // While slot 0 is the sole source, multi-resource tabs keep their bare
+    // resource names even when a slot-0 title override is stored.
+    QVERIFY(engine.setSourceTitle(slot0Binding, QStringLiteral("  Camera  ")));
+    QCOMPARE(engine.tabEntryFor(page0Image)->title, QStringLiteral("Image"));
+    QCOMPARE(engine.tabEntryFor(page0Range)->title, QStringLiteral("Range"));
+    QCOMPARE(engine.sourceSnapshot(slot0Binding)->descriptor.displayName, std::string("Camera"));
+    QVERIFY(engine.activeSourceSnapshot()->root.get() == root0.get());
+
+    const auto bindingA = engine.addSource({1U, "dyn.a", "Dynamic A"});
+    QVERIFY(bindingA.has_value());
+    QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A", f3RangeImageFrame(20.0F, 20)));
+    // Once a registered source coexists, slot 0's title override prefixes its
+    // multi-resource tabs, and clearing the override restores bare names.
+    QVERIFY(engine.setSourceTitle(slot0Binding, QStringLiteral("  Camera  ")));
+    QCOMPARE(engine.tabEntryFor(page0Image)->title, QStringLiteral("Camera: Image"));
+    QCOMPARE(engine.tabEntryFor(page0Range)->title, QStringLiteral("Camera: Range"));
+    QVERIFY(engine.setSourceTitle(slot0Binding, QStringLiteral("   ")));
+    QCOMPARE(engine.tabEntryFor(page0Image)->title, QStringLiteral("Image"));
+    QCOMPARE(engine.tabEntryFor(page0Range)->title, QStringLiteral("Range"));
+    QVERIFY(engine.sourceSnapshot(slot0Binding)->descriptor.displayName.empty());
+    const QString pageAImage = pageOf(engine, "dyn.a", "image.b");
+    const QString pageARange = pageOf(engine, "dyn.a", "range.a");
+    QVERIFY(!pageAImage.isEmpty() && !pageARange.isEmpty());
+    QCOMPARE(engine.tabEntryFor(pageAImage)->title, QStringLiteral("Dynamic A: Image"));
+    QCOMPARE(engine.tabEntryFor(pageARange)->title, QStringLiteral("Dynamic A: Range"));
+
+    GraphicsViewer detached(GraphicsFrameContext::local());
+    f2aShownViewer(detached);
+    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    auto taken = engine.takeDataTab(pageARange);
+    QVERIFY(taken.has_value());
+    QVERIFY(detached.attachDataTab(std::move(*taken)));
+    QSignalSpy titleSpy(&detached, &GraphicsViewer::detachedTabTitleChanged);
+    const std::uint64_t inputBefore = engine.presentationStats().input;
+    const auto rootBefore = engine.sourceSnapshot(*bindingA)->root;
+    QVERIFY(engine.setSourceTitle(*bindingA, QStringLiteral("  Renamed  ")));
+    QCOMPARE(engine.tabEntryFor(pageAImage)->title, QStringLiteral("Renamed: Image"));
+    QVERIFY(engine.sourceBinding("dyn.a") == bindingA);
+    QVERIFY(engine.sourceSnapshot(*bindingA)->root.get() == rootBefore.get());
+    QCOMPARE(engine.presentationStats().input, inputBefore);
+    QCOMPARE(engine.sources().front().displayName, std::string("Renamed"));
+    QCOMPARE(detached.tabEntryFor(pageARange)->title, QStringLiteral("Renamed: Range"));
+    QCOMPARE(titleSpy.size(), 1);
+    QCOMPARE(titleSpy.takeFirst().front().toString(), QStringLiteral("Renamed: Range"));
+
+    QVERIFY(engine.setSourceTitle(*bindingA, QStringLiteral("  ")));
+    QCOMPARE(engine.tabEntryFor(pageAImage)->title, QStringLiteral("dyn.a: Image"));
+    QCOMPARE(detached.tabEntryFor(pageARange)->title, QStringLiteral("dyn.a: Range"));
+    QCOMPARE(titleSpy.size(), 1);
+    QVERIFY(engine.setSourceTitle(*bindingA, QStringLiteral("Renamed")));
+    titleSpy.clear();
+
+    const GraphicsFrame renamedResources = buildFrame([](GraphicsFrameBuilder& builder) {
+        QImage image(4, 4, QImage::Format_Grayscale8);
+        image.fill(20);
+        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "New Image", "");
+        builder.addRange("range.a", f2aRange(builder, 20.0F, true), "New Range", "");
+    });
+    QVERIFY(setFrameForSource(engine, "dyn.a", "Renamed", renamedResources));
+    QCOMPARE(engine.tabEntryFor(pageAImage)->title, QStringLiteral("Renamed: New Image"));
+    QCOMPARE(detached.tabEntryFor(pageARange)->title, QStringLiteral("Renamed: New Range"));
+    bool sawNewRange = false;
+    for (const QList<QVariant>& arguments : titleSpy)
+    {
+        if (arguments.front().toString() == QStringLiteral("Renamed: New Range"))
+        {
+            sawNewRange = true;
+        }
+    }
+    QVERIFY(sawNewRange);
+}
+
+void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
+{
+    // Partial close of a multi-resource source keeps siblings alive and does not emit.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+        const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
+        QVERIFY(bindingA.has_value());
+        QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A", f3RangeImageFrame(10.0F, 10)));
+        const QString pageAImage = pageOf(engine, "dyn.a", "image.b");
+        const QString pageARange = pageOf(engine, "dyn.a", "range.a");
+        QVERIFY(!pageAImage.isEmpty() && !pageARange.isEmpty());
+        QVector<GraphicsSourceBinding> closed;
+        QObject::connect(&engine, &GraphicsViewer::sourceViewsClosed, &engine,
+            [&closed](GraphicsSourceBinding binding) { closed.push_back(binding); });
+        QVERIFY(engine.closeAttachedTabForUserAction(pageARange));
+        QCOMPARE(closed.size(), 0);
+        QVERIFY(engine.tabEntryFor(pageAImage) != nullptr);
+        const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
+        QVERIFY(bindingB.has_value());
+        QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+            singleImageFrame("img.b", solidTestImage(4, 4, 31), "B")));
+        QVERIFY(engine.closeAttachedTabForUserAction(pageAImage));
+        QCOMPARE(closed.size(), 1);
+        QVERIFY(closed.front() == *bindingA);
+        QCOMPARE(engine.attachedTabCount(), 1);
+    }
+
+    // Closing a detached view while an attached sibling remains does not emit;
+    // closing the last live view (attached or detached) emits on the origin.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
+        QVERIFY(bindingA.has_value());
+        QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A", f3RangeImageFrame(10.0F, 10)));
+        const QString pageAImage = pageOf(engine, "dyn.a", "image.b");
+        const QString pageARange = pageOf(engine, "dyn.a", "range.a");
+        QVERIFY(!pageAImage.isEmpty() && !pageARange.isEmpty());
+        GraphicsViewer detached(GraphicsFrameContext::local());
+        f2aShownViewer(detached);
+        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        auto taken = engine.takeDataTab(pageARange);
+        QVERIFY(taken.has_value());
+        QVERIFY(detached.attachDataTab(std::move(*taken)));
+        QVector<GraphicsSourceBinding> closed;
+        QObject::connect(&engine, &GraphicsViewer::sourceViewsClosed, &engine,
+            [&closed](GraphicsSourceBinding binding) { closed.push_back(binding); });
+        detached.closeDetachedView();
+        QCOMPARE(detached.attachedTabCount(), 0);
+        QCOMPARE(closed.size(), 0);
+        QVERIFY(engine.tabEntryFor(pageAImage) != nullptr);
+        engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+        const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
+        QVERIFY(bindingB.has_value());
+        QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+            singleImageFrame("img.b", solidTestImage(4, 4, 32), "B")));
+        QVERIFY(engine.closeAttachedTabForUserAction(pageAImage));
+        QCOMPARE(closed.size(), 1);
+        QVERIFY(closed.front() == *bindingA);
+    }
+
+    // Closing the last detached tab of a source emits on the originating viewer.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
+        const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
+        QVERIFY(bindingA.has_value() && bindingB.has_value());
+        QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A",
+            singleImageFrame("img.a", solidTestImage(4, 4, 41), "A")));
+        QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+            singleImageFrame("img.b", solidTestImage(4, 4, 42), "B")));
+        const QString pageA = pageOf(engine, "dyn.a");
+        QVERIFY(!pageA.isEmpty());
+        GraphicsViewer detached(GraphicsFrameContext::local());
+        f2aShownViewer(detached);
+        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        auto taken = engine.takeDataTab(pageA);
+        QVERIFY(taken.has_value());
+        QVERIFY(detached.attachDataTab(std::move(*taken)));
+        QVector<GraphicsSourceBinding> closed;
+        QObject::connect(&engine, &GraphicsViewer::sourceViewsClosed, &engine,
+            [&closed](GraphicsSourceBinding binding) { closed.push_back(binding); });
+        detached.closeDetachedView();
+        QCOMPARE(closed.size(), 1);
+        QVERIFY(closed.front() == *bindingA);
+    }
+
+    // removeSource, clearData, setSources and teardown never emit sourceViewsClosed.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+        QVector<GraphicsSourceBinding> closed;
+        QObject::connect(&engine, &GraphicsViewer::sourceViewsClosed, &engine,
+            [&closed](GraphicsSourceBinding binding) { closed.push_back(binding); });
+        const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
+        QVERIFY(bindingA.has_value());
+        QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A",
+            singleImageFrame("img.a", solidTestImage(4, 4, 51), "A")));
+        QVERIFY(engine.removeSource(*bindingA));
+        QCOMPARE(closed.size(), 0);
+        const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
+        QVERIFY(bindingB.has_value());
+        QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+            singleImageFrame("img.b", solidTestImage(4, 4, 52), "B")));
+        engine.clearData();
+        QCOMPARE(closed.size(), 0);
+        const auto bindingC = engine.addSource({2U, "dyn.c", "Dynamic C"});
+        QVERIFY(bindingC.has_value());
+        QVERIFY(setFrameForSource(engine, "dyn.c", "Dynamic C",
+            singleImageFrame("img.c", solidTestImage(4, 4, 53), "C")));
+        QVERIFY(engine.setSources({{0U, "static.a", "Static A"}}));
+        QCOMPARE(closed.size(), 0);
+
+        auto holder = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
+        const auto teardownBinding = holder->addSource({0U, "dyn.teardown", "Teardown"});
+        QVERIFY(teardownBinding.has_value());
+        QVERIFY(setFrameForSource(*holder, "dyn.teardown", "Teardown",
+            singleImageFrame("img.t", solidTestImage(4, 4, 54), "T")));
+        int teardownClosed = 0;
+        QObject::connect(holder.get(), &GraphicsViewer::sourceViewsClosed, holder.get(),
+            [&teardownClosed](GraphicsSourceBinding) { ++teardownClosed; });
+        holder.reset();
+        QCOMPARE(teardownClosed, 0);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::closingActiveSinglePageSourceFallsBackToRemainingTab()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+    const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
+    const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
+    QVERIFY(bindingA.has_value() && bindingB.has_value());
+    QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A",
+        singleImageFrame("img.a", solidTestImage(4, 4, 61), "A")));
+    QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+        singleImageFrame("img.b", solidTestImage(4, 4, 62), "B")));
+    const QString pageA = pageOf(engine, "dyn.a");
+    const QString pageB = pageOf(engine, "dyn.b");
+    QVERIFY(!pageA.isEmpty() && !pageB.isEmpty());
+    QVERIFY(engine.activateSource(*bindingA));
+    QCOMPARE(engine.m_activeView.activeTabId, pageA);
+    QVector<GraphicsPrimaryCommit> commits;
+    QObject::connect(&engine, &GraphicsViewer::primaryFrameCommitted, &engine,
+        [&commits](GraphicsPrimaryCommit commit) { commits.push_back(std::move(commit)); });
+
+    QVERIFY(engine.closeAttachedTabForUserAction(pageA));
+    QVERIFY(engine.m_activeView.hasActiveSource);
+    QCOMPARE(engine.m_activeView.activeSlot, bindingB->slot);
+    QCOMPARE(engine.m_activeView.activeTabId, pageB);
+    QVERIFY(engine.activeSourceSnapshot().has_value());
+    QCOMPARE(engine.activeSourceSnapshot()->descriptor.id, std::string("dyn.b"));
+    QCOMPARE(engine.attachedTabCount(), 1);
+    QVERIFY(!commits.isEmpty());
+    QCOMPARE(commits.back().change, GraphicsPrimaryChange::Selection);
+    QVERIFY(commits.back().snapshot.has_value());
+    QCOMPARE(commits.back().snapshot->descriptor.id, std::string("dyn.b"));
+}
+
+void GraphicsEngineFrameRoutingTests::sourceScopedViewStateHostAndActivation()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
+    QVERIFY(bindingA.has_value());
+    QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A",
+        singleImageFrame("img.a", solidTestImage(4, 4, 71), "Image A")));
+    const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
+    QVERIFY(bindingB.has_value());
+    QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+        singleImageFrame("img.b", solidTestImage(4, 4, 72), "Image B")));
+    const auto bindingC = engine.addSource({2U, "dyn.c", "Dynamic C"});
+    QVERIFY(bindingC.has_value());
+    QVERIFY(setFrameForSource(engine, "dyn.c", "Dynamic C", f3RangeImageFrame(10.0F, 10)));
+    const QString pageA = pageOf(engine, "dyn.a");
+    const QString pageB = pageOf(engine, "dyn.b");
+    const QString pageCImage = pageOf(engine, "dyn.c", "image.b");
+    QVERIFY(!pageA.isEmpty() && !pageB.isEmpty() && !pageCImage.isEmpty());
+    QCOMPARE(engine.m_activeView.activeSlot, bindingA->slot);
+    QCOMPARE(engine.m_imageBackend->activeSource(), pageA);
+
+    QCOMPARE(engine.hostViewerForSource(*bindingA), &engine);
+    const auto activeA = engine.viewStateForSource(*bindingA);
+    QVERIFY(activeA.has_value());
+    QCOMPARE(activeA->mode, GraphicsDisplayMode::Image2D);
+    QCOMPARE(activeA->activeResourceId, std::string("img.a"));
+    QCOMPARE(activeA->pages.size(), std::size_t(1));
+    QCOMPARE(activeA->pages.front().id, pageA.toStdString());
+    QCOMPARE(activeA->active2DSourceId, pageA.toStdString());
+
+    QCOMPARE(engine.hostViewerForSource(*bindingB), &engine);
+    const auto inactiveB = engine.viewStateForSource(*bindingB);
+    QVERIFY(inactiveB.has_value());
+    QCOMPARE(inactiveB->mode, GraphicsDisplayMode::Image2D);
+    QCOMPARE(inactiveB->activeResourceId, std::string("img.b"));
+    QCOMPARE(inactiveB->pages.size(), std::size_t(1));
+    QCOMPARE(inactiveB->pages.front().id, pageB.toStdString());
+    QCOMPARE(inactiveB->pages.front().title, std::string("Dynamic B"));
+    QCOMPARE(inactiveB->active2DSourceId, pageB.toStdString());
+    QVERIFY(std::find(inactiveB->availableModes.begin(), inactiveB->availableModes.end(),
+                      GraphicsDisplayMode::Image2D) != inactiveB->availableModes.end());
+    QCOMPARE(engine.m_activeView.activeSlot, bindingA->slot);
+    QCOMPARE(engine.m_imageBackend->activeSource(), pageA);
+
+    const auto inactiveC = engine.viewStateForSource(*bindingC);
+    QVERIFY(inactiveC.has_value());
+    QCOMPARE(inactiveC->mode, GraphicsDisplayMode::Image2D);
+    QCOMPARE(inactiveC->activeResourceId, std::string("image.b"));
+    QCOMPARE(inactiveC->pages.size(), std::size_t(1));
+    QCOMPARE(inactiveC->pages.front().id, pageCImage.toStdString());
+    QCOMPARE(inactiveC->pages.front().title, std::string("Dynamic C: Image"));
+    QCOMPARE(engine.m_activeView.activeSlot, bindingA->slot);
+
+    QVERIFY(engine.activateSource(*bindingB));
+    QCOMPARE(engine.m_activeView.activeSlot, bindingB->slot);
+    QCOMPARE(engine.m_activeView.activeTabId, pageB);
+    QCOMPARE(engine.activeSourceSnapshot()->descriptor.id, std::string("dyn.b"));
+    const auto activeB = engine.viewStateForSource(*bindingB);
+    QVERIFY(activeB.has_value());
+    QCOMPARE(activeB->pages.size(), std::size_t(1));
+    QCOMPARE(activeB->pages.front().id, pageB.toStdString());
+    QVERIFY(engine.activateSource(*bindingB));
+
+    GraphicsViewer detached(GraphicsFrameContext::local());
+    f2aShownViewer(detached);
+    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    auto taken = engine.takeDataTab(pageB);
+    QVERIFY(taken.has_value());
+    QVERIFY(detached.attachDataTab(std::move(*taken)));
+    QCOMPARE(engine.m_sourceState.sourceSlots[bindingB->slot].pages.size(), std::size_t(0));
+    QCOMPARE(engine.hostViewerForSource(*bindingB), &detached);
+    QCOMPARE(engine.hostViewerForSource(*bindingA), &engine);
+    const auto detachedB = engine.viewStateForSource(*bindingB);
+    QVERIFY(detachedB.has_value());
+    QCOMPARE(detachedB->mode, GraphicsDisplayMode::Image2D);
+    QCOMPARE(detachedB->activeResourceId, std::string("img.b"));
+    QCOMPARE(detachedB->pages.size(), std::size_t(1));
+    QCOMPARE(detachedB->pages.front().id, pageB.toStdString());
+    QVERIFY(!engine.activateSource(*bindingB));
+    QVERIFY(detached.activateSource(*bindingB));
+
+    QVERIFY(engine.removeSource(*bindingB));
+    QVERIFY(!engine.viewStateForSource(*bindingB).has_value());
+    QVERIFY(engine.hostViewerForSource(*bindingB) == nullptr);
+    QVERIFY(engine.viewStateForSource(*bindingA).has_value());
 }

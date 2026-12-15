@@ -293,6 +293,49 @@ public:
      *          of this replacement is registered.
      */
     bool setSources(std::vector<GraphicsSourceDescriptor> sources);
+    /**
+     * @brief Registers one additional source with a fresh never-reused incarnation. GUI thread only.
+     * @details Creates no reserved tab and does not change the visible selection, the
+     *          image backend topology, other sources or detached views; the source's
+     *          first committed frame materializes its tabs. Returns nullopt when refused,
+     *          while shutting down, or on a detached view.
+     */
+    [[nodiscard]] std::optional<GraphicsSourceBinding> addSource(GraphicsSourceDescriptor source);
+    /**
+     * @brief Retires one exact dynamic source and all its live views. GUI thread only.
+     * @details Cancels only that source's pending presentation items, releases its
+     *          retained ledger accounting, retires its attached and detached tabs
+     *          through the two-phase retirement path and repairs selection. Does not
+     *          emit `sourceViewsClosed`. Returns false for a stale or invalid binding.
+     */
+    bool removeSource(GraphicsSourceBinding binding);
+    /**
+     * @brief Updates a source title and refreshes its attached and detached tab titles.
+     * @details Slot 0 accepts an empty title to clear its override; a registered source
+     *          falls back to its source ID for an empty title. Bindings, frames and tabs
+     *          stay intact. GUI thread only. Returns false for a stale binding or on a
+     *          detached view.
+     */
+    bool setSourceTitle(GraphicsSourceBinding binding, const QString& title);
+    /**
+     * @brief Returns this viewer when it has attached tabs for `binding`, otherwise the
+     *        first live detached view hosting a tab of that source, or null. GUI thread only.
+     */
+    [[nodiscard]] GraphicsViewer* hostViewerForSource(GraphicsSourceBinding binding) const noexcept;
+    /**
+     * @brief Returns the view state of one source without changing the active visible tab.
+     * @details Returns nullopt for a stale binding; delegates to a detached host when the
+     *          source is detached-only, filters the active viewer state when `binding` is
+     *          active on this viewer, and synthesizes source-local state when it is attached
+     *          but inactive. GUI thread only.
+     */
+    [[nodiscard]] std::optional<GraphicsViewState> viewStateForSource(GraphicsSourceBinding binding) const;
+    /**
+     * @brief Activates the first attached tab of `binding` on this viewer. GUI thread only.
+     * @details A no-op returning true when the source's first tab is already active on
+     *          this viewer; returns false when this viewer has no attached tab for it.
+     */
+    bool activateSource(GraphicsSourceBinding binding);
     /** @brief Shares the active source's last committed immutable root without copying its payload.
      *  @note GUI-thread only. Empty before data arrives or after clear.
      */
@@ -578,6 +621,22 @@ signals:
      *          Safe to delete the view with `deleteLater()` from a slot.
      */
     void detachedViewEmptied();
+    /**
+     * @brief Reports that a user Close retired the last live view of a source.
+     * @details Emitted on the originating viewer after an attached or detached
+     *          Close leaves `binding` with no attached and no detached tabs. It is
+     *          never emitted by `removeSource()`, `clearData()`, `setSources()` or
+     *          teardown, nor by closing one tab of a source while a sibling tab
+     *          remains attached or detached.
+     */
+    void sourceViewsClosed(GraphicsSourceBinding binding);
+    /**
+     * @brief Reports a changed title of one tab hosted by a detached view.
+     * @details Emitted on the detached viewer when its hosted tab title changes,
+     *          for example after `setSourceTitle()` or a commit that changes the
+     *          resource display name.
+     */
+    void detachedTabTitleChanged(const QString& title);
 
 protected:
     bool event(QEvent* event) override;
@@ -592,10 +651,11 @@ private:
 
     friend class GraphicsEngineFrameRoutingTests;
     /** @brief Drops scene payload aliases and fences loads; sources and their topology stay registered.
+     *  With `preserveDynamic`, live dynamic slots keep their roots, pages and committed revisions.
      *  Returns false when a page-withdrawal completion callback destroyed this viewer or a
      *  reentrant replacement/clear/load overtook this reset; callers must return immediately
      *  without touching members or mutating the newer configuration (liveness is not validity). */
-    bool resetScenePayload();
+    bool resetScenePayload(bool preserveDynamic = false);
 
     /** Anchor kind of one logical data tab; identity is (binding, anchorKind, resourceId). */
     enum class DataTabAnchorKind
@@ -654,6 +714,10 @@ private:
         GraphicsSourceDescriptor descriptor;
         QString id;
         QString title;
+        /** False for a retired dynamic slot kept as an inactive placeholder. */
+        bool active = true;
+        /** True for a source added and retired through addSource()/removeSource(). */
+        bool dynamic = false;
         std::uint64_t revision = 0;
         std::shared_ptr<const GraphicsFrame> root;
         std::size_t producerSlot = static_cast<std::size_t>(-1);
@@ -722,6 +786,10 @@ private:
     [[nodiscard]] const SourceSlot* slotFor(const GraphicsSourceBinding& binding) const noexcept;
     /** Resolves (and caches) the producer counter slot of one source on the cold path. */
     std::size_t producerSlotOf(SourceSlot& slot);
+    /** Number of active registered sources excluding the implicit slot. */
+    [[nodiscard]] std::size_t activeRegisteredSourceCount() const noexcept;
+    /** First live detached view hosting a tab of `binding`, or null. */
+    [[nodiscard]] GraphicsViewer* detachedHostForBinding(GraphicsSourceBinding binding) const noexcept;
     /** Page ID of one resource of one source, or empty when no page is installed; never allocates. */
     [[nodiscard]] QString pageIdOf(const SourceSlot& slot, QStringView resourceId) const;
     [[nodiscard]] QString pageIdOf(const SourceSlot& slot, const std::string& resourceId) const;

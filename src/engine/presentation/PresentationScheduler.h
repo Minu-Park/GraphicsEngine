@@ -178,11 +178,23 @@ public:
      * when its source ID is registered again.
      */
     void setRegisteredSources(const std::vector<std::string>& ids, std::vector<Item>& cancelledOut);
+    /**
+     * Registers one additional source in the first inactive registered slot or a
+     * new slot, giving it a fresh incarnation. Returns nullopt while shutting
+     * down, for an empty ID, or when the ID is already active.
+     */
+    [[nodiscard]] std::optional<GraphicsSourceBinding> addRegisteredSource(const std::string& id);
+    /**
+     * Retires one exact source incarnation: cancels only its pending items, removes
+     * its stepped routes, releases its current ledger attribution and clears the
+     * slot as reusable. Returns false for an invalid or stale binding.
+     */
+    bool removeRegisteredSource(GraphicsSourceBinding binding, std::vector<Item>& cancelledOut);
     /** Current binding of slot `slot`, or an invalid binding for an unknown slot. */
     [[nodiscard]] GraphicsSourceBinding bindingForSlot(std::uint32_t slot) const;
     /** Resolves a registered source ID (empty selects the implicit source) to its current binding. */
     [[nodiscard]] std::optional<GraphicsSourceBinding> bindingForId(const std::string& id) const;
-    /** Registered topology size, excluding the implicit slot. */
+    /** Active registered topology size, excluding the implicit slot. */
     [[nodiscard]] std::size_t registeredSourceCount() const;
     /**
      * Activates or retires the finite stepped route of `source`. While active, a
@@ -194,6 +206,8 @@ public:
     void noteCommitted(GraphicsSourceBinding source, std::uint64_t revision);
     /** Resets every committed revision to zero after a clear or a document replacement. */
     void resetCommittedRevisions();
+    /** Resets every committed revision except the exact preserved bindings. */
+    void resetCommittedRevisionsExcept(const std::vector<GraphicsSourceBinding>& preserved);
     /** Scene barrier: advanced by clear, observed by the viewer when it claims an item. */
     [[nodiscard]] std::uint64_t sceneGeneration() const;
     /** Latest admission sequence handed out so far (0 before the first admission); lock-ordered with admission. */

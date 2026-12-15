@@ -399,7 +399,10 @@ PresentationScheduler::Item PresentationScheduler::retireLatestSlotLocked(
 
 std::size_t PresentationScheduler::counterSlotLocked(const std::uint32_t slot)
 {
-    SourceEntry& entry = m_sources[slot < m_sources.size() ? slot : 0U];
+    const std::uint32_t effective = (slot < m_sources.size()
+            && (slot == 0U || m_sources[slot].incarnation != 0U))
+        ? slot : 0U;
+    SourceEntry& entry = m_sources[effective];
     if (entry.counterSlot == graphics::PresentationPaintCounters::kInvalidSlotIndex)
     {
         entry.counterSlot = m_paintCounters->ensureSlot(entry.id);
@@ -409,7 +412,10 @@ std::size_t PresentationScheduler::counterSlotLocked(const std::uint32_t slot)
 
 GraphicsSourcePresentationStats& PresentationScheduler::sourceStatsLocked(const std::uint32_t slot)
 {
-    SourceEntry& entry = m_sources[slot < m_sources.size() ? slot : 0U];
+    const std::uint32_t effective = (slot < m_sources.size()
+            && (slot == 0U || m_sources[slot].incarnation != 0U))
+        ? slot : 0U;
+    SourceEntry& entry = m_sources[effective];
     (void)counterSlotLocked(slot);
     if (entry.statsIndex >= 0 && static_cast<std::size_t>(entry.statsIndex) < m_perSource.size())
     {
@@ -1165,6 +1171,124 @@ void PresentationScheduler::setRegisteredSources(
     m_queueChanged.notify_all();
 }
 
+std::optional<GraphicsSourceBinding> PresentationScheduler::addRegisteredSource(const std::string& id)
+{
+    Lock lock(*this);
+    if (m_shuttingDown || id.empty())
+    {
+        return std::nullopt;
+    }
+    for (std::size_t index = 1; index < m_sources.size(); ++index)
+    {
+        if (m_sources[index].incarnation != 0U && m_sources[index].id == id)
+        {
+            return std::nullopt;
+        }
+    }
+    std::size_t slot = m_sources.size();
+    for (std::size_t index = 1; index < m_sources.size(); ++index)
+    {
+        if (m_sources[index].incarnation == 0U)
+        {
+            slot = index;
+            break;
+        }
+    }
+    if (slot == m_sources.size())
+    {
+        m_sources.emplace_back();
+    }
+    SourceEntry& entry = m_sources[slot];
+    entry.id = id;
+    entry.incarnation = ++m_nextIncarnation;
+    entry.committedRevision = 0;
+    entry.statsIndex = -1;
+    entry.counterSlot = m_paintCounters
+        ? m_paintCounters->ensureSlot(entry.id)
+        : graphics::PresentationPaintCounters::kInvalidSlotIndex;
+    updateQueueStatsLocked();
+    updateConfigStateLocked();
+    return GraphicsSourceBinding{static_cast<std::uint32_t>(slot), entry.incarnation};
+}
+
+bool PresentationScheduler::removeRegisteredSource(const GraphicsSourceBinding binding,
+                                                   std::vector<Item>& cancelledOut)
+{
+    std::vector<Item> cancelled;
+    {
+        Lock lock(*this);
+        if (binding.slot == 0U || binding.slot >= m_sources.size()
+            || binding.incarnation == 0U
+            || m_sources[binding.slot].incarnation != binding.incarnation)
+        {
+            return false;
+        }
+        SourceEntry& entry = m_sources[binding.slot];
+        const std::size_t counterSlot = entry.counterSlot
+            != graphics::PresentationPaintCounters::kInvalidSlotIndex
+            ? entry.counterSlot : counterSlotLocked(binding.slot);
+        GraphicsSourcePresentationStats& source = sourceStatsLocked(binding.slot);
+        std::uint64_t cancelledCount = 0;
+        const auto cancelItem = [&](Item& item)
+        {
+            if (item.configEpoch < m_configEpoch && m_oldEpochItems > 0U)
+            {
+                --m_oldEpochItems;
+            }
+            m_ledger.removeFrame(item.admissionSequence);
+            m_paintCounters->noteSourceCancelled(counterSlot);
+            cancelled.push_back(std::move(item));
+            ++cancelledCount;
+        };
+        for (auto it = m_ordered.begin(); it != m_ordered.end();)
+        {
+            if (it->request.source.slot != binding.slot)
+            {
+                ++it;
+                continue;
+            }
+            Item item = std::move(*it);
+            it = m_ordered.erase(it);
+            cancelItem(item);
+        }
+        const auto latest = m_latest.find(binding.slot);
+        if (latest != m_latest.end())
+        {
+            Item item = std::move(latest->second);
+            m_latest.erase(latest);
+            cancelItem(item);
+        }
+        m_latestOrder.erase(
+            std::remove(m_latestOrder.begin(), m_latestOrder.end(), binding.slot),
+            m_latestOrder.end());
+        if (cancelledCount > 0U)
+        {
+            m_stats.cancelled += cancelledCount;
+            source.cancelled += cancelledCount;
+        }
+        m_steppedRoutes.erase(
+            std::remove_if(m_steppedRoutes.begin(), m_steppedRoutes.end(),
+                           [&binding](const SteppedRoute& route) {
+                               return route.source.slot == binding.slot;
+                           }),
+            m_steppedRoutes.end());
+        m_ledger.releaseCurrentSource(entry.id);
+        entry.id.clear();
+        entry.incarnation = 0;
+        entry.committedRevision = 0;
+        entry.statsIndex = -1;
+        entry.counterSlot = graphics::PresentationPaintCounters::kInvalidSlotIndex;
+        updateQueueStatsLocked();
+        updateConfigStateLocked();
+    }
+    for (Item& item : cancelled)
+    {
+        cancelledOut.push_back(std::move(item));
+    }
+    m_queueChanged.notify_all();
+    return true;
+}
+
 GraphicsSourceBinding PresentationScheduler::bindingForSlotLocked(const std::uint32_t slot) const
 {
     if (slot >= m_sources.size())
@@ -1187,6 +1311,10 @@ std::optional<GraphicsSourceBinding> PresentationScheduler::bindingForId(const s
     {
         if (m_sources[index].id == id && (index != 0U || id.empty()))
         {
+            if (index != 0U && m_sources[index].incarnation == 0U)
+            {
+                continue;
+            }
             return GraphicsSourceBinding{static_cast<std::uint32_t>(index), m_sources[index].incarnation};
         }
     }
@@ -1196,7 +1324,15 @@ std::optional<GraphicsSourceBinding> PresentationScheduler::bindingForId(const s
 std::size_t PresentationScheduler::registeredSourceCount() const
 {
     Lock lock(*this);
-    return m_sources.size() - 1U;
+    std::size_t count = 0;
+    for (std::size_t index = 1; index < m_sources.size(); ++index)
+    {
+        if (m_sources[index].incarnation != 0U)
+        {
+            ++count;
+        }
+    }
+    return count;
 }
 
 void PresentationScheduler::setSteppedRoute(const GraphicsSourceBinding source,
@@ -1233,6 +1369,25 @@ void PresentationScheduler::resetCommittedRevisions()
     for (SourceEntry& entry : m_sources)
     {
         entry.committedRevision = 0;
+    }
+}
+
+void PresentationScheduler::resetCommittedRevisionsExcept(
+    const std::vector<GraphicsSourceBinding>& preserved)
+{
+    Lock lock(*this);
+    for (std::size_t index = 0; index < m_sources.size(); ++index)
+    {
+        const GraphicsSourceBinding binding{static_cast<std::uint32_t>(index),
+                                           m_sources[index].incarnation};
+        if (std::any_of(preserved.begin(), preserved.end(),
+                        [&binding](const GraphicsSourceBinding& candidate) {
+                            return candidate == binding;
+                        }))
+        {
+            continue;
+        }
+        m_sources[index].committedRevision = 0;
     }
 }
 
@@ -1312,11 +1467,19 @@ GraphicsPresentationConfigState PresentationScheduler::configState() const
     state.lastFrameBytes = m_lastFrameBytes;
     state.effectiveDepthForLastFrame = graphicsEffectiveDepth(m_configRequested, m_lastFrameBytes);
     state.worstCaseRetainedBytes = graphicsWorstCaseRetainedBytes(m_configRequested, m_lastFrameBytes);
-    // LatestOnly holds one slot per source: every registered source plus the
-    // unnamed source, which is always admissible. Old-epoch FIFO frames stay
+    // LatestOnly holds one slot per source: every active registered source plus
+    // the unnamed source, which is always admissible. Old-epoch FIFO frames stay
     // bounded by the frame cap, and two more leases cover in-flight and current.
+    std::uint32_t activeSlots = 1U;
+    for (std::size_t index = 1; index < m_sources.size(); ++index)
+    {
+        if (m_sources[index].incarnation != 0U)
+        {
+            ++activeSlots;
+        }
+    }
     const std::uint32_t latestSlots = m_configRequested.policy == GraphicsDisplayQueuePolicy::LatestOnly
-        ? static_cast<std::uint32_t>(m_sources.size()) : 0U;
+        ? activeSlots : 0U;
     state.worstCaseProducerLeases = m_configRequested.maxPendingFrames + latestSlots + 2U;
     return state;
 }

@@ -118,6 +118,8 @@ public:
                           std::vector<std::pair<std::string, Storage>>&& roots);
     /** Releases the current applied frame. */
     void releaseCurrent();
+    /** Releases one source's current applied frame attribution. */
+    void releaseCurrentSource(const std::string& sourceId);
 
     /**
      * Retains one frame for Live analysis; counted only in retainedBytes.

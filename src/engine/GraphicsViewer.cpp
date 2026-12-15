@@ -537,11 +537,14 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         const bool imageSurface = m_displayMode == GraphicsDisplayMode::Surface3D
             && resolveSurfaceDisplaySource() == SurfaceDisplaySource::ScalarImage;
         const bool namedPage = key.has_value() && key->first < m_sourceState.sourceSlots.size()
+            && m_sourceState.sourceSlots[key->first].active
             && m_sourceState.sourceSlots[key->first].root != nullptr && isImageOnlyRoot(*m_sourceState.sourceSlots[key->first].root)
             && m_sourceState.sourceSlots[key->first].binding.slot != 0;
         if (m_displayMode != GraphicsDisplayMode::Image2D
             && m_displayMode != GraphicsDisplayMode::Range2D && !imageSurface && !namedPage) return;
-        if (key.has_value() && key->first < m_sourceState.sourceSlots.size() && m_sourceState.sourceSlots[key->first].root != nullptr)
+        if (key.has_value() && key->first < m_sourceState.sourceSlots.size()
+            && m_sourceState.sourceSlots[key->first].active
+            && m_sourceState.sourceSlots[key->first].root != nullptr)
         {
             SourceSlot& slot = m_sourceState.sourceSlots[key->first];
             // A page of the other kind (an image page while Range2D filters, or the reverse) is not a
@@ -1085,7 +1088,10 @@ bool GraphicsViewer::submitFileScene(GraphicsSceneFileLoadResult&& scene, const 
     std::vector<std::string> adoptIds;
     std::shared_ptr<std::vector<GraphicsSourceDescriptor>> adoptDescriptors;
     const bool singleImplicit = scene.sources.size() == 1U && scene.sources.front().descriptor.id.empty();
-    const bool adopt = !singleImplicit && m_sourceState.sourceSlots.size() == 1U;
+    const bool hasStaticRegistered = std::any_of(
+        m_sourceState.sourceSlots.begin() + 1, m_sourceState.sourceSlots.end(),
+        [](const SourceSlot& slot) { return slot.active && !slot.dynamic; });
+    const bool adopt = !singleImplicit && !hasStaticRegistered;
     if (adopt)
     {
         adoptDescriptors = std::make_shared<std::vector<GraphicsSourceDescriptor>>();
@@ -1139,7 +1145,9 @@ bool GraphicsViewer::submitFileScene(GraphicsSceneFileLoadResult&& scene, const 
             emit viewer->fileFrameDisplayed(viewer->sceneSnapshot());
             if (!guard) return;
             std::optional<GraphicsSourceRevision> projection;
-            if (offerRangeProjection && viewer->m_activeView.hasActiveSource)
+            if (offerRangeProjection && viewer->m_activeView.hasActiveSource
+                && viewer->m_activeView.activeSlot < viewer->m_sourceState.sourceSlots.size()
+                && viewer->m_sourceState.sourceSlots[viewer->m_activeView.activeSlot].active)
             {
                 const SourceSlot& active = viewer->m_sourceState.sourceSlots[viewer->m_activeView.activeSlot];
                 if (active.root != nullptr && !active.root->hasRangeFrame() && viewer->canProjectRange())
@@ -1226,7 +1234,8 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
         Result result;
         std::shared_ptr<GraphicsFrame> frame;
     };
-    if (!m_activeView.hasActiveSource) return fail(Error::NoGeometry);
+    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[m_activeView.activeSlot].active) return fail(Error::NoGeometry);
     const auto current = m_activeView.root;
     const GraphicsSourceBinding projectionSource = m_sourceState.sourceSlots[m_activeView.activeSlot].binding;
     const GraphicsSourceRevision sourceRevision{projectionSource, m_sourceState.sourceSlots[m_activeView.activeSlot].revision};
@@ -1293,7 +1302,10 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
                 const auto apply = [&]() -> Result {
                     Work work = watcher->result();
                     if (cancelled->load(std::memory_order_relaxed) || !self
-                        || !m_activeView.hasActiveSource || m_sourceState.sourceSlots[m_activeView.activeSlot].binding != projectionSource
+                        || !m_activeView.hasActiveSource
+                        || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+                        || !m_sourceState.sourceSlots[m_activeView.activeSlot].active
+                        || m_sourceState.sourceSlots[m_activeView.activeSlot].binding != projectionSource
                         || projectionResourceId() != resourceId) return Result{Error::SourceChanged};
                     if (work.result.error != Error::None) return work.result;
                     const auto accounting = GraphicsFrameAccounting::measure(*work.frame);
@@ -1897,21 +1909,66 @@ std::vector<GraphicsSourceDescriptor> GraphicsViewer::sources() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     std::vector<GraphicsSourceDescriptor> result;
-    result.reserve(m_sourceState.sourceSlots.size() - 1U);
-    for (std::size_t index = 1; index < m_sourceState.sourceSlots.size(); ++index) result.push_back(m_sourceState.sourceSlots[index].descriptor);
+    result.reserve(activeRegisteredSourceCount());
+    for (std::size_t index = 1; index < m_sourceState.sourceSlots.size(); ++index)
+    {
+        if (!m_sourceState.sourceSlots[index].active)
+        {
+            continue;
+        }
+        result.push_back(m_sourceState.sourceSlots[index].descriptor);
+    }
     return result;
+}
+
+std::size_t GraphicsViewer::activeRegisteredSourceCount() const noexcept
+{
+    std::size_t count = 0;
+    for (std::size_t index = 1; index < m_sourceState.sourceSlots.size(); ++index)
+    {
+        if (m_sourceState.sourceSlots[index].active)
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
+GraphicsViewer* GraphicsViewer::detachedHostForBinding(const GraphicsSourceBinding binding) const noexcept
+{
+    if (isDetachedHost())
+    {
+        return nullptr;
+    }
+    for (const auto& [tabId, record] : m_detachedTabBindings.asKeyValueRange())
+    {
+        if (!(record.binding == binding))
+        {
+            continue;
+        }
+        GraphicsViewer* const host = m_detachedTabHosts.value(tabId).data();
+        if (host != nullptr)
+        {
+            return host;
+        }
+    }
+    return nullptr;
 }
 
 GraphicsViewer::SourceSlot* GraphicsViewer::slotFor(const GraphicsSourceBinding& binding) noexcept
 {
-    if (!binding.valid() || binding.slot >= m_sourceState.sourceSlots.size() || m_sourceState.sourceSlots[binding.slot].binding != binding)
+    if (!binding.valid() || binding.slot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[binding.slot].active
+        || m_sourceState.sourceSlots[binding.slot].binding != binding)
         return nullptr;
     return &m_sourceState.sourceSlots[binding.slot];
 }
 
 const GraphicsViewer::SourceSlot* GraphicsViewer::slotFor(const GraphicsSourceBinding& binding) const noexcept
 {
-    if (!binding.valid() || binding.slot >= m_sourceState.sourceSlots.size() || m_sourceState.sourceSlots[binding.slot].binding != binding)
+    if (!binding.valid() || binding.slot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[binding.slot].active
+        || m_sourceState.sourceSlots[binding.slot].binding != binding)
         return nullptr;
     return &m_sourceState.sourceSlots[binding.slot];
 }
@@ -1919,7 +1976,9 @@ const GraphicsViewer::SourceSlot* GraphicsViewer::slotFor(const GraphicsSourceBi
 std::optional<GraphicsSourceSnapshot> GraphicsViewer::activeSourceSnapshot() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size() || m_sourceState.sourceSlots[m_activeView.activeSlot].root == nullptr)
+    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[m_activeView.activeSlot].active
+        || m_sourceState.sourceSlots[m_activeView.activeSlot].root == nullptr)
         return std::nullopt;
     const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
     return GraphicsSourceSnapshot{{slot.binding, slot.revision}, slot.descriptor, slot.root};
@@ -1939,10 +1998,12 @@ GraphicsSceneSnapshot GraphicsViewer::sceneSnapshot() const
     GraphicsSceneSnapshot scene;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
-        if (slot.root == nullptr) continue;
+        if (!slot.active || slot.root == nullptr) continue;
         scene.sources.push_back({{slot.binding, slot.revision}, slot.descriptor, slot.root});
     }
-    if (m_activeView.hasActiveSource && m_activeView.activeSlot < m_sourceState.sourceSlots.size() && m_sourceState.sourceSlots[m_activeView.activeSlot].root != nullptr
+    if (m_activeView.hasActiveSource && m_activeView.activeSlot < m_sourceState.sourceSlots.size()
+        && m_sourceState.sourceSlots[m_activeView.activeSlot].active
+        && m_sourceState.sourceSlots[m_activeView.activeSlot].root != nullptr
         && !m_activeView.activeFrameResourceId.isEmpty())
         scene.active = GraphicsResourceKey{m_sourceState.sourceSlots[m_activeView.activeSlot].binding, m_activeView.activeFrameResourceId.toStdString()};
     return scene;
@@ -2031,7 +2092,9 @@ bool GraphicsViewer::setActiveFrameResource(const GraphicsResourceKey& key)
 
 std::optional<GraphicsResourceKey> GraphicsViewer::activeFrameResource() const
 {
-    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size() || m_activeView.activeFrameResourceId.isEmpty())
+    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[m_activeView.activeSlot].active
+        || m_activeView.activeFrameResourceId.isEmpty())
         return std::nullopt;
     return GraphicsResourceKey{m_sourceState.sourceSlots[m_activeView.activeSlot].binding, m_activeView.activeFrameResourceId.toStdString()};
 }
@@ -2150,7 +2213,7 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
     }
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
-        if (!slot.pages.empty() || slot.root != nullptr)
+        if (slot.active && (!slot.pages.empty() || slot.root != nullptr))
         {
             return false;
         }
@@ -2202,7 +2265,7 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
         // consistent topology and owns the final state.
         return false;
     }
-    m_imageBackend->setSourceControlsAllowed(m_sourceState.sourceSlots.size() > 2U);
+    m_imageBackend->setSourceControlsAllowed(activeRegisteredSourceCount() > 1U);
     return true;
 }
 
@@ -2250,6 +2313,648 @@ bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
     return self != nullptr && m_presentationGeneration == generation;
 }
 
+std::optional<GraphicsSourceBinding> GraphicsViewer::addSource(GraphicsSourceDescriptor source)
+{
+    if (thread() != QThread::currentThread())
+    {
+        return std::nullopt;
+    }
+    if (isDetachedHost())
+    {
+        return std::nullopt;
+    }
+    const QString trimmedId = QString::fromStdString(source.id).trimmed();
+    const QString trimmedDisplayName = QString::fromStdString(source.displayName).trimmed();
+    if (trimmedId.isEmpty())
+    {
+        return std::nullopt;
+    }
+    for (std::size_t index = 1; index < m_sourceState.sourceSlots.size(); ++index)
+    {
+        const SourceSlot& slot = m_sourceState.sourceSlots[index];
+        if (!slot.active)
+        {
+            continue;
+        }
+        if (slot.id == trimmedId || slot.descriptor.index == source.index)
+        {
+            return std::nullopt;
+        }
+    }
+    std::optional<GraphicsSourceBinding> binding;
+    {
+        std::lock_guard<std::mutex> lock(m_ingressMutex);
+        binding = m_presentationScheduler->addRegisteredSource(trimmedId.toStdString());
+    }
+    if (!binding.has_value())
+    {
+        return std::nullopt;
+    }
+    while (m_sourceState.sourceSlots.size() <= binding->slot)
+    {
+        m_sourceState.sourceSlots.push_back(SourceSlot{});
+    }
+    SourceSlot& slot = m_sourceState.sourceSlots[binding->slot];
+    slot = SourceSlot{};
+    slot.active = true;
+    slot.dynamic = true;
+    slot.binding = *binding;
+    source.id = trimmedId.toStdString();
+    source.displayName = trimmedDisplayName.toStdString();
+    slot.descriptor = source;
+    slot.id = trimmedId;
+    slot.title = trimmedDisplayName.isEmpty() ? trimmedId : trimmedDisplayName;
+    slot.revision = 0;
+    slot.root.reset();
+    slot.producerSlot = static_cast<std::size_t>(-1);
+    slot.reservedPageId.clear();
+    return binding;
+}
+
+bool GraphicsViewer::removeSource(const GraphicsSourceBinding binding)
+{
+    if (thread() != QThread::currentThread())
+    {
+        return false;
+    }
+    if (isDetachedHost() || binding.slot == 0U)
+    {
+        return false;
+    }
+    SourceSlot* slot = slotFor(binding);
+    if (slot == nullptr)
+    {
+        return false;
+    }
+
+    const QPointer<GraphicsViewer> self(this);
+    std::vector<SchedulerItem> cancelled;
+    const auto deliverCancelledOnExit = qScopeGuard([&cancelled]() {
+        deliverCancelledSchedulerItems(cancelled, GraphicsFrameOutcome::Cancelled, "source-removed");
+    });
+    const bool wasActive = m_activeView.hasActiveSource && m_activeView.activeSlot == binding.slot;
+
+    // Phase A: retire the scheduler entry (no callbacks), then remove the
+    // logical slot state, page keys, active projection and Live sources with
+    // zero external callbacks. Every later step rechecks liveness.
+    {
+        std::lock_guard<std::mutex> lock(m_ingressMutex);
+        if (!m_presentationScheduler->removeRegisteredSource(binding, cancelled))
+        {
+            return false;
+        }
+    }
+    slot = slotFor(binding);
+    if (slot == nullptr)
+    {
+        return false;
+    }
+    QVector<QString> attachedPageIds;
+    attachedPageIds.reserve(static_cast<qsizetype>(slot->pages.size()));
+    for (const PageEntry& page : slot->pages)
+    {
+        attachedPageIds.push_back(page.pageId);
+    }
+    if (!slot->reservedPageId.isEmpty())
+    {
+        attachedPageIds.push_back(slot->reservedPageId);
+    }
+    struct DetachedClose
+    {
+        QString tabId;
+        QPointer<GraphicsViewer> host;
+    };
+    QVector<DetachedClose> detachedTabs;
+    for (const auto& [tabId, record] : m_detachedTabBindings.asKeyValueRange())
+    {
+        if (record.binding == binding)
+        {
+            detachedTabs.push_back(DetachedClose{tabId, m_detachedTabHosts.value(tabId)});
+        }
+    }
+    const QString removedId = slot->id;
+    for (const QString& pageId : attachedPageIds)
+    {
+        m_sourceState.pageKeys.remove(pageId);
+        m_userTabOrder.removeAll(pageId);
+    }
+    for (const DetachedClose& detached : detachedTabs)
+    {
+        m_sourceState.pageKeys.remove(detached.tabId);
+        m_userTabOrder.removeAll(detached.tabId);
+    }
+    slot->root.reset();
+    slot->pages.clear();
+    slot->cohortRepresentatives.clear();
+    slot->closedIndependentRoles.clear();
+    slot->reservedPageId.clear();
+    slot->id.clear();
+    slot->title.clear();
+    slot->descriptor = {};
+    slot->binding = {};
+    slot->active = false;
+    slot->dynamic = false;
+    slot->revision = 0;
+    slot->producerSlot = static_cast<std::size_t>(-1);
+    for (const DetachedClose& detached : detachedTabs)
+    {
+        if (detached.host != nullptr)
+        {
+            detached.host->cancelDerivedBuildForTab(detached.tabId);
+        }
+        else
+        {
+            m_detachedTabHosts.remove(detached.tabId);
+            m_detachedTabBindings.remove(detached.tabId);
+        }
+    }
+    if (wasActive)
+    {
+        clearActiveViewProjection();
+        m_pendingTabCameraRestore.reset();
+    }
+    if (!self)
+    {
+        return true;
+    }
+    for (const QString& pageId : attachedPageIds)
+    {
+        invalidateLiveSource(pageId);
+        if (!self)
+        {
+            return true;
+        }
+    }
+    for (const DetachedClose& detached : detachedTabs)
+    {
+        invalidateLiveSource(detached.tabId);
+        if (!self)
+        {
+            return true;
+        }
+    }
+    if (!removedId.isEmpty())
+    {
+        invalidateLiveSource(removedId);
+        if (!self)
+        {
+            return true;
+        }
+    }
+
+    // Phase B: retire detached tabs through their host's two-phase withdrawal,
+    // then settle and withdraw every attached page with liveness rechecks.
+    for (const DetachedClose& detached : detachedTabs)
+    {
+        if (!self)
+        {
+            return true;
+        }
+        if (const QPointer<GraphicsViewer> host = detached.host; host != nullptr)
+        {
+            (void)host->retireMirroredTabForWithdrawal(detached.tabId);
+        }
+        if (!self)
+        {
+            return true;
+        }
+    }
+    if (!self)
+    {
+        return true;
+    }
+    for (auto it = m_detachedTabBindings.begin(); it != m_detachedTabBindings.end();)
+    {
+        if (it->binding == binding)
+        {
+            m_detachedTabHosts.remove(it.key());
+            it = m_detachedTabBindings.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    for (const QString& pageId : attachedPageIds)
+    {
+        settleLiveBarrierTargetsForTab(pageId);
+        if (!self)
+        {
+            return true;
+        }
+        withdrawSourcePage(pageId);
+        if (!self)
+        {
+            return true;
+        }
+    }
+    dispatchSchedulerCancelled(cancelled, GraphicsFrameOutcome::Cancelled, "source-removed");
+    if (!self)
+    {
+        return true;
+    }
+    if (wasActive && (!m_activeView.hasActiveSource || m_activeView.activeSlot == binding.slot))
+    {
+        const bool selected = activateFirstRemainingTab();
+        if (!self)
+        {
+            return true;
+        }
+        if (!selected)
+        {
+            clearActiveViewProjection();
+        }
+        GraphicsPrimaryCommit commit;
+        if (selected && m_activeView.hasActiveSource
+            && m_activeView.activeSlot < m_sourceState.sourceSlots.size()
+            && m_sourceState.sourceSlots[m_activeView.activeSlot].active
+            && m_sourceState.sourceSlots[m_activeView.activeSlot].root != nullptr)
+        {
+            const SourceSlot& active = m_sourceState.sourceSlots[m_activeView.activeSlot];
+            commit.change = GraphicsPrimaryChange::Selection;
+            commit.snapshot = GraphicsSourceSnapshot{
+                {active.binding, active.revision}, active.descriptor, active.root};
+        }
+        else
+        {
+            commit.change = GraphicsPrimaryChange::Cleared;
+        }
+        emit primaryFrameCommitted(std::move(commit));
+        if (!self)
+        {
+            return true;
+        }
+    }
+    recomputeGridClaims();
+    if (!self)
+    {
+        return true;
+    }
+    evaluateGridAfterTopology();
+    if (!self)
+    {
+        return true;
+    }
+    syncAttachedTabStrip();
+    if (!self)
+    {
+        return true;
+    }
+    requestDisplayRefresh(true, true);
+    return true;
+}
+
+bool GraphicsViewer::setSourceTitle(const GraphicsSourceBinding binding, const QString& title)
+{
+    if (thread() != QThread::currentThread())
+    {
+        return false;
+    }
+    if (isDetachedHost())
+    {
+        return false;
+    }
+    SourceSlot* slot = slotFor(binding);
+    if (slot == nullptr)
+    {
+        return false;
+    }
+    const QString trimmed = title.trimmed();
+    const QString effectiveTitle = binding.slot == 0U
+        ? trimmed : (trimmed.isEmpty() ? slot->id : trimmed);
+    slot->title = effectiveTitle;
+    slot->descriptor.displayName = effectiveTitle.toStdString();
+    const QPointer<GraphicsViewer> self(this);
+    const bool hasRoot = slot->root != nullptr;
+    if (hasRoot)
+    {
+        for (PageEntry& entry : slot->pages)
+        {
+            entry.title = pageTitle(*slot, *slot->root, entry.resourceId, entry.displayName);
+        }
+    }
+    if (hasRoot)
+    {
+        syncAttachedTabStrip();
+        if (!self)
+        {
+            return true;
+        }
+    }
+    const QVector<QPointer<GraphicsViewer>> hosts = m_detachedHosts;
+    for (const QPointer<GraphicsViewer>& hostGuard : hosts)
+    {
+        if (!self)
+        {
+            return true;
+        }
+        if (hostGuard == nullptr)
+        {
+            continue;
+        }
+        GraphicsViewer* const host = hostGuard.data();
+        SourceSlot* const mirrored = host->slotFor(binding);
+        if (mirrored == nullptr)
+        {
+            continue;
+        }
+        mirrored->title = effectiveTitle;
+        mirrored->descriptor.displayName = effectiveTitle.toStdString();
+        QVector<QString> changedTitles;
+        if (mirrored->root != nullptr)
+        {
+            for (PageEntry& entry : mirrored->pages)
+            {
+                const QString updated = host->pageTitle(
+                    *mirrored, *mirrored->root, entry.resourceId, entry.displayName);
+                if (updated != entry.title)
+                {
+                    entry.title = updated;
+                    changedTitles.push_back(updated);
+                }
+            }
+        }
+        if (!changedTitles.isEmpty())
+        {
+            host->syncAttachedTabStrip();
+            if (!self || hostGuard == nullptr)
+            {
+                continue;
+            }
+            for (const QString& changedTitle : changedTitles)
+            {
+                if (!self || hostGuard == nullptr)
+                {
+                    break;
+                }
+                emit hostGuard->detachedTabTitleChanged(changedTitle);
+            }
+        }
+    }
+    return true;
+}
+
+GraphicsViewer* GraphicsViewer::hostViewerForSource(const GraphicsSourceBinding binding) const noexcept
+{
+    if (const SourceSlot* slot = slotFor(binding); slot != nullptr && !slot->pages.empty())
+    {
+        return const_cast<GraphicsViewer*>(this);
+    }
+    return detachedHostForBinding(binding);
+}
+
+bool GraphicsViewer::activateSource(const GraphicsSourceBinding binding)
+{
+    if (thread() != QThread::currentThread())
+    {
+        return false;
+    }
+    SourceSlot* slot = slotFor(binding);
+    if (slot == nullptr || slot->pages.empty())
+    {
+        return false;
+    }
+    const QString tabId = slot->pages.front().pageId;
+    if (m_activeView.hasActiveSource && m_activeView.activeSlot == binding.slot
+        && m_activeView.activeTabId == tabId)
+    {
+        return true;
+    }
+    const QPointer<GraphicsViewer> self(this);
+    activateLogicalTab(tabId);
+    return self != nullptr;
+}
+
+std::optional<GraphicsViewState> GraphicsViewer::viewStateForSource(const GraphicsSourceBinding binding) const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (QThread::currentThread() != thread())
+    {
+        return std::nullopt;
+    }
+    const SourceSlot* slot = slotFor(binding);
+    if (slot == nullptr)
+    {
+        return std::nullopt;
+    }
+    const auto emptyState = [this]() {
+        GraphicsViewState state;
+        state.mode = m_displayMode;
+        state.preferredMode = m_displayModePreference;
+        state.displayOptions = m_displayOptions;
+        state.surfaceOptions = surfaceRenderOptions();
+        state.pointCloudOptions = pointCloudRenderOptions();
+        state.rangeChannel = m_activeChannel;
+        state.sourceLayout = m_effectiveSourceLayout;
+        state.sourceLayoutAvailable = hostSourceLayoutAvailable();
+        return state;
+    };
+    if (slot->pages.empty())
+    {
+        if (GraphicsViewer* const host = detachedHostForBinding(binding); host != nullptr)
+        {
+            return host->viewState();
+        }
+        return emptyState();
+    }
+    if (slot->root == nullptr)
+    {
+        return emptyState();
+    }
+    if (m_activeView.hasActiveSource && m_activeView.activeSlot == binding.slot)
+    {
+        GraphicsViewState state = viewState();
+        QSet<QString> slotPages;
+        slotPages.reserve(static_cast<qsizetype>(slot->pages.size()));
+        for (const PageEntry& entry : slot->pages)
+        {
+            slotPages.insert(entry.pageId);
+        }
+        std::vector<Graphics2DPageState> filtered;
+        filtered.reserve(state.pages.size());
+        for (Graphics2DPageState& page : state.pages)
+        {
+            const QString pageId = QString::fromStdString(page.id);
+            if (!slotPages.contains(pageId))
+            {
+                continue;
+            }
+            for (const PageEntry& entry : slot->pages)
+            {
+                if (entry.pageId == pageId)
+                {
+                    page.title = entry.title.toStdString();
+                    break;
+                }
+            }
+            filtered.push_back(std::move(page));
+        }
+        state.pages = std::move(filtered);
+        return state;
+    }
+
+    const GraphicsFrame& root = *slot->root;
+    const PageEntry& front = slot->pages.front();
+    GraphicsViewState state;
+    state.mode = front.displayMode;
+    state.preferredMode = front.tabModePreference;
+    GraphicsDisplayOptions display = m_displayOptions;
+    if (front.presentationCustomized)
+    {
+        copyTabVisualFields(display, front.visualOptions);
+    }
+    state.displayOptions = display;
+    ColorMappingSettings mapping;
+    static_cast<GraphicsColorOptions&>(mapping) = display.colorOptions;
+    mapping.scalarRangeMode = display.rainbowRangeMode == GraphicsDisplayOptions::RainbowRangeMode::Manual
+        ? ScalarRangeMode::Fixed
+        : (display.rainbowRangeFirstFrame ? ScalarRangeMode::FirstFrame : ScalarRangeMode::FrameAuto);
+    mapping.rainbowRanges = display.rainbowManualRanges;
+    SurfaceRenderOptions surface;
+    static_cast<ColorMappingSettings&>(surface) = mapping;
+    static_cast<SurfaceAppearance&>(surface) = front.presentationCustomized
+        ? front.surfaceAppearance : m_surfaceAppearance;
+    state.surfaceOptions = surface;
+    PointCloudRenderOptions pointCloud;
+    static_cast<ColorMappingSettings&>(pointCloud) = mapping;
+    static_cast<PointCloudAppearance&>(pointCloud) = front.presentationCustomized
+        ? front.pointCloudAppearance : m_pointCloudAppearance;
+    state.pointCloudOptions = pointCloud;
+    state.rangeChannel = front.activeChannel;
+    state.sourceLayout = m_effectiveSourceLayout;
+    state.sourceLayoutAvailable = hostSourceLayoutAvailable();
+    state.activeResourceId = front.resourceId;
+
+    const std::array<std::string, 4> cohort = resolveTabCohort(*slot, front);
+    const GraphicsImageResource* image = nullptr;
+    if (!cohort[0].empty())
+    {
+        const auto found = std::find_if(root.images().begin(), root.images().end(),
+            [&cohort](const GraphicsImageResource& resource) {
+                return resource.descriptor.id == cohort[0];
+            });
+        if (found != root.images().end()) image = &*found;
+    }
+    const GraphicsRangeResource* range = nullptr;
+    if (!cohort[1].empty())
+    {
+        const auto found = std::find_if(root.ranges().begin(), root.ranges().end(),
+            [&cohort](const GraphicsRangeResource& resource) {
+                return resource.descriptor.id == cohort[1];
+            });
+        if (found != root.ranges().end()) range = &*found;
+    }
+    const GraphicsPointCloudResource* cloud = nullptr;
+    if (!cohort[2].empty())
+    {
+        const auto found = std::find_if(root.pointClouds().begin(), root.pointClouds().end(),
+            [&cohort](const GraphicsPointCloudResource& resource) {
+                return resource.descriptor.id == cohort[2];
+            });
+        if (found != root.pointClouds().end()) cloud = &*found;
+    }
+    const GraphicsSurfaceResource* surfaceResource = nullptr;
+    if (!cohort[3].empty())
+    {
+        const auto found = std::find_if(root.surfaces().begin(), root.surfaces().end(),
+            [&cohort](const GraphicsSurfaceResource& resource) {
+                return resource.descriptor.id == cohort[3];
+            });
+        if (found != root.surfaces().end()) surfaceResource = &*found;
+    }
+    const bool hasImage = image != nullptr;
+    const bool hasRange = range != nullptr;
+    const bool hasSurface = surfaceResource != nullptr
+        || (range != nullptr && range->payload.canDeriveSurface())
+        || (image != nullptr && graphicsImageCanFormSurface(image->payload));
+    const bool hasPointCloud = cloud != nullptr
+        || (range != nullptr && range->payload.canDerivePointCloud());
+    if (hasImage) state.availableModes.push_back(GraphicsDisplayMode::Image2D);
+    if (hasRange) state.availableModes.push_back(GraphicsDisplayMode::Range2D);
+    if (hasSurface) state.availableModes.push_back(GraphicsDisplayMode::Surface3D);
+    if (hasPointCloud) state.availableModes.push_back(GraphicsDisplayMode::PointCloud3D);
+    if (range != nullptr)
+    {
+        for (const RangeFrameChannel channel :
+             {RangeFrameChannel::Range, RangeFrameChannel::Intensity, RangeFrameChannel::Confidence})
+        {
+            if (rangeFrameHasChannel(range->payload, channel))
+            {
+                state.availableRangeChannels.push_back(channel);
+            }
+        }
+    }
+
+    QHash<QString, Graphics2DPageState> backendPages;
+    for (const Graphics2DPageState& page : m_imageBackend->pageStates())
+    {
+        backendPages.insert(QString::fromStdString(page.id), page);
+    }
+    QHash<QString, QString> entryTitles;
+    for (const PageEntry& entry : slot->pages)
+    {
+        entryTitles.insert(entry.pageId, entry.title);
+    }
+    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    {
+        for (const Graphics2DPageState& page : m_imageBackend->pageStates())
+        {
+            const QString pageId = QString::fromStdString(page.id);
+            if (!entryTitles.contains(pageId))
+            {
+                continue;
+            }
+            Graphics2DPageState copy = page;
+            copy.title = entryTitles.value(pageId).toStdString();
+            state.pages.push_back(std::move(copy));
+        }
+    }
+    else if (state.mode == GraphicsDisplayMode::Image2D)
+    {
+        for (const PageEntry& entry : slot->pages)
+        {
+            if (entry.anchorKind != DataTabAnchorKind::Image)
+            {
+                continue;
+            }
+            const auto backend = backendPages.constFind(entry.pageId);
+            state.pages.push_back({entry.pageId.toStdString(), entry.title.toStdString(),
+                backend != backendPages.cend() ? backend->range : false});
+        }
+    }
+    else if (state.mode == GraphicsDisplayMode::Range2D)
+    {
+        for (const PageEntry& entry : slot->pages)
+        {
+            if (entry.anchorKind != DataTabAnchorKind::Range)
+            {
+                continue;
+            }
+            state.pages.push_back({entry.pageId.toStdString(), entry.title.toStdString(), true});
+        }
+    }
+
+    if (front.anchorKind == DataTabAnchorKind::Image || front.anchorKind == DataTabAnchorKind::Range)
+    {
+        state.active2DSourceId = front.pageId.toStdString();
+    }
+    else
+    {
+        const QString imagePage = cohort[0].empty() ? QString() : pageIdOf(*slot, cohort[0]);
+        const QString rangePage = cohort[1].empty() ? QString() : pageIdOf(*slot, cohort[1]);
+        const QString activePage = !imagePage.isEmpty() ? imagePage
+            : (!rangePage.isEmpty() ? rangePage
+                : (state.pages.empty() ? QString() : QString::fromStdString(state.pages.front().id)));
+        state.active2DSourceId = activePage.toStdString();
+    }
+    if ((state.mode == GraphicsDisplayMode::Surface3D || state.mode == GraphicsDisplayMode::PointCloud3D)
+        && front.saved3DCamera.has_value())
+    {
+        state.camera3D = front.saved3DCamera;
+    }
+    return state;
+}
+
 std::size_t GraphicsViewer::producerSlotOf(SourceSlot& slot)
 {
     if (slot.producerSlot == static_cast<std::size_t>(-1))
@@ -2282,9 +2987,27 @@ QString GraphicsViewer::pageTitle(const SourceSlot& slot, const GraphicsFrame& r
                                   const std::string& resourceId, const std::string& displayName) const
 {
     // Labels are titles only; they never take part in identity.
-    if (slot.binding.slot != 0U && isImageOnlyRoot(root)) return slot.title;
     const QString name = QString::fromStdString(displayName.empty() ? resourceId : displayName);
-    return slot.binding.slot != 0U && m_sourceState.sourceSlots.size() > 2U ? slot.title + QStringLiteral(": ") + name : name;
+    const bool singleResource = (root.images().size() + root.ranges().size()
+        + root.pointClouds().size() + root.surfaces().size()) <= 1U;
+    if (slot.dynamic)
+    {
+        return singleResource
+            ? slot.title : slot.title + QStringLiteral(": ") + name;
+    }
+    if (slot.binding.slot == 0U)
+    {
+        if (!slot.title.isEmpty())
+        {
+            if (singleResource) return slot.title;
+            return activeRegisteredSourceCount() > 0U
+                ? slot.title + QStringLiteral(": ") + name : name;
+        }
+        return name;
+    }
+    if (isImageOnlyRoot(root)) return slot.title;
+    return activeRegisteredSourceCount() > 1U
+        ? slot.title + QStringLiteral(": ") + name : name;
 }
 
 bool GraphicsViewer::namedImagePage(const SourceSlot& slot) const noexcept
@@ -2341,6 +3064,10 @@ const GraphicsViewer::PageEntry* GraphicsViewer::tabEntryFor(const QString& tabI
     }
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         if (const PageEntry* entry = findTabEntry(slot, tabId); entry != nullptr)
         {
             return entry;
@@ -2351,7 +3078,8 @@ const GraphicsViewer::PageEntry* GraphicsViewer::tabEntryFor(const QString& tabI
 
 GraphicsViewer::PageEntry* GraphicsViewer::activeTabEntry()
 {
-    if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size())
+    if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[m_activeView.activeSlot].active)
     {
         return nullptr;
     }
@@ -2360,7 +3088,8 @@ GraphicsViewer::PageEntry* GraphicsViewer::activeTabEntry()
 
 const GraphicsViewer::PageEntry* GraphicsViewer::activeTabEntry() const
 {
-    if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size())
+    if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[m_activeView.activeSlot].active)
     {
         return nullptr;
     }
@@ -2550,6 +3279,10 @@ QStringList GraphicsViewer::userOrderedAttachedTabIds() const
     }
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         for (const PageEntry& entry : slot.pages)
         {
             if (!placed.contains(entry.pageId))
@@ -2569,6 +3302,10 @@ GraphicsViewer::userOrderedTabEntries() const
     QHash<QString, std::size_t> indexByTabId;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         for (const PageEntry& entry : slot.pages)
         {
             indexByTabId.insert(entry.pageId, materialized.size());
@@ -2719,6 +3456,10 @@ void GraphicsViewer::syncAttachedTabStrip()
     QHash<QString, QString> titleByTabId;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         for (const PageEntry& entry : slot.pages)
         {
             titleByTabId.insert(entry.pageId, entry.title);
@@ -2927,6 +3668,10 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
     PageEntry* foundEntry = nullptr;
     for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         if (PageEntry* entry = findTabEntry(slot, tabId); entry != nullptr)
         {
             foundSlot = &slot;
@@ -3285,6 +4030,10 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
     PageEntry* foundEntry = nullptr;
     for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         if (PageEntry* entry = findTabEntry(slot, tabId); entry != nullptr)
         {
             foundSlot = &slot;
@@ -3351,19 +4100,50 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
     {
         return true;
     }
+    bool selectionChanged = false;
+    bool selectionCleared = false;
     if (wasActive && m_activeView.activeTabId.isEmpty())
     {
         if (!currentSlot->pages.empty())
         {
             activateSlotResource(*currentSlot, QString::fromStdString(currentSlot->pages.front().resourceId));
+            selectionChanged = m_activeView.hasActiveSource;
+        }
+        else if (activateFirstRemainingTab())
+        {
+            selectionChanged = m_activeView.hasActiveSource;
         }
         else
         {
             clearActiveViewProjection();
+            selectionCleared = true;
         }
         if (!self)
         {
             return true;
+        }
+        if (selectionChanged || selectionCleared)
+        {
+            GraphicsPrimaryCommit commit;
+            if (selectionChanged && m_activeView.hasActiveSource
+                && m_activeView.activeSlot < m_sourceState.sourceSlots.size()
+                && m_sourceState.sourceSlots[m_activeView.activeSlot].active
+                && m_sourceState.sourceSlots[m_activeView.activeSlot].root != nullptr)
+            {
+                const SourceSlot& active = m_sourceState.sourceSlots[m_activeView.activeSlot];
+                commit.change = GraphicsPrimaryChange::Selection;
+                commit.snapshot = GraphicsSourceSnapshot{
+                    {active.binding, active.revision}, active.descriptor, active.root};
+            }
+            else
+            {
+                commit.change = GraphicsPrimaryChange::Cleared;
+            }
+            emit primaryFrameCommitted(std::move(commit));
+            if (!self)
+            {
+                return true;
+            }
         }
     }
     recomputeGridClaims();
@@ -3377,6 +4157,15 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
         return true;
     }
     syncAttachedTabStrip();
+    if (!self)
+    {
+        return true;
+    }
+    if (SourceSlot* const closedSlot = slotFor(binding); closedSlot != nullptr
+        && closedSlot->pages.empty() && !hasDetachedTabsForSlot(*closedSlot))
+    {
+        emit sourceViewsClosed(binding);
+    }
     return true;
 }
 
@@ -3407,6 +4196,10 @@ int GraphicsViewer::attachedTabCount() const noexcept
     int count = 0;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         count += static_cast<int>(slot.pages.size());
     }
     return count;
@@ -3417,6 +4210,10 @@ QSet<QString> GraphicsViewer::attachedTabIds() const
     QSet<QString> ids;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         for (const PageEntry& entry : slot.pages)
         {
             ids.insert(entry.pageId);
@@ -3674,6 +4471,10 @@ bool GraphicsViewer::activateFirstRemainingTab()
 {
     for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         if (!slot.pages.empty() && slot.root != nullptr)
         {
             const GraphicsDisplayMode savedMode = slot.pages.front().displayMode;
@@ -3714,6 +4515,10 @@ void GraphicsViewer::handleAuthoritativeTeardown()
     QVector<QString> tabIds;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         for (const PageEntry& entry : slot.pages)
         {
             tabIds.push_back(entry.pageId);
@@ -3853,9 +4658,42 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
     }
     slot->root = root;
     slot->revision = revision;
+    QVector<QString> changedTitles;
     for (PageEntry& entry : slot->pages)
     {
         entry.committedRevision = revision;
+        const auto updateDescriptor = [&entry](const auto& resources) {
+            const auto found = std::find_if(resources.begin(), resources.end(),
+                [&entry](const auto& resource) {
+                    return resource.descriptor.id == entry.resourceId;
+                });
+            if (found != resources.end())
+            {
+                entry.displayName = found->descriptor.displayName;
+                entry.groupId = found->descriptor.groupId;
+            }
+        };
+        switch (entry.anchorKind)
+        {
+        case DataTabAnchorKind::Image:
+            updateDescriptor(root->images());
+            break;
+        case DataTabAnchorKind::Range:
+            updateDescriptor(root->ranges());
+            break;
+        case DataTabAnchorKind::PointCloud:
+            updateDescriptor(root->pointClouds());
+            break;
+        case DataTabAnchorKind::Surface:
+            updateDescriptor(root->surfaces());
+            break;
+        }
+        const QString updatedTitle = pageTitle(*slot, *root, entry.resourceId, entry.displayName);
+        if (updatedTitle != entry.title)
+        {
+            entry.title = updatedTitle;
+            changedTitles.push_back(updatedTitle);
+        }
         const std::array<std::string, 4> cohort = resolveTabCohort(*slot, entry);
         entry.imageResourceId = cohort[0];
         entry.rangeResourceId = cohort[1];
@@ -3891,6 +4729,26 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
         {
             reconcileDisplayState(false);
         }
+    }
+    if (!self || slotFor(binding) == nullptr)
+    {
+        return;
+    }
+    if (!changedTitles.isEmpty())
+    {
+        syncAttachedTabStrip();
+        if (!self)
+        {
+            return;
+        }
+    }
+    for (const QString& changedTitle : changedTitles)
+    {
+        if (!self)
+        {
+            return;
+        }
+        emit detachedTabTitleChanged(changedTitle);
     }
 }
 
@@ -3999,6 +4857,10 @@ bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
     PageEntry* foundEntry = nullptr;
     for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         if (PageEntry* entry = findTabEntry(slot, tabId); entry != nullptr)
         {
             foundSlot = &slot;
@@ -4140,6 +5002,10 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
     PageEntry* foundEntry = nullptr;
     for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         if (PageEntry* entry = findTabEntry(slot, tabId); entry != nullptr)
         {
             foundSlot = &slot;
@@ -4301,6 +5167,16 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
     }
     // Last: the emission may delete this host (deferred shell disposal).
     notifyDetachedViewEmptiedIfNeeded(true);
+    // The detached host may be gone after the emptied emission; the originating
+    // viewer still owns the source and reports a last-view close on itself.
+    if (ownerGuard != nullptr)
+    {
+        if (SourceSlot* const ownerSlot = ownerGuard->slotFor(binding); ownerSlot != nullptr
+            && ownerSlot->pages.empty() && !ownerGuard->hasDetachedTabsForSlot(*ownerSlot))
+        {
+            emit ownerGuard->sourceViewsClosed(binding);
+        }
+    }
     return true;
 }
 
@@ -4314,6 +5190,8 @@ GraphicsViewer::SourceSlot* GraphicsViewer::ensureMirroredSlot(const GraphicsSou
         m_sourceState.sourceSlots.push_back(SourceSlot{});
     }
     SourceSlot& slot = m_sourceState.sourceSlots[binding.slot];
+    slot.active = true;
+    slot.dynamic = false;
     slot.binding = binding;
     slot.descriptor = descriptor;
     slot.id = QString::fromStdString(descriptor.id);
@@ -4326,6 +5204,7 @@ GraphicsViewer::SourceSlot* GraphicsViewer::ensureMirroredSlot(const GraphicsSou
         {
             slot.title = ownerSlot->title;
             slot.cohortRepresentatives = ownerSlot->cohortRepresentatives;
+            slot.dynamic = ownerSlot->dynamic;
         }
     }
     slot.producerSlot = resolveProducerSlot(descriptor.id);
@@ -4523,6 +5402,10 @@ bool GraphicsViewer::attachBack()
     QVector<QString> tabIds;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         for (const PageEntry& entry : slot.pages)
         {
             tabIds.push_back(entry.pageId);
@@ -4581,6 +5464,10 @@ void GraphicsViewer::closeDetachedView()
     QVector<QString> tabIds;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         for (const PageEntry& entry : slot.pages)
         {
             tabIds.push_back(entry.pageId);
@@ -4737,6 +5624,10 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const
     PageEntry* foundEntry = nullptr;
     for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
+        if (!slot.active)
+        {
+            continue;
+        }
         if (PageEntry* entry = findTabEntry(slot, tabId); entry != nullptr)
         {
             foundSlot = &slot;
@@ -5295,7 +6186,9 @@ bool GraphicsViewer::attachDataTabAt(DetachedDataTab&& detached, std::optional<q
                 freshOwnerSlot != nullptr)
             {
                 freshSlot->title = freshOwnerSlot->title;
+                freshSlot->descriptor = freshOwnerSlot->descriptor;
                 freshSlot->cohortRepresentatives = freshOwnerSlot->cohortRepresentatives;
+                freshSlot->dynamic = freshOwnerSlot->dynamic;
             }
             slot = freshSlot;
         }
@@ -6919,6 +7812,10 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         QVector<QString> pageIds;
         for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
         {
+            if (!slot.active)
+            {
+                continue;
+            }
             for (const PageEntry& page : slot.pages)
             {
                 pageIds.push_back(page.pageId);
@@ -6936,6 +7833,7 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
     // Replace the visible scene in one step; host bindings stay registered. A newer Open that
     // arrived meanwhile keeps its own serial.
     const std::uint64_t openSerial = m_sourceState.fileLoadSerial;
+    const bool preserveDynamicSlots = item.request.adoptTopology.empty();
     std::vector<SchedulerItem> adoptCancelled;
     // #844 P1-b: adopt-cancelled items are delivered exactly once on every exit,
     // including early returns after a callback destroyed this viewer.
@@ -6962,7 +7860,7 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
     }
     const std::uint64_t serialBeforeReset = m_sourceState.fileLoadSerial;
     const std::uint64_t generationBeforeReset = m_presentationGeneration;
-    if (!resetScenePayload())
+    if (!resetScenePayload(preserveDynamicSlots))
     {
         return false;
     }
@@ -6975,7 +7873,18 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         return false;
     }
     m_sourceState.fileLoadSerial = openSerial;
-    m_presentationScheduler->resetCommittedRevisions();
+    std::vector<GraphicsSourceBinding> preservedDynamicBindings;
+    if (preserveDynamicSlots)
+    {
+        for (const SourceSlot& slot : m_sourceState.sourceSlots)
+        {
+            if (slot.active && slot.dynamic)
+            {
+                preservedDynamicBindings.push_back(slot.binding);
+            }
+        }
+    }
+    m_presentationScheduler->resetCommittedRevisionsExcept(preservedDynamicBindings);
     reserveContributionBuffers();
     if (!self)
     {
@@ -7001,6 +7910,10 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         QVector<GraphicsSourceBinding> slotBindings;
         for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
         {
+            if (!slot.active)
+            {
+                continue;
+            }
             slotBindings.push_back(slot.binding);
         }
         for (const GraphicsSourceBinding& slotBinding : slotBindings)
@@ -7015,7 +7928,8 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
             if (activated) break;
         }
     }
-    if (m_activeView.hasActiveSource)
+    if (m_activeView.hasActiveSource && m_activeView.activeSlot < m_sourceState.sourceSlots.size()
+        && m_sourceState.sourceSlots[m_activeView.activeSlot].active)
     {
         const SourceSlot& active = m_sourceState.sourceSlots[m_activeView.activeSlot];
         const QString preferred = m_displayMode == GraphicsDisplayMode::Range2D
@@ -7045,6 +7959,10 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         QVector<QString> pageIds;
         for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
         {
+            if (!slot.active)
+            {
+                continue;
+            }
             for (const PageEntry& page : slot.pages)
             {
                 pageIds.push_back(page.pageId);
@@ -8216,6 +9134,10 @@ void GraphicsViewer::clearData()
             }
             for (const SourceSlot& slot : m_sourceState.sourceSlots)
             {
+                if (!slot.active)
+                {
+                    continue;
+                }
                 for (const PageEntry& entry : slot.pages)
                 {
                     ownTabIds.insert(entry.pageId);
@@ -8292,7 +9214,7 @@ void GraphicsViewer::clearData()
     }
 }
 
-bool GraphicsViewer::resetScenePayload()
+bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
 {
     const QPointer<GraphicsViewer> self(this);
     m_sourceState.fileOrigin.reset();
@@ -8323,6 +9245,10 @@ bool GraphicsViewer::resetScenePayload()
         }
         SourceSlot* const slot = slotFor(binding);
         if (slot == nullptr)
+        {
+            continue;
+        }
+        if (preserveDynamic && slot->dynamic)
         {
             continue;
         }
@@ -8370,7 +9296,27 @@ bool GraphicsViewer::resetScenePayload()
         // caller aborts without overwriting the newer configuration (#844 P1-a).
         return false;
     }
-    m_sourceState.pageKeys.clear();
+    if (preserveDynamic)
+    {
+        for (auto it = m_sourceState.pageKeys.begin(); it != m_sourceState.pageKeys.end();)
+        {
+            const std::uint32_t slotIndex = it.value().first;
+            if (slotIndex >= m_sourceState.sourceSlots.size()
+                || !m_sourceState.sourceSlots[slotIndex].active
+                || !m_sourceState.sourceSlots[slotIndex].dynamic)
+            {
+                it = m_sourceState.pageKeys.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+    else
+    {
+        m_sourceState.pageKeys.clear();
+    }
     ++m_viewGeneration;
     m_pendingTabCameraRestore.reset();
     clearActiveViewProjection();
@@ -9031,13 +9977,16 @@ const RangeFrame* GraphicsViewer::sourceGridForResource(GraphicsResourceView<Res
 
 QString GraphicsViewer::activeRangePageId() const
 {
-    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()) return {};
+    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[m_activeView.activeSlot].active) return {};
     return pageIdOf(m_sourceState.sourceSlots[m_activeView.activeSlot], QStringView(m_activeView.activeRangeResourceId));
 }
 
 QString GraphicsViewer::activeImagePageId() const
 {
-    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size() || m_sourceState.sourceSlots[m_activeView.activeSlot].root == nullptr)
+    if (!m_activeView.hasActiveSource || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
+        || !m_sourceState.sourceSlots[m_activeView.activeSlot].active
+        || m_sourceState.sourceSlots[m_activeView.activeSlot].root == nullptr)
         return m_activeView.activeImageResourceId;
     const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
     return pageIdOf(slot, QStringView(m_activeView.activeImageResourceId));
@@ -9045,7 +9994,9 @@ QString GraphicsViewer::activeImagePageId() const
 
 QString GraphicsViewer::viewInputSourceId() const
 {
-    const bool named = m_activeView.hasActiveSource && m_activeView.activeSlot < m_sourceState.sourceSlots.size() && namedImagePage(m_sourceState.sourceSlots[m_activeView.activeSlot]);
+    const bool named = m_activeView.hasActiveSource && m_activeView.activeSlot < m_sourceState.sourceSlots.size()
+        && m_sourceState.sourceSlots[m_activeView.activeSlot].active
+        && namedImagePage(m_sourceState.sourceSlots[m_activeView.activeSlot]);
     return named || m_displayMode == GraphicsDisplayMode::Image2D
         || m_displayMode == GraphicsDisplayMode::Range2D ? m_imageBackend->activeSource() : QString{};
 }
@@ -9067,7 +10018,11 @@ void GraphicsViewer::reserveContributionBuffers()
 std::size_t GraphicsViewer::active3DSourceSlot()
 {
     // The selected resource belongs to the active source's counter slot; no string or prefix lookup.
-    return producerSlotOf(m_sourceState.sourceSlots[m_activeView.hasActiveSource && m_activeView.activeSlot < m_sourceState.sourceSlots.size() ? m_activeView.activeSlot : 0U]);
+    const std::size_t slot = m_activeView.hasActiveSource
+            && m_activeView.activeSlot < m_sourceState.sourceSlots.size()
+            && m_sourceState.sourceSlots[m_activeView.activeSlot].active
+        ? m_activeView.activeSlot : 0U;
+    return producerSlotOf(m_sourceState.sourceSlots[slot]);
 }
 
 std::uint64_t GraphicsViewer::submitVtkConversionForResource()
@@ -9389,7 +10344,7 @@ bool GraphicsViewer::currentDisplayHasPayload() const noexcept
 {
     // Independent named-image preview can retain a displayed source outside the current frame.
     return m_displayMode == GraphicsDisplayMode::Image2D
-        ? (hasImageDisplayResource() || (m_sourceState.sourceSlots.size() > 1U && m_imageBackend->hasDisplayableImage()))
+        ? (hasImageDisplayResource() || (activeRegisteredSourceCount() > 0U && m_imageBackend->hasDisplayableImage()))
         : sceneSupportsDisplayMode(m_displayMode);
 }
 bool GraphicsViewer::hasThreeDimensionalPayload() const noexcept
@@ -11268,7 +12223,7 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
     GraphicsDiagnosticBuffers buffers;
     GraphicsDiagnosticBuffers::addFrame(buffers.spans, *m_activeView.root, false);
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
-        if (slot.root != nullptr && slot.root != m_activeView.root)
+        if (slot.active && slot.root != nullptr && slot.root != m_activeView.root)
             GraphicsDiagnosticBuffers::addFrame(buffers.spans, *slot.root, false);
     if (currentFrameView().nativeImage) GraphicsDiagnosticBuffers::addImage(buffers.spans, *currentFrameView().nativeImage, false);
     if (currentFrameView().rangeFrame) GraphicsDiagnosticBuffers::addRange(buffers.spans, *currentFrameView().rangeFrame, false);
@@ -11316,5 +12271,5 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
         {"timingScope", "CPU apply/Render calls include rejected/failed attempts; not GPU completion"},
         {"exclusions", "GPU, allocator metadata, image staging, VTK spare capacity, non-contiguous VTK arrays, pending ingress, workers, analysis snapshots, transient peaks"},
         {"activeMode", static_cast<int>(m_displayMode)}, {"namedSourceCount", static_cast<qsizetype>(std::count_if(m_sourceState.sourceSlots.begin(), m_sourceState.sourceSlots.end(),
-            [](const SourceSlot& slot) { return slot.binding.slot != 0U && slot.root != nullptr; }))}};
+            [](const SourceSlot& slot) { return slot.active && slot.binding.slot != 0U && slot.root != nullptr; }))}};
 }
