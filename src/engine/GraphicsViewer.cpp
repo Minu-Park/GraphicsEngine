@@ -4541,6 +4541,7 @@ bool GraphicsViewer::attachBack()
             return false;
         }
         const QPointer<GraphicsViewer> ownerGuard(owner);
+        const qsizetype originalIndex = userOrderedAttachedTabIds().indexOf(tabId);
         auto taken = takeDataTabForUserAction(tabId);
         if (!taken.has_value())
         {
@@ -4556,7 +4557,7 @@ bool GraphicsViewer::attachBack()
             // The tab must stay intact here: restore it while the transfer handle survives.
             if (taken.has_value() && !taken->tabEntry.pageId.isEmpty())
             {
-                (void)attachDataTab(std::move(*taken));
+                (void)attachDataTabAt(std::move(*taken), originalIndex);
             }
             return false;
         }
@@ -4609,6 +4610,8 @@ bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
     }
     const QPointer<GraphicsViewer> self(this);
     const QString title = entry->title;
+    // Logical strip position before the take; a refused placement restores it (#890).
+    const qsizetype originalIndex = userOrderedAttachedTabIds().indexOf(tabId);
     auto* const detachedView = new GraphicsViewer(m_frameContext);
     const QPointer<GraphicsViewer> detachedGuard(detachedView);
     // Mirror the originating host's non-tab options so uncustomized tab state
@@ -4645,7 +4648,7 @@ bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
     {
         if (detachedTab.has_value() && !detachedTab->tabEntry.pageId.isEmpty() && self != nullptr)
         {
-            (void)attachDataTab(std::move(*detachedTab));
+            (void)attachDataTabAt(std::move(*detachedTab), originalIndex);
         }
         if (detachedGuard != nullptr)
         {
@@ -4702,7 +4705,7 @@ bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
     bool restored = false;
     if (backTab.has_value())
     {
-        restored = self.data()->attachDataTab(std::move(*backTab));
+        restored = self.data()->attachDataTabAt(std::move(*backTab), originalIndex);
     }
     if (!restored)
     {
@@ -5010,6 +5013,11 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const
 }
 
 bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
+{
+    return attachDataTabAt(std::move(detached), std::nullopt);
+}
+
+bool GraphicsViewer::attachDataTabAt(DetachedDataTab&& detached, std::optional<qsizetype> userOrderIndex)
 {
     if (detached.authoritativeOwner == nullptr || detached.tabEntry.pageId.isEmpty())
     {
@@ -5330,10 +5338,19 @@ bool GraphicsViewer::attachDataTab(DetachedDataTab&& detached)
     // an explicit index) appends at the END of the originating strip's user
     // order; it never restores a remembered relative position. Snapshot the
     // full current order and move this tab to its end so the placement also
-    // holds when the user never reordered (empty prior order).
+    // holds when the user never reordered (empty prior order). A failed
+    // Detach/Attach placement is a rollback, not an Attach Back (#890): it
+    // passes the tab's logical index from before the take and restores it.
     QStringList orderSnapshot = userOrderedAttachedTabIds();
     orderSnapshot.removeAll(tabId);
-    orderSnapshot.push_back(tabId);
+    if (userOrderIndex.has_value() && *userOrderIndex >= 0)
+    {
+        orderSnapshot.insert(std::clamp<qsizetype>(*userOrderIndex, 0, orderSnapshot.size()), tabId);
+    }
+    else
+    {
+        orderSnapshot.push_back(tabId);
+    }
     m_userTabOrder = orderSnapshot;
     m_sourceState.pageKeys.insert(tabId, {binding.slot, resourceId});
     if (PageEntry* const inserted = findTabEntry(*slot, tabId); inserted != nullptr)

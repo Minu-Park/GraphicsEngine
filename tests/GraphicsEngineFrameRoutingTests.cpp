@@ -17468,6 +17468,51 @@ void GraphicsEngineFrameRoutingTests::f4AttachBackAppendsEndAndCloseRecreateOrde
         (void)tabC;
     }
 
+    // #890 / PR #891 review: a refused Detach placement is a rollback, not an
+    // explicit Attach Back. The tab returns to its logical index from before the
+    // take, with and without a prior user reorder: [A,B,C], failed detach A =>
+    // [A,B,C]. Explicit Attach Back above still appends.
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(engine.setFrame(threeImageFrame()).admitted());
+        int placements = 0;
+        engine.setDetachedViewPlacement([&placements](GraphicsViewer*, const QString&) {
+            ++placements;
+            return false;
+        });
+        auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(bar != nullptr);
+        const QString tabA = tabIdOf(engine, "image.a");
+        const QString tabB = tabIdOf(engine, "image.b");
+        const QString tabC = tabIdOf(engine, "image.c");
+        QVERIFY(!tabA.isEmpty() && !tabB.isEmpty() && !tabC.isEmpty());
+        QCOMPARE(stripOrder(engine), QStringList({tabA, tabB, tabC}));
+
+        QToolButton* detachA = buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), tabA);
+        QVERIFY(detachA != nullptr);
+        QTest::mouseClick(detachA, Qt::LeftButton, Qt::NoModifier, detachA->rect().center());
+        settle();
+        QCOMPARE(placements, 1);
+        QCOMPARE(engine.attachedTabCount(), 3);
+        QCOMPARE(tabIdOf(engine, "image.a"), tabA);
+        QCOMPARE(stripOrder(engine), QStringList({tabA, tabB, tabC}));
+
+        // After a user reorder, the middle tab's refused detach keeps the user order.
+        dragTabTo(bar, tabA, bar->tabRect(2).center());
+        const QStringList reordered = stripOrder(engine);
+        QCOMPARE(reordered.size(), 3);
+        QCOMPARE(reordered.last(), tabA);
+        QToolButton* detachMiddle = buttonForTab(engine, QStringLiteral("GraphicsSourceTabDetachButton"), reordered.at(1));
+        QVERIFY(detachMiddle != nullptr);
+        QTest::mouseClick(detachMiddle, Qt::LeftButton, Qt::NoModifier, detachMiddle->rect().center());
+        settle();
+        QCOMPARE(placements, 2);
+        QCOMPARE(engine.attachedTabCount(), 3);
+        QCOMPARE(stripOrder(engine), reordered);
+    }
+
     // Multi-source: Attach Back appends at the end of the global strip.
     {
         GraphicsViewer engine(GraphicsFrameContext::local());

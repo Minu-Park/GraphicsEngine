@@ -296,7 +296,11 @@ allocator, result store or worker pool); the owner tracks `m_detachedHosts`,
 a detached tab on the originating host, withdrawal or kind change retires it on
 its host through the two-phase retirement, and Attach Back re-inserts it against
 the owner's current slot root, appended at the end of the owner's strip user
-order (owner decision 2026-12-11; no remembered relative position is restored). On attach, the 2D page is reparented through
+order (owner decision 2026-12-11; no remembered relative position is restored). A
+refused Detach placement or a failed Attach Back is a rollback, not an Attach Back
+(#890): the tab is restored through the private `attachDataTabAt` at its logical
+index in the effective strip order from before the take, so `[A,B,C]` with a failed
+detach of A stays `[A,B,C]`. On attach, the 2D page is reparented through
 `attachSourcePage` (ROIs, viewport, color/range state and the FirstFrame pin move
 with the page widget), while 3D state binds directly to the destination host's
 single preinitialized `VtkViewBackend` (GE-07) via `loadTabState`; analysis

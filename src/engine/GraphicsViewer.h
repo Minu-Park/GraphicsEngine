@@ -914,6 +914,12 @@ private:
      * results and Live bindings into this host's panel without copying payloads.
      */
     bool attachDataTab(DetachedDataTab&& detached);
+    /**
+     * @brief Rollback form of attachDataTab (#890): the tab returns to `userOrderIndex`
+     * in this host's effective strip order (clamped; negative appends) instead of the end. Used only to
+     * undo a failed Detach or Attach Back; explicit Attach Back keeps appending.
+     */
+    bool attachDataTabAt(DetachedDataTab&& detached, std::optional<qsizetype> userOrderIndex);
     /** Retires this Detached GV's mirrored tabs after authoritative teardown/clear. */
     void handleAuthoritativeTeardown();
     /** Forwards one committed authoritative revision to every Detached GV hosting its tabs. */
