@@ -100,26 +100,55 @@ private slots:
         QCOMPARE(comparison.deltas[0].mean.delta, std::optional<double>(0.5));
     }
 
-    void nativeCodePrecisionRemainsFieldIdentity()
+    void fieldPrecisionIdentity_data()
     {
+        QTest::addColumn<int>("domain");
+        QTest::addColumn<QString>("unit");
+        QTest::addColumn<bool>("comparableAfterPrecisionChange");
+        QTest::newRow("calibrated-without-unit")
+            << int(MeasurementValueDomain::Calibrated) << QString() << true;
+        QTest::newRow("native-with-declared-unit")
+            << int(MeasurementValueDomain::Native) << QStringLiteral("count") << true;
+        QTest::newRow("native-code")
+            << int(MeasurementValueDomain::Native) << QString() << false;
+        QTest::newRow("decoded-code")
+            << int(MeasurementValueDomain::Decoded) << QString() << false;
+    }
+
+    void fieldPrecisionIdentity()
+    {
+        QFETCH(int, domain);
+        QFETCH(QString, unit);
+        QFETCH(bool, comparableAfterPrecisionChange);
         auto before = measureResult();
         auto after = measureResult(0.5);
-        before.source.kind = after.source.kind = AnalysisSourceKind::Image;
-        for (auto& row : mutableDataset(before).statistics)
-        {
-            row.name = QStringLiteral("Gray");
-            row.field = {"image.gray", "Gray value", "", MeasurementValueDomain::Native,
-                         MeasurementSampleKind::Pixel, 8};
-        }
-        for (auto& row : mutableDataset(after).statistics)
-        {
-            row.name = QStringLiteral("Gray");
-            row.field = {"image.gray", "Gray value", "", MeasurementValueDomain::Native,
-                         MeasurementSampleKind::Pixel, 12};
-        }
+        const auto setPrecision = [&](AnalysisResult& result, std::uint8_t bits) {
+            for (auto& row : mutableDataset(result).statistics)
+            {
+                row.field.domain = static_cast<MeasurementValueDomain>(domain);
+                row.field.unitSymbol = unit.toStdString();
+                row.field.bitsPerSample = bits;
+            }
+        };
+        setPrecision(before, 8);
+        setPrecision(after, 8);
+        // The identities must be unique before the precision change, so a
+        // repeated row cannot independently cause the expected refusal.
+        QVERIFY(compareAnalysisStatistics(before, after).isComparable());
+
+        setPrecision(after, 12);
         const auto comparison = compareAnalysisStatistics(before, after);
-        QCOMPARE(comparison.mismatches, only(AnalysisComparisonMismatch::QuantityOrUnit));
-        QVERIFY(comparison.deltas.isEmpty());
+        if (comparableAfterPrecisionChange)
+        {
+            QVERIFY(comparison.isComparable());
+            QCOMPARE(comparison.deltas.size(), 2);
+            QCOMPARE(comparison.deltas[0].mean.delta, std::optional<double>(0.5));
+        }
+        else
+        {
+            QCOMPARE(comparison.mismatches, only(AnalysisComparisonMismatch::QuantityOrUnit));
+            QVERIFY(comparison.deltas.isEmpty());
+        }
     }
 
     void eachContractMismatchIsReportedAlone_data()

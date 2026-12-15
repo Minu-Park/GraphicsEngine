@@ -49,26 +49,9 @@ bool sameRequest(const AnalysisResult& left, const AnalysisResult& right)
     return !widthA || (a.histogramBinWidth == b.histogramBinWidth && a.histogramBinUnit == b.histogramBinUnit);
 }
 
-// A value-converted field (calibrated or with a declared unit) keeps its
-// numeric meaning when only the declared precision changes, for example a PGM
-// maxval or PNG sBIT change. A native/decoded code field uses bitsPerSample as
-// its code scale, so different precision is a different quantity there.
-bool sameField(const MeasurementFieldDescriptor& left, const MeasurementFieldDescriptor& right)
-{
-    if (left.id != right.id || left.displayName != right.displayName
-        || left.unitSymbol != right.unitSymbol || left.domain != right.domain
-        || left.sampleKind != right.sampleKind)
-    {
-        return false;
-    }
-    const bool convertedValue = left.domain == MeasurementValueDomain::Calibrated
-        || !left.unitSymbol.empty();
-    return convertedValue || left.bitsPerSample == right.bitsPerSample;
-}
-
 bool sameIdentity(const AnalysisStatistics& left, const AnalysisStatistics& right)
 {
-    return left.name == right.name && sameField(left.field, right.field);
+    return left.name == right.name && sameMeasurementNumericIdentity(left.field, right.field);
 }
 
 const QVector<AnalysisStatistics>& rowsOf(const AnalysisResult& result)

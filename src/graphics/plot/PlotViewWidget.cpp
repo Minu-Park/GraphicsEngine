@@ -51,23 +51,6 @@ struct MeanAnnotation
 using SeriesRangeSummary = PlotSeriesSummary::RangeSummary;
 using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 
-// Precision is metadata for a value-converted field, so a bit-only refresh
-// preserves the plot state. Native/decoded code fields use the bit depth as
-// their code scale, so a precision change starts a new display domain.
-[[nodiscard]] bool sameMeasurementField(const MeasurementFieldDescriptor& left,
-                                        const MeasurementFieldDescriptor& right)
-{
-    if (left.id != right.id || left.displayName != right.displayName
-        || left.unitSymbol != right.unitSymbol || left.domain != right.domain
-        || left.sampleKind != right.sampleKind)
-    {
-        return false;
-    }
-    const bool convertedValue = left.domain == MeasurementValueDomain::Calibrated
-        || !left.unitSymbol.empty();
-    return convertedValue || left.bitsPerSample == right.bitsPerSample;
-}
-
 [[nodiscard]] bool hasOnlyEmptyHistogramStatistics(const AnalysisDataset& data)
 {
     return data.series.isEmpty() && !data.statistics.isEmpty()
@@ -118,7 +101,7 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
             ? left.statistics[index].field : left.series[index].field;
         const MeasurementFieldDescriptor& rightField = right.series.isEmpty()
             ? right.statistics[index].field : right.series[index].field;
-        if (leftName != rightName || !sameMeasurementField(leftField, rightField))
+        if (leftName != rightName || !sameMeasurementNumericIdentity(leftField, rightField))
         {
             return false;
         }
@@ -134,8 +117,8 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
         && left.region.shape == right.region.shape
         && left.xUnit == right.xUnit && left.yUnit == right.yUnit
         && left.xLabel == right.xLabel && left.yLabel == right.yLabel
-        && sameMeasurementField(left.xField, right.xField)
-        && sameMeasurementField(left.yField, right.yField)
+        && sameMeasurementNumericIdentity(left.xField, right.xField)
+        && sameMeasurementNumericIdentity(left.yField, right.yField)
         && sameHistogramFields(left, right);
 }
 
@@ -774,9 +757,9 @@ void PlotViewWidget::refreshAnalysisDataset(const AnalysisDataset& analysisData)
         && m_sourceData.region.shape == analysisData.region.shape
         && m_sourceData.xUnit == analysisData.xUnit && m_sourceData.yUnit == analysisData.yUnit
         && m_sourceData.xLabel == analysisData.xLabel && m_sourceData.yLabel == analysisData.yLabel
-        && sameMeasurementField(m_sourceData.xField, analysisData.xField)
-        && sameMeasurementField(m_sourceData.yField, analysisData.yField)
-        && sameMeasurementField(m_sourceData.projectionYField, analysisData.projectionYField);
+        && sameMeasurementNumericIdentity(m_sourceData.xField, analysisData.xField)
+        && sameMeasurementNumericIdentity(m_sourceData.yField, analysisData.yField)
+        && sameMeasurementNumericIdentity(m_sourceData.projectionYField, analysisData.projectionYField);
     if (sameDomain && analysisData.mode == AnalysisMode::Histogram)
     {
         sameDomain = sameHistogramFields(m_sourceData, analysisData);
@@ -786,7 +769,7 @@ void PlotViewWidget::refreshAnalysisDataset(const AnalysisDataset& analysisData)
         sameDomain = m_sourceData.series.size() == analysisData.series.size();
         for (int index = 0; sameDomain && index < analysisData.series.size(); ++index)
         {
-            sameDomain = sameMeasurementField(m_sourceData.series[index].field,
+            sameDomain = sameMeasurementNumericIdentity(m_sourceData.series[index].field,
                                               analysisData.series[index].field)
                 && m_sourceData.series[index].role == analysisData.series[index].role;
         }
