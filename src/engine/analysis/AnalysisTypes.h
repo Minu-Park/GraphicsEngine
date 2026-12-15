@@ -101,6 +101,13 @@ struct AnalysisRegionKey
 {
     QString sourceId;
     std::uint64_t regionId = 0;
+
+    /** Normalize blank and padded IDs for both result matching and overlay keys. */
+    [[nodiscard]] static QString canonicalSourceId(const QString& source)
+    {
+        const QString trimmed = source.trimmed();
+        return trimmed.isEmpty() ? QStringLiteral("__default__") : trimmed;
+    }
 };
 
 inline bool operator==(const AnalysisRegionKey& left, const AnalysisRegionKey& right) noexcept
@@ -169,8 +176,7 @@ struct AnalysisRegion
      */
     [[nodiscard]] AnalysisRegionKey key() const
     {
-        const QString trimmedSourceId = sourceId.trimmed();
-        return {trimmedSourceId.isEmpty() ? QStringLiteral("__default__") : trimmedSourceId, id};
+        return {AnalysisRegionKey::canonicalSourceId(sourceId), id};
     }
 };
 

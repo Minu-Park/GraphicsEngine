@@ -9,8 +9,7 @@ AnalysisSourceResolver::AnalysisSourceResolver(Context context)
 
 QString AnalysisSourceResolver::canonicalSourceId(const QString& sourceId)
 {
-    const QString trimmed = sourceId.trimmed();
-    return trimmed.isEmpty() ? QStringLiteral("__default__") : trimmed;
+    return AnalysisRegionKey::canonicalSourceId(sourceId);
 }
 
 AnalysisSourceKind AnalysisSourceResolver::defaultKind() const noexcept

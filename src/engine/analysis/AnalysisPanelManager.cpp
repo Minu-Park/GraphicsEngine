@@ -58,17 +58,6 @@ namespace
 }
 
 /**
- * @brief Returns the canonical source token used by region keys.
- * @param sourceId Raw source ID recorded for a result or view.
- * @return The trimmed source ID, or `__default__` for the untagged/default source.
- */
-[[nodiscard]] QString canonicalSourceId(const QString& sourceId)
-{
-    const QString trimmed = sourceId.trimmed();
-    return trimmed.isEmpty() ? QStringLiteral("__default__") : trimmed;
-}
-
-/**
  * @brief Parses the result ID stored in a status-tab property.
  * @param value Stored ID text, with or without braces.
  * @return The parsed ID, or a null ID when the text is not a UUID.
@@ -441,15 +430,15 @@ QVector<QString> AnalysisPanelManager::sourceIdsForResult(const QUuid& resultId)
 
 bool AnalysisPanelManager::resultMatchesSource(const QUuid& resultId, const QString& sourceId) const
 {
-    const QString wanted = canonicalSourceId(sourceId);
+    const QString wanted = AnalysisRegionKey::canonicalSourceId(sourceId);
     const QVector<QString> candidates = sourceIdsForResult(resultId);
     if (wanted == QStringLiteral("__default__"))
     {
         return std::all_of(candidates.cbegin(), candidates.cend(),
-                           [](const QString& candidate) { return canonicalSourceId(candidate) == QStringLiteral("__default__"); });
+                           [](const QString& candidate) { return AnalysisRegionKey::canonicalSourceId(candidate) == QStringLiteral("__default__"); });
     }
     return std::any_of(candidates.cbegin(), candidates.cend(),
-                       [&wanted](const QString& candidate) { return canonicalSourceId(candidate) == wanted; });
+                       [&wanted](const QString& candidate) { return AnalysisRegionKey::canonicalSourceId(candidate) == wanted; });
 }
 
 QVector<QUuid> AnalysisPanelManager::closeResultsForSource(const QString& sourceId)
