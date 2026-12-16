@@ -1,12 +1,12 @@
 #include "ipc/RegionDescriptor.h"
 
-#ifndef Q_OS_WIN
+#ifndef _WIN32
 #include <unistd.h>
 #endif
 
 namespace Ipc
 {
-RegionDescriptor::RegionDescriptor(NativeHandle handle, quint64 sizeBytes, bool owned)
+RegionDescriptor::RegionDescriptor(NativeHandle handle, ByteCount sizeBytes, bool owned)
     : _handle(handle)
     , _sizeBytes(sizeBytes)
     , _owned(owned)
@@ -42,12 +42,12 @@ RegionDescriptor& RegionDescriptor::operator=(RegionDescriptor&& other) noexcept
     return *this;
 }
 
-RegionDescriptor RegionDescriptor::adopt(NativeHandle handle, quint64 sizeBytes)
+RegionDescriptor RegionDescriptor::adopt(NativeHandle handle, ByteCount sizeBytes)
 {
     return RegionDescriptor(handle, sizeBytes, true);
 }
 
-RegionDescriptor RegionDescriptor::borrow(NativeHandle handle, quint64 sizeBytes)
+RegionDescriptor RegionDescriptor::borrow(NativeHandle handle, ByteCount sizeBytes)
 {
     return RegionDescriptor(handle, sizeBytes, false);
 }
@@ -55,7 +55,7 @@ RegionDescriptor RegionDescriptor::borrow(NativeHandle handle, quint64 sizeBytes
 void RegionDescriptor::reset()
 {
     if (_owned && _handle != invalidHandle) {
-#ifdef Q_OS_WIN
+#ifdef _WIN32
         CloseHandle(_handle);
 #else
         ::close(_handle);

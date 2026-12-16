@@ -2,7 +2,7 @@
 
 /**
  * @file GraphicsSharedAllocation.h
- * @brief Mapping-backed GraphicsAllocation living in a LocalIpc SharedRegion.
+ * @brief Mapping-backed GraphicsAllocation living in a shared region.
  *
  * Each allocation places a lock-free release/acquire generation word at the start
  * of its SharedRegion before the aligned sample payload. Publication seals the
@@ -16,10 +16,7 @@
 #include "engine/GraphicsAllocation.h"
 #include "engine/GraphicsFrameContext.h"
 #include "engine/GraphicsSpan.h"
-#include "ipc/RegionDescriptor.h"
-#include "ipc/SharedRegion.h"
-
-#include <QString>
+#include "backend/GraphicsRegionBinding.h"
 
 #include <atomic>
 #include <cstddef>
@@ -338,9 +335,9 @@ public:
     [[nodiscard]] std::uint32_t loadPublishedGeneration() const noexcept;
 
     [[nodiscard]] const Ipc::RegionDescriptor& readOnlyDescriptor() const noexcept;
-    [[nodiscard]] Ipc::RegionDescriptor exportReadOnlyDescriptor(QString* error = nullptr) const;
+    [[nodiscard]] Ipc::RegionDescriptor exportReadOnlyDescriptor(graphics_backend_detail::RegionError* error = nullptr) const;
     /** Duplicates the writable descriptor; only the broker hands it to a lease's own peer and epoch. */
-    [[nodiscard]] Ipc::RegionDescriptor exportWritableDescriptor(QString* error = nullptr) const;
+    [[nodiscard]] Ipc::RegionDescriptor exportWritableDescriptor(graphics_backend_detail::RegionError* error = nullptr) const;
     /** Borrow the region while this backing is retained. */
     [[nodiscard]] Ipc::SharedRegion* sharedRegion() const noexcept { return m_region.get(); }
 
