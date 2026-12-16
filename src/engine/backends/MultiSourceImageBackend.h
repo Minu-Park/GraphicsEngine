@@ -210,6 +210,36 @@ public:
      *          the cold strip-sync path, never per frame.
      */
     void setAttachedTabActionsEnabled(bool enabled);
+    /**
+     * @brief Shows or moves the drag-attach ghost preview tab (#890).
+     * @details Inserts a disabled, empty-text placeholder tab at logical
+     *          @p insertIndex (`0 .. attachedTabs.size()`) showing @p title at
+     *          ~40% opacity, owned by @p ownerTag. While active the strip
+     *          counts `attachedTabs.size() + 1` bar tabs, real tab `i` sits at
+     *          bar index `i + 1` when `i >= insertIndex`, per-tab Detach/Close
+     *          buttons rebind to those exact bar indices, tab reordering is
+     *          disabled, and a hidden (0/1-tab) strip previews temporarily.
+     *          Repeating the same `(ownerTag, title, insertIndex)` is a no-op.
+     */
+    void setAttachDragGhost(const QString& ownerTag, const QString& title, int insertIndex);
+    /**
+     * @brief Removes the drag-attach ghost if @p ownerTag owns it (#890).
+     * @details An empty @p ownerTag clears any active ghost. Real action
+     *          buttons rebind to their unshifted bar indices, drag mode is
+     *          restored, and a 0/1-tab strip hides again with zero height.
+     */
+    void clearAttachDragGhost(const QString& ownerTag = QString());
+    /** @brief True while a drag-attach ghost preview tab is shown (#890). */
+    [[nodiscard]] bool hasAttachDragGhost() const noexcept;
+    /** @brief Logical ghost insert index (`0 .. attachedTabs.size()`), or -1 while inactive (#890). */
+    [[nodiscard]] int attachDragGhostIndex() const noexcept;
+    /**
+     * @brief Logical drop index for a global drag position (#890).
+     * @details Counts real (non-ghost) tabs whose tab-rect center lies left of
+     *          the pointer in the tab bar, giving natural ghost-width
+     *          hysteresis; `-1` without a tab bar.
+     */
+    [[nodiscard]] int attachDropIndexForGlobalPos(const QPoint& globalPos) const;
     /** Replaces the Grid cell backend pages in strip order; their count is the eligible count. */
     void setGridCells(const QStringList& cellPageIds);
     [[nodiscard]] int gridEligibleCount() const noexcept { return m_gridEligibleCount; }
@@ -464,10 +494,26 @@ private:
     /** The drag ended before its release (cancel, lost release, deactivation); a late bar release only restores. */
     bool m_tabDragEndedEarly = false;
     bool m_tabDragOutside = false;
+    std::uint64_t m_tabDragGeneration = 0;
+    /** Host-managed tab pressed during a movable-strip drag; activation is deferred to release settlement. */
+    QString m_pendingActivatedTabId;
     /** True while the application-wide drag-cancel observer is installed (only during a strip drag). */
     bool m_tabDragCancelObserver = false;
     QVector<AttachedTab> m_attachedTabs;
     QString m_activeAttachedTabId;
+    /**
+     * @brief Active drag-attach ghost preview (#890).
+     * @details While true, `m_tabBar` holds `m_attachedTabs.size() + 1` tabs:
+     *          the ghost (empty tab data, disabled) at logical
+     *          `m_attachGhostIndex`, real tabs shifted behind it. Only the drag
+     *          owner named by `m_attachGhostOwnerTag` may clear or move it.
+     */
+    bool m_attachGhostActive = false;
+    QString m_attachGhostOwnerTag;
+    QString m_attachGhostTitle;
+    int m_attachGhostIndex = 0;
+    QPointer<QWidget> m_attachGhostWidget;
+    QPointer<QLabel> m_attachGhostLabel;
     QStringList m_gridCellPageIds;
     int m_gridEligibleCount = 0;
     std::uint64_t m_nextEntryGeneration = 0;
@@ -569,8 +615,14 @@ private:
     void clearAttachedTabActionButtons();
     /** Enables tab-bar drag (reorder + drag-out Detach) exactly while the hosted strip allows it (#843). */
     void updateTabBarDragMode();
-    /** Current strip order as opaque tab IDs, read back from the tab bar widgets. */
+    /** Current strip order as opaque tab IDs, read back from the tab bar widgets (ghost skipped, #890). */
     [[nodiscard]] QStringList tabBarTabIdsInOrder() const;
+    /** Bar index of real tab `i` while a drag ghost shifts the tail (#890). */
+    [[nodiscard]] int attachGhostBarIndexFor(int realIndex) const noexcept;
+    /** Builds the faded ghost preview widget with title label and glyph placeholders (#890). */
+    [[nodiscard]] QWidget* createAttachGhostWidget(const QString& title);
+    /** Detaches the ghost widget/tab without deleting the widget (#890). */
+    void removeAttachGhostTab();
     /** Activates the frame layout when source-controls visibility actually changed. */
     void activateSourceControlsParentLayout(bool wasHidden);
     void synchronizeActiveActions();

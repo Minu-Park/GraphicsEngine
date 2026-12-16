@@ -55,6 +55,7 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 }
 #include <QEvent>
 #include <QHideEvent>
+#include <QTabBar>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -487,11 +488,14 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             [this](const QString& tabId) { (void)detachDataTabForUserAction(tabId); }, Qt::QueuedConnection);
     connect(m_imageBackend, &MultiSourceImageBackend::attachedTabCloseRequested, this,
             [this](const QString& tabId) { (void)closeAttachedTabForUserAction(tabId); }, Qt::QueuedConnection);
-    // #843 reorder: queued like Detach/Close so the strip is never rebuilt
-    // underneath the backend's own drag handling; applyAttachedTabReorder
-    // revalidates the reported order against the attached set at execution.
+    // #843 reorder: the backend already queues this emission until after
+    // QTabBar::mouseReleaseEvent settles, so direct delivery never rebuilds
+    // the strip inside the bar's drag handling and avoids a second queued
+    // hop that let a stale back-and-forth drag overwrite the newer order.
+    // applyAttachedTabReorder revalidates the reported order against the
+    // attached set at execution.
     connect(m_imageBackend, &MultiSourceImageBackend::attachedTabStripReordered, this,
-            &GraphicsViewer::applyAttachedTabReorder, Qt::QueuedConnection);
+            &GraphicsViewer::applyAttachedTabReorder, Qt::DirectConnection);
     connect(m_imageBackend, &MultiSourceImageBackend::sourceLayoutPreferenceRequested, this,
             [this](const GraphicsSourceLayout layout) { applySourceLayoutPreference(layout); });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& pageId)
@@ -800,6 +804,11 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
 
 GraphicsViewer::~GraphicsViewer()
 {
+    // #890: a dying detached view must not leave its ghost on the owner.
+    if (m_attachDragActive)
+    {
+        cancelAttachDrag();
+    }
     // #854 F3: detach multi-host tracking first so neither a dying Detached GV nor a
     // dying Authoritative Source Owner can leave a dangling host/tab registration.
     if (isDetachedHost())
@@ -1770,9 +1779,42 @@ void GraphicsViewer::beginVtkRenderTask(const QString& text)
     beginLongTask(text);
 }
 
+void GraphicsViewer::syncViewportOverlayMessage()
+{
+    if (m_viewportOverlay == nullptr) return;
+    if (!m_saveOverlayText.isEmpty())
+    {
+        m_viewportOverlay->setMessage(m_saveOverlayText, GraphicsViewportOverlay::Kind::Info, true);
+        return;
+    }
+    if (m_longTaskDepth > 0 && !m_longTaskOverlayText.isEmpty())
+    {
+        m_viewportOverlay->setMessage(m_longTaskOverlayText, GraphicsViewportOverlay::Kind::Info, true);
+        return;
+    }
+    if (!m_viewportMessageText.isEmpty())
+    {
+        const auto overlayKind = m_viewportMessageKind == ViewportMessageKind::Error
+            ? GraphicsViewportOverlay::Kind::Error
+            : (m_viewportMessageKind == ViewportMessageKind::Warning
+                ? GraphicsViewportOverlay::Kind::Warning
+                : GraphicsViewportOverlay::Kind::Info);
+        m_viewportOverlay->setMessage(m_viewportMessageText, overlayKind, false);
+        return;
+    }
+    m_viewportOverlay->clearMessage();
+}
+
 void GraphicsViewer::beginLongTask(const QString& text)
 {
     ++m_longTaskDepth;
+    m_longTaskOverlayText = text;
+    syncViewportOverlayMessage();
+    // Paint immediately before synchronous VTK geometry upload starts.
+    if (m_viewportOverlay != nullptr && m_viewportOverlay->isVisible())
+    {
+        m_viewportOverlay->repaint();
+    }
     emit longTaskStarted(text);
 }
 
@@ -1787,6 +1829,8 @@ void GraphicsViewer::endLongTask()
     --m_longTaskDepth;
     if (m_longTaskDepth == 0)
     {
+        m_longTaskOverlayText.clear();
+        syncViewportOverlayMessage();
         emit longTaskFinished();
     }
 }
@@ -5501,6 +5545,306 @@ bool GraphicsViewer::attachBack()
         notifyDetachedViewEmptiedIfNeeded(true);
     }
     return attachedAny;
+}
+
+bool GraphicsViewer::attachDragIdentity(QString& tabId, QString& title) const
+{
+    // #890: same traversal as attachBack() — first active slot, first hosted
+    // page — independent of 2D-only state, so 3D-only tabs qualify identically.
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        if (!slot.active || slot.pages.empty())
+        {
+            continue;
+        }
+        const PageEntry& entry = slot.pages.front();
+        tabId = entry.pageId;
+        title = entry.title.isEmpty() ? tr("Tab") : entry.title;
+        return !tabId.isEmpty();
+    }
+    return false;
+}
+
+GraphicsViewer* GraphicsViewer::attachDragEligibleOwner(const QString& tabId)
+{
+    if (!isDetachedView() || tabId.isEmpty())
+    {
+        return nullptr;
+    }
+    GraphicsViewer* const owner = authoritativeOwner();
+    if (owner == nullptr || owner == this || owner->m_imageBackend == nullptr)
+    {
+        return nullptr;
+    }
+    if (!owner->isVisible())
+    {
+        return nullptr;
+    }
+    const QWidget* const ownerWindow = owner->window();
+    if (ownerWindow == nullptr || ownerWindow->isMinimized())
+    {
+        return nullptr;
+    }
+    if (owner->m_viewportOnly || owner->m_effectiveSourceLayout != GraphicsSourceLayout::Tabs)
+    {
+        return nullptr;
+    }
+    // The reservation/anchor must still name this host for this exact tab.
+    const auto reserved = owner->m_detachedTabBindings.constFind(tabId);
+    if (reserved == owner->m_detachedTabBindings.cend()
+        || owner->m_detachedTabHosts.value(tabId).data() != this)
+    {
+        return nullptr;
+    }
+    return owner;
+}
+
+QString GraphicsViewer::attachDragOwnerTag() const
+{
+    // Unique for this view's lifetime; only compared while this view lives.
+    return QStringLiteral("detached-%1").arg(reinterpret_cast<quintptr>(this), 0, 16);
+}
+
+void GraphicsViewer::cancelAttachDrag()
+{
+    GraphicsViewer* owner = m_attachDragOwner.data();
+    if (owner == nullptr)
+    {
+        GraphicsViewer* const authoritative = authoritativeOwner();
+        if (authoritative != nullptr && authoritative != this)
+        {
+            owner = authoritative;
+        }
+    }
+    const QPointer<GraphicsViewer> self(this);
+    const QPointer<GraphicsViewer> ownerGuard(owner);
+    if (ownerGuard != nullptr && ownerGuard->m_imageBackend != nullptr)
+    {
+        ownerGuard->m_imageBackend->clearAttachDragGhost(attachDragOwnerTag());
+    }
+    if (!self)
+    {
+        return;
+    }
+    m_attachDragActive = false;
+    m_attachDragOwner = nullptr;
+    m_attachDragTabId.clear();
+    m_attachDragTitle.clear();
+    m_attachDragInsertIndex = -1;
+}
+
+bool GraphicsViewer::updateAttachDrag(const QPoint& globalPos)
+{
+    const QPointer<GraphicsViewer> self(this);
+    QString tabId;
+    QString title;
+    if (!attachDragIdentity(tabId, title))
+    {
+        cancelAttachDrag();
+        return false;
+    }
+    GraphicsViewer* const owner = attachDragEligibleOwner(tabId);
+    if (owner == nullptr)
+    {
+        cancelAttachDrag();
+        return false;
+    }
+    const QPointer<GraphicsViewer> ownerGuard(owner);
+    const QString ownerTag = attachDragOwnerTag();
+    MultiSourceImageBackend* const backend = owner->m_imageBackend;
+
+    // Strip-band hit test in owner-local coordinates (#890): the visible
+    // strip qualifies from 12px above it; a hidden 0/1-tab strip previews
+    // from 36px above the status bar (or the owner bottom), so the band that
+    // opens the 28px strip is a strict subset of the band that then keeps it
+    // open — zero flicker. The upper viewport canvas never qualifies.
+    const QPoint ownerLocal = owner->mapFromGlobal(globalPos);
+    if (!owner->rect().contains(ownerLocal))
+    {
+        if (self && ownerGuard)
+        {
+            backend->clearAttachDragGhost(ownerTag);
+        }
+        if (self)
+        {
+            m_attachDragActive = false;
+            m_attachDragOwner = nullptr;
+            m_attachDragInsertIndex = -1;
+        }
+        return false;
+    }
+    QWidget* const strip = backend->sourceControlsWidget();
+    QWidget* const statusBar = owner->m_chrome != nullptr ? owner->m_chrome->statusBar() : nullptr;
+    int stripTop = 0;
+    if (strip != nullptr && strip->isVisible())
+    {
+        stripTop = std::max(0, strip->mapTo(owner, QPoint(0, 0)).y() - 12);
+    }
+    else
+    {
+        const int statusTop = (statusBar != nullptr && statusBar->isVisible())
+            ? statusBar->mapTo(owner, QPoint(0, 0)).y()
+            : owner->height();
+        stripTop = std::max(0, statusTop - 36);
+    }
+    if (ownerLocal.y() < stripTop || ownerLocal.y() >= owner->height())
+    {
+        if (self && ownerGuard)
+        {
+            backend->clearAttachDragGhost(ownerTag);
+        }
+        if (self)
+        {
+            m_attachDragActive = false;
+            m_attachDragOwner = nullptr;
+            m_attachDragInsertIndex = -1;
+        }
+        return false;
+    }
+
+    const int attachedCount = owner->attachedTabCount();
+    const bool stripWasVisible = strip != nullptr && strip->isVisible();
+    int insertIndex = attachedCount;
+    if (stripWasVisible)
+    {
+        insertIndex = backend->attachDropIndexForGlobalPos(globalPos);
+        if (insertIndex < 0)
+        {
+            insertIndex = attachedCount;
+        }
+        backend->setAttachDragGhost(ownerTag, title, insertIndex);
+    }
+    else
+    {
+        // Hidden strip: show the ghost at the end first so the strip lays
+        // out, then re-evaluate against the real tab rects — even a single
+        // move straight onto index 0 places the ghost accurately.
+        backend->setAttachDragGhost(ownerTag, title, attachedCount);
+        if (!self || !ownerGuard)
+        {
+            return false;
+        }
+        if (owner->layout() != nullptr)
+        {
+            owner->layout()->activate();
+        }
+        if (strip != nullptr && strip->layout() != nullptr)
+        {
+            strip->layout()->activate();
+        }
+        if (backend->m_tabBar != nullptr && backend->m_tabBar->width() > 0)
+        {
+            const int recomputed = backend->attachDropIndexForGlobalPos(globalPos);
+            if (recomputed >= 0 && recomputed != attachedCount)
+            {
+                insertIndex = recomputed;
+                backend->setAttachDragGhost(ownerTag, title, insertIndex);
+            }
+        }
+    }
+    if (!self || !ownerGuard)
+    {
+        return false;
+    }
+    const int ghostIndex = backend->attachDragGhostIndex();
+    m_attachDragActive = true;
+    m_attachDragOwner = ownerGuard.data();
+    m_attachDragTabId = tabId;
+    m_attachDragTitle = title;
+    m_attachDragInsertIndex = ghostIndex >= 0 ? ghostIndex : insertIndex;
+    return true;
+}
+
+bool GraphicsViewer::finishAttachDrag(const QPoint& globalPos)
+{
+    if (!isDetachedView())
+    {
+        return false;
+    }
+    const QPointer<GraphicsViewer> self(this);
+    QString tabId;
+    QString title;
+    if (!attachDragIdentity(tabId, title))
+    {
+        cancelAttachDrag();
+        return false;
+    }
+    GraphicsViewer* const owner = attachDragEligibleOwner(tabId);
+    if (owner == nullptr)
+    {
+        cancelAttachDrag();
+        return false;
+    }
+    const QPointer<GraphicsViewer> ownerGuard(owner);
+    // Rollback position on this detached host, captured before the take
+    // (same seam as a refused Detach placement, #890).
+    const qsizetype originalIndex = userOrderedAttachedTabIds().indexOf(tabId);
+
+    if (!updateAttachDrag(globalPos))
+    {
+        if (self)
+        {
+            cancelAttachDrag();
+        }
+        return false;
+    }
+    if (!self || !ownerGuard)
+    {
+        return false;
+    }
+    // Re-read the exact tab/index the recompute settled on; identity or
+    // index drift since the eligibility check aborts the drop cleanly.
+    if (m_attachDragTabId != tabId)
+    {
+        cancelAttachDrag();
+        return false;
+    }
+    const int insertIndex = m_attachDragInsertIndex;
+    const QString ownerTag = attachDragOwnerTag();
+    // Clear the ghost BEFORE transferring so the strip is clean for the take.
+    ownerGuard->m_imageBackend->clearAttachDragGhost(ownerTag);
+    if (!self || !ownerGuard)
+    {
+        return false;
+    }
+    m_attachDragActive = false;
+    m_attachDragOwner = nullptr;
+    m_attachDragInsertIndex = -1;
+
+    auto taken = takeDataTabForUserAction(tabId);
+    if (!taken.has_value())
+    {
+        return false;
+    }
+    if (!self)
+    {
+        return false;
+    }
+    const bool attached = ownerGuard != nullptr
+        && ownerGuard->attachDataTabAt(std::move(*taken), insertIndex);
+    if (!self)
+    {
+        return attached;
+    }
+    if (!attached)
+    {
+        // Restore the exact tab here without reporting an empty detached view.
+        if (taken.has_value() && !taken->tabEntry.pageId.isEmpty())
+        {
+            (void)attachDataTabAt(std::move(*taken), originalIndex);
+        }
+        if (self)
+        {
+            m_attachDragTabId.clear();
+            m_attachDragTitle.clear();
+        }
+        return false;
+    }
+    m_attachDragTabId.clear();
+    m_attachDragTitle.clear();
+    // Last action: a slot may deleteLater() this view.
+    notifyDetachedViewEmptiedIfNeeded(true);
+    return true;
 }
 
 void GraphicsViewer::closeDetachedView()
@@ -10706,18 +11050,15 @@ void GraphicsViewer::setPointerStatusText(const QString& text)
 
 void GraphicsViewer::showViewportMessage(const QString& text, const ViewportMessageKind kind)
 {
-    if (m_viewportOverlay == nullptr) return;
-    const auto overlayKind = kind == ViewportMessageKind::Error
-        ? GraphicsViewportOverlay::Kind::Error
-        : (kind == ViewportMessageKind::Warning
-            ? GraphicsViewportOverlay::Kind::Warning
-            : GraphicsViewportOverlay::Kind::Info);
-    m_viewportOverlay->setMessage(text, overlayKind, false);
+    m_viewportMessageText = text;
+    m_viewportMessageKind = kind;
+    syncViewportOverlayMessage();
 }
 
 void GraphicsViewer::clearViewportMessage()
 {
-    if (m_viewportOverlay != nullptr) m_viewportOverlay->clearMessage();
+    m_viewportMessageText.clear();
+    syncViewportOverlayMessage();
 }
 
 void GraphicsViewer::openFileFromDialog()
@@ -10852,12 +11193,8 @@ void GraphicsViewer::saveFromDialog(const bool currentImageOnly)
         m_saveResultSummary = resultSummary;
         m_saveDestination = selectedPath;
         m_chrome->setSaveInProgress(true);
-        if (m_viewportOverlay != nullptr)
-        {
-            m_viewportOverlay->setMessage(
-                tr("Saving %1…").arg(QFileInfo(selectedPath).fileName()),
-                GraphicsViewportOverlay::Kind::Info, true);
-        }
+        m_saveOverlayText = tr("Saving %1…").arg(QFileInfo(selectedPath).fileName());
+        syncViewportOverlayMessage();
         emit saveStarted(submission.jobId, selectedPath);
         return;
     }
@@ -10875,7 +11212,8 @@ void GraphicsViewer::handleSaveFinished(
     // this viewer, so the engine is not used after the signal.
     const QPointer<GraphicsViewer> self(this);
     m_chrome->setSaveInProgress(false);
-    if (m_viewportOverlay != nullptr) m_viewportOverlay->clearMessage();
+    m_saveOverlayText.clear();
+    syncViewportOverlayMessage();
     refreshStatusBar();
     const QString summary = m_saveResultSummary;
     m_saveResultSummary.clear();
@@ -10903,9 +11241,9 @@ void GraphicsViewer::handleSaveFinished(
         GraphicsEngineMessageBox::saveFailed(this, destination, error);
         if (!self) return;
         // Keep a short error marker in the viewport bubble after the dialog.
-        m_viewportOverlay->setMessage(
-            tr("Save failed: %1").arg(QFileInfo(destination).fileName()),
-            GraphicsViewportOverlay::Kind::Error, false);
+        m_viewportMessageText = tr("Save failed: %1").arg(QFileInfo(destination).fileName());
+        m_viewportMessageKind = ViewportMessageKind::Error;
+        syncViewportOverlayMessage();
     }
 }
 

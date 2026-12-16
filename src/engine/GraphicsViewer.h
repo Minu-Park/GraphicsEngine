@@ -244,6 +244,41 @@ public:
      *          (owner decision 2026-12-11; no remembered relative position).
      *          On failure the tab stays intact in this detached view. GUI thread only. */
     bool attachBack();
+    /**
+     * @brief Drags this detached view's tab over its originating viewer's strip (#890, Option B).
+     * @details Owner-approved minimal host seam: the host forwards title-bar
+     *          drag-move positions while the user drags a detached shell. Only
+     *          the authoritative owner in a visible, non-minimized, Tabs,
+     *          non-viewport-only window whose reservation for this exact tab is
+     *          still valid can accept; the pointer must be in the owner's
+     *          bottom strip band (the strip itself widened by 12px, or the
+     *          36px above the status bar while a 0/1-tab strip is hidden), the
+     *          upper viewport canvas never qualifies. Inside the band a faded
+     *          ghost preview tab appears/moves at the computed drop index and
+     *          true is returned; outside or ineligible the ghost is cleared
+     *          and false is returned. Works for every detached tab kind (2D
+     *          Image, Range, and 3D-only PointCloud/Surface) from the hosted
+     *          tab's source-slot identity. GUI thread only.
+     */
+    bool updateAttachDrag(const QPoint& globalPos);
+    /**
+     * @brief Drops this detached view's tab into the originating strip (#890).
+     * @details Recomputes eligibility and the exact drop index from
+     *          @p globalPos, clears the ghost, then transfers the exact tab
+     *          into `attachDataTabAt(insertIndex)` (zero-copy, state
+     *          preserving, same seam as `attachBack()`). On failure the tab is
+     *          restored at its original detached index without emitting
+     *          `detachedViewEmptied` and false is returned; on success
+     *          `detachedViewEmptied` is the last action. GUI thread only.
+     */
+    bool finishAttachDrag(const QPoint& globalPos);
+    /**
+     * @brief Cancels an active attach drag (#890).
+     * @details Clears this view's ghost on the originating viewer, if any;
+     *          the tab stays in this detached view. Safe to call when no drag
+     *          is active, and from the destructor. GUI thread only.
+     */
+    void cancelAttachDrag();
     /** @brief Retires this detached view's tab without attaching back (#844).
      *  @details The closed role is recorded on the owner, so only data newly
      *          accepted after this close recreates the tab. GUI thread only. */
@@ -994,6 +1029,23 @@ private:
      * undo a failed Detach or Attach Back; explicit Attach Back keeps appending.
      */
     bool attachDataTabAt(DetachedDataTab&& detached, std::optional<qsizetype> userOrderIndex);
+    /**
+     * @brief Hosted-tab identity for drag-attach (#890).
+     * @details Reads `(pageId, title)` of the first page of the first active
+     *          source slot hosted by this detached view (same traversal as
+     *          `attachBack()`); every tab kind qualifies. An empty title falls
+     *          back to `tr("Tab")` for display only and never rejects.
+     */
+    [[nodiscard]] bool attachDragIdentity(QString& tabId, QString& title) const;
+    /**
+     * @brief Originating-viewer eligibility for drag-attach (#890).
+     * @details True only for a detached view whose authoritative owner is a
+     *          different, visible, non-minimized-window, non-viewport-only,
+     *          Tabs-effective viewer still reserving @p tabId for this host.
+     */
+    [[nodiscard]] GraphicsViewer* attachDragEligibleOwner(const QString& tabId);
+    /** @brief Stable per-view ghost owner tag handed to the owner's backend (#890). */
+    [[nodiscard]] QString attachDragOwnerTag() const;
     /** Retires this Detached GV's mirrored tabs after authoritative teardown/clear. */
     void handleAuthoritativeTeardown();
     /** Forwards one committed authoritative revision to every Detached GV hosting its tabs. */
@@ -1196,6 +1248,8 @@ private:
     void beginVtkRenderTask(const QString& text);
     void beginLongTask(const QString& text);
     void endLongTask();
+    /** @brief Resolves the active viewport overlay message by priority without clobbering concurrent states. */
+    void syncViewportOverlayMessage();
     /**
      * @brief Registers a worker-thread ingress call so destruction waits for it.
      * @return `true` for GUI-thread calls (not counted) and for admitted worker
@@ -1577,6 +1631,17 @@ private:
     DetachedViewPlacement m_detachedViewPlacement;
     /** True once this detached view hosted a tab and has not yet reported emptying (#844). */
     bool m_detachedViewHostedTab = false;
+    /**
+     * @brief Active drag-attach ghost owned by this detached view (#890).
+     * @details Set only while this view's ghost is shown on the originating
+     *          viewer; cleared by leaving the strip band, cancel, finish, or
+     *          destruction. The owner pointer is always re-guarded before use.
+     */
+    bool m_attachDragActive = false;
+    QPointer<GraphicsViewer> m_attachDragOwner;
+    QString m_attachDragTabId;
+    QString m_attachDragTitle;
+    int m_attachDragInsertIndex = -1;
     /** Presentation Host active-view projection of the active source slot. */
     ActiveViewProjection m_activeView;
     /** @brief Derives active image/range references from the authoritative accepted frame. */
@@ -1781,6 +1846,10 @@ private:
     std::function<void(SchedulerItem&)> m_commitItemHookForTest;
     bool m_waitForProjectionWorkerForTest = false;
     int m_longTaskDepth = 0;
+    QString m_longTaskOverlayText;
+    QString m_saveOverlayText;
+    QString m_viewportMessageText;
+    ViewportMessageKind m_viewportMessageKind = ViewportMessageKind::Info;
     int m_pendingVtkRenderTasks = 0;
     /** Single-worker save admission; owns the immutable request until completion. */
     std::unique_ptr<GraphicsSaveCoordinator> m_saveCoordinator;

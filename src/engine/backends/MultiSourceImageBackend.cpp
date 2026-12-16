@@ -14,6 +14,8 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPaintEvent>
 #include <QMetaObject>
 #include <QSignalBlocker>
 #include <QSizePolicy>
@@ -43,6 +45,42 @@ QString defaultTitle(const QString& sourceId)
 {
     return sourceId == kDefaultSourceId ? QObject::tr("Default") : sourceId;
 }
+
+/**
+ * @brief Faded Detach/Close glyph placeholder inside the drag ghost (#890).
+ * @details Paints the shared Resources outline glyph at ~40% opacity through
+ *          the painter (no opacity effect widget), mirroring the real tab
+ *          action buttons it previews. Theme ink comes from the installed
+ *          Resources artwork/palette, never a hardcoded color.
+ */
+class AttachGhostGlyph final : public QWidget
+{
+public:
+    AttachGhostGlyph(const QString& iconPath, QWidget* parent)
+        : QWidget(parent)
+        , m_icon(iconPath)
+    {
+        setObjectName(QStringLiteral("GraphicsAttachGhostGlyph"));
+        setFixedSize(12, 12);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        QWidget::paintEvent(event);
+        QPainter painter(this);
+        painter.setOpacity(0.4);
+        const QPixmap pixmap = m_icon.pixmap(size(), QIcon::Normal, QIcon::Off);
+        if (!pixmap.isNull())
+        {
+            painter.drawPixmap(QPoint(0, 0), pixmap);
+        }
+    }
+
+private:
+    QIcon m_icon;
+};
 }
 
 MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
@@ -60,7 +98,10 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
 
     m_tabBar = new QTabBar(m_sourceControls);
     m_tabBar->setObjectName(QStringLiteral("GraphicsSourceTabBar"));
+    m_tabBar->setProperty("tabIndicatorEdge", QStringLiteral("top"));
+    m_tabBar->setProperty("tabStripHeight", 28);
     m_tabBar->setExpanding(false);
+    m_tabBar->setElideMode(Qt::ElideNone);
     m_tabBar->setUsesScrollButtons(true);
     m_tabBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     // Strip drag tracking (#843) observes the bar's own input; the
@@ -150,13 +191,27 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
         {
             return;
         }
-        if (m_hostManaged)
+        // #890: the drag ghost is a disabled placeholder with empty tab data;
+        // it can never become the current tab or activate a source.
+        const QString tabId = m_tabBar->tabData(index).toString();
+        if (tabId.isEmpty())
         {
-            emit attachedTabActivated(m_tabBar->tabData(index).toString());
+            return;
+        }
+        if (m_hostManaged && m_tabDragActive)
+        {
+            // Defer heavy activation (e.g. presenting a large point cloud)
+            // until release settlement: emitting synchronously here would
+            // stall inside QTabBar::mousePressEvent and swallow the drag.
+            m_pendingActivatedTabId = tabId;
+        }
+        else if (m_hostManaged)
+        {
+            emit attachedTabActivated(tabId);
         }
         else
         {
-            activate(m_tabBar->tabData(index).toString());
+            activate(tabId);
         }
     });
 
@@ -966,9 +1021,23 @@ void MultiSourceImageBackend::setAttachedTabActionsEnabled(const bool enabled)
     refreshAttachedTabActionButtons();
 }
 
+int MultiSourceImageBackend::attachGhostBarIndexFor(const int realIndex) const noexcept
+{
+    // #890 binding invariant: real tab i sits at bar index i (+1 past the ghost).
+    return realIndex + ((m_attachGhostActive && realIndex >= m_attachGhostIndex) ? 1 : 0);
+}
+
 void MultiSourceImageBackend::clearAttachedTabActionButtons()
 {
-    for (int index = 0; index < m_tabBar->count() && index < m_attachedTabActionWidgets.size(); ++index)
+    if (m_tabBar == nullptr)
+    {
+        m_attachedTabActionWidgets.clear();
+        return;
+    }
+    // #890: clear RightSide on EVERY bar tab. While a ghost shifts the tail,
+    // real buttons can live past m_attachedTabActionWidgets.size(); the
+    // ghost's own LeftSide widget is never touched here.
+    for (int index = 0; index < m_tabBar->count(); ++index)
     {
         m_tabBar->setTabButton(index, QTabBar::RightSide, nullptr);
     }
@@ -1002,36 +1071,97 @@ void MultiSourceImageBackend::refreshAttachedTabActionButtons()
         current = widget != nullptr
             && widget->property("detachedTabId").toString() == m_attachedTabs[index].tabId;
     }
+    if (!current && m_attachedTabActionWidgets.size() == m_attachedTabs.size())
+    {
+        // A reorder moved every RightSide container with its tab (QTabBar::
+        // moveTab), so the same live widgets only need reordering here to
+        // become current again — no destruction, recreation or re-binding.
+        QVector<QPointer<QWidget>> reorderedWidgets;
+        reorderedWidgets.reserve(m_attachedTabs.size());
+        bool reusable = true;
+        for (const AttachedTab& attached : std::as_const(m_attachedTabs))
+        {
+            QWidget* match = nullptr;
+            for (const QPointer<QWidget>& widget : std::as_const(m_attachedTabActionWidgets))
+            {
+                if (widget != nullptr
+                    && widget->property("detachedTabId").toString() == attached.tabId
+                    && !reorderedWidgets.contains(widget))
+                {
+                    match = widget.data();
+                    break;
+                }
+            }
+            if (match == nullptr)
+            {
+                reusable = false;
+                break;
+            }
+            reorderedWidgets.push_back(match);
+        }
+        if (reusable)
+        {
+            m_attachedTabActionWidgets = reorderedWidgets;
+            current = true;
+        }
+    }
     if (current)
     {
+        // Already bound in place: detaching and re-binding every RightSide
+        // button is pure churn (and disturbs an in-flight press/drag).
+        bool boundInPlace = true;
+        for (int index = 0; index < m_attachedTabs.size() && boundInPlace; ++index)
+        {
+            const int barIndex = attachGhostBarIndexFor(index);
+            boundInPlace = barIndex >= 0 && barIndex < m_tabBar->count()
+                && m_tabBar->tabButton(barIndex, QTabBar::RightSide)
+                    == m_attachedTabActionWidgets[index].data();
+        }
+        if (boundInPlace && m_attachGhostActive)
+        {
+            boundInPlace = m_attachGhostIndex >= 0 && m_attachGhostIndex < m_tabBar->count()
+                && m_tabBar->tabButton(m_attachGhostIndex, QTabBar::RightSide) == nullptr;
+        }
+        if (boundInPlace)
+        {
+            return;
+        }
+        // #890: the widget set is current, but a ghost insert/move may have
+        // shifted bar indices. Rebind every container to the exact bar index
+        // whose tab data is its tab ID — never onto the ghost tab.
+        for (int barIndex = 0; barIndex < m_tabBar->count(); ++barIndex)
+        {
+            m_tabBar->setTabButton(barIndex, QTabBar::RightSide, nullptr);
+        }
+        for (int index = 0; index < m_attachedTabs.size(); ++index)
+        {
+            const int barIndex = attachGhostBarIndexFor(index);
+            if (barIndex >= 0 && barIndex < m_tabBar->count()
+                && m_tabBar->tabData(barIndex).toString() == m_attachedTabs[index].tabId)
+            {
+                m_tabBar->setTabButton(barIndex, QTabBar::RightSide, m_attachedTabActionWidgets[index].data());
+                if (m_attachedTabActionWidgets[index] != nullptr)
+                {
+                    m_attachedTabActionWidgets[index]->show();
+                }
+            }
+        }
         return;
     }
     clearAttachedTabActionButtons();
 
-    // Shared Resources icons: Normal paints the outline glyph and Active (the
-    // autoRaise hover paint) the rounded one; no local hover reimplementation.
-    QIcon detachIcon;
-    detachIcon.addFile(QStringLiteral(":/Resources/icon/maximize-window-outline-48.png"),
-                       QSize(), QIcon::Normal, QIcon::Off);
-    detachIcon.addFile(QStringLiteral(":/Resources/icon/maximize-window-rounded-48.png"),
-                       QSize(), QIcon::Active, QIcon::Off);
-    QIcon closeIcon;
-    closeIcon.addFile(QStringLiteral(":/Resources/icon/close-window-outline-48.png"),
-                      QSize(), QIcon::Normal, QIcon::Off);
-    closeIcon.addFile(QStringLiteral(":/Resources/icon/close-window-rounded-48.png"),
-                      QSize(), QIcon::Active, QIcon::Off);
-    const auto makeButton = [](const QIcon& icon, const QString& objectName, const QString& text,
+    // Unified tab actions: single shared Resources glyphs tinted by the theme
+    // runtime (color-only hover, no background fill, no local reimplementation).
+    const auto makeButton = [](const QString& iconPath, const QString& objectName,
+                               const QString& controlRole, const QString& text,
                                QWidget* parent) {
         auto* button = new QToolButton(parent);
         button->setObjectName(objectName);
-        // Title-bar parity (#843): keep the supplied monochrome artwork on
-        // hover (explicit Active rounded glyph, untinted) instead of the
-        // generic hoverBorder glyph tint. `glyphStateTint=false` is the
-        // Resources-owned opt-out; plain Qt without Resources ignores it.
-        button->setProperty("glyphStateTint", false);
-        button->setIcon(icon);
-        button->setIconSize(QSize(16, 16));
-        button->setFixedSize(20, 20);
+        button->setProperty("controlRole", controlRole);
+        button->setProperty("glyphRestRole", QStringLiteral("disabledText"));
+        button->setIcon(QIcon(iconPath));
+        button->setIconSize(QSize(12, 12));
+        button->setFixedSize(14, 16);
         button->setAutoRaise(true);
         button->setFocusPolicy(Qt::NoFocus);
         button->setToolTip(text);
@@ -1044,15 +1174,19 @@ void MultiSourceImageBackend::refreshAttachedTabActionButtons()
         const QString tabId = m_attachedTabs[index].tabId;
         auto* container = new QWidget(m_tabBar);
         container->setProperty("detachedTabId", tabId);
-        container->setFixedSize(40, 20);
+        container->setFixedSize(28, 16);
         auto* layout = new QHBoxLayout(container);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
-        QToolButton* detachButton = makeButton(detachIcon,
-            QStringLiteral("GraphicsSourceTabDetachButton"), tr("Detach"), container);
+        QToolButton* detachButton = makeButton(
+            QStringLiteral(":/Resources/icon/detach-48.png"),
+            QStringLiteral("GraphicsSourceTabDetachButton"), QStringLiteral("tabDetach"),
+            tr("Detach"), container);
         detachButton->setProperty("detachedTabId", tabId);
-        QToolButton* closeButton = makeButton(closeIcon,
-            QStringLiteral("GraphicsSourceTabCloseButton"), tr("Close"), container);
+        QToolButton* closeButton = makeButton(
+            QStringLiteral(":/Resources/icon/close-48.png"),
+            QStringLiteral("GraphicsSourceTabCloseButton"), QStringLiteral("tabClose"),
+            tr("Close"), container);
         closeButton->setProperty("detachedTabId", tabId);
         layout->addWidget(detachButton, 0, Qt::AlignVCenter);
         layout->addWidget(closeButton, 0, Qt::AlignVCenter);
@@ -1062,13 +1196,135 @@ void MultiSourceImageBackend::refreshAttachedTabActionButtons()
         connect(closeButton, &QToolButton::clicked, this, [this, tabId]() {
             emit attachedTabCloseRequested(tabId);
         });
-        m_tabBar->setTabButton(index, QTabBar::RightSide, container);
+        // #890: bind to the exact bar index carrying this tab ID (the ghost
+        // shifts the tail by one); fall back to a tab-data scan if the
+        // arithmetic index does not carry this ID.
+        int barIndex = attachGhostBarIndexFor(index);
+        if (barIndex < 0 || barIndex >= m_tabBar->count()
+            || m_tabBar->tabData(barIndex).toString() != tabId)
+        {
+            barIndex = -1;
+            for (int candidate = 0; candidate < m_tabBar->count(); ++candidate)
+            {
+                if (m_tabBar->tabData(candidate).toString() == tabId)
+                {
+                    barIndex = candidate;
+                    break;
+                }
+            }
+        }
+        if (barIndex >= 0)
+        {
+            m_tabBar->setTabButton(barIndex, QTabBar::RightSide, container);
+        }
         m_attachedTabActionWidgets.push_back(container);
     }
 }
 
 void MultiSourceImageBackend::syncAttachedTabStripSelectors()
 {
+    // Fast path: the bar already shows the attached set — tearing the tabs
+    // down would wipe QTabBar's pressed/drag state when this runs reentrantly
+    // from a press-driven activation inside QTabBar::mousePressEvent. During
+    // a strip drag the same set in a moved order is kept in place and only
+    // the current index/layout check are synced; without a drag a differing
+    // order falls through to the full rebuild below (logical restore).
+    if (!m_attachGhostActive && m_tabBar != nullptr
+        && m_tabBar->count() == m_attachedTabs.size())
+    {
+        bool exactMatch = true;
+        for (int index = 0; index < m_attachedTabs.size(); ++index)
+        {
+            if (m_tabBar->tabData(index).toString() != m_attachedTabs[index].tabId
+                || m_tabBar->tabText(index) != m_attachedTabs[index].title)
+            {
+                exactMatch = false;
+                break;
+            }
+        }
+        bool sameSetDuringDrag = false;
+        if (!exactMatch && m_tabDragActive)
+        {
+            sameSetDuringDrag = true;
+            QStringList matchedTabIds;
+            matchedTabIds.reserve(m_tabBar->count());
+            for (int barIndex = 0; barIndex < m_tabBar->count() && sameSetDuringDrag; ++barIndex)
+            {
+                const QString barTabId = m_tabBar->tabData(barIndex).toString();
+                const QString barTitle = m_tabBar->tabText(barIndex);
+                bool matched = false;
+                for (const AttachedTab& attached : std::as_const(m_attachedTabs))
+                {
+                    if (attached.tabId == barTabId && attached.title == barTitle
+                        && !matchedTabIds.contains(attached.tabId))
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched)
+                {
+                    matchedTabIds.push_back(barTabId);
+                }
+                else
+                {
+                    sameSetDuringDrag = false;
+                }
+            }
+        }
+        if (exactMatch || sameSetDuringDrag)
+        {
+            int activeBarIndex = -1;
+            for (int index = 0; index < m_tabBar->count(); ++index)
+            {
+                if (m_tabBar->tabData(index).toString() == m_activeAttachedTabId)
+                {
+                    activeBarIndex = index;
+                    break;
+                }
+            }
+            if (activeBarIndex < 0 && !m_attachedTabs.isEmpty())
+            {
+                activeBarIndex = 0;
+            }
+            {
+                const QSignalBlocker tabBlocker(m_tabBar);
+                const QSignalBlocker layoutBlocker(m_sourceLayoutAction);
+                if (!m_attachedTabs.isEmpty() && activeBarIndex >= 0
+                    && m_tabBar->currentIndex() != activeBarIndex)
+                {
+                    m_tabBar->setCurrentIndex(activeBarIndex);
+                }
+                m_sourceLayoutAction->setChecked(m_sourceLayout == GraphicsSourceLayout::Grid);
+            }
+            if (!m_tabDragActive)
+            {
+                refreshAttachedTabActionButtons();
+            }
+            updateTabBarDragMode();
+            return;
+        }
+    }
+    // #890: a strip rebuild during a drag-attach must preserve the ghost.
+    // Detach its widget from the doomed ghost tab first (removing tabs must
+    // never delete it), rebuild the real tabs ghost-free so the active index
+    // maps directly, then reinsert the ghost at its clamped logical index.
+    const bool hadGhost = m_attachGhostActive && m_attachGhostWidget != nullptr;
+    const QString ghostOwnerTag = m_attachGhostOwnerTag;
+    const QString ghostTitle = m_attachGhostTitle;
+    const int ghostIndex = std::clamp(m_attachGhostIndex, 0, static_cast<int>(m_attachedTabs.size()));
+    if (hadGhost)
+    {
+        for (int barIndex = 0; barIndex < m_tabBar->count(); ++barIndex)
+        {
+            if (m_tabBar->tabButton(barIndex, QTabBar::LeftSide) == m_attachGhostWidget.data())
+            {
+                m_tabBar->setTabButton(barIndex, QTabBar::LeftSide, nullptr);
+                break;
+            }
+        }
+        m_attachGhostActive = false;
+    }
     clearAttachedTabActionButtons();
     const QSignalBlocker tabBlocker(m_tabBar);
     const QSignalBlocker layoutBlocker(m_sourceLayoutAction);
@@ -1090,6 +1346,18 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
     {
         m_tabBar->setCurrentIndex(activeIndex);
     }
+    if (hadGhost && !m_attachGhostWidget.isNull())
+    {
+        const int ghostBarIndex = m_tabBar->insertTab(ghostIndex, QString());
+        m_tabBar->setTabData(ghostBarIndex, QString());
+        m_tabBar->setTabEnabled(ghostBarIndex, false);
+        m_tabBar->setTabButton(ghostBarIndex, QTabBar::LeftSide, m_attachGhostWidget.data());
+        m_attachGhostWidget->show();
+        m_attachGhostActive = true;
+        m_attachGhostOwnerTag = ghostOwnerTag;
+        m_attachGhostTitle = ghostTitle;
+        m_attachGhostIndex = ghostIndex;
+    }
     m_sourceLayoutAction->setChecked(m_sourceLayout == GraphicsSourceLayout::Grid);
     refreshAttachedTabActionButtons();
     updateTabBarDragMode();
@@ -1105,8 +1373,9 @@ void MultiSourceImageBackend::updateTabBarDragMode()
     // with at least two attached tabs and unsuppressed source controls. The
     // Detach-button placement opt-in does not gate reordering; drag-out
     // Detach itself is rechecked at the viewer's user-action boundary.
+    // #890: Qt's own tab reorder must never fight the ghost preview.
     const bool movable = m_hostManaged && m_sourceLayout == GraphicsSourceLayout::Tabs
-        && !m_sourceControlsSuppressed && m_attachedTabs.size() >= 2;
+        && !m_sourceControlsSuppressed && m_attachedTabs.size() >= 2 && !m_attachGhostActive;
     if (m_tabBar->isMovable() != movable)
     {
         m_tabBar->setMovable(movable);
@@ -1123,9 +1392,198 @@ QStringList MultiSourceImageBackend::tabBarTabIdsInOrder() const
     tabIds.reserve(m_tabBar->count());
     for (int index = 0; index < m_tabBar->count(); ++index)
     {
-        tabIds.push_back(m_tabBar->tabData(index).toString());
+        // #890: the ghost tab carries empty tab data and is not a real tab.
+        const QString tabId = m_tabBar->tabData(index).toString();
+        if (!tabId.isEmpty())
+        {
+            tabIds.push_back(tabId);
+        }
     }
     return tabIds;
+}
+
+QWidget* MultiSourceImageBackend::createAttachGhostWidget(const QString& title)
+{
+    auto* ghost = new QWidget(m_tabBar);
+    ghost->setObjectName(QStringLiteral("GraphicsAttachGhost"));
+    ghost->setAttribute(Qt::WA_StyledBackground, true);
+    ghost->setAttribute(Qt::WA_TransparentForMouseEvents);
+    // Same faded artwork family as the real per-tab buttons: outline glyphs
+    // only (no hover swap, no opacity-effect widget; paint handles the fade).
+    auto* layout = new QHBoxLayout(ghost);
+    layout->setContentsMargins(8, 0, 8, 0);
+    layout->setSpacing(4);
+    layout->setAlignment(Qt::AlignVCenter);
+    auto* label = new QLabel(title, ghost);
+    label->setObjectName(QStringLiteral("GraphicsAttachGhostLabel"));
+    label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    layout->addWidget(label, 0, Qt::AlignVCenter);
+    layout->addWidget(new AttachGhostGlyph(
+        QStringLiteral(":/Resources/icon/detach-48.png"), ghost), 0, Qt::AlignVCenter);
+    layout->addWidget(new AttachGhostGlyph(
+        QStringLiteral(":/Resources/icon/close-48.png"), ghost), 0, Qt::AlignVCenter);
+    m_attachGhostLabel = label;
+    ghost->setFixedWidth(std::max(1, ghost->sizeHint().width()));
+    ghost->setFixedHeight(22);
+    return ghost;
+}
+
+void MultiSourceImageBackend::removeAttachGhostTab()
+{
+    if (m_tabBar == nullptr || !m_attachGhostActive)
+    {
+        return;
+    }
+    // The ghost tab is the disabled tab with empty data carrying our widget
+    // on its LeftSide; locate it by widget so index drift cannot remove a
+    // real tab. Fall back to the recorded logical index.
+    int ghostBarIndex = -1;
+    for (int barIndex = 0; barIndex < m_tabBar->count(); ++barIndex)
+    {
+        if (m_tabBar->tabData(barIndex).toString().isEmpty()
+            && m_tabBar->tabButton(barIndex, QTabBar::LeftSide) == m_attachGhostWidget.data()
+            && m_attachGhostWidget != nullptr)
+        {
+            ghostBarIndex = barIndex;
+            break;
+        }
+    }
+    if (ghostBarIndex < 0 && m_attachGhostIndex >= 0 && m_attachGhostIndex < m_tabBar->count()
+        && m_tabBar->tabData(m_attachGhostIndex).toString().isEmpty())
+    {
+        ghostBarIndex = m_attachGhostIndex;
+    }
+    if (ghostBarIndex < 0)
+    {
+        return;
+    }
+    const QSignalBlocker tabBlocker(m_tabBar);
+    // Detach first: removing the tab must never delete the ghost widget,
+    // which the caller still owns (move) or deletes explicitly (clear).
+    m_tabBar->setTabButton(ghostBarIndex, QTabBar::LeftSide, nullptr);
+    m_tabBar->removeTab(ghostBarIndex);
+}
+
+void MultiSourceImageBackend::setAttachDragGhost(const QString& ownerTag, const QString& title, const int insertIndex)
+{
+    if (m_tabBar == nullptr)
+    {
+        return;
+    }
+    const int clampedIndex = std::clamp(insertIndex, 0, static_cast<int>(m_attachedTabs.size()));
+    if (m_attachGhostActive && ownerTag == m_attachGhostOwnerTag
+        && title == m_attachGhostTitle && clampedIndex == m_attachGhostIndex)
+    {
+        return; // identical repeat: no rebuild, no rebind churn
+    }
+    if (!m_attachGhostActive || m_attachGhostWidget.isNull())
+    {
+        if (m_attachGhostActive)
+        {
+            removeAttachGhostTab();
+        }
+        QWidget* const ghost = createAttachGhostWidget(title);
+        m_attachGhostWidget = ghost;
+        m_attachGhostActive = true;
+        m_attachGhostOwnerTag = ownerTag;
+        m_attachGhostTitle = title;
+        m_attachGhostIndex = clampedIndex;
+        const QSignalBlocker tabBlocker(m_tabBar);
+        const int ghostBarIndex = m_tabBar->insertTab(clampedIndex, QString());
+        m_tabBar->setTabData(ghostBarIndex, QString());
+        m_tabBar->setTabEnabled(ghostBarIndex, false);
+        m_tabBar->setTabButton(ghostBarIndex, QTabBar::LeftSide, ghost);
+    }
+    else
+    {
+        if (title != m_attachGhostTitle && m_attachGhostLabel != nullptr)
+        {
+            m_attachGhostLabel->setText(title);
+            if (m_attachGhostWidget != nullptr)
+            {
+                m_attachGhostWidget->setFixedWidth(std::max(1, m_attachGhostWidget->sizeHint().width()));
+            }
+        }
+        if (clampedIndex != m_attachGhostIndex)
+        {
+            removeAttachGhostTab();
+            const QSignalBlocker tabBlocker(m_tabBar);
+            const int ghostBarIndex = m_tabBar->insertTab(clampedIndex, QString());
+            m_tabBar->setTabData(ghostBarIndex, QString());
+            m_tabBar->setTabEnabled(ghostBarIndex, false);
+            m_tabBar->setTabButton(ghostBarIndex, QTabBar::LeftSide, m_attachGhostWidget.data());
+            m_attachGhostWidget->show();
+        }
+        m_attachGhostOwnerTag = ownerTag;
+        m_attachGhostTitle = title;
+        m_attachGhostIndex = clampedIndex;
+    }
+    // Rebind real buttons to their (possibly shifted) exact bar indices,
+    // freeze Qt reorder, and preview even a hidden 0/1-tab strip.
+    refreshAttachedTabActionButtons();
+    updateTabBarDragMode();
+    syncSourceControlsVisibility();
+}
+
+void MultiSourceImageBackend::clearAttachDragGhost(const QString& ownerTag)
+{
+    if (!m_attachGhostActive || m_tabBar == nullptr)
+    {
+        return;
+    }
+    if (!ownerTag.isEmpty() && ownerTag != m_attachGhostOwnerTag)
+    {
+        return; // a different drag owns the ghost; never steal it
+    }
+    removeAttachGhostTab();
+    if (m_attachGhostWidget != nullptr)
+    {
+        // Hidden now, deleted later: a click/move callback may still be on
+        // the stack of the widget that ends this ghost.
+        m_attachGhostWidget->hide();
+        m_attachGhostWidget->deleteLater();
+    }
+    m_attachGhostWidget = nullptr;
+    m_attachGhostLabel = nullptr;
+    m_attachGhostActive = false;
+    m_attachGhostOwnerTag.clear();
+    m_attachGhostTitle.clear();
+    m_attachGhostIndex = 0;
+    refreshAttachedTabActionButtons();
+    updateTabBarDragMode();
+    syncSourceControlsVisibility();
+}
+
+bool MultiSourceImageBackend::hasAttachDragGhost() const noexcept
+{
+    return m_attachGhostActive;
+}
+
+int MultiSourceImageBackend::attachDragGhostIndex() const noexcept
+{
+    return m_attachGhostActive ? m_attachGhostIndex : -1;
+}
+
+int MultiSourceImageBackend::attachDropIndexForGlobalPos(const QPoint& globalPos) const
+{
+    if (m_tabBar == nullptr)
+    {
+        return -1;
+    }
+    const int barLocalX = m_tabBar->mapFromGlobal(globalPos).x();
+    int insertIndex = 0;
+    for (int barIndex = 0; barIndex < m_tabBar->count(); ++barIndex)
+    {
+        if (m_tabBar->tabData(barIndex).toString().isEmpty())
+        {
+            continue; // the ghost itself never counts as a real tab
+        }
+        if (m_tabBar->tabRect(barIndex).center().x() < barLocalX)
+        {
+            ++insertIndex;
+        }
+    }
+    return std::clamp(insertIndex, 0, static_cast<int>(m_attachedTabs.size()));
 }
 
 void MultiSourceImageBackend::setGridCells(const QStringList& cellPageIds)
@@ -1238,101 +1696,177 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
     // outside it. Tracking only observes; QTabBar's movable drag owns the
     // live visual shift, and settlement runs queued after the release so the
     // bar is never rebuilt underneath an active drag.
-    if (event != nullptr && watched == m_tabBar)
+    if (event != nullptr && m_tabBar != nullptr)
     {
-        const auto insideBar = [this](const QPoint& pos) {
-            return pos.x() >= 0 && pos.y() >= 0 && pos.x() < m_tabBar->width()
-                && pos.y() < m_tabBar->height();
-        };
-        if (event->type() == QEvent::MouseButtonPress)
+        const auto* watchedWidget = qobject_cast<const QWidget*>(watched);
+        const bool watchedIsTabBar = watched == m_tabBar;
+        const bool watchedIsTabBarDescendant = watchedWidget != nullptr && watchedWidget != m_tabBar
+            && m_tabBar->isAncestorOf(watchedWidget);
+        if (watchedIsTabBar || watchedIsTabBarDescendant)
         {
-            const auto* mouse = static_cast<const QMouseEvent*>(event);
-            m_tabDragActive = false;
-            m_tabDragEndedEarly = false;
-            m_tabDragOutside = false;
-            m_dragTabId.clear();
-            if (mouse->button() == Qt::LeftButton && m_tabBar->isMovable())
+            // Generous tear-out margin: the 28px strip must not detach on
+            // the ~15px vertical wobble (or slight end overshoot) of a
+            // horizontal reorder slide; only a deliberate pull past this
+            // deadzone counts as dragging the tab out.
+            constexpr int kTabDragDetachMarginPx = 32;
+            const auto outsideDetachZone = [this](const QPoint& pos) {
+                return pos.y() < -kTabDragDetachMarginPx
+                    || pos.y() >= m_tabBar->height() + kTabDragDetachMarginPx
+                    || pos.x() < -kTabDragDetachMarginPx
+                    || pos.x() >= m_tabBar->width() + kTabDragDetachMarginPx;
+            };
+            if (watchedIsTabBar && event->type() == QEvent::MouseButtonPress)
             {
-                const int index = m_tabBar->tabAt(mouse->position().toPoint());
-                if (index >= 0)
+                const auto* mouse = static_cast<const QMouseEvent*>(event);
+                m_tabDragActive = false;
+                m_tabDragEndedEarly = false;
+                m_tabDragOutside = false;
+                m_dragTabId.clear();
+                m_pendingActivatedTabId.clear();
+                if (mouse->button() == Qt::LeftButton && m_tabBar->isMovable())
                 {
-                    m_dragTabId = m_tabBar->tabData(index).toString();
-                    m_dragPressPos = mouse->position().toPoint();
-                    m_tabDragActive = !m_dragTabId.isEmpty();
+                    const int index = m_tabBar->tabAt(mouse->position().toPoint());
+                    if (index >= 0)
+                    {
+                        m_dragTabId = m_tabBar->tabData(index).toString();
+                        m_dragPressPos = mouse->position().toPoint();
+                        m_tabDragActive = !m_dragTabId.isEmpty();
+                        if (m_tabDragActive)
+                        {
+                            ++m_tabDragGeneration;
+                        }
+                    }
+                }
+                // Escape, application/window deactivation and a release that
+                // never reaches the bar end the drag wherever they are delivered,
+                // so observe the application only while a strip drag is in
+                // flight (never other viewers' input otherwise).
+                setTabDragCancelObserver(m_tabDragActive);
+            }
+            else if (watchedIsTabBar && event->type() == QEvent::MouseMove && m_tabDragActive)
+            {
+                const auto* mouse = static_cast<const QMouseEvent*>(event);
+                if (mouse->buttons() & Qt::LeftButton)
+                {
+                    m_tabDragOutside = outsideDetachZone(mouse->position().toPoint());
+                }
+                else
+                {
+                    // A move without the left button means the release was lost
+                    // outside the application; end without settling.
+                    endTabDragWithoutSettling();
                 }
             }
-            // Escape, application/window deactivation and a release that
-            // never reaches the bar end the drag wherever they are delivered,
-            // so observe the application only while a strip drag is in
-            // flight (never other viewers' input otherwise).
-            setTabDragCancelObserver(m_tabDragActive);
-        }
-        else if (event->type() == QEvent::MouseMove && m_tabDragActive)
-        {
-            const auto* mouse = static_cast<const QMouseEvent*>(event);
-            if (mouse->buttons() & Qt::LeftButton)
+            else if (event->type() == QEvent::MouseButtonRelease && m_tabDragActive)
             {
-                m_tabDragOutside = !insideBar(mouse->position().toPoint());
+                // A release on a bar descendant (bound action container or
+                // the movable tab widget) settles like a bar release, in
+                // bar coordinates; leaving it here would stick the drag.
+                const auto* mouse = static_cast<const QMouseEvent*>(event);
+                const QPoint releasePos = watchedIsTabBar ? mouse->position().toPoint()
+                    : m_tabBar->mapFromGlobal(mouse->globalPosition().toPoint());
+                const QString draggedTabId = m_dragTabId;
+                const QString pendingActivatedTabId = m_pendingActivatedTabId;
+                const bool draggedOut = outsideDetachZone(releasePos)
+                    && (releasePos - m_dragPressPos).manhattanLength() > QApplication::startDragDistance();
+                const std::uint64_t dragGen = m_tabDragGeneration;
+                m_tabDragActive = false;
+                m_tabDragOutside = false;
+                m_dragTabId.clear();
+                m_pendingActivatedTabId.clear();
+                setTabDragCancelObserver(false);
+                if (mouse->button() == Qt::LeftButton && !draggedTabId.isEmpty())
+                {
+                    const QPointer<MultiSourceImageBackend> self(this);
+                    QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, pendingActivatedTabId, dragGen]() {
+                        if (self == nullptr)
+                        {
+                            return;
+                        }
+                        if (draggedOut)
+                        {
+                            // Restore the pre-drag order first; the request then
+                            // runs the exact Detach-button path, whose boundary
+                            // rechecks eligibility (a refusal leaves the tab in
+                            // place). An in-strip release never reaches this,
+                            // and the detached tab is not activated on the origin.
+                            self->syncAttachedTabStripSelectors();
+                            emit self->attachedTabDetachRequested(draggedTabId);
+                            return;
+                        }
+                        // A newer drag superseded this one before its queued
+                        // settlement ran: its own settlement reads the combined
+                        // live bar order and current tab, so this stale drag
+                        // must never overwrite it.
+                        if (self->m_tabDragGeneration != dragGen || self->m_tabDragActive
+                            || self->m_tabDragEndedEarly)
+                        {
+                            return;
+                        }
+                        // Read the bar order only now, after
+                        // QTabBar::mouseReleaseEvent has settled the movable
+                        // drag. Capture the current tab before emitting the
+                        // reorder, whose synchronous delivery may rebuild the
+                        // strip around the still-active tab; the current tab
+                        // also covers a follow-up drag that re-grabbed the
+                        // same tab (no new currentChanged, pending cleared).
+                        QString activeBarTabId;
+                        if (self->m_tabBar != nullptr && self->m_tabBar->currentIndex() >= 0)
+                        {
+                            activeBarTabId = self->m_tabBar->tabData(self->m_tabBar->currentIndex()).toString();
+                        }
+                        if (activeBarTabId.isEmpty())
+                        {
+                            activeBarTabId = pendingActivatedTabId;
+                        }
+                        const QStringList barOrder = self->tabBarTabIdsInOrder();
+                        QStringList attachedOrder;
+                        attachedOrder.reserve(self->m_attachedTabs.size());
+                        for (const AttachedTab& attached : std::as_const(self->m_attachedTabs))
+                        {
+                            attachedOrder.push_back(attached.tabId);
+                        }
+                        if (barOrder != attachedOrder && barOrder.size() == attachedOrder.size())
+                        {
+                            emit self->attachedTabStripReordered(barOrder);
+                            if (self == nullptr)
+                            {
+                                return;
+                            }
+                        }
+                        // Reorder settles first; only then run the deferred
+                        // (potentially heavy) activation.
+                        if (!activeBarTabId.isEmpty() && self->m_activeAttachedTabId != activeBarTabId)
+                        {
+                            emit self->attachedTabActivated(activeBarTabId);
+                        }
+                    }, Qt::QueuedConnection);
+                }
             }
-        }
-        else if (event->type() == QEvent::MouseButtonRelease && m_tabDragActive)
-        {
-            const auto* mouse = static_cast<const QMouseEvent*>(event);
-            const QPoint releasePos = mouse->position().toPoint();
-            const QString draggedTabId = m_dragTabId;
-            const bool releasedOutside = !insideBar(releasePos);
-            const bool draggedOut = releasedOutside
-                && (releasePos - m_dragPressPos).manhattanLength() > QApplication::startDragDistance();
-            const QStringList barOrder = tabBarTabIdsInOrder();
-            m_tabDragActive = false;
-            m_tabDragOutside = false;
-            m_dragTabId.clear();
-            setTabDragCancelObserver(false);
-            if (mouse->button() == Qt::LeftButton && !draggedTabId.isEmpty())
+            else if (watchedIsTabBar && event->type() == QEvent::MouseButtonRelease
+                     && m_tabDragEndedEarly)
             {
-                const QPointer<MultiSourceImageBackend> self(this);
-                QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, barOrder]() {
-                    if (self == nullptr)
-                    {
-                        return;
-                    }
-                    if (draggedOut)
-                    {
-                        // Restore the pre-drag order first; the request then
-                        // runs the exact Detach-button path, whose boundary
-                        // rechecks eligibility (a refusal leaves the tab in
-                        // place). An in-strip release never reaches this.
-                        self->syncAttachedTabStripSelectors();
-                        emit self->attachedTabDetachRequested(draggedTabId);
-                        return;
-                    }
-                    QStringList attachedOrder;
-                    attachedOrder.reserve(self->m_attachedTabs.size());
-                    for (const AttachedTab& attached : std::as_const(self->m_attachedTabs))
-                    {
-                        attachedOrder.push_back(attached.tabId);
-                    }
-                    if (barOrder != attachedOrder && barOrder.size() == attachedOrder.size())
-                    {
-                        emit self->attachedTabStripReordered(barOrder);
-                    }
-                }, Qt::QueuedConnection);
+                // A drag that already ended (cancel or lost release) stores
+                // nothing; QTabBar may finish its own move on this late release,
+                // so restore the logical order once more.
+                m_tabDragEndedEarly = false;
+                queueTabStripRestore();
             }
-        }
-        else if (event->type() == QEvent::MouseButtonRelease && m_tabDragEndedEarly)
-        {
-            // A drag that already ended (cancel or lost release) stores
-            // nothing; QTabBar may finish its own move on this late release,
-            // so restore the logical order once more.
-            m_tabDragEndedEarly = false;
-            queueTabStripRestore();
         }
     }
     const bool escapePressed = event != nullptr && event->type() == QEvent::KeyPress
         && static_cast<const QKeyEvent*>(event)->key() == Qt::Key_Escape;
     if (event != nullptr && m_tabDragActive)
     {
-        const bool releasedElsewhere = event->type() == QEvent::MouseButtonRelease && watched != m_tabBar;
+        // A real OS release reaches the top-level QWidgetWindow (a QWindow,
+        // not a QWidget) before QWidgetWindow dispatches it to the bar, so
+        // only a release on a QWidget outside the bar counts as elsewhere;
+        // descendants of the bar (action buttons) are part of the strip.
+        const auto* watchedWidget = qobject_cast<const QWidget*>(watched);
+        const bool releasedElsewhere = event->type() == QEvent::MouseButtonRelease
+            && watchedWidget != nullptr
+            && watchedWidget != m_tabBar
+            && !m_tabBar->isAncestorOf(watchedWidget);
         const bool barWindowDeactivated = event->type() == QEvent::WindowDeactivate
             && watched == m_tabBar->window();
         const bool barHidden = event->type() == QEvent::Hide && watched == m_tabBar;
@@ -1388,9 +1922,11 @@ void MultiSourceImageBackend::endTabDragWithoutSettling()
     // Cancel, lost release or deactivation (#843): the drag ends here, the
     // previous logical order is restored, observation stops, and a late
     // release on the bar stores nothing.
+    ++m_tabDragGeneration;
     m_tabDragActive = false;
     m_tabDragOutside = false;
     m_dragTabId.clear();
+    m_pendingActivatedTabId.clear();
     m_tabDragEndedEarly = true;
     setTabDragCancelObserver(false);
     queueTabStripRestore();
@@ -2938,7 +3474,10 @@ void MultiSourceImageBackend::syncSourceControlsVisibility()
         // visible at >= 2 in Tabs mode (including 3D active tabs), hidden in
         // effective Grid. The layout action stays reachable in Grid.
         const bool multipleTabs = m_attachedTabs.size() >= 2;
-        const bool stripVisible = multipleTabs && m_sourceLayout == GraphicsSourceLayout::Tabs;
+        // #890: an active drag ghost previews even a hidden 0/1-tab strip (and
+        // a 0-tab strip); clearing it restores the zero-height hidden state.
+        const bool stripVisible = (multipleTabs || m_attachGhostActive)
+            && m_sourceLayout == GraphicsSourceLayout::Tabs;
         m_sourceControls->setVisible(stripVisible);
         m_tabBar->setVisible(stripVisible);
         m_sourceLayoutAction->setVisible(m_gridEligibleCount >= 2);
@@ -3237,6 +3776,12 @@ void MultiSourceImageBackend::synchronizeSelectors(const QVector<SourceEntry*>& 
     {
         syncAttachedTabStripSelectors();
         return;
+    }
+    // #890: the non-host-managed rebuild owns no ghost; clear defensively so
+    // its tab removal can never orphan the preview widget.
+    if (m_attachGhostActive)
+    {
+        clearAttachDragGhost();
     }
     const QSignalBlocker tabBlocker(m_tabBar);
     const QSignalBlocker layoutBlocker(m_sourceLayoutAction);

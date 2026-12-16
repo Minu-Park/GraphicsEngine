@@ -244,6 +244,22 @@ ordered ones. Reordering changes no identity or state and admits no ingress.
 Dragging a tab out of the strip and releasing it outside requests Detach
 through the same `detachDataTabForUserAction` boundary as the Detach button;
 inside releases only reorder, and Escape or app deactivation cancels.
+Drag-attach back (#890, Option B) is the reverse seam: a detached view's
+public `updateAttachDrag(globalPos)` / `finishAttachDrag(globalPos)` /
+`cancelAttachDrag()` preview and commit a drop onto its originating strip.
+Eligibility is rechecked at every step — detached view, a different visible
+owner with a non-minimized window, not viewport-only, effective Tabs mode,
+and the owner's reservation still naming this host for the exact hosted tab
+(first active slot's first page, every tab kind including 3D-only). The hit
+band is the bottom strip area only (visible strip widened 12px upward; a
+hidden 0/1-tab strip opens from 36px above the status bar and closes again
+with zero height when the ghost clears), never the upper viewport canvas.
+The backend shows the ghost as a disabled empty-data tab (`GraphicsAttachGhost`)
+at the logical drop index counted from real tab centers, freezes strip
+reorder while it is shown, and keeps every real Detach/Close container bound
+to the bar index carrying its tab ID; `finishAttachDrag` clears the ghost
+before transferring through `attachDataTabAt(insertIndex)` and restores the
+tab at its original detached index (without `detachedViewEmptied`) on failure.
 Grid participation is a deterministic two-pass claim over attached tabs
 (`recomputeGridClaims`): Image/Range-anchored tabs claim their own anchor first,
 then 3D-anchored tabs in stable strip order claim at most one unclaimed cohort
@@ -411,13 +427,17 @@ non-user paths and Detached Attach Back is unrestricted. The owner-approved
 public seam (#844) layers on top: `setDetachedViewPlacement` opts an
 originating viewer into per-tab Detach/Close buttons on its source tab strip
 (backend `MultiSourceImageBackend`, created only on the cold strip-sync path;
-the buttons carry the Resources `glyphStateTint=false` opt-out so hover keeps
-the supplied monochrome title-bar ink instead of the generic glyph tint);
+the buttons are borderless 14x16 `tabDetach`/`tabClose` targets with 12px
+`detach-48`/`close-48` glyphs whose ink the host theme owns by tab state —
+color-only hover with no background fill, and no tint opt-out; the host theme
+also paints the shared 3px half-pill indicator (r=2px, 1px flush base, inset=0, clipped
+to the visible tab area excluding the `< >` scrollers));
 GE creates the Detached GV itself (same frame context, host-level non-tab
 options mirrored), transfers the exact tab through the seam above, and hands
 the view to the placement callback — refusal or failure restores the exact
-tab and deletes the new view. `isDetachedView()`, `attachBack()` and
-`closeDetachedView()` are the detached-view surface, and
+tab and deletes the new view. `isDetachedView()`, `attachBack()`, `closeDetachedView()` and the #890
+drag-attach trio (`updateAttachDrag()`, `finishAttachDrag()`, `cancelAttachDrag()`)
+are the detached-view surface, and
 `detachedViewEmptied()` fires exactly once per transition to zero hosted tabs
 (attach back, detached close, withdrawal/kind change, owner clear/topology
 replacement/teardown) so the host can dispose its shell with `deleteLater()`.
