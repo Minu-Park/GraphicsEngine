@@ -6,16 +6,17 @@
 #include <engine/GraphicsFrameBuilder.h>
 
 #include <cassert>
+#include <optional>
 
 GraphicsFrame roundTrip(GraphicsFrameContext& context);
 
 int main() {
     constexpr std::size_t budget = 1024;
     GraphicsEngine engine({budget});
-    auto author = engine.registerProducer({"author"}).value();
+    std::optional<GraphicsProducer> author = engine.registerProducer({"author"}).value();
     auto reader = engine.registerProducer({"reader"}).value();
     {
-        auto frame = roundTrip(author.context());
+        auto frame = roundTrip(author->context());
         const auto used = engine.stats().managedBytes;
         assert(used > 0 && used <= budget);
         GraphicsImportReport report;
@@ -23,7 +24,7 @@ int main() {
         assert(imported && report.sameFrame && !report.reboundBackings && !report.copyBytes);
         assert(engine.stats().managedBytes == used);
         frame = {};
-        author.unregister();
+        author.reset();
         const auto& retained = imported.value().images()[0].payload;
         assert(retained.pixels.data()[retained.stride] == 21);
         assert(engine.stats().managedBytes == used);
