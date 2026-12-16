@@ -196,7 +196,9 @@ public:
     void startSampler();
     void stopSampler() noexcept;
     void observeBudget(std::weak_ptr<BrokerArenaObserver> observer);
+#if !defined(GRAPHICSENGINE_NATIVE_BACKING) || defined(GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
     [[nodiscard]] std::optional<std::size_t> nativeBudgetForTesting() const noexcept;
+#endif
     /** Adaptive reclaim target T (never below the floor); no value in Fixed mode, which has no sampled target. */
     [[nodiscard]] std::optional<std::size_t> reclaimTargetBytes() const noexcept;
     /** Payload charge above the reclaim target; no value in Fixed mode. */
@@ -1012,6 +1014,7 @@ void ManagedArena::releaseCommitment(
     // Only a new OS reading can restore room.
 }
 
+#if !defined(GRAPHICSENGINE_NATIVE_BACKING) || defined(GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
 std::optional<std::size_t> ManagedArena::nativeBudgetForTesting() const noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1020,6 +1023,7 @@ std::optional<std::size_t> ManagedArena::nativeBudgetForTesting() const noexcept
         return std::nullopt;
     return effectiveBudgetLocked();
 }
+#endif
 
 void ManagedArena::observeBudget(std::weak_ptr<BrokerArenaObserver> observer)
 {
