@@ -3032,6 +3032,7 @@ void ManagedArena::brokerAdjustGrantedCredits(const std::uint64_t producerId, co
     }
 }
 
+#if !defined(GRAPHICSENGINE_NATIVE_BACKING) || defined(GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
 std::unique_ptr<GraphicsEngine> SharedArenaAccess::createSampledTestEngine(const std::size_t floorBytes)
 {
     return std::unique_ptr<GraphicsEngine>(new GraphicsEngine(GraphicsEngine::Config::adaptive(floorBytes), false));
@@ -3048,6 +3049,8 @@ std::optional<std::size_t> SharedArenaAccess::nativeBudgetForTesting(const Graph
 {
     return engine.m_arena->nativeBudgetForTesting();
 }
+
+#endif
 
 void SharedArenaAccess::observeBudget(
     const std::shared_ptr<ManagedArena>& arena, std::weak_ptr<BrokerArenaObserver> observer)
