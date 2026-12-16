@@ -590,7 +590,9 @@ target_include_directories(GraphicsEngineAnalysisCore
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
 )
-target_link_libraries(GraphicsEngineAnalysisCore PUBLIC GraphicsEngine::Contracts Qt6::Gui)
+target_link_libraries(GraphicsEngineAnalysisCore
+    PUBLIC GraphicsEngine::Contracts Qt6::Gui
+    PRIVATE GraphicsEngine::Engine)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL OpenGLWidgets)
 

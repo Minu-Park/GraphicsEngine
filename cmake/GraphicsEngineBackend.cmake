@@ -8,6 +8,9 @@ else()
 endif()
 
 set(_ge_backend_sources
+    src/engine/analysis/HistogramBinMode.h
+    src/engine/analysis/HistogramBinPlan.cpp
+    src/engine/analysis/HistogramBinPlan.h
     src/backend/GraphicsEngine.cpp
     src/backend/GraphicsMemoryBudget.cpp
     src/backend/GraphicsEngine.h
@@ -77,7 +80,10 @@ install(FILES
 if(_ge_native_engine)
     install(FILES src/data/GraphicsRenderSource.h
         DESTINATION include/GraphicsEngine/data ${_ge_engine_install})
+    install(TARGETS GraphicsEngineRenderInput EXPORT GraphicsEngineEngineTargets ${_ge_engine_install})
 endif()
+install(FILES src/engine/analysis/HistogramBinMode.h src/engine/analysis/HistogramBinPlan.h
+    DESTINATION include/GraphicsEngine/engine/analysis ${_ge_engine_install})
 install(TARGETS GraphicsEngineBackend EXPORT GraphicsEngineEngineTargets
     ARCHIVE DESTINATION lib ${_ge_engine_install}
     LIBRARY DESTINATION lib ${_ge_engine_install}
@@ -94,6 +100,11 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
     DESTINATION lib/cmake/GraphicsEngineEngine ${_ge_engine_install})
 
 if(GRAPHICSENGINE_BUILD_TESTS)
+    add_executable(GraphicsEngineNativeHistogramTests tests/GraphicsNativeHistogramTests.cpp)
+    set_target_properties(GraphicsEngineNativeHistogramTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineNativeHistogramTests PRIVATE GraphicsEngine::Engine)
+    add_test(NAME GraphicsEngineNativeHistogramTests COMMAND GraphicsEngineNativeHistogramTests)
+
     add_executable(GraphicsFrameSliceTests tests/GraphicsFrameSliceTests.cpp)
     target_link_libraries(GraphicsFrameSliceTests PRIVATE GraphicsEngine::Contracts GraphicsEngine::Engine)
     target_compile_features(GraphicsFrameSliceTests PRIVATE cxx_std_17)
