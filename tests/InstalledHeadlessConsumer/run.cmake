@@ -1,4 +1,5 @@
 # In a configured compiler environment with Ninja, after building the producer:
+# For the HEADLESS package, pass -Dheadless=ON to also exercise the Engine.
 # cmake -Dproducer=... -Dwork=<new absolute path> -P tests/InstalledHeadlessConsumer/run.cmake
 cmake_minimum_required(VERSION 3.21)
 if(NOT IS_ABSOLUTE "${work}" OR EXISTS "${work}" OR NOT EXISTS "${producer}/cmake_install.cmake")
@@ -13,14 +14,24 @@ execute_process(COMMAND "${CMAKE_COMMAND}" --install "${producer}" --config "${c
 file(RENAME "${work}/stage" "${prefix}")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt" "${CMAKE_CURRENT_LIST_DIR}/wire.cpp"
      DESTINATION "${work}/client")
-set(configure "${CMAKE_COMMAND}" -G Ninja -S "${work}/client" "-DCMAKE_BUILD_TYPE=${config}"
+if(headless)
+    file(COPY "${CMAKE_CURRENT_LIST_DIR}/engine.cpp" DESTINATION "${work}/client")
+    if(WIN32)
+        set(ENV{PATH} "${prefix}/bin;$ENV{PATH}")
+    endif()
+endif()
+set(configure "${CMAKE_COMMAND}" "-Dheadless=${headless}" -G Ninja -S "${work}/client" "-DCMAKE_BUILD_TYPE=${config}"
               "-DCMAKE_PREFIX_PATH=${prefix}")
 execute_process(COMMAND ${configure} -B "${work}/positive" COMMAND_ERROR_IS_FATAL ANY)
-execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/positive" --verbose COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/positive" --parallel 1 --verbose COMMAND_ERROR_IS_FATAL ANY)
 include("${work}/positive/paths-${config}.cmake")
 execute_process(COMMAND "${program}" COMMAND_ERROR_IS_FATAL ANY)
 message(STATUS "FrameWire: padded Mono8 + range, backing identity, truncated input passed")
+if(headless)
+    message(STATUS "Engine: publish, import without recharge, retirement, budget refusal, recovery, shutdown passed")
+endif()
 file(GET_RUNTIME_DEPENDENCIES EXECUTABLES "${program}" RESOLVED_DEPENDENCIES_VAR dependencies
+     DIRECTORIES "${prefix}/bin"
      PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
      POST_INCLUDE_REGEXES "/[Qq][Tt]" "/[Vv][Tt][Kk]"
      POST_EXCLUDE_REGEXES "/[Ss][Yy][Ss][Tt][Ee][Mm]32/")

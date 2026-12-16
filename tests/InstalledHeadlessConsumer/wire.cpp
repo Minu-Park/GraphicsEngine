@@ -38,8 +38,8 @@ struct Storage final : GraphicsWireStorageResolver, GraphicsWireSpanImporter {
 
 } // namespace
 
-int main() {
-    GraphicsFrameBuilder builder;
+GraphicsFrame roundTrip(GraphicsFrameContext& context) {
+    GraphicsFrameBuilder builder(context);
     Storage storage;
     const std::uint8_t pixels[] = {11, 12, 0xaa, 21, 22, 0xbb};
     const float depth[] = {1.5f, -2.5f};
@@ -67,7 +67,7 @@ int main() {
     auto encoded = encodeGraphicsFrameBody(frame.value(), storage, writer);
     assert(encoded && !bytes.empty() && encoded.value() == bytes.size());
     WireReader reader(bytes.data(), bytes.size());
-    auto decoded = decodeGraphicsFrameBody(reader, storage, GraphicsFrameContext::local());
+    auto decoded = decodeGraphicsFrameBody(reader, storage, context);
     assert(decoded && !reader.remaining());
     assert(decoded.value().images().size() == 1 && decoded.value().ranges().size() == 1);
     const auto& result = decoded.value().images()[0].payload;
@@ -77,5 +77,12 @@ int main() {
     assert(z.size() == 2 && !std::memcmp(z.data(), depth, sizeof(depth)));
     assert(!std::memcmp(result.pixels.data(), pixels, sizeof(pixels)));
     WireReader truncated(bytes.data(), bytes.size() - 1);
-    assert(!decodeGraphicsFrameBody(truncated, storage, GraphicsFrameContext::local()));
+    assert(!decodeGraphicsFrameBody(truncated, storage, context));
+    return std::move(decoded).value();
 }
+
+#ifndef WITH_ENGINE
+int main() {
+    roundTrip(GraphicsFrameContext::local());
+}
+#endif
