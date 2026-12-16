@@ -48,6 +48,12 @@ struct RangeSummary
 [[nodiscard]] int valueCount(const AnalysisSeries& series);
 
 /**
+ * @brief Returns whether a series carries one authoritative bin edge more than it has values.
+ * @note Exact Histogram lookup, interval labels, bin editing and bar drawing all require this.
+ */
+[[nodiscard]] bool hasExactBinEdges(const AnalysisSeries& series);
+
+/**
  * @brief Returns a plot ordinate, preferring authoritative integral histogram counts.
  * @return NaN for an index outside the series.
  */

@@ -355,6 +355,12 @@ private:
     /** @brief Returns true when finite plotted Y data lies outside the visible Y range. */
     [[nodiscard]] bool isYRangeClipped(const AxisRange& range) const;
     void setViewRange(AxisRange range);
+    /** @brief Returns the A and B intervals: the two most recent selections, oldest first. */
+    [[nodiscard]] static QVector<XRangeSelection> comparedRanges(
+        const QVector<XRangeSelection>& selections);
+    /** @brief Appends a completed interval and keeps only the two most recent ones. */
+    static void appendComparedRange(QVector<XRangeSelection>& selections,
+                                    const XRangeSelection& selection);
     /** @brief Returns the series role that activeSeries() selects. */
     [[nodiscard]] AnalysisSeriesRole activeSeriesRole() const noexcept;
     /**

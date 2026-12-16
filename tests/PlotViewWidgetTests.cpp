@@ -2168,6 +2168,59 @@ private slots:
         QCOMPARE(widget.axisRange().minX, 0.5);
         QCOMPARE(widget.axisRange().maxX, 1.5);
     }
+
+    void exactBinEdgesNeedOneEdgeMoreThanValues()
+    {
+        AnalysisSeries series;
+        series.hasExactBins = true;
+        series.x = {0.5, 1.5};
+        series.y = {3.0, 4.0};
+        series.binEdges = {0.0, 1.0, 2.0};
+        QVERIFY(PlotSeriesSummary::hasExactBinEdges(series));
+
+        AnalysisSeries notExact = series;
+        notExact.hasExactBins = false;
+        QVERIFY(!PlotSeriesSummary::hasExactBinEdges(notExact));
+
+        AnalysisSeries missingEdge = series;
+        missingEdge.binEdges = {0.0, 1.0};
+        QVERIFY(!PlotSeriesSummary::hasExactBinEdges(missingEdge));
+
+        // The value count, not x alone, decides: a shorter y leaves one value.
+        AnalysisSeries shortY = series;
+        shortY.y = {3.0};
+        QVERIFY(!PlotSeriesSummary::hasExactBinEdges(shortY));
+        shortY.binEdges = {0.0, 1.0};
+        QVERIFY(PlotSeriesSummary::hasExactBinEdges(shortY));
+
+        AnalysisSeries empty;
+        empty.hasExactBins = true;
+        empty.binEdges = {0.0};
+        QVERIFY(!PlotSeriesSummary::hasExactBinEdges(empty));
+    }
+
+    void comparedRangesAreTheTwoMostRecentOldestFirst()
+    {
+        using Range = PlotViewWidget::XRangeSelection;
+        QVector<Range> selections;
+        QVERIFY(PlotViewWidget::comparedRanges(selections).isEmpty());
+
+        PlotViewWidget::appendComparedRange(selections, {1.0, 2.0});
+        QCOMPARE(PlotViewWidget::comparedRanges(selections).size(), 1);
+        QCOMPARE(PlotViewWidget::comparedRanges(selections).front().minX, 1.0);
+
+        PlotViewWidget::appendComparedRange(selections, {3.0, 4.0});
+        PlotViewWidget::appendComparedRange(selections, {5.0, 6.0});
+        QCOMPARE(selections.size(), 2);
+        QCOMPARE(selections[0].minX, 3.0); // the previous B becomes A
+        QCOMPARE(selections[1].minX, 5.0);
+
+        const QVector<Range> longer{{1.0, 2.0}, {3.0, 4.0}, {5.0, 6.0}};
+        const QVector<Range> compared = PlotViewWidget::comparedRanges(longer);
+        QCOMPARE(compared.size(), 2);
+        QCOMPARE(compared[0].minX, 3.0);
+        QCOMPARE(compared[1].minX, 5.0);
+    }
 };
 
 QTEST_MAIN(PlotViewWidgetTests)

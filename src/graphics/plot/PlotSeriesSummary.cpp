@@ -21,6 +21,12 @@ int valueCount(const AnalysisSeries& series)
         : std::min(series.x.size(), series.y.size());
 }
 
+bool hasExactBinEdges(const AnalysisSeries& series)
+{
+    const int count = valueCount(series);
+    return series.hasExactBins && count > 0 && series.binEdges.size() == count + 1;
+}
+
 double ordinate(const AnalysisSeries& series, const int index)
 {
     if (index < 0 || index >= valueCount(series))

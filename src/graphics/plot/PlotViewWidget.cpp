@@ -216,7 +216,7 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 [[nodiscard]] int histogramBinIndexAtX(const AnalysisSeries& series, const double x)
 {
     const int count = seriesValueCount(series);
-    if (!series.hasExactBins || count <= 0 || series.binEdges.size() != count + 1
+    if (!PlotSeriesSummary::hasExactBinEdges(series)
         || !std::isfinite(x) || !std::isfinite(series.binEdges.front())
         || !std::isfinite(series.binEdges.back())
         || x < series.binEdges.front() || x > series.binEdges.back())
@@ -1995,11 +1995,11 @@ void PlotViewWidget::updateHistogramBinPopupControls()
     bool observedDomain = false;
     for (const AnalysisSeries* series : activeSeries())
     {
-        const int count = seriesValueCount(*series);
-        if (count <= 0 || !series->hasExactBins || series->binEdges.size() != count + 1)
+        if (!PlotSeriesSummary::hasExactBinEdges(*series))
         {
             continue;
         }
+        const int count = seriesValueCount(*series);
         binCount = count;
         integralSource = series->hasIntegralSourceValues;
         discrete = series->hasDiscreteUnitBins;
@@ -2376,14 +2376,8 @@ void PlotViewWidget::mouseReleaseEvent(QMouseEvent* event)
 
         if (wasDragged && startX.has_value() && currentX.has_value())
         {
-            XRangeSelection selection;
-            selection.minX = std::min(*startX, *currentX);
-            selection.maxX = std::max(*startX, *currentX);
-            if (m_rangeSelections.size() >= 2)
-            {
-                m_rangeSelections.remove(0);
-            }
-            m_rangeSelections.push_back(selection);
+            appendComparedRange(m_rangeSelections,
+                                {std::min(*startX, *currentX), std::max(*startX, *currentX)});
             updateInteractionModeControls();
         }
 
@@ -3013,8 +3007,7 @@ QString PlotViewWidget::inspectXAnnotation(const double x) const
         for (const AnalysisSeries* series : activeSeries())
         {
             const int index = histogramBinIndexAtX(*series, x);
-            const int count = seriesValueCount(*series);
-            if (index < 0 || !series->hasExactBins || series->binEdges.size() != count + 1
+            if (index < 0 || !PlotSeriesSummary::hasExactBinEdges(*series)
                 || index + 1 >= series->binEdges.size()
                 || !std::isfinite(series->binEdges[index])
                 || !std::isfinite(series->binEdges[index + 1]))
@@ -3197,23 +3190,37 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
     return lines;
 }
 
+QVector<PlotViewWidget::XRangeSelection> PlotViewWidget::comparedRanges(
+    const QVector<XRangeSelection>& selections)
+{
+    return selections.mid(std::max<qsizetype>(0, selections.size() - 2));
+}
+
+void PlotViewWidget::appendComparedRange(QVector<XRangeSelection>& selections,
+                                         const XRangeSelection& selection)
+{
+    selections.push_back(selection);
+    if (selections.size() > 2)
+    {
+        selections.remove(0, selections.size() - 2);
+    }
+}
+
 void PlotViewWidget::updateRangeComparisonHover(const QPoint& position)
 {
     int hoveredRangeIndex = -1;
-    const int selectionCount = static_cast<int>(m_rangeSelections.size());
-    if (selectionCount > 0)
+    const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
+    if (!compared.isEmpty())
     {
         const QRectF plot = plotRect();
         const AxisRange range = axisRange();
         if (range.valid && plot.contains(position))
         {
             const double xValue = plotToX(position.x(), plot, range);
-            const int firstSelectionIndex = std::max(0, selectionCount - 2);
-            const int displayCount = selectionCount - firstSelectionIndex;
-            for (int displayIndex = displayCount - 1; displayIndex >= 0; --displayIndex)
+            for (int displayIndex = static_cast<int>(compared.size()) - 1; displayIndex >= 0;
+                 --displayIndex)
             {
-                const XRangeSelection& selection = m_rangeSelections[
-                    firstSelectionIndex + displayIndex];
+                const XRangeSelection& selection = compared[displayIndex];
                 if (xValue >= selection.minX && xValue <= selection.maxX)
                 {
                     hoveredRangeIndex = displayIndex;
@@ -3248,8 +3255,7 @@ QStringList PlotViewWidget::rangeAnnotationLines(const XRangeSelection& selectio
                        [](const AnalysisSeries* series)
                        {
                            return series != nullptr
-                               && series->hasExactBins
-                               && series->binEdges.size() == series->x.size() + 1;
+                               && PlotSeriesSummary::hasExactBinEdges(*series);
                        });
     bool usesDiscreteUnitBins = false;
     if (m_data.mode == AnalysisMode::Histogram)
@@ -3330,7 +3336,8 @@ QString PlotViewWidget::rangeXYAnnotation(const XRangeSelection& selection,
 
 QStringList PlotViewWidget::rangeComparisonDeltaLines() const
 {
-    if (m_rangeSelections.size() < 2)
+    const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
+    if (compared.size() < 2)
     {
         return {};
     }
@@ -3341,8 +3348,8 @@ QStringList PlotViewWidget::rangeComparisonDeltaLines() const
         return {};
     }
 
-    const XRangeSelection& rangeA = m_rangeSelections[m_rangeSelections.size() - 2];
-    const XRangeSelection& rangeB = m_rangeSelections.back();
+    const XRangeSelection& rangeA = compared[0];
+    const XRangeSelection& rangeB = compared[1];
     QStringList lines{tr("Delta (B - A)")};
     const bool multipleSeries = seriesList.size() > 1;
     const auto seriesIdentity = [](const AnalysisSeries& series)
@@ -3525,14 +3532,13 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                                 std::max(*m_rangeDragStartX, *m_rangeDragCurrentX)},
                                m_rangeSelections.isEmpty() ? 0 : 1);
         }
-        else if (m_rangeSelections.size() == 1)
+        else
         {
-            drawRangeSelection(m_rangeSelections.front(), 0);
-        }
-        else if (m_rangeSelections.size() >= 2)
-        {
-            drawRangeSelection(m_rangeSelections[m_rangeSelections.size() - 2], 0);
-            drawRangeSelection(m_rangeSelections.back(), 1);
+            const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
+            for (int index = 0; index < compared.size(); ++index)
+            {
+                drawRangeSelection(compared[index], index);
+            }
         }
     }
 
@@ -3577,8 +3583,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         }
 
         if (m_data.mode == AnalysisMode::Histogram
-            && series->hasExactBins
-            && series->binEdges.size() == count + 1
+            && PlotSeriesSummary::hasExactBinEdges(*series)
             && series->binCounts.size() == count)
         {
             const QColor barColor = plotLineColor(*series);
@@ -3836,14 +3841,13 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                 drawRangeAnnotations(m_rangeSelections.back(), 0);
             }
         }
-        else if (m_rangeSelections.size() == 1)
+        else
         {
-            drawRangeAnnotations(m_rangeSelections.front(), 0);
-        }
-        else if (m_rangeSelections.size() >= 2)
-        {
-            drawRangeAnnotations(m_rangeSelections[m_rangeSelections.size() - 2], 0);
-            drawRangeAnnotations(m_rangeSelections.back(), 1);
+            const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
+            for (int index = 0; index < compared.size(); ++index)
+            {
+                drawRangeAnnotations(compared[index], index);
+            }
         }
     }
 
@@ -3862,11 +3866,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
             for (const AnalysisSeries* series : seriesList)
             {
-                const int index = m_data.mode == AnalysisMode::Histogram && series->hasExactBins
-                    ? histogramBinIndexAtX(*series, inspectedX)
-                    : (m_data.mode == AnalysisMode::ProjectionProfile
-                           ? nearestSampleIndexByX(*series, inspectedX)
-                           : nearestFiniteSampleIndex(*series, inspectedX));
+                const int index = inspectIndexAtX(*series, inspectedX);
                 if (index < 0)
                 {
                     continue;
