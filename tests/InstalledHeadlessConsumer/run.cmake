@@ -1,9 +1,13 @@
-# In a configured compiler environment with Ninja, after building the producer:
+# In a configured compiler environment, after building the producer:
+# The consumer defaults to Ninja. Override with e.g. "-Dgenerator=Unix Makefiles".
 # For the HEADLESS package, pass -Dheadless=ON to also exercise the Engine.
 # cmake -Dproducer=... -Dwork=<new absolute path> -P tests/InstalledHeadlessConsumer/run.cmake
 cmake_minimum_required(VERSION 3.21)
 if(NOT IS_ABSOLUTE "${work}" OR EXISTS "${work}" OR NOT EXISTS "${producer}/cmake_install.cmake")
     message(FATAL_ERROR "Supply -Dproducer=<build directory> and -Dwork=<unused absolute path>")
+endif()
+if(NOT generator)
+    set(generator Ninja)
 endif()
 if(NOT config)
     set(config Release)
@@ -20,7 +24,7 @@ if(headless)
         set(ENV{PATH} "${prefix}/bin;$ENV{PATH}")
     endif()
 endif()
-set(configure "${CMAKE_COMMAND}" "-Dheadless=${headless}" -G Ninja -S "${work}/client" "-DCMAKE_BUILD_TYPE=${config}"
+set(configure "${CMAKE_COMMAND}" "-Dheadless=${headless}" -G "${generator}" -S "${work}/client" "-DCMAKE_BUILD_TYPE=${config}"
               "-DCMAKE_PREFIX_PATH=${prefix}")
 execute_process(COMMAND ${configure} -B "${work}/positive" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/positive" --parallel 1 --verbose COMMAND_ERROR_IS_FATAL ANY)
