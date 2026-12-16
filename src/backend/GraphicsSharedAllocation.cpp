@@ -119,6 +119,11 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
     if (bytes == gFailSharedPayloadBytes.load())
     {
+#ifdef _WIN32
+        // Match a committed Windows backing creation refusal without exhausting real commit.
+        if (commitmentFailure && gFailSharedKind.load() == SharedFailureKind::CommitmentCapacity)
+            *commitmentFailure = Ipc::SharedRegion::CreateFailure::Capacity;
+#endif
         if (platformFailure) *platformFailure = true;
         return nullptr;
     }

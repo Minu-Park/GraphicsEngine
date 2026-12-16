@@ -703,6 +703,7 @@ private slots:
     void classControlFailureAfterApplyReportsPreviousApplied();
     void declarationLimitPartialRemembersRequest();
     void demandObservationsCarryDecidingOwnerEvidence();
+    void adaptiveCommitmentCapacityRefusalPreservesFrameAndRecovers();
     void budgetObservationBurstCoalescesOnSessionIo();
     void deactivationAndCutoffRejectStaleDemand();
     void deactivationPreservesWritingAndRetainedBackings();
@@ -3520,6 +3521,104 @@ void GraphicsFramePlaneTests::demandObservationsCarryDecidingOwnerEvidence()
     QCOMPARE(metadata->evidence.component, GraphicsResourceComponent::Host);
     QCOMPARE(metadata->evidence.cause, Cause::MetadataExhaustion);
     QVERIFY(!metadata->evidence.sample);
+}
+
+void GraphicsFramePlaneTests::adaptiveCommitmentCapacityRefusalPreservesFrameAndRecovers()
+{
+#ifndef Q_OS_WIN
+    QSKIP("Windows committed shared backing only");
+#else
+    using graphics_backend_detail::BudgetClock;
+    using graphics_backend_detail::SharedArenaAccess;
+    using graphics_backend_testing::ScopedSharedClassFailure;
+
+    constexpr std::size_t kBytes = 256U;
+    constexpr std::size_t kAlignment = 64U;
+    auto engine = SharedArenaAccess::createSampledTestEngine(kBytes);
+    QVERIFY(engine);
+    // Reserve enough sampled room for the above-floor growth; do not induce OS pressure.
+    SharedArenaAccess::sampleForTesting(*engine, floorTestBudget(8U * GraphicsEngineTest::memoryPageSize()),
+                                        BudgetClock::now());
+    auto producer = engine->registerProducer({"fp-commitment-capacity", 0U}).value();
+    GraphicsSharedBroker broker(*engine);
+    HostObserver frames;
+    frames.retainFrames = true;
+    ResourceObserver observations;
+    auto callbacks = frames.callbacks();
+    callbacks.onResourceObservation = [&](const auto& observation) { observations.add(observation); };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host);
+    auto invitation = host.value()->createProducerInvitation(1747U, producer, {{kBytes, kAlignment, 1U}});
+    QVERIFY(invitation);
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    auto& session = *peer.conn.session;
+    QVERIFY(waitUntil([&] { return session.availableCreditsFor(kBytes, kAlignment) == 1U; }));
+    QVERIFY(publishWhenCredited(session, 0x41U, kBytes));
+    QVERIFY(waitUntil([&] { return frames.frameCount() == 1U && peer.acc.session->stats().releases == 1U; }));
+
+    auto retained = frames.retainedFrame(0U);
+    QVERIFY(retained.isValid());
+    const auto retainedBytesMatch = [&] {
+        const auto& pixels = retained.images()[0].payload.pixels;
+        return pixels.size() == kBytes && std::all_of(pixels.data(), pixels.data() + pixels.size(),
+            [](std::uint8_t value) { return value == 0x41U; });
+    };
+    QVERIFY(retainedBytesMatch());
+    const auto before = engine->stats();
+    QCOMPARE(before.managedBytes, kBytes);
+    const auto creditsBefore = broker.totalGrantedCredits();
+    {
+        // Fail only this controlled growth demand at committed backing creation, after admission.
+        const ScopedSharedClassFailure fault(kBytes, ScopedSharedClassFailure::Kind::CommitmentCapacity);
+        QVERIFY(session.demandClass(kBytes, kAlignment));
+        QVERIFY(waitUntil([&] {
+            const auto demand = session.classDemandObservation(kBytes, kAlignment);
+            return demand && demand->resolvedSequence == 1U;
+        }));
+        const auto result = session.classDemandObservation(kBytes, kAlignment);
+        QCOMPARE(result->resolvedOutcome, std::optional<ClassDemandOutcome>{ClassDemandOutcome::Capacity});
+        QVERIFY(waitUntil([&] { return observations.demand(1U).has_value(); }));
+        const auto refusal = observations.demand(1U);
+        QCOMPARE(refusal->transition, GraphicsResourceTransition::DemandResult);
+        QCOMPARE(refusal->evidence.component, GraphicsResourceComponent::Arena);
+        QCOMPARE(refusal->evidence.cause, GraphicsResourceCause::PlatformAllocation);
+        const auto after = engine->stats();
+        QCOMPARE(after.managedBytes, before.managedBytes);
+        QCOMPARE(after.writableBytes, before.writableBytes);
+        QCOMPARE(after.commitmentBytes, before.commitmentBytes);
+        QCOMPARE(after.mappedRegions, before.mappedRegions);
+        QCOMPARE(broker.totalGrantedCredits(), creditsBefore);
+        QVERIFY(retainedBytesMatch());
+    }
+
+    // The same growth succeeds under the same budget and session after removing the fault.
+    QVERIFY(session.demandClass(kBytes, kAlignment));
+    QVERIFY(waitUntil([&] {
+        const auto demand = session.classDemandObservation(kBytes, kAlignment);
+        return demand && demand->resolvedSequence == 2U;
+    }));
+    QCOMPARE(session.classDemandObservation(kBytes, kAlignment)->resolvedOutcome,
+        std::optional<ClassDemandOutcome>{ClassDemandOutcome::GrantScheduled});
+    QVERIFY(waitUntil([&] { return session.availableCreditsFor(kBytes, kAlignment) == 1U; }));
+    QVERIFY(publishWhenCredited(session, 0x42U, kBytes));
+    QVERIFY(waitUntil([&] { return frames.frameCount() == 2U; }));
+    {
+        const auto second = frames.retainedFrame(1U);
+        QVERIFY(second.isValid());
+        QCOMPARE(second.images()[0].payload.pixels[0], std::uint8_t{0x42U});
+    }
+    QVERIFY(retainedBytesMatch());
+    frames.dropRetainedFrames();
+    retained = {};
+    session.goodbye();
+    const auto ended = frames.waitEvent(GraphicsSessionEvent::Kind::Ended, session.peerId());
+    QVERIFY(ended);
+    QCOMPARE(ended->reason, GraphicsSessionEndReason::CleanGoodbye);
+    // Clean close releases the epoch, not the arena's reusable idle cache.
+    QCOMPARE(broker.totalGrantedCredits(), std::size_t{0U});
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+#endif
 }
 
 void GraphicsFramePlaneTests::budgetObservationBurstCoalescesOnSessionIo()
