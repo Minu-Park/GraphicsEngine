@@ -7,19 +7,20 @@ namespace Ipc { using SharedRegion = NativeSharedRegion; }
 
 namespace graphics_backend_detail {
 using RegionError = Ipc::native::Error;
-inline void reportRegionError(RegionError* error, const char* message)
+inline void reportRegionError(RegionError* error, Ipc::native::ContractError reason)
 {
-    if (error) *error = {message};
+    if (error) *error = {reason};
 }
 }
 #else
 #include "ipc/SharedRegion.h"
+#include "ipc/QtRegionContractError.h"
 
 namespace graphics_backend_detail {
 using RegionError = QString;
-inline void reportRegionError(RegionError* error, const char* message)
+inline void reportRegionError(RegionError* error, Ipc::native::ContractError reason)
 {
-    if (error) *error = QString::fromLatin1(message);
+    if (error) *error = Ipc::native::qtContractMessage(reason);
 }
 }
 #endif

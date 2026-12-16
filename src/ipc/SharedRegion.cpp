@@ -1,5 +1,5 @@
 #include "ipc/SharedRegion.h"
-#include "ipc/NativeSharedRegion.h"
+#include "ipc/QtRegionContractError.h"
 
 #include <cstring>
 #include <limits>
@@ -16,8 +16,8 @@ static_assert(std::is_same_v<quint64, RegionDescriptor::ByteCount>);
 void describe(QString* error, const native::Error& detail)
 {
     if (!error) return;
-    if (detail.message) {
-        *error = QString::fromLatin1(detail.message);
+    if (detail.reason != native::ContractError::None) {
+        *error = native::qtContractMessage(detail.reason);
         return;
     }
     const auto operation = QString::fromLatin1(detail.operation);

@@ -18,6 +18,7 @@ namespace
 using Ipc::RegionDescriptor;
 using Ipc::SharedRegion;
 using Failure = SharedRegion::CreateFailure;
+using Reason = Ipc::native::ContractError;
 
 static_assert(!std::is_copy_constructible_v<RegionDescriptor>);
 static_assert(std::is_nothrow_move_constructible_v<RegionDescriptor>);
@@ -47,10 +48,10 @@ int main()
     Ipc::native::Error error;
     Failure failure = Failure::Capacity;
     assert(!SharedRegion::createCommitted(-1, failure, &error));
-    assert(failure == Failure::Platform && error.message && !error.code);
+    assert(failure == Failure::Platform && error.reason == Reason::UnsupportedSize && !error.code);
     assert(!SharedRegion::create(0));
     assert(!SharedRegion::open({}, extent, false, &error));
-    assert(error.message && !error.code);
+    assert(error.reason == Reason::InvalidDescriptor && !error.code);
 #if defined(_WIN32) || defined(__linux__)
     auto owner = SharedRegion::createCommitted(extent, failure);
 #else
@@ -77,7 +78,7 @@ int main()
 #ifdef _WIN32
     assert(error.operation && std::strcmp(error.operation, "MapViewOfFile") == 0 && error.code != 0);
 #else
-    assert(error.message && !error.code);
+    assert(error.reason == Reason::DescriptorNotWritable && !error.code);
     const int flags = ::fcntl(readerHandle, F_GETFD);
     assert(flags >= 0 && (flags & FD_CLOEXEC));
     assert(!SharedRegion::openReadOnly(RegionDescriptor::borrow(owner->descriptor().native()), extent));
@@ -95,6 +96,6 @@ int main()
     auto tooSmall = retained->exportReadOnlyDescriptor();
     const auto rejectedHandle = tooSmall.native();
     assert(!SharedRegion::openReadOnly(std::move(tooSmall), extent + 1, &error));
-    assert(error.message && !error.code);
+    assert(error.reason == Reason::DescriptorTooSmall && !error.code);
     assertClosed(rejectedHandle);
 }

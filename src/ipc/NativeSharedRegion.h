@@ -28,10 +28,18 @@ enum class CreateFailure { Platform, Capacity, BackingStoreCapacity };
     return CreateFailure::Platform;
 }
 
+enum class ContractError
+{
+    None,
+#define GE_REGION_CONTRACT_ERROR(reason, message) reason,
+#include "ipc/RegionContractErrors.inc"
+#undef GE_REGION_CONTRACT_ERROR
+};
+
 struct Error final
 {
-    // Literal message for a contract rejection, operation + OS code otherwise.
-    const char* message = nullptr;
+    // Contract refusal, or an OS error when the native operation was attempted.
+    ContractError reason = ContractError::None;
     const char* operation = nullptr;
     unsigned long code = 0;
 };

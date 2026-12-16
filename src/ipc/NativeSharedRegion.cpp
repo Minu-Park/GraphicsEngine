@@ -23,14 +23,14 @@ namespace Ipc::native
 {
 namespace
 {
-void report(Error* error, const char* message) noexcept
+void report(Error* error, ContractError reason) noexcept
 {
-    if (error) *error = {message};
+    if (error) *error = {reason};
 }
 
 void reportSystem(Error* error, const char* operation, unsigned long code) noexcept
 {
-    if (error) *error = {nullptr, operation, code};
+    if (error) *error = {ContractError::None, operation, code};
 }
 
 // There is no fixed size cap: std::ptrdiff_t already bounds the size by the pointer width, and the OS
@@ -76,7 +76,7 @@ bool validatePosixDescriptor(int fd, std::ptrdiff_t sizeBytes, bool requireReadO
         return false;
     }
     if (info.st_size < off_t(sizeBytes)) {
-        report(error, "The shared region is smaller than its declared size.");
+        report(error, ContractError::RegionTooSmall);
         return false;
     }
     const int statusFlags = ::fcntl(fd, F_GETFL);
@@ -86,15 +86,15 @@ bool validatePosixDescriptor(int fd, std::ptrdiff_t sizeBytes, bool requireReadO
     }
     const int accessMode = statusFlags & O_ACCMODE;
     if (requireReadOnly && accessMode != O_RDONLY) {
-        report(error, "The shared region descriptor is not read-only.");
+        report(error, ContractError::DescriptorNotReadOnly);
         return false;
     }
     if (requireWritable && accessMode != O_RDWR) {
-        report(error, "The shared region descriptor is not writable.");
+        report(error, ContractError::DescriptorNotWritable);
         return false;
     }
     if (!requireReadOnly && !requireWritable && accessMode == O_WRONLY) {
-        report(error, "The shared region descriptor is write-only.");
+        report(error, ContractError::DescriptorWriteOnly);
         return false;
     }
     return true;
@@ -128,12 +128,12 @@ RegionDescriptor duplicatePosix(int sourceFd, std::ptrdiff_t sizeBytes, bool wri
 bool validateCreate(std::ptrdiff_t sizeBytes, bool committed, Error* error)
 {
     if (!regionSizeIsSupported(sizeBytes)) {
-        report(error, "The shared region size is outside the supported range.");
+        report(error, ContractError::UnsupportedSize);
         return false;
     }
 #if !defined(_WIN32) && !defined(__linux__)
     if (committed) {
-        report(error, "This platform has no verified shared memory provisioning primitive.");
+        report(error, ContractError::CommitmentUnsupported);
         return false;
     }
 #else
@@ -145,11 +145,11 @@ bool validateCreate(std::ptrdiff_t sizeBytes, bool committed, Error* error)
 bool validateOpen(const RegionDescriptor& descriptor, std::ptrdiff_t sizeBytes, Error* error)
 {
     if (!descriptor.valid() || !regionSizeIsSupported(sizeBytes)) {
-        report(error, "The shared region descriptor is invalid.");
+        report(error, ContractError::InvalidDescriptor);
         return false;
     }
     if (descriptor.sizeBytes() != 0 && descriptor.sizeBytes() < std::uint64_t(sizeBytes)) {
-        report(error, "The shared region descriptor is smaller than its declared size.");
+        report(error, ContractError::DescriptorTooSmall);
         return false;
     }
     return true;
@@ -259,8 +259,8 @@ void* open(RegionDescriptor descriptor, std::ptrdiff_t sizeBytes, bool writable,
 RegionDescriptor duplicate(const RegionDescriptor& source, std::ptrdiff_t sizeBytes, bool writable, Error* error)
 {
     if (!source.valid()) {
-        report(error, writable ? "A writable descriptor is unavailable for this shared region."
-                               : "A read-only descriptor is unavailable for this shared region.");
+        report(error, writable ? ContractError::NoWriteDescriptor
+                               : ContractError::NoReadDescriptor);
         return {};
     }
 #ifdef _WIN32

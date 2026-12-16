@@ -678,7 +678,7 @@ Ipc::RegionDescriptor GraphicsSharedAllocation::exportWritableDescriptor(graphic
 {
     if (!m_region || m_readOnlyView)
     {
-        graphics_backend_detail::reportRegionError(error, "The shared allocation has no writable backing region.");
+        graphics_backend_detail::reportRegionError(error, Ipc::native::ContractError::NoWritableBacking);
         return {};
     }
     return m_region->exportWritableDescriptor(error);
@@ -688,7 +688,7 @@ Ipc::RegionDescriptor GraphicsSharedAllocation::exportReadOnlyDescriptor(graphic
 {
     if (!m_region)
     {
-        graphics_backend_detail::reportRegionError(error, "The shared allocation has no backing region.");
+        graphics_backend_detail::reportRegionError(error, Ipc::native::ContractError::NoBacking);
         return {};
     }
     return m_region->exportReadOnlyDescriptor(error);
