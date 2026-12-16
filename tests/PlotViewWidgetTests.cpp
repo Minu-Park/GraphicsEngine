@@ -2199,6 +2199,80 @@ private slots:
         QVERIFY(!PlotSeriesSummary::hasExactBinEdges(empty));
     }
 
+    void histogramSnapSkipsSeriesWithoutExactEdges()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Histogram;
+
+        AnalysisSeries exact;
+        exact.name = QStringLiteral("Exact");
+        exact.x = {0.0, 1.0};
+        exact.y = {4.0, 7.0};
+        exact.binEdges = {-0.5, 0.5, 1.5};
+        exact.hasExactBins = true;
+        data.series.push_back(exact);
+
+        // Flagged exact, but one edge short: its edges must not attract the snap.
+        AnalysisSeries shortEdges;
+        shortEdges.name = QStringLiteral("Short");
+        shortEdges.x = {0.0, 1.0};
+        shortEdges.y = {2.0, 3.0};
+        shortEdges.binEdges = {0.1, 0.9};
+        shortEdges.hasExactBins = true;
+        data.series.push_back(shortEdges);
+
+        widget.setAnalysisDataset(data);
+        QCOMPARE(widget.snapHistogramX(0.15), 0.5);
+        QCOMPARE(widget.snapHistogramX(0.85), 0.5);
+        QCOMPARE(widget.snapHistogramX(1.4), 1.5);
+    }
+
+    void hoverPicksTheNearestAnchorAcrossSeries()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset histogram;
+        histogram.mode = AnalysisMode::Histogram;
+
+        AnalysisSeries bins;
+        bins.name = QStringLiteral("Bins");
+        bins.x = {0.0, 1.0, 2.0};
+        bins.y = {4.0, std::numeric_limits<double>::quiet_NaN(), 6.0};
+        bins.binEdges = {-0.5, 0.5, 1.5, 2.5};
+        bins.hasExactBins = true;
+        histogram.series.push_back(bins);
+        widget.setAnalysisDataset(histogram);
+
+        // Inside a bin the hover anchors at its center.
+        widget.selectHoverAtX(0.3);
+        QCOMPARE(widget.m_hoverIndex, 0);
+        QCOMPARE(widget.m_hoverX, std::optional<double>(0.0));
+        widget.selectHoverAtX(2.4);
+        QCOMPARE(widget.m_hoverIndex, 2);
+        QCOMPARE(widget.m_hoverX, std::optional<double>(2.0));
+
+        // A bin without a value does not hover, and no other series answers.
+        widget.selectHoverAtX(1.1);
+        QVERIFY(!widget.m_hoverX.has_value());
+
+        AnalysisSeries samples;
+        samples.name = QStringLiteral("Samples");
+        samples.x = {0.9, 1.4};
+        samples.y = {1.0, 2.0};
+        AnalysisDataset withSamples = histogram;
+        withSamples.series.push_back(samples);
+        widget.setAnalysisDataset(withSamples);
+
+        // The empty bin gives way to the plain series, whose nearest sample wins.
+        widget.selectHoverAtX(1.1);
+        QCOMPARE(widget.m_hoverIndex, 0);
+        QCOMPARE(widget.m_hoverX, std::optional<double>(0.9));
+        // A bin center closer than any sample wins over the samples.
+        widget.selectHoverAtX(2.1);
+        QCOMPARE(widget.m_hoverIndex, 2);
+        QCOMPARE(widget.m_hoverX, std::optional<double>(2.0));
+    }
+
     void comparedRangesAreTheTwoMostRecentOldestFirst()
     {
         using Range = PlotViewWidget::XRangeSelection;

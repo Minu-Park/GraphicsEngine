@@ -1325,7 +1325,7 @@ double PlotViewWidget::snapHistogramX(const double x) const
     double nearestDistance = std::numeric_limits<double>::max();
     for (const AnalysisSeries* series : activeSeries())
     {
-        if (!series->hasExactBins || series->binEdges.isEmpty())
+        if (!PlotSeriesSummary::hasExactBinEdges(*series))
         {
             continue;
         }
@@ -2790,49 +2790,33 @@ void PlotViewWidget::selectHoverAtX(double xValue)
     m_hoverX.reset();
     double bestDistance = std::numeric_limits<double>::max();
 
-    const QVector<const AnalysisSeries*> seriesList = activeSeries();
-    for (const AnalysisSeries* series : seriesList)
+    // Each series answers with the same index inspection uses; the nearest anchor across series wins.
+    for (const AnalysisSeries* series : activeSeries())
     {
-        if (m_data.mode == AnalysisMode::Histogram && series->hasExactBins)
+        const int index = inspectIndexAtX(*series, xValue);
+        if (index < 0)
         {
-            const int index = histogramBinIndexAtX(*series, xValue);
-            const std::optional<double> center = histogramBinCenter(*series, index);
-            if (index < 0 || !center.has_value()
-                || !std::isfinite(seriesOrdinate(*series, index)))
-            {
-                continue;
-            }
-
-            const double distance = std::abs(*center - xValue);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                m_hoverIndex = index;
-                m_hoverX = *center;
-            }
             continue;
         }
-
-        const int count = seriesValueCount(*series);
-        for (int i = 0; i < count; ++i)
+        std::optional<double> anchor = series->x[index];
+        if (m_data.mode == AnalysisMode::Histogram && series->hasExactBins)
         {
-            if (!std::isfinite(series->x[i])
-                || (m_data.mode != AnalysisMode::ProjectionProfile
-                    && !std::isfinite(seriesOrdinate(*series, i))))
+            // An exact bin hovers at its center, and only when it holds a value.
+            anchor = histogramBinCenter(*series, index);
+            if (!anchor.has_value() || !std::isfinite(seriesOrdinate(*series, index)))
             {
                 continue;
             }
+        }
 
-            const double distance = std::abs(series->x[i] - xValue);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                m_hoverIndex = i;
-                m_hoverX = series->x[i];
-            }
+        const double distance = std::abs(*anchor - xValue);
+        if (distance < bestDistance)
+        {
+            bestDistance = distance;
+            m_hoverIndex = index;
+            m_hoverX = *anchor;
         }
     }
-
 }
 
 int PlotViewWidget::inspectIndexAtX(const AnalysisSeries& series, double x) const
@@ -3006,11 +2990,9 @@ QString PlotViewWidget::inspectXAnnotation(const double x) const
     {
         for (const AnalysisSeries* series : activeSeries())
         {
+            // A found bin already has exact, finite edges on both sides.
             const int index = histogramBinIndexAtX(*series, x);
-            if (index < 0 || !PlotSeriesSummary::hasExactBinEdges(*series)
-                || index + 1 >= series->binEdges.size()
-                || !std::isfinite(series->binEdges[index])
-                || !std::isfinite(series->binEdges[index + 1]))
+            if (index < 0)
             {
                 continue;
             }
