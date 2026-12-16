@@ -14,6 +14,23 @@ are refused without creating a view or result record. Detailed diagnostic state
 remains opt-in, with empty snapshots while disabled. The existing optional Hz
 cap remains a GUI-thread command over adaptive pacing, not a new ingress policy.
 
+## Runtime and package boundaries
+
+| Owner | Responsibility | Dependencies |
+| --- | --- | --- |
+| `GraphicsEngine::Contracts` | Neutral frame/layout values and immutable backing contracts | C++ standard library |
+| `GraphicsEngine::FrameWire` | Encode and validate frame payload metadata | Contracts; does not schedule frames or own backing |
+| `GraphicsEngine::Engine` | Producer admission, managed storage reuse, budgets and backing lifetime | Contracts, threads and platform backing; in the default composition the existing Qt LocalIpc adapter supplies backing |
+| Native shared region operations | Create/map/duplicate/close using OS rights, with no resource policy | OS primitives; shared by the two compositions |
+| `GraphicsEngine::FramePlane` and LocalIpc | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameWire and Qt Core local transport |
+| `GraphicsEngine::Viewer` | GUI-affine source bindings, accepted-root transactions, topology, projection and rendering | Presentation adapters and Qt/VTK |
+
+`HEADLESS` exposes the same neutral Engine API without Qt or VTK. It does not
+export peer/process APIs or migrate Viewer scene ownership. A wire decode does
+not grant storage rights. A native mapping does not own frame budgets or session
+lifecycle. The default Qt composition uses the same platform mapping operations
+while retaining its existing error and ownership contracts.
+
 ## Purpose
 
 GraphicsEngine owns visualization and analysis of the scene of accepted `GraphicsFrame` roots, one immutable root per registered source (the implicit source included). Display modes are views of the active source's root, not separate data. Analysis tools measure the root's components and fields. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.

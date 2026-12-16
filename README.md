@@ -34,13 +34,29 @@ target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 
 Consumers that only convert SDK payloads into neutral frame values can link `GraphicsEngine::Contracts` instead. It has no Qt, VTK, OpenGL, or OpenMP dependency. The full visualization target consumes the contracts target and retains the presentation dependencies.
 
-The contracts-only configuration does not discover renderer dependencies:
+The default renderer-disabled composition does not discover renderer dependencies, but still requires Qt Core for its local IPC adapter:
 
 ```cmake
 set(GRAPHICSENGINE_BUILD_RENDERER OFF CACHE BOOL "" FORCE)
 add_subdirectory(path/to/GraphicsEngine GraphicsEngine-contracts-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Contracts)
 ```
+
+To build and install without Qt or VTK, configure in its own build directory:
+
+    cmake -S . -B build-headless -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DGRAPHICSENGINE_BUILD_TESTS=ON
+    cmake --build build-headless --config Release
+    ctest --test-dir build-headless -C Release --output-on-failure
+    cmake --install build-headless --config Release --prefix <fresh-prefix>
+
+For single-config generators, also set `-DCMAKE_BUILD_TYPE=Release`.
+Use `find_package(GraphicsEngineEngine CONFIG REQUIRED)` and link
+`GraphicsEngine::Engine` to manage frame storage and producer lifetimes.
+`WIRE` is the smaller standalone profile if only the frame wire codec and
+contracts are needed; use `find_package(GraphicsEngineFrameWire CONFIG REQUIRED)`
+and link `GraphicsEngine::FrameWire`. `HEADLESS` includes these packages as well.
+Neither standalone profile provides the Qt process/session adapter or the Viewer.
+Use different build directories and install prefixes for each composition.
 
 The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsViewer::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used. It also routes VTK diagnostics, including OpenGL context failures, to Qt warnings instead of VTK's interactive output window.
 

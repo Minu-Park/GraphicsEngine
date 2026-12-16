@@ -894,7 +894,7 @@ void adaptiveBackingStoreExhaustion()
     const auto extent = filesystem.f_bavail * static_cast<std::uint64_t>(filesystem.f_frsize);
     assert(extent >= 4U * kMiB && extent <= 64U * kMiB);
     Ipc::SharedRegion::CreateFailure failure;
-    auto filler = Ipc::SharedRegion::createCommitted(static_cast<qsizetype>(extent - kMiB), failure);
+    auto filler = Ipc::SharedRegion::createCommitted(static_cast<std::ptrdiff_t>(extent - kMiB), failure);
     assert(filler);
     auto engine = SharedArenaAccess::createSampledTestEngine();
     auto producer = engine->registerProducer({"isolated backing store"}).value();
@@ -924,7 +924,7 @@ void adaptiveBackingStoreExhaustion()
     if (child == 0)
     {
         alarm(5);
-        auto peer = Ipc::SharedRegion::open(std::move(descriptor), static_cast<qsizetype>(grant.mappedBytes), true);
+        auto peer = Ipc::SharedRegion::open(std::move(descriptor), static_cast<std::ptrdiff_t>(grant.mappedBytes), true);
         if (!peer) _exit(2);
         auto* payload = static_cast<volatile std::uint8_t*>(peer->data()) + grant.payloadOffset;
         for (std::size_t offset = 0; offset < payloadBytes; ++offset) payload[offset] = 37U;
