@@ -426,6 +426,32 @@ private slots:
         }
         QVERIFY2(sawWrapped, "sweep never produced a wrapped legend");
         QVERIFY2(sawShown, "sweep never produced a shown coordinate group");
+
+        // Isolate wrapping from lack of coordinate space: the short first
+        // row fits the editors at this width. Give the next item enough text
+        // to wrap without shrinking the widget, then remove it again.
+        const QString shortName = QStringLiteral("R");
+        const auto oneRowData = makeData({shortName});
+        widget.resize(1600, 320);
+        widget.setAnalysisDataset(oneRowData);
+        QApplication::processEvents();
+        QVERIFY(!legendWrapped());
+        QVERIFY(groupWidget()->isVisible());
+        const QRect visibleGroup = groupWidget()->geometry();
+        const QFontMetricsF metrics(widget.font());
+        const qreal letterWidth = metrics.horizontalAdvance(QStringLiteral("W"));
+        QVERIFY(letterWidth > 0);
+        const int letterCount = static_cast<int>(std::ceil(widget.layoutMetrics().legendRect.width() / letterWidth));
+        widget.setAnalysisDataset(makeData({shortName, QString(letterCount, QLatin1Char('W'))}));
+        QApplication::processEvents();
+        QVERIFY(legendWrapped());
+        QVERIFY2(groupWidget()->isHidden(), "group shown on a wrapped legend despite room on the first row");
+
+        widget.setAnalysisDataset(oneRowData);
+        QApplication::processEvents();
+        QVERIFY(!legendWrapped());
+        QVERIFY(groupWidget()->isVisible());
+        QCOMPARE(groupWidget()->geometry(), visibleGroup);
     }
 
     void narrowPlotSeparatesLegendFromActions()
