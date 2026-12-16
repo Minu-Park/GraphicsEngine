@@ -1779,6 +1779,16 @@ void GraphicsViewer::beginVtkRenderTask(const QString& text)
     beginLongTask(text);
 }
 
+void GraphicsViewer::setLongTaskOverlaySuppressed(const bool suppressed)
+{
+    if (m_longTaskOverlaySuppressed == suppressed)
+    {
+        return;
+    }
+    m_longTaskOverlaySuppressed = suppressed;
+    syncViewportOverlayMessage();
+}
+
 void GraphicsViewer::syncViewportOverlayMessage()
 {
     if (m_viewportOverlay == nullptr) return;
@@ -1787,7 +1797,7 @@ void GraphicsViewer::syncViewportOverlayMessage()
         m_viewportOverlay->setMessage(m_saveOverlayText, GraphicsViewportOverlay::Kind::Info, true);
         return;
     }
-    if (m_longTaskDepth > 0 && !m_longTaskOverlayText.isEmpty())
+    if (!m_longTaskOverlaySuppressed && m_longTaskDepth > 0 && !m_longTaskOverlayText.isEmpty())
     {
         m_viewportOverlay->setMessage(m_longTaskOverlayText, GraphicsViewportOverlay::Kind::Info, true);
         return;
@@ -1809,11 +1819,14 @@ void GraphicsViewer::beginLongTask(const QString& text)
 {
     ++m_longTaskDepth;
     m_longTaskOverlayText = text;
-    syncViewportOverlayMessage();
-    // Paint immediately before synchronous VTK geometry upload starts.
-    if (m_viewportOverlay != nullptr && m_viewportOverlay->isVisible())
+    if (!m_longTaskOverlaySuppressed)
     {
-        m_viewportOverlay->repaint();
+        syncViewportOverlayMessage();
+        // Paint immediately before synchronous VTK geometry upload starts.
+        if (m_viewportOverlay != nullptr && m_viewportOverlay->isVisible())
+        {
+            m_viewportOverlay->repaint();
+        }
     }
     emit longTaskStarted(text);
 }
@@ -5901,6 +5914,7 @@ bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
     detachedView->setSurfaceRenderOptions(surfaceRenderOptions());
     detachedView->setPointCloudRenderOptions(pointCloudRenderOptions());
     detachedView->setLiveAnalysisMaxHz(m_liveAnalysisMaxHz);
+    detachedView->setLongTaskOverlaySuppressed(m_longTaskOverlaySuppressed);
     detachedView->setDiagnosticsEnabled(m_diagnosticsEnabled);
 
     auto detachedTab = takeDataTabForUserAction(tabId);

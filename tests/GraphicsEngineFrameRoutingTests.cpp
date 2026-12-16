@@ -1212,6 +1212,25 @@ private slots:
         QCOMPARE(longTaskStarted.size(), 0);
         QCOMPARE(longTaskFinished.size(), 1);
         QVERIFY(overlay->isHidden());
+
+        // Suppressing the long-task overlay (used while streaming live 3D frames)
+        // keeps the overlay hidden without blocking longTaskStarted/Finished, and
+        // lifting suppression while a task is still running reveals the badge.
+        engine.setLongTaskOverlaySuppressed(true);
+        QVERIFY(engine.isLongTaskOverlaySuppressed());
+        engine.beginLongTask(QStringLiteral("live frame task"));
+        QCOMPARE(longTaskStarted.size(), 1);
+        QVERIFY(overlay->isHidden());
+        engine.setLongTaskOverlaySuppressed(false);
+        QVERIFY(!overlay->isHidden());
+        QCOMPARE(overlayText->text(), QStringLiteral("live frame task"));
+        QVERIFY(!spinner->isHidden());
+        engine.setLongTaskOverlaySuppressed(true);
+        QVERIFY(overlay->isHidden());
+        engine.endLongTask();
+        QCOMPARE(longTaskFinished.size(), 2);
+        QVERIFY(overlay->isHidden());
+        engine.setLongTaskOverlaySuppressed(false);
     }
 
     void saveFailureIsReportedOnce()

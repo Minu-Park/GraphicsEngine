@@ -515,6 +515,16 @@ public:
     void showViewportMessage(const QString& text, ViewportMessageKind kind = ViewportMessageKind::Info);
     /** @brief Clears the viewport message and restores the pointer readout. */
     void clearViewportMessage();
+    /**
+     * @brief Suppresses or restores long-task busy indicators on the viewport overlay.
+     * @details Consumers streaming live 3D frames suppress per-frame spinner flicker
+     *          and forced synchronous overlay repaints while still receiving
+     *          `longTaskStarted` / `longTaskFinished`. Save progress and explicit
+     *          viewport messages are unaffected.
+     */
+    void setLongTaskOverlaySuppressed(bool suppressed);
+    /** @brief Returns whether long-task busy badges are currently suppressed on the viewport overlay. */
+    [[nodiscard]] bool isLongTaskOverlaySuppressed() const noexcept { return m_longTaskOverlaySuppressed; }
 
     /** @brief Returns the active display mode. */
     [[nodiscard]] GraphicsDisplayMode displayMode() const noexcept;
@@ -1846,6 +1856,7 @@ private:
     std::function<void(SchedulerItem&)> m_commitItemHookForTest;
     bool m_waitForProjectionWorkerForTest = false;
     int m_longTaskDepth = 0;
+    bool m_longTaskOverlaySuppressed = false;
     QString m_longTaskOverlayText;
     QString m_saveOverlayText;
     QString m_viewportMessageText;
