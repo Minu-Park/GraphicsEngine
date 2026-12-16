@@ -24,9 +24,24 @@ if(UNIX AND NOT APPLE)
     set(GRAPHICSENGINE_AS_NEEDED "-Wl,--as-needed")
 endif()
 
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-set(CMAKE_AUTOUIC ON)
+set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
+set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE)
+if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE")
+    if(NOT PROJECT_IS_TOP_LEVEL OR GRAPHICSENGINE_BUILD_RENDERER OR GRAPHICSENGINE_BUILD_PERF_TESTS)
+        message(FATAL_ERROR "WIRE requires a standalone build with renderer and performance tests OFF")
+    endif()
+    set(CMAKE_AUTOMOC OFF)
+    set(CMAKE_AUTORCC OFF)
+    set(CMAKE_AUTOUIC OFF)
+    set(_ge_contract_install COMPONENT WireSDK)
+elseif(GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
+    set(CMAKE_AUTOMOC ON)
+    set(CMAKE_AUTORCC ON)
+    set(CMAKE_AUTOUIC ON)
+    set(_ge_contract_install COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "Unknown GRAPHICSENGINE_PROFILE: '${GRAPHICSENGINE_PROFILE}'")
+endif()
 
 set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsAllocation.h
@@ -111,12 +126,12 @@ foreach(contract_header IN LISTS GRAPHICSENGINE_CONTRACT_HEADERS)
     get_filename_component(contract_directory "${contract_header}" DIRECTORY)
     string(REGEX REPLACE "^src/" "" contract_directory "${contract_directory}")
     install(FILES "${contract_header}"
-        DESTINATION "include/GraphicsEngine/${contract_directory}" COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+        DESTINATION "include/GraphicsEngine/${contract_directory}" ${_ge_contract_install})
 endforeach()
 set_target_properties(GraphicsEngineContracts PROPERTIES EXPORT_NAME Contracts VERSION ${PROJECT_VERSION})
-install(TARGETS GraphicsEngineContracts EXPORT GraphicsEngineContractsTargets COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+install(TARGETS GraphicsEngineContracts EXPORT GraphicsEngineContractsTargets ${_ge_contract_install})
 install(EXPORT GraphicsEngineContractsTargets NAMESPACE GraphicsEngine::
-    DESTINATION lib/cmake/GraphicsEngineContracts COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+    DESTINATION lib/cmake/GraphicsEngineContracts ${_ge_contract_install})
 include(CMakePackageConfigHelpers)
 configure_package_config_file(cmake/GraphicsEngineContractsConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfig.cmake"
@@ -125,7 +140,63 @@ write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineCont
     VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfigVersion.cmake"
-    DESTINATION lib/cmake/GraphicsEngineContracts COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+    DESTINATION lib/cmake/GraphicsEngineContracts ${_ge_contract_install})
+
+add_library(GraphicsEngineFrameWire STATIC src/frameplane/GraphicsFrameWire.cpp src/frameplane/GraphicsFrameWire.h)
+add_library(GraphicsEngine::FrameWire ALIAS GraphicsEngineFrameWire)
+if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
+    set_target_properties(GraphicsEngineFrameWire PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+target_link_libraries(GraphicsEngineFrameWire PUBLIC GraphicsEngine::Contracts)
+set_target_properties(GraphicsEngineFrameWire PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)
+
+if(GRAPHICSENGINE_BUILD_TESTS)
+    enable_testing()
+    add_executable(GraphicsEngineFrameWireTests tests/GraphicsFrameWireTests.cpp)
+    set_target_properties(GraphicsEngineFrameWireTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineFrameWireTests PRIVATE GraphicsEngine::FrameWire)
+    add_test(NAME GraphicsEngineFrameWireTests COMMAND GraphicsEngineFrameWireTests)
+    add_executable(GraphicsEngineFrameContractCompileTests
+        tests/GraphicsFrameContractCompileTests.cpp
+    )
+    target_include_directories(GraphicsEngineFrameContractCompileTests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineFrameContractCompileTests
+        PRIVATE GraphicsEngine::Contracts Threads::Threads)
+    target_compile_features(GraphicsEngineFrameContractCompileTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineFrameContractCompileTests
+        COMMAND GraphicsEngineFrameContractCompileTests)
+    add_executable(GraphicsEngineFrameBuilderContractTests
+        tests/GraphicsFrameBuilderContractTests.cpp
+    )
+    target_link_libraries(GraphicsEngineFrameBuilderContractTests PRIVATE GraphicsEngine::Contracts)
+    target_compile_features(GraphicsEngineFrameBuilderContractTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineFrameBuilderContractTests
+        COMMAND GraphicsEngineFrameBuilderContractTests)
+    set_target_properties(GraphicsEngineFrameContractCompileTests GraphicsEngineFrameBuilderContractTests
+        PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+endif()
+
+if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE")
+    set_target_properties(GraphicsEngineFrameWire PROPERTIES EXPORT_NAME FrameWire)
+    install(TARGETS GraphicsEngineFrameWire EXPORT GraphicsEngineFrameWireTargets
+        ARCHIVE DESTINATION lib COMPONENT WireSDK)
+    install(FILES src/frameplane/GraphicsFrameWire.h
+        DESTINATION include/GraphicsEngine/frameplane COMPONENT WireSDK)
+    install(EXPORT GraphicsEngineFrameWireTargets NAMESPACE GraphicsEngine::
+        DESTINATION lib/cmake/GraphicsEngineFrameWire COMPONENT WireSDK)
+    configure_package_config_file(cmake/GraphicsEngineFrameWireConfig.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineFrameWireConfig.cmake"
+        INSTALL_DESTINATION lib/cmake/GraphicsEngineFrameWire)
+    write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineFrameWireConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineFrameWireConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineFrameWireConfigVersion.cmake"
+        DESTINATION lib/cmake/GraphicsEngineFrameWire COMPONENT WireSDK)
+    return()
+endif()
 
 include(GenerateExportHeader)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
@@ -278,15 +349,6 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
     DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
 
-add_library(GraphicsEngineFrameWire STATIC src/frameplane/GraphicsFrameWire.cpp src/frameplane/GraphicsFrameWire.h)
-add_library(GraphicsEngine::FrameWire ALIAS GraphicsEngineFrameWire)
-if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
-    set_target_properties(GraphicsEngineFrameWire PROPERTIES POSITION_INDEPENDENT_CODE ON)
-endif()
-target_link_libraries(GraphicsEngineFrameWire PUBLIC GraphicsEngine::Contracts)
-set_target_properties(GraphicsEngineFrameWire PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
-graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)
-
 if(GRAPHICSENGINE_BUILD_SHARED)
     set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE SHARED)
 else()
@@ -344,29 +406,6 @@ endif()
 graphicsengine_assert_qt_core_only(GraphicsEngineFramePlane)
 
 if(GRAPHICSENGINE_BUILD_TESTS)
-    enable_testing()
-    add_executable(GraphicsEngineFrameWireTests tests/GraphicsFrameWireTests.cpp)
-    set_target_properties(GraphicsEngineFrameWireTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
-    target_link_libraries(GraphicsEngineFrameWireTests PRIVATE GraphicsEngine::FrameWire)
-    add_test(NAME GraphicsEngineFrameWireTests COMMAND GraphicsEngineFrameWireTests)
-    add_executable(GraphicsEngineFrameContractCompileTests
-        tests/GraphicsFrameContractCompileTests.cpp
-    )
-    target_include_directories(GraphicsEngineFrameContractCompileTests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(GraphicsEngineFrameContractCompileTests
-        PRIVATE GraphicsEngine::Contracts Threads::Threads)
-    target_compile_features(GraphicsEngineFrameContractCompileTests PRIVATE cxx_std_17)
-    add_test(NAME GraphicsEngineFrameContractCompileTests
-        COMMAND GraphicsEngineFrameContractCompileTests)
-    add_executable(GraphicsEngineFrameBuilderContractTests
-        tests/GraphicsFrameBuilderContractTests.cpp
-    )
-    target_link_libraries(GraphicsEngineFrameBuilderContractTests PRIVATE GraphicsEngine::Contracts)
-    target_compile_features(GraphicsEngineFrameBuilderContractTests PRIVATE cxx_std_17)
-    add_test(NAME GraphicsEngineFrameBuilderContractTests
-        COMMAND GraphicsEngineFrameBuilderContractTests)
     add_executable(GraphicsFrameSliceTests tests/GraphicsFrameSliceTests.cpp)
     target_link_libraries(GraphicsFrameSliceTests PRIVATE GraphicsEngine::Contracts GraphicsEngine::Engine)
     target_compile_features(GraphicsFrameSliceTests PRIVATE cxx_std_17)
