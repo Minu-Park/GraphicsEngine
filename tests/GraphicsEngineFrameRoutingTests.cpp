@@ -18024,10 +18024,21 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
         QVERIFY(!engine.m_imageBackend->hasAttachDragGhost());
         QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
 
+        const QStringList attachedBeforeHide = engine.userOrderedAttachedTabIds();
+        const QStringList detachedBeforeHide = detachedView->userOrderedAttachedTabIds();
+        QSignalSpy emptied(detachedView.get(), &GraphicsViewer::detachedViewEmptied);
+        QVERIFY(detachedView->updateAttachDrag(bottomPoint));
+        QVERIFY(engine.m_imageBackend->hasAttachDragGhost());
+        // Losing eligibility while a preview is active must cancel the drop,
+        // not commit the earlier index or leave the ghost for the next drag.
         engine.hide();
         QCoreApplication::processEvents();
-        QVERIFY(!detachedView->updateAttachDrag(bottomPoint));
+        QVERIFY(!detachedView->finishAttachDrag(bottomPoint));
         QVERIFY(!engine.m_imageBackend->hasAttachDragGhost());
+        QVERIFY(!detachedView->updateAttachDrag(bottomPoint));
+        QCOMPARE(emptied.size(), 0);
+        QCOMPARE(engine.userOrderedAttachedTabIds(), attachedBeforeHide);
+        QCOMPARE(detachedView->userOrderedAttachedTabIds(), detachedBeforeHide);
         f2aShownViewer(engine);
         QVERIFY(QTest::qWaitForWindowExposed(&engine));
 
