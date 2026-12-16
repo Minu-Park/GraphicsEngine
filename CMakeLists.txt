@@ -684,6 +684,7 @@ endif()
 
 qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsViewer.cpp
+    src/engine/GraphicsViewerAttachDrag.cpp
     src/engine/GraphicsViewer.h
     src/engine/GraphicsDiagnostics.h
     src/engine/GraphicsDiagnosticBuffers.h

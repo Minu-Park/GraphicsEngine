@@ -257,9 +257,12 @@ with zero height when the ghost clears), never the upper viewport canvas.
 The backend shows the ghost as a disabled empty-data tab (`GraphicsAttachGhost`)
 at the logical drop index counted from real tab centers, freezes strip
 reorder while it is shown, and keeps every real Detach/Close container bound
-to the bar index carrying its tab ID; `finishAttachDrag` clears the ghost
-before transferring through `attachDataTabAt(insertIndex)` and restores the
-tab at its original detached index (without `detachedViewEmptied`) on failure.
+to the bar index carrying its tab ID. `GraphicsViewerAttachDrag.cpp` implements
+eligibility, preview, cancellation and the drop entry as members of the same
+Viewer. `finishAttachDrag` clears the ghost before handing off to
+`GraphicsViewer.cpp`, which owns the transfer via `attachDataTabAt(insertIndex)`,
+the original-index rollback and the final `detachedViewEmptied` notification.
+The drag code does not own the source or transfer token.
 Grid participation is a deterministic two-pass claim over attached tabs
 (`recomputeGridClaims`): Image/Range-anchored tabs claim their own anchor first,
 then 3D-anchored tabs in stable strip order claim at most one unclaimed cohort

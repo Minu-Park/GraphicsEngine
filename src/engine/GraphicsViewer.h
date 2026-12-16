@@ -1056,6 +1056,15 @@ private:
     [[nodiscard]] GraphicsViewer* attachDragEligibleOwner(const QString& tabId);
     /** @brief Stable per-view ghost owner tag handed to the owner's backend (#890). */
     [[nodiscard]] QString attachDragOwnerTag() const;
+    /**
+     * @brief Transfers the validated drop after the gesture has cleared its ghost.
+     * @details Keeps the temporary tab, exact-index rollback and final empty-host
+     *          notification with the Viewer. Uses the drop's existing lifetime
+     *          guards across synchronous take/attach callbacks.
+     */
+    bool transferAttachDragTab(const QPointer<GraphicsViewer>& self,
+                               const QPointer<GraphicsViewer>& ownerGuard,
+                               const QString& tabId, qsizetype originalIndex, int insertIndex);
     /** Retires this Detached GV's mirrored tabs after authoritative teardown/clear. */
     void handleAuthoritativeTeardown();
     /** Forwards one committed authoritative revision to every Detached GV hosting its tabs. */
