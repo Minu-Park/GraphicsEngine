@@ -187,7 +187,15 @@ private:
     [[nodiscard]] QRectF plotRect() const;
     /** @brief Computes plot geometry with endpoint tick labels kept inside the axis span. */
     [[nodiscard]] LayoutMetrics layoutMetrics() const;
+    /** @brief Returns the visible range: the zoom, or the cached data range with any manual Y range. */
     [[nodiscard]] AxisRange axisRange() const;
+    /** @brief Computes the data range of the active series; invalid when no finite X exists. */
+    [[nodiscard]] AxisRange dataAxisRange() const;
+    /**
+     * @brief Recomputes the cached data range after data, unit, projection axis or manual Y changes.
+     * @note Drops the zoom when no data remains, except for an empty histogram that keeps the user's range.
+     */
+    void refreshAxisRange();
     /** @brief Builds six Y ticks for the five plot divisions and their common scale label. */
     [[nodiscard]] YAxisTicks yAxisTicks(const AxisRange& range) const;
     /** @brief Formats axis-only text within a fixed gutter; readouts retain source precision. */
@@ -250,6 +258,10 @@ private:
                                                  bool exactHistogramBins,
                                                  bool discreteSource) const;
     void rebuildDisplayedData();
+    /** @brief Clears hover, inspect pins, A/B intervals and drags that belong to the previous data domain. */
+    void clearDomainInteraction();
+    /** @brief Refreshes the axis range and every domain-dependent control after a domain change. */
+    void refreshDomainPresentation();
     [[nodiscard]] bool hasProjectionAxisToggle() const noexcept;
     /** @brief Switches Projection axes while preserving independent X/Y selections. */
     void setProjectionAxis(Qt::Orientation axis);
@@ -408,10 +420,11 @@ private:
     Qt::Orientation m_projectionAxis = Qt::Horizontal;
     ProjectionSelectionState m_projectionXSelections;
     ProjectionSelectionState m_projectionYSelections;
-    mutable AxisRange m_cachedAxisRange;
-    mutable AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
-    mutable bool m_axisRangeDirty = true;
-    /** Advanced whenever m_data is rebuilt; keys the summary caches below. */
+    /** Data axis range for m_cachedAxisRevision and m_cachedAxisRole; see refreshAxisRange(). */
+    AxisRange m_cachedAxisRange;
+    AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
+    std::uint64_t m_cachedAxisRevision = 0;
+    /** Advanced whenever m_data is rebuilt; keys the axis range and the summary caches below. */
     std::uint64_t m_dataRevision = 0;
     mutable SeriesMeanCache m_seriesMeanCache;
     /** A few recent intervals: the two A/B selections, a live drag, and the whole series. */
@@ -419,7 +432,7 @@ private:
     mutable int m_nextRangeSummarySlot = 0;
     mutable YClipCache m_yClipCache;
     AxisRange m_viewRange;
-    mutable bool m_viewRangeActive = false;
+    bool m_viewRangeActive = false;
     QPoint m_xPanStart;
     AxisRange m_xPanRange;
     bool m_xPanActive = false;

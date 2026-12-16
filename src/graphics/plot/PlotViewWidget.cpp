@@ -716,33 +716,16 @@ void PlotViewWidget::setAnalysisDataset(const AnalysisDataset& analysisData)
         m_analysisRequest.region = analysisData.region;
     }
     rebuildDisplayedData();
-    m_hoverIndex = -1;
-    m_hoverX.reset();
-    m_pinnedInspectX.reset();
-    m_rangeSelections.clear();
-    m_projectionXSelections = {};
-    m_projectionYSelections = {};
+    clearDomainInteraction();
     if (preserveHistogramSelections)
     {
         m_pinnedInspectX = previousPinnedInspectX;
         m_rangeSelections = previousRanges;
     }
-    m_hoveredRangeIndex = -1;
-    m_rangeDragActive = false;
-    m_rangeDragMoved = false;
-    m_rangeDragStartX.reset();
-    m_rangeDragCurrentX.reset();
-    m_readout->clearReadout();
     m_projectionAxis = Qt::Horizontal;
     m_projectionAxisXButton->setChecked(true);
     m_projectionAxisYButton->setChecked(false);
-    m_axisRangeDirty = true;
-    updateYRangePresentation();
-    updateHistogramBinPopupControls();
-    updateLineProfileControls();
-    updateLineProfileControlGeometry();
-    updateInteractionModeControls();
-    update();
+    refreshDomainPresentation();
 }
 
 AnalysisDataset PlotViewWidget::analysisData() const
@@ -783,7 +766,7 @@ void PlotViewWidget::refreshAnalysisDataset(const AnalysisDataset& analysisData)
     }
     m_sourceData = analysisData;
     rebuildDisplayedData();
-    m_axisRangeDirty = true;
+    refreshAxisRange();
     updateLineProfileControls();
     updateHistogramBinPopupControls();
     updateYRangePresentation();
@@ -813,19 +796,38 @@ void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
         return;
     }
 
+    const std::optional<GraphicsLengthUnit> previousXUnit = m_data.xUnit;
     const std::optional<GraphicsLengthUnit> previousYUnit = m_data.yUnit;
     m_lengthDisplayUnit = unit;
     rebuildDisplayedData();
-    if (m_manualYRangeActive
-        && previousYUnit.has_value()
-        && m_data.yUnit.has_value()
-        && previousYUnit != m_data.yUnit)
+    // The manual Y range and the zoom are kept in the new unit; selections are cleared.
+    const auto convert = [](double& value,
+                            const std::optional<GraphicsLengthUnit>& from,
+                            const std::optional<GraphicsLengthUnit>& to)
     {
-        m_manualYRange.minY = convertGraphicsLength(
-            m_manualYRange.minY, *previousYUnit, *m_data.yUnit);
-        m_manualYRange.maxY = convertGraphicsLength(
-            m_manualYRange.maxY, *previousYUnit, *m_data.yUnit);
+        if (from.has_value() && to.has_value() && from != to)
+        {
+            value = convertGraphicsLength(value, *from, *to);
+        }
+    };
+    if (m_manualYRangeActive)
+    {
+        convert(m_manualYRange.minY, previousYUnit, m_data.yUnit);
+        convert(m_manualYRange.maxY, previousYUnit, m_data.yUnit);
     }
+    if (m_viewRangeActive)
+    {
+        convert(m_viewRange.minX, previousXUnit, m_data.xUnit);
+        convert(m_viewRange.maxX, previousXUnit, m_data.xUnit);
+        convert(m_viewRange.minY, previousYUnit, m_data.yUnit);
+        convert(m_viewRange.maxY, previousYUnit, m_data.yUnit);
+    }
+    clearDomainInteraction();
+    refreshDomainPresentation();
+}
+
+void PlotViewWidget::clearDomainInteraction()
+{
     m_hoverIndex = -1;
     m_hoverX.reset();
     m_pinnedInspectX.reset();
@@ -838,7 +840,11 @@ void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
     m_rangeDragStartX.reset();
     m_rangeDragCurrentX.reset();
     m_readout->clearReadout();
-    m_axisRangeDirty = true;
+}
+
+void PlotViewWidget::refreshDomainPresentation()
+{
+    refreshAxisRange();
     updateYRangePresentation();
     updateHistogramBinPopupControls();
     updateLineProfileControls();
@@ -1161,18 +1167,19 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 
 PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
 {
-    const AnalysisSeriesRole activeRole = activeSeriesRole();
-    if (!m_axisRangeDirty && m_cachedAxisRole == activeRole)
+    // refreshAxisRange() keeps the cache current, so reading the range changes no state.
+    Q_ASSERT(m_cachedAxisRevision == m_dataRevision && m_cachedAxisRole == activeSeriesRole());
+    AxisRange range = m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
+    if (!m_viewRangeActive && m_manualYRangeActive && range.valid)
     {
-        AxisRange cachedRange = m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
-        if (!m_viewRangeActive && m_manualYRangeActive && cachedRange.valid)
-        {
-            cachedRange.minY = m_manualYRange.minY;
-            cachedRange.maxY = m_manualYRange.maxY;
-        }
-        return cachedRange;
+        range.minY = m_manualYRange.minY;
+        range.maxY = m_manualYRange.maxY;
     }
+    return range;
+}
 
+PlotViewWidget::AxisRange PlotViewWidget::dataAxisRange() const
+{
     AxisRange range;
     range.minX = std::numeric_limits<double>::max();
     range.maxX = std::numeric_limits<double>::lowest();
@@ -1202,28 +1209,7 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
 
     if (range.minX == std::numeric_limits<double>::max())
     {
-        const bool preserveUserRange = m_data.mode == AnalysisMode::Histogram
-            && m_data.series.isEmpty()
-            && ((m_viewRangeActive && m_viewRange.valid)
-                || (m_manualYRangeActive && m_cachedAxisRange.valid
-                    && m_cachedAxisRole == activeRole));
-        if (!preserveUserRange)
-        {
-            m_cachedAxisRange = {};
-        }
-        m_cachedAxisRole = activeRole;
-        m_axisRangeDirty = false;
-        if (!preserveUserRange)
-        {
-            m_viewRangeActive = false;
-        }
-        AxisRange emptyRange = m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
-        if (!m_viewRangeActive && m_manualYRangeActive && emptyRange.valid)
-        {
-            emptyRange.minY = m_manualYRange.minY;
-            emptyRange.maxY = m_manualYRange.maxY;
-        }
-        return emptyRange;
+        return {};
     }
     if (range.minY == std::numeric_limits<double>::max())
     {
@@ -1261,10 +1247,33 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
     }
 
     range.valid = true;
-    m_cachedAxisRange = range;
+    return range;
+}
+
+void PlotViewWidget::refreshAxisRange()
+{
+    const AnalysisSeriesRole activeRole = activeSeriesRole();
+    const AxisRange range = dataAxisRange();
+    if (range.valid)
+    {
+        m_cachedAxisRange = range;
+    }
+    else
+    {
+        // An empty histogram keeps the user's zoom and manual Y range for the same fields.
+        const bool preserveUserRange = m_data.mode == AnalysisMode::Histogram
+            && m_data.series.isEmpty()
+            && ((m_viewRangeActive && m_viewRange.valid)
+                || (m_manualYRangeActive && m_cachedAxisRange.valid
+                    && m_cachedAxisRole == activeRole));
+        if (!preserveUserRange)
+        {
+            m_cachedAxisRange = {};
+            m_viewRangeActive = false;
+        }
+    }
     m_cachedAxisRole = activeRole;
-    m_axisRangeDirty = false;
-    return m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
+    m_cachedAxisRevision = m_dataRevision;
 }
 
 QVector<const AnalysisSeries*> PlotViewWidget::activeSeries() const
@@ -1766,8 +1775,8 @@ void PlotViewWidget::setProjectionAxis(const Qt::Orientation axis)
     m_hoverIndex = -1;
     m_hoverX.reset();
     m_hoveredRangeIndex = -1;
-    m_axisRangeDirty = true;
     m_viewRangeActive = false;
+    refreshAxisRange();
     m_readout->clearReadout();
     updateInteractionModeControls();
     update();
@@ -2175,7 +2184,7 @@ bool PlotViewWidget::setViewSettings(const PlotViewSettings& settings)
     {
         m_manualYRange = {minimum, maximum};
         m_manualYRangeActive = true;
-        m_axisRangeDirty = true;
+        refreshAxisRange();
         if (m_viewRangeActive)
         {
             m_viewRange.minY = minimum;
@@ -2185,19 +2194,15 @@ bool PlotViewWidget::setViewSettings(const PlotViewSettings& settings)
     else
     {
         m_manualYRangeActive = false;
-        m_axisRangeDirty = true;
+        refreshAxisRange();
         if (m_viewRangeActive)
         {
-            const AxisRange savedViewRange = m_viewRange;
-            m_viewRangeActive = false;
-            const AxisRange dataRange = axisRange();
-            m_viewRange = savedViewRange;
+            const AxisRange dataRange = dataAxisRange();
             if (dataRange.valid)
             {
                 m_viewRange.minY = dataRange.minY;
                 m_viewRange.maxY = dataRange.maxY;
             }
-            m_viewRangeActive = true;
         }
     }
 

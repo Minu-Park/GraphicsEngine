@@ -1,5 +1,7 @@
 #include "graphics/plot/PlotViewWidget.h"
 
+#include <QApplication>
+#include <QWheelEvent>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QFormLayout>
@@ -2043,6 +2045,128 @@ private slots:
         QCOMPARE(*widget.activeSeriesMeans().front(), 200.0);
         QCOMPARE(*widget.activeRangeSummaries(0.0, 1.0).front().mean(), 200.0);
         QTest::qWait(10); // paint with warm caches
+    }
+
+    void wheelZoomKeepsTheCursorValueAndFitRestoresTheDataRange()
+    {
+        PlotViewWidget widget;
+        widget.resize(720, 400);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.x = {0.0, 2.5, 5.0, 7.5, 10.0};
+        series.y = {1.0, 2.0, 3.0, 2.0, 1.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+        const PlotViewWidget::AxisRange fitted = widget.axisRange();
+        const QRectF plot = widget.plotRect();
+        const QPointF cursor(plot.left() + plot.width() * 0.25, plot.center().y());
+        const double cursorX = widget.plotToX(cursor.x(), plot, fitted);
+        QWheelEvent zoomIn(cursor, widget.mapToGlobal(cursor), QPoint(), QPoint(0, 120),
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&widget, &zoomIn);
+        QVERIFY(zoomIn.isAccepted());
+        QVERIFY(widget.m_viewRangeActive);
+        const PlotViewWidget::AxisRange zoomed = widget.axisRange();
+        QVERIFY(qFuzzyCompare(zoomed.maxX - zoomed.minX, (fitted.maxX - fitted.minX) / 1.2));
+        QVERIFY(qAbs(widget.plotToX(cursor.x(), plot, zoomed) - cursorX) < 1e-9);
+        QCOMPARE(zoomed.minY, fitted.minY);
+        QCOMPARE(zoomed.maxY, fitted.maxY);
+
+        QWheelEvent pan(cursor, widget.mapToGlobal(cursor), QPoint(), QPoint(0, -120),
+                        Qt::NoButton, Qt::ShiftModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&widget, &pan);
+        const PlotViewWidget::AxisRange panned = widget.axisRange();
+        const double span = zoomed.maxX - zoomed.minX;
+        QVERIFY(qFuzzyCompare(panned.maxX - panned.minX, span));
+        QVERIFY(qAbs(panned.minX - (zoomed.minX + span * 0.1)) < 1e-9);
+
+        widget.fitToData();
+        QVERIFY(!widget.m_viewRangeActive);
+        QCOMPARE(widget.axisRange().minX, fitted.minX);
+        QCOMPARE(widget.axisRange().maxX, fitted.maxX);
+    }
+
+    void lengthUnitChangeConvertsZoomAndManualYRange()
+    {
+        PlotViewWidget widget;
+        widget.resize(720, 400);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.xUnit = GraphicsLengthUnit::Millimeter;
+        data.yUnit = GraphicsLengthUnit::Millimeter;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Height");
+        series.x = {0.0, 1.0, 2.0};
+        series.y = {1.0, 2.0, 3.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Millimeter);
+        widget.setViewRange({0.5, 1.5, 0.5, 3.5, true});
+        QVERIFY(widget.setViewSettings({0, true, 0.5, 3.5, {}}));
+        widget.m_pinnedInspectX = 1.0;
+        widget.m_rangeSelections = {{0.5, 1.0}};
+
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Micrometer);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(widget.m_manualYRangeActive);
+        const PlotViewWidget::AxisRange range = widget.axisRange();
+        QCOMPARE(range.minX, 500.0);
+        QCOMPARE(range.maxX, 1500.0);
+        QCOMPARE(range.minY, 500.0);
+        QCOMPARE(range.maxY, 3500.0);
+        QCOMPARE(widget.m_manualYRange.minY, 500.0);
+        QCOMPARE(widget.m_manualYRange.maxY, 3500.0);
+        // Interval and point selections are not converted; they are cleared.
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QVERIFY(widget.m_rangeSelections.isEmpty());
+
+        widget.fitToData();
+        QCOMPARE(widget.axisRange().minX, 0.0);
+        QCOMPARE(widget.axisRange().maxX, 2000.0);
+    }
+
+    void emptySameDomainRefreshDropsZoomOnceAndAxisRangeOnlyReads()
+    {
+        PlotViewWidget widget;
+        widget.resize(720, 400);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.region.sourceId = QStringLiteral("live");
+        data.region.id = 2;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.x = {0.0, 1.0, 2.0};
+        series.y = {1.0, 2.0, 3.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        widget.setViewRange({0.5, 1.5, 0.0, 4.0, true});
+        widget.m_xPanActive = true; // a pan in progress skips the hover refresh
+
+        AnalysisDataset empty = data;
+        empty.series.front().x.clear();
+        empty.series.front().y.clear();
+        widget.refreshAnalysisDataset(empty);
+        QVERIFY(!widget.m_viewRangeActive);
+        QVERIFY(!widget.axisRange().valid);
+        QVERIFY(!widget.viewSettings().manualY);
+
+        // An empty line profile has no axis range for a zoom to keep.
+        widget.m_xPanActive = false;
+        widget.setViewRange({0.5, 1.5, 0.0, 4.0, true});
+        QVERIFY(widget.m_viewRangeActive);
+        const PlotViewWidget::AxisRange held = widget.axisRange();
+        QCOMPARE(held.minX, 0.5);
+        QVERIFY(widget.m_viewRangeActive); // reading the range changes no state
+
+        widget.refreshAnalysisDataset(data);
+        QVERIFY(widget.axisRange().valid);
+        QCOMPARE(widget.axisRange().minX, 0.5);
+        QCOMPARE(widget.axisRange().maxX, 1.5);
     }
 };
 
