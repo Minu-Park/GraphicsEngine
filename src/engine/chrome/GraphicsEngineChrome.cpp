@@ -754,14 +754,14 @@ void GraphicsEngineChrome::buildActions()
     auto* modeActionGroup = new QActionGroup(this);
     modeActionGroup->setExclusive(true);
 
-    const QIcon openIcon(QStringLiteral(":/Resources/icon/image-48.png"));
-    const QIcon saveIcon(QStringLiteral(":/Resources/icon/save-48.png"));
-    const QIcon imageIcon(QStringLiteral(":/Resources/icon/image-view-48.png"));
-    const QIcon rangeIcon(QStringLiteral(":/Resources/icon/depth-48.png"));
-    const QIcon surfaceIcon(QStringLiteral(":/Resources/icon/orthogonal-view-48.png"));
-    const QIcon pointCloudIcon(QStringLiteral(":/Resources/icon/map-grid-48.png"));
-    const QIcon analysisIcon(QStringLiteral(":/Resources/icon/info-48.png"));
-    const QIcon settingsIcon(QStringLiteral(":/Resources/icon/setting-48.png"));
+    const QIcon openIcon(QStringLiteral(":/DesignSystem/icon/image-48.png"));
+    const QIcon saveIcon(QStringLiteral(":/DesignSystem/icon/save-48.png"));
+    const QIcon imageIcon(QStringLiteral(":/DesignSystem/icon/image-view-48.png"));
+    const QIcon rangeIcon(QStringLiteral(":/DesignSystem/icon/depth-48.png"));
+    const QIcon surfaceIcon(QStringLiteral(":/DesignSystem/icon/orthogonal-view-48.png"));
+    const QIcon pointCloudIcon(QStringLiteral(":/DesignSystem/icon/map-grid-48.png"));
+    const QIcon analysisIcon(QStringLiteral(":/DesignSystem/icon/info-48.png"));
+    const QIcon settingsIcon(QStringLiteral(":/DesignSystem/icon/setting-48.png"));
 
     m_actionOpenFile = new QAction(openIcon, tr("Open"), this);
     m_actionSaveImage = new QAction(saveIcon, tr("Save"), this);

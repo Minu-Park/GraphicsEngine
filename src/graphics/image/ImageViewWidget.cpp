@@ -466,13 +466,13 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     , m_imageItem(new ImageGraphicsItem())
     , m_overlayScrollBars(new ImageOverlayScrollBarController(m_view, this))
     , m_lineProfileOverlay(new LineProfileOverlayController(m_scene, m_view, this, this))
-    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/icon/zoomIn-48.png")),
+    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/zoomIn-48.png")),
                                  tr("Zoom In"),
                                  this))
-    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/Resources/icon/zoomOut-48.png")),
+    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/zoomOut-48.png")),
                                   tr("Zoom Out"),
                                   this))
-    , m_actionOriginal(new QAction(QIcon(QStringLiteral(":/Resources/icon/original-size-48.png")),
+    , m_actionOriginal(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/original-size-48.png")),
                                    tr("Original"),
                                    this))
     , m_actionFit(new QAction(tr("Fit"), this))
@@ -535,8 +535,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 
     // Manual zoom uses outward corners; active Fit uses inward corners.
     QIcon fitIcon;
-    fitIcon.addFile(QStringLiteral(":/Resources/icon/fit-on-48.png"), QSize(), QIcon::Normal, QIcon::Off);
-    fitIcon.addFile(QStringLiteral(":/Resources/icon/fit-off-48.png"), QSize(), QIcon::Normal, QIcon::On);
+    fitIcon.addFile(QStringLiteral(":/DesignSystem/icon/fit-on-48.png"), QSize(), QIcon::Normal, QIcon::Off);
+    fitIcon.addFile(QStringLiteral(":/DesignSystem/icon/fit-off-48.png"), QSize(), QIcon::Normal, QIcon::On);
     m_actionFit->setIcon(fitIcon);
     m_actionFit->setCheckable(true);
     m_actionFit->setChecked(true);

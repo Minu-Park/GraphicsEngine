@@ -16,10 +16,10 @@
 #include "engine/GraphicsPresentation.h"
 #include "LiveMeasurementScenario.h"
 
-#ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES
+#ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_DESIGNSYSTEM
 #include "Chrome/ThemedFileDialog.h"
 #include "Chrome/ThemedMessageBox.h"
-#include "Resources.h"
+#include "DesignSystem.h"
 #endif
 
 #include <QApplication>
@@ -1061,8 +1061,8 @@ int main(int argc, char* argv[])
 {
     GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
-#ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES
-    Playground::UI::installResources(application);
+#ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_DESIGNSYSTEM
+    Playground::UI::installDesignSystem(application);
     GraphicsEngineFileDialog::Presenter fileDialogPresenter;
     fileDialogPresenter.openFileName = [](QWidget* parent, const QString& title, const QString& directory, const QString& filter)
     {

@@ -48,10 +48,10 @@ QString defaultTitle(const QString& sourceId)
 
 /**
  * @brief Faded Detach/Close glyph placeholder inside the drag ghost (#890).
- * @details Paints the shared Resources outline glyph at ~40% opacity through
+ * @details Paints the shared DesignSystem outline glyph at ~40% opacity through
  *          the painter (no opacity effect widget), mirroring the real tab
  *          action buttons it previews. Theme ink comes from the installed
- *          Resources artwork/palette, never a hardcoded color.
+ *          DesignSystem artwork/palette, never a hardcoded color.
  */
 class AttachGhostGlyph final : public QWidget
 {
@@ -111,8 +111,8 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
 
     // The glyph names the current layout: bottom tab strip for tabs, split frame for the grid.
     QIcon layoutIcon;
-    layoutIcon.addFile(QStringLiteral(":/Resources/icon/layout-tabs-48.png"), QSize(), QIcon::Normal, QIcon::Off);
-    layoutIcon.addFile(QStringLiteral(":/Resources/icon/layout-grid-48.png"), QSize(), QIcon::Normal, QIcon::On);
+    layoutIcon.addFile(QStringLiteral(":/DesignSystem/icon/layout-tabs-48.png"), QSize(), QIcon::Normal, QIcon::Off);
+    layoutIcon.addFile(QStringLiteral(":/DesignSystem/icon/layout-grid-48.png"), QSize(), QIcon::Normal, QIcon::On);
     m_sourceLayoutAction = new QAction(layoutIcon, tr("Grid view"), this);
     m_sourceLayoutAction->setObjectName(QStringLiteral("GraphicsSourceGridAction"));
     m_sourceLayoutAction->setToolTip(tr("Grid view when checked; tab view when unchecked"));
@@ -1150,7 +1150,7 @@ void MultiSourceImageBackend::refreshAttachedTabActionButtons()
     }
     clearAttachedTabActionButtons();
 
-    // Unified tab actions: single shared Resources glyphs tinted by the theme
+    // Unified tab actions: single shared DesignSystem glyphs tinted by the theme
     // runtime (color-only hover, no background fill, no local reimplementation).
     const auto makeButton = [](const QString& iconPath, const QString& objectName,
                                const QString& controlRole, const QString& text,
@@ -1179,12 +1179,12 @@ void MultiSourceImageBackend::refreshAttachedTabActionButtons()
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
         QToolButton* detachButton = makeButton(
-            QStringLiteral(":/Resources/icon/detach-48.png"),
+            QStringLiteral(":/DesignSystem/icon/detach-48.png"),
             QStringLiteral("GraphicsSourceTabDetachButton"), QStringLiteral("tabDetach"),
             tr("Detach"), container);
         detachButton->setProperty("detachedTabId", tabId);
         QToolButton* closeButton = makeButton(
-            QStringLiteral(":/Resources/icon/close-48.png"),
+            QStringLiteral(":/DesignSystem/icon/close-48.png"),
             QStringLiteral("GraphicsSourceTabCloseButton"), QStringLiteral("tabClose"),
             tr("Close"), container);
         closeButton->setProperty("detachedTabId", tabId);
@@ -1419,9 +1419,9 @@ QWidget* MultiSourceImageBackend::createAttachGhostWidget(const QString& title)
     label->setAttribute(Qt::WA_TransparentForMouseEvents);
     layout->addWidget(label, 0, Qt::AlignVCenter);
     layout->addWidget(new AttachGhostGlyph(
-        QStringLiteral(":/Resources/icon/detach-48.png"), ghost), 0, Qt::AlignVCenter);
+        QStringLiteral(":/DesignSystem/icon/detach-48.png"), ghost), 0, Qt::AlignVCenter);
     layout->addWidget(new AttachGhostGlyph(
-        QStringLiteral(":/Resources/icon/close-48.png"), ghost), 0, Qt::AlignVCenter);
+        QStringLiteral(":/DesignSystem/icon/close-48.png"), ghost), 0, Qt::AlignVCenter);
     m_attachGhostLabel = label;
     ghost->setFixedWidth(std::max(1, ghost->sizeHint().width()));
     ghost->setFixedHeight(22);

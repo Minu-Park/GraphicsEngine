@@ -16,7 +16,7 @@ class QLabel;
  * @brief Displays stable plain-text point- or interval-comparison results.
  *
  * The widget is a passive child overlay. Plot interaction remains owned by the
- * parent PlotViewWidget, while Resources owns the readout surface styling.
+ * parent PlotViewWidget, while DesignSystem owns the readout surface styling.
  */
 class GRAPHICSENGINEPRESENTATION_EXPORT PlotReadoutWidget final : public QFrame
 {

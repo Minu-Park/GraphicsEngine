@@ -15,26 +15,26 @@
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(new VtkViewWidget(this))
-    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/icon/zoomIn-48.png")),
+    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/zoomIn-48.png")),
                                  tr("Zoom In"),
                                  this))
-    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/Resources/icon/zoomOut-48.png")),
+    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/zoomOut-48.png")),
                                   tr("Zoom Out"),
                                   this))
-    , m_actionResetView(new QAction(QIcon(QStringLiteral(":/Resources/icon/reset-48.png")),
+    , m_actionResetView(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/reset-48.png")),
                                     tr("Reset View"),
                                     this))
     , m_actionRotationSeparator(new QAction(this))
-    , m_actionRotateLeft(new QAction(QIcon(QStringLiteral(":/Resources/icon/back-48.png")),
+    , m_actionRotateLeft(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/back-48.png")),
                                      tr("Rotate Left"),
                                      this))
-    , m_actionRotateRight(new QAction(QIcon(QStringLiteral(":/Resources/icon/forward-48.png")),
+    , m_actionRotateRight(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/forward-48.png")),
                                       tr("Rotate Right"),
                                       this))
-    , m_actionRotateUp(new QAction(QIcon(QStringLiteral(":/Resources/icon/collapse-arrow-48.png")),
+    , m_actionRotateUp(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/collapse-arrow-48.png")),
                                    tr("Rotate Up"),
                                    this))
-    , m_actionRotateDown(new QAction(QIcon(QStringLiteral(":/Resources/icon/drop-down-arrow-48.png")),
+    , m_actionRotateDown(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/drop-down-arrow-48.png")),
                                      tr("Rotate Down"),
                                      this))
 {

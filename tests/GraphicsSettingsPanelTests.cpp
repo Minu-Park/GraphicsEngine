@@ -1,8 +1,8 @@
 #include "engine/GraphicsViewer.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 
-#ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
-#include "Resources.h"
+#ifdef GRAPHICSENGINE_SETTINGS_HAS_DESIGNSYSTEM
+#include "DesignSystem.h"
 #endif
 #include <QDir>
 #include <QScrollArea>
@@ -46,8 +46,8 @@ class GraphicsSettingsPanelTests final : public QObject
 private slots:
     void initTestCase()
     {
-#ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
-        if (!qEnvironmentVariableIsSet("GE_SETTINGS_PLAIN_QT")) Playground::UI::installResources(*qApp);
+#ifdef GRAPHICSENGINE_SETTINGS_HAS_DESIGNSYSTEM
+        if (!qEnvironmentVariableIsSet("GE_SETTINGS_PLAIN_QT")) Playground::UI::installDesignSystem(*qApp);
 #endif
     }
 
@@ -340,7 +340,7 @@ private slots:
             for (auto* scroll : panel.findChildren<QScrollArea*>()) {
                 if (scroll->isVisible()) QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
             }
-#ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
+#ifdef GRAPHICSENGINE_SETTINGS_HAS_DESIGNSYSTEM
             if (!qEnvironmentVariableIsSet("GE_SETTINGS_PLAIN_QT")) {
                 int labelWidth = -1;
                 for (auto* form : panel.findChildren<QFormLayout*>()) {

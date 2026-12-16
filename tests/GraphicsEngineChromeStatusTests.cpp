@@ -355,7 +355,7 @@ private slots:
         window.setCentralWidget(new QWidget(&window));
         window.setStatusBar(chrome.statusBar());
         // Mirror the status-chip rule from the theme without depending on
-        // Resources: a horizontal padding and a border are enough to exercise
+        // DesignSystem: a horizontal padding and a border are enough to exercise
         // QLabel's styled size-hint cache.
         chrome.statusBar()->setStyleSheet(QStringLiteral(
             "QLabel#EngineStatusSummary { border: 1px solid gray; padding: 0 7px; }"));
