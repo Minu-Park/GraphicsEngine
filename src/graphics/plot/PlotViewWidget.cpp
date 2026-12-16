@@ -752,9 +752,9 @@ void PlotViewWidget::refreshAnalysisDataset(const AnalysisDataset& analysisData)
         sameDomain = m_sourceData.series.size() == analysisData.series.size();
         for (int index = 0; sameDomain && index < analysisData.series.size(); ++index)
         {
-            sameDomain = sameMeasurementNumericIdentity(m_sourceData.series[index].field,
+            sameDomain = sameMeasurementNumericIdentity(m_sourceData.series.at(index).field,
                                               analysisData.series[index].field)
-                && m_sourceData.series[index].role == analysisData.series[index].role;
+                && m_sourceData.series.at(index).role == analysisData.series[index].role;
         }
     }
     if (!sameDomain)
@@ -857,6 +857,7 @@ void PlotViewWidget::rebuildDisplayedData()
 {
     // Every summary cache is keyed by this revision.
     ++m_dataRevision;
+    // A mutable series iteration detaches the shared vector, even without a write.
     m_data = m_sourceData;
 
     if (m_sourceData.xUnit.has_value())
@@ -864,9 +865,9 @@ void PlotViewWidget::rebuildDisplayedData()
         const GraphicsLengthUnit targetUnit = resolveGraphicsLengthUnit(
             m_lengthDisplayUnit,
             *m_sourceData.xUnit);
-        for (AnalysisSeries& series : m_data.series)
+        if (targetUnit != *m_sourceData.xUnit)
         {
-            if (targetUnit != *m_sourceData.xUnit)
+            for (AnalysisSeries& series : m_data.series)
             {
                 for (double& value : series.x)
                 {
@@ -877,11 +878,11 @@ void PlotViewWidget::rebuildDisplayedData()
                     edge = convertGraphicsLength(edge, *m_sourceData.xUnit, targetUnit);
                 }
             }
-        }
-        if (m_sourceData.hasXRange && targetUnit != *m_sourceData.xUnit)
-        {
-            m_data.minX = convertGraphicsLength(m_sourceData.minX, *m_sourceData.xUnit, targetUnit);
-            m_data.maxX = convertGraphicsLength(m_sourceData.maxX, *m_sourceData.xUnit, targetUnit);
+            if (m_sourceData.hasXRange)
+            {
+                m_data.minX = convertGraphicsLength(m_sourceData.minX, *m_sourceData.xUnit, targetUnit);
+                m_data.maxX = convertGraphicsLength(m_sourceData.maxX, *m_sourceData.xUnit, targetUnit);
+            }
         }
         m_data.xUnit = targetUnit;
     }
@@ -891,9 +892,9 @@ void PlotViewWidget::rebuildDisplayedData()
         const GraphicsLengthUnit targetUnit = resolveGraphicsLengthUnit(
             m_lengthDisplayUnit,
             *m_sourceData.yUnit);
-        for (AnalysisSeries& series : m_data.series)
+        if (targetUnit != *m_sourceData.yUnit)
         {
-            if (targetUnit != *m_sourceData.yUnit)
+            for (AnalysisSeries& series : m_data.series)
             {
                 for (double& value : series.y)
                 {
@@ -1911,10 +1912,10 @@ void PlotViewWidget::setAnalysisRequest(const AnalysisRequest& request)
     updateHistogramBinPopupControls();
 }
 
-bool PlotViewWidget::isXAxisHistogramControlHit(const QPointF& position) const
+bool PlotViewWidget::isXAxisHistogramControlHit(const QPointF& position,
+                                                const LayoutMetrics& layout) const
 {
-    return m_data.mode == AnalysisMode::Histogram
-        && layoutMetrics().xLabelRect.contains(position);
+    return m_data.mode == AnalysisMode::Histogram && layout.xLabelRect.contains(position);
 }
 
 void PlotViewWidget::toggleHistogramBinPopup()
@@ -2232,12 +2233,6 @@ void PlotViewWidget::updateYRangePresentation()
                                 : tr("Fit plot to data"));
 }
 
-bool PlotViewWidget::isYAxisRangeControlHit(const QPointF& position) const
-{
-    const LayoutMetrics layout = layoutMetrics();
-    return layout.yAxisLabelRect.contains(position);
-}
-
 void PlotViewWidget::mouseMoveEvent(QMouseEvent* event)
 {
     if (m_rangeDragActive)
@@ -2298,25 +2293,32 @@ void PlotViewWidget::mouseMoveEvent(QMouseEvent* event)
 
 void PlotViewWidget::mousePressEvent(QMouseEvent* event)
 {
-    if (event->button() == Qt::LeftButton && isYAxisRangeControlHit(event->position()))
+    if (event->button() != Qt::LeftButton)
+    {
+        QWidget::mousePressEvent(event);
+        return;
+    }
+
+    const LayoutMetrics layout = layoutMetrics();
+    if (layout.yAxisLabelRect.contains(event->position()))
     {
         toggleYRangePopup();
         event->accept();
         return;
     }
 
-    if (event->button() == Qt::LeftButton && isXAxisHistogramControlHit(event->position()))
+    if (isXAxisHistogramControlHit(event->position(), layout))
     {
         toggleHistogramBinPopup();
         event->accept();
         return;
     }
 
-    if (event->button() == Qt::LeftButton && plotRect().contains(event->position()))
+    const QRectF& plot = layout.plotRect;
+    if (plot.contains(event->position()))
     {
         if (m_interactionMode == InteractionMode::IntervalCompare)
         {
-            const QRectF plot = plotRect();
             const AxisRange range = axisRange();
             m_rangeDragActive = range.valid && plot.width() > 0.0;
             m_rangeDragMoved = false;
@@ -2900,9 +2902,9 @@ void PlotViewWidget::updateHover(const QPoint& position)
     m_hoverIndex = -1;
     m_hoverX.reset();
 
-    const bool yAxisRangeHovered = isYAxisRangeControlHit(position);
-    const bool xAxisHistogramHovered = isXAxisHistogramControlHit(position);
     const LayoutMetrics layout = layoutMetrics();
+    const bool yAxisRangeHovered = layout.yAxisLabelRect.contains(position);
+    const bool xAxisHistogramHovered = isXAxisHistogramControlHit(position, layout);
     const bool modeControlHovered = layout.liveToggleRect.contains(position)
         || layout.projectionXRect.contains(position)
         || layout.projectionYRect.contains(position);
@@ -2922,19 +2924,14 @@ void PlotViewWidget::updateHover(const QPoint& position)
                              ? Qt::IBeamCursor
                              : Qt::CrossCursor));
     }
-    if (yAxisRangeHovered || xAxisHistogramHovered)
-    {
-        m_hoveredRangeIndex = -1;
-        m_readout->clearReadout();
-        return;
-    }
-    if (modeControlHovered)
+    if (yAxisRangeHovered || xAxisHistogramHovered || modeControlHovered)
     {
         m_hoveredRangeIndex = -1;
         m_readout->clearReadout();
         return;
     }
 
+    // setCursor() can synchronously deliver CursorChange and resize the plot.
     const QRectF plot = plotRect();
     const AxisRange range = axisRange();
     if (!range.valid || !plot.contains(position))
@@ -2945,13 +2942,13 @@ void PlotViewWidget::updateHover(const QPoint& position)
         return;
     }
 
+    const double xValue = plotToX(position.x(), plot, range);
     if (m_interactionMode == InteractionMode::IntervalCompare)
     {
-        updateRangeComparisonHover(position);
+        updateRangeComparisonHover(xValue);
         return;
     }
 
-    const double xValue = plotToX(position.x(), plot, range);
     selectHoverAtX(xValue);
 
     if (m_hoverIndex < 0)
@@ -3188,27 +3185,17 @@ void PlotViewWidget::appendComparedRange(QVector<XRangeSelection>& selections,
     }
 }
 
-void PlotViewWidget::updateRangeComparisonHover(const QPoint& position)
+void PlotViewWidget::updateRangeComparisonHover(const double xValue)
 {
     int hoveredRangeIndex = -1;
     const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
-    if (!compared.isEmpty())
+    for (int displayIndex = static_cast<int>(compared.size()) - 1; displayIndex >= 0; --displayIndex)
     {
-        const QRectF plot = plotRect();
-        const AxisRange range = axisRange();
-        if (range.valid && plot.contains(position))
+        const XRangeSelection& selection = compared[displayIndex];
+        if (xValue >= selection.minX && xValue <= selection.maxX)
         {
-            const double xValue = plotToX(position.x(), plot, range);
-            for (int displayIndex = static_cast<int>(compared.size()) - 1; displayIndex >= 0;
-                 --displayIndex)
-            {
-                const XRangeSelection& selection = compared[displayIndex];
-                if (xValue >= selection.minX && xValue <= selection.maxX)
-                {
-                    hoveredRangeIndex = displayIndex;
-                    break;
-                }
-            }
+            hoveredRangeIndex = displayIndex;
+            break;
         }
     }
 

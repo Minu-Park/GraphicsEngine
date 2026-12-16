@@ -1508,6 +1508,45 @@ private slots:
         QVERIFY(readoutText(widget).isEmpty());
     }
 
+    void intervalHoverUsesCurrentPlotAndLastMatchingRange()
+    {
+        PlotViewWidget widget;
+        widget.resize(800, 400);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series;
+        series.x = {0, 1, 2, 3, 4};
+        series.y = {2, 3, 4, 5, 6};
+        data.series.append(series);
+        widget.setAnalysisDataset(data);
+        PlotInteractionState state;
+        state.mode = PlotInteractionMode::IntervalCompare;
+        state.intervals = {{0, 3}, {1, 4}};
+        QVERIFY(widget.setInteractionState(state));
+        widget.show();
+        const QPoint overlap = widget.plotRect().center().toPoint();
+        hoverMove(&widget, overlap);
+        QCOMPARE(widget.m_hoveredRangeIndex, 1);
+        hoverMove(&widget, QPoint(qRound(widget.plotRect().left()) + 10, overlap.y()));
+        QCOMPARE(widget.m_hoveredRangeIndex, 0);
+
+        // CursorChange is synchronous. The old canvas must not be used after a resize.
+        struct ResizeOnCursorChange final : QObject
+        {
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                if (event->type() == QEvent::CursorChange)
+                    static_cast<QWidget*>(watched)->resize(330, 400);
+                return false;
+            }
+        } resizeOnCursorChange;
+        widget.setCursor(Qt::ArrowCursor);
+        widget.installEventFilter(&resizeOnCursorChange);
+        widget.updateHover(overlap);
+        QVERIFY(!widget.plotRect().contains(overlap));
+        QCOMPARE(widget.m_hoveredRangeIndex, -1);
+    }
+
     void histogramInspectShowsTheSelectedBinInterval()
     {
         PlotViewWidget widget;
@@ -2089,6 +2128,44 @@ private slots:
         QVERIFY(!widget.m_viewRangeActive);
         QCOMPARE(widget.axisRange().minX, fitted.minX);
         QCOMPARE(widget.axisRange().maxX, fitted.maxX);
+    }
+
+    void displayedSeriesStaySharedUntilUnitConversion()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Histogram;
+        data.xUnit = GraphicsLengthUnit::Millimeter;
+        data.yUnit = GraphicsLengthUnit::Micrometer;
+        data.hasXRange = true;
+        data.minX = -0.5;
+        data.maxX = 1.5;
+        AnalysisSeries series;
+        series.x = {0, 1};
+        series.y = {1000, 2000};
+        series.binEdges = {-0.5, 0.5, 1.5};
+        data.series.append(series);
+        widget.setAnalysisDataset(data);
+        QVERIFY(widget.m_data.series.constData() == data.series.constData());
+        widget.refreshAnalysisDataset(data);
+        QVERIFY(widget.m_data.series.constData() == data.series.constData());
+
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Micrometer);
+        QCOMPARE(widget.m_data.series.constFirst().x, QVector<double>({0, 1000}));
+        QCOMPARE(widget.m_data.series.constFirst().binEdges, QVector<double>({-500, 500, 1500}));
+        QCOMPARE(widget.m_data.minX, -500.0);
+        QCOMPARE(widget.m_data.maxX, 1500.0);
+        QCOMPARE(widget.m_data.series.constFirst().y, series.y);
+
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Millimeter);
+        QCOMPARE(widget.m_data.series.constFirst().y, QVector<double>({1, 2}));
+        QCOMPARE(widget.m_data.series.constFirst().x, series.x);
+        QCOMPARE(widget.m_data.series.constFirst().binEdges, series.binEdges);
+        QCOMPARE(widget.m_data.minX, data.minX);
+        QCOMPARE(widget.m_data.maxX, data.maxX);
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Automatic);
+        QVERIFY(widget.m_data.series.constData() == data.series.constData());
+        QCOMPARE(widget.analysisData().series.constFirst().y, series.y);
     }
 
     void lengthUnitChangeConvertsZoomAndManualYRange()

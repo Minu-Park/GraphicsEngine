@@ -282,10 +282,8 @@ private:
     void commitYRangeSettings();
     /** @brief Updates presentation that depends on whether Y is manually bounded. */
     void updateYRangePresentation();
-    /** @brief Returns whether the visible Y-axis title was clicked or hovered. */
-    [[nodiscard]] bool isYAxisRangeControlHit(const QPointF& position) const;
     /** @brief Returns whether the Histogram X-axis title opens the bin editor. */
-    [[nodiscard]] bool isXAxisHistogramControlHit(const QPointF& position) const;
+    [[nodiscard]] bool isXAxisHistogramControlHit(const QPointF& position, const LayoutMetrics& layout) const;
     /** @brief Opens or closes the compact Histogram bin editor beside the X-axis title. */
     void toggleHistogramBinPopup();
     /** @brief Synchronizes the Histogram bin popup with the current result and unit. */
@@ -313,9 +311,9 @@ private:
     void updateHover(const QPoint& position);
     /**
      * @brief Updates the hovered A/B range without creating a native tooltip.
-     * @param position Current plot-local pointer position.
+     * @param xValue Displayed X under the pointer inside the plot.
      */
-    void updateRangeComparisonHover(const QPoint& position);
+    void updateRangeComparisonHover(double xValue);
     /** @brief Builds a compact X-value annotation for an inspected coordinate. */
     [[nodiscard]] QString inspectXAnnotation(double x) const;
     /** @brief Builds a compact Y-value annotation for one inspected series marker. */
