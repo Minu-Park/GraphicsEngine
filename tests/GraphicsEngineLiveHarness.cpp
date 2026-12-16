@@ -1062,7 +1062,7 @@ int main(int argc, char* argv[])
     GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
 #ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES
-    Resources::installResources(application);
+    Playground::UI::installResources(application);
     GraphicsEngineFileDialog::Presenter fileDialogPresenter;
     fileDialogPresenter.openFileName = [](QWidget* parent, const QString& title, const QString& directory, const QString& filter)
     {

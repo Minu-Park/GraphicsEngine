@@ -1,5 +1,7 @@
 #include "graphics/plot/PlotViewWidget.h"
 
+#include <QApplication>
+#include <QWheelEvent>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QFormLayout>
@@ -2043,6 +2045,255 @@ private slots:
         QCOMPARE(*widget.activeSeriesMeans().front(), 200.0);
         QCOMPARE(*widget.activeRangeSummaries(0.0, 1.0).front().mean(), 200.0);
         QTest::qWait(10); // paint with warm caches
+    }
+
+    void wheelZoomKeepsTheCursorValueAndFitRestoresTheDataRange()
+    {
+        PlotViewWidget widget;
+        widget.resize(720, 400);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.x = {0.0, 2.5, 5.0, 7.5, 10.0};
+        series.y = {1.0, 2.0, 3.0, 2.0, 1.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+        const PlotViewWidget::AxisRange fitted = widget.axisRange();
+        const QRectF plot = widget.plotRect();
+        const QPointF cursor(plot.left() + plot.width() * 0.25, plot.center().y());
+        const double cursorX = widget.plotToX(cursor.x(), plot, fitted);
+        QWheelEvent zoomIn(cursor, widget.mapToGlobal(cursor), QPoint(), QPoint(0, 120),
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&widget, &zoomIn);
+        QVERIFY(zoomIn.isAccepted());
+        QVERIFY(widget.m_viewRangeActive);
+        const PlotViewWidget::AxisRange zoomed = widget.axisRange();
+        QVERIFY(qFuzzyCompare(zoomed.maxX - zoomed.minX, (fitted.maxX - fitted.minX) / 1.2));
+        QVERIFY(qAbs(widget.plotToX(cursor.x(), plot, zoomed) - cursorX) < 1e-9);
+        QCOMPARE(zoomed.minY, fitted.minY);
+        QCOMPARE(zoomed.maxY, fitted.maxY);
+
+        QWheelEvent pan(cursor, widget.mapToGlobal(cursor), QPoint(), QPoint(0, -120),
+                        Qt::NoButton, Qt::ShiftModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&widget, &pan);
+        const PlotViewWidget::AxisRange panned = widget.axisRange();
+        const double span = zoomed.maxX - zoomed.minX;
+        QVERIFY(qFuzzyCompare(panned.maxX - panned.minX, span));
+        QVERIFY(qAbs(panned.minX - (zoomed.minX + span * 0.1)) < 1e-9);
+
+        widget.fitToData();
+        QVERIFY(!widget.m_viewRangeActive);
+        QCOMPARE(widget.axisRange().minX, fitted.minX);
+        QCOMPARE(widget.axisRange().maxX, fitted.maxX);
+    }
+
+    void lengthUnitChangeConvertsZoomAndManualYRange()
+    {
+        PlotViewWidget widget;
+        widget.resize(720, 400);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.xUnit = GraphicsLengthUnit::Millimeter;
+        data.yUnit = GraphicsLengthUnit::Millimeter;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Height");
+        series.x = {0.0, 1.0, 2.0};
+        series.y = {1.0, 2.0, 3.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Millimeter);
+        widget.setViewRange({0.5, 1.5, 0.5, 3.5, true});
+        QVERIFY(widget.setViewSettings({0, true, 0.5, 3.5, {}}));
+        widget.m_pinnedInspectX = 1.0;
+        widget.m_rangeSelections = {{0.5, 1.0}};
+
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Micrometer);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(widget.m_manualYRangeActive);
+        const PlotViewWidget::AxisRange range = widget.axisRange();
+        QCOMPARE(range.minX, 500.0);
+        QCOMPARE(range.maxX, 1500.0);
+        QCOMPARE(range.minY, 500.0);
+        QCOMPARE(range.maxY, 3500.0);
+        QCOMPARE(widget.m_manualYRange.minY, 500.0);
+        QCOMPARE(widget.m_manualYRange.maxY, 3500.0);
+        // Interval and point selections are not converted; they are cleared.
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QVERIFY(widget.m_rangeSelections.isEmpty());
+
+        widget.fitToData();
+        QCOMPARE(widget.axisRange().minX, 0.0);
+        QCOMPARE(widget.axisRange().maxX, 2000.0);
+    }
+
+    void emptySameDomainRefreshDropsZoomOnceAndAxisRangeOnlyReads()
+    {
+        PlotViewWidget widget;
+        widget.resize(720, 400);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.region.sourceId = QStringLiteral("live");
+        data.region.id = 2;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.x = {0.0, 1.0, 2.0};
+        series.y = {1.0, 2.0, 3.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        widget.setViewRange({0.5, 1.5, 0.0, 4.0, true});
+        widget.m_xPanActive = true; // a pan in progress skips the hover refresh
+
+        AnalysisDataset empty = data;
+        empty.series.front().x.clear();
+        empty.series.front().y.clear();
+        widget.refreshAnalysisDataset(empty);
+        QVERIFY(!widget.m_viewRangeActive);
+        QVERIFY(!widget.axisRange().valid);
+        QVERIFY(!widget.viewSettings().manualY);
+
+        // An empty line profile has no axis range for a zoom to keep.
+        widget.m_xPanActive = false;
+        widget.setViewRange({0.5, 1.5, 0.0, 4.0, true});
+        QVERIFY(widget.m_viewRangeActive);
+        const PlotViewWidget::AxisRange held = widget.axisRange();
+        QCOMPARE(held.minX, 0.5);
+        QVERIFY(widget.m_viewRangeActive); // reading the range changes no state
+
+        widget.refreshAnalysisDataset(data);
+        QVERIFY(widget.axisRange().valid);
+        QCOMPARE(widget.axisRange().minX, 0.5);
+        QCOMPARE(widget.axisRange().maxX, 1.5);
+    }
+
+    void exactBinEdgesNeedOneEdgeMoreThanValues()
+    {
+        AnalysisSeries series;
+        series.hasExactBins = true;
+        series.x = {0.5, 1.5};
+        series.y = {3.0, 4.0};
+        series.binEdges = {0.0, 1.0, 2.0};
+        QVERIFY(PlotSeriesSummary::hasExactBinEdges(series));
+
+        AnalysisSeries notExact = series;
+        notExact.hasExactBins = false;
+        QVERIFY(!PlotSeriesSummary::hasExactBinEdges(notExact));
+
+        AnalysisSeries missingEdge = series;
+        missingEdge.binEdges = {0.0, 1.0};
+        QVERIFY(!PlotSeriesSummary::hasExactBinEdges(missingEdge));
+
+        // The value count, not x alone, decides: a shorter y leaves one value.
+        AnalysisSeries shortY = series;
+        shortY.y = {3.0};
+        QVERIFY(!PlotSeriesSummary::hasExactBinEdges(shortY));
+        shortY.binEdges = {0.0, 1.0};
+        QVERIFY(PlotSeriesSummary::hasExactBinEdges(shortY));
+
+        AnalysisSeries empty;
+        empty.hasExactBins = true;
+        empty.binEdges = {0.0};
+        QVERIFY(!PlotSeriesSummary::hasExactBinEdges(empty));
+    }
+
+    void histogramSnapSkipsSeriesWithoutExactEdges()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Histogram;
+
+        AnalysisSeries exact;
+        exact.name = QStringLiteral("Exact");
+        exact.x = {0.0, 1.0};
+        exact.y = {4.0, 7.0};
+        exact.binEdges = {-0.5, 0.5, 1.5};
+        exact.hasExactBins = true;
+        data.series.push_back(exact);
+
+        // Flagged exact, but one edge short: its edges must not attract the snap.
+        AnalysisSeries shortEdges;
+        shortEdges.name = QStringLiteral("Short");
+        shortEdges.x = {0.0, 1.0};
+        shortEdges.y = {2.0, 3.0};
+        shortEdges.binEdges = {0.1, 0.9};
+        shortEdges.hasExactBins = true;
+        data.series.push_back(shortEdges);
+
+        widget.setAnalysisDataset(data);
+        QCOMPARE(widget.snapHistogramX(0.15), 0.5);
+        QCOMPARE(widget.snapHistogramX(0.85), 0.5);
+        QCOMPARE(widget.snapHistogramX(1.4), 1.5);
+    }
+
+    void hoverPicksTheNearestAnchorAcrossSeries()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset histogram;
+        histogram.mode = AnalysisMode::Histogram;
+
+        AnalysisSeries bins;
+        bins.name = QStringLiteral("Bins");
+        bins.x = {0.0, 1.0, 2.0};
+        bins.y = {4.0, std::numeric_limits<double>::quiet_NaN(), 6.0};
+        bins.binEdges = {-0.5, 0.5, 1.5, 2.5};
+        bins.hasExactBins = true;
+        histogram.series.push_back(bins);
+        widget.setAnalysisDataset(histogram);
+
+        // Inside a bin the hover anchors at its center.
+        widget.selectHoverAtX(0.3);
+        QCOMPARE(widget.m_hoverIndex, 0);
+        QCOMPARE(widget.m_hoverX, std::optional<double>(0.0));
+        widget.selectHoverAtX(2.4);
+        QCOMPARE(widget.m_hoverIndex, 2);
+        QCOMPARE(widget.m_hoverX, std::optional<double>(2.0));
+
+        // A bin without a value does not hover, and no other series answers.
+        widget.selectHoverAtX(1.1);
+        QVERIFY(!widget.m_hoverX.has_value());
+
+        AnalysisSeries samples;
+        samples.name = QStringLiteral("Samples");
+        samples.x = {0.9, 1.4};
+        samples.y = {1.0, 2.0};
+        AnalysisDataset withSamples = histogram;
+        withSamples.series.push_back(samples);
+        widget.setAnalysisDataset(withSamples);
+
+        // The empty bin gives way to the plain series, whose nearest sample wins.
+        widget.selectHoverAtX(1.1);
+        QCOMPARE(widget.m_hoverIndex, 0);
+        QCOMPARE(widget.m_hoverX, std::optional<double>(0.9));
+        // A bin center closer than any sample wins over the samples.
+        widget.selectHoverAtX(2.1);
+        QCOMPARE(widget.m_hoverIndex, 2);
+        QCOMPARE(widget.m_hoverX, std::optional<double>(2.0));
+    }
+
+    void comparedRangesAreTheTwoMostRecentOldestFirst()
+    {
+        using Range = PlotViewWidget::XRangeSelection;
+        QVector<Range> selections;
+        QVERIFY(PlotViewWidget::comparedRanges(selections).isEmpty());
+
+        PlotViewWidget::appendComparedRange(selections, {1.0, 2.0});
+        QCOMPARE(PlotViewWidget::comparedRanges(selections).size(), 1);
+        QCOMPARE(PlotViewWidget::comparedRanges(selections).front().minX, 1.0);
+
+        PlotViewWidget::appendComparedRange(selections, {3.0, 4.0});
+        PlotViewWidget::appendComparedRange(selections, {5.0, 6.0});
+        QCOMPARE(selections.size(), 2);
+        QCOMPARE(selections[0].minX, 3.0); // the previous B becomes A
+        QCOMPARE(selections[1].minX, 5.0);
+
+        const QVector<Range> longer{{1.0, 2.0}, {3.0, 4.0}, {5.0, 6.0}};
+        const QVector<Range> compared = PlotViewWidget::comparedRanges(longer);
+        QCOMPARE(compared.size(), 2);
+        QCOMPARE(compared[0].minX, 3.0);
+        QCOMPARE(compared[1].minX, 5.0);
     }
 };
 

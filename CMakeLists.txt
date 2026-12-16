@@ -1409,17 +1409,14 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         tests/LiveMeasurementScenario.h
     )
     target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::Viewer Qt6::Widgets OpenMP::OpenMP_CXX)
-    if(PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Resources/CMakeLists.txt")
-        add_subdirectory(
-            "${CMAKE_CURRENT_SOURCE_DIR}/../Resources"
-            "${CMAKE_CURRENT_BINARY_DIR}/Resources")
-    endif()
-    if(TARGET Resources::Resources)
+    # The embedding host may supply its design target before adding this module.
+    # Standalone tests and harnesses keep the plain Qt presentation.
+    if(TARGET Playground::UI)
         target_compile_definitions(GraphicsEngineLiveHarness PRIVATE GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES=1)
-        target_link_libraries(GraphicsEngineLiveHarness PRIVATE Resources::Resources)
+        target_link_libraries(GraphicsEngineLiveHarness PRIVATE Playground::UI)
         # The #844 tab-button tests assert the shared Resources icon pixmaps.
         target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_FRAME_ROUTING_HAS_RESOURCES=1)
-        target_link_libraries(GraphicsEngineFrameRoutingTests PRIVATE Resources::Resources)
+        target_link_libraries(GraphicsEngineFrameRoutingTests PRIVATE Playground::UI)
     endif()
 endif()
 

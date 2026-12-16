@@ -216,7 +216,7 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 [[nodiscard]] int histogramBinIndexAtX(const AnalysisSeries& series, const double x)
 {
     const int count = seriesValueCount(series);
-    if (!series.hasExactBins || count <= 0 || series.binEdges.size() != count + 1
+    if (!PlotSeriesSummary::hasExactBinEdges(series)
         || !std::isfinite(x) || !std::isfinite(series.binEdges.front())
         || !std::isfinite(series.binEdges.back())
         || x < series.binEdges.front() || x > series.binEdges.back())
@@ -716,33 +716,16 @@ void PlotViewWidget::setAnalysisDataset(const AnalysisDataset& analysisData)
         m_analysisRequest.region = analysisData.region;
     }
     rebuildDisplayedData();
-    m_hoverIndex = -1;
-    m_hoverX.reset();
-    m_pinnedInspectX.reset();
-    m_rangeSelections.clear();
-    m_projectionXSelections = {};
-    m_projectionYSelections = {};
+    clearDomainInteraction();
     if (preserveHistogramSelections)
     {
         m_pinnedInspectX = previousPinnedInspectX;
         m_rangeSelections = previousRanges;
     }
-    m_hoveredRangeIndex = -1;
-    m_rangeDragActive = false;
-    m_rangeDragMoved = false;
-    m_rangeDragStartX.reset();
-    m_rangeDragCurrentX.reset();
-    m_readout->clearReadout();
     m_projectionAxis = Qt::Horizontal;
     m_projectionAxisXButton->setChecked(true);
     m_projectionAxisYButton->setChecked(false);
-    m_axisRangeDirty = true;
-    updateYRangePresentation();
-    updateHistogramBinPopupControls();
-    updateLineProfileControls();
-    updateLineProfileControlGeometry();
-    updateInteractionModeControls();
-    update();
+    refreshDomainPresentation();
 }
 
 AnalysisDataset PlotViewWidget::analysisData() const
@@ -783,7 +766,7 @@ void PlotViewWidget::refreshAnalysisDataset(const AnalysisDataset& analysisData)
     }
     m_sourceData = analysisData;
     rebuildDisplayedData();
-    m_axisRangeDirty = true;
+    refreshAxisRange();
     updateLineProfileControls();
     updateHistogramBinPopupControls();
     updateYRangePresentation();
@@ -813,19 +796,38 @@ void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
         return;
     }
 
+    const std::optional<GraphicsLengthUnit> previousXUnit = m_data.xUnit;
     const std::optional<GraphicsLengthUnit> previousYUnit = m_data.yUnit;
     m_lengthDisplayUnit = unit;
     rebuildDisplayedData();
-    if (m_manualYRangeActive
-        && previousYUnit.has_value()
-        && m_data.yUnit.has_value()
-        && previousYUnit != m_data.yUnit)
+    // The manual Y range and the zoom are kept in the new unit; selections are cleared.
+    const auto convert = [](double& value,
+                            const std::optional<GraphicsLengthUnit>& from,
+                            const std::optional<GraphicsLengthUnit>& to)
     {
-        m_manualYRange.minY = convertGraphicsLength(
-            m_manualYRange.minY, *previousYUnit, *m_data.yUnit);
-        m_manualYRange.maxY = convertGraphicsLength(
-            m_manualYRange.maxY, *previousYUnit, *m_data.yUnit);
+        if (from.has_value() && to.has_value() && from != to)
+        {
+            value = convertGraphicsLength(value, *from, *to);
+        }
+    };
+    if (m_manualYRangeActive)
+    {
+        convert(m_manualYRange.minY, previousYUnit, m_data.yUnit);
+        convert(m_manualYRange.maxY, previousYUnit, m_data.yUnit);
     }
+    if (m_viewRangeActive)
+    {
+        convert(m_viewRange.minX, previousXUnit, m_data.xUnit);
+        convert(m_viewRange.maxX, previousXUnit, m_data.xUnit);
+        convert(m_viewRange.minY, previousYUnit, m_data.yUnit);
+        convert(m_viewRange.maxY, previousYUnit, m_data.yUnit);
+    }
+    clearDomainInteraction();
+    refreshDomainPresentation();
+}
+
+void PlotViewWidget::clearDomainInteraction()
+{
     m_hoverIndex = -1;
     m_hoverX.reset();
     m_pinnedInspectX.reset();
@@ -838,7 +840,11 @@ void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
     m_rangeDragStartX.reset();
     m_rangeDragCurrentX.reset();
     m_readout->clearReadout();
-    m_axisRangeDirty = true;
+}
+
+void PlotViewWidget::refreshDomainPresentation()
+{
+    refreshAxisRange();
     updateYRangePresentation();
     updateHistogramBinPopupControls();
     updateLineProfileControls();
@@ -1161,18 +1167,19 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 
 PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
 {
-    const AnalysisSeriesRole activeRole = activeSeriesRole();
-    if (!m_axisRangeDirty && m_cachedAxisRole == activeRole)
+    // refreshAxisRange() keeps the cache current, so reading the range changes no state.
+    Q_ASSERT(m_cachedAxisRevision == m_dataRevision && m_cachedAxisRole == activeSeriesRole());
+    AxisRange range = m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
+    if (!m_viewRangeActive && m_manualYRangeActive && range.valid)
     {
-        AxisRange cachedRange = m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
-        if (!m_viewRangeActive && m_manualYRangeActive && cachedRange.valid)
-        {
-            cachedRange.minY = m_manualYRange.minY;
-            cachedRange.maxY = m_manualYRange.maxY;
-        }
-        return cachedRange;
+        range.minY = m_manualYRange.minY;
+        range.maxY = m_manualYRange.maxY;
     }
+    return range;
+}
 
+PlotViewWidget::AxisRange PlotViewWidget::dataAxisRange() const
+{
     AxisRange range;
     range.minX = std::numeric_limits<double>::max();
     range.maxX = std::numeric_limits<double>::lowest();
@@ -1202,28 +1209,7 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
 
     if (range.minX == std::numeric_limits<double>::max())
     {
-        const bool preserveUserRange = m_data.mode == AnalysisMode::Histogram
-            && m_data.series.isEmpty()
-            && ((m_viewRangeActive && m_viewRange.valid)
-                || (m_manualYRangeActive && m_cachedAxisRange.valid
-                    && m_cachedAxisRole == activeRole));
-        if (!preserveUserRange)
-        {
-            m_cachedAxisRange = {};
-        }
-        m_cachedAxisRole = activeRole;
-        m_axisRangeDirty = false;
-        if (!preserveUserRange)
-        {
-            m_viewRangeActive = false;
-        }
-        AxisRange emptyRange = m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
-        if (!m_viewRangeActive && m_manualYRangeActive && emptyRange.valid)
-        {
-            emptyRange.minY = m_manualYRange.minY;
-            emptyRange.maxY = m_manualYRange.maxY;
-        }
-        return emptyRange;
+        return {};
     }
     if (range.minY == std::numeric_limits<double>::max())
     {
@@ -1261,10 +1247,33 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
     }
 
     range.valid = true;
-    m_cachedAxisRange = range;
+    return range;
+}
+
+void PlotViewWidget::refreshAxisRange()
+{
+    const AnalysisSeriesRole activeRole = activeSeriesRole();
+    const AxisRange range = dataAxisRange();
+    if (range.valid)
+    {
+        m_cachedAxisRange = range;
+    }
+    else
+    {
+        // An empty histogram keeps the user's zoom and manual Y range for the same fields.
+        const bool preserveUserRange = m_data.mode == AnalysisMode::Histogram
+            && m_data.series.isEmpty()
+            && ((m_viewRangeActive && m_viewRange.valid)
+                || (m_manualYRangeActive && m_cachedAxisRange.valid
+                    && m_cachedAxisRole == activeRole));
+        if (!preserveUserRange)
+        {
+            m_cachedAxisRange = {};
+            m_viewRangeActive = false;
+        }
+    }
     m_cachedAxisRole = activeRole;
-    m_axisRangeDirty = false;
-    return m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
+    m_cachedAxisRevision = m_dataRevision;
 }
 
 QVector<const AnalysisSeries*> PlotViewWidget::activeSeries() const
@@ -1316,7 +1325,7 @@ double PlotViewWidget::snapHistogramX(const double x) const
     double nearestDistance = std::numeric_limits<double>::max();
     for (const AnalysisSeries* series : activeSeries())
     {
-        if (!series->hasExactBins || series->binEdges.isEmpty())
+        if (!PlotSeriesSummary::hasExactBinEdges(*series))
         {
             continue;
         }
@@ -1766,8 +1775,8 @@ void PlotViewWidget::setProjectionAxis(const Qt::Orientation axis)
     m_hoverIndex = -1;
     m_hoverX.reset();
     m_hoveredRangeIndex = -1;
-    m_axisRangeDirty = true;
     m_viewRangeActive = false;
+    refreshAxisRange();
     m_readout->clearReadout();
     updateInteractionModeControls();
     update();
@@ -1986,11 +1995,11 @@ void PlotViewWidget::updateHistogramBinPopupControls()
     bool observedDomain = false;
     for (const AnalysisSeries* series : activeSeries())
     {
-        const int count = seriesValueCount(*series);
-        if (count <= 0 || !series->hasExactBins || series->binEdges.size() != count + 1)
+        if (!PlotSeriesSummary::hasExactBinEdges(*series))
         {
             continue;
         }
+        const int count = seriesValueCount(*series);
         binCount = count;
         integralSource = series->hasIntegralSourceValues;
         discrete = series->hasDiscreteUnitBins;
@@ -2175,7 +2184,7 @@ bool PlotViewWidget::setViewSettings(const PlotViewSettings& settings)
     {
         m_manualYRange = {minimum, maximum};
         m_manualYRangeActive = true;
-        m_axisRangeDirty = true;
+        refreshAxisRange();
         if (m_viewRangeActive)
         {
             m_viewRange.minY = minimum;
@@ -2185,19 +2194,15 @@ bool PlotViewWidget::setViewSettings(const PlotViewSettings& settings)
     else
     {
         m_manualYRangeActive = false;
-        m_axisRangeDirty = true;
+        refreshAxisRange();
         if (m_viewRangeActive)
         {
-            const AxisRange savedViewRange = m_viewRange;
-            m_viewRangeActive = false;
-            const AxisRange dataRange = axisRange();
-            m_viewRange = savedViewRange;
+            const AxisRange dataRange = dataAxisRange();
             if (dataRange.valid)
             {
                 m_viewRange.minY = dataRange.minY;
                 m_viewRange.maxY = dataRange.maxY;
             }
-            m_viewRangeActive = true;
         }
     }
 
@@ -2371,14 +2376,8 @@ void PlotViewWidget::mouseReleaseEvent(QMouseEvent* event)
 
         if (wasDragged && startX.has_value() && currentX.has_value())
         {
-            XRangeSelection selection;
-            selection.minX = std::min(*startX, *currentX);
-            selection.maxX = std::max(*startX, *currentX);
-            if (m_rangeSelections.size() >= 2)
-            {
-                m_rangeSelections.remove(0);
-            }
-            m_rangeSelections.push_back(selection);
+            appendComparedRange(m_rangeSelections,
+                                {std::min(*startX, *currentX), std::max(*startX, *currentX)});
             updateInteractionModeControls();
         }
 
@@ -2791,49 +2790,33 @@ void PlotViewWidget::selectHoverAtX(double xValue)
     m_hoverX.reset();
     double bestDistance = std::numeric_limits<double>::max();
 
-    const QVector<const AnalysisSeries*> seriesList = activeSeries();
-    for (const AnalysisSeries* series : seriesList)
+    // Each series answers with the same index inspection uses; the nearest anchor across series wins.
+    for (const AnalysisSeries* series : activeSeries())
     {
-        if (m_data.mode == AnalysisMode::Histogram && series->hasExactBins)
+        const int index = inspectIndexAtX(*series, xValue);
+        if (index < 0)
         {
-            const int index = histogramBinIndexAtX(*series, xValue);
-            const std::optional<double> center = histogramBinCenter(*series, index);
-            if (index < 0 || !center.has_value()
-                || !std::isfinite(seriesOrdinate(*series, index)))
-            {
-                continue;
-            }
-
-            const double distance = std::abs(*center - xValue);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                m_hoverIndex = index;
-                m_hoverX = *center;
-            }
             continue;
         }
-
-        const int count = seriesValueCount(*series);
-        for (int i = 0; i < count; ++i)
+        std::optional<double> anchor = series->x[index];
+        if (m_data.mode == AnalysisMode::Histogram && series->hasExactBins)
         {
-            if (!std::isfinite(series->x[i])
-                || (m_data.mode != AnalysisMode::ProjectionProfile
-                    && !std::isfinite(seriesOrdinate(*series, i))))
+            // An exact bin hovers at its center, and only when it holds a value.
+            anchor = histogramBinCenter(*series, index);
+            if (!anchor.has_value() || !std::isfinite(seriesOrdinate(*series, index)))
             {
                 continue;
             }
+        }
 
-            const double distance = std::abs(series->x[i] - xValue);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                m_hoverIndex = i;
-                m_hoverX = series->x[i];
-            }
+        const double distance = std::abs(*anchor - xValue);
+        if (distance < bestDistance)
+        {
+            bestDistance = distance;
+            m_hoverIndex = index;
+            m_hoverX = *anchor;
         }
     }
-
 }
 
 int PlotViewWidget::inspectIndexAtX(const AnalysisSeries& series, double x) const
@@ -3007,12 +2990,9 @@ QString PlotViewWidget::inspectXAnnotation(const double x) const
     {
         for (const AnalysisSeries* series : activeSeries())
         {
+            // A found bin already has exact, finite edges on both sides.
             const int index = histogramBinIndexAtX(*series, x);
-            const int count = seriesValueCount(*series);
-            if (index < 0 || !series->hasExactBins || series->binEdges.size() != count + 1
-                || index + 1 >= series->binEdges.size()
-                || !std::isfinite(series->binEdges[index])
-                || !std::isfinite(series->binEdges[index + 1]))
+            if (index < 0)
             {
                 continue;
             }
@@ -3192,23 +3172,37 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
     return lines;
 }
 
+QVector<PlotViewWidget::XRangeSelection> PlotViewWidget::comparedRanges(
+    const QVector<XRangeSelection>& selections)
+{
+    return selections.mid(std::max<qsizetype>(0, selections.size() - 2));
+}
+
+void PlotViewWidget::appendComparedRange(QVector<XRangeSelection>& selections,
+                                         const XRangeSelection& selection)
+{
+    selections.push_back(selection);
+    if (selections.size() > 2)
+    {
+        selections.remove(0, selections.size() - 2);
+    }
+}
+
 void PlotViewWidget::updateRangeComparisonHover(const QPoint& position)
 {
     int hoveredRangeIndex = -1;
-    const int selectionCount = static_cast<int>(m_rangeSelections.size());
-    if (selectionCount > 0)
+    const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
+    if (!compared.isEmpty())
     {
         const QRectF plot = plotRect();
         const AxisRange range = axisRange();
         if (range.valid && plot.contains(position))
         {
             const double xValue = plotToX(position.x(), plot, range);
-            const int firstSelectionIndex = std::max(0, selectionCount - 2);
-            const int displayCount = selectionCount - firstSelectionIndex;
-            for (int displayIndex = displayCount - 1; displayIndex >= 0; --displayIndex)
+            for (int displayIndex = static_cast<int>(compared.size()) - 1; displayIndex >= 0;
+                 --displayIndex)
             {
-                const XRangeSelection& selection = m_rangeSelections[
-                    firstSelectionIndex + displayIndex];
+                const XRangeSelection& selection = compared[displayIndex];
                 if (xValue >= selection.minX && xValue <= selection.maxX)
                 {
                     hoveredRangeIndex = displayIndex;
@@ -3243,8 +3237,7 @@ QStringList PlotViewWidget::rangeAnnotationLines(const XRangeSelection& selectio
                        [](const AnalysisSeries* series)
                        {
                            return series != nullptr
-                               && series->hasExactBins
-                               && series->binEdges.size() == series->x.size() + 1;
+                               && PlotSeriesSummary::hasExactBinEdges(*series);
                        });
     bool usesDiscreteUnitBins = false;
     if (m_data.mode == AnalysisMode::Histogram)
@@ -3325,7 +3318,8 @@ QString PlotViewWidget::rangeXYAnnotation(const XRangeSelection& selection,
 
 QStringList PlotViewWidget::rangeComparisonDeltaLines() const
 {
-    if (m_rangeSelections.size() < 2)
+    const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
+    if (compared.size() < 2)
     {
         return {};
     }
@@ -3336,8 +3330,8 @@ QStringList PlotViewWidget::rangeComparisonDeltaLines() const
         return {};
     }
 
-    const XRangeSelection& rangeA = m_rangeSelections[m_rangeSelections.size() - 2];
-    const XRangeSelection& rangeB = m_rangeSelections.back();
+    const XRangeSelection& rangeA = compared[0];
+    const XRangeSelection& rangeB = compared[1];
     QStringList lines{tr("Delta (B - A)")};
     const bool multipleSeries = seriesList.size() > 1;
     const auto seriesIdentity = [](const AnalysisSeries& series)
@@ -3520,14 +3514,13 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                                 std::max(*m_rangeDragStartX, *m_rangeDragCurrentX)},
                                m_rangeSelections.isEmpty() ? 0 : 1);
         }
-        else if (m_rangeSelections.size() == 1)
+        else
         {
-            drawRangeSelection(m_rangeSelections.front(), 0);
-        }
-        else if (m_rangeSelections.size() >= 2)
-        {
-            drawRangeSelection(m_rangeSelections[m_rangeSelections.size() - 2], 0);
-            drawRangeSelection(m_rangeSelections.back(), 1);
+            const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
+            for (int index = 0; index < compared.size(); ++index)
+            {
+                drawRangeSelection(compared[index], index);
+            }
         }
     }
 
@@ -3572,8 +3565,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         }
 
         if (m_data.mode == AnalysisMode::Histogram
-            && series->hasExactBins
-            && series->binEdges.size() == count + 1
+            && PlotSeriesSummary::hasExactBinEdges(*series)
             && series->binCounts.size() == count)
         {
             const QColor barColor = plotLineColor(*series);
@@ -3831,14 +3823,13 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                 drawRangeAnnotations(m_rangeSelections.back(), 0);
             }
         }
-        else if (m_rangeSelections.size() == 1)
+        else
         {
-            drawRangeAnnotations(m_rangeSelections.front(), 0);
-        }
-        else if (m_rangeSelections.size() >= 2)
-        {
-            drawRangeAnnotations(m_rangeSelections[m_rangeSelections.size() - 2], 0);
-            drawRangeAnnotations(m_rangeSelections.back(), 1);
+            const QVector<XRangeSelection> compared = comparedRanges(m_rangeSelections);
+            for (int index = 0; index < compared.size(); ++index)
+            {
+                drawRangeAnnotations(compared[index], index);
+            }
         }
     }
 
@@ -3857,11 +3848,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
             for (const AnalysisSeries* series : seriesList)
             {
-                const int index = m_data.mode == AnalysisMode::Histogram && series->hasExactBins
-                    ? histogramBinIndexAtX(*series, inspectedX)
-                    : (m_data.mode == AnalysisMode::ProjectionProfile
-                           ? nearestSampleIndexByX(*series, inspectedX)
-                           : nearestFiniteSampleIndex(*series, inspectedX));
+                const int index = inspectIndexAtX(*series, inspectedX);
                 if (index < 0)
                 {
                     continue;

@@ -47,7 +47,7 @@ private slots:
     void initTestCase()
     {
 #ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
-        if (!qEnvironmentVariableIsSet("GE_SETTINGS_PLAIN_QT")) Resources::installResources(*qApp);
+        if (!qEnvironmentVariableIsSet("GE_SETTINGS_PLAIN_QT")) Playground::UI::installResources(*qApp);
 #endif
     }
 
