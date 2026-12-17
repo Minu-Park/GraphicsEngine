@@ -63,6 +63,41 @@ RangeFrame makePhysicalRangeFrame()
     return frame;
 }
 
+RangeFrame makeBentRangeLineFrame()
+{
+    RangeFrame frame;
+    frame.width = 5;
+    frame.height = 3;
+    frame.lengthUnit = GraphicsLengthUnit::Micrometer;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    frame.zScale = 250.0;
+    frame.zOffset = 500.0;
+    // The rounded diagonal samples indices 0, 6, 7, 13, 14. The repeated
+    // coordinates at 6 and 7 must not remove either measurement position.
+    std::vector<float> x(15), y(15), z(15);
+    x[6] = x[7] = 3000.0F;
+    y[6] = y[7] = y[13] = 4000.0F;
+    z[0] = 2.0F;
+    z[6] = 500.0F;
+    z[7] = 6.0F;
+    z[13] = std::numeric_limits<float>::quiet_NaN();
+    z[14] = 14.0F;
+    std::vector<std::uint8_t> depthMask(15, 1U);
+    depthMask[6] = 0U;
+    std::vector<float> intensity(15, 9.0F);
+    intensity[6] = 20.0F;
+    intensity[13] = 80.0F;
+    std::vector<std::uint8_t> intensityMask(15);
+    intensityMask[6] = intensityMask[13] = 1U;
+    frame.xValues = makeSpan(std::move(x));
+    frame.yValues = makeSpan(std::move(y));
+    frame.zValues = makeSpan(std::move(z));
+    frame.validMask = makeSpan(std::move(depthMask));
+    frame.intensity = makeSpan(std::move(intensity));
+    frame.intensityValidMask = makeSpan(std::move(intensityMask));
+    return frame;
+}
+
 [[nodiscard]] float rampValue(const int x)
 {
     return 0.25F + 0.5F * static_cast<float>(x) / 15.0F;
@@ -2236,6 +2271,111 @@ private slots:
         QCOMPARE(projection.series.size(), 2);
         QCOMPARE(projection.series.front().x, QVector<double>({0.5, 1.5}));
         QCOMPARE(projection.series.back().x, QVector<double>({0.5, 1.5}));
+    }
+
+    void rangeLineProfileKeepsBentDistancesAndInvalidPositions()
+    {
+        const RangeFrame frame = makeBentRangeLineFrame();
+        QVERIFY(frame.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.sourceId = QStringLiteral("range-page");
+        request.region.id = 27U;
+        request.region.line = QLine(0, 0, 4, 2);
+        const auto measure = [&](RangeFrameChannel channel)
+        {
+            return AnalysisCalculator::fromRangeFrame(frame, channel, request, GraphicsLengthDisplayUnit::Millimeter);
+        };
+        const AnalysisDataset depth = measure(RangeFrameChannel::Range);
+        const auto mm = std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter);
+        QCOMPARE(depth.region.id, std::uint64_t(27));
+        QCOMPARE(depth.region.sourceId, QStringLiteral("range-page"));
+        QCOMPARE(depth.region.line, request.region.line);
+        QCOMPARE(depth.xUnit, mm);
+        QCOMPARE(depth.yUnit, mm);
+        QCOMPARE(depth.statisticsUnit, mm);
+        QCOMPARE(depth.lineCoordinateUnit, mm);
+        QVERIFY(depth.lineStartCoordinate.has_value());
+        QVERIFY(depth.lineEndCoordinate.has_value());
+        QCOMPARE(*depth.lineStartCoordinate, QPointF(0.0, 0.0));
+        QCOMPARE(*depth.lineEndCoordinate, QPointF(0.0, 0.0));
+        QCOMPARE(depth.xField.id, std::string("range.path-distance"));
+        QCOMPARE(depth.xField.domain, MeasurementValueDomain::Calibrated);
+        QCOMPARE(depth.yField.id, std::string("range"));
+        QCOMPARE(depth.series.size(), 1);
+        QCOMPARE(depth.series.front().x, QVector<double>({0.0, 5.0, 5.0, 8.0, 12.0}));
+        const auto& values = depth.series.front().y;
+        QCOMPARE(values.size(), 5);
+        QCOMPARE(values[0], 1.0);
+        QVERIFY(std::isnan(values[1]));
+        QCOMPARE(values[2], 2.0);
+        QVERIFY(std::isnan(values[3]));
+        QCOMPARE(values[4], 4.0);
+        QCOMPARE(depth.statistics.size(), 1);
+        QCOMPARE(depth.statistics.front().total, std::uint64_t(5));
+        QCOMPARE(depth.statistics.front().count, std::uint64_t(3));
+
+        // Intensity admits the two exact positions that have no valid depth.
+        const AnalysisDataset auxiliary = measure(RangeFrameChannel::Intensity);
+        QCOMPARE(auxiliary.xUnit, mm);
+        QVERIFY(!auxiliary.yUnit.has_value() && !auxiliary.statisticsUnit.has_value());
+        QCOMPARE(auxiliary.yField.id, std::string("intensity"));
+        QCOMPARE(auxiliary.series.size(), 1);
+        QCOMPARE(auxiliary.series.front().x, depth.series.front().x);
+        const auto& intensity = auxiliary.series.front().y;
+        QCOMPARE(intensity.size(), 5);
+        QVERIFY(std::isnan(intensity[0]) && std::isnan(intensity[2]) && std::isnan(intensity[4]));
+        QCOMPARE(intensity[1], 20.0);
+        QCOMPARE(intensity[3], 80.0);
+        QCOMPARE(auxiliary.statistics.size(), 1);
+        QCOMPARE(auxiliary.statistics.front().total, std::uint64_t(5));
+        QCOMPARE(auxiliary.statistics.front().count, std::uint64_t(2));
+
+        request.region.line = QLine(4, 2, 0, 0);
+        const AnalysisDataset reversed = measure(RangeFrameChannel::Range);
+        QCOMPARE(reversed.region.line, request.region.line);
+        QCOMPARE(reversed.series.size(), 1);
+        QCOMPARE(reversed.series.front().x, QVector<double>({0.0, 4.0, 7.0, 7.0, 12.0}));
+        const auto& reverseValues = reversed.series.front().y;
+        QCOMPARE(reverseValues.size(), 5);
+        QCOMPARE(reverseValues[0], 4.0);
+        QVERIFY(std::isnan(reverseValues[1]));
+        QCOMPARE(reverseValues[2], 2.0);
+        QVERIFY(std::isnan(reverseValues[3]));
+        QCOMPARE(reverseValues[4], 1.0);
+    }
+
+    void rangeLineProfileUsesOnlyPixelDistancesWhenOneXyIsMissing()
+    {
+        RangeFrame frame = makeBentRangeLineFrame();
+        auto x = toVector(frame.xValues);
+        x[6] = std::numeric_limits<float>::quiet_NaN();
+        frame.xValues = makeSpan(std::move(x));
+        QVERIFY(frame.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(0, 0, 4, 2);
+        const AnalysisDataset fallback = AnalysisCalculator::fromRangeFrame(
+            frame, RangeFrameChannel::Range, request, GraphicsLengthDisplayUnit::Millimeter);
+        QVERIFY(!fallback.xUnit && !fallback.lineCoordinateUnit && !fallback.lineStartCoordinate && !fallback.lineEndCoordinate);
+        QCOMPARE(fallback.yUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter));
+        QCOMPARE(fallback.xField.id, std::string("range.path-distance"));
+        QCOMPARE(fallback.xField.domain, MeasurementValueDomain::Derived);
+        QCOMPARE(fallback.xField.unitSymbol, std::string("px"));
+        QCOMPARE(fallback.series.size(), 1);
+        const double diagonal = std::sqrt(2.0);
+        const QVector<double> expected{0.0, diagonal, diagonal + 1.0, 2.0 * diagonal + 1.0, 2.0 * diagonal + 2.0};
+        const auto& series = fallback.series.front();
+        QCOMPARE(series.x.size(), expected.size());
+        for (qsizetype index = 0; index < expected.size(); ++index)
+            QVERIFY(std::abs(series.x[index] - expected[index]) < 1e-12);
+        QCOMPARE(series.y.size(), 5);
+        QCOMPARE(series.y[0], 1.0);
+        QVERIFY(std::isnan(series.y[1]) && std::isnan(series.y[3]));
+        QCOMPARE(series.y[2], 2.0);
+        QCOMPARE(series.y[4], 4.0);
     }
 
     void explicitXyRangeProfilesUsePhysicalAxes()
