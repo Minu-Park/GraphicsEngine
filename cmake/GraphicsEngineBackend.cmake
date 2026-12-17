@@ -8,6 +8,9 @@ else()
 endif()
 
 set(_ge_backend_sources
+    src/data/GraphicsCpuProcessing.cpp
+    src/data/GraphicsCpuProcessing.h
+    src/engine/analysis/GraphicsStatisticsAccumulator.h
     src/engine/analysis/HistogramBinMode.h
     src/engine/analysis/HistogramBinPlan.cpp
     src/engine/analysis/HistogramBinPlan.h
@@ -78,7 +81,7 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
     DESTINATION "include/GraphicsEngine/backend" ${_ge_engine_install})
 if(_ge_native_engine)
-    install(FILES src/data/GraphicsRenderSource.h
+    install(FILES src/data/GraphicsRenderSource.h src/data/GraphicsCpuProcessing.h
         DESTINATION include/GraphicsEngine/data ${_ge_engine_install})
     install(TARGETS GraphicsEngineRenderInput EXPORT GraphicsEngineEngineTargets ${_ge_engine_install})
 endif()
@@ -100,6 +103,11 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
     DESTINATION lib/cmake/GraphicsEngineEngine ${_ge_engine_install})
 
 if(GRAPHICSENGINE_BUILD_TESTS)
+    add_executable(GraphicsEngineCpuProcessingTests tests/GraphicsCpuProcessingTests.cpp)
+    set_target_properties(GraphicsEngineCpuProcessingTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineCpuProcessingTests PRIVATE GraphicsEngine::Cpu)
+    add_test(NAME GraphicsEngineCpuProcessingTests COMMAND GraphicsEngineCpuProcessingTests)
+
     add_executable(GraphicsEngineNativeHistogramTests tests/GraphicsNativeHistogramTests.cpp)
     set_target_properties(GraphicsEngineNativeHistogramTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_link_libraries(GraphicsEngineNativeHistogramTests PRIVATE GraphicsEngine::Engine)
