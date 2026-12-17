@@ -20,6 +20,21 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_definitions(GraphicsEngineRangeGeometryTests PRIVATE GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY)
     target_link_libraries(GraphicsEngineRangeGeometryTests PRIVATE GraphicsEngine::RangeGeometry)
     add_test(NAME GraphicsEngineRangeGeometryTests COMMAND GraphicsEngineRangeGeometryTests)
+
+    # Exercise the real write loops with a deterministic cancellation pulse.
+    # Compile the injection only here, never in the library or installed SDK.
+    add_executable(GraphicsEngineRangeGeometryCancellationTests
+        tests/GraphicsRangeGeometryCancellationTests.cpp src/data/GraphicsRangeGeometry.cpp)
+    set_target_properties(GraphicsEngineRangeGeometryCancellationTests PROPERTIES
+        AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_compile_definitions(GraphicsEngineRangeGeometryCancellationTests PRIVATE
+        GRAPHICSENGINE_TEST_POINT_CLOUD_WRITE_CANCEL)
+    target_link_libraries(GraphicsEngineRangeGeometryCancellationTests PRIVATE GraphicsEngine::Contracts)
+    if(NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+        target_link_libraries(GraphicsEngineRangeGeometryCancellationTests PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+    add_test(NAME GraphicsEngineRangeGeometryCancellationTests
+        COMMAND GraphicsEngineRangeGeometryCancellationTests)
 endif()
 
 if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")

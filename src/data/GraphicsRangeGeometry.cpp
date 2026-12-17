@@ -14,6 +14,16 @@
 #include <limits>
 #include <vector>
 
+#if defined(GRAPHICSENGINE_TEST_POINT_CLOUD_WRITE_CANCEL)
+namespace GraphicsRangeGeometry::detail
+{
+bool testPointCloudWriteStop(ObservedCancellation& stop, std::ptrdiff_t row) noexcept;
+}
+#define GE_POINT_CLOUD_WRITE_STOP(stop, row) GraphicsRangeGeometry::detail::testPointCloudWriteStop(stop, row)
+#else
+#define GE_POINT_CLOUD_WRITE_STOP(stop, row) (stop).requested()
+#endif
+
 namespace
 {
 #if defined(_OPENMP)
@@ -324,7 +334,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         GRAPHICSENGINE_OMP_PARALLEL_FOR
         for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
         {
-            if (stop.requested()) continue;
+            if (GE_POINT_CLOUD_WRITE_STOP(stop, ySigned)) continue;
             const auto y = static_cast<std::size_t>(ySigned);
             for (std::size_t x = 0; x < width; ++x)
             {
@@ -364,7 +374,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         GRAPHICSENGINE_OMP_PARALLEL_FOR
         for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
         {
-            if (stop.requested()) continue;
+            if (GE_POINT_CLOUD_WRITE_STOP(stop, ySigned)) continue;
             const auto y = static_cast<std::size_t>(ySigned);
             std::size_t out = rowOffsets[y];
             for (std::size_t x = 0; x < width; ++x)
@@ -565,6 +575,7 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
     return mesh;
 }
 
+#undef GE_POINT_CLOUD_WRITE_STOP
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR
 
 GraphicsResult<RangeFrame> GraphicsRangeGeometry::restoreGrid(

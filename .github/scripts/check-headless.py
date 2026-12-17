@@ -23,6 +23,7 @@ EXPECTED_TESTS = {
         "NativeSharedRegion",
         "Backend",
         "RangeGeometry",
+        "RangeGeometryCancellation",
     )
 }
 
