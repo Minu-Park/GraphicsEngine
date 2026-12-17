@@ -27,7 +27,7 @@ https://conda.anaconda.org/conda-forge/win-64/spirv-tools-2026.4-h49e36cd_2.cond
 https://conda.anaconda.org/conda-forge/win-64/jsoncpp-1.9.8-h477610d_2.conda#7bada25a08b9db9c5be9eb95841cf22cf523f825cf45daa5c05d0bb02179ab81
 https://conda.anaconda.org/conda-forge/win-64/pugixml-1.15-hc39e7c6_1.conda#fa2368d8651a2d1885504d24d8b9327da20d8bd3c3625e0a3c35a1a754788080
 https://conda.anaconda.org/conda-forge/win-64/cli11-2.7.2-h5112557_1.conda#f4c22689d5174545501940a0dfb66892751915ea01d15eb72e888304282ade4d
-https://conda.anaconda.org/conda-forge/win-64/fast_float-9.0.0-ha52be66_0.conda#db94c223730f808d7fb7abc4a29ae2c74f11520d54d33f76a446207bae302b09
+https://conda.anaconda.org/conda-forge/win-64/fast_float-8.4.0-ha52be66_0.conda#148e17d6879e4e24bd2cfe3a23ec6ea1b1eb7cf0c57dfc850f2d9e643ffd6f4e
 https://conda.anaconda.org/conda-forge/win-64/fmt-12.1.0-h1ced75a_1.conda#1d6d6f1bf284e50cf617ce9a6250e0bf70bd0d30b068568364d6b1852aad9466
 https://conda.anaconda.org/conda-forge/win-64/libopus-1.6.1-h6a83c73_1.conda#0ca8a5f9c6505344d3c57068b50d2cfffe497e3ce1aa697deb46d8ab502d3cfa
 https://conda.anaconda.org/conda-forge/win-64/mpg123-1.34.1-h07a87b9_0.conda#76378dc4411a249b8e1c7d03d8b5aa53216e5bb00659a46b6f6685e5c8ba0825
