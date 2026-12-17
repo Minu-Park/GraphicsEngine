@@ -120,7 +120,7 @@ out of the same process or install prefix.
 
 | Gate | What it actually checks |
 | --- | --- |
-| `ge-portable` | Native admission/retention, histogram and padded scalar CPU processing, wire-backed range and image, immutable point/triangle geometry, renderer output, and the real CLI PPM file path and sequence bounds. |
+| `ge-portable` | Native admission/retention, histogram and padded scalar CPU processing, calibrated range and retained image, immutable point/triangle geometry, renderer output, and the real CLI PPM file path and sequence bounds. |
 | `ge-workbench-native` | Source commits, replay without another import copy, stale-frame replacement, composition statistics and tab transfer. The hidden 2D test checks source-mapped image samples on two revisions. On macOS, the hidden native VTK test checks calibrated geometry and reads the renderer framebuffer; it rejects a blank or stale result. |
 | [Relocated package harness](../tests/InstalledHeadlessConsumer/run.cmake) | WIRE codec without Engine, managed Engine and CPU with retained backing/budget/compose, then CPU-only configure, link and runtime with no Engine import or runtime edge. It also rejects the missing archive, missing Contracts, and wrong Contracts version. |
 
