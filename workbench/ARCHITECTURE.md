@@ -86,9 +86,13 @@ shared Scene API is delivered here.
 images or the selected RangeFrame channel and returns plain numeric statistics.
 Both paths share the same pixel-center rectangle rules. Range, intensity and
 confidence use their own validity policy; only range/depth applies the requested
-length calibration. The Qt adapter supplies existing field names and result
-metadata. Qt-specific image decoding and the other analysis modes remain in the
-full dataset calculator; none are implicitly routed through `GraphicsCpu::analyze`.
+length calibration. `GraphicsCpu::profileRangeLine` walks rounded sample
+centers in endpoint order, keeps invalid values in place, and returns calibrated
+cumulative XY distances. If any sampled XY is absent, the entire distance axis
+uses pixels. The Qt adapter supplies existing field names and result metadata.
+Qt-specific image decoding, Image line profiles, and the full ROI histogram and
+projection reducers remain in the dataset calculator; those modes are not
+implicitly routed through `GraphicsCpu::analyze`.
 The Viewer still owns source/ROI generations, latest/ordered scheduling,
 retention, cancellation, and paired display/result publication. A change to
 the math does not require changing its scheduler, history, plots or overlays.
