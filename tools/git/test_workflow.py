@@ -19,6 +19,7 @@ import merge_pr
 import open_pr
 import pr_status
 import push
+import validate_pr
 
 BASE = "a" * 40
 HEAD = "b" * 40
@@ -45,22 +46,23 @@ def review(state="APPROVED", *, reviewer="reviewer", head=HEAD, ident=1, associa
 
 
 def run(*, ident=20, attempt=1, status="completed", conclusion="success",
-        head=HEAD, base=BASE, event="pull_request", linked=PR, workflow=8, path=flow.WORKFLOW):
+        head=HEAD, base=BASE, event="workflow_dispatch", linked=PR, workflow=8, path=flow.WORKFLOW,
+        trusted_head=None, branch="main"):
     return {
         "id": ident, "run_attempt": attempt, "run_number": ident,
         "status": status, "conclusion": conclusion,
-        "head_sha": head, "head_branch": BRANCH, "workflow_id": workflow,
+        "head_sha": trusted_head or base, "head_branch": branch, "workflow_id": workflow,
         "event": event, "path": path, "repository": {"full_name": REPO},
-        "display_title": f"GE PR #{linked} base {base}",
-        "head_repository": {"full_name": REPO}, "pull_requests": [
-            {"number": linked, "head": {"ref": BRANCH, "sha": head}, "base": {"ref": "main", "sha": base}},
-        ],
+        "display_title": f"GE PR #{linked} head {head} base {base}",
+        "head_repository": {"full_name": REPO}, "pull_requests": [],
     }
 
 
-def job(*, conclusion="success", name=flow.CHECK, head=HEAD, run_id=20, attempt=1):
+def job(*, conclusion="success", name=flow.CHECK, head=BASE, run_id=20, attempt=1, proof=True):
+    proof_name = f"Verified GE PR #{PR} head {HEAD} base {BASE}"
     return {"name": name, "status": "completed", "conclusion": conclusion,
-            "head_sha": head, "run_id": run_id, "run_attempt": attempt}
+            "head_sha": head, "run_id": run_id, "run_attempt": attempt,
+            "steps": [{"name": proof_name, "status": "completed", "conclusion": "success"}] if proof else []}
 
 
 class Fake:
@@ -73,6 +75,8 @@ class Fake:
         self.comments = []
         self.prerequisites = {}
         self.runs = [run()]
+        self.active_run = {**run(), "created_at": "2026-12-17T20:01:00Z",
+                           "actor": {"login": "dispatcher"}, "triggering_actor": {"login": "rerunner"}}
         self.jobs = [job()]
         self.branch = BRANCH
         self.push_url = f"git@github.com:{REPO}.git"
@@ -89,6 +93,9 @@ class Fake:
         self.result_commit = "e" * 40
         self.pr_get_count = 0
         self.trusted_tools = True
+        self.workflow_installed = True
+        self.checkout_head = HEAD
+        self.permissions = {}
         self.changed_paths = []
         self.version = "2.0.0"
         self.author = "GE developer"
@@ -117,7 +124,7 @@ class Fake:
         if operation == "rev-parse":
             if args[0].startswith("--disambiguate="):
                 return "\n".join(self.prefix_local) + "\n"
-            return (TREE if args[0].endswith("^{tree}") else HEAD) + "\n"
+            return (TREE if args[0].endswith("^{tree}") else self.checkout_head) + "\n"
         if operation == "ls-remote":
             (flag, remote, ref) = args
             assert (flag, remote) == ("--refs", "origin"), args
@@ -131,6 +138,8 @@ class Fake:
             oid, name = args[0].split(":", 1)
             if name == "CMakeLists.txt":
                 return f"project(GraphicsEngine VERSION {self.version if oid == HEAD else '2.0.0'})\n"
+            if name == flow.WORKFLOW and not self.workflow_installed:
+                raise flow.Refused("missing workflow on main")
             return (flow.ROOT / name).read_text(encoding="utf-8") if self.trusted_tools else "old tool\n"
         if operation == "diff":
             if args[:2] == ("--name-only", "-z"):
@@ -173,12 +182,17 @@ class Fake:
             return self.prerequisites[path]
         if path.startswith("collaborators/"):
             username = path.split("/")[1]
-            return {"permission": self.permission, "user": {"login": username}}
+            return {"permission": self.permissions.get(username, self.permission), "user": {"login": username}}
         if path == "actions/workflows/ge-validation.yml":
             return {"path": flow.WORKFLOW, "id": 8, "state": "active"}
         if path == "actions/workflows/8/runs":
-            assert f"head_sha={HEAD}" in args and "event=pull_request" in args
+            assert f"head_sha={BASE}" in args and "event=workflow_dispatch" in args and "branch=main" in args
             return {"total_count": len(self.runs), "workflow_runs": self.runs}
+        if path == "actions/workflows/8/dispatches":
+            assert method == "POST"
+            return None
+        if path == "actions/runs/20":
+            return self.active_run
         if path.startswith("actions/runs/"):
             assert "/attempts/" in path, path
             return {"total_count": len(self.jobs), "jobs": self.jobs}
@@ -209,7 +223,7 @@ class ToolTest(unittest.TestCase):
         return self.cli(merge_pr, str(PR), "--dry-run", success=success)
 
     def test_plain_cli_imports_do_not_dirty_a_clean_tree(self):
-        filenames = ("open_pr.py", "push.py", "merge_pr.py", "pr_status.py")
+        filenames = ("open_pr.py", "push.py", "merge_pr.py", "pr_status.py", "validate_pr.py")
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             for name in ("_workflow.py", *filenames):
@@ -325,30 +339,86 @@ class ToolTest(unittest.TestCase):
     def test_old_green_or_wrong_event_never_substitute(self):
         self.fake.runs = [run(), run(ident=21, attempt=2, status="in_progress", conclusion=None)]
         self.assertIn("21 attempt 2", self.merge_dry(success=False))
-        self.fake.runs = [run(event="push"), run(ident=21, path=".github/workflows/other.yml")]
-        self.assertIn("no official", self.merge_dry(success=False))
-        self.fake.runs = [run(), run(ident=21, linked=78)]
-        self.assertIn("latest official CI run is not bound", self.merge_dry(success=False))
-        self.fake.runs = [run(base=OTHER)]
-        self.assertIn("current main", self.merge_dry(success=False))
+        self.fake.runs = [run(event="push"), run(event="pull_request"),
+                          run(ident=21, path=".github/workflows/other.yml")]
+        self.assertIn("no official manual", self.merge_dry(success=False))
+        for wrong in (run(linked=78), run(base=OTHER), run(head=OTHER),
+                      run(trusted_head=HEAD), run(branch=BRANCH)):
+            with self.subTest(wrong=wrong):
+                self.fake.runs = [wrong]
+                self.assertIn("no official manual", self.merge_dry(success=False))
 
-    def test_run_name_binds_event_base_when_github_omits_pr_links(self):
+    def test_manual_title_alone_does_not_prove_successful_validation(self):
         exact = run()
-        exact["pull_requests"] = []
         self.fake.runs = [exact]
         self.assertIn("Would squash", self.merge_dry())
-        exact["display_title"] = f"GE PR #{PR} base {OTHER}"
-        self.assertIn("current main", self.merge_dry(success=False))
+        self.fake.jobs = [job(proof=False)]
+        self.assertIn("lacks successful proof", self.merge_dry(success=False))
+        self.fake.jobs = [job()]
+        for bad in ("wrong-input", "skipped", "duplicate-proof"):
+            with self.subTest(bad=bad):
+                step = dict(job()["steps"][0])
+                steps = [step]
+                if bad == "wrong-input":
+                    step["name"] = step["name"].replace(HEAD, OTHER)
+                if bad == "skipped":
+                    step["conclusion"] = "skipped"
+                if bad == "duplicate-proof":
+                    steps.append(dict(step))
+                self.fake.jobs = [{**job(), "steps": steps}]
+                self.assertIn("lacks successful proof", self.merge_dry(success=False))
 
-    def test_native_pr_association_must_agree_when_present(self):
-        exact = run(linked=78)
-        exact["display_title"] = f"GE PR #{PR} base {BASE}"
-        self.fake.runs = [exact]
-        self.assertIn("not bound", self.merge_dry(success=False))
+    def test_operator_dry_run_and_explicit_dispatch_requires_exact_approval(self):
+        self.fake.checkout_head = BASE
+        self.assertIn("Would dispatch", self.cli(validate_pr, str(PR), "--expect-head", HEAD, "--dry-run"))
+        self.assertEqual(self.fake.writes, [])
+        self.fake.review_rows = [review(head=OTHER)]
+        self.assertIn("independent", self.cli(validate_pr, str(PR), "--expect-head", HEAD, "--dispatch", success=False))
+        self.assertEqual(self.fake.writes, [])
+        self.fake.review_rows = [review()]
+        self.assertIn("Dispatch accepted", self.cli(validate_pr, str(PR), "--expect-head", HEAD, "--dispatch"))
+        self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
+                                               {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD, "base": BASE}})])
+
+    def test_manual_dispatch_rejects_untrusted_checkout_bootstrap_draft_and_windows_failure(self):
+        validate = (str(PR), "--expect-head", HEAD, "--dispatch")
+        self.assertIn("checked-out current main", self.cli(validate_pr, *validate, success=False))
+        self.fake.checkout_head = BASE
+        self.fake.workflow_installed = False
+        self.assertIn("not installed on main", self.cli(validate_pr, *validate, success=False))
+        self.fake.workflow_installed = True
+        self.fake.pr = pr_state(draft=True)
+        self.assertIn("draft", self.cli(validate_pr, *validate, success=False))
+        self.fake.pr = pr_state()
+        self.fake.comments = [{"id": 5, "created_at": "2026-12-17T20:00:00Z",
+                               "user": {"login": "tester"}, "author_association": "OWNER",
+                               "body": f"Local Windows validation ({HEAD})\nResult: failed"}]
+        self.assertIn("Windows validation", self.cli(validate_pr, *validate, success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_actions_admission_checks_dispatch_context_and_both_actors(self):
+        self.fake.checkout_head = BASE
+        admission = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--admit")
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
+               "GITHUB_ACTOR": "dispatcher", "GITHUB_TRIGGERING_ACTOR": "rerunner",
+               "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIn("Admitted", self.cli(validate_pr, *admission))
+            self.fake.permissions["rerunner"] = "read"
+            self.assertIn("write authority", self.cli(validate_pr, *admission, success=False))
+            self.fake.permissions["rerunner"] = "write"
+            self.fake.review_rows[0]["submitted_at"] = "2026-12-17T20:01:01Z"
+            self.assertIn("submitted before manual CI dispatch", self.cli(validate_pr, *admission, success=False))
+            self.fake.review_rows[0]["submitted_at"] = self.fake.active_run["created_at"]
+            self.assertIn("submitted before manual CI dispatch", self.cli(validate_pr, *admission, success=False))
+            os.environ["GITHUB_EVENT_NAME"] = "pull_request"
+            self.assertIn("requires a genuine workflow_dispatch", self.cli(validate_pr, *admission, success=False))
+        self.assertEqual(self.fake.writes, [])
 
     def test_merge_gate_must_match_current_trusted_main(self):
         self.fake.trusted_tools = False
-        self.assertIn("merge tool differs", self.merge_dry(success=False))
+        self.assertIn("tool differs from current main", self.merge_dry(success=False))
         self.assertEqual(self.fake.writes, [])
 
     def test_job_filtered_on_exact_current_attempt_and_run(self):
@@ -356,7 +426,7 @@ class ToolTest(unittest.TestCase):
         self.fake.jobs = [job(attempt=2)]
         self.assertIn("attempt 2", self.merge_dry())
         self.assertTrue(any("repos/" + REPO + "/actions/runs/20/attempts/2/jobs" in call for call in self.fake.calls))
-        for invalid_jobs in ([job(conclusion="skipped", attempt=2)], [job(head=OTHER, attempt=2)],
+        for invalid_jobs in ([job(conclusion="skipped", attempt=2)], [job(head=HEAD, attempt=2)],
                              [job(run_id=19, attempt=2)], [job(attempt=2), job(attempt=2)], [job()], []):
             with self.subTest(invalid_jobs=invalid_jobs):
                 self.fake.jobs = invalid_jobs

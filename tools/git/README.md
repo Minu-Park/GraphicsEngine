@@ -15,11 +15,19 @@ python3 tools/git/push.py 42 --expect-head FULL_LOCAL_HEAD_SHA
 
 Dry runs only read state. If commit objects are missing, fetch the relevant
 refs explicitly and retry. Open/push do not force-update branches or push
-directly to `main`. Opening or updating a PR lets GitHub Actions run normally;
+directly to `main`. Opening or updating a PR does not start GE validation;
 these commands do not dispatch CI or switch a draft to ready.
 
-Review or merge from a trusted, clean checkout of the current `main`, after
-fetching the PR head. For example:
+From the trusted, current `main` checkout, first obtain an independent
+GitHub approval on the exact PR head. Then preview the manual validation:
+
+```sh
+python3 tools/git/validate_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dry-run
+# Only after explicit CI authorization:
+python3 tools/git/validate_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dispatch
+```
+
+Review or merge from that trusted checkout after fetching the PR head:
 
 ```sh
 git fetch origin main
@@ -32,9 +40,11 @@ python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA
 
 The merge policy requires an independent exact-head review, current base in the
 head, and the latest successful `GE Validation` check from the
-[official PR workflow](../../.github/workflows/ge-validation.yml). This
-workflow binds the PR number and exact base to the run name. It tests the
-source head, not the synthetic merge SHA. Recognized Markdown-only changes
+[official manual workflow](../../.github/workflows/ge-validation.yml).
+Dispatch runs on trusted `main`, rechecks independent approval, and validates
+the supplied exact PR head rather than the synthetic merge SHA. A successful
+run title alone is not proof: the gate checks the current main revision and
+the successful verdict and admitted-head proof step for that run attempt. Recognized Markdown-only changes
 may skip platform builds after the offline docs policy passes; other changes
 take all GE hosted lanes. The docs policy checks ordinary relative file links
 and fragments using simple ATX/Setext heading slugs and explicit HTML anchors.

@@ -307,14 +307,18 @@ def pr_binding(pr: dict) -> tuple:
     return (pr["number"], pr["base"]["ref"], pr["base"]["sha"], pr["head"]["ref"], pr["head"]["sha"])
 
 
-def review_order(item: dict, time_key: str) -> tuple[datetime, int]:
+def checked_timestamp(value, context: str) -> datetime:
     try:
-        submitted = datetime.fromisoformat((item.get(time_key) or "").replace("Z", "+00:00"))
-        if submitted.utcoffset() is None:
+        parsed = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+        if parsed.utcoffset() is None:
             raise ValueError("timestamp lacks timezone")
     except (AttributeError, ValueError) as exc:
-        raise Refused(f"cannot verify order for GitHub {time_key}") from exc
-    return submitted, positive_id(item.get("id"), "GitHub evidence record ID")
+        raise Refused(f"cannot verify GitHub {context} timestamp") from exc
+    return parsed
+
+
+def review_order(item: dict, time_key: str) -> tuple[datetime, int]:
+    return checked_timestamp(item.get(time_key), time_key), positive_id(item.get("id"), "GitHub evidence record ID")
 
 
 def can_write(actor: str) -> bool:
@@ -420,7 +424,8 @@ def review_has_blocker(body: str) -> bool:
     return False
 
 
-def review_decision(reviews: list[dict], head: str, author: str) -> str:
+def review_decision(reviews: list[dict], head: str, author: str,
+                    *, approval_before: datetime | None = None) -> str:
     """Accept current-head native review only; comments cannot grant approval."""
     if not author:
         raise Refused("cannot identify the PR author")
@@ -449,43 +454,29 @@ def review_decision(reviews: list[dict], head: str, author: str) -> str:
     if blocked:
         raise Refused(f"current-head changes requested by {', '.join(blocked)}")
     approvals = []
-    for reviewer, (_, state) in sorted(decisive.items()):
-        if state != "APPROVED":
+    for reviewer, ((submitted, _), state) in sorted(decisive.items()):
+        if state != "APPROVED" or (approval_before is not None and submitted >= approval_before):
             continue
         if can_write(reviewer):
             approvals.append(reviewer)
     if not approvals:
-        raise Refused("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head")
+        timing = " submitted before manual CI dispatch" if approval_before is not None else ""
+        raise Refused("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head" + timing)
     return ", ".join(approvals)
 
 
+def dispatch_title(pr: dict) -> str:
+    return f"GE PR #{pr['number']} head {pr['head']['sha']} base {pr['base']['sha']}"
+
+
 def run_is_exact(run: dict, pr: dict, workflow_id: int) -> bool:
-    return (run.get("workflow_id") == workflow_id and run.get("event") == "pull_request" and
-            run.get("path") == WORKFLOW and run.get("head_sha") == pr["head"]["sha"] and
-            run.get("head_branch") == pr["head"]["ref"] and
+    # A dispatch is created on the trusted default branch. Actions reports
+    # that commit as head_sha, not the candidate checked out by the build.
+    return (run.get("workflow_id") == workflow_id and run.get("event") == "workflow_dispatch" and
+            run.get("path") == WORKFLOW and run.get("head_sha") == pr["base"]["sha"] and
+            run.get("head_branch") == MAIN and run.get("display_title") == dispatch_title(pr) and
             repo_name(run.get("repository")) == REPO.casefold() and
             repo_name(run.get("head_repository")) == REPO.casefold())
-
-
-def run_pr_matches(run: dict, pr: dict) -> bool:
-    # GitHub may omit PR associations even for a same-repo pull_request run.
-    # The official workflow sets this exact run-name from the immutable event.
-    if run.get("display_title") != f"GE PR #{pr['number']} base {pr['base']['sha']}":
-        return False
-    linked_prs = list_value(run.get("pull_requests"), "run PR associations")
-    if not linked_prs:
-        return True
-    # When GitHub supplies PR associations, they must independently agree.
-    for linked in linked_prs:
-        head = linked.get("head")
-        base = linked.get("base")
-        if not isinstance(head, dict) or not isinstance(base, dict):
-            continue
-        if (linked.get("number") == pr["number"] and head.get("ref") == pr["head"]["ref"] and
-                head.get("sha") == pr["head"]["sha"] and base.get("ref") == MAIN and
-                base.get("sha") == pr["base"]["sha"]):
-            return True
-    return False
 
 
 def run_order(run: dict) -> tuple[int, int, int]:
@@ -494,33 +485,44 @@ def run_order(run: dict) -> tuple[int, int, int]:
             positive_id(run.get("id"), "run ID"))
 
 
-def exact_ci(pr: dict) -> tuple[int, int]:
+def official_workflow() -> int:
     filename = WORKFLOW.rsplit("/", 1)[-1]
     workflow = object_value(api(f"actions/workflows/{filename}"), "official CI workflow")
     identity = positive_id(workflow.get("id"), "workflow ID")
     if workflow.get("path") != WORKFLOW or workflow.get("state") != "active":
         raise Refused("official GE CI workflow is missing or inactive")
+    return identity
+
+
+def exact_ci(pr: dict) -> tuple[int, int]:
+    identity = official_workflow()
     result = object_value(api(f"actions/workflows/{identity}/runs",
-                               query=("event=pull_request", f"head_sha={pr['head']['sha']}", "per_page=100")),
+                               query=("event=workflow_dispatch", f"head_sha={pr['base']['sha']}",
+                                      f"branch={MAIN}", "per_page=100")),
                           "CI runs")
     eligible = [run for run in list_value(result.get("workflow_runs"), "workflow runs")
                 if run_is_exact(run, pr, identity)]
     if not eligible:
-        raise Refused("no official pull_request CI run bound to this PR, head and current main")
+        raise Refused("no official manual CI run bound to this PR, exact head and current main")
     latest = max(eligible, key=run_order)
     _, attempt, run_id = run_order(latest)
-    if not run_pr_matches(latest, pr):
-        raise Refused("latest official CI run is not bound to this PR and current main")
     if latest.get("status") != "completed" or latest.get("conclusion") != "success":
-        raise Refused(f"latest official CI run {run_id} attempt {attempt} is "
+        raise Refused(f"latest official manual CI run {run_id} attempt {attempt} is "
                       f"{latest.get('status')}/{latest.get('conclusion')}; need completed/success")
     job_list = object_value(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs",
                                 query=("per_page=100",)), "CI attempt jobs")
     jobs = [job for job in list_value(job_list.get("jobs"), "CI jobs") if job.get("name") == CHECK]
     if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
-            jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != pr["head"]["sha"] or
+            jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != pr["base"]["sha"] or
             jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt):
-        raise Refused(f"latest official CI run does not have one successful {CHECK} job for the exact head")
+        raise Refused(f"latest official CI run does not have one successful {CHECK} job on trusted main")
+    # The dispatch title is derived directly from caller inputs. The successful
+    # proof step below is emitted by the trusted planner from admitted inputs
+    # after exact-head review and all selected validators have really passed.
+    proof = [step for step in list_value(jobs[0].get("steps"), "CI verdict steps")
+             if step.get("name") == f"Verified {dispatch_title(pr)}"]
+    if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
+        raise Refused("manual CI lacks successful proof of the reviewed PR, exact tested head and current main")
     return run_id, attempt
 
 
@@ -540,17 +542,97 @@ class MergePlan:
 ISSUE_REF = re.compile(r"^(?:Closes|Fixes|Resolves|Refs)\s+#\d+(?:\s*,\s*#\d+)*\s*$", re.I)
 
 
-def verify_merge_tools_at_base(base: str) -> None:
-    # Only the trusted merge policy already present on current main is eligible.
-    # Never import or execute anything from the candidate tree during merge.
-    for path in ("tools/git/_workflow.py", "tools/git/merge_pr.py"):
+def verify_tools_at_base(base: str, paths: tuple[str, ...]) -> None:
+    for path in paths:
         try:
             installed = (ROOT / path).read_text(encoding="utf-8")
             trusted = git("show", f"{base}:{path}")
         except (Refused, OSError, UnicodeError) as exc:
-            raise Refused("cannot verify merge tool against current main; use the trusted main checkout") from exc
+            raise Refused("cannot verify this tool against current main; use the trusted main checkout") from exc
         if installed != trusted:
-            raise Refused("merge tool differs from current main; run it from an up-to-date trusted checkout")
+            raise Refused("tool differs from current main; run it from an up-to-date trusted checkout")
+
+
+def checked_review(pr: dict, *, approval_before: datetime | None = None) -> str:
+    number, head = pr["number"], pr["head"]["sha"]
+    reviewers = review_decision(pages(f"pulls/{number}/reviews", query=("per_page=100",)),
+                                head, login(pr.get("user")), approval_before=approval_before)
+    check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
+    return reviewers
+
+
+def validation_admission(number: int, expected_head: str, expected_base: str | None = None, *,
+                         approval_before: datetime | None = None) -> tuple[dict, str]:
+    """Read-only; use this from both the trusted operator and workflow planner."""
+    verify_origin()
+    head = sha(expected_head, "expected head")
+    pr = pull(number, ready=True)
+    base = pr["base"]["sha"]
+    if pr["head"]["sha"] != head:
+        raise Refused("PR HEAD does not match --expect-head")
+    if expected_base is not None and sha(expected_base, "expected base") != base:
+        raise Refused("PR base does not match the recorded validation base")
+    if remote_tip(MAIN) != base or remote_tip(pr["head"]["ref"]) != head:
+        raise Refused("PR and origin disagree about the current base or head")
+    reviewers = checked_review(pr, approval_before=approval_before)
+    if pr_binding(pull(number, ready=True)) != pr_binding(pr):
+        raise Refused("PR head or base changed during validation admission")
+    return pr, reviewers
+
+
+def verify_dispatch_checkout(base: str) -> None:
+    if git("rev-parse", "HEAD").strip() != base:
+        raise Refused("manual dispatch preflight must run from the checked-out current main commit")
+    verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/validate_pr.py"))
+    try:
+        git("show", f"{base}:{WORKFLOW}")
+    except Refused as exc:
+        raise Refused("manual CI workflow is not installed on main; owner-reviewed bootstrap is required") from exc
+
+
+def validate_in_actions(number: int, expected_head: str, expected_base: str) -> tuple[dict, str]:
+    base = sha(expected_base, "expected Actions base")
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
+            os.environ.get("GITHUB_REF") != f"refs/heads/{MAIN}" or os.environ.get("GITHUB_SHA") != base or
+            os.environ.get("GITHUB_REPOSITORY", "").casefold() != REPO.casefold()):
+        raise Refused("admission requires a genuine workflow_dispatch on current repository main")
+    try:
+        run_id = positive_id(int(os.environ.get("GITHUB_RUN_ID", "")), "Actions run")
+        attempt = positive_id(int(os.environ.get("GITHUB_RUN_ATTEMPT", "")), "Actions attempt")
+    except ValueError as exc:
+        raise Refused("cannot identify the registered GitHub Actions run and attempt") from exc
+    run = object_value(api(f"actions/runs/{run_id}"), "manual validation run")
+    if run.get("id") != run_id or run.get("run_attempt") != attempt:
+        raise Refused("GitHub did not confirm the same running attempt from Actions")
+    dispatched = checked_timestamp(run.get("created_at"), "dispatch creation")
+    pr, reviewers = validation_admission(number, expected_head, base, approval_before=dispatched)
+    verify_dispatch_checkout(base)
+    if not run_is_exact(run, pr, official_workflow()):
+        raise Refused("GitHub run metadata does not bind the official dispatch to this reviewed head and current main")
+    actors = {os.environ.get("GITHUB_ACTOR", "").casefold(), os.environ.get("GITHUB_TRIGGERING_ACTOR", "").casefold()}
+    registered_actors = {login(run.get("actor")), login(run.get("triggering_actor"))}
+    if "" in actors or actors != registered_actors or not all(can_write(actor) for actor in actors):
+        raise Refused("manual CI dispatch and any rerun require verified repository write authority")
+    if remote_tip(MAIN) != base or remote_tip(pr["head"]["ref"]) != pr["head"]["sha"]:
+        raise Refused("PR head or main changed before Actions admission completed")
+    return pr, reviewers
+
+
+def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, str]:
+    pr, reviewers = validation_admission(number, expected_head)
+    head, base = pr["head"]["sha"], pr["base"]["sha"]
+    verify_dispatch_checkout(base)
+    identity = official_workflow()
+    if not dry_run:
+        latest, latest_reviewers = validation_admission(number, head, base)
+        if pr_binding(pr) != pr_binding(latest) or reviewers != latest_reviewers or remote_tip(MAIN) != base:
+            raise Refused("approval or validation evidence changed before dispatch")
+        data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base}}
+        # GitHub normally returns HTTP 204, so there is no JSON body to parse.
+        command("gh", "api", "--hostname", "github.com", "-X", "POST",
+                f"repos/{REPO}/actions/workflows/{identity}/dispatches", "--input", "-",
+                input_text=json.dumps(data))
+    return pr, reviewers
 
 
 def eligibility(number: int, expected: str | None = None) -> MergePlan:
@@ -562,7 +644,7 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     if remote_tip(MAIN) != base or remote_tip(branch) != head:
         raise Refused("PR and origin disagree about the current base or head")
     ancestor(base, head, "PR has not integrated current main")
-    verify_merge_tools_at_base(base)
+    verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/merge_pr.py"))
     check_commit_policy(base, head)
     tree = sha(git("rev-parse", f"{head}^{{tree}}").strip(), "reviewed tree")
     title = pr.get("title")
@@ -574,9 +656,7 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     check_attribution(f"{title}\n{body}", "PR title or description")
     require_delegator_for_metadata(base, head, body)
     check_dependencies(number, body, base)
-    reviewers = review_decision(pages(f"pulls/{number}/reviews", query=("per_page=100",)),
-                                head, login(pr.get("user")))
-    check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
+    reviewers = checked_review(pr)
     run = exact_ci(pr)
     links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
     message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
