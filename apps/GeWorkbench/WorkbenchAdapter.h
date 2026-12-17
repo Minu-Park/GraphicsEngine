@@ -31,6 +31,7 @@ public:
         std::optional<GraphicsSourceRevision> lastApplied;
         std::size_t lastImportCopyBytes = 0;
         QString message;
+        QString analysis;
     };
 
     explicit WorkbenchAdapter(QWidget* viewerParent);
@@ -56,6 +57,7 @@ public:
     void cancelPending();
     // Re-submit the exact retained root of the selected committed revision.
     bool rerun();
+    bool composite();
 
 private:
     class Impl;

@@ -1,7 +1,9 @@
 #include "WorkbenchAdapter.h"
 
 #include "backend/GraphicsEngine.h"
+#include "data/GraphicsCpuProcessing.h"
 #include "data/GraphicsRenderSource.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsViewer.h"
 
 #include <QCloseEvent>
@@ -10,6 +12,7 @@
 #include <QTimer>
 #include <QToolButton>
 
+#include <algorithm>
 #include <array>
 #include <utility>
 
@@ -120,6 +123,7 @@ public:
     Status status() const
     {
         auto result = _status;
+        if (result.selected == FixtureKind::Image) result.analysis = _imageAnalysis;
         result.hasDetachedView = !_detached.isNull();
         if (const auto view = selectedHost()) {
             const auto state = view->viewState();
@@ -219,6 +223,46 @@ public:
                              snapshot->root, snapshot->revision});
     }
 
+    bool composite()
+    {
+        const auto b = binding(FixtureKind::Image);
+        const auto current = b ? _viewer->sourceSnapshot(*b) : std::nullopt;
+        if (!current || !current->root) return false;
+
+        // Always compose bounded fixtures. A previous composite is not fed
+        // back as an input and cannot grow the new result on repeated use.
+        const auto sequence = current->root->metadata().frameIndex;
+        auto first = makeSyntheticFrame(FixtureKind::Image, sequence);
+        auto second = makeSyntheticFrame(FixtureKind::Image, sequence + 1U);
+        if (!first || !second || first.value().images().empty() || second.value().images().empty()) {
+            notify(QStringLiteral("Could not construct the two composite fixtures."));
+            return false;
+        }
+        const auto& a = first.value().images().front().payload;
+        const auto& bImage = second.value().images().front().payload;
+        auto image = GraphicsCpu::compose(_producer.context(),
+            a.width + bImage.width, (std::max)(a.height, bImage.height),
+            a, {{0, 0, a.width, a.height}, 0, 0},
+            bImage, {{0, 0, bImage.width, bImage.height}, a.width, 0});
+        if (!image) {
+            notify(QStringLiteral("Engine refused the composite."));
+            return false;
+        }
+        image.value().frameSequence = sequence + 1U;
+        GraphicsFrameBuilder builder(_producer.context());
+        auto metadata = first.value().metadata();
+        metadata.frameId = "synthetic-composite";
+        metadata.frameIndex = sequence + 1U;
+        builder.setMetadata(metadata);
+        // Keep the image resource ID so the existing view and detached tab
+        // keep their state on a content-only replacement.
+        builder.addImage(first.value().images().front().descriptor.id, std::move(image).value(), "Image Composite");
+        auto result = std::move(builder).publish();
+        if (!result || !selectSource(FixtureKind::Image)) return false;
+        return queue(Request{FixtureKind::Image, sequence + 1U, nextGeneration(),
+            std::make_shared<const GraphicsFrame>(std::move(result).value()), current->revision});
+    }
+
 private:
     struct Request
     {
@@ -311,12 +355,13 @@ private:
         options.source = b;
         options.expectedRevision = request.expected;
         options.routeToken = request.token;
-        options.onOutcome = [guard, token = request.token](const GraphicsFrameEvent& event) {
+        options.onOutcome = [guard, token = request.token, kind = request.kind](const GraphicsFrameEvent& event) {
             if (!guard || guard->_closing || !token.isCurrent()) return;
             guard->_status.pending = false;
             guard->_status.lastOutcome = event.outcome;
             if (event.outcome == GraphicsFrameOutcome::Applied) {
                 guard->_status.lastApplied = event.committed;
+                if (kind == FixtureKind::Image) guard->analyzeImage(event.root);
                 guard->notify(QStringLiteral("Fixture committed."));
             } else {
                 guard->notify(QStringLiteral("Fixture did not commit."));
@@ -327,6 +372,25 @@ private:
             _status.pending = false;
             notify(QStringLiteral("Viewer refused the fixture submission."));
         }
+    }
+
+    void analyzeImage(const std::shared_ptr<const GraphicsFrame>& root)
+    {
+        if (!root || root->images().empty()) {
+            _imageAnalysis.clear();
+            return;
+        }
+        const auto result = GraphicsCpu::analyze(root->images().front().payload);
+        if (!result || result.value().count == 0U) {
+            _imageAnalysis = QStringLiteral("No finite image samples");
+            return;
+        }
+        const auto& analysis = result.value();
+        _imageAnalysis = QStringLiteral("Min %1 / Max %2\nMean %3 codes\nHistogram: %4 bins")
+            .arg(analysis.minimum, 0, 'f', 0)
+            .arg(analysis.maximum, 0, 'f', 0)
+            .arg(analysis.mean, 0, 'f', 2)
+            .arg(static_cast<qulonglong>(analysis.binCounts.size()));
     }
 
     bool placeDetached(GraphicsViewer* view, const QString& title)
@@ -394,6 +458,7 @@ private:
     QTimer _statusUpdate;
     std::optional<Request> _request;
     Status _status;
+    QString _imageAnalysis;
     std::function<void(const QString&)> _callback;
     bool _closing = false;
     bool _detachedClosePending = false;
@@ -419,5 +484,6 @@ bool WorkbenchAdapter::requestSyntheticFrame(FixtureKind kind, std::uint64_t seq
 }
 void WorkbenchAdapter::cancelPending() { _impl->cancelPending(); }
 bool WorkbenchAdapter::rerun() { return _impl->rerun(); }
+bool WorkbenchAdapter::composite() { return _impl->composite(); }
 
 } // namespace ge::workbench
