@@ -1,0 +1,98 @@
+#include "WorkbenchFixtures.h"
+
+#include "engine/GraphicsFrameBuilder.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
+
+namespace ge::workbench {
+namespace {
+
+GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision)
+{
+    constexpr int width = 161, height = 97, stride = 168;
+    const auto phase = static_cast<int>(revision % 8);
+    GraphicsFrameBuilder builder;
+    auto pixels = builder.reserve<std::uint8_t>(stride * height);
+    if (!pixels) return pixels.error();
+
+    for (int y = 0; y < height; ++y)
+    {
+        auto* row = pixels.value().data() + y * stride;
+        for (int x = 0; x < width; ++x)
+        {
+            const bool marker = x >= 14 + 3 * phase && x < 50 + 3 * phase && y >= 10 && y < 38;
+            const bool notch = x >= 14 + 3 * phase && x < 28 + 3 * phase && y >= 26;
+            row[x] = static_cast<std::uint8_t>(marker && !notch ? 238 : 24 + x / 2 + y / 3 + phase * 4);
+        }
+        std::fill(row + width, row + stride, 0xcd);
+    }
+
+    GraphicsImage image;
+    image.width = width;
+    image.height = height;
+    image.stride = stride;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    image.bitsPerPixel = 8;
+    image.frameSequence = revision;
+    image.pixels = builder.seal(std::move(pixels).value());
+    builder.setMetadata({"Synthetic workbench", "workbench", "synthetic-image", revision, false,
+                         GraphicsFrameComponent::None});
+    builder.addImage("synthetic-image", std::move(image), "Padded Mono8");
+    return std::move(builder).publish();
+}
+
+GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision)
+{
+    constexpr int width = 73, height = 49, count = width * height;
+    const auto phase = static_cast<int>(revision % 8);
+    GraphicsFrameBuilder builder;
+    auto z = builder.reserve<float>(count);
+    if (!z) return z.error();
+    auto mask = builder.reserve<std::uint8_t>(count);
+    if (!mask) return mask.error();
+
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const auto i = y * width + x;
+            const auto hill = (std::max)(0, 32 - std::abs(x - (27 + phase)) - 2 * std::abs(y - 18));
+            z.value().data()[i] = static_cast<float>(20 + x / 3 + y / 2 + 3 * hill + phase);
+            mask.value().data()[i] = x >= 48 && x < 56 && y >= 8 && y < 14 ? 0 : 1;
+        }
+    }
+
+    RangeFrame range;
+    range.width = width;
+    range.height = height;
+    range.lengthUnit = GraphicsLengthUnit::Micrometer;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.xScale = 250.0;
+    range.yScale = 500.0;
+    range.zScale = 125.0;
+    range.xOffset = -1000.0;
+    range.yOffset = 2000.0;
+    range.zOffset = -500.0;
+    range.zValues = builder.seal(std::move(z).value());
+    range.validMask = builder.seal(std::move(mask).value());
+    builder.setMetadata({"Synthetic workbench", "workbench", "synthetic-range", revision, false,
+                         GraphicsFrameComponent::None});
+    builder.addRange("synthetic-range", std::move(range), "Calibrated height map");
+    return std::move(builder).publish();
+}
+
+} // namespace
+
+GraphicsResult<GraphicsFrame> makeSyntheticFrame(FixtureKind kind, std::uint64_t revision)
+{
+    switch (kind)
+    {
+    case FixtureKind::Image: return makeImage(revision);
+    case FixtureKind::Range: return makeRange(revision);
+    }
+    return GraphicsFrameError::InvalidInput;
+}
+
+} // namespace ge::workbench
