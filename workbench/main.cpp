@@ -2,6 +2,7 @@
 #include "WorkbenchFixtures.h"
 #include "WorkbenchWindow.h"
 #include "tests/WorkbenchExercise.h"
+#include "tests/WorkbenchPixels.h"
 #include "engine/GraphicsViewer.h"
 
 #include <QApplication>
@@ -9,10 +10,20 @@
 #include <QDebug>
 #include <QTimer>
 
+#include <string_view>
+
 using namespace ge::workbench;
 
 int main(int argc, char* argv[])
 {
+    // In Cocoa, QWidget hiding alone does not suppress the application's
+    // normal foreground transform. The probe must not steal focus.
+    for (int i = 1; i < argc; ++i) {
+        const auto arg = std::string_view(argv[i]);
+        if (arg == "--smoke" || arg == "--exercise" || arg == "--verify-pixels"
+            || arg.substr(0, sizeof("--verify-pixels=") - 1) == "--verify-pixels=")
+            qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
+    }
     GraphicsViewer::installDefaultSurfaceFormat();
     QApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("GeWorkbench"));
@@ -23,17 +34,25 @@ int main(int argc, char* argv[])
     parser.addOption({QStringLiteral("range"), QStringLiteral("Start on the Range source in Surface 3D mode.")});
     parser.addOption({QStringLiteral("smoke"), QStringLiteral("Check both committed source snapshots and exit (default timeout: 15 s).")});
     parser.addOption({QStringLiteral("exercise"), QStringLiteral("Verify composition, replay, latest delivery and tab transfers using committed image data.")});
+    parser.addOption({QStringLiteral("verify-pixels"), QStringLiteral("Verify hidden viewport output for image or surface."), QStringLiteral("mode")});
     parser.addOption({QStringLiteral("quit-after-ms"), QStringLiteral("Close after a positive number of milliseconds, or set the probe timeout."), QStringLiteral("ms")});
     parser.process(app);
 
     const bool smoke = parser.isSet(QStringLiteral("smoke"));
     const bool range = parser.isSet(QStringLiteral("range"));
     const bool exercise = parser.isSet(QStringLiteral("exercise"));
+    const bool pixels = parser.isSet(QStringLiteral("verify-pixels"));
+    const QString pixelMode = parser.value(QStringLiteral("verify-pixels"));
+    if (pixels && (smoke || range || exercise
+                   || (pixelMode != QStringLiteral("image") && pixelMode != QStringLiteral("surface")))) {
+        qCritical("--verify-pixels requires image or surface, without other probe modes");
+        return 2;
+    }
     if (exercise && (smoke || range)) {
         qCritical("--exercise must run separately from --smoke and --range");
         return 2;
     }
-    const bool probe = smoke || exercise;
+    const bool probe = smoke || exercise || pixels;
     int timeout = probe ? 15000 : 0;
     if (parser.isSet(QStringLiteral("quit-after-ms"))) {
         bool ok = false;
@@ -45,13 +64,26 @@ int main(int argc, char* argv[])
     }
 
     WorkbenchWindow window;
+    if (probe) {
+        window.setAttribute(Qt::WA_ShowWithoutActivating);
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+    }
     window.show();
     QTimer startup;
     bool confirmed = false;
     tests::Exercise check;
+    tests::PixelProbe pixelCheck{pixelMode == QStringLiteral("surface")};
     if (probe || range) {
         QObject::connect(&startup, &QTimer::timeout, &window, [&] {
             auto& adapter = window.adapter();
+            if (pixels) {
+                const auto result = pixelCheck.advance(adapter, window);
+                if (!result) return;
+                startup.stop();
+                confirmed = *result == 0;
+                app.exit(*result);
+                return;
+            }
             if (check.step == tests::Exercise::Initial && !adapter.ready())
                 return;
             if (exercise) {
@@ -90,9 +122,10 @@ int main(int argc, char* argv[])
         }
     }
     if (timeout > 0) {
-        QTimer::singleShot(timeout, &window, [probe, &app] {
+        QTimer::singleShot(timeout, &window, [probe, pixels, &app] {
             if (probe)
-                qCritical("Timed out waiting for the requested source commits");
+                qCritical("%s", pixels ? "Timed out waiting for matching hidden viewport output"
+                                        : "Timed out waiting for the requested source commits");
             app.exit(probe ? 1 : 0);
         });
     }

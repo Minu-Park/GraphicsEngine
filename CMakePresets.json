@@ -94,7 +94,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GeWorkbench(FixtureTests|LaunchSmoke|SurfaceSmoke|Exercise)$"
+          "name": "^GeWorkbench(FixtureTests|LaunchSmoke|SurfaceSmoke|Exercise|ImagePixels|SurfacePixels)$"
         }
       }
     }

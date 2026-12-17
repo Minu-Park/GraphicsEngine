@@ -374,6 +374,10 @@ private:
         if (_closing || !_viewer || _detached || !view) return false;
         _detached = view;
         view->setParent(_viewer.data(), Qt::Window);
+        if (_viewer->window()->testAttribute(Qt::WA_DontShowOnScreen)) {
+            view->setAttribute(Qt::WA_ShowWithoutActivating);
+            view->setAttribute(Qt::WA_DontShowOnScreen);
+        }
         view->setWindowTitle(title);
         view->resize(700, 500);
         view->installEventFilter(this);
