@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WorkbenchFixtures.h"
+#include "engine/GraphicsSceneTypes.h"
 #include "engine/GraphicsViewerTypes.h"
 
 #include <QString>
