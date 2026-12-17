@@ -9,11 +9,13 @@
 - Marshal widget and VTK mutation to the GUI thread. Preserve one bounded presentation-ingress authority; do not add an unbounded queue. Treat `QImage` and direct setters as compatibility surfaces; new live producers use neutral payloads and admission.
 - Do not add or expand OpenMP regions without workload, thread-budget rule and before/after measurement. Ask before changing ownership, admission, visibility, backpressure, performance policy or compatibility guarantees. Preserve existing compatibility policy unless explicitly changed.
 
+- Do not add AI-tool attribution to commit messages, author/committer identity, PR titles/descriptions or ordinary comments. Automated reviews may use the separate display label in the [review loop](docs/workflow/review.md#4-review-loop). Explicit owner approval is required for module versions, tags and release metadata.
+
 ## Work loop
 
-1. Apply this guide once. Read the assigned issue/PR if present and use the [single routing index](docs/INDEX.md#source-of-truth) to select only applicable contracts. Inspect owning public declarations, implementation and focused tests.
-2. Follow [development](docs/workflow/development.md) and [test design](docs/workflow/test-design.md) for changes. Preserve unrelated work, update owning docs, collect [validation](docs/operations/validation.md) evidence and report limitations. Review against applicable contracts and affected code beyond the diff.
-3. In an enclosing repository, apply its shared workflow and integration acceptance once, then use GE routes for GE-owned contracts. Standalone GE needs no consumer documentation. Publish only with authorization; module and consumer acceptance remain separate.
+1. Apply this guide once. Read the assigned issue/PR if present; consult [MEMORY.md](MEMORY.md) only for applicable standing decisions, then use the [single routing index](docs/INDEX.md#source-of-truth) to select only applicable contracts. Inspect owning public declarations, implementation and focused tests.
+2. Follow [development](docs/workflow/development.md) and [test design](docs/workflow/test-design.md) for changes. Preserve unrelated work, update owning docs, collect [validation](docs/workflow/validation.md) evidence and report limitations. Follow [delegation](docs/workflow/delegation.md#delegation-contract) when applicable.
+3. In an enclosing repository, apply its shared workflow and integration acceptance once, then use GE routes for GE-owned contracts. Standalone GE needs no consumer documentation. Follow [publication](docs/workflow/publication.md), [review](docs/workflow/review.md#4-review-loop), [CI evidence](docs/workflow/validation.md#ci-and-merge-evidence), and [merge](docs/workflow/publication.md#merge) at the applicable stage. Publish and merge only with authorization; module and consumer acceptance remain separate.
 
 ## Documentation routing
 
