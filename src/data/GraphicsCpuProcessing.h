@@ -43,8 +43,6 @@ struct SampleStatistics
     double minimum = 0, maximum = 0, mean = 0, stddev = 0;
 };
 
-enum class RangeField { Range, Intensity, Confidence };
-
 // Measure one native scalar plane (Mono8, Mono16 little-endian, Mono32,
 // Mono32Signed or Mono32Float). Selected pixels contribute to total; only
 // finite values contribute to count and population statistics.
@@ -56,7 +54,7 @@ enum class RangeField { Range, Intensity, Confidence };
 // or invalid sample contributes to total but not count. An out-of-frame
 // ROI produces zero observations; invalid frames/field options are refused.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<SampleStatistics> measureRectangle(
-    const RangeFrame& frame, RangeField field, GraphicsLengthUnit outputUnit,
+    const RangeFrame& frame, RangeFrameChannel field, GraphicsLengthUnit outputUnit,
     const RectangleRoi& roi) noexcept;
 
 struct ImageRect { int x = 0, y = 0, width = 0, height = 0; };

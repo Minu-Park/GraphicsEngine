@@ -11,6 +11,7 @@
 #include "GraphicsFrame.h"
 #include "GraphicsImageScalar.h"
 #include "GraphicsPresentationConfig.h"
+#include "graphics/data/GraphicsData.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
 
@@ -50,35 +51,6 @@ enum class GraphicsSourceLayout
     return layout == GraphicsSourceLayout::Grid || layout == GraphicsSourceLayout::Tabs;
 }
 
-
-/**
- * @brief RangeFrame field shown by the 2D range view and used as its value source.
- *
- * @details Range is the height or depth value, Intensity the measured light or
- *          reflectance, and Confidence the producer's per-sample quality value.
- */
-enum class RangeFrameChannel
-{
-    Range,
-    Intensity,
-    Confidence
-};
-
-[[nodiscard]] inline bool rangeFrameHasChannel(
-    const RangeFrame& frame,
-    const RangeFrameChannel channel) noexcept
-{
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        return frame.isValid();
-    case RangeFrameChannel::Intensity:
-        return frame.isValid() && !frame.intensity.empty();
-    case RangeFrameChannel::Confidence:
-        return frame.isValid() && !frame.confidence.empty();
-    }
-    return false;
-}
 
 enum class ColorLayerModel
 {

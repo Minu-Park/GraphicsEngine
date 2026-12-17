@@ -198,24 +198,13 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     return QStringLiteral("Range");
 }
 
-[[nodiscard]] std::optional<GraphicsCpu::RangeField> nativeRangeField(RangeFrameChannel channel) noexcept
-{
-    switch (channel) {
-    case RangeFrameChannel::Range: return GraphicsCpu::RangeField::Range;
-    case RangeFrameChannel::Intensity: return GraphicsCpu::RangeField::Intensity;
-    case RangeFrameChannel::Confidence: return GraphicsCpu::RangeField::Confidence;
-    }
-    return std::nullopt;
-}
-
 [[nodiscard]] std::optional<double> rangeChannelValueAt(const RangeFrame& frame,
                                                         const RangeFrameChannel channel,
                                                         const int x,
                                                         const int y,
                                                         const GraphicsLengthUnit outputUnit)
 {
-    const auto field = nativeRangeField(channel);
-    return field ? GraphicsCpu::detail::rangeValueAt(frame, *field, x, y, outputUnit) : std::nullopt;
+    return GraphicsCpu::detail::rangeValueAt(frame, channel, x, y, outputUnit);
 }
 
 /** @brief Reads calibrated X/Y coordinates at one RangeFrame pixel. */
@@ -2056,11 +2045,10 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     {
         if (request.region.shape == AnalysisRegionShape::Rectangle)
         {
-            if (const auto nativeField = nativeRangeField(channel))
+            const auto measured = GraphicsCpu::measureRectangle(frame, channel, outputUnit, rectangleRoi(request.region));
+            if (measured)
             {
-                const auto measured = GraphicsCpu::measureRectangle(
-                    frame, *nativeField, outputUnit, rectangleRoi(request.region));
-                if (measured) return toAnalysisStatistics(measured.value(), QString::fromStdString(field.displayName), field);
+                return toAnalysisStatistics(measured.value(), QString::fromStdString(field.displayName), field);
             }
         }
 

@@ -93,11 +93,11 @@ GraphicsResult<SampleStatistics> measureRectangle(const GraphicsImage& image, co
     return finiteStatistics(accumulator);
 }
 
-GraphicsResult<SampleStatistics> measureRectangle(const RangeFrame& frame, RangeField field,
+GraphicsResult<SampleStatistics> measureRectangle(const RangeFrame& frame, RangeFrameChannel field,
     GraphicsLengthUnit outputUnit, const RectangleRoi& roi) noexcept
 {
-    if (!frame.isValid() || (field != RangeField::Range && field != RangeField::Intensity
-        && field != RangeField::Confidence))
+    if (!frame.isValid() || (field != RangeFrameChannel::Range && field != RangeFrameChannel::Intensity
+        && field != RangeFrameChannel::Confidence))
         return GraphicsFrameError::InvalidInput;
     detail::StatisticsAccumulator accumulator;
     detail::visitRectangleSamples(roi, frame.width, frame.height, [&](int x, int y, int, int) {

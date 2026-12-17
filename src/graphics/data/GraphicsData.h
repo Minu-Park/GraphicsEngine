@@ -565,6 +565,35 @@ struct RangeFrame
 };
 
 /**
+ * @brief RangeFrame field used by numeric and presentation consumers.
+ *
+ * @details Range is the height or depth value, Intensity the measured light or
+ *          reflectance, and Confidence the producer's per-sample quality value.
+ */
+enum class RangeFrameChannel
+{
+    Range,
+    Intensity,
+    Confidence
+};
+
+[[nodiscard]] inline bool rangeFrameHasChannel(
+    const RangeFrame& frame,
+    const RangeFrameChannel channel) noexcept
+{
+    switch (channel)
+    {
+    case RangeFrameChannel::Range:
+        return frame.isValid();
+    case RangeFrameChannel::Intensity:
+        return frame.isValid() && !frame.intensity.empty();
+    case RangeFrameChannel::Confidence:
+        return frame.isValid() && !frame.confidence.empty();
+    }
+    return false;
+}
+
+/**
  * @brief Shared point-cloud input structure for renderers and the host engine.
  *
  * @details

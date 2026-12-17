@@ -140,7 +140,6 @@ void measureNativeScalarRectangles()
 void measureCalibratedRangeFields()
 {
     constexpr auto millimeters = GraphicsLengthUnit::Millimeter;
-    using GraphicsCpu::RangeField;
     GraphicsFrameBuilder storage;
     RangeFrame range;
     range.width = 2;
@@ -158,23 +157,23 @@ void measureCalibratedRangeFields()
     range.confidenceValidMask = storage.adopt(std::vector<std::uint8_t>{0, 0, 1, 0}).value();
     assert(range.isValid());
 
-    const auto calibrated = GraphicsCpu::measureRectangle(range, RangeField::Range, millimeters, {}).value();
+    const auto calibrated = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Range, millimeters, {}).value();
     assert(calibrated.total == 4 && calibrated.count == 2);
     assert(std::abs(calibrated.minimum - 0.15) < 1e-7 && std::abs(calibrated.maximum - 0.75) < 1e-7);
     assert(std::abs(calibrated.mean - 0.45) < 1e-7 && std::abs(calibrated.stddev - 0.3) < 1e-7);
-    const auto intensity = GraphicsCpu::measureRectangle(range, RangeField::Intensity, millimeters, {}).value();
-    const auto confidence = GraphicsCpu::measureRectangle(range, RangeField::Confidence, millimeters, {}).value();
+    const auto intensity = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Intensity, millimeters, {}).value();
+    const auto confidence = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Confidence, millimeters, {}).value();
     assert(intensity.total == 4 && intensity.count == 2 && intensity.mean == 25 && intensity.stddev == 5);
     assert(confidence.total == 4 && confidence.count == 1 && confidence.mean == 3);
-    const auto excluded = GraphicsCpu::measureRectangle(range, RangeField::Range, millimeters, {20, 20, 1, 1, 0}).value();
+    const auto excluded = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Range, millimeters, {20, 20, 1, 1, 0}).value();
     assert(excluded.total == 0 && excluded.count == 0);
     range.intensity = {};
-    const auto absent = GraphicsCpu::measureRectangle(range, RangeField::Intensity, millimeters, {}).value();
+    const auto absent = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Intensity, millimeters, {}).value();
     assert(absent.total == 4 && absent.count == 0);
-    assert(GraphicsCpu::measureRectangle(range, static_cast<RangeField>(7), millimeters, {}).error()
+    assert(GraphicsCpu::measureRectangle(range, static_cast<RangeFrameChannel>(7), millimeters, {}).error()
         == GraphicsFrameError::InvalidInput);
     range.width = 3;
-    assert(GraphicsCpu::measureRectangle(range, RangeField::Range, millimeters, {}).error()
+    assert(GraphicsCpu::measureRectangle(range, RangeFrameChannel::Range, millimeters, {}).error()
         == GraphicsFrameError::InvalidInput);
 }
 
