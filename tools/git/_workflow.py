@@ -1,0 +1,570 @@
+"""Shared, fail-closed GitHub preflight for the GraphicsEngine Git commands."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parents[2]
+REPO = "Minu-Park/GraphicsEngine"
+MAIN = "main"
+WORKFLOW = ".github/workflows/ge-validation.yml"
+CHECK = "GE Validation"
+SHA = re.compile(r"[0-9a-f]{40}")
+TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+WRITE_ACCESS = {"admin", "maintain", "write"}
+REVIEW_FINDING = re.compile(
+    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?\[?P[0-3]"
+    r"(?:[·/](?:제안|suggestion))?\]?(?=\s|[:|]|$)", re.I,
+)
+REVIEW_VERDICT = re.compile(
+    r"^(?:(?:#{1,6}|[-+]|\d+[.)])\s+)?판정\s*:\s*(승인|변경 요청|수정 필요)\s*$"
+)
+ORIGIN = {
+    f"https://github.com/{REPO}",
+    f"git@github.com:{REPO}",
+    f"ssh://git@github.com/{REPO}",
+}
+ORIGIN = {entry.casefold() for entry in ORIGIN}
+
+AI_TOOLS = r"(?:dot|codex|chatgpt|copilot|claude|cursor|gemini|qwen|deepseek|opencode|aider)"
+AI_NAME = re.compile(rf"^{AI_TOOLS}(?: (?:ai|bot|cli|code|agent))?(?:\[bot\])?$", re.I)
+GENERATED_BY = re.compile(rf"\bgenerated\s+(?:with|by)\s+\[?{AI_TOOLS}\b", re.I)
+CO_AUTHOR = re.compile(r"^[ \t]*Co-authored-by:[ \t]*(.*?)\s*<([^>]+)>\s*$", re.I | re.M)
+DELEGATOR_ONLY = re.compile(r"^\s*Merge:\s*delegator-only\s*$", re.I | re.M)
+PREREQUISITES = re.compile(r"^\s*(?:Merges after|Depends on):([^\r\n]*)$", re.I | re.M)
+DEPENDENCY_LIST = re.compile(r"\s*#([1-9][0-9]*)(?:[ ,]+#[1-9][0-9]*)*\s*")
+PROJECT_VERSION = re.compile(r"(?im)^[ \t]*project\s*\(\s*GraphicsEngine\s+VERSION\s+([0-9]+(?:\.[0-9]+){1,3})\b")
+OWNER_PATHS = ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS")
+TRUSTED_POLICY_PATHS = (".github/workflows", ".github/scripts", "tools/git")
+WINDOWS_VALIDATION = re.compile(r"^(?:#{1,6}\s+)?Local Windows validation\s*\(([0-9a-f]{40})\)\s*$", re.I)
+WINDOWS_RESULT = re.compile(r"^Result:\s*(passed|failed)\s*$", re.I)
+
+
+class Refused(RuntimeError):
+    """An input, precondition or remote check could not be verified."""
+
+
+def command(*args: str, input_text: str | None = None) -> str:
+    try:
+        result = subprocess.run(args, cwd=ROOT, input=input_text, capture_output=True,
+                                text=True, timeout=120, check=False,
+                                env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0',
+                                     'GIT_NO_REPLACE_OBJECTS': '1'})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refused(f"{args[0]} could not complete: {exc}") from exc
+    if result.returncode:
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        raise Refused(f"{args[0]} {args[1]} failed: {detail}")
+    return result.stdout
+
+
+def git(*args: str) -> str:
+    return command("git", *args)
+
+
+def api(path: str, *, method: str = "GET", pages: bool = False,
+        fields: dict | None = None, query: tuple[str, ...] = ()):
+    args = ["gh", "api", "--hostname", "github.com", "-X", method]
+    if pages:
+        args += ["--paginate", "--slurp"]
+    args += [f"repos/{REPO}/{path}"]
+    for param in query:
+        args += ["-f", param]
+    if fields is not None:
+        args += ["--input", "-"]
+    try:
+        return json.loads(command(*args, input_text=None if fields is None else json.dumps(fields)))
+    except json.JSONDecodeError as exc:
+        raise Refused(f"GitHub did not return JSON for {path}") from exc
+
+
+def pages(path: str, *, query: tuple[str, ...] = ()) -> list[dict]:
+    result = api(path, pages=True, query=query)
+    if not isinstance(result, list) or not result or any(not isinstance(page, list) for page in result):
+        raise Refused(f"GitHub did not return complete paged data for {path}")
+    rows = [row for page in result for row in page]
+    if any(not isinstance(row, dict) for row in rows):
+        raise Refused(f"GitHub returned malformed entries for {path}")
+    return rows
+
+
+def object_value(value, context: str) -> dict:
+    if not isinstance(value, dict):
+        raise Refused(f"invalid GitHub response: {context}")
+    return value
+
+
+def list_value(value, context: str) -> list[dict]:
+    if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+        raise Refused(f"invalid GitHub response: {context}")
+    return value
+
+
+def positive_id(value, context: str) -> int:
+    if type(value) is not int or value <= 0:
+        raise Refused(f"invalid positive ID: {context}")
+    return value
+
+
+def sha(value, context: str) -> str:
+    if not isinstance(value, str) or not SHA.fullmatch(value):
+        raise Refused(f"cannot verify {context}: expected a full Git SHA")
+    return value
+
+
+def branch_name(value: str) -> str:
+    if not value or value.startswith("-") or value == "HEAD":
+        raise Refused("switch to a named work branch")
+    git("check-ref-format", f"refs/heads/{value}")
+    return value
+
+
+def verify_origin() -> None:
+    # Read and write must point to the same known repository. get-url expands URL rewrites.
+    for flags in ((), ("--push",)):
+        urls = git("remote", "get-url", *flags, "--all", "origin").splitlines()
+        if len(urls) != 1 or urls[0].casefold().removesuffix(".git") not in ORIGIN:
+            raise Refused(f"origin must have exactly one {'push' if flags else 'fetch'} URL: github.com/{REPO}")
+
+
+def remote_tip(branch: str, *, optional: bool = False) -> str | None:
+    ref = f"refs/heads/{branch_name(branch)}"
+    output = git("ls-remote", "--refs", "origin", ref).splitlines()
+    if not output and optional:
+        return None
+    fields = output[0].split("\t") if len(output) == 1 else []
+    if len(fields) != 2 or fields[1] != ref:
+        raise Refused(f"cannot verify origin/{branch}")
+    return sha(fields[0], f"origin/{branch}")
+
+
+def ancestor(older: str, newer: str, message: str) -> None:
+    try:
+        git("merge-base", "--is-ancestor", older, newer)
+    except Refused as exc:
+        # Dry-runs never fetch/write the checkout; explicit fetch may be needed first.
+        raise Refused(f"{message}; fetch or integrate the latest remote commits, then retry") from exc
+
+
+def current_branch() -> str:
+    branch = branch_name(git("symbolic-ref", "--quiet", "--short", "HEAD").strip())
+    if branch == MAIN:
+        raise Refused("direct pushes to main are not allowed")
+    return branch
+
+
+def ai_identity(name: str, email: str) -> bool:
+    address = email.strip().casefold()
+    local, _, domain = address.partition("@")
+    login_part = re.sub(r"^[0-9]+\+", "", local)
+    return bool(AI_NAME.fullmatch(name.strip()) or
+                (domain == "users.noreply.github.com" and AI_NAME.fullmatch(login_part)) or
+                address in {"noreply@anthropic.com", "cursoragent@cursor.com", "noreply@aider.chat"})
+
+
+def check_attribution(value: str, context: str) -> None:
+    if GENERATED_BY.search(value) or any(ai_identity(name, email) for name, email in CO_AUTHOR.findall(value)):
+        raise Refused(f"{context} carries AI-tool attribution; keep publication metadata clean")
+
+
+def check_commit_policy(base: str, head: str) -> None:
+    git("diff", "--no-ext-diff", "--check", f"{base}..{head}")
+    rows = git("log", "--no-show-signature", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x00",
+               f"{base}..{head}").split("\0")
+    for row in rows:
+        if not row.strip():
+            continue
+        fields = row.lstrip("\r\n").split("\x1f", 5)
+        if len(fields) != 6:
+            raise Refused("cannot verify commit attribution metadata")
+        oid, author, author_email, committer, committer_email, message = fields
+        sha(oid, "saved commit")
+        if ai_identity(author, author_email) or ai_identity(committer, committer_email):
+            raise Refused(f"commit {oid[:12]} carries AI-tool Git identity; use an authorized repository identity")
+        check_attribution(message, f"commit {oid[:12]}")
+
+
+def require_delegator_for_metadata(base: str, head: str, body: str) -> None:
+    if DELEGATOR_ONLY.search(body):
+        raise Refused("the PR is marked delegator-only")
+    paths = git("diff", "--name-only", "-z", f"{base}..{head}", "--", *OWNER_PATHS)
+    if paths:
+        raise Refused("ownership changes need the delegator to merge")
+    if git("diff", "--name-only", "-z", f"{base}..{head}", "--", *TRUSTED_POLICY_PATHS):
+        raise Refused("CI or merge-policy changes need the delegator to review and merge")
+    versions = [PROJECT_VERSION.findall(git("show", f"{oid}:CMakeLists.txt")) for oid in (base, head)]
+    if len(versions[0]) != 1 or versions[0] != versions[1]:
+        raise Refused("a release/version change or unverifiable version needs the delegator to merge")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    branch: str
+    base: str
+    head: str
+
+
+def prepare(expected: str | None = None) -> Candidate:
+    verify_origin()
+    branch = current_branch()
+    if git("status", "--porcelain", "--untracked-files=normal").strip():
+        raise Refused("worktree has uncommitted changes; commit or set them aside first")
+    head = sha(git("rev-parse", "HEAD").strip(), "local HEAD")
+    if expected is not None and head != sha(expected, "expected head"):
+        raise Refused("local HEAD does not match --expect-head")
+    base = sha(remote_tip(MAIN), "main")
+    if head == base:
+        raise Refused("there are no commits to publish")
+    ancestor(base, head, "the work branch does not include current main")
+    check_commit_policy(base, head)
+    return Candidate(branch, base, head)
+
+
+def push_candidate(candidate: Candidate, expected_remote: str | None, *, dry_run: bool) -> None:
+    verify_origin()
+    if (candidate.branch == MAIN or
+        (current_branch(), git("rev-parse", "HEAD").strip()) != (candidate.branch, candidate.head)):
+        raise Refused("the local branch or HEAD changed during preflight")
+    if git("status", "--porcelain", "--untracked-files=normal").strip():
+        raise Refused("the worktree changed during preflight")
+    if remote_tip(MAIN) != candidate.base:
+        raise Refused("main advanced during preflight; integrate it and retry")
+    if remote_tip(candidate.branch, optional=True) != expected_remote:
+        raise Refused("the remote work branch changed during preflight")
+    if expected_remote:
+        ancestor(expected_remote, candidate.head, "the push would overwrite remote work")
+    if dry_run or expected_remote == candidate.head:
+        return
+    git("push", "--no-follow-tags", "--recurse-submodules=no", "origin",
+        f"{candidate.head}:refs/heads/{candidate.branch}")
+    if remote_tip(candidate.branch) != candidate.head:
+        raise Refused("push completed but remote HEAD changed; inspect origin before retrying")
+
+
+def repo_name(value) -> str:
+    if not isinstance(value, dict):
+        return ""
+    name = value.get("full_name")
+    return name.casefold() if isinstance(name, str) else ""
+
+
+def login(value) -> str:
+    if not isinstance(value, dict):
+        return ""
+    name = value.get("login")
+    return name.casefold() if isinstance(name, str) else ""
+
+
+def verify_pr(pr, number: int, *, ready: bool = False) -> dict:
+    pr = object_value(pr, "pull request")
+    if pr.get("number") != number or pr.get("state") != "open":
+        raise Refused(f"PR #{number} is not open")
+    for side in ("head", "base"):
+        ref = object_value(pr.get(side), f"PR {side}")
+        if repo_name(ref.get("repo")) != REPO.casefold():
+            raise Refused("the PR must use branches in this GraphicsEngine repository (no fork)")
+        sha(ref.get("sha"), f"PR {side}")
+        if not isinstance(ref.get("ref"), str):
+            raise Refused(f"PR {side} has no valid branch")
+        branch_name(ref["ref"])
+    if pr["base"]["ref"] != MAIN or pr["head"]["ref"] == MAIN:
+        raise Refused("PR must target main from a work branch")
+    if ready and pr.get("draft") is not False:
+        raise Refused("PR is a draft or its review readiness could not be verified")
+    if ready and pr.get("mergeable") is not True:
+        raise Refused("GitHub has not confirmed the PR is mergeable; resolve conflicts or retry")
+    if pr.get("html_url") != f"https://github.com/{REPO}/pull/{number}":
+        raise Refused("cannot verify the PR link")
+    return pr
+
+
+def pull(number: int, *, ready: bool = False) -> dict:
+    positive_id(number, "PR")
+    return verify_pr(api(f"pulls/{number}"), number, ready=ready)
+
+
+def branch_pull(branch: str) -> dict | None:
+    rows = pages("pulls", query=("state=open", f"head={REPO.split('/')[0]}:{branch}", "per_page=100"))
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise Refused("more than one open PR for the work branch; publication is ambiguous")
+    pr = verify_pr(rows[0], positive_id(rows[0].get("number"), "branch PR"))
+    if pr["head"]["ref"] != branch:
+        raise Refused("GitHub returned an open PR for a different work branch")
+    return pr
+
+
+def pr_binding(pr: dict) -> tuple:
+    return (pr["number"], pr["base"]["ref"], pr["base"]["sha"], pr["head"]["ref"], pr["head"]["sha"])
+
+
+def review_order(item: dict, time_key: str) -> tuple[datetime, int]:
+    try:
+        submitted = datetime.fromisoformat((item.get(time_key) or "").replace("Z", "+00:00"))
+        if submitted.utcoffset() is None:
+            raise ValueError("timestamp lacks timezone")
+    except (AttributeError, ValueError) as exc:
+        raise Refused(f"cannot verify order for GitHub {time_key}") from exc
+    return submitted, positive_id(item.get("id"), "GitHub evidence record ID")
+
+
+def can_write(actor: str) -> bool:
+    permission = object_value(api(f"collaborators/{quote(actor, safe='')}/permission"), "actor permission")
+    if login(permission.get("user")) != actor:
+        raise Refused("cannot verify the GitHub actor's permission")
+    return permission.get("permission") in WRITE_ACCESS or permission.get("role_name") in WRITE_ACCESS
+
+
+def check_windows_evidence(comments: list[dict], head: str) -> None:
+    # Only re-evaluate explicit records on this exact SHA, authored by an actual
+    # repository writer. A positive record never substitutes for official CI.
+    records = []
+    allowed = {}
+    for item in comments:
+        author = login(item.get("user"))
+        if not author or item.get("author_association") not in TRUSTED_ASSOCIATIONS:
+            continue
+        body = item.get("body") or ""
+        if not isinstance(body, str):
+            raise Refused("invalid GitHub issue comment body")
+        lines = body.lstrip("\ufeff").strip().splitlines()
+        heading = WINDOWS_VALIDATION.fullmatch(lines[0].strip()) if lines else None
+        if not heading or heading.group(1).casefold() != head:
+            continue
+        if author not in allowed:
+            allowed[author] = can_write(author)
+        if not allowed[author]:
+            continue
+        statuses = [match.group(1).casefold() for line in lines[1:]
+                    if (match := WINDOWS_RESULT.fullmatch(line.strip()))]
+        outcome = statuses[0] if len(statuses) == 1 else "failed"
+        records.append((review_order(item, "created_at"), positive_id(item.get("id"), "comment ID"), outcome))
+    if records:
+        _, identifier, outcome = max(records)
+        if outcome == "failed":
+            raise Refused(f"trusted local Windows validation on this exact head failed (comment {identifier})")
+
+
+def check_dependencies(number: int, body: str) -> None:
+    declared = set()
+    for line in PREREQUISITES.findall(body):
+        if not DEPENDENCY_LIST.fullmatch(line):
+            raise Refused("use 'Merges after: #123, #456' for same-repository prerequisites")
+        declared.update(int(value) for value in re.findall(r"#([1-9][0-9]*)", line))
+    if number in declared:
+        raise Refused("the PR declares itself as a prerequisite")
+    for item in sorted(declared):
+        prerequisite = object_value(api(f"pulls/{item}"), "prerequisite PR")
+        target = object_value(prerequisite.get("base"), "prerequisite PR base")
+        if (prerequisite.get("number") != item or prerequisite.get("state") != "closed" or
+                not prerequisite.get("merged_at") or target.get("ref") != MAIN or
+                repo_name(target.get("repo")) != REPO.casefold()):
+            raise Refused(f"prerequisite PR #{item} is not merged into this repository's main")
+
+
+def review_has_blocker(body: str) -> bool:
+    if not isinstance(body, str):
+        raise Refused("invalid review body")
+    verdict_seen = False
+    for line in body.lstrip("\ufeff").splitlines():
+        line = line.strip().replace("*", "").replace("_", "")
+        if verdict_seen and re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
+            break
+        verdict = REVIEW_VERDICT.fullmatch(line)
+        if REVIEW_FINDING.match(line) or (verdict and verdict.group(1) != "승인"):
+            return True
+        verdict_seen |= bool(verdict)
+    return False
+
+
+def review_decision(reviews: list[dict], head: str, author: str) -> str:
+    """Accept current-head native review only; comments cannot grant approval."""
+    if not author:
+        raise Refused("cannot identify the PR author")
+    decisive = {}
+    for item in reviews:
+        reviewer = login(item.get("user"))
+        if (item.get("commit_id") != head or not reviewer or
+                item.get("author_association") not in TRUSTED_ASSOCIATIONS):
+            continue
+        state = item.get("state")
+        if state not in {"CHANGES_REQUESTED", "APPROVED", "DISMISSED", "COMMENTED"}:
+            continue
+        if state in {"COMMENTED", "APPROVED"}:
+            if review_has_blocker(item.get("body") or ""):
+                state = "CHANGES_REQUESTED"
+            elif state == "COMMENTED":
+                # A native review with findings can refuse merge, but even an explicit
+                # approval written in a comment cannot authorize merge.
+                continue
+        if state == "APPROVED" and reviewer == author:
+            continue
+        order = review_order(item, "submitted_at")
+        if reviewer not in decisive or order > decisive[reviewer][0]:
+            decisive[reviewer] = (order, state)
+    blocked = sorted(reviewer for reviewer, (_, state) in decisive.items() if state == "CHANGES_REQUESTED")
+    if blocked:
+        raise Refused(f"current-head changes requested by {', '.join(blocked)}")
+    approvals = []
+    for reviewer, (_, state) in sorted(decisive.items()):
+        if state != "APPROVED":
+            continue
+        if can_write(reviewer):
+            approvals.append(reviewer)
+    if not approvals:
+        raise Refused("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head")
+    return ", ".join(approvals)
+
+
+def run_is_exact(run: dict, pr: dict, workflow_id: int) -> bool:
+    return (run.get("workflow_id") == workflow_id and run.get("event") == "pull_request" and
+            run.get("path") == WORKFLOW and run.get("head_sha") == pr["head"]["sha"] and
+            run.get("head_branch") == pr["head"]["ref"] and
+            repo_name(run.get("repository")) == REPO.casefold() and
+            repo_name(run.get("head_repository")) == REPO.casefold())
+
+
+def run_pr_matches(run: dict, pr: dict) -> bool:
+    # GitHub may omit PR associations even for a same-repo pull_request run.
+    # The official workflow sets this exact run-name from the immutable event.
+    if run.get("display_title") != f"GE PR #{pr['number']} base {pr['base']['sha']}":
+        return False
+    linked_prs = list_value(run.get("pull_requests"), "run PR associations")
+    if not linked_prs:
+        return True
+    # When GitHub supplies PR associations, they must independently agree.
+    for linked in linked_prs:
+        head = linked.get("head")
+        base = linked.get("base")
+        if not isinstance(head, dict) or not isinstance(base, dict):
+            continue
+        if (linked.get("number") == pr["number"] and head.get("ref") == pr["head"]["ref"] and
+                head.get("sha") == pr["head"]["sha"] and base.get("ref") == MAIN and
+                base.get("sha") == pr["base"]["sha"]):
+            return True
+    return False
+
+
+def run_order(run: dict) -> tuple[int, int, int]:
+    return (positive_id(run.get("run_number"), "run number"),
+            positive_id(run.get("run_attempt"), "run attempt"),
+            positive_id(run.get("id"), "run ID"))
+
+
+def exact_ci(pr: dict) -> tuple[int, int]:
+    filename = WORKFLOW.rsplit("/", 1)[-1]
+    workflow = object_value(api(f"actions/workflows/{filename}"), "official CI workflow")
+    identity = positive_id(workflow.get("id"), "workflow ID")
+    if workflow.get("path") != WORKFLOW or workflow.get("state") != "active":
+        raise Refused("official GE CI workflow is missing or inactive")
+    result = object_value(api(f"actions/workflows/{identity}/runs",
+                               query=("event=pull_request", f"head_sha={pr['head']['sha']}", "per_page=100")),
+                          "CI runs")
+    eligible = [run for run in list_value(result.get("workflow_runs"), "workflow runs")
+                if run_is_exact(run, pr, identity)]
+    if not eligible:
+        raise Refused("no official pull_request CI run bound to this PR, head and current main")
+    latest = max(eligible, key=run_order)
+    _, attempt, run_id = run_order(latest)
+    if not run_pr_matches(latest, pr):
+        raise Refused("latest official CI run is not bound to this PR and current main")
+    if latest.get("status") != "completed" or latest.get("conclusion") != "success":
+        raise Refused(f"latest official CI run {run_id} attempt {attempt} is "
+                      f"{latest.get('status')}/{latest.get('conclusion')}; need completed/success")
+    job_list = object_value(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs",
+                                query=("per_page=100",)), "CI attempt jobs")
+    jobs = [job for job in list_value(job_list.get("jobs"), "CI jobs") if job.get("name") == CHECK]
+    if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
+            jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != pr["head"]["sha"] or
+            jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt):
+        raise Refused(f"latest official CI run does not have one successful {CHECK} job for the exact head")
+    return run_id, attempt
+
+
+@dataclass(frozen=True)
+class MergePlan:
+    number: int
+    branch: str
+    base: str
+    head: str
+    tree: str
+    reviewers: str
+    run: tuple[int, int]
+    title: str
+    message: str
+
+
+ISSUE_REF = re.compile(r"^(?:Closes|Fixes|Resolves|Refs)\s+#\d+(?:\s*,\s*#\d+)*\s*$", re.I)
+
+
+def verify_merge_tools_at_base(base: str) -> None:
+    # Only the trusted merge policy already present on current main is eligible.
+    # Never import or execute anything from the candidate tree during merge.
+    for path in ("tools/git/_workflow.py", "tools/git/merge_pr.py"):
+        try:
+            installed = (ROOT / path).read_text(encoding="utf-8")
+            trusted = git("show", f"{base}:{path}")
+        except (Refused, OSError, UnicodeError) as exc:
+            raise Refused("cannot verify merge tool against current main; use the trusted main checkout") from exc
+        if installed != trusted:
+            raise Refused("merge tool differs from current main; run it from an up-to-date trusted checkout")
+
+
+def eligibility(number: int, expected: str | None = None) -> MergePlan:
+    verify_origin()
+    pr = pull(number, ready=True)
+    head, base, branch = pr["head"]["sha"], pr["base"]["sha"], pr["head"]["ref"]
+    if expected is not None and sha(expected, "expected head") != head:
+        raise Refused("PR HEAD does not match --expect-head")
+    if remote_tip(MAIN) != base or remote_tip(branch) != head:
+        raise Refused("PR and origin disagree about the current base or head")
+    ancestor(base, head, "PR has not integrated current main")
+    verify_merge_tools_at_base(base)
+    check_commit_policy(base, head)
+    tree = sha(git("rev-parse", f"{head}^{{tree}}").strip(), "reviewed tree")
+    title = pr.get("title")
+    if not isinstance(title, str) or not title.strip() or "\n" in title or "\r" in title:
+        raise Refused("invalid PR title")
+    body = pr.get("body") or ""
+    if not isinstance(body, str):
+        raise Refused("invalid PR body")
+    check_attribution(f"{title}\n{body}", "PR title or description")
+    require_delegator_for_metadata(base, head, body)
+    check_dependencies(number, body)
+    reviewers = review_decision(pages(f"pulls/{number}/reviews", query=("per_page=100",)),
+                                head, login(pr.get("user")))
+    check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
+    run = exact_ci(pr)
+    links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
+    message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
+    return MergePlan(number, branch, base, head, tree, reviewers, run, f"{title} (#{number})", message)
+
+
+def squash(plan: MergePlan) -> str:
+    # Recheck actionable bindings, including review and latest run, before issuing
+    # the GitHub atomic expected-head request. GitHub owns branch protection.
+    if eligibility(plan.number, plan.head) != plan or remote_tip(MAIN) != plan.base:
+        raise Refused("merge evidence changed during preflight")
+    result = object_value(api(f"pulls/{plan.number}/merge", method="PUT", fields={
+        "sha": plan.head, "merge_method": "squash",
+        "commit_title": plan.title, "commit_message": plan.message,
+    }), "squash merge")
+    if result.get("merged") is not True:
+        raise Refused("GitHub did not confirm squash merge; check PR before retrying")
+    merged = sha(result.get("sha"), "GitHub squash commit")
+    row = object_value(api(f"git/commits/{merged}"), "merged commit tree")
+    tree = row.get("tree")
+    parents = row.get("parents")
+    if (row.get("sha") != merged or not isinstance(tree, dict) or tree.get("sha") != plan.tree or
+            not isinstance(parents, list) or len(parents) != 1 or
+            not isinstance(parents[0], dict) or parents[0].get("sha") != plan.base):
+        raise Refused(f"GitHub merged {merged}, but exact tree/base verification failed; do not tag, inspect main")
+    return merged
