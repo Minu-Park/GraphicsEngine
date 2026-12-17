@@ -1,4 +1,5 @@
 #include "data/GraphicsCpuProcessing.h"
+#include "data/detail/GraphicsNativeScalarSampling.h"
 #include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 
@@ -73,22 +74,8 @@ GraphicsResult<SampleStatistics> measureRectangle(const GraphicsImage& image, co
     if (!graphicsImageHasScalar(image.pixelFormat) || !image.isValid())
         return GraphicsFrameError::InvalidInput;
     detail::StatisticsAccumulator accumulator;
-    const bool wide = graphicsImageHasWideScalar(image.pixelFormat);
-    const bool mono8 = image.pixelFormat == GraphicsImagePixelFormat::Mono8;
     detail::visitRectangleSamples(roi, image.width, image.height, [&](int x, int y, int, int) {
-        if (wide) {
-            accumulator.add(graphicsImageScalarAt(image, x, y));
-        } else {
-            const auto* row = image.data() + static_cast<std::size_t>(y) * image.stride;
-            if (mono8) {
-                accumulator.add(static_cast<double>(row[x]));
-            } else {
-                // The original native Mono16 Measure reads little-endian bytes,
-                // regardless of host alignment or the declared sensor code depth.
-                const auto* pixel = row + static_cast<std::size_t>(x) * 2U;
-                accumulator.add(static_cast<double>(pixel[0] | (static_cast<unsigned>(pixel[1]) << 8U)));
-            }
-        }
+        accumulator.add(detail::nativeScalarValueAt(image, x, y));
     });
     return finiteStatistics(accumulator);
 }
