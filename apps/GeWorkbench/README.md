@@ -15,11 +15,15 @@ offline configure to the existing libtiff 4.7.1 source directory:
     cmake --preset ge-workbench -DQt6_DIR=<Qt6-config-dir> -DVTK_DIR=<VTK-config-dir> -DFETCHCONTENT_SOURCE_DIR_LIBTIFF=<local-libtiff-source>
     cmake --build --preset ge-workbench --parallel 4
     ctest --preset ge-workbench
+    ctest --preset ge-workbench-native
 
 On Windows, use the x64 Visual Studio developer prompt and put the Qt and VTK
 runtime directories on `PATH`. From the repository root, launch:
 
     ./build/workbench/apps/GeWorkbench/GeWorkbench
+
+The fixture preset is display-free; the native preset adds the launch, Surface3D
+and data/lifetime checks and requires a working native Qt display.
 
 Append `--range` to start on calibrated range data in the surface view. Use
 `--smoke` (or `--smoke --range`) for a bounded native startup/data-acceptance

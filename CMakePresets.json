@@ -56,7 +56,8 @@
         "GraphicsEngineCpuProcessingTests",
         "GraphicsEngineNativeHistogramTests",
         "GraphicsEngineNativeSharedRegionTests",
-        "GraphicsEngineBackendTests"
+        "GraphicsEngineBackendTests",
+        "GraphicsEngineFrameWire"
       ]
     }
   ],
@@ -82,6 +83,18 @@
       "filter": {
         "include": {
           "name": "^GraphicsEngine(WorkbenchPortable|CpuProcessing|NativeHistogram|NativeSharedRegion|Backend)Tests$"
+        }
+      }
+    },
+    {
+      "name": "ge-workbench-native",
+      "configurePreset": "ge-workbench",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "name": "^GeWorkbench(FixtureTests|LaunchSmoke|SurfaceSmoke|Exercise)$"
         }
       }
     }
