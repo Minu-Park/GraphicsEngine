@@ -22,6 +22,7 @@ target_sources(GraphicsEngineCpu PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cpu/Graphi
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuRangeProfile.cpp src/data/GraphicsCpuRangeProfile.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuImageProfile.cpp src/data/GraphicsCpuImageProfile.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuProjection.cpp src/data/GraphicsCpuProjection.h)
+target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuHistogram.cpp src/data/GraphicsCpuHistogram.h)
 if(NOT GRAPHICSENGINE_BUILD_SHARED)
     target_compile_definitions(GraphicsEngineCpu PUBLIC GRAPHICSENGINECPU_STATIC_DEFINE)
     # Static CPU can be linked by the native or Qt shared composition.
@@ -49,6 +50,8 @@ endif()
 install(FILES src/data/GraphicsCpuProcessing.h src/data/GraphicsCpuRangeProfile.h
     src/data/GraphicsCpuImageProfile.h src/data/GraphicsCpuProjection.h
     "${CMAKE_CURRENT_BINARY_DIR}/cpu/GraphicsEngineCpuExport.h"
+    DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
+install(FILES src/data/GraphicsCpuHistogram.h
     DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
 install(FILES src/engine/analysis/HistogramBinMode.h src/engine/analysis/HistogramBinPlan.h
     DESTINATION include/GraphicsEngine/engine/analysis ${_ge_cpu_install})
@@ -173,6 +176,11 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     set_target_properties(GraphicsEngineCpuProjectionTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_link_libraries(GraphicsEngineCpuProjectionTests PRIVATE GraphicsEngine::Cpu)
     add_test(NAME GraphicsEngineCpuProjectionTests COMMAND GraphicsEngineCpuProjectionTests)
+
+    add_executable(GraphicsEngineCpuHistogramTests tests/GraphicsCpuHistogramTests.cpp)
+    set_target_properties(GraphicsEngineCpuHistogramTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineCpuHistogramTests PRIVATE GraphicsEngine::Cpu)
+    add_test(NAME GraphicsEngineCpuHistogramTests COMMAND GraphicsEngineCpuHistogramTests)
 
     add_executable(GraphicsEngineNativeHistogramTests tests/GraphicsNativeHistogramTests.cpp)
     set_target_properties(GraphicsEngineNativeHistogramTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)

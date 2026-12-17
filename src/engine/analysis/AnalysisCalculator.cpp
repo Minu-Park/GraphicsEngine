@@ -1,4 +1,5 @@
 #include "AnalysisCalculator.h"
+#include "data/GraphicsCpuHistogram.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "data/GraphicsCpuImageProfile.h"
 #include "data/GraphicsCpuProjection.h"
@@ -1196,6 +1197,38 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     return data;
 }
 
+void appendCpuHistogram(AnalysisDataset& data, const GraphicsCpu::HistogramAnalysis& result,
+                        const QString& name, const QColor& color, const MeasurementFieldDescriptor& field,
+                        bool integralSourceValues)
+{
+    if (result.statistics.total == 0) return;
+    data.statistics.push_back(toAnalysisStatistics(result.statistics, name, field));
+    if (!result.plan.valid) return;
+    AnalysisSeries series;
+    series.name = name;
+    series.color = color;
+    series.field = field;
+    initializeHistogramSeries(result.plan, series);
+    series.hasIntegralSourceValues = integralSourceValues;
+    for (int bin = 0; bin < result.plan.bins; ++bin)
+    {
+        series.binCounts[bin] = result.binCounts[static_cast<std::size_t>(bin)];
+        series.y[bin] = static_cast<double>(series.binCounts[bin]);
+    }
+    if (data.hasXRange)
+    {
+        data.minX = std::min(data.minX, series.binEdges.front());
+        data.maxX = std::max(data.maxX, series.binEdges.back());
+    }
+    else
+    {
+        data.minX = series.binEdges.front();
+        data.maxX = series.binEdges.back();
+        data.hasXRange = true;
+    }
+    data.series.push_back(std::move(series));
+}
+
 [[nodiscard]] AnalysisDataset buildHistogram(const ImageAnalysisSource& source,
                                           const AnalysisRequest& request)
 {
@@ -1226,6 +1259,31 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
         // Float components may lie outside the declared [0, 1] domain (D6).
         const bool floatChannel = !integerChannel && source.hasFloatComponents();
         const bool statisticsPrecomputed = wideIntegerChannel || floatChannel;
+        HistogramBinPlanInput planInput;
+        planInput.rules = HistogramBinRules::ImageChannel;
+        planInput.domain = floatChannel
+            ? HistogramDomainRule::DeclaredUnlessObservedOutside
+            : (wideIntegerChannel ? HistogramDomainRule::ObservedCodes
+                                  : HistogramDomainRule::Declared);
+        planInput.declaredMinimum = minimum;
+        planInput.declaredMaximum = rangeMaximum;
+        planInput.integralCodes = integerChannel;
+        planInput.denseExactBinCount = denseExactBinCount;
+        planInput.mode = request.histogramBinMode;
+        planInput.requestedBins = request.bins;
+        planInput.requestedWidth = request.histogramBinWidth;
+
+        if (request.region.shape == AnalysisRegionShape::Rectangle && channel.kind == SampleChannel::Kind::Raw)
+        {
+            if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
+                image && graphicsImageHasScalar(image->pixelFormat))
+            {
+                const auto result = GraphicsCpu::histogramRectangle(*image, rectangleRoi(request.region), planInput);
+                if (result) appendCpuHistogram(data, result.value(), channel.name, channel.color, channel.field, integerChannel);
+                continue;
+            }
+        }
+
         StatisticsAccumulator accumulator;
         if (statisticsPrecomputed)
         {
@@ -1247,21 +1305,8 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
             }
         }
 
-        HistogramBinPlanInput planInput;
-        planInput.rules = HistogramBinRules::ImageChannel;
-        planInput.domain = floatChannel
-            ? HistogramDomainRule::DeclaredUnlessObservedOutside
-            : (wideIntegerChannel ? HistogramDomainRule::ObservedCodes
-                                  : HistogramDomainRule::Declared);
-        planInput.declaredMinimum = minimum;
-        planInput.declaredMaximum = rangeMaximum;
         planInput.observedMinimum = accumulator.minimum;
         planInput.observedMaximum = accumulator.maximum;
-        planInput.integralCodes = integerChannel;
-        planInput.denseExactBinCount = denseExactBinCount;
-        planInput.mode = request.histogramBinMode;
-        planInput.requestedBins = request.bins;
-        planInput.requestedWidth = request.histogramBinWidth;
         const HistogramBinPlan plan = planHistogramBins(planInput);
         if (!plan.valid)
         {
@@ -1353,6 +1398,27 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     data.yLabel = QString::fromStdString(data.yField.displayName);
     data.region = request.region;
 
+    const bool customWidth = request.histogramBinMode == HistogramBinMode::Width
+        && std::isfinite(request.histogramBinWidth)
+        && request.histogramBinWidth > 0.0;
+    double width = request.histogramBinWidth;
+    if (customWidth && request.histogramBinUnit.has_value()
+        && *request.histogramBinUnit != outputUnit)
+    {
+        width = convertGraphicsLength(width, *request.histogramBinUnit, outputUnit);
+    }
+
+    if (request.region.shape == AnalysisRegionShape::Rectangle
+        && (channel == RangeFrameChannel::Range || channel == RangeFrameChannel::Intensity
+            || channel == RangeFrameChannel::Confidence))
+    {
+        const auto result = GraphicsCpu::histogramRectangle(frame, channel, outputUnit, rectangleRoi(request.region),
+            request.histogramBinMode, request.bins, width);
+        if (result) appendCpuHistogram(data, result.value(), QString::fromStdString(sourceField.displayName),
+            QColor(40, 40, 40), sourceField, false);
+        return data;
+    }
+
     StatisticsAccumulator accumulator;
     visitAnalysisSamples(request.region, frame.width, frame.height,
                          [&frame, channel, outputUnit, &accumulator](
@@ -1374,16 +1440,6 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
                 QString::fromStdString(sourceField.displayName), sourceField));
         }
         return data;
-    }
-
-    const bool customWidth = request.histogramBinMode == HistogramBinMode::Width
-        && std::isfinite(request.histogramBinWidth)
-        && request.histogramBinWidth > 0.0;
-    double width = request.histogramBinWidth;
-    if (customWidth && request.histogramBinUnit.has_value()
-        && *request.histogramBinUnit != outputUnit)
-    {
-        width = convertGraphicsLength(width, *request.histogramBinUnit, outputUnit);
     }
 
     HistogramBinPlanInput planInput;

@@ -93,63 +93,6 @@ GraphicsResult<SampleStatistics> measureRectangle(const RangeFrame& frame, Range
     return finiteStatistics(accumulator);
 }
 
-GraphicsResult<ImageAnalysis> analyze(const GraphicsImage& image, HistogramBinMode mode,
-                                      int bins, double binWidth)
-{
-    const int bytes = pixelBytes(image.pixelFormat);
-    if (!bytes || !image.isValid()) return GraphicsFrameError::InvalidInput;
-
-    const bool dense = bytes < 4;
-    const bool floating = image.pixelFormat == GraphicsImagePixelFormat::Mono32Float;
-    HistogramBinPlanInput request;
-    request.mode = mode;
-    request.requestedBins = bins;
-    request.requestedWidth = binWidth;
-    request.integralCodes = !floating;
-    request.domain = dense ? HistogramDomainRule::Declared
-        : floating ? HistogramDomainRule::DeclaredUnlessObservedOutside : HistogramDomainRule::ObservedCodes;
-    request.denseExactBinCount = dense ? 1 << (8 * bytes) : 0;
-    request.declaredMaximum = dense ? request.denseExactBinCount - 1.0 : 1.0;
-
-    detail::StatisticsAccumulator accumulator;
-    const auto visit = [&image](auto&& visitValue) {
-        for (int y = 0; y < image.height; ++y) {
-            for (int x = 0; x < image.width; ++x)
-                visitValue(graphicsImageScalarAt(image, x, y));
-        }
-    };
-    if (!dense) {
-        visit([&](double value) { accumulator.add(value); });
-        request.observedMinimum = accumulator.minimum;
-        request.observedMaximum = accumulator.maximum;
-    }
-
-    ImageAnalysis result;
-    if (!dense && accumulator.count == 0) {
-        result.total = accumulator.total;
-        return result;
-    }
-    result.histogram = planHistogramBins(request);
-    if (!result.histogram.valid) return GraphicsFrameError::InvalidInput;
-    try {
-        result.binCounts.resize(static_cast<std::size_t>(result.histogram.bins));
-    } catch (const std::bad_alloc&) {
-        return GraphicsFrameError::Allocation;
-    }
-    visit([&](double value) {
-        if (dense) accumulator.add(value);
-        const int bin = result.histogram.binIndex(value);
-        if (bin >= 0) ++result.binCounts[static_cast<std::size_t>(bin)];
-    });
-    result.total = accumulator.total;
-    result.count = accumulator.count;
-    result.minimum = accumulator.minimum;
-    result.maximum = accumulator.maximum;
-    result.mean = static_cast<double>(accumulator.mean);
-    result.stddev = accumulator.standardDeviation();
-    return result;
-}
-
 GraphicsResult<GraphicsImage> compose(GraphicsFrameContext& context, int width, int height,
                                       const GraphicsImage& first, ImagePlacement firstPlacement,
                                       const GraphicsImage& second, ImagePlacement secondPlacement)
