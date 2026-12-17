@@ -14,6 +14,7 @@ option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Rel
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
 option(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE "Build the Qt/VTK-free Workbench reference consumer." OFF)
+option(GRAPHICSENGINE_BUILD_MESH_PROJECTION "Build the optional VTK compute-only MeshProjection SDK in HEADLESS." OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +29,10 @@ endif()
 
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
 set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
+if(GRAPHICSENGINE_BUILD_MESH_PROJECTION AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+    message(FATAL_ERROR
+        "GRAPHICSENGINE_BUILD_MESH_PROJECTION is a HEADLESS-only SDK option; the DEFAULT Viewer already includes mesh projection")
+endif()
 if(GRAPHICSENGINE_BUILD_WORKBENCH AND
    (NOT PROJECT_IS_TOP_LEVEL OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" OR NOT GRAPHICSENGINE_BUILD_RENDERER
     OR GRAPHICSENGINE_BUILD_PERF_TESTS))
@@ -90,7 +95,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
 
 find_package(Threads REQUIRED)
 
-function(graphicsengine_assert_target_dependencies target_name allow_qt_core)
+function(graphicsengine_assert_target_dependencies target_name allow_qt_core allow_vtk_compute)
     set(_visited "")
     set(_queue "${target_name}")
     while(_queue)
@@ -116,7 +121,14 @@ function(graphicsengine_assert_target_dependencies target_name allow_qt_core)
             if(allow_qt_core AND _dep_clean MATCHES "^Qt[0-9]*::Core$")
                 continue()
             endif()
-            if(_dep_clean MATCHES "(^|::)(Qt[0-9]*|VTK)" OR _dep_clean MATCHES "(Qt[0-9]+|vtk[A-Za-z0-9_]+)")
+            if(allow_vtk_compute)
+                if(_dep_clean MATCHES "(^|::)(Qt[0-9]*|X11|OpenGL|GLX|EGL|GLUT|GLES)" OR
+                   _dep_clean MATCHES "(QT[0-9]+|Qt[0-9]+|vtk(Rendering|GUISupport|Interaction|Views|glew|glad))" OR
+                   _dep_clean MATCHES "^VTK::(Rendering|GUISupport|Interaction|Views|glew|glad)")
+                    message(FATAL_ERROR
+                        "[GraphicsEngine] Boundary violation: ${target_name} depends on a GUI or graphics API via ${_dep} (from ${_current}).")
+                endif()
+            elseif(_dep_clean MATCHES "(^|::)(Qt[0-9]*|VTK)" OR _dep_clean MATCHES "(Qt[0-9]+|vtk[A-Za-z0-9_]+)")
                 message(FATAL_ERROR
                     "[GraphicsEngine] Boundary violation: ${target_name} depends on Qt or VTK via ${_dep} (from ${_current}).")
             endif()
@@ -128,11 +140,11 @@ function(graphicsengine_assert_target_dependencies target_name allow_qt_core)
 endfunction()
 
 function(graphicsengine_assert_no_qt_or_vtk target_name)
-    graphicsengine_assert_target_dependencies("${target_name}" FALSE)
+    graphicsengine_assert_target_dependencies("${target_name}" FALSE FALSE)
 endfunction()
 
 function(graphicsengine_assert_qt_core_only target_name)
-    graphicsengine_assert_target_dependencies("${target_name}" TRUE)
+    graphicsengine_assert_target_dependencies("${target_name}" TRUE FALSE)
 endfunction()
 
 add_library(GraphicsEngineContracts INTERFACE)
@@ -246,6 +258,13 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
     if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
         include(cmake/GraphicsEngineBackend.cmake)
         include(cmake/GraphicsEngineRangeGeometry.cmake)
+        if(GRAPHICSENGINE_BUILD_MESH_PROJECTION)
+            if(CMAKE_DISABLE_FIND_PACKAGE_VTK)
+                message(FATAL_ERROR "MeshProjectionSDK requires VTK CommonCore and CommonDataModel; enable VTK discovery or disable GRAPHICSENGINE_BUILD_MESH_PROJECTION")
+            endif()
+            find_package(VTK CONFIG REQUIRED COMPONENTS CommonCore CommonDataModel)
+            include(cmake/GraphicsEngineMeshProjection.cmake)
+        endif()
     endif()
     if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE)
         enable_testing()
@@ -660,6 +679,7 @@ find_package(VTK REQUIRED COMPONENTS
     RenderingContextOpenGL2
     GUISupportQt
 )
+include(cmake/GraphicsEngineMeshProjection.cmake)
 
 if(GRAPHICSENGINE_BUILD_SHARED)
     set(GRAPHICSENGINE_LIBRARY_TYPE SHARED)
@@ -906,6 +926,7 @@ target_link_libraries(GraphicsViewer
     PRIVATE
         GraphicsEngine::Cpu # AnalysisCalculator.cpp consumes the native histogram API.
         GraphicsEngine::RangeGeometry
+        GraphicsEngine::MeshProjection
         Threads::Threads
         Qt6::Concurrent
         ${GRAPHICSENGINE_NO_AS_NEEDED}

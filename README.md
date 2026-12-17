@@ -69,6 +69,48 @@ in the same prefix.
 Neither standalone profile provides the Qt process/session adapter or the Viewer.
 Use different build directories and install prefixes for each composition.
 
+### Optional mesh projection without Qt
+
+- `DEFAULT` supplies the Qt process/session adapters and, when enabled, the
+  Qt/VTK Viewer. The Viewer already delegates indexed mesh-to-range projection
+  to the VTK static cell locator; no additional flag is needed.
+- `WIRE` supplies only Contracts and FrameWire. It does not support the mesh
+  option.
+- `HEADLESS` is Qt- and VTK-free by default. Set
+  `GRAPHICSENGINE_BUILD_MESH_PROJECTION=ON` to add an optional static compute
+  SDK. It uses `VTK::CommonCore` and `VTK::CommonDataModel`, not Qt, the
+  Viewer, or VTK rendering/OpenGL modules.
+
+Use an installed VTK C++ SDK and point `VTK_DIR` at the directory containing
+its `vtk-config.cmake` or `VTKConfig.cmake`:
+
+    cmake -G Ninja -S . -B build/mesh-headless -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DGRAPHICSENGINE_BUILD_MESH_PROJECTION=ON -DVTK_DIR=/path/to/vtk/cmake
+    cmake --build build/mesh-headless --target GraphicsEngineMeshProjection GraphicsEngineFrameWire
+    cmake --install build/mesh-headless --config Release --component WireSDK --prefix /path/to/mesh-sdk
+    cmake --install build/mesh-headless --config Release --component RangeGeometrySDK --prefix /path/to/mesh-sdk
+    cmake --install build/mesh-headless --config Release --component MeshProjectionSDK --prefix /path/to/mesh-sdk
+
+In a separate project, set `CMAKE_PREFIX_PATH` to the GE install prefix and
+provide the same VTK version and compatible build as the producer. The GE
+package finds the matching sibling RangeGeometry/Contracts packages and
+requests the producer's exact VTK version.
+
+```cmake
+find_package(GraphicsEngineMeshProjection CONFIG REQUIRED)
+target_link_libraries(consumer PRIVATE GraphicsEngine::MeshProjection)
+```
+
+Use `<data/GraphicsMeshProjection.h>` and
+`GraphicsMeshProjection::project(builder, mesh, options)`. It keeps VTK's
+hit selection and tolerance, the calibrated mesh units, and the existing
+depth/validity output. Missed cells have NaN depth and a zero validity byte.
+It is not vertex splatting or an approximation of the Viewer path.
+
+To test a relocated install with the same VTK SDK, use a fresh absolute work
+path that does not yet exist:
+
+    cmake -Dproducer=build/mesh-headless -Dwork=/path/to/unused-proof -DVTK_DIR=/path/to/vtk/cmake -P tests/InstalledMeshProjectionConsumer/run.cmake
+
 The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsViewer::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used. It also routes VTK diagnostics, including OpenGL context failures, to Qt warnings instead of VTK's interactive output window.
 
 ```cpp
