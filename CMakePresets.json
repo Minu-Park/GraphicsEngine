@@ -1,0 +1,108 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "ge-workbench",
+      "displayName": "Standalone GE Workbench (offline dependencies)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/workbench",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "GRAPHICSENGINE_PROFILE": "DEFAULT",
+        "GRAPHICSENGINE_BUILD_RENDERER": "ON",
+        "GRAPHICSENGINE_BUILD_WORKBENCH": "ON",
+        "GRAPHICSENGINE_BUILD_SHARED": "OFF",
+        "GRAPHICSENGINE_BUILD_TESTS": "OFF",
+        "GRAPHICSENGINE_BUILD_PERF_TESTS": "OFF",
+        "FETCHCONTENT_FULLY_DISCONNECTED": "ON",
+        "FETCHCONTENT_UPDATES_DISCONNECTED": "ON"
+      }
+    },
+    {
+      "name": "ge-portable",
+      "displayName": "Standalone native GE and its portable renderer",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/portable",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "GRAPHICSENGINE_PROFILE": "HEADLESS",
+        "GRAPHICSENGINE_BUILD_RENDERER": "OFF",
+        "GRAPHICSENGINE_BUILD_SHARED": "OFF",
+        "GRAPHICSENGINE_BUILD_TESTS": "ON",
+        "GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE": "ON",
+        "CMAKE_DISABLE_FIND_PACKAGE_Qt5": "ON",
+        "CMAKE_DISABLE_FIND_PACKAGE_Qt6": "ON",
+        "CMAKE_DISABLE_FIND_PACKAGE_VTK": "ON",
+        "CMAKE_FIND_USE_PACKAGE_REGISTRY": "OFF",
+        "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "ge-workbench",
+      "configurePreset": "ge-workbench",
+      "targets": [
+        "GeWorkbench",
+        "GeWorkbenchFixtureTests"
+      ]
+    },
+    {
+      "name": "ge-portable",
+      "configurePreset": "ge-portable",
+      "targets": [
+        "GraphicsEngineWorkbenchPortable",
+        "GraphicsEngineWorkbenchPortableTests",
+        "GraphicsEngineCpuProcessingTests",
+        "GraphicsEngineCpuRangeProfileTests",
+        "GraphicsEngineCpuImageProfileTests",
+        "GraphicsEngineCpuHistogramTests",
+        "GraphicsEngineCpuProjectionTests",
+        "GraphicsEngineNativeHistogramTests",
+        "GraphicsEngineNativeSharedRegionTests",
+        "GraphicsEngineBackendTests",
+        "GraphicsEngineRangeGeometryTests",
+        "GraphicsEngineRangeGeometryCancellationTests",
+        "GraphicsEngineFrameWire"
+      ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "ge-workbench",
+      "configurePreset": "ge-workbench",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "name": "^GeWorkbenchFixtureTests$"
+        }
+      }
+    },
+    {
+      "name": "ge-portable",
+      "configurePreset": "ge-portable",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "name": "^GraphicsEngine(WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend|RangeGeometry|RangeGeometryCancellation)Tests$"
+        }
+      }
+    },
+    {
+      "name": "ge-workbench-native",
+      "configurePreset": "ge-workbench",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "name": "^GeWorkbench(FixtureTests|LaunchSmoke|SurfaceSmoke|Exercise|ImagePixels|SurfacePixels)$"
+        }
+      }
+    }
+  ]
+}

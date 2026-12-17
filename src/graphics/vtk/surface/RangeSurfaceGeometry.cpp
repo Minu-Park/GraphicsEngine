@@ -1,4 +1,5 @@
 #include "RangeSurfaceGeometry.h"
+#include "data/detail/GraphicsOrganizedQuad.h"
 #include "graphics/data/GraphicsFiniteRange.h"
 #include "graphics/vtk/VtkCellStorage.h"
 
@@ -72,13 +73,12 @@ std::optional<RangeSurfaceGeometry> RangeSurfaceGeometry::build(
         }
         if (stopped()) return std::nullopt;
         const auto& ids = topology->pointIds;
-        const auto visitRow = [&](int y, auto emit) {
+        const auto visitRow = [&](int y, auto appendTriangle) {
             for (int x = 0; x + 1 < width; ++x) {
                 if ((x & 4095) == 0 && stopped()) break;
                 const auto index = static_cast<std::size_t>(y) * width + x;
                 const auto a = ids[index], b = ids[index + 1], c = ids[index + width], d = ids[index + width + 1];
-                if (a >= 0 && b >= 0 && d >= 0) emit(a, b, d);
-                if (a >= 0 && d >= 0 && c >= 0) emit(a, d, c);
+                GraphicsGeometryDetail::visitOrganizedQuadTriangles(a, b, c, d, appendTriangle);
             }
         };
         const int rows = std::max(0, height - 1);

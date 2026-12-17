@@ -2,7 +2,7 @@
 
 /**
  * @file GraphicsSharedAllocation.h
- * @brief Mapping-backed GraphicsAllocation living in a LocalIpc SharedRegion.
+ * @brief Mapping-backed GraphicsAllocation living in a shared region.
  *
  * Each allocation places a lock-free release/acquire generation word at the start
  * of its SharedRegion before the aligned sample payload. Publication seals the
@@ -16,10 +16,7 @@
 #include "engine/GraphicsAllocation.h"
 #include "engine/GraphicsFrameContext.h"
 #include "engine/GraphicsSpan.h"
-#include "ipc/RegionDescriptor.h"
-#include "ipc/SharedRegion.h"
-
-#include <QString>
+#include "backend/GraphicsRegionBinding.h"
 
 #include <atomic>
 #include <cstddef>
@@ -88,6 +85,8 @@ struct BrokerPinResult final
 /** Backend-private seam for broker and internal tests; not part of the installed Engine SDK. */
 struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
 {
+    // Keep the legacy Qt internal ABI; standalone production does not expose these controls.
+#if !defined(GRAPHICSENGINE_NATIVE_BACKING) || defined(GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
     /** Drives the same sample/reconciliation path without a native sampler thread. */
     [[nodiscard]] static std::unique_ptr<GraphicsEngine> createSampledTestEngine(std::size_t floorBytes = 4096U);
     static void sampleForTesting(
@@ -95,6 +94,7 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         void (*duringRead)(void*) noexcept = nullptr, void* context = nullptr);
     /** Returns no value until the native sampler has reconciled a fresh reading; then the effective budget. */
     [[nodiscard]] static std::optional<std::size_t> nativeBudgetForTesting(const GraphicsEngine& engine);
+#endif
     static void observeBudget(
         const std::shared_ptr<ManagedArena>& arena, std::weak_ptr<BrokerArenaObserver> observer);
 
@@ -338,9 +338,9 @@ public:
     [[nodiscard]] std::uint32_t loadPublishedGeneration() const noexcept;
 
     [[nodiscard]] const Ipc::RegionDescriptor& readOnlyDescriptor() const noexcept;
-    [[nodiscard]] Ipc::RegionDescriptor exportReadOnlyDescriptor(QString* error = nullptr) const;
+    [[nodiscard]] Ipc::RegionDescriptor exportReadOnlyDescriptor(graphics_backend_detail::RegionError* error = nullptr) const;
     /** Duplicates the writable descriptor; only the broker hands it to a lease's own peer and epoch. */
-    [[nodiscard]] Ipc::RegionDescriptor exportWritableDescriptor(QString* error = nullptr) const;
+    [[nodiscard]] Ipc::RegionDescriptor exportWritableDescriptor(graphics_backend_detail::RegionError* error = nullptr) const;
     /** Borrow the region while this backing is retained. */
     [[nodiscard]] Ipc::SharedRegion* sharedRegion() const noexcept { return m_region.get(); }
 

@@ -1,10 +1,15 @@
 #pragma once
 
+#ifdef GRAPHICSENGINE_NATIVE_BACKING
+#include "GraphicsEngineBackendExport.h"
+#define GE_REGION_EXPORT GRAPHICSENGINEBACKEND_EXPORT
+#else
 #include "GraphicsEngineLocalIpcExport.h"
-
 #include <QtGlobal>
+#define GE_REGION_EXPORT GRAPHICSENGINELOCALIPC_EXPORT
+#endif
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -20,10 +25,13 @@ namespace Ipc
  * descriptor. The type is move-only so exactly one owner closes an adopted
  * handle. `borrow` keeps a non-owning view for the lifetime of the original.
  */
-class GRAPHICSENGINELOCALIPC_EXPORT RegionDescriptor final
+class GE_REGION_EXPORT RegionDescriptor final
 {
 public:
-#ifdef Q_OS_WIN
+    // Keep quint64's actual ABI (unsigned long long, not unsigned long on LP64).
+    using ByteCount = unsigned long long;
+    static_assert(sizeof(ByteCount) == 8);
+#ifdef _WIN32
     using NativeHandle = HANDLE;
     static constexpr NativeHandle invalidHandle = nullptr;
 #else
@@ -39,12 +47,12 @@ public:
     RegionDescriptor& operator=(const RegionDescriptor&) = delete;
 
     /** @brief Takes ownership of a native handle; the caller must not close it afterwards. */
-    static RegionDescriptor adopt(NativeHandle handle, quint64 sizeBytes = 0);
+    static RegionDescriptor adopt(NativeHandle handle, ByteCount sizeBytes = 0);
     /** @brief Observes a native handle without taking ownership. */
-    static RegionDescriptor borrow(NativeHandle handle, quint64 sizeBytes = 0);
+    static RegionDescriptor borrow(NativeHandle handle, ByteCount sizeBytes = 0);
 
     [[nodiscard]] NativeHandle native() const { return _handle; }
-    [[nodiscard]] quint64 sizeBytes() const { return _sizeBytes; }
+    [[nodiscard]] ByteCount sizeBytes() const { return _sizeBytes; }
     [[nodiscard]] bool valid() const { return _handle != invalidHandle; }
     [[nodiscard]] bool owned() const { return _owned; }
 
@@ -54,10 +62,12 @@ public:
     [[nodiscard]] NativeHandle release();
 
 private:
-    RegionDescriptor(NativeHandle handle, quint64 sizeBytes, bool owned);
+    RegionDescriptor(NativeHandle handle, ByteCount sizeBytes, bool owned);
 
     NativeHandle _handle = invalidHandle;
-    quint64 _sizeBytes = 0;
+    ByteCount _sizeBytes = 0;
     bool _owned = false;
 };
 }
+
+#undef GE_REGION_EXPORT

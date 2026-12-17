@@ -67,10 +67,10 @@ bool forcedBackingStoreFailure(const std::size_t payloadBytes) noexcept
 
 namespace {
 
-// The only fixed bound is what the platform can express: the mapping size travels as qsizetype
-// (ptrdiff_t) and is cast to size_t, so it follows the pointer width (2 GiB - 1 on 32-bit builds).
+// The only fixed bound is what the platform can express: the mapping size travels as std::ptrdiff_t
+// and is cast to size_t, so it follows the pointer width (2 GiB - 1 on 32-bit builds).
 // Everything else is bounded by the arena budget and by what the OS mapping provides.
-constexpr std::size_t kMaxMappableBytes = static_cast<std::size_t>((std::numeric_limits<qsizetype>::max)());
+constexpr std::size_t kMaxMappableBytes = static_cast<std::size_t>((std::numeric_limits<std::ptrdiff_t>::max)());
 
 [[nodiscard]] constexpr bool isPowerOfTwo(const std::size_t value) noexcept
 {
@@ -132,7 +132,7 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
     std::shared_ptr<Ipc::SharedRegion> region;
     try
     {
-        const auto mapBytes = static_cast<qsizetype>(totalBytes);
+        const auto mapBytes = static_cast<std::ptrdiff_t>(totalBytes);
         if (commitmentFailure)
         {
             region = Ipc::SharedRegion::createCommitted(mapBytes, *commitmentFailure);
@@ -219,8 +219,8 @@ GraphicsResult<std::shared_ptr<Ipc::SharedRegion>> GraphicsSharedAllocation::map
     try
     {
         region = writable
-            ? Ipc::SharedRegion::open(std::move(descriptor), static_cast<qsizetype>(layout.mappedBytes), true, nullptr)
-            : Ipc::SharedRegion::openReadOnly(std::move(descriptor), static_cast<qsizetype>(layout.mappedBytes), nullptr);
+            ? Ipc::SharedRegion::open(std::move(descriptor), static_cast<std::ptrdiff_t>(layout.mappedBytes), true, nullptr)
+            : Ipc::SharedRegion::openReadOnly(std::move(descriptor), static_cast<std::ptrdiff_t>(layout.mappedBytes), nullptr);
     }
     catch (const std::bad_alloc&)
     {
@@ -674,21 +674,21 @@ const Ipc::RegionDescriptor& GraphicsSharedAllocation::readOnlyDescriptor() cons
     return m_region ? m_region->readOnlyDescriptor() : kEmptyDescriptor;
 }
 
-Ipc::RegionDescriptor GraphicsSharedAllocation::exportWritableDescriptor(QString* const error) const
+Ipc::RegionDescriptor GraphicsSharedAllocation::exportWritableDescriptor(graphics_backend_detail::RegionError* const error) const
 {
     if (!m_region || m_readOnlyView)
     {
-        if (error != nullptr) *error = QStringLiteral("The shared allocation has no writable backing region.");
+        graphics_backend_detail::reportRegionError(error, Ipc::native::ContractError::NoWritableBacking);
         return {};
     }
     return m_region->exportWritableDescriptor(error);
 }
 
-Ipc::RegionDescriptor GraphicsSharedAllocation::exportReadOnlyDescriptor(QString* const error) const
+Ipc::RegionDescriptor GraphicsSharedAllocation::exportReadOnlyDescriptor(graphics_backend_detail::RegionError* const error) const
 {
     if (!m_region)
     {
-        if (error != nullptr) *error = QStringLiteral("The shared allocation has no backing region.");
+        graphics_backend_detail::reportRegionError(error, Ipc::native::ContractError::NoBacking);
         return {};
     }
     return m_region->exportReadOnlyDescriptor(error);

@@ -14,6 +14,23 @@ are refused without creating a view or result record. Detailed diagnostic state
 remains opt-in, with empty snapshots while disabled. The existing optional Hz
 cap remains a GUI-thread command over adaptive pacing, not a new ingress policy.
 
+## Runtime and package boundaries
+
+| Owner | Responsibility | Dependencies |
+| --- | --- | --- |
+| `GraphicsEngine::Contracts` | Neutral frame/layout values and immutable backing contracts | C++ standard library |
+| `GraphicsEngine::FrameWire` | Encode and validate frame payload metadata | Contracts; does not schedule frames or own backing |
+| `GraphicsEngine::Engine` | Producer admission, managed storage reuse, budgets and backing lifetime | Contracts, threads and platform backing; in the default composition the existing Qt LocalIpc adapter supplies backing |
+| Native shared region operations | Create/map/duplicate/close using OS rights, with no resource policy | OS primitives; shared by the two compositions |
+| `GraphicsEngine::FramePlane` and LocalIpc | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameWire and Qt Core local transport |
+| `GraphicsEngine::Viewer` | GUI-affine source bindings, accepted-root transactions, topology, projection and rendering | Presentation adapters and Qt/VTK |
+
+`HEADLESS` exposes the same neutral Engine API without Qt or VTK. It does not
+export peer/process APIs or migrate Viewer scene ownership. A wire decode does
+not grant storage rights. A native mapping does not own frame budgets or session
+lifecycle. The default Qt composition uses the same platform mapping operations
+while retaining its existing error and ownership contracts.
+
 ## Purpose
 
 GraphicsEngine owns visualization and analysis of the scene of accepted `GraphicsFrame` roots, one immutable root per registered source (the implicit source included). Display modes are views of the active source's root, not separate data. Analysis tools measure the root's components and fields. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.
@@ -76,7 +93,7 @@ for optional consumer themes. Layout names remain diagnostic identifiers. The
 module neither installs DesignSystem nor depends on it; plain-Qt layout defaults
 remain available when no consumer theme is installed.
 
-`cmake/GraphicsEnginePresentation.cmake` defines `GraphicsEngine::Presentation` from the actual settings, chrome, frame, image, plot and Measure sources. The runtime includes those objects in its existing library. An isolated Qt consumer can include the helper and call `graphicsengine_add_presentation()` without configuring VTK, OpenMP or file-decoding dependencies. Synthetic fixtures supply data through the production view APIs; no alternate layout or rendering policy is introduced. `composeGraphicsEngineFrame()` is the engine's own view composition (toolbar, backend stack with optional analysis pane, optional settings pane, optional source controls, status bar); a consumer adds its backend to the returned stack instead of assembling the chrome in a separate layout, and `setGraphicsEngineChromeVisible()` applies the viewport-only chrome rule. `composeAnalysisPanel()` builds the analysis panel's named root layout and movable, non-expanding result tabs; the runtime panel and a renderer-free consumer share it rather than assembling a second layout. `cmake/GraphicsEngineAnalysisPresentation.cmake` adds `GraphicsEngine::AnalysisPresentation`, a renderer-free archive of the production `AnalysisPanelManager`, `AnalysisCalculator` and result factory. A consumer drives analysis through the manager's public commands and supplies only source data and state; the factory, tab titles, close buttons and the shared `graphicsEngineImageSizeSummary()` status chip format stay in production code. Compositions (frame root, image source root, grid and page) declare `layoutRole="flush"` rather than fixed metrics; single-content wrappers (backend stack, `ImageViewWidget`) keep zero margins in C++ because viewport geometry drives zoom, labels and hit tests. Presentation remains usable with plain Qt; consumers install their own theme.
+`cmake/GraphicsEnginePresentation.cmake` defines `GraphicsEngine::Presentation` from the actual settings, chrome, frame, image, plot and Measure sources. The runtime includes those objects in its existing library. An isolated Qt consumer can include the helper and call `graphicsengine_add_presentation()` without configuring VTK, OpenMP or file-decoding dependencies. Synthetic fixtures supply data through the production view APIs; no alternate layout or rendering policy is introduced. `composeGraphicsEngineFrame()` is the engine's own view composition (toolbar, backend stack with optional analysis pane, optional settings pane, optional source controls, status bar); a consumer adds its backend to the returned stack instead of assembling the chrome in a separate layout, and `setGraphicsEngineChromeVisible()` applies the viewport-only chrome rule. `composeAnalysisPanel()` builds the analysis panel's named root layout and movable, non-expanding result tabs; the runtime panel and a renderer-free consumer share it rather than assembling a second layout. `cmake/GraphicsEngineAnalysisPresentation.cmake` adds `GraphicsEngine::AnalysisPresentation`, a renderer-free archive of the production `AnalysisPanelManager`, `AnalysisCalculator` and result factory. It uses `GraphicsEngine::Cpu` from the build or the installed `GraphicsEngineCpu` package (add its prefix to `CMAKE_PREFIX_PATH`); it does not require Engine or VTK. A consumer drives analysis through the manager's public commands and supplies only source data and state; the factory, tab titles, close buttons and the shared `graphicsEngineImageSizeSummary()` status chip format stay in production code. Compositions (frame root, image source root, grid and page) declare `layoutRole="flush"` rather than fixed metrics; single-content wrappers (backend stack, `ImageViewWidget`) keep zero margins in C++ because viewport geometry drives zoom, labels and hit tests. Presentation remains usable with plain Qt; consumers install their own theme.
 
 ## Public Contracts
 

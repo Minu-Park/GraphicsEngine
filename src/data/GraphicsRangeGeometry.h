@@ -1,0 +1,74 @@
+#pragma once
+
+#include "engine/GraphicsAllocation.h"
+#include "graphics/data/GraphicsData.h"
+
+#include <atomic>
+#include <cstddef>
+#include <vector>
+
+class GraphicsFrameBuilder;
+
+namespace GraphicsRangeGeometry
+{
+enum class ProjectionPlane { XY, XZ, YZ };
+enum class ProjectionSide { Positive, Negative };
+
+struct ProjectionOptions
+{
+    static constexpr std::size_t maximumSamples = 2'000'000;
+    ProjectionPlane plane = ProjectionPlane::XY;
+    ProjectionSide side = ProjectionSide::Positive;
+    double spacing = 1.0;
+};
+
+/** Projects finite XYZ onto the chosen coordinate plane in the cloud's unit.
+ *  Points round to their nearest grid cell. The selected side keeps the
+ *  greatest or least depth; ties retain the first point. Empty cells are NaN
+ *  with a zero validity byte. Refuses malformed/nonfinite XYZ, invalid options
+ *  or grids larger than maximumSamples. A cancellation returns InvalidInput.
+ *  Depth and validity are written directly into the caller's two reservations.
+ */
+[[nodiscard]] GraphicsResult<RangeFrame> project(
+    GraphicsFrameBuilder& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    const std::atomic_bool* cancelled = nullptr);
+
+/**
+ * Derives physical XYZ in row-major order using the RangeFrame calibration and
+ * geometry mask. RGB follows the surviving points; invalid scalar observations
+ * become NaN without removing geometry. All samples are reserved and sealed via
+ * the caller's builder; there is no fallback allocator or source retention.
+ *
+ * @param rowPointStarts Optional prefix table of height + 1 entries, including
+ *        the total point count as the last entry. Cleared on failure.
+ * @param cancelled Optional stop flag, valid for the duration of the call.
+ *        Cancellation returns InvalidInput without transferring output samples.
+ *        Once observed, resetting the flag cannot resume this call.
+ * @param includeScalarFields When false, only RGB is retained if includeColors.
+ */
+[[nodiscard]] GraphicsResult<PointCloudData> buildPointCloud(
+    GraphicsFrameBuilder& builder,
+    const RangeFrame& frame,
+    bool includeColors = true,
+    std::vector<std::size_t>* rowPointStarts = nullptr,
+    const std::atomic<bool>* cancelled = nullptr,
+    bool includeScalarFields = true);
+
+/** Derives a physical mesh, taking each complete triangle of a grid cell.
+ *  Shares the builder and calibration contract of buildPointCloud; grid-height
+ *  display surfaces with pixel-only X/Y do not produce physical meshes here.
+ */
+[[nodiscard]] GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
+    GraphicsFrameBuilder& builder, const RangeFrame& frame);
+
+/** Restores a complete uniform XY grid with one finite height per location.
+ *  Exact duplicate positions with the same height are accepted. Writes rows in
+ *  ascending Y, then X, into the caller's builder and preserves coordinate units.
+ */
+[[nodiscard]] GraphicsResult<RangeFrame> restoreGrid(
+    GraphicsFrameBuilder& builder, const PointCloudData& cloud);
+
+/** Also requires two triangles meeting on a diagonal in every grid cell. */
+[[nodiscard]] GraphicsResult<RangeFrame> restoreGrid(
+    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh);
+}

@@ -1,0 +1,465 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
+#include "data/GraphicsRangeGeometry.h"
+#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
+#include "data/detail/GraphicsObservedCancellation.h"
+#endif
+#include "engine/GraphicsFrameBuilder.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <utility>
+
+namespace
+{
+template <typename T>
+GraphicsSpan<T> samples(GraphicsFrameBuilder& builder, std::vector<T> values)
+{
+    auto owned = builder.adopt(std::move(values));
+    assert(owned.hasValue());
+    return std::move(owned).value();
+}
+
+RangeFrame sparseGrid(GraphicsFrameBuilder& builder)
+{
+    RangeFrame grid;
+    grid.width = grid.height = 3;
+    grid.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    grid.lengthUnit = GraphicsLengthUnit::Micrometer;
+    grid.zScale = 2;
+    grid.zOffset = -250;
+    grid.xValues = samples<float>(builder, {-500, -250, 0, -625, -375, -125, -750, -500, -250});
+    grid.yValues = samples<float>(builder, {1000, 1000, 1000, 1250, 1250, 1250,
+        std::numeric_limits<float>::quiet_NaN(), 1500, 1500});
+    grid.zValues = samples<float>(builder, {250, 375, 500, 625, 750, 875, 1000, 1125, 1250});
+    // Index 2 has finite coordinates but is masked; index 6 is unmasked but not finite.
+    grid.validMask = samples<std::uint8_t>(builder, {1, 1, 0, 1, 1, 1, 1, 1, 1});
+    grid.rgb = samples<std::uint8_t>(builder, {1, 41, 81, 2, 42, 82, 3, 43, 83, 4, 44, 84,
+        5, 45, 85, 6, 46, 86, 7, 47, 87, 8, 48, 88, 9, 49, 89});
+    grid.intensity = samples<float>(builder, {1, 2, 3, 4, 5, 6, 7, 8, 9});
+    grid.intensityValidMask = samples<std::uint8_t>(builder, {1, 0, 1, 1, 1, 1, 1, 1, 1});
+    grid.confidence = samples<float>(builder, {10, 20, 30, 40, 50, 60, 70, 80, 90});
+    grid.confidenceValidMask = samples<std::uint8_t>(builder, {1, 1, 1, 0, 1, 1, 1, 0, 1});
+    grid.intensityField = {"return-strength", "Return Strength", "count", MeasurementValueDomain::Native,
+        MeasurementSampleKind::GridSample, 12};
+    return grid;
+}
+
+template <typename T>
+std::vector<T> values(const GraphicsSpan<T>& span)
+{
+    return {span.begin(), span.end()};
+}
+
+void calibratedGeometryAndLifetime()
+{
+    GraphicsAllocationLifeRef sourceLife;
+    PointCloudData cloud;
+    SurfaceMeshData mesh;
+    {
+        GraphicsFrameBuilder source;
+        const auto grid = sparseGrid(source);
+        sourceLife = grid.zValues.allocation()->life();
+        assert(sourceLife && sourceLife.alive());
+
+        GraphicsFrameBuilder output;
+        std::vector<std::size_t> rows;
+        auto points = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows);
+        assert(points && (rows == std::vector<std::size_t>{0, 2, 5, 7}));
+        auto surface = GraphicsRangeGeometry::buildSurfaceMesh(output, grid);
+        assert(surface && output.openWriteRegions() == 0);
+        output.addPointCloud("cloud", std::move(points).value());
+        output.addSurface("mesh", std::move(surface).value());
+        const auto published = std::move(output).publish();
+        assert(published);
+        cloud = published.value().firstPointCloud()->payload;
+        mesh = published.value().firstSurface()->payload;
+        assert(cloud.xyz.allocation().get() != grid.zValues.allocation().get());
+    }
+    assert(!sourceLife.alive());
+    assert(cloud.isValid() && mesh.isValid());
+    assert(cloud.xyz.allocation()->state() == GraphicsAllocationState::Published);
+    assert(cloud.coordinateUnit == GraphicsLengthUnit::Millimeter
+        && mesh.coordinateUnit == GraphicsLengthUnit::Millimeter);
+    const std::vector<float> xyz{-0.5F, 1.0F, 0.25F, -0.25F, 1.0F, 0.5F, -0.625F, 1.25F, 1.0F,
+        -0.375F, 1.25F, 1.25F, -0.125F, 1.25F, 1.5F, -0.5F, 1.5F, 2.0F, -0.25F, 1.5F, 2.25F};
+    assert(values(cloud.xyz) == xyz && values(mesh.xyz) == xyz);
+    const std::vector<std::uint8_t> rgb{1, 41, 81, 2, 42, 82, 4, 44, 84, 5, 45, 85,
+        6, 46, 86, 8, 48, 88, 9, 49, 89};
+    assert(values(cloud.rgb) == rgb && values(mesh.rgb) == rgb);
+    assert((values(mesh.triangles) == std::vector<std::uint32_t>{0, 1, 3, 0, 3, 2, 1, 4, 3, 2, 3, 5, 3, 4, 6, 3, 6, 5}));
+    assert((values(mesh.scalars) == std::vector<float>{0.25F, 0.5F, 1.0F, 1.25F, 1.5F, 2.0F, 2.25F}));
+    assert(cloud.scalarFields.size() == 2);
+    const auto& intensity = cloud.scalarFields[0];
+    const auto& confidence = cloud.scalarFields[1];
+    assert(intensity.descriptor.id == "return-strength" && intensity.descriptor.bitsPerSample == 12);
+    assert(intensity.descriptor.sampleKind == MeasurementSampleKind::Point
+        && confidence.descriptor.sampleKind == MeasurementSampleKind::Point);
+    assert(intensity.values[0] == 1 && std::isnan(intensity.values[1]) && intensity.values[2] == 4);
+    assert(confidence.values[1] == 20 && std::isnan(confidence.values[2]) && confidence.values[4] == 60);
+    assert(std::isnan(confidence.values[5]) && intensity.values[5] == 8);
+}
+
+void cellPerimeterTriangulatesEveryValidityMask()
+{
+    // Bits are row-major TL, TR, BL, BR. Enumerate expected compact indices
+    // independently to pin the TL-to-BR diagonal and the triangle order.
+    for (unsigned mask = 0; mask != 16; ++mask) {
+        GraphicsFrameBuilder source;
+        RangeFrame grid;
+        grid.width = grid.height = 2;
+        grid.lengthUnit = GraphicsLengthUnit::Millimeter;
+        grid.zValues = samples<float>(source, {3, 1, 4, 2});
+        grid.validMask = samples<std::uint8_t>(source, {std::uint8_t(bool(mask & 1U)),
+            std::uint8_t(bool(mask & 2U)), std::uint8_t(bool(mask & 4U)), std::uint8_t(bool(mask & 8U))});
+        GraphicsFrameBuilder output;
+        const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, grid);
+        switch (mask) {
+        case 0b1011:
+            assert(mesh && (values(mesh.value().triangles) == std::vector<std::uint32_t>{0, 1, 2}));
+            break;
+        case 0b1101:
+            assert(mesh && (values(mesh.value().triangles) == std::vector<std::uint32_t>{0, 2, 1}));
+            break;
+        case 0b1111:
+            assert(mesh && (values(mesh.value().triangles) == std::vector<std::uint32_t>{0, 1, 3, 0, 3, 2}));
+            break;
+        default:
+            assert(!mesh && mesh.error() == GraphicsFrameError::InvalidInput);
+        }
+        assert(output.openWriteRegions() == 0);
+    }
+}
+
+void centerHoleKeepsCompactSurfaceTriangles()
+{
+    GraphicsFrameBuilder source;
+    RangeFrame grid;
+    grid.width = grid.height = 3;
+    grid.lengthUnit = GraphicsLengthUnit::Millimeter;
+    grid.zValues = samples<float>(source, {2, 3, 5, 7, 11, 13, 17, 19, 23});
+    grid.validMask = samples<std::uint8_t>(source, {1, 1, 1, 1, 0, 1, 1, 1, 1});
+    GraphicsFrameBuilder output;
+    const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, grid);
+    assert(mesh && mesh.value().isValid() && mesh.value().xyz.size() == 8 * 3);
+    assert((values(mesh.value().scalars) == std::vector<float>{2, 3, 5, 7, 13, 17, 19, 23}));
+    assert((values(mesh.value().triangles) == std::vector<std::uint32_t>{1, 2, 4, 3, 6, 5}));
+    assert(output.openWriteRegions() == 0);
+}
+
+void preservesSignedCalibrationAndMaskedRowOrder()
+{
+    GraphicsFrameBuilder source;
+    RangeFrame grid;
+    grid.width = 2;
+    grid.height = 3;
+    grid.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    grid.lengthUnit = GraphicsLengthUnit::Micrometer;
+    grid.zScale = -2;
+    grid.zOffset = 3000;
+    // Explicit coordinates are not sorted: row 0 moves left and downward,
+    // row 2 reverses both directions. The middle row has no valid geometry.
+    grid.xValues = samples<float>(source, {-500, -1250, 0, 0, -1750, 250});
+    grid.yValues = samples<float>(source, {500, -250, 0, 0, -1500, -750});
+    grid.zValues = samples<float>(source, {500, 1000, 1500, 2000, 2500, 3000});
+    grid.validMask = samples<std::uint8_t>(source, {1, 1, 0, 0, 1, 1});
+    grid.rgb = samples<std::uint8_t>(source, {11, 12, 13, 21, 22, 23, 31, 32, 33,
+        41, 42, 43, 51, 52, 53, 61, 62, 63});
+
+    GraphicsFrameBuilder output;
+    std::vector<std::size_t> rows;
+    auto points = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows);
+    assert(points && (rows == std::vector<std::size_t>{0, 2, 2, 4}));
+    output.addPointCloud("signed-z", std::move(points).value());
+    const auto published = std::move(output).publish();
+    assert(published && published.value().pointClouds().size() == 1);
+    const auto& cloud = published.value().pointClouds().front().payload;
+    assert(cloud.coordinateUnit == GraphicsLengthUnit::Millimeter);
+    assert((values(cloud.xyz) == std::vector<float>{-0.5F, 0.5F, 2.0F, -1.25F, -0.25F, 1.0F,
+        -1.75F, -1.5F, -2.0F, 0.25F, -0.75F, -3.0F}));
+    assert((values(cloud.rgb) == std::vector<std::uint8_t>{11, 12, 13, 21, 22, 23, 51, 52, 53, 61, 62, 63}));
+}
+
+class TrackingAllocator final : public GraphicsFrameAllocator
+{
+public:
+    GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t bytes, std::size_t alignment) noexcept override
+    {
+        ++calls;
+        if (calls == failOnCall) return GraphicsFrameError::Capacity;
+        auto allocation = GraphicsFrameContext::local().allocate(bytes, alignment);
+        if (allocation && calls == 1) first = allocation.value().backing->life();
+        if (stop) stop->store(true, std::memory_order_relaxed);
+        return allocation;
+    }
+
+    unsigned calls = 0;
+    unsigned failOnCall = 0;
+    std::atomic<bool>* stop = nullptr;
+    GraphicsAllocationLifeRef first;
+};
+
+#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
+void observedCancellationDoesNotResumeAfterReset()
+{
+    using GraphicsRangeGeometry::detail::ObservedCancellation;
+    std::atomic<bool> source{false};
+    ObservedCancellation operation(&source);
+    ObservedCancellation noSource(nullptr);
+    assert(!noSource.requested() && !operation.requested());
+    source.store(true, std::memory_order_relaxed);
+    assert(operation.requested());
+    source.store(false, std::memory_order_relaxed);
+    assert(operation.requested());
+    ObservedCancellation laterOperation(&source);
+    assert(!laterOperation.requested());
+}
+#endif
+
+void rejectsAndReleasesUnpublishedStorage()
+{
+    GraphicsFrameBuilder source;
+    const auto grid = sparseGrid(source);
+    for (const bool cancel : {false, true}) {
+        auto allocator = std::make_shared<TrackingAllocator>();
+        std::atomic<bool> stop{false};
+        allocator->stop = cancel ? &stop : nullptr;
+        allocator->failOnCall = cancel ? 0 : 2;
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        std::vector<std::size_t> rows{99};
+        const auto result = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows, &stop);
+        assert(!result && result.error() == (cancel ? GraphicsFrameError::InvalidInput : GraphicsFrameError::Capacity));
+        assert(allocator->calls == (cancel ? 4U : 2U));
+        assert(allocator->first && !allocator->first.alive());
+        assert(rows.empty() && output.openWriteRegions() == 0);
+    }
+
+    {
+        auto allocator = std::make_shared<TrackingAllocator>();
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        const std::atomic<bool> stop{true};
+        std::vector<std::size_t> rows{99};
+        const auto result = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows, &stop);
+        assert(!result && result.error() == GraphicsFrameError::InvalidInput);
+        assert(allocator->calls == 0 && rows.empty() && output.openWriteRegions() == 0);
+    }
+
+    GraphicsFrameContext disconnected(nullptr);
+    GraphicsFrameBuilder output(disconnected);
+    assert(GraphicsRangeGeometry::buildSurfaceMesh(output, grid).error() == GraphicsFrameError::Disconnected);
+}
+
+PointCloudData shuffledGridCloud(GraphicsFrameBuilder& source)
+{
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Nanometer;
+    // Input order is unrelated to grid order. Float32 0.2 is not the exact
+    // midpoint of stored 0.1 and 0.3, and the final sample is a duplicate.
+    cloud.xyz = samples<float>(source, {0.3F, 14, 60, 0.1F, 10, 10, 0.2F, 14, 50, 0.3F, 10, 30,
+                                       0.1F, 14, 40, 0.2F, 10, 20, 0.1F, 10, 10});
+    return cloud;
+}
+
+void restoresShuffledUniformGridAndMesh()
+{
+    GraphicsAllocationLifeRef sourceLife;
+    RangeFrame cloudRange, meshRange;
+    const auto allocator = std::make_shared<TrackingAllocator>();
+    {
+        GraphicsFrameBuilder source;
+        const auto cloud = shuffledGridCloud(source);
+        sourceLife = cloud.xyz.allocation()->life();
+        assert(sourceLife && sourceLife.alive());
+
+        SurfaceMeshData mesh;
+        mesh.xyz = cloud.xyz;
+        mesh.coordinateUnit = GraphicsLengthUnit::Unspecified;
+        // The two adjacent quads use opposite diagonals.
+        mesh.triangles = samples<std::uint32_t>(source, {1, 5, 2, 1, 2, 4, 5, 3, 2, 3, 0, 2});
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        auto restoredCloud = GraphicsRangeGeometry::restoreGrid(output, cloud);
+        auto restoredMesh = GraphicsRangeGeometry::restoreGrid(output, mesh);
+        assert(restoredCloud && restoredMesh && allocator->calls == 2 && output.openWriteRegions() == 0);
+        output.addRange("cloud", std::move(restoredCloud).value());
+        output.addRange("mesh", std::move(restoredMesh).value());
+        auto published = std::move(output).publish();
+        assert(published);
+        cloudRange = published.value().ranges()[0].payload;
+        meshRange = published.value().ranges()[1].payload;
+    }
+    assert(!sourceLife.alive());
+    assert(cloudRange.lengthUnit == GraphicsLengthUnit::Nanometer);
+    assert(meshRange.lengthUnit == GraphicsLengthUnit::Unspecified);
+    for (const auto* grid : {&cloudRange, &meshRange}) {
+        assert(grid->isValid() && grid->xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
+        assert(grid->width == 3 && grid->height == 2 && grid->validMask.empty());
+        assert(grid->xOffset == static_cast<double>(0.1F) && grid->yOffset == 10);
+        assert(grid->xScale == (static_cast<double>(0.3F) - static_cast<double>(0.1F)) / 2 && grid->yScale == 4);
+        assert(grid->zScale == 1 && grid->zOffset == 0);
+        assert((values(grid->zValues) == std::vector<float>{10, 20, 30, 40, 50, 60}));
+    }
+}
+
+void gridRestoreRejectsWithoutRetainingABacking()
+{
+    GraphicsFrameBuilder source;
+    const auto cloud = shuffledGridCloud(source);
+    const auto refuse = [](const auto& geometry, GraphicsFrameError error, unsigned reservations,
+                          bool denyCapacity = false) {
+        auto allocator = std::make_shared<TrackingAllocator>();
+        if (denyCapacity) allocator->failOnCall = 1;
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        const auto restored = GraphicsRangeGeometry::restoreGrid(output, geometry);
+        assert(!restored && restored.error() == error);
+        assert(allocator->calls == reservations && !allocator->first.alive() && output.openWriteRegions() == 0);
+        assert(static_cast<bool>(allocator->first) == (reservations != 0 && !denyCapacity));
+    };
+    const auto invalid = [&](std::vector<float> xyz, unsigned reservations) {
+        PointCloudData invalidCloud = cloud;
+        invalidCloud.xyz = samples(source, std::move(xyz));
+        refuse(invalidCloud, GraphicsFrameError::InvalidInput, reservations);
+    };
+    auto conflict = values(cloud.xyz);
+    conflict.back() = 11;
+    invalid(std::move(conflict), 1); // Reject a second height for one location after reserving Z.
+    auto hole = values(cloud.xyz);
+    hole.erase(hole.begin() + 15, hole.begin() + 18); // Remove a unique point while the duplicate remains.
+    invalid(std::move(hole), 1);
+    auto irregular = values(cloud.xyz);
+    irregular[6] = irregular[15] = 0.21F;
+    invalid(std::move(irregular), 0);
+
+    SurfaceMeshData mesh;
+    mesh.xyz = cloud.xyz;
+    mesh.triangles = samples<std::uint32_t>(source, {1, 5, 2, 1, 2, 4, 5, 3, 2, 5, 3, 2});
+    refuse(mesh, GraphicsFrameError::InvalidInput, 0); // Duplicate triangle does not tile its cell.
+    refuse(cloud, GraphicsFrameError::Capacity, 1, true);
+}
+PointCloudData unorganizedProjectionCloud(GraphicsFrameBuilder& source)
+{
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
+    cloud.xyz = samples<float>(source, {-4, 10, -1, -4, 10, 5, -2, 12, 3, -3.5F, 10, 4,
+        -4, 10, 5, -2, 10, -0.0F, -2, 10, 0.0F});
+    return cloud;
+}
+
+void projectsUnorganizedPointsWithoutRetainingTheirBacking()
+{
+    using namespace GraphicsRangeGeometry;
+    const auto allocator = std::make_shared<TrackingAllocator>();
+    GraphicsAllocationLifeRef sourceLife;
+    RangeFrame retained;
+    {
+        GraphicsFrameBuilder source;
+        const auto cloud = unorganizedProjectionCloud(source);
+        sourceLife = cloud.xyz.allocation()->life();
+        assert(sourceLife.alive());
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+
+        const auto upper = project(output, cloud, {ProjectionPlane::XY, ProjectionSide::Positive, 1});
+        const auto lower = project(output, cloud, {ProjectionPlane::XY, ProjectionSide::Negative, 1});
+        assert(upper && lower);
+        for (const auto* range : {&upper.value(), &lower.value()}) {
+            assert(range->isValid() && range->lengthUnit == GraphicsLengthUnit::Micrometer);
+            assert(range->xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
+            assert(range->width == 3 && range->height == 3);
+            assert(range->xOffset == -4 && range->yOffset == 10 && range->xScale == 1 && range->yScale == 1);
+            assert(range->zScale == 1 && range->zOffset == 0);
+            assert((values(range->validMask) == std::vector<std::uint8_t>{1, 1, 1, 0, 0, 0, 0, 0, 1}));
+            assert(range->zValues[1] == 4 && range->zValues[2] == 0 && std::signbit(range->zValues[2]));
+            assert(std::isnan(range->zValues[4]) && range->zValues[8] == 3);
+        }
+        assert(upper.value().zValues[0] == 5 && lower.value().zValues[0] == -1);
+        const auto xz = project(output, cloud, {ProjectionPlane::XZ, ProjectionSide::Negative, 1});
+        const auto yz = project(output, cloud, {ProjectionPlane::YZ, ProjectionSide::Positive, 1});
+        assert(xz && yz);
+        assert(xz.value().xOffset == -4 && yz.value().xOffset == 10);
+        for (const auto* range : {&xz.value(), &yz.value()}) {
+            assert(range->width == 3 && range->height == 7 && range->yOffset == -1);
+            assert(range->validMask[14] == 1);
+        }
+        assert(xz.value().zValues[14] == 12 && yz.value().zValues[14] == -2);
+        assert(xz.value().zValues[5] == 10 && yz.value().zValues[3] == -2);
+        assert(allocator->calls == 8 && output.openWriteRegions() == 0);
+
+        output.addRange("projected", upper.value());
+        const auto published = std::move(output).publish();
+        assert(published);
+        retained = published.value().ranges().front().payload;
+        assert(retained.zValues.allocation().get() != cloud.xyz.allocation().get());
+    }
+    assert(!sourceLife.alive() && retained.zValues.allocation()->state() == GraphicsAllocationState::Published);
+    assert(retained.isValid() && retained.zValues[0] == 5 && std::isnan(retained.zValues[4]));
+}
+
+void rejectsPointProjectionAndReleasesReservations()
+{
+    using namespace GraphicsRangeGeometry;
+    GraphicsFrameBuilder source;
+    const auto cloud = unorganizedProjectionCloud(source);
+    const auto check = [&](const PointCloudData& input, ProjectionOptions options, GraphicsFrameError error,
+                           unsigned reservations, unsigned failCall = 0, bool cancelOnReserve = false,
+                           bool alreadyStopped = false) {
+        const auto allocator = std::make_shared<TrackingAllocator>();
+        std::atomic_bool stop{alreadyStopped};
+        allocator->failOnCall = failCall;
+        allocator->stop = cancelOnReserve ? &stop : nullptr;
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        const auto result = project(output, input, options, &stop);
+        assert(!result && result.error() == error);
+        assert(allocator->calls == reservations && output.openWriteRegions() == 0);
+        assert(!allocator->first.alive());
+        assert(static_cast<bool>(allocator->first) == (reservations != 0 && failCall != 1));
+    };
+    auto malformed = cloud;
+    malformed.xyz = samples<float>(source, {0, 1});
+    check(malformed, {}, GraphicsFrameError::InvalidInput, 0);
+    malformed.xyz = samples<float>(source, {-4, 10, -1, -4, 10, std::numeric_limits<float>::infinity()});
+    check(malformed, {}, GraphicsFrameError::InvalidInput, 0);
+    for (const double spacing : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::quiet_NaN()})
+        check(cloud, {ProjectionPlane::XY, ProjectionSide::Positive, spacing}, GraphicsFrameError::InvalidInput, 0);
+    check(cloud, {static_cast<ProjectionPlane>(99)}, GraphicsFrameError::InvalidInput, 0);
+    check(cloud, {ProjectionPlane::XY, static_cast<ProjectionSide>(99)}, GraphicsFrameError::InvalidInput, 0);
+    malformed.xyz = samples<float>(source, {0, 0, 1, 2'000'000, 0, 2});
+    check(malformed, {}, GraphicsFrameError::InvalidInput, 0); // One cell beyond the cap.
+    malformed.xyz = samples<float>(source, {0, 0, 1, 1'999'999, 0, 2});
+    check(malformed, {}, GraphicsFrameError::Capacity, 1, 1); // Exactly at the cap; asks for storage.
+    check(cloud, {}, GraphicsFrameError::Capacity, 2, 2); // Z was reserved; mask was refused.
+    check(cloud, {}, GraphicsFrameError::InvalidInput, 2, 0, true); // Stop during allocation.
+    check(cloud, {}, GraphicsFrameError::InvalidInput, 0, 0, false, true);
+
+    GraphicsFrameContext disconnected(nullptr);
+    GraphicsFrameBuilder output(disconnected);
+    assert(project(output, cloud, {}).error() == GraphicsFrameError::Disconnected);
+}
+
+}
+
+int main()
+{
+    calibratedGeometryAndLifetime();
+    cellPerimeterTriangulatesEveryValidityMask();
+    centerHoleKeepsCompactSurfaceTriangles();
+    preservesSignedCalibrationAndMaskedRowOrder();
+#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
+    observedCancellationDoesNotResumeAfterReset();
+#endif
+    rejectsAndReleasesUnpublishedStorage();
+    restoresShuffledUniformGridAndMesh();
+    gridRestoreRejectsWithoutRetainingABacking();
+    projectsUnorganizedPointsWithoutRetainingTheirBacking();
+    rejectsPointProjectionAndReleasesReservations();
+}

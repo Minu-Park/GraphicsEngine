@@ -1,0 +1,13 @@
+// Shared names and static diagnostics for the native and Qt bindings.
+GE_REGION_CONTRACT_ERROR(UnsupportedSize, "The shared region size is outside the supported range.")
+GE_REGION_CONTRACT_ERROR(CommitmentUnsupported, "This platform has no verified shared memory provisioning primitive.")
+GE_REGION_CONTRACT_ERROR(InvalidDescriptor, "The shared region descriptor is invalid.")
+GE_REGION_CONTRACT_ERROR(DescriptorTooSmall, "The shared region descriptor is smaller than its declared size.")
+GE_REGION_CONTRACT_ERROR(RegionTooSmall, "The shared region is smaller than its declared size.")
+GE_REGION_CONTRACT_ERROR(DescriptorNotReadOnly, "The shared region descriptor is not read-only.")
+GE_REGION_CONTRACT_ERROR(DescriptorNotWritable, "The shared region descriptor is not writable.")
+GE_REGION_CONTRACT_ERROR(DescriptorWriteOnly, "The shared region descriptor is write-only.")
+GE_REGION_CONTRACT_ERROR(NoReadDescriptor, "A read-only descriptor is unavailable for this shared region.")
+GE_REGION_CONTRACT_ERROR(NoWriteDescriptor, "A writable descriptor is unavailable for this shared region.")
+GE_REGION_CONTRACT_ERROR(NoBacking, "The shared allocation has no backing region.")
+GE_REGION_CONTRACT_ERROR(NoWritableBacking, "The shared allocation has no writable backing region.")

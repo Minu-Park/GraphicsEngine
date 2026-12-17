@@ -213,8 +213,8 @@ private slots:
 
     /**
      * GE-48: the shared bin planner must reproduce both previous histogram
-     * paths bit for bit. The digests were recorded from the per-path
-     * implementation before the planner existed.
+     * paths bit for bit. Both full reference sets were recorded from the
+     * per-path implementation before the planner existed.
      */
     void builderHistogramsMatchRecordedDigests()
     {
@@ -300,7 +300,7 @@ private slots:
         const RangeFrame nearConstant = rangeFrame({1.0F, std::nextafter(1.0F, 2.0F)});
         range("range.nearConstant.count4", nearConstant, RangeFrameChannel::Range, Mode::FixedCount, 4, 0.0);
 
-        std::map<std::string, std::uint64_t> recorded = {
+        const std::map<std::string, std::uint64_t> recorded = {
             {"float.constant.count8", 0x260930d33ab9502fULL},
             {"float.constant.width0.5", 0x531a55af10eb1adfULL},
             {"float.inside.auto", 0xb4e33fb8782c16ffULL},
@@ -342,14 +342,11 @@ private slots:
             {"range.widthMicrometer", 0x71d7a6ce3f00c1d2ULL},
             {"range.zero.count4", 0x626b0b1ce815230fULL},
         };
-#if (defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)) \
-    || (defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__))
-        // Bit-exact reductions depend on floating-point code generation.
-        // These MSVC x64 digests were recorded from d5de8a5^, before the
-        // shared planner, and also match the original planner on that target.
-        // Linux GCC x86-64 (GCC 14.2) produces the same six values. The MSVC
-        // condition itself is unchanged.
-        const std::map<std::string, std::uint64_t> msvcX64Digests = {
+        // Floating-point code generation can select either historical result.
+        // In particular, GCC 14.2 x86-64 matched the MSVC x64 baseline while
+        // GCC 15 x86-64 matches the common baseline. Match one complete set,
+        // not a mixture of counts, bin geometry, or statistics from both.
+        const std::map<std::string, std::uint64_t> alternateDigests = {
             {"float.outside.count17", 0x9b65acfc459f3d35ULL},
             {"float.outside.width0.3", 0xbb0b5c69c63d285fULL},
             {"range.count33", 0x3bed25bdbddf558fULL},
@@ -357,25 +354,40 @@ private slots:
             {"range.width0.7", 0x1d38b5530330a02fULL},
             {"range.widthCap", 0xaf4b82ccc0c7b4c0ULL},
         };
-        for (const auto& [name, hash] : msvcX64Digests)
+        auto alternate = recorded;
+        for (const auto& [name, hash] : alternateDigests)
         {
-            recorded.at(name) = hash;
+            alternate.at(name) = hash;
         }
-#endif
-        bool mismatch = false;
+        if (actual == recorded || actual == alternate)
+        {
+            return;
+        }
+
+        const auto hex = [](const std::uint64_t hash) {
+            return QStringLiteral("0x%1").arg(hash, 16, 16, QLatin1Char('0'));
+        };
         for (const auto& [name, hash] : actual)
         {
             const auto expected = recorded.find(name);
-            if (expected == recorded.end() || expected->second != hash)
+            if (expected == recorded.end())
             {
-                mismatch = true;
-                qInfo().noquote() << QStringLiteral("            {\"%1\", 0x%2ULL},")
-                                         .arg(QString::fromStdString(name))
-                                         .arg(hash, 16, 16, QLatin1Char('0'));
+                qInfo().noquote() << "Unexpected:" << QString::fromStdString(name) << hex(hash);
+            }
+            else if (expected->second != hash)
+            {
+                qInfo().noquote() << QString::fromStdString(name) << "actual:" << hex(hash)
+                    << "common:" << hex(expected->second) << "alternate:" << hex(alternate.at(name));
             }
         }
-        QCOMPARE(recorded.size(), actual.size());
-        QVERIFY(!mismatch);
+        for (const auto& [name, hash] : recorded)
+        {
+            if (actual.count(name) == 0)
+            {
+                qInfo().noquote() << "Missing:" << QString::fromStdString(name) << hex(hash);
+            }
+        }
+        QFAIL("Histogram digests do not match either complete historical baseline.");
     }
 
     // The rules that intentionally differ between image channels and

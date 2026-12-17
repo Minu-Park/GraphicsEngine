@@ -3,10 +3,99 @@
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLoggingCategory>
+#include <QStringList>
 #include <QtTest/QtTest>
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
 
 namespace
 {
+constexpr char kAnalysisDiagnosticCategory[] = "diagnostics.GraphicsEngine.Analysis";
+
+// Qt filters and handlers are process-wide. Keep the capture itself limited
+// to this test thread and forward all other messages to the previous handler.
+class ScopedAnalysisDiagnostics final
+{
+public:
+    ScopedAnalysisDiagnostics()
+    {
+        active = this;
+        debug.store(true);
+        inheritedFilter.store(nullptr);
+        previousFilter = QLoggingCategory::installFilter(filter);
+        inheritedFilter.store(previousFilter);
+        const std::lock_guard lock(handlerMutex);
+        inheritedHandler = qInstallMessageHandler(capture);
+    }
+
+    ~ScopedAnalysisDiagnostics()
+    {
+        {
+            const std::lock_guard lock(handlerMutex);
+            qInstallMessageHandler(inheritedHandler);
+        }
+        active = nullptr;
+        QLoggingCategory::installFilter(previousFilter);
+        inheritedFilter.store(nullptr);
+    }
+
+    ScopedAnalysisDiagnostics(const ScopedAnalysisDiagnostics&) = delete;
+    ScopedAnalysisDiagnostics& operator=(const ScopedAnalysisDiagnostics&) = delete;
+
+    void disableDebug()
+    {
+        debug.store(false);
+        QLoggingCategory::installFilter(filter);
+    }
+
+    QStringList messages;
+
+private:
+    static void filter(QLoggingCategory* category)
+    {
+        if (const auto previous = inheritedFilter.load()) previous(category);
+        if (std::strcmp(category->categoryName(), kAnalysisDiagnosticCategory) == 0)
+            category->setEnabled(QtDebugMsg, debug.load());
+    }
+
+    static void capture(QtMsgType type, const QMessageLogContext& context, const QString& text)
+    {
+        if (active && type == QtDebugMsg && context.category
+            && std::strcmp(context.category, kAnalysisDiagnosticCategory) == 0) {
+            active->messages.push_back(text);
+            return;
+        }
+        QtMessageHandler previous;
+        {
+            const std::lock_guard lock(handlerMutex);
+            previous = inheritedHandler;
+        }
+        if (previous) previous(type, context, text);
+        else std::fprintf(stderr, "%s\n", qFormatLogMessage(type, context, text).toLocal8Bit().constData());
+    }
+
+    QLoggingCategory::CategoryFilter previousFilter = nullptr;
+    static inline std::atomic<QLoggingCategory::CategoryFilter> inheritedFilter{nullptr};
+    static inline std::atomic<bool> debug{false};
+    static inline std::mutex handlerMutex;
+    static inline QtMessageHandler inheritedHandler = nullptr;
+    static inline thread_local ScopedAnalysisDiagnostics* active = nullptr;
+};
+
+QJsonObject analysisDiagnosticRecord(const QString& message)
+{
+    const auto prefix = QStringLiteral("@diagnostic ");
+    if (!message.startsWith(prefix)) return {};
+    return QJsonDocument::fromJson(message.mid(prefix.size()).toUtf8()).object();
+}
+
 template <typename T>
 GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
@@ -364,6 +453,80 @@ private slots:
         QCOMPARE(store.results().front()->dataset->series.front().y.front(), 5.0);
         QVERIFY(store.remove(resultId));
         QVERIFY(store.results().isEmpty());
+    }
+
+    void storeEmitsStructuredAnalysisDiagnostics()
+    {
+        AnalysisResultStore store;
+        ScopedAnalysisDiagnostics diagnostics;
+        AnalysisResult result;
+        result.mode = AnalysisMode::Measure;
+        result.source.sourceId = QStringLiteral("calibration-sample");
+        result.source.producerFrameId = QStringLiteral("576460752303423523");
+        result.source.generation = 9007199254741497ULL;
+        result.region.id = 18014398509481989ULL;
+        result.region.shape = AnalysisRegionShape::Rectangle;
+        result.region.center = QPointF(-1.75, 3.125);
+        result.region.width = 3.5;
+        result.region.height = 2.75;
+        result.region.angle = 11.25;
+        result.sampleCounts.total = 6;
+        result.sampleCounts.valid = 2;
+        result.sampleCounts.invalid = 4;
+        result.sampleCounts.exact = true;
+        AnalysisDataset data;
+        data.statistics.push_back({QStringLiteral("Calibrated height"), 2, -2.5, 7.5, 2.5, 5.0, {}, 6});
+        result.dataset = std::make_shared<const AnalysisDataset>(std::move(data));
+
+        const auto ready = store.append(result);
+        QVERIFY(ready && ready->isReady());
+        QCOMPARE(diagnostics.messages.size(), 1);
+        const auto event = analysisDiagnosticRecord(diagnostics.messages.front());
+        QCOMPARE(event.value("event"), QJsonValue(QStringLiteral("analysis_result")));
+        const auto fields = event.value("fields").toObject();
+        QCOMPARE(fields.value("resultId"), QJsonValue(ready->resultId.toString(QUuid::WithoutBraces)));
+        QCOMPARE(fields.value("mode"), QJsonValue(QStringLiteral("Measure")));
+        QCOMPARE(fields.value("state"), QJsonValue(static_cast<int>(AnalysisResultState::Ready)));
+        QCOMPARE(fields.value("errorCode"), QJsonValue(static_cast<int>(AnalysisErrorCode::None)));
+        QCOMPARE(fields.value("sourceId"), QJsonValue(QStringLiteral("calibration-sample")));
+        QCOMPARE(fields.value("frameId"), QJsonValue(QStringLiteral("576460752303423523")));
+        QCOMPARE(fields.value("generation"), QJsonValue(QStringLiteral("9007199254741497")));
+        QCOMPARE(fields.value("regionId"), QJsonValue(QStringLiteral("18014398509481989")));
+        QCOMPARE(fields.value("shape"), QJsonValue(static_cast<int>(AnalysisRegionShape::Rectangle)));
+        QCOMPARE(fields.value("centerX"), QJsonValue(-1.75));
+        QCOMPARE(fields.value("centerY"), QJsonValue(3.125));
+        QCOMPARE(fields.value("width"), QJsonValue(3.5));
+        QCOMPARE(fields.value("height"), QJsonValue(2.75));
+        QCOMPARE(fields.value("angle"), QJsonValue(11.25));
+        QCOMPARE(fields.value("samplesTotal"), QJsonValue(QStringLiteral("6")));
+        QCOMPARE(fields.value("samplesValid"), QJsonValue(QStringLiteral("2")));
+        QCOMPARE(fields.value("samplesInvalid"), QJsonValue(QStringLiteral("4")));
+        QCOMPARE(fields.value("countsExact"), QJsonValue(true));
+        const QJsonObject expectedStatistics{{"name", "Calibrated height"}, {"count", "2"},
+            {"minimum", -2.5}, {"maximum", 7.5}, {"mean", 2.5}, {"stddev", 5.0}};
+        QCOMPARE(fields.value("statistics"), QJsonValue(QJsonArray{expectedStatistics}));
+
+        result.state = AnalysisResultState::Error;
+        result.errorCode = AnalysisErrorCode::CalculationFailed;
+        result.diagnostic = QStringLiteral("Synthetic calibration rejected");
+        result.dataset.reset();
+        const auto failed = store.append(result);
+        QVERIFY(failed && !failed->isReady());
+        QCOMPARE(diagnostics.messages.size(), 2);
+        const auto failureEvent = analysisDiagnosticRecord(diagnostics.messages.back());
+        QCOMPARE(failureEvent.value("event"), QJsonValue(QStringLiteral("analysis_result")));
+        const auto failure = failureEvent.value("fields").toObject();
+        QCOMPARE(failure.value("resultId"), QJsonValue(failed->resultId.toString(QUuid::WithoutBraces)));
+        QCOMPARE(failure.value("state"), QJsonValue(static_cast<int>(AnalysisResultState::Error)));
+        QCOMPARE(failure.value("errorCode"), QJsonValue(static_cast<int>(AnalysisErrorCode::CalculationFailed)));
+        QCOMPARE(failure.value("diagnostic"), QJsonValue(QStringLiteral("Synthetic calibration rejected")));
+        QCOMPARE(failure.value("statistics"), QJsonValue(QJsonArray{}));
+
+        diagnostics.disableDebug();
+        const auto silent = store.append(std::move(result));
+        QCOMPARE(diagnostics.messages.size(), 2);
+        QCOMPARE(store.size(), 3);
+        QVERIFY(silent && store.results().back() == silent);
     }
 };
 
