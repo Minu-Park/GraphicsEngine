@@ -1,4 +1,7 @@
 #include "AnalysisCalculator.h"
+#include "data/GraphicsCpuProcessing.h"
+#include "data/detail/GraphicsRangeSampling.h"
+#include "data/detail/GraphicsRectangleSampling.h"
 #include "engine/analysis/HistogramBinPlanner.h"
 #include "engine/analysis/GraphicsStatisticsAccumulator.h"
 
@@ -61,9 +64,21 @@ struct StatisticsAccumulator : GraphicsCpu::detail::StatisticsAccumulator
     }
 };
 
+[[nodiscard]] AnalysisStatistics toAnalysisStatistics(
+    const GraphicsCpu::SampleStatistics& samples, const QString& name,
+    const MeasurementFieldDescriptor& field)
+{
+    return {name, samples.count, samples.minimum, samples.maximum, samples.mean, samples.stddev, field, samples.total};
+}
+
 [[nodiscard]] QRect rangeFrameRect(const RangeFrame& frame)
 {
     return QRect(0, 0, frame.width, frame.height);
+}
+
+[[nodiscard]] GraphicsCpu::RectangleRoi rectangleRoi(const AnalysisRegion& region) noexcept
+{
+    return {region.center.x(), region.center.y(), region.width, region.height, region.angle};
 }
 
 /** @brief Resolves a Rectangle center, falling back to the complete source image. */
@@ -71,91 +86,34 @@ struct StatisticsAccumulator : GraphicsCpu::detail::StatisticsAccumulator
                                                const int width,
                                                const int height)
 {
-    if (std::isfinite(region.center.x()) && std::isfinite(region.center.y())
-        && region.width > 0.0 && region.height > 0.0)
-    {
-        return region.center;
-    }
-
-    return QPointF((static_cast<double>(width) - 1.0) / 2.0,
-                   (static_cast<double>(height) - 1.0) / 2.0);
+    const auto [x, y] = GraphicsCpu::detail::rectangleCenter(rectangleRoi(region), width, height);
+    return QPointF(x, y);
 }
 
 /** @brief Resolves a positive Rectangle width in source-pixel units. */
 [[nodiscard]] double rectangleWidthForSource(const AnalysisRegion& region, const int width)
 {
-    return std::isfinite(region.width) && region.width > 0.0
-        ? region.width
-        : static_cast<double>(width);
+    return GraphicsCpu::detail::rectangleExtent(region.width, width);
 }
 
 /** @brief Resolves a positive Rectangle height in source-pixel units. */
 [[nodiscard]] double rectangleHeightForSource(const AnalysisRegion& region, const int height)
 {
-    return std::isfinite(region.height) && region.height > 0.0
-        ? region.height
-        : static_cast<double>(height);
+    return GraphicsCpu::detail::rectangleExtent(region.height, height);
 }
 
 /** @brief Normalizes a screen-clockwise Rectangle angle to [-180, 180) degrees. */
 [[nodiscard]] double normalizedRectangleAngle(const AnalysisRegion& region) noexcept
 {
-    if (!std::isfinite(region.angle))
-    {
-        return 0.0;
-    }
-
-    double angle = std::fmod(region.angle + 180.0, 360.0);
-    if (angle < 0.0)
-    {
-        angle += 360.0;
-    }
-    return angle - 180.0;
+    return GraphicsCpu::detail::normalizedRectangleAngle(region.angle);
 }
 
 /** @brief Visits rotated rectangle pixels with one rounding and inclusion rule. */
 template <typename Callback>
 void visitRectangleSamples(const AnalysisRegion& region, const int width, const int height, Callback&& callback)
 {
-    if (width <= 0 || height <= 0)
-    {
-        return;
-    }
-
-    const QPointF center = rectangleCenterForSource(region, width, height);
-    const double rectangleWidth = rectangleWidthForSource(region, width);
-    const double rectangleHeight = rectangleHeightForSource(region, height);
-    constexpr double kPi = 3.14159265358979323846;
-    const double angle = normalizedRectangleAngle(region) * (kPi / 180.0);
-    const double cosine = std::cos(angle);
-    const double sine = std::sin(angle);
-    const double halfWidth = rectangleWidth / 2.0;
-    const double halfHeight = rectangleHeight / 2.0;
-    const int columnCount = std::max(1, static_cast<int>(std::ceil(rectangleWidth)));
-    const int rowCount = std::max(1, static_cast<int>(std::ceil(rectangleHeight)));
-    constexpr double kTolerance = 1.0e-9;
-
-    for (int y = 0; y < height; ++y)
-    {
-        for (int x = 0; x < width; ++x)
-        {
-            const double deltaX = static_cast<double>(x) - center.x();
-            const double deltaY = static_cast<double>(y) - center.y();
-            const double localX = deltaX * cosine + deltaY * sine;
-            const double localY = -deltaX * sine + deltaY * cosine;
-            if (std::abs(localX) > halfWidth + kTolerance
-                || std::abs(localY) > halfHeight + kTolerance)
-            {
-                continue;
-            }
-
-            const int column = std::clamp(
-                static_cast<int>(std::floor(localX + halfWidth)), 0, columnCount - 1);
-            const int row = std::clamp(
-                static_cast<int>(std::floor(localY + halfHeight)), 0, rowCount - 1);
-            callback(QPoint(x, y), column, row);
-        }
-    }
+    GraphicsCpu::detail::visitRectangleSamples(rectangleRoi(region), width, height,
+        [&callback](int x, int y, int column, int row) { callback(QPoint(x, y), column, row); });
 }
 
 /** @brief Collects the rounded source-pixel samples along a Line region. */
@@ -240,47 +198,24 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     return QStringLiteral("Range");
 }
 
+[[nodiscard]] std::optional<GraphicsCpu::RangeField> nativeRangeField(RangeFrameChannel channel) noexcept
+{
+    switch (channel) {
+    case RangeFrameChannel::Range: return GraphicsCpu::RangeField::Range;
+    case RangeFrameChannel::Intensity: return GraphicsCpu::RangeField::Intensity;
+    case RangeFrameChannel::Confidence: return GraphicsCpu::RangeField::Confidence;
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] std::optional<double> rangeChannelValueAt(const RangeFrame& frame,
                                                         const RangeFrameChannel channel,
                                                         const int x,
                                                         const int y,
                                                         const GraphicsLengthUnit outputUnit)
 {
-    if (x < 0 || y < 0 || x >= frame.width || y >= frame.height)
-    {
-        return std::nullopt;
-    }
-
-    const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
-                            + static_cast<std::size_t>(x);
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        if (!frame.rangeSampleIsValid(index))
-        {
-            return std::nullopt;
-        }
-
-        {
-            const float value = frame.physicalZAt(index, outputUnit);
-            return std::isfinite(value) ? std::optional<double>(static_cast<double>(value))
-                                        : std::nullopt;
-        }
-    case RangeFrameChannel::Intensity:
-        if (!frame.intensitySampleIsValid(index))
-        {
-            return std::nullopt;
-        }
-        return static_cast<double>(frame.intensity[index]);
-    case RangeFrameChannel::Confidence:
-        if (!frame.confidenceSampleIsValid(index))
-        {
-            return std::nullopt;
-        }
-        return static_cast<double>(frame.confidence[index]);
-    }
-
-    return std::nullopt;
+    const auto field = nativeRangeField(channel);
+    return field ? GraphicsCpu::detail::rangeValueAt(frame, *field, x, y, outputUnit) : std::nullopt;
 }
 
 /** @brief Reads calibrated X/Y coordinates at one RangeFrame pixel. */
@@ -2072,6 +2007,23 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     data.region = request.region;
 
     const QVector<SampleChannel>& channels = source.channels;
+    // The native single-plane reducer does not choose UI channels or
+    // decode compressed, packed or derived-color data.
+    if (request.region.shape == AnalysisRegionShape::Rectangle && channels.size() == 1
+        && channels.front().kind == SampleChannel::Kind::Raw)
+    {
+        if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
+            image && graphicsImageHasScalar(image->pixelFormat))
+        {
+            const auto measured = GraphicsCpu::measureRectangle(*image, rectangleRoi(request.region));
+            if (measured)
+            {
+                data.statistics.push_back(toAnalysisStatistics(
+                    measured.value(), channels.front().name, channels.front().field));
+                return data;
+            }
+        }
+    }
     for (const SampleChannel& channel : channels)
     {
         const MeasurementFieldDescriptor field = channel.field;
@@ -2100,24 +2052,31 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     data.region = request.region;
 
     const MeasurementFieldDescriptor field = rangeFieldDescriptor(frame, channel, outputUnit);
-    StatisticsAccumulator accumulator;
-    visitAnalysisSamples(request.region, frame.width, frame.height,
-                         [&frame, channel, outputUnit, &accumulator](const QPoint& point,
-                                                                      const int,
-                                                                      const int)
+    const auto statistics = [&]
     {
-        const auto value = rangeChannelValueAt(frame,
-                                               channel,
-                                               point.x(),
-                                               point.y(),
-                                               outputUnit);
-        accumulator.add(value);
-    });
+        if (request.region.shape == AnalysisRegionShape::Rectangle)
+        {
+            if (const auto nativeField = nativeRangeField(channel))
+            {
+                const auto measured = GraphicsCpu::measureRectangle(
+                    frame, *nativeField, outputUnit, rectangleRoi(request.region));
+                if (measured) return toAnalysisStatistics(measured.value(), QString::fromStdString(field.displayName), field);
+            }
+        }
 
-    if (accumulator.total > 0U)
+        StatisticsAccumulator accumulator;
+        visitAnalysisSamples(request.region, frame.width, frame.height,
+                             [&frame, channel, outputUnit, &accumulator](const QPoint& point,
+                                                                          const int,
+                                                                          const int)
+        {
+            accumulator.add(rangeChannelValueAt(frame, channel, point.x(), point.y(), outputUnit));
+        });
+        return accumulator.toStatistics(QString::fromStdString(field.displayName), field);
+    }();
+    if (statistics.total > 0U)
     {
-        data.statistics.push_back(accumulator.toStatistics(
-            QString::fromStdString(field.displayName), field));
+        data.statistics.push_back(statistics);
         if (channel == RangeFrameChannel::Range)
         {
             data.statisticsUnit = outputUnit;

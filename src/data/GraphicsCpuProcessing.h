@@ -4,6 +4,7 @@
 #include "engine/GraphicsFrameContext.h"
 #include "engine/GraphicsImage.h"
 #include "engine/analysis/HistogramBinPlan.h"
+#include "graphics/data/GraphicsData.h"
 
 #include <cstdint>
 #include <vector>
@@ -24,6 +25,39 @@ struct ImageAnalysis
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<ImageAnalysis> analyze(
     const GraphicsImage& image, HistogramBinMode mode = HistogramBinMode::Automatic,
     int bins = 256, double binWidth = 0.0);
+
+// A clockwise, source-pixel rectangle sampled at integer pixel centers.
+// Nonpositive or nonfinite dimensions fall back to the source extent. If
+// the center is nonfinite or either dimension is not strictly positive, use the
+// source center. A nonfinite angle is treated as zero.
+struct RectangleRoi
+{
+    double centerX = 0, centerY = 0;
+    double width = 0, height = 0;
+    double angleDegrees = 0;
+};
+
+struct SampleStatistics
+{
+    std::uint64_t total = 0, count = 0;
+    double minimum = 0, maximum = 0, mean = 0, stddev = 0;
+};
+
+enum class RangeField { Range, Intensity, Confidence };
+
+// Measure one native scalar plane (Mono8, Mono16 little-endian, Mono32,
+// Mono32Signed or Mono32Float). Selected pixels contribute to total; only
+// finite values contribute to count and population statistics.
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<SampleStatistics> measureRectangle(
+    const GraphicsImage& image, const RectangleRoi& roi) noexcept;
+
+// Range is calibrated in the requested unit; the two auxiliary fields
+// count native values with their own independent validity masks. A missing
+// or invalid sample contributes to total but not count. An out-of-frame
+// ROI produces zero observations; invalid frames/field options are refused.
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<SampleStatistics> measureRectangle(
+    const RangeFrame& frame, RangeField field, GraphicsLengthUnit outputUnit,
+    const RectangleRoi& roi) noexcept;
 
 struct ImageRect { int x = 0, y = 0, width = 0, height = 0; };
 struct ImagePlacement { ImageRect source; int x = 0, y = 0; };

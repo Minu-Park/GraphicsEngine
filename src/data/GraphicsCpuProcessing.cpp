@@ -1,4 +1,6 @@
 #include "data/GraphicsCpuProcessing.h"
+#include "data/detail/GraphicsRangeSampling.h"
+#include "data/detail/GraphicsRectangleSampling.h"
 
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageScalar.h"
@@ -12,6 +14,20 @@
 
 namespace GraphicsCpu {
 namespace {
+
+[[nodiscard]] SampleStatistics finiteStatistics(const detail::StatisticsAccumulator& accumulator) noexcept
+{
+    SampleStatistics stats;
+    stats.total = accumulator.total;
+    stats.count = accumulator.count;
+    if (stats.count) {
+        stats.minimum = accumulator.minimum;
+        stats.maximum = accumulator.maximum;
+        stats.mean = static_cast<double>(accumulator.mean);
+        stats.stddev = accumulator.standardDeviation();
+    }
+    return stats;
+}
 
 [[nodiscard]] int pixelBytes(GraphicsImagePixelFormat format) noexcept
 {
@@ -51,6 +67,44 @@ void paste(std::uint8_t* destination, std::size_t stride, int bytes,
 }
 
 } // namespace
+
+GraphicsResult<SampleStatistics> measureRectangle(const GraphicsImage& image, const RectangleRoi& roi) noexcept
+{
+    if (!graphicsImageHasScalar(image.pixelFormat) || !image.isValid())
+        return GraphicsFrameError::InvalidInput;
+    detail::StatisticsAccumulator accumulator;
+    const bool wide = graphicsImageHasWideScalar(image.pixelFormat);
+    const bool mono8 = image.pixelFormat == GraphicsImagePixelFormat::Mono8;
+    detail::visitRectangleSamples(roi, image.width, image.height, [&](int x, int y, int, int) {
+        if (wide) {
+            accumulator.add(graphicsImageScalarAt(image, x, y));
+        } else {
+            const auto* row = image.data() + static_cast<std::size_t>(y) * image.stride;
+            if (mono8) {
+                accumulator.add(static_cast<double>(row[x]));
+            } else {
+                // The original native Mono16 Measure reads little-endian bytes,
+                // regardless of host alignment or the declared sensor code depth.
+                const auto* pixel = row + static_cast<std::size_t>(x) * 2U;
+                accumulator.add(static_cast<double>(pixel[0] | (static_cast<unsigned>(pixel[1]) << 8U)));
+            }
+        }
+    });
+    return finiteStatistics(accumulator);
+}
+
+GraphicsResult<SampleStatistics> measureRectangle(const RangeFrame& frame, RangeField field,
+    GraphicsLengthUnit outputUnit, const RectangleRoi& roi) noexcept
+{
+    if (!frame.isValid() || (field != RangeField::Range && field != RangeField::Intensity
+        && field != RangeField::Confidence))
+        return GraphicsFrameError::InvalidInput;
+    detail::StatisticsAccumulator accumulator;
+    detail::visitRectangleSamples(roi, frame.width, frame.height, [&](int x, int y, int, int) {
+        accumulator.add(detail::rangeValueAt(frame, field, x, y, outputUnit));
+    });
+    return finiteStatistics(accumulator);
+}
 
 GraphicsResult<ImageAnalysis> analyze(const GraphicsImage& image, HistogramBinMode mode,
                                       int bins, double binWidth)

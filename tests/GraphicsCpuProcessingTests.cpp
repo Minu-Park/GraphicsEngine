@@ -89,6 +89,95 @@ void countInvalidFloatSamples()
     assert(empty.value().histogram.binIndex(0.0) == -1);
 }
 
+void measureNativeScalarRectangles()
+{
+    const auto padded = image<std::uint8_t>(GraphicsImagePixelFormat::Mono8, 4, 3, 7,
+        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
+    const auto rotated = GraphicsCpu::measureRectangle(padded, {0, 1, 3, 1.5, 45}).value();
+    // Row-major samples [1, 5, 6, 9, 10], not any of the 0xFE padding.
+    assert(rotated.total == 5 && rotated.count == 5 && rotated.minimum == 1 && rotated.maximum == 10);
+    assert(std::abs(rotated.mean - 6.2) < 1e-12 && std::abs(rotated.stddev - std::sqrt(10.16)) < 1e-12);
+    const auto wrapped = GraphicsCpu::measureRectangle(padded, {0, 1, 3, 1.5, 405}).value();
+    const auto counterClockwise = GraphicsCpu::measureRectangle(padded, {0, 1, 3, 1.5, -45}).value();
+    assert(wrapped.mean == rotated.mean && wrapped.stddev == rotated.stddev);
+    assert(counterClockwise.count == 5 && std::abs(counterClockwise.mean - 4.6) < 1e-12);
+
+    const auto edge = GraphicsCpu::measureRectangle(padded, {0, 0, 2, 2, 0}).value();
+    assert(edge.count == 4 && edge.minimum == 1 && edge.maximum == 6 && edge.mean == 3.5);
+    const auto empty = GraphicsCpu::measureRectangle(padded, {-25, 0, 2, 2, 0}).value();
+    assert(empty.total == 0 && empty.count == 0 && empty.minimum == 0 && empty.maximum == 0);
+    const auto enormous = GraphicsCpu::measureRectangle(padded, {1.5, 1, 1e100, 1e100, 0}).value();
+    assert(enormous.total == 12 && enormous.mean == 6.5);
+
+    const auto nan = (std::numeric_limits<double>::quiet_NaN)();
+    const auto inf = (std::numeric_limits<double>::infinity)();
+    const auto fallback = GraphicsCpu::measureRectangle(padded, {50, 1, nan, 1, nan}).value();
+    assert(fallback.total == 4 && fallback.mean == 6.5);
+    // Positive infinity keeps the supplied center but falls back in extent,
+    // unlike NaN. Neither case is allowed to read outside the source.
+    assert(GraphicsCpu::measureRectangle(padded, {50, 1, inf, 1, 0}).value().total == 0);
+
+    auto mono = image<std::uint16_t>(GraphicsImagePixelFormat::Mono16, 2, 1, 7, {0x1234, 0xff00});
+    mono.declaredMonoSourceBits = 12;
+    const auto exact16 = GraphicsCpu::measureRectangle(mono, {}).value();
+    assert(exact16.minimum == 0x1234 && exact16.maximum == 0xff00);
+    const auto wide = image<std::uint32_t>(GraphicsImagePixelFormat::Mono32, 2, 1, 12, {16777216U, 16777217U});
+    const auto exact32 = GraphicsCpu::measureRectangle(wide, {}).value();
+    assert(exact32.minimum == 16777216.0 && exact32.maximum == 16777217.0 && exact32.mean == 16777216.5);
+    const auto signedImage = image<std::int32_t>(GraphicsImagePixelFormat::Mono32Signed, 2, 1, 12, {-7, 4});
+    assert(GraphicsCpu::measureRectangle(signedImage, {}).value().mean == -1.5);
+    const auto floating = image<float>(GraphicsImagePixelFormat::Mono32Float, 2, 2, 13,
+        {-2.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 5.0f});
+    const auto partial = GraphicsCpu::measureRectangle(floating, {}).value();
+    assert(partial.total == 4 && partial.count == 2 && partial.mean == 1.5 && partial.stddev == 3.5);
+    const auto invalidOnly = GraphicsCpu::measureRectangle(floating, {1, 0, 0.5, 0.5, 0}).value();
+    assert(invalidOnly.total == 1 && invalidOnly.count == 0 && invalidOnly.mean == 0);
+
+    mono.stride = 1;
+    assert(GraphicsCpu::measureRectangle(mono, {}).error() == GraphicsFrameError::InvalidInput);
+}
+
+void measureCalibratedRangeFields()
+{
+    constexpr auto millimeters = GraphicsLengthUnit::Millimeter;
+    using GraphicsCpu::RangeField;
+    GraphicsFrameBuilder storage;
+    RangeFrame range;
+    range.width = 2;
+    range.height = 2;
+    range.lengthUnit = GraphicsLengthUnit::Micrometer;
+    range.xScale = 250.0;
+    range.yScale = 500.0;
+    range.zScale = 2.0;
+    range.zOffset = -50.0;
+    range.zValues = storage.adopt(std::vector<float>{100.0f, std::numeric_limits<float>::quiet_NaN(), 300.0f, 400.0f}).value();
+    range.validMask = storage.adopt(std::vector<std::uint8_t>{1, 1, 0, 1}).value();
+    range.intensity = storage.adopt(std::vector<float>{10, 20, 30, 40}).value();
+    range.intensityValidMask = storage.adopt(std::vector<std::uint8_t>{0, 1, 1, 0}).value();
+    range.confidence = storage.adopt(std::vector<float>{1, 2, 3, 4}).value();
+    range.confidenceValidMask = storage.adopt(std::vector<std::uint8_t>{0, 0, 1, 0}).value();
+    assert(range.isValid());
+
+    const auto calibrated = GraphicsCpu::measureRectangle(range, RangeField::Range, millimeters, {}).value();
+    assert(calibrated.total == 4 && calibrated.count == 2);
+    assert(std::abs(calibrated.minimum - 0.15) < 1e-7 && std::abs(calibrated.maximum - 0.75) < 1e-7);
+    assert(std::abs(calibrated.mean - 0.45) < 1e-7 && std::abs(calibrated.stddev - 0.3) < 1e-7);
+    const auto intensity = GraphicsCpu::measureRectangle(range, RangeField::Intensity, millimeters, {}).value();
+    const auto confidence = GraphicsCpu::measureRectangle(range, RangeField::Confidence, millimeters, {}).value();
+    assert(intensity.total == 4 && intensity.count == 2 && intensity.mean == 25 && intensity.stddev == 5);
+    assert(confidence.total == 4 && confidence.count == 1 && confidence.mean == 3);
+    const auto excluded = GraphicsCpu::measureRectangle(range, RangeField::Range, millimeters, {20, 20, 1, 1, 0}).value();
+    assert(excluded.total == 0 && excluded.count == 0);
+    range.intensity = {};
+    const auto absent = GraphicsCpu::measureRectangle(range, RangeField::Intensity, millimeters, {}).value();
+    assert(absent.total == 4 && absent.count == 0);
+    assert(GraphicsCpu::measureRectangle(range, static_cast<RangeField>(7), millimeters, {}).error()
+        == GraphicsFrameError::InvalidInput);
+    range.width = 3;
+    assert(GraphicsCpu::measureRectangle(range, RangeField::Range, millimeters, {}).error()
+        == GraphicsFrameError::InvalidInput);
+}
+
 void composeCroppedOverlapAndLifetime()
 {
     auto a = image<std::uint8_t>(GraphicsImagePixelFormat::Mono8, 3, 2, 5, {1, 2, 3, 4, 5, 6});
@@ -144,6 +233,8 @@ int main()
 {
     analyzePaddedAndExact();
     countInvalidFloatSamples();
+    measureNativeScalarRectangles();
+    measureCalibratedRangeFields();
     composeCroppedOverlapAndLifetime();
     failCompositionWithoutAllocatingOrMutatingInputs();
 }
