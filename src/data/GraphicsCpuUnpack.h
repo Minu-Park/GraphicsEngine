@@ -23,6 +23,15 @@ struct UnpackImageOptions
  * 32-bit scalar, Bayer, BiColor, YCbCr, raw and compressed formats are not
  * part of this operation.
  *
+ * The result is a code container for measurement or processing, not a
+ * display conversion. RGB48/RGBA64 describe the 16-bit storage of each
+ * component, not its original code range: RGB24 white stores 255 in each
+ * component, not 65535. Original RGB component depth is not carried in
+ * the result. To preview these codes, retain the source format and map
+ * its component range (including alpha, if present) to the display range.
+ * A renderer that assumes full-range 16-bit color can display the raw
+ * result as dark or black.
+ *
  * Packed 10/12/14-bit codes use the existing least-significant-first bit
  * stream. A declared LSB/MSB word layout uses LE words when the original
  * full row fits them, otherwise the existing packed fallback applies.

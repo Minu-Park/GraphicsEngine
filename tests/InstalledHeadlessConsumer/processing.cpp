@@ -71,6 +71,28 @@ void installedUnpackPreservesRgbOrderAndAlpha(GraphicsFrameContext& context)
     assert(std::equal(bytes.begin(), bytes.end(), raw.data()));
 }
 
+void installedUnpackKeepsRgb24InItsSourceCodeRange(GraphicsFrameContext& context)
+{
+    // White and a nonuniform RGB24 pixel are codes, not full-range RGB48 colors.
+    constexpr std::array<std::uint8_t, 6> rgb{255, 255, 255, 128, 1, 240};
+    GraphicsImageWriterSource spec;
+    spec.data = rgb.data();
+    spec.size = rgb.size();
+    spec.width = 2;
+    spec.height = 1;
+    spec.stride = 6;
+    spec.pixelFormat = GraphicsImagePixelFormat::RGB24;
+    GraphicsFrameBuilder builder;
+    const auto source = writeGraphicsImage(builder, spec);
+    const auto result = GraphicsCpu::unpackImageCodes(context, source);
+    constexpr std::array<std::uint8_t, 12> expected{
+        255, 0, 255, 0, 255, 0, 128, 0, 1, 0, 240, 0};
+    assert(result && result.value().pixelFormat == GraphicsImagePixelFormat::RGB48
+           && result.value().width == 2 && result.value().height == 1
+           && result.value().pixels.size() == expected.size());
+    assert(std::equal(expected.begin(), expected.end(), result.value().data()));
+}
+
 void installedBayerProducesOwnedRgb(GraphicsFrameContext& context)
 {
     using Format = GraphicsImagePixelFormat;
@@ -204,6 +226,7 @@ int main()
 #endif
     installedBayerProducesOwnedRgb(context);
     installedUnpackPreservesRgbOrderAndAlpha(context);
+    installedUnpackKeepsRgb24InItsSourceCodeRange(context);
     GraphicsFrameBuilder builder(context);
     auto input = writeGraphicsImage(builder, spec);
     assert(input.isValid() && input.stride == 3 && input.data()[2] == 253);
