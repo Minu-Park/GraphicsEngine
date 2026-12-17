@@ -3,6 +3,7 @@
 #endif
 
 #include <data/GraphicsCpuProcessing.h>
+#include <data/GraphicsCpuRangeProfile.h>
 #ifdef WITH_MANAGED_ENGINE
 #include <backend/GraphicsEngine.h>
 #include <data/GraphicsRenderSource.h>
@@ -10,8 +11,10 @@
 #include <engine/GraphicsImageWriter.h>
 
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 int main()
 {
@@ -55,6 +58,60 @@ int main()
            && result.value().stddev == 3);
     const auto& bins = result.value().binCounts;
     assert(bins.size() == 256 && bins[3] == 2 && bins[9] == 2 && bins[253] == 0);
+    // This rectangle includes only the left column. The right column and
+    // the inter-row padding must not contribute to the installed ROI API.
+    const auto measured = GraphicsCpu::measureRectangle(a, {0, 0.5, 1, 2, 0});
+    assert(measured && measured.value().total == 2 && measured.value().count == 2
+           && measured.value().minimum == 3 && measured.value().maximum == 3
+           && measured.value().mean == 3 && measured.value().stddev == 0);
+
+    GraphicsFrameBuilder rangeBuilder(context);
+    RangeFrame range;
+    range.width = 3;
+    range.height = 1;
+    range.lengthUnit = GraphicsLengthUnit::Micrometer;
+    range.xScale = 250;
+    range.xOffset = 1000;
+    range.yOffset = 2000;
+    range.zScale = 2;
+    range.zOffset = -50;
+    range.zValues = rangeBuilder.adopt(std::vector<float>{150, 950, 400}).value();
+    range.validMask = rangeBuilder.adopt(std::vector<std::uint8_t>{1, 0, 1}).value();
+    range.confidence = rangeBuilder.adopt(std::vector<float>{10, 20, 30}).value();
+    range.confidenceValidMask = rangeBuilder.adopt(std::vector<std::uint8_t>{0, 1, 0}).value();
+    rangeBuilder.addRange("calibrated-range", range);
+    const auto rangeFrame = std::move(rangeBuilder).publish();
+    assert(rangeFrame && rangeFrame.value().ranges().size() == 1);
+    const auto& payload = rangeFrame.value().ranges().front().payload;
+    const auto* const originalDepth = payload.zValues.data();
+    constexpr auto outputUnit = GraphicsLengthUnit::Millimeter;
+    const GraphicsCpu::PixelLine requested{-10, 0, 10, 0};
+    const auto profile = GraphicsCpu::profileRangeLine(payload, RangeFrameChannel::Range, outputUnit, requested);
+    assert(profile && profile->distanceUnit == outputUnit && profile->endpoints);
+    assert(profile->line.x1 == 0 && profile->line.x2 == 2 && profile->line.y1 == 0 && profile->line.y2 == 0);
+    assert(profile->endpoints->x1 == 1 && profile->endpoints->x2 == 1.5
+           && profile->endpoints->y1 == 2 && profile->endpoints->y2 == 2);
+    assert(profile->distance == std::vector<double>({0, 0.25, 0.5}));
+    assert(profile->values.size() == 3 && profile->values[0] == 0.25
+           && std::isnan(profile->values[1]) && profile->values[2] == 0.75);
+    assert(profile->statistics.total == 3 && profile->statistics.count == 2
+           && profile->statistics.mean == 0.5 && profile->statistics.stddev == 0.25);
+
+    // An auxiliary field uses its own mask and unscaled values, even where
+    // depth is masked. A read does not change the frame or earlier result.
+    const auto confidence = GraphicsCpu::profileRangeLine(
+        payload, RangeFrameChannel::Confidence, outputUnit, requested);
+    assert(confidence && confidence->distance == profile->distance && confidence->values.size() == 3
+           && std::isnan(confidence->values[0]) && confidence->values[1] == 20 && std::isnan(confidence->values[2]));
+    assert(confidence->statistics.total == 3 && confidence->statistics.count == 1
+           && confidence->statistics.mean == 20);
+    const auto absent = GraphicsCpu::profileRangeLine(payload, RangeFrameChannel::Intensity, outputUnit, requested);
+    assert(absent && absent->distance == profile->distance && absent->values.size() == 3
+           && std::isnan(absent->values[0]) && std::isnan(absent->values[1]) && std::isnan(absent->values[2])
+           && absent->statistics.total == 3 && absent->statistics.count == 0);
+    assert(payload.zValues.data() == originalDepth && payload.zValues[1] == 950
+           && profile->values[0] == 0.25 && std::isnan(profile->values[1]));
+
     const GraphicsCpu::ImagePlacement first{{0, 0, 2, 2}, 0, 0};
     const GraphicsCpu::ImagePlacement second{{0, 0, 2, 2}, 1, 0};
     assert(GraphicsCpu::compose(context, 2, 2, a, first, a, second).error()
