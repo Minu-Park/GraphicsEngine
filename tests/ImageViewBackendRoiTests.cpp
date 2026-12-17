@@ -2888,6 +2888,119 @@ private slots:
         QVERIFY2(text.contains(QStringLiteral(" | Raw %1 0 | RGB ").arg(channel)), qPrintable(text));
     }
 
+    void nativeIntegerConversionPreservesSeparateDisplayAndCodePrecision()
+    {
+        using Format = GraphicsImagePixelFormat;
+        using Alignment = GraphicsImageBitAlignment;
+        struct Fixture { Format format; int bits, count; bool bgr, alpha; };
+        const Fixture cases[]{
+            {Format::Mono10Packed, 10, 1, false, false},
+            {Format::Mono12Packed, 12, 1, false, false},
+            {Format::Mono14Packed, 14, 1, false, false},
+            {Format::BGRA12Packed, 12, 4, true, true},
+            {Format::RGBX10Packed, 10, 4, false, false},
+            {Format::BGR48, 16, 3, true, false},
+        };
+        constexpr int width = 5, height = 3;
+        for (const auto& entry : cases)
+            for (const auto alignment : {Alignment::Packed, Alignment::LeastSignificant, Alignment::MostSignificant})
+                for (const bool word : {false, true})
+                {
+                    if (word && (alignment == Alignment::Packed || entry.bits == 16))
+                        continue;
+                    const unsigned mask = (1U << entry.bits) - 1U;
+                    const auto code = [&](int x, int y, int c) {
+                        return (0xce7U + 619U * x + 131U * y + 97U * c) & mask;
+                    };
+                    const int storageBits = word ? 16 : entry.bits;
+                    const int rowBytes = (width * entry.count * storageBits + 7) / 8;
+                    const int stride = rowBytes + (alignment == Alignment::Packed || word ? 3 : 0);
+                    const auto source = buildNativeImage(entry.format, width, height, stride,
+                        [&](std::uint8_t* bytes) {
+                            for (int y = 0; y < height; ++y)
+                            {
+                                auto* row = bytes + y * stride;
+                                for (int x = 0; x < width; ++x)
+                                    for (int c = 0; c < entry.count; ++c)
+                                    {
+                                        auto value = code(x, y, c);
+                                        if (word)
+                                            value = alignment == Alignment::MostSignificant
+                                                ? (value << (16 - entry.bits)) | ((1U << (16 - entry.bits)) - 1U)
+                                                : value | (0xFFFFU ^ mask);
+                                        for (int bit = 0; bit < storageBits; ++bit)
+                                        {
+                                            const int offset = (x * entry.count + c) * storageBits + bit;
+                                            if ((value & (1U << bit)) != 0U)
+                                                row[offset / 8] |= static_cast<std::uint8_t>(1U << (offset % 8));
+                                        }
+                                    }
+                                std::fill(row + rowBytes, row + stride, std::uint8_t{0xe1});
+                            }
+                        }, alignment);
+
+                    QImage buffer;
+                    for (const auto size : {QSize(width, height), QSize(3, 2)})
+                    {
+                        const auto output = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, size, 1);
+                        QCOMPARE(output.size(), size);
+                        for (int y = 0; y < size.height(); ++y)
+                            for (int x = 0; x < size.width(); ++x)
+                            {
+                                const int sx = x * width / size.width(), sy = y * height / size.height();
+                                if (entry.count == 1)
+                                {
+                                    QCOMPARE(output.format(), QImage::Format_Grayscale16);
+                                    quint16 observed = 0;
+                                    std::memcpy(&observed, output.constScanLine(y) + 2 * x, sizeof(observed));
+                                    QCOMPARE(observed, static_cast<quint16>(code(sx, sy, 0)));
+                                }
+                                else
+                                {
+                                    const auto byte = [&](int c) { return static_cast<int>(code(sx, sy, c) >> (entry.bits - 8)); };
+                                    QCOMPARE(output.pixelColor(x, y),
+                                        QColor(byte(entry.bgr ? 2 : 0), byte(1), byte(entry.bgr ? 0 : 2),
+                                               entry.alpha ? byte(3) : 255));
+                                }
+                            }
+                    }
+                }
+    }
+
+    void nativeParallelWritersMatchSingleWorkerRows()
+    {
+        using Format = GraphicsImagePixelFormat;
+        struct Fixture { Format format; QColor first; };
+        const Fixture cases[]{
+            {Format::Binary, QColor(255, 255, 255)},
+            {Format::BGR10Packed, QColor(150, 90, 105)},
+            {Format::BGRA64, QColor(165, 165, 165, 165)},
+            {Format::BayerRG8, QColor(165, 165, 165)},
+            {Format::BayerRG12, QColor(90, 128, 165)},
+            {Format::BiColorRGBG8, QColor(165, 165, 165)},
+        };
+
+        // Cross even the lightweight parallel threshold and keep odd row tails.
+        constexpr int width = 1025, height = 1025;
+        for (const auto& entry : cases)
+        {
+            const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(entry.format, width)) + 3;
+            const auto source = buildNativeImage(entry.format, width, height, stride,
+                [&](std::uint8_t* bytes) { std::memset(bytes, 0xa5, static_cast<std::size_t>(stride) * height); });
+            QImage scratch;
+            const auto serial = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize(), 1);
+            QVERIFY(!serial.isNull());
+            QCOMPARE(serial.pixelColor(0, 0), entry.first);
+            const auto parallel = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize(), 4);
+            QCOMPARE(parallel.size(), serial.size());
+            QCOMPARE(parallel.format(), serial.format());
+            // QImage output padding is not part of the pixel contract.
+            const auto rowBytes = static_cast<std::size_t>((width * serial.depth() + 7) / 8);
+            for (int y = 0; y < height; ++y)
+                QCOMPARE(std::memcmp(serial.constScanLine(y), parallel.constScanLine(y), rowBytes), 0);
+        }
+    }
+
     void packedBayerKeepsFixedPixelsAtPreviewThreshold()
     {
         // Distinct low four bits make raw-rounding vs preview-byte averaging observable.
@@ -2940,6 +3053,68 @@ private slots:
         const auto isolated = NativeImageConversion::convertGraphicsImageToQImage(one, buffer, QSize(), 1);
         QCOMPARE(isolated.size(), QSize(1, 1));
         QCOMPARE(isolated.pixelColor(0, 0), QColor(165, 0, 0));
+    }
+
+    void biColorAndYcbcrKeepFixedPixels()
+    {
+        using Format = GraphicsImagePixelFormat;
+        const auto bicolor = buildNativeImage(Format::BiColorRGBG8, 4, 3, 5, [](std::uint8_t* bytes) {
+            constexpr std::uint8_t rows[]{10,21,52,83,255,91,103,112,125,255,130,146,171,194,255};
+            std::copy_n(rows, sizeof rows, bytes);
+        });
+        QImage buffer;
+        const auto full = NativeImageConversion::convertGraphicsImageToQImage(bicolor, buffer, QSize(), 1);
+        QCOMPARE(full.size(), QSize(4, 3));
+        QCOMPARE(full.pixelColor(1, 0), QColor(31, 21, 101));
+        QCOMPARE(full.pixelColor(2, 1), QColor(111, 112, 112));
+        const auto masked = NativeImageConversion::convertGraphicsImageToQImage(
+            bicolor, buffer, QSize(2, 3), 1, 0x05);
+        QCOMPARE(masked.pixelColor(1, 0), QColor(52, 0, 112));
+        QCOMPARE(masked.pixelColor(1, 1), QColor(111, 0, 112));
+
+        // Exactly the expensive-path OpenMP threshold, with no row padding.
+        constexpr int extent = 512;
+        const auto large = buildNativeImage(Format::BiColorRGBG8, extent, extent, extent,
+            [](std::uint8_t* bytes) {
+                for (int y = 0; y < extent; ++y)
+                    for (int x = 0; x < extent; ++x)
+                        bytes[y * extent + x] = (x & 1) ? 73 : (y & 1) ? 181 : 19;
+            });
+        const auto serial = NativeImageConversion::convertGraphicsImageToQImage(large, buffer, QSize(), 1);
+        const auto parallel = NativeImageConversion::convertGraphicsImageToQImage(large, buffer, QSize(), 2);
+        QVERIFY(!serial.isNull() && !parallel.isNull());
+        QCOMPARE(parallel.pixelColor(extent - 1, extent - 1), QColor(19, 73, 181));
+        QCOMPARE(parallel, serial);
+
+        for (bool cbFirst : {false, true})
+        {
+            const auto format = cbFirst ? Format::YCbCr422_8_CbYCrY : Format::YCbCr422_8;
+            const auto ycbcr = buildNativeImage(format, 4, 2, 11, [=](std::uint8_t* bytes) {
+                constexpr std::uint8_t rows[]{
+                    16,128,235,128,10,240,220,16,255,255,255,
+                    100,74,135,174,250,0,20,255,253,253,253};
+                std::copy_n(rows, sizeof rows, bytes);
+                if (cbFirst)
+                    for (int y = 0; y < 2; ++y)
+                        for (int i = 0; i < 8; i += 2)
+                            std::swap(bytes[y * 11 + i], bytes[y * 11 + i + 1]);
+            });
+            const auto scaled = NativeImageConversion::convertGraphicsImageToQImage(
+                ycbcr, buffer, QSize(5, 3), 1);
+            QCOMPARE(scaled.size(), QSize(5, 3));
+            QCOMPARE(scaled.pixelColor(2, 0), QColor(235, 235, 235, 255));
+            QCOMPARE(scaled.pixelColor(4, 0), QColor(63, 255, 255, 255));
+            QCOMPARE(scaled.pixelColor(4, 2), QColor(198, 0, 0, 255));
+
+            const auto plan = ImageDisplayPlan::resolve(ycbcr, {});
+            const QRect lastPixel(3, 1, 1, 1);
+            QCOMPARE(NativeImageConversion::normalizedNativeTileRect(ycbcr, plan, lastPixel),
+                     QRect(2, 1, 2, 1));
+            const auto tile = NativeImageConversion::convertNativeTile(ycbcr, plan, lastPixel, QSize(2, 1), {}, 1);
+            QCOMPARE(tile.size(), QSize(2, 1));
+            QCOMPARE(tile.pixelColor(0, 0), QColor(255, 203, 23, 255));
+            QCOMPARE(tile.pixelColor(1, 0), QColor(198, 0, 0, 255));
+        }
     }
 
     // GE-42/D5: odd-size frames demosaic without borrowing another channel.

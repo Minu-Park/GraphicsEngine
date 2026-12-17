@@ -3,6 +3,7 @@
 #endif
 
 #include <data/GraphicsCpuBayer.h>
+#include <data/GraphicsCpuUnpack.h>
 #include <data/GraphicsCpuHistogram.h>
 #include <data/GraphicsCpuImageProfile.h>
 #include <data/GraphicsCpuProcessing.h>
@@ -35,6 +36,39 @@ void assertUniformRgb(const GraphicsImage& image, int width, int height,
         for (int x = 0; x < width; ++x)
             assert(std::equal(expected.begin(), expected.end(), row + 3 * x));
     }
+}
+
+void installedUnpackPreservesRgbOrderAndAlpha(GraphicsFrameContext& context)
+{
+    // Stored BGRA12 has an MSB word per component and padding on the odd row.
+    constexpr std::array<std::uint16_t, 12> bgra{
+        21, 43, 65, 87, 0xfed, 0x123, 0x234, 0x7ab, 0xdac, 0x24e, 0x81f, 0x101};
+    std::array<std::uint8_t, 26> bytes{};
+    bytes.fill(0xe1);
+    for (std::size_t i = 0; i < bgra.size(); ++i)
+    {
+        const auto word = static_cast<std::uint16_t>((bgra[i] << 4U) | 0x0fU);
+        bytes[2 * i] = static_cast<std::uint8_t>(word);
+        bytes[2 * i + 1] = static_cast<std::uint8_t>(word >> 8U);
+    }
+    GraphicsImageWriterSource spec;
+    spec.data = bytes.data(); spec.size = bytes.size();
+    spec.width = 3; spec.height = 1; spec.stride = 26;
+    spec.pixelFormat = GraphicsImagePixelFormat::BGRA12Packed;
+    spec.bitAlignment = GraphicsImageBitAlignment::MostSignificant;
+    spec.frameSequence = 23;
+    GraphicsFrameBuilder builder;
+    const auto raw = writeGraphicsImage(builder, spec);
+    const auto output = GraphicsCpu::unpackImageCodes(context, raw, {GraphicsCpu::ImageRect{1, 0, 2, 1}, 3, 1});
+    constexpr std::array<std::uint8_t, 24> expected{
+        0x34, 0x02, 0x23, 0x01, 0xed, 0x0f, 0xab, 0x07,
+        0x34, 0x02, 0x23, 0x01, 0xed, 0x0f, 0xab, 0x07,
+        0x1f, 0x08, 0x4e, 0x02, 0xac, 0x0d, 0x01, 0x01};
+    assert(output && output.value().pixelFormat == GraphicsImagePixelFormat::RGBA64
+           && output.value().frameSequence == 23 && output.value().stride == 24
+           && output.value().data() != raw.data() && output.value().pixels.size() == expected.size());
+    assert(std::equal(expected.begin(), expected.end(), output.value().data()));
+    assert(std::equal(bytes.begin(), bytes.end(), raw.data()));
 }
 
 void installedBayerProducesOwnedRgb(GraphicsFrameContext& context)
@@ -140,6 +174,13 @@ void installedBayerProducesOwnedRgb(GraphicsFrameContext& context)
     }
     assert(!sourceLife.alive());
     assertUniformRgb(retained, 3, 1, {0x32, 0x00, 0xbb});
+    using Channel = GraphicsCpu::AnalysisPixelChannel;
+    assert(GraphicsCpu::sampleAnalysisPixel(retained, 2, 0, Channel::Red) == 50);
+    assert(GraphicsCpu::sampleAnalysisPixel(retained, 2, 0, Channel::Blue) == 187);
+    const auto luma = GraphicsCpu::sampleAnalysisPixel(retained, 2, 0, Channel::Luma);
+    assert(luma && std::abs(*luma - 36.268) < 1e-9);
+    assert(!GraphicsCpu::sampleAnalysisPixel(retained, 3, 0, Channel::Luma));
+    assert(!GraphicsCpu::sampleAnalysisPixel(retained, 2, 0, Channel::Alpha));
 }
 }
 
@@ -162,6 +203,7 @@ int main()
     auto& context = GraphicsFrameContext::local();
 #endif
     installedBayerProducesOwnedRgb(context);
+    installedUnpackPreservesRgbOrderAndAlpha(context);
     GraphicsFrameBuilder builder(context);
     auto input = writeGraphicsImage(builder, spec);
     assert(input.isValid() && input.stride == 3 && input.data()[2] == 253);

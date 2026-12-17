@@ -17,6 +17,8 @@
 #include <numeric>
 #include <vector>
 
+void testCpuColorDecode();
+
 namespace {
 template<class T>
 GraphicsImage image(GraphicsImagePixelFormat format, int width, int height, int stride,
@@ -86,6 +88,88 @@ void interpolatePrivateBayerRowsWithOddBorders()
     constexpr std::array<std::uint8_t, 17> expected{
         253, 34, 33, 60, 49, 37, 60, 63, 45, 75, 78, 60, 90, 92, 51, 90, 253};
     assert(rgb == expected);
+}
+
+GraphicsImage encodedImage(GraphicsImagePixelFormat format, int width, int height, int stride,
+                           const std::vector<std::uint8_t>& bytes,
+                           GraphicsImageBitAlignment alignment = GraphicsImageBitAlignment::Packed)
+{
+    GraphicsFrameBuilder builder;
+    GraphicsImageWriterSource source;
+    source.data = bytes.data();
+    source.size = bytes.size();
+    source.width = width;
+    source.height = height;
+    source.stride = stride;
+    source.pixelFormat = format;
+    source.bitAlignment = alignment;
+    return writeGraphicsImage(builder, source);
+}
+
+void readsNativeAnalysisCodesWithoutDisplayScaling()
+{
+    using Channel = GraphicsCpu::AnalysisPixelChannel;
+    using Format = GraphicsImagePixelFormat;
+    using Align = GraphicsImageBitAlignment;
+    using GraphicsCpu::sampleAnalysisPixel;
+
+    // Three packed 12-bit pixels per row, with two bytes of stride padding.
+    const auto packed = encodedImage(Format::Mono12Packed, 3, 2, 7,
+        {0x09, 0xb0, 0x3a, 0xfb, 0x01, 0xfe, 0xfd,
+         0x80, 0x12, 0x00, 0xfe, 0x0f, 0xfc, 0xfb});
+    assert(sampleAnalysisPixel(packed, 0, 0, Channel::Raw) == 9);
+    assert(sampleAnalysisPixel(packed, 1, 0, Channel::Raw) == 939);
+    assert(sampleAnalysisPixel(packed, 2, 0, Channel::Raw) == 507);
+    assert(sampleAnalysisPixel(packed, 0, 1, Channel::Raw) == 640);
+    assert(sampleAnalysisPixel(packed, 1, 1, Channel::Raw) == 1);
+    assert(sampleAnalysisPixel(packed, 2, 1, Channel::Raw) == 4094);
+    assert(!sampleAnalysisPixel(packed, -1, 0, Channel::Raw));
+    assert(!sampleAnalysisPixel(packed, 3, 1, Channel::Raw));
+    assert(!sampleAnalysisPixel(packed, 0, 2, Channel::Raw));
+
+    const auto shortDeclaredWords = encodedImage(Format::Mono12Packed, 3, 1, 5,
+        {0x09, 0xb0, 0x3a, 0xfb, 0x01}, Align::MostSignificant);
+    const auto words = encodedImage(Format::Mono12Packed, 3, 1, 6,
+        {0x90, 0x00, 0xb0, 0x3a, 0xb0, 0x1f}, Align::MostSignificant);
+    assert(sampleAnalysisPixel(shortDeclaredWords, 1, 0, Channel::Raw) == 939);
+    assert(sampleAnalysisPixel(words, 1, 0, Channel::Raw) == 939);
+    auto malformedAlignment = words;
+    malformedAlignment.bitAlignment = static_cast<Align>(127);
+    assert(malformedAlignment.isValid()); // Buffer geometry alone does not validate producer metadata.
+    assert(!sampleAnalysisPixel(malformedAlignment, 1, 0, Channel::Raw));
+
+    const auto bgr = encodedImage(Format::BGR48, 1, 1, 8, {0x21, 0x43, 0x65, 0x87, 0xa9, 0xcb, 0xde, 0xad});
+    assert(sampleAnalysisPixel(bgr, 0, 0, Channel::Red) == 52137);
+    assert(sampleAnalysisPixel(bgr, 0, 0, Channel::Green) == 34661);
+    assert(sampleAnalysisPixel(bgr, 0, 0, Channel::Blue) == 17185);
+    const auto luma = sampleAnalysisPixel(bgr, 0, 0, Channel::Luma);
+    assert(luma && std::abs(*luma - 37894.060) < 1e-9);
+    assert(!sampleAnalysisPixel(bgr, 0, 0, Channel::Alpha));
+    const auto rgba = encodedImage(Format::RGBA32, 1, 1, 4, {201, 37, 91, 5});
+    assert(sampleAnalysisPixel(rgba, 0, 0, Channel::Alpha) == 5);
+
+    const auto yuyv = encodedImage(Format::YCbCr422_8, 4, 1, 10, {17, 71, 29, 103, 41, 59, 53, 127, 248, 249});
+    const auto uyvy = encodedImage(Format::YCbCr422_8_CbYCrY, 4, 1, 10, {71, 17, 103, 29, 59, 41, 127, 53, 246, 247});
+    for (auto source : {&yuyv, &uyvy}) {
+        assert(sampleAnalysisPixel(*source, 1, 0, Channel::Luma) == 29);
+        assert(sampleAnalysisPixel(*source, 1, 0, Channel::ChromaBlue) == 71);
+        assert(sampleAnalysisPixel(*source, 1, 0, Channel::ChromaRed) == 103);
+        assert(sampleAnalysisPixel(*source, 3, 0, Channel::Luma) == 53);
+        assert(sampleAnalysisPixel(*source, 3, 0, Channel::ChromaBlue) == 59);
+        assert(sampleAnalysisPixel(*source, 3, 0, Channel::ChromaRed) == 127);
+        assert(!sampleAnalysisPixel(*source, 3, 0, Channel::Red));
+    }
+
+    const auto signedWords = image<std::int32_t>(Format::Mono32Signed, 1, 1, 4,
+        {(std::numeric_limits<std::int32_t>::min)()});
+    assert(sampleAnalysisPixel(signedWords, 0, 0, Channel::Raw) == -2147483648.0);
+    const auto floats = image<float>(Format::Mono32Float, 3, 1, 12,
+        {-0.25F, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()});
+    assert(sampleAnalysisPixel(floats, 0, 0, Channel::Raw) == -0.25);
+    const auto infinite = sampleAnalysisPixel(floats, 1, 0, Channel::Raw);
+    const auto nan = sampleAnalysisPixel(floats, 2, 0, Channel::Raw);
+    assert(infinite && std::isinf(*infinite) && nan && std::isnan(*nan));
+    assert(!sampleAnalysisPixel(floats, 2, 0, Channel::Luma));
 }
 
 void analyzePaddedAndExact()
@@ -274,13 +358,18 @@ void failCompositionWithoutAllocatingOrMutatingInputs()
 }
 }
 
+void testUnpackImageCodes();
+
 int main()
 {
     interpolatePrivateBayerRowsWithOddBorders();
+    readsNativeAnalysisCodesWithoutDisplayScaling();
     analyzePaddedAndExact();
+    testCpuColorDecode();
     countInvalidFloatSamples();
     measureNativeScalarRectangles();
     measureCalibratedRangeFields();
     composeCroppedOverlapAndLifetime();
     failCompositionWithoutAllocatingOrMutatingInputs();
+    testUnpackImageCodes();
 }

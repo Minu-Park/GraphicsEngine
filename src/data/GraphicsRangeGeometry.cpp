@@ -1,5 +1,6 @@
 #include "GraphicsRangeGeometry.h"
 #include "data/detail/GraphicsOrganizedQuad.h"
+#include "detail/GraphicsObservedCancellation.h"
 #include "detail/GraphicsPointProjection.h"
 
 #include "engine/GraphicsFrameBuilder.h"
@@ -199,7 +200,8 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     {
         rowPointStarts->clear();
     }
-    if ((cancelled && cancelled->load(std::memory_order_relaxed)) || !frame.canDerivePointCloud())
+    GraphicsRangeGeometry::detail::ObservedCancellation stop(cancelled);
+    if (stop.requested() || !frame.canDerivePointCloud())
     {
         return GraphicsFrameError::InvalidInput;
     }
@@ -219,12 +221,12 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     GRAPHICSENGINE_OMP_PARALLEL_FOR
     for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
     {
-        if (cancelled && cancelled->load(std::memory_order_relaxed)) continue;
+        if (stop.requested()) continue;
         const auto y = static_cast<std::size_t>(ySigned);
         std::size_t rowCount = 0U;
         for (std::size_t x = 0; x < width; ++x)
         {
-            if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
+            if ((x & 4095U) == 0U && stop.requested()) break;
             const std::size_t index = y * width + x;
             if (!isRenderablePoint(frame, index, static_cast<int>(x), static_cast<int>(y)))
             {
@@ -237,7 +239,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         rowValidCounts[y] = rowCount;
     }
 
-    if (cancelled && cancelled->load(std::memory_order_relaxed)) return GraphicsFrameError::InvalidInput;
+    if (stop.requested()) return GraphicsFrameError::InvalidInput;
     for (std::size_t y = 0; y < height; ++y)
     {
         validPointCount += rowValidCounts[y];
@@ -248,7 +250,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         return GraphicsFrameError::InvalidInput;
     }
 
-    if (cancelled && cancelled->load(std::memory_order_relaxed))
+    if (stop.requested())
     {
         return GraphicsFrameError::InvalidInput;
     }
@@ -306,6 +308,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         confidenceRegion = std::move(res).value();
     }
 
+    if (stop.requested()) return GraphicsFrameError::InvalidInput;
     if (rowPointStarts != nullptr)
     {
         rowPointStarts->resize(height + 1U);
@@ -321,11 +324,11 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         GRAPHICSENGINE_OMP_PARALLEL_FOR
         for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
         {
-            if (cancelled && cancelled->load(std::memory_order_relaxed)) continue;
+            if (stop.requested()) continue;
             const auto y = static_cast<std::size_t>(ySigned);
             for (std::size_t x = 0; x < width; ++x)
             {
-                if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
+                if ((x & 4095U) == 0U && stop.requested()) break;
                 const std::size_t index = y * width + x;
                 const std::size_t tupleOffset = index * 3U;
                 xyzRegion[tupleOffset] = frame.physicalXAt(index, static_cast<int>(x));
@@ -347,12 +350,6 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
                 }
             }
         }
-
-        if (cancelled && cancelled->load(std::memory_order_relaxed))
-        {
-            if (rowPointStarts) rowPointStarts->clear();
-            return GraphicsFrameError::InvalidInput;
-        }
     }
     else
     {
@@ -367,12 +364,12 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         GRAPHICSENGINE_OMP_PARALLEL_FOR
         for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
         {
-            if (cancelled && cancelled->load(std::memory_order_relaxed)) continue;
+            if (stop.requested()) continue;
             const auto y = static_cast<std::size_t>(ySigned);
             std::size_t out = rowOffsets[y];
             for (std::size_t x = 0; x < width; ++x)
             {
-                if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
+                if ((x & 4095U) == 0U && stop.requested()) break;
                 const std::size_t index = y * width + x;
                 if (!isRenderablePoint(frame, index, static_cast<int>(x), static_cast<int>(y)))
                 {
@@ -401,12 +398,12 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
                 ++out;
             }
         }
+    }
 
-        if (cancelled && cancelled->load(std::memory_order_relaxed))
-        {
-            if (rowPointStarts) rowPointStarts->clear();
-            return GraphicsFrameError::InvalidInput;
-        }
+    if (stop.requested())
+    {
+        if (rowPointStarts) rowPointStarts->clear();
+        return GraphicsFrameError::InvalidInput;
     }
 
     PointCloudData cloud;

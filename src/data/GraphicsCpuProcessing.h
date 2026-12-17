@@ -7,9 +7,20 @@
 #include "graphics/data/GraphicsData.h"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace GraphicsCpu {
+
+// Pixel coordinates are relative to the original immutable payload. Raw is
+// the stored mono/CFA code; Luma is encoded Y for YCbCr422 or BT.601 on the
+// native RGB component scale (without display scaling). Alpha is available
+// only on alpha-bearing formats. Invalid layout, coordinate or channel
+// returns nullopt; an in-bounds raw float can legitimately be NaN or infinite.
+enum class AnalysisPixelChannel { Raw, Red, Green, Blue, Alpha, Luma, ChromaBlue, ChromaRed };
+
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT std::optional<double> sampleAnalysisPixel(
+    const GraphicsImage& image, int x, int y, AnalysisPixelChannel channel) noexcept;
 
 struct ImageAnalysis
 {

@@ -17,6 +17,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineRangeGeometryTests tests/GraphicsRangeGeometryTests.cpp)
     set_target_properties(GraphicsEngineRangeGeometryTests PROPERTIES
         AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_compile_definitions(GraphicsEngineRangeGeometryTests PRIVATE GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY)
     target_link_libraries(GraphicsEngineRangeGeometryTests PRIVATE GraphicsEngine::RangeGeometry)
     add_test(NAME GraphicsEngineRangeGeometryTests COMMAND GraphicsEngineRangeGeometryTests)
 endif()

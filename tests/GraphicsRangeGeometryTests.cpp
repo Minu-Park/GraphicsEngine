@@ -3,6 +3,9 @@
 #endif
 
 #include "data/GraphicsRangeGeometry.h"
+#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
+#include "data/detail/GraphicsObservedCancellation.h"
+#endif
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <cassert>
@@ -201,6 +204,23 @@ public:
     GraphicsAllocationLifeRef first;
 };
 
+#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
+void observedCancellationDoesNotResumeAfterReset()
+{
+    using GraphicsRangeGeometry::detail::ObservedCancellation;
+    std::atomic<bool> source{false};
+    ObservedCancellation operation(&source);
+    ObservedCancellation noSource(nullptr);
+    assert(!noSource.requested() && !operation.requested());
+    source.store(true, std::memory_order_relaxed);
+    assert(operation.requested());
+    source.store(false, std::memory_order_relaxed);
+    assert(operation.requested());
+    ObservedCancellation laterOperation(&source);
+    assert(!laterOperation.requested());
+}
+#endif
+
 void rejectsAndReleasesUnpublishedStorage()
 {
     GraphicsFrameBuilder source;
@@ -218,6 +238,17 @@ void rejectsAndReleasesUnpublishedStorage()
         assert(allocator->calls == (cancel ? 4U : 2U));
         assert(allocator->first && !allocator->first.alive());
         assert(rows.empty() && output.openWriteRegions() == 0);
+    }
+
+    {
+        auto allocator = std::make_shared<TrackingAllocator>();
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        const std::atomic<bool> stop{true};
+        std::vector<std::size_t> rows{99};
+        const auto result = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows, &stop);
+        assert(!result && result.error() == GraphicsFrameError::InvalidInput);
+        assert(allocator->calls == 0 && rows.empty() && output.openWriteRegions() == 0);
     }
 
     GraphicsFrameContext disconnected(nullptr);
@@ -423,6 +454,9 @@ int main()
     cellPerimeterTriangulatesEveryValidityMask();
     centerHoleKeepsCompactSurfaceTriangles();
     preservesSignedCalibrationAndMaskedRowOrder();
+#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
+    observedCancellationDoesNotResumeAfterReset();
+#endif
     rejectsAndReleasesUnpublishedStorage();
     restoresShuffledUniformGridAndMesh();
     gridRestoreRejectsWithoutRetainingABacking();

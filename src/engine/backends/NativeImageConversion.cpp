@@ -1,6 +1,7 @@
 #include "engine/backends/NativeImageConversion.h"
 
 #include "data/detail/BayerRasterRows.h"
+#include "data/detail/ColorDecodeRows.h"
 
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/ImageConversionPolicy.h"
@@ -21,6 +22,9 @@
 #include <vector>
 
 using namespace NativePixelDecoding;
+using GraphicsCpu::detail::packedMono12Pair;
+using GraphicsCpu::detail::packedMonoCode;
+using GraphicsCpu::detail::readRgbCodes;
 using ImageDisplayPlan::Decoder;
 using ImageDisplayPlan::MonoRows;
 using ImageDisplayPlan::Plan;
@@ -28,6 +32,24 @@ using namespace NativeImageConversion;
 
 namespace
 {
+
+// Non-const scanLine() detaches and updates QImage state even for a unique
+// image. Resolve writable storage once before workers write independent rows.
+struct WritableImageRows
+{
+    explicit WritableImageRows(QImage& image) noexcept
+        : base(image.bits()), stride(image.bytesPerLine())
+    {}
+
+    [[nodiscard]] explicit operator bool() const noexcept { return base != nullptr && stride > 0; }
+    [[nodiscard]] uchar* operator[](const int row) const noexcept
+    {
+        return base + static_cast<qsizetype>(row) * stride;
+    }
+
+    uchar* const base;
+    const qsizetype stride;
+};
 
 [[nodiscard]] bool shouldParallelizeRows(
     const QSize& size,
@@ -243,15 +265,7 @@ namespace
     const int outputExtent,
     const int sourceExtent)
 {
-    return std::min(
-        sourceExtent - 1,
-        static_cast<int>(
-            static_cast<qint64>(outputCoordinate) * sourceExtent / outputExtent));
-}
-
-[[nodiscard]] int clampedCoordinate(const int value, const int limit)
-{
-    return std::clamp(value, 0, limit - 1);
+    return GraphicsCpu::detail::nearestSourceCoordinate(outputCoordinate, outputExtent, sourceExtent);
 }
 
 [[nodiscard]] bool hasReadableRows(const GraphicsImage& frame)
@@ -351,21 +365,6 @@ struct MonoWindow
     int scale;
 };
 
-template<int Bits>
-[[nodiscard]] unsigned packedMonoCode(const uchar* row, const int x)
-{
-    const auto bitOffset = static_cast<std::size_t>(x) * Bits;
-    const auto* sample = row + bitOffset / 8U;
-    const auto shift = bitOffset % 8U;
-    unsigned word = readLittleEndian16(sample);
-    if constexpr (Bits == 14)
-    {
-        if (shift > 2U)
-            word |= static_cast<unsigned>(sample[2]) << 16U;
-    }
-    return (word >> shift) & ((1U << Bits) - 1U);
-}
-
 // Resolve the reader and writer before entering the loop. The same walk
 // handles full rasters, clipped/aligned tiles and nearest-source sampling.
 template<int PackedBits = 0, typename ReadCode, typename MapCode>
@@ -396,9 +395,9 @@ void writeMonoRows(const MonoSourceRows& source, QImage& output, const int worke
                 const auto* bytes = row;
                 for (; x + 1 < width; x += 2, bytes += 3)
                 {
-                    const unsigned middle = bytes[1];
-                    target[x] = mapCode(bytes[0] | ((middle & 0xFU) << 8U));
-                    target[x + 1] = mapCode((middle >> 4U) | (static_cast<unsigned>(bytes[2]) << 4U));
+                    const auto codes = packedMono12Pair(bytes);
+                    target[x] = mapCode(codes[0]);
+                    target[x + 1] = mapCode(codes[1]);
                 }
             }
         }
@@ -508,13 +507,16 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     const QSize& presentationSize,
     const int maxWorkerThreads = 0)
 {
-    if (frame.stride * 8 < frame.width)
+    if (static_cast<std::int64_t>(frame.stride) * 8 < frame.width)
     {
         return {};
     }
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, sampleFormat);
+    const WritableImageRows outputRows(converted);
+    if (!outputRows)
+        return {};
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
@@ -523,7 +525,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
             y, conversionSize.height(), frame.height);
         const auto* input =
             frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
-        auto* output = converted.scanLine(y);
+        auto* output = outputRows[y];
         for (int x = 0; x < conversionSize.width(); ++x)
         {
             const int sourceX = sourceCoordinate(
@@ -547,13 +549,17 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     const int maxWorkerThreads = 0,
     const quint8 rgbMask = kRgbChannelMask)
 {
-    if (frame.stride * 8 < frame.width * componentBits * componentCount)
+    if (static_cast<std::int64_t>(frame.stride) * 8
+            < static_cast<std::int64_t>(frame.width) * componentBits * componentCount)
     {
         return {};
     }
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     const int outputComponents = hasAlpha ? 4 : 3;
     QImage converted(conversionSize, sampleFormat);
+    const WritableImageRows outputRows(converted);
+    if (!outputRows)
+        return {};
     const bool wordAligned = usesWordAlignedComponents(
         frame,
         componentBits,
@@ -566,29 +572,18 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
             y, conversionSize.height(), frame.height);
         const auto* input =
             frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
-        auto* output = converted.scanLine(y);
+        auto* output = outputRows[y];
         for (int x = 0; x < conversionSize.width(); ++x)
         {
             const int sourceX = sourceCoordinate(
                 x, conversionSize.width(), frame.width);
-            const int componentIndex = sourceX * componentCount;
-            const auto first = readComponent(
-                input, componentIndex, componentBits, frame.bitAlignment, wordAligned);
-            const auto g = readComponent(
-                input, componentIndex + 1, componentBits, frame.bitAlignment, wordAligned);
-            const auto third = readComponent(
-                input, componentIndex + 2, componentBits, frame.bitAlignment, wordAligned);
-            const auto r = bgrOrder ? third : first;
-            const auto b = bgrOrder ? first : third;
-            writeRgb888(
-                output + x * outputComponents,
-                scaleToByte(r, componentBits),
-                scaleToByte(g, componentBits),
-                scaleToByte(b, componentBits),
-                rgbMask);
+            const auto codes = readRgbCodes(input, static_cast<std::size_t>(sourceX), componentBits,
+                componentCount, bgrOrder, hasAlpha, frame.bitAlignment, wordAligned);
+            auto* pixel = output + static_cast<std::size_t>(x) * outputComponents;
+            writeRgb888(pixel, scaleToByte(codes.red, componentBits), scaleToByte(codes.green, componentBits),
+                        scaleToByte(codes.blue, componentBits), rgbMask);
             if (hasAlpha)
-                output[x * outputComponents + 3] = scaleToByte(readComponent(
-                    input, componentIndex + 3, componentBits, frame.bitAlignment, wordAligned), componentBits);
+                pixel[3] = scaleToByte(codes.alpha, componentBits);
         }
     }
     return converted;
@@ -607,7 +602,8 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
 {
     const int bytesPerComponent = componentBits / 8;
     const int bytesPerPixel = bytesPerComponent * componentCount;
-    if (bytesPerComponent <= 0 || frame.stride < frame.width * bytesPerPixel)
+    if (bytesPerComponent <= 0
+        || frame.stride < static_cast<std::int64_t>(frame.width) * bytesPerPixel)
     {
         return {};
     }
@@ -615,6 +611,9 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     const int outputComponents = hasAlpha ? 4 : 3;
     QImage converted(conversionSize, sampleFormat);
+    const WritableImageRows outputRows(converted);
+    if (!outputRows)
+        return {};
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
@@ -623,30 +622,18 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
             y, conversionSize.height(), frame.height);
         const auto* input =
             frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
-        auto* output = converted.scanLine(y);
+        auto* output = outputRows[y];
         for (int x = 0; x < conversionSize.width(); ++x)
         {
             const int sourceX = sourceCoordinate(
                 x, conversionSize.width(), frame.width);
-            const auto* pixel =
-                input + static_cast<std::size_t>(sourceX) * bytesPerPixel;
-            const auto first = readComponent(
-                pixel, 0, componentBits, GraphicsImageBitAlignment::Packed, false);
-            const auto green = readComponent(
-                pixel, 1, componentBits, GraphicsImageBitAlignment::Packed, false);
-            const auto third = readComponent(
-                pixel, 2, componentBits, GraphicsImageBitAlignment::Packed, false);
-            const auto red = bgrOrder ? third : first;
-            const auto blue = bgrOrder ? first : third;
-            writeRgb888(
-                output + x * outputComponents,
-                scaleToByte(red, componentBits),
-                scaleToByte(green, componentBits),
-                scaleToByte(blue, componentBits),
-                rgbMask);
+            const auto codes = readRgbCodes(input, static_cast<std::size_t>(sourceX), componentBits,
+                componentCount, bgrOrder, hasAlpha, GraphicsImageBitAlignment::Packed, false);
+            auto* pixel = output + static_cast<std::size_t>(x) * outputComponents;
+            writeRgb888(pixel, scaleToByte(codes.red, componentBits), scaleToByte(codes.green, componentBits),
+                        scaleToByte(codes.blue, componentBits), rgbMask);
             if (hasAlpha)
-                output[x * outputComponents + 3] = scaleToByte(readComponent(
-                    pixel, 3, componentBits, GraphicsImageBitAlignment::Packed, false), componentBits);
+                pixel[3] = scaleToByte(codes.alpha, componentBits);
         }
     }
     return converted;
@@ -665,21 +652,26 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     return Phase::None;
 }
 
-void convertBayer8FullInto(
+bool convertBayer8FullInto(
     const GraphicsImage& frame,
     const BayerPattern pattern,
     const int maxWorkerThreads,
     QImage& output)
 {
+    const WritableImageRows outputRows(output);
+    if (!outputRows)
+        return false;
+    const auto size = output.size();
     const graphics::detail::Bayer8Rows rows{
         frame.data(), static_cast<std::size_t>(frame.stride), frame.width, frame.height,
         graphics::detail::bayer8Cell(bayerPhase(pattern))};
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(output.size(), kExpensiveOpenMpPixelThreshold))
+#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(size, kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < frame.height; ++y)
     {
-        graphics::detail::demosaicBayer8Row(rows, y, output.scanLine(y));
+        graphics::detail::demosaicBayer8Row(rows, y, outputRows[y]);
     }
+    return true;
 }
 
 /**
@@ -728,26 +720,22 @@ void convertBayer8FullInto(
         && frame.height > 0)
     {
         QImage fast = makeBayerOutput(frame.width, frame.height);
-        if (!fast.isNull())
-        {
-            convertBayer8FullInto(frame, pattern, maxWorkerThreads, fast);
+        if (convertBayer8FullInto(frame, pattern, maxWorkerThreads, fast))
             return fast;
-        }
     }
     QImage converted(conversionSize, sampleFormat);
     const bool wordAligned = graphics::detail::usesBayerWords(frame, componentBits);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-    if (converted.isNull())
-    {
-        return converted;
-    }
+    const WritableImageRows outputRows(converted);
+    if (!outputRows)
+        return {};
     const graphics::detail::BayerRasterRows rows(frame, bayerPhase(pattern), componentBits,
         wordAligned, {region.x(), region.y(), region.width(), region.height(),
                       conversionSize.width(), conversionSize.height(), rgbMask});
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
-        rows.write(y, converted.scanLine(y));
+        rows.write(y, outputRows[y]);
     }
     return converted;
 }
@@ -761,84 +749,38 @@ void convertBayer8FullInto(
     const int maxWorkerThreads = 0,
     const quint8 rgbMask = kRgbChannelMask)
 {
-    if (frame.stride * 8 < frame.width * componentBits)
+    if (std::int64_t{frame.stride} * 8 < std::int64_t{frame.width} * componentBits)
     {
         return {};
     }
 
     const QSize conversionSize = presentationSize.isValid()
-        ? presentationSize
-        : QSize(frame.width, frame.height);
+        ? presentationSize : QSize(frame.width, frame.height);
     QImage converted(conversionSize, sampleFormat);
-    const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-    const auto sample = [&](const int x, const int y) -> uchar
-    {
-        const int cx = clampedCoordinate(x, frame.width);
-        const int cy = clampedCoordinate(y, frame.height);
-        const auto* line =
-            frame.data() + static_cast<std::size_t>(cy) * frame.stride;
-        return scaleToByte(
-            readComponent(
-                line,
-                cx,
-                componentBits,
-                frame.bitAlignment,
-                wordAligned),
-            componentBits);
-    };
-    const auto averageChannel =
-        [&](const int x, const int y, const BayerChannel channel) -> uchar
-    {
-        int total = 0;
-        int count = 0;
-        for (int dy = -1; dy <= 1; ++dy)
-        {
-            for (int dx = -1; dx <= 1; ++dx)
-            {
-                const int nx = clampedCoordinate(x + dx, frame.width);
-                const int ny = clampedCoordinate(y + dy, frame.height);
-                if (biColorChannelAt(pattern, nx, ny) == channel)
-                {
-                    total += sample(nx, ny);
-                    ++count;
-                }
-            }
-        }
-        return count > 0 ? static_cast<uchar>(total / count) : sample(x, y);
-    };
+    // Complete QImage's writable detach on the caller thread.
+    auto* const outputBase = converted.bits();
+    const auto outputStride = converted.bytesPerLine();
+    if (!outputBase || outputStride / 3 < conversionSize.width())
+        return {};
 
+    using Phase = GraphicsImageCfaPattern;
+    const auto phase = [pattern] {
+        switch (pattern)
+        {
+        case BiColorPattern::RGBG: return Phase::RGBG;
+        case BiColorPattern::GRGB: return Phase::GRGB;
+        case BiColorPattern::BGRG: return Phase::BGRG;
+        case BiColorPattern::GBGR: return Phase::GBGR;
+        }
+        return Phase::None;
+    }();
+    const graphics::detail::BiColorRows rows(frame, phase, componentBits,
+        usesWordAlignedComponents(frame, componentBits, 1),
+        {0, 0, frame.width, frame.height, conversionSize.width(), conversionSize.height(), rgbMask});
+    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
-    {
-        auto* output = converted.scanLine(y);
-        const int sourceY = std::min(
-            frame.height - 1,
-            static_cast<int>(static_cast<qint64>(y) * frame.height / conversionSize.height()));
-        for (int x = 0; x < conversionSize.width(); ++x)
-        {
-            const int sourceX = std::min(
-                frame.width - 1,
-                static_cast<int>(static_cast<qint64>(x) * frame.width / conversionSize.width()));
-            const BayerChannel channel = biColorChannelAt(pattern, sourceX, sourceY);
-            const auto channelValue = [&](const BayerChannel wanted, const quint8 bit) -> uchar
-            {
-                if ((rgbMask & bit) == 0U)
-                {
-                    return 0;
-                }
-                return channel == wanted
-                    ? sample(sourceX, sourceY)
-                    : averageChannel(sourceX, sourceY, wanted);
-            };
-            writeRgb888(
-                output + x * 3,
-                channelValue(BayerChannel::Red, 0x01U),
-                channelValue(BayerChannel::Green, 0x02U),
-                channelValue(BayerChannel::Blue, 0x04U),
-                kRgbChannelMask);
-        }
-    }
+        rows.write(y, outputBase + static_cast<qsizetype>(y) * outputStride);
     return converted;
 }
 
@@ -855,7 +797,7 @@ void convertBayer8FullInto(
     const quint8 rgbMask)
 {
     if (sourceData == nullptr || width <= 0 || height <= 0
-        || (width & 1) != 0 || stride < width * 2)
+        || (width & 1) != 0 || stride / 2 < width)
     {
         return {};
     }
@@ -872,38 +814,14 @@ void convertBayer8FullInto(
     // the caller thread before workers write independent output rows.
     uchar* const outputBase = conversionBuffer.bits();
     const qsizetype outputStride = conversionBuffer.bytesPerLine();
-    if (outputBase == nullptr || outputStride < conversionSize.width() * 4)
-    {
+    if (outputBase == nullptr || outputStride / 4 < conversionSize.width())
         return {};
-    }
 
-    const YcbcrLookup& lookup = ycbcrLookup();
+    const graphics::detail::Ycbcr422Rows rows(sourceData, static_cast<std::size_t>(stride), cbFirst,
+        {0, 0, width, height, conversionSize.width(), conversionSize.height(), rgbMask});
     const auto convertRow = [&](const int y)
     {
-        const int sourceY = std::min(
-            height - 1,
-            static_cast<int>(static_cast<qint64>(y) * height / conversionSize.height()));
-        const auto* input =
-            sourceData + static_cast<std::size_t>(sourceY) * static_cast<std::size_t>(stride);
-        auto* output = outputBase + static_cast<qsizetype>(y) * outputStride;
-        for (int x = 0; x < conversionSize.width(); ++x)
-        {
-            const int sourceX = std::min(
-                width - 1,
-                static_cast<int>(static_cast<qint64>(x) * width / conversionSize.width()));
-            const int pairOffset = (sourceX & ~1) * 2;
-            const int y0 = cbFirst ? input[pairOffset + 1] : input[pairOffset];
-            const int cb = cbFirst ? input[pairOffset] : input[pairOffset + 1];
-            const int y1 = cbFirst ? input[pairOffset + 3] : input[pairOffset + 2];
-            const int cr = cbFirst ? input[pairOffset + 2] : input[pairOffset + 3];
-            writeYcbcrPixel(
-                output + x * 4,
-                (sourceX & 1) != 0 ? y1 : y0,
-                cb,
-                cr,
-                lookup,
-                rgbMask);
-        }
+        rows.write(y, outputBase + static_cast<qsizetype>(y) * outputStride);
     };
     if (maxWorkerThreads > 0)
     {

@@ -1,6 +1,7 @@
 #include "AnalysisCalculator.h"
 #include "data/GraphicsCpuHistogram.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/detail/GraphicsAnalysisLuma.h"
 #include "data/GraphicsCpuImageProfile.h"
 #include "data/GraphicsCpuProjection.h"
 #include "data/GraphicsCpuRangeProfile.h"
@@ -325,128 +326,6 @@ struct NativeImageFormatInfo
         static_cast<std::uint8_t>(std::clamp(bits, 0, 255))};
 }
 
-/** @brief Reads one little-endian 16-bit native sample. */
-[[nodiscard]] std::uint16_t readNativeLittleEndian16(const std::uint8_t* data) noexcept
-{
-    return static_cast<std::uint16_t>(
-        static_cast<std::uint16_t>(data[0])
-        | (static_cast<std::uint16_t>(data[1]) << 8U));
-}
-
-/** @brief Reads one little-endian 32-bit native sample. */
-[[nodiscard]] std::uint32_t readNativeLittleEndian32(const std::uint8_t* data) noexcept
-{
-    return static_cast<std::uint32_t>(data[0])
-        | (static_cast<std::uint32_t>(data[1]) << 8U)
-        | (static_cast<std::uint32_t>(data[2]) << 16U)
-        | (static_cast<std::uint32_t>(data[3]) << 24U);
-}
-
-/** @brief Reads a component from a least-significant-bit-first packed stream. */
-[[nodiscard]] std::uint32_t readNativePackedBits(
-    const std::uint8_t* data,
-    const std::size_t bitOffset,
-    const int bitCount) noexcept
-{
-    const std::size_t byteOffset = bitOffset / 8U;
-    const int bitShift = static_cast<int>(bitOffset % 8U);
-    const int byteCount = (bitShift + bitCount + 7) / 8;
-    std::uint32_t packed = 0U;
-    for (int byte = 0; byte < byteCount; ++byte)
-    {
-        packed |= static_cast<std::uint32_t>(data[byteOffset + static_cast<std::size_t>(byte)])
-            << (byte * 8);
-    }
-    return (packed >> bitShift) & ((1U << bitCount) - 1U);
-}
-
-/** @brief Reads one native component while honoring packed or word-aligned layout. */
-[[nodiscard]] std::uint32_t readNativeComponent(
-    const GraphicsImage& image,
-    const NativeImageFormatInfo& info,
-    const int x,
-    const int y,
-    const int componentIndex) noexcept
-{
-    const std::uint8_t* row = image.data()
-        + static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride);
-    const int bits = info.componentBits;
-    const bool wordAligned = image.bitAlignment != GraphicsImageBitAlignment::Packed
-        && bits > 8 && bits < 16
-        && static_cast<std::size_t>(image.stride)
-            >= static_cast<std::size_t>(image.width)
-                * static_cast<std::size_t>(info.componentCount) * 2U;
-    const int componentOffset = x * info.componentCount + componentIndex;
-    if (bits == 8)
-    {
-        return row[componentOffset];
-    }
-    if (bits == 16)
-    {
-        return readNativeLittleEndian16(row + static_cast<std::size_t>(componentOffset) * 2U);
-    }
-    if (bits == 32)
-    {
-        return readNativeLittleEndian32(row + static_cast<std::size_t>(componentOffset) * 4U);
-    }
-    if (wordAligned)
-    {
-        const std::uint32_t value = readNativeLittleEndian16(
-            row + static_cast<std::size_t>(componentOffset) * 2U);
-        if (image.bitAlignment == GraphicsImageBitAlignment::LeastSignificant)
-        {
-            return value & ((1U << bits) - 1U);
-        }
-        return value >> (16 - bits);
-    }
-    return readNativePackedBits(
-        row,
-        static_cast<std::size_t>(componentOffset) * static_cast<std::size_t>(bits),
-        bits);
-}
-
-/** @brief Maps a logical RGB channel to the byte/component order in the payload. */
-[[nodiscard]] std::uint8_t nativeRgbComponentIndex(
-    const NativeImageFormatInfo& info,
-    const int logicalIndex) noexcept
-{
-    if (!info.bgr || logicalIndex == 1 || logicalIndex >= 3)
-    {
-        return static_cast<std::uint8_t>(logicalIndex);
-    }
-    return static_cast<std::uint8_t>(logicalIndex == 0 ? 2 : 0);
-}
-
-/** @brief Reads the Y, Cb, or Cr sample represented by a YCbCr 4:2:2 pixel. */
-[[nodiscard]] std::uint32_t nativeYuvComponent(
-    const GraphicsImage& image,
-    const int x,
-    const int y,
-    const SampleChannel::Kind kind) noexcept
-{
-    const std::uint8_t* row = image.data()
-        + static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride);
-    const bool cbFirst = graphicsImagePixelFormatInfo(image.pixelFormat).cbFirst;
-    const int pairOffset = (x & ~1) * 2;
-    const int y0 = cbFirst ? row[pairOffset + 1] : row[pairOffset];
-    const int cb = cbFirst ? row[pairOffset] : row[pairOffset + 1];
-    const int y1 = cbFirst ? row[pairOffset + 3] : row[pairOffset + 2];
-    const int cr = cbFirst ? row[pairOffset + 2] : row[pairOffset + 3];
-    switch (kind)
-    {
-    case SampleChannel::Kind::ChromaBlue:
-        return static_cast<std::uint32_t>(cb);
-    case SampleChannel::Kind::ChromaRed:
-        return static_cast<std::uint32_t>(cr);
-    case SampleChannel::Kind::Luma:
-    case SampleChannel::Kind::Component:
-    case SampleChannel::Kind::Gray:
-    case SampleChannel::Kind::Raw:
-        return static_cast<std::uint32_t>((x & 1) == 0 ? y0 : y1);
-    }
-    return 0U;
-}
-
 /** @brief Creates measurable channels for a native image without display conversion. */
 [[nodiscard]] QVector<SampleChannel> channelsForNativeImage(
     const GraphicsImage& image,
@@ -698,10 +577,7 @@ struct NativeImageFormatInfo
  *          weights; each source keeps its own component scale (0-255, 0-1,
  *          or 0-65535) so the value stays at source precision.
  */
-[[nodiscard]] double bt601Luma(const double red, const double green, const double blue) noexcept
-{
-    return (299.0 * red + 587.0 * green + 114.0 * blue) / 1000.0;
-}
+using GraphicsCpu::detail::bt601Luma;
 
 [[nodiscard]] double monoValueAt(const QImage& image, const int x, const int y)
 {
@@ -805,40 +681,27 @@ struct NativeImageFormatInfo
                                    const int y,
                                    const SampleChannel& channel) noexcept
 {
-    if (!image.isValid() || x < 0 || y < 0 || x >= image.width || y >= image.height)
-    {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-
-    if (graphicsImageHasWideScalar(image.pixelFormat)) return graphicsImageScalarAt(image,x,y);
-    const NativeImageFormatInfo info = nativeImageFormatInfo(image.pixelFormat);
-    if (info.componentBits <= 0)
-    {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-
-    if (info.ycbcr)
-    {
-        return static_cast<double>(nativeYuvComponent(image, x, y, channel.kind));
-    }
-
-    if (channel.kind == SampleChannel::Kind::Gray)
-    {
-        const std::uint32_t red = readNativeComponent(
-            image, info, x, y, nativeRgbComponentIndex(info, 0));
-        const std::uint32_t green = readNativeComponent(
-            image, info, x, y, nativeRgbComponentIndex(info, 1));
-        const std::uint32_t blue = readNativeComponent(
-            image, info, x, y, nativeRgbComponentIndex(info, 2));
-        return bt601Luma(static_cast<double>(red),
-                         static_cast<double>(green),
-                         static_cast<double>(blue));
-    }
-
-    const int componentIndex = info.monochrome || info.bayer || info.biColor
-        ? 0
-        : static_cast<int>(nativeRgbComponentIndex(info, channel.index));
-    return static_cast<double>(readNativeComponent(image, info, x, y, componentIndex));
+    using Pixel = GraphicsCpu::AnalysisPixelChannel;
+    const auto sample = [&]() -> std::optional<Pixel> {
+        switch (channel.kind) {
+        case SampleChannel::Kind::Raw: return Pixel::Raw;
+        case SampleChannel::Kind::Gray:
+        case SampleChannel::Kind::Luma: return Pixel::Luma;
+        case SampleChannel::Kind::ChromaBlue: return Pixel::ChromaBlue;
+        case SampleChannel::Kind::ChromaRed: return Pixel::ChromaRed;
+        case SampleChannel::Kind::Component:
+            switch (channel.index) {
+            case 0: return Pixel::Red;
+            case 1: return Pixel::Green;
+            case 2: return Pixel::Blue;
+            case 3: return Pixel::Alpha;
+            default: return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }();
+    const auto value = sample ? GraphicsCpu::sampleAnalysisPixel(image, x, y, *sample) : std::nullopt;
+    return value.value_or(std::numeric_limits<double>::quiet_NaN());
 }
 
 /** @brief Returns the representable histogram range for a decoded image field. */

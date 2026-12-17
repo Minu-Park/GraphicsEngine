@@ -43,6 +43,7 @@ struct ProjectionOptions
  *        the total point count as the last entry. Cleared on failure.
  * @param cancelled Optional stop flag, valid for the duration of the call.
  *        Cancellation returns InvalidInput without transferring output samples.
+ *        Once observed, resetting the flag cannot resume this call.
  * @param includeScalarFields When false, only RGB is retained if includeColors.
  */
 [[nodiscard]] GraphicsResult<PointCloudData> buildPointCloud(
