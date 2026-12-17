@@ -171,6 +171,7 @@ graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)
 
 add_library(GraphicsEngineRenderInput INTERFACE)
 add_library(GraphicsEngine::RenderInput ALIAS GraphicsEngineRenderInput)
+set_target_properties(GraphicsEngineRenderInput PROPERTIES EXPORT_NAME RenderInput)
 target_link_libraries(GraphicsEngineRenderInput INTERFACE GraphicsEngine::Contracts)
 target_sources(GraphicsEngineRenderInput INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/data/GraphicsRenderSource.h>)
