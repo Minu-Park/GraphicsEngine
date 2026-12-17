@@ -2340,6 +2340,70 @@ private slots:
         QCOMPARE(statistics.statistics.front().mean, 3.0);
     }
 
+    void rangeLineHistogramPreservesCalibratedValuesAndInvalidSamples()
+    {
+        RangeFrame frame = makeBentRangeLineFrame();
+        frame.rangeField = {"measured-height", "Measured height", "um", MeasurementValueDomain::Native,
+                            MeasurementSampleKind::GridSample, 12};
+        QVERIFY(frame.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.region.id = 18;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(0, 0, 4, 2);
+        request.histogramBinMode = HistogramBinMode::Width;
+        request.histogramBinWidth = 500.0;
+        request.histogramBinUnit = GraphicsLengthUnit::Micrometer;
+        const auto display = GraphicsLengthDisplayUnit::Millimeter;
+
+        // Of the five line positions, one has finite masked depth, one has
+        // unmasked NaN, and the remaining calibrated values are 1, 2, 4 mm.
+        const auto depth = AnalysisCalculator::fromRangeFrame(frame, RangeFrameChannel::Range, request, display);
+        QCOMPARE(depth.series.size(), 1);
+        QCOMPARE(depth.statistics.size(), 1);
+        const auto& series = depth.series.front();
+        const auto& statistics = depth.statistics.front();
+        QCOMPARE(series.binEdges, QVector<double>({1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0}));
+        QCOMPARE(series.x, QVector<double>({1.25, 1.75, 2.25, 2.75, 3.25, 3.75}));
+        QCOMPARE(series.binCounts, QVector<std::uint64_t>({1, 0, 1, 0, 0, 1}));
+        QCOMPARE(series.y, QVector<double>({1.0, 0.0, 1.0, 0.0, 0.0, 1.0}));
+        QVERIFY(series.hasExactBins && series.hasObservedDomain);
+        QVERIFY(!series.hasIntegralSourceValues && !series.hasDiscreteUnitBins);
+        QVERIFY(depth.hasXRange);
+        QCOMPARE(depth.minX, 1.0);
+        QCOMPARE(depth.maxX, 4.0);
+        QCOMPARE(statistics.total, std::uint64_t{5});
+        QCOMPARE(statistics.count, std::uint64_t{3});
+        QCOMPARE(statistics.minimum, 1.0);
+        QCOMPARE(statistics.maximum, 4.0);
+        QCOMPARE(statistics.mean, 7.0 / 3.0);
+        QCOMPARE(statistics.stddev, std::sqrt(14.0) / 3.0);
+
+        QCOMPARE(depth.xLabel, QStringLiteral("Measured height"));
+        QCOMPARE(depth.yLabel, QStringLiteral("Sample count"));
+        QCOMPARE(statistics.name, depth.xLabel);
+        const MeasurementFieldDescriptor expected{"measured-height", "Measured height", "mm",
+            MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 12};
+        for (const auto* field : {&depth.xField, &series.field, &statistics.field})
+        {
+            QVERIFY(sameMeasurementNumericIdentity(*field, expected));
+            QCOMPARE(field->bitsPerSample, expected.bitsPerSample);
+        }
+        QCOMPARE(depth.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter));
+        QCOMPARE(depth.statisticsUnit, depth.xUnit);
+        QVERIFY(!depth.yUnit && !depth.lineCoordinateUnit && !depth.lineStartCoordinate && !depth.lineEndCoordinate);
+        QCOMPARE(depth.region.line, request.region.line); // Histogram bins are depths, not distances along the line.
+
+        // An absent auxiliary plane still offers five locations, but no finite values or plotted bins.
+        const auto absent = AnalysisCalculator::fromRangeFrame(frame, RangeFrameChannel::Confidence, request, display);
+        QVERIFY(absent.series.isEmpty() && !absent.hasXRange);
+        QCOMPARE(absent.statistics.size(), 1);
+        QCOMPARE(absent.statistics.front().total, std::uint64_t{5});
+        QCOMPARE(absent.statistics.front().count, std::uint64_t{0});
+        QVERIFY(!absent.xUnit && !absent.statisticsUnit);
+    }
+
     void physicalUnitsApplyToAllRangeProfiles()
     {
         const RangeFrame frame = makePhysicalRangeFrame();
