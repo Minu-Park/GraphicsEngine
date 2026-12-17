@@ -11,7 +11,7 @@
  * rule instead of keeping a second implementation.
  */
 
-#include "GraphicsEngineBackendExport.h"
+#include "GraphicsEngineCpuExport.h"
 #include "engine/analysis/HistogramBinMode.h"
 
 
@@ -99,11 +99,11 @@ struct HistogramBinPlan
      * @brief Returns the bin that counts @p value, or -1 for an invalid layout or skipped value.
      * @note Values outside the domain are clamped into the first or last bin.
      */
-    [[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT int binIndex(double value) const noexcept;
+    [[nodiscard]] GRAPHICSENGINECPU_EXPORT int binIndex(double value) const noexcept;
 };
 
 /** @brief Plans the bins of one histogram series. */
-[[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept;
 
 /**
  * @brief Gives a constant observed value a finite histogram window.
@@ -113,4 +113,4 @@ struct HistogramBinPlan
  *          centered on @p value where representable.
  * @return False when no finite, non-empty window exists.
  */
-[[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT bool centeredConstantWindow(double value, double& minimum, double& maximum) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool centeredConstantWindow(double value, double& minimum, double& maximum) noexcept;

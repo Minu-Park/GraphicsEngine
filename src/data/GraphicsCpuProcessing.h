@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GraphicsEngineBackendExport.h"
+#include "GraphicsEngineCpuExport.h"
 #include "engine/GraphicsFrameContext.h"
 #include "engine/GraphicsImage.h"
 #include "engine/analysis/HistogramBinPlan.h"
@@ -21,7 +21,7 @@ struct ImageAnalysis
 
 // Analyze stored scalar values, not display colors or row padding. Infinity and NaN
 // count as observations but not finite measurements. An all-invalid image has no bins.
-[[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT GraphicsResult<ImageAnalysis> analyze(
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<ImageAnalysis> analyze(
     const GraphicsImage& image, HistogramBinMode mode = HistogramBinMode::Automatic,
     int bins = 256, double binWidth = 0.0);
 
@@ -32,7 +32,7 @@ struct ImagePlacement { ImageRect source; int x = 0, y = 0; };
 // unpacked scalar formats and bit interpretation are required. Uncovered pixels are
 // zero, the second image wins overlap, and no conversion, resizing or clipping occurs.
 // The returned tightly packed image owns one newly published allocation in context.
-[[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT GraphicsResult<GraphicsImage> compose(
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImage> compose(
     GraphicsFrameContext& context, int width, int height,
     const GraphicsImage& first, ImagePlacement firstPlacement,
     const GraphicsImage& second, ImagePlacement secondPlacement);

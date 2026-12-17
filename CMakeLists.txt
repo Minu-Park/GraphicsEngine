@@ -598,7 +598,7 @@ target_include_directories(GraphicsEngineAnalysisCore
 )
 target_link_libraries(GraphicsEngineAnalysisCore
     PUBLIC GraphicsEngine::Contracts Qt6::Gui
-    PRIVATE GraphicsEngine::Engine)
+    PRIVATE GraphicsEngine::Cpu)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL OpenGLWidgets)
 
@@ -1201,6 +1201,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         GraphicsEngineHistogramBinPlannerTests
         PRIVATE
             GraphicsEngine::Viewer
+            GraphicsEngine::Cpu
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineHistogramBinPlannerTests)
