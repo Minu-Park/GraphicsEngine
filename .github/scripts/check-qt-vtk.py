@@ -66,6 +66,7 @@ def main():
     reports = BUILD / "Testing" / "QtTest"
     required = {
         "GraphicsEngineGeometryPreviewTests": ("meshProjectsToAutomaticGridWithRainbowRange",),
+        "GraphicsEngineImageViewBackendRoiTests": ("packedBayerKeepsFixedPixelsAtPreviewThreshold",),
         "GraphicsEngineSceneFileLoaderTests": ("scalarTiffTypesAndByteOrderAreExact",),
     }
     for executable, methods in required.items():

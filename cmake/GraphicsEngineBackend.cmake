@@ -23,6 +23,7 @@ target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuRangeProfile.cpp sr
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuImageProfile.cpp src/data/GraphicsCpuImageProfile.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuProjection.cpp src/data/GraphicsCpuProjection.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuHistogram.cpp src/data/GraphicsCpuHistogram.h)
+target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuBayer.cpp src/data/GraphicsCpuBayer.h)
 if(NOT GRAPHICSENGINE_BUILD_SHARED)
     target_compile_definitions(GraphicsEngineCpu PUBLIC GRAPHICSENGINECPU_STATIC_DEFINE)
     # Static CPU can be linked by the native or Qt shared composition.
@@ -51,7 +52,7 @@ install(FILES src/data/GraphicsCpuProcessing.h src/data/GraphicsCpuRangeProfile.
     src/data/GraphicsCpuImageProfile.h src/data/GraphicsCpuProjection.h
     "${CMAKE_CURRENT_BINARY_DIR}/cpu/GraphicsEngineCpuExport.h"
     DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
-install(FILES src/data/GraphicsCpuHistogram.h
+install(FILES src/data/GraphicsCpuHistogram.h src/data/GraphicsCpuBayer.h
     DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
 install(FILES src/engine/analysis/HistogramBinMode.h src/engine/analysis/HistogramBinPlan.h
     DESTINATION include/GraphicsEngine/engine/analysis ${_ge_cpu_install})

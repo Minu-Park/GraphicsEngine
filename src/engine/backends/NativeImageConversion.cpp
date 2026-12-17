@@ -1,6 +1,6 @@
 #include "engine/backends/NativeImageConversion.h"
 
-#include "data/detail/Bayer8RowDemosaic.h"
+#include "data/detail/BayerRasterRows.h"
 
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/ImageConversionPolicy.h"
@@ -652,27 +652,28 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     return converted;
 }
 
+[[nodiscard]] constexpr GraphicsImageCfaPattern bayerPhase(const BayerPattern pattern) noexcept
+{
+    using Phase = GraphicsImageCfaPattern;
+    switch (pattern)
+    {
+    case BayerPattern::RG: return Phase::RG;
+    case BayerPattern::GR: return Phase::GR;
+    case BayerPattern::GB: return Phase::GB;
+    case BayerPattern::BG: return Phase::BG;
+    }
+    return Phase::None;
+}
+
 void convertBayer8FullInto(
     const GraphicsImage& frame,
     const BayerPattern pattern,
     const int maxWorkerThreads,
     QImage& output)
 {
-    using Phase = GraphicsImageCfaPattern;
-    const Phase phase = [pattern]
-    {
-        switch (pattern)
-        {
-        case BayerPattern::RG: return Phase::RG;
-        case BayerPattern::GR: return Phase::GR;
-        case BayerPattern::GB: return Phase::GB;
-        case BayerPattern::BG: return Phase::BG;
-        }
-        return Phase::None;
-    }();
     const graphics::detail::Bayer8Rows rows{
         frame.data(), static_cast<std::size_t>(frame.stride), frame.width, frame.height,
-        graphics::detail::bayer8Cell(phase)};
+        graphics::detail::bayer8Cell(bayerPhase(pattern))};
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(output.size(), kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < frame.height; ++y)
@@ -705,7 +706,7 @@ void convertBayer8FullInto(
     const quint8 rgbMask = kRgbChannelMask,
     QRect region = QRect())
 {
-    if (frame.stride * 8 < frame.width * componentBits)
+    if (static_cast<std::int64_t>(frame.stride) * 8 < static_cast<std::int64_t>(frame.width) * componentBits)
     {
         return {};
     }
@@ -734,195 +735,19 @@ void convertBayer8FullInto(
         }
     }
     QImage converted(conversionSize, sampleFormat);
-    const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
+    const bool wordAligned = graphics::detail::usesBayerWords(frame, componentBits);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-    const auto raw = [&](const int x, const int y) -> std::uint32_t
+    if (converted.isNull())
     {
-        const auto* line =
-            frame.data() + static_cast<std::size_t>(y) * frame.stride;
-        return readComponent(line, x, componentBits, frame.bitAlignment, wordAligned);
-    };
-    const auto sample = [&](const int x, const int y) -> uchar
-    {
-        return scaleToByte(
-            raw(clampedCoordinate(x, frame.width), clampedCoordinate(y, frame.height)),
-            componentBits);
-    };
-    const auto sourceXFor = [&](const int x)
-    {
-        return region.x() + std::min(
-            region.width() - 1,
-            static_cast<int>(static_cast<qint64>(x) * region.width() / conversionSize.width()));
-    };
-    const auto sourceYFor = [&](const int y)
-    {
-        return region.y() + std::min(
-            region.height() - 1,
-            static_cast<int>(static_cast<qint64>(y) * region.height() / conversionSize.height()));
-    };
-
-    const bool interpolate = conversionSize.width() * 2 >= region.width()
-        && conversionSize.height() * 2 >= region.height();
-    if (interpolate)
-    {
-        // Mean of the same-color samples in the 3x3 neighborhood that lie
-        // inside the frame. Inside the frame this is bilinear demosaicing.
-        const auto neighborMean = [&](const int x, const int y, const BayerChannel wanted) -> uchar
-        {
-            std::uint32_t total = 0U;
-            std::uint32_t count = 0U;
-            for (int dy = -1; dy <= 1; ++dy)
-            {
-                const int ny = y + dy;
-                if (ny < 0 || ny >= frame.height)
-                {
-                    continue;
-                }
-                for (int dx = -1; dx <= 1; ++dx)
-                {
-                    const int nx = x + dx;
-                    if (nx < 0 || nx >= frame.width || bayerChannelAt(pattern, nx, ny) != wanted)
-                    {
-                        continue;
-                    }
-                    total += raw(nx, ny);
-                    ++count;
-                }
-            }
-            // Only a 1-pixel frame lacks a color entirely; show black then.
-            return count > 0U
-                ? scaleToByte((total + count / 2U) / count, componentBits)
-                : static_cast<uchar>(0);
-        };
-
-        const auto read = [&](const std::uint8_t* line, const int x) -> std::uint32_t
-        {
-            return readComponent(line, x, componentBits, frame.bitAlignment, wordAligned);
-        };
-        const auto mean2 = [](const std::uint32_t a, const std::uint32_t b) { return (a + b + 1U) / 2U; };
-        const auto mean4 = [](const std::uint32_t a, const std::uint32_t b, const std::uint32_t c, const std::uint32_t d)
-        {
-            return (a + b + c + d + 2U) / 4U;
-        };
-
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
-        for (int y = 0; y < conversionSize.height(); ++y)
-        {
-            auto* output = converted.scanLine(y);
-            const int sourceY = sourceYFor(y);
-            const bool interiorRow = sourceY > 0 && sourceY + 1 < frame.height;
-            const std::uint8_t* const centerLine = frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
-            const std::uint8_t* const upLine = interiorRow ? centerLine - frame.stride : nullptr;
-            const std::uint8_t* const downLine = interiorRow ? centerLine + frame.stride : nullptr;
-            for (int x = 0; x < conversionSize.width(); ++x)
-            {
-                const int sourceX = sourceXFor(x);
-                const BayerChannel own = bayerChannelAt(pattern, sourceX, sourceY);
-                std::uint32_t red = 0U;
-                std::uint32_t green = 0U;
-                std::uint32_t blue = 0U;
-                if (interiorRow && sourceX > 0 && sourceX + 1 < frame.width)
-                {
-                    // Interior: the neighbors of each CFA phase are fixed, so
-                    // the same-color means need no per-neighbor channel test.
-                    const std::uint32_t center = read(centerLine, sourceX);
-                    const std::uint32_t left = read(centerLine, sourceX - 1);
-                    const std::uint32_t right = read(centerLine, sourceX + 1);
-                    const std::uint32_t up = read(upLine, sourceX);
-                    const std::uint32_t down = read(downLine, sourceX);
-                    if (own == BayerChannel::Green)
-                    {
-                        // Horizontal neighbors carry this row's non-green color.
-                        const bool redRow = bayerChannelAt(pattern, sourceX + 1, sourceY) == BayerChannel::Red;
-                        green = center;
-                        red = redRow ? mean2(left, right) : mean2(up, down);
-                        blue = redRow ? mean2(up, down) : mean2(left, right);
-                    }
-                    else
-                    {
-                        const std::uint32_t diagonal = mean4(
-                            read(upLine, sourceX - 1), read(upLine, sourceX + 1),
-                            read(downLine, sourceX - 1), read(downLine, sourceX + 1));
-                        green = mean4(left, right, up, down);
-                        red = own == BayerChannel::Red ? center : diagonal;
-                        blue = own == BayerChannel::Blue ? center : diagonal;
-                    }
-                    writeRgb888(
-                        output + x * 3,
-                        scaleToByte(red, componentBits),
-                        scaleToByte(green, componentBits),
-                        scaleToByte(blue, componentBits),
-                        rgbMask);
-                    continue;
-                }
-
-                const auto channelValue = [&](const BayerChannel wanted, const quint8 bit) -> uchar
-                {
-                    if ((rgbMask & bit) == 0U)
-                    {
-                        return 0;
-                    }
-                    return own == wanted
-                        ? scaleToByte(raw(sourceX, sourceY), componentBits)
-                        : neighborMean(sourceX, sourceY, wanted);
-                };
-                writeRgb888(
-                    output + x * 3,
-                    channelValue(BayerChannel::Red, 0x01U),
-                    channelValue(BayerChannel::Green, 0x02U),
-                    channelValue(BayerChannel::Blue, 0x04U),
-                    kRgbChannelMask);
-            }
-        }
         return converted;
     }
-
+    const graphics::detail::BayerRasterRows rows(frame, bayerPhase(pattern), componentBits,
+        wordAligned, {region.x(), region.y(), region.width(), region.height(),
+                      conversionSize.width(), conversionSize.height(), rgbMask});
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
-        auto* output = converted.scanLine(y);
-        const int sourceY = sourceYFor(y);
-        // An odd last row or column has no complete cell; use the previous
-        // one so every color still comes from its own CFA sample.
-        const int cellY = std::min(sourceY & ~1, std::max(0, frame.height - 2) & ~1);
-        for (int x = 0; x < conversionSize.width(); ++x)
-        {
-            const int sourceX = sourceXFor(x);
-            const int cellX = std::min(sourceX & ~1, std::max(0, frame.width - 2) & ~1);
-            const uchar topLeft = sample(cellX, cellY);
-            const uchar topRight = sample(cellX + 1, cellY);
-            const uchar bottomLeft = sample(cellX, cellY + 1);
-            const uchar bottomRight = sample(cellX + 1, cellY + 1);
-
-            uchar red = 0;
-            uchar green = 0;
-            uchar blue = 0;
-            switch (pattern)
-            {
-            case BayerPattern::GR:
-                red = topRight;
-                green = static_cast<uchar>((static_cast<int>(topLeft) + bottomRight) / 2);
-                blue = bottomLeft;
-                break;
-            case BayerPattern::RG:
-                red = topLeft;
-                green = static_cast<uchar>((static_cast<int>(topRight) + bottomLeft) / 2);
-                blue = bottomRight;
-                break;
-            case BayerPattern::GB:
-                red = bottomLeft;
-                green = static_cast<uchar>((static_cast<int>(topLeft) + bottomRight) / 2);
-                blue = topRight;
-                break;
-            case BayerPattern::BG:
-                red = bottomRight;
-                green = static_cast<uchar>((static_cast<int>(topRight) + bottomLeft) / 2);
-                blue = topLeft;
-                break;
-            }
-
-            writeRgb888(output + x * 3, red, green, blue, rgbMask);
-        }
+        rows.write(y, converted.scanLine(y));
     }
     return converted;
 }

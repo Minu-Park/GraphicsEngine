@@ -2888,6 +2888,60 @@ private slots:
         QVERIFY2(text.contains(QStringLiteral(" | Raw %1 0 | RGB ").arg(channel)), qPrintable(text));
     }
 
+    void packedBayerKeepsFixedPixelsAtPreviewThreshold()
+    {
+        // Distinct low four bits make raw-rounding vs preview-byte averaging observable.
+        const std::array<std::uint16_t, 16> codes{
+            15, 15, 16, 16, 16, 256, 47, 272, 31, 32, 48, 63, 49, 512, 64, 528};
+        const auto source = buildNativeImage(GraphicsImagePixelFormat::BayerRG12, 4, 4, 7,
+            [&](std::uint8_t* bytes) {
+                for (int y = 0; y < 4; ++y)
+                {
+                    auto* const row = bytes + y * 7;
+                    for (int pair = 0; pair < 2; ++pair)
+                    {
+                        const auto left = codes[y * 4 + pair * 2];
+                        const auto right = codes[y * 4 + pair * 2 + 1];
+                        row[pair * 3] = static_cast<std::uint8_t>(left);
+                        row[pair * 3 + 1] = static_cast<std::uint8_t>((left >> 8) | (right << 4));
+                        row[pair * 3 + 2] = static_cast<std::uint8_t>(right >> 4);
+                    }
+                    row[6] = 0xE7;
+                }
+            });
+        QImage buffer;
+        const auto half = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize(2, 2), 1);
+        QCOMPARE(half.size(), QSize(2, 2));
+        QCOMPARE(half.pixelColor(0, 0), QColor(0, 1, 16));
+        QCOMPARE(half.pixelColor(1, 0), QColor(1, 1, 16));
+        QCOMPARE(half.pixelColor(0, 1), QColor(1, 2, 24));
+        QCOMPARE(half.pixelColor(1, 1), QColor(3, 3, 24));
+        // This valid short declared-word row keeps its packed interpretation.
+        auto legacy = source;
+        legacy.bitAlignment = GraphicsImageBitAlignment::MostSignificant;
+        QCOMPARE(NativeImageConversion::convertGraphicsImageToQImage(legacy, buffer, QSize(2, 2), 1), half);
+        const auto preview = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize(1, 2), 1);
+        QCOMPARE(preview.size(), QSize(1, 2));
+        QCOMPARE(preview.pixelColor(0, 0), QColor(0, 0, 16));
+        QCOMPARE(preview.pixelColor(0, 1), QColor(1, 2, 32));
+
+        const auto plan = ImageDisplayPlan::resolve(source, {});
+        const QRect request(3, 1, 1, 2);
+        QCOMPARE(NativeImageConversion::normalizedNativeTileRect(source, plan, request), QRect(2, 0, 2, 4));
+        const auto tile = NativeImageConversion::convertBayerTile(
+            source, plan, request, QSize(1, 2), 1, NativeImageConversion::kAllRgbChannels);
+        QCOMPARE(tile.size(), QSize(1, 2));
+        // The first tile pixel needs the green sample to the left of its aligned extent.
+        QCOMPARE(tile.pixelColor(0, 0), QColor(1, 1, 16));
+        QCOMPARE(tile.pixelColor(0, 1), QColor(3, 3, 24));
+
+        const auto one = buildNativeImage(GraphicsImagePixelFormat::BayerRG12, 1, 1, 2,
+            [](std::uint8_t* bytes) { bytes[0] = 0x50; bytes[1] = 0x0A; });
+        const auto isolated = NativeImageConversion::convertGraphicsImageToQImage(one, buffer, QSize(), 1);
+        QCOMPARE(isolated.size(), QSize(1, 1));
+        QCOMPARE(isolated.pixelColor(0, 0), QColor(165, 0, 0));
+    }
+
     // GE-42/D5: odd-size frames demosaic without borrowing another channel.
     void bayerDemosaicKeepsChannelsAtOddEdges()
     {
