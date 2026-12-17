@@ -5741,6 +5741,7 @@ void GraphicsEngineFrameRoutingTests::defaultLatestOnlySettlesDisplacedTicketBef
     std::size_t receiptsAtSecondReturn = 0;
     std::thread::id ingressThread;
     const auto guiThread = std::this_thread::get_id();
+    QSemaphore admissionsReturned;
     std::thread producer([&] {
         ingressThread = std::this_thread::get_id();
         GraphicsSubmitOptions options;
@@ -5749,8 +5750,12 @@ void GraphicsEngineFrameRoutingTests::defaultLatestOnlySettlesDisplacedTicketBef
         receiptsAtFirstReturn = readReceipts().size();
         second = viewer.setFrame(newer, std::move(options));
         receiptsAtSecondReturn = readReceipts().size();
+        admissionsReturned.release();
     });
-    producer.join(); // No GUI event processing before both admissions have returned.
+    // Do not pump the GUI: that would hide an erroneous wait for apply in worker admission.
+    if (!admissionsReturned.tryAcquire(1, 5000))
+        qFatal("Default LatestOnly worker admission did not return without GUI processing");
+    producer.join();
 
     QCOMPARE(first.status, GraphicsSubmitStatus::Accepted);
     QCOMPARE(second.status, GraphicsSubmitStatus::ReplacedPending);
