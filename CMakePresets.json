@@ -55,6 +55,9 @@
         "GraphicsEngineWorkbenchPortableTests",
         "GraphicsEngineCpuProcessingTests",
         "GraphicsEngineCpuRangeProfileTests",
+        "GraphicsEngineCpuImageProfileTests",
+        "GraphicsEngineCpuHistogramTests",
+        "GraphicsEngineCpuProjectionTests",
         "GraphicsEngineNativeHistogramTests",
         "GraphicsEngineNativeSharedRegionTests",
         "GraphicsEngineBackendTests",
@@ -83,7 +86,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GraphicsEngine(WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|NativeHistogram|NativeSharedRegion|Backend)Tests$"
+          "name": "^GraphicsEngine(WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend)Tests$"
         }
       }
     },

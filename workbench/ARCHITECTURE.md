@@ -89,10 +89,16 @@ confidence use their own validity policy; only range/depth applies the requested
 length calibration. `GraphicsCpu::profileRangeLine` walks rounded sample
 centers in endpoint order, keeps invalid values in place, and returns calibrated
 cumulative XY distances. If any sampled XY is absent, the entire distance axis
-uses pixels. The Qt adapter supplies existing field names and result metadata.
-Qt-specific image decoding, Image line profiles, and the full ROI histogram and
-projection reducers remain in the dataset calculator; those modes are not
-implicitly routed through `GraphicsCpu::analyze`.
+uses pixels. `GraphicsCpu::profileImageLine` reuses the rounded pixel path
+for native scalar images and preserves raw values, including nonfinite positions.
+`GraphicsCpu::histogramRectangle` reuses the bin planner with the caller's
+declared channel rule or the calibrated Range domain. `GraphicsCpu::projectRectangle`
+keeps per-axis bin means, valid counts and total observations separate from
+calibrated coordinate support; a missing sampled XY switches both axes to pixels.
+The Qt adapter still owns field labels, metadata and Qt-specific image/color
+decoding; non-rectangle histograms and decoded-color histogram handling retain
+their existing adapter path. None are silently routed through the full-frame
+`GraphicsCpu::analyze` operation.
 The Viewer still owns source/ROI generations, latest/ordered scheduling,
 retention, cancellation, and paired display/result publication. A change to
 the math does not require changing its scheduler, history, plots or overlays.
