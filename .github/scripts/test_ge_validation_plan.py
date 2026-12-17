@@ -9,7 +9,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from ge_documentation_policy import check_markdown
+from ge_documentation_policy import check_markdown, markdown_anchors
 from ge_validation_plan import classify, plan
 
 BASE = "a" * 40
@@ -108,6 +108,58 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual((repo / "output").read_text(), "")
 
 
+    def test_inbound_links_on_unchanged_sources_use_the_exact_head(self):
+        def run(*args: str) -> str:
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            run("init", "--quiet")
+            run("config", "user.name", "Test")
+            run("config", "user.email", "test@example.invalid")
+            (repo / "README.md").write_text("[part](guide.md#kept-heading)\n")
+            (repo / "guide.md").write_text("## Kept heading\n")
+            run("add", ".")
+            run("commit", "--quiet", "-m", "base")
+            base = run("rev-parse", "HEAD")
+
+            for mode, failure in (
+                ("heading", "missing Markdown anchor"),
+                ("delete", "missing tracked link target"),
+                ("rename", "missing tracked link target"),
+                ("preserve", None),
+            ):
+                with self.subTest(mode=mode):
+                    run("reset", "--hard", base)
+                    if mode == "delete":
+                        run("rm", "guide.md")
+                    elif mode == "rename":
+                        run("mv", "guide.md", "new-guide.md")
+                    else:
+                        replacement = "## Another heading\n"
+                        if mode == "preserve":
+                            replacement += '<a name="kept-heading"></a>\n'
+                        (repo / "guide.md").write_text(replacement)
+                    run("add", "-A")
+                    run("commit", "--quiet", "-m", mode)
+                    head = run("rev-parse", "HEAD")
+                    # A local untracked/dirty repair cannot make the tested commit pass.
+                    (repo / "guide.md").write_text("## Kept heading\n")
+                    result = subprocess.run(
+                        [sys.executable, "-B", str(PLANNER)], cwd=repo,
+                        env={**os.environ, "GE_VALIDATION_BASE": base, "GE_VALIDATION_HEAD": head,
+                             "GITHUB_OUTPUT": str(repo / "output")},
+                        capture_output=True, text=True,
+                    )
+                    if failure:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("'README.md':1", result.stderr)
+                        self.assertIn(failure, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    (repo / "output").unlink(missing_ok=True)
+
+
 class DocumentationTests(unittest.TestCase):
     def test_valid_local_links_and_examples(self):
         links = b"""[guide](Other.md#title)
@@ -116,12 +168,14 @@ class DocumentationTests(unittest.TestCase):
 [guide-ref]: ../README.md "README"
 [external](https://example.invalid/no-network)
 [anchor](#inside)
+## Inside
 `[example](ignore-inline.md)`
 ```markdown
 [example](ignore-fenced.md)
 """ + b"<" * 7 + b" example content\n```\n"
-        targets = {"docs/Other.md", "docs/Sub Dir/file.md", "README.md"}
-        check_markdown("docs/Guide.md", links, targets.__contains__)
+        targets = {"docs/Guide.md", "docs/Other.md", "docs/Sub Dir/file.md", "README.md"}
+        check_markdown("docs/Guide.md", links, targets.__contains__,
+                       lambda p: markdown_anchors(links) if p == "docs/Guide.md" else {"title"})
 
     def test_broken_or_invalid_docs_rejected(self):
         for data, reason in (
@@ -135,7 +189,49 @@ class DocumentationTests(unittest.TestCase):
         ):
             with self.subTest(data=data):
                 with self.assertRaisesRegex(ValueError, reason):
-                    check_markdown("docs/Guide.md", data, lambda _: False)
+                    check_markdown("docs/Guide.md", data, lambda _: False, lambda _: set())
+
+
+    def test_heading_slug_duplicates_formatting_and_explicit_anchors(self):
+        source = """# RGB & VTK
+## The _engine_  contract
+## The _engine_  contract
+## Render_Options
+## Section 1 <em>point</em>
+## Theta Θ
+Simple setext
+-------------
+<a name="stable-contract"></a>
+<a id='manual-id'></a>
+<a data-id="not-an-anchor" title="id='also-not-an-anchor'"></a>
+<!-- <a name="not-rendered"></a> -->
+```
+# ignored
+```
+""".encode()
+        self.assertEqual(markdown_anchors(source), {
+            "rgb--vtk", "the-engine--contract", "the-engine--contract-1", "render_options",
+            "section-1-point", "theta-θ", "simple-setext", "stable-contract", "manual-id",
+        })
+
+    def test_fragment_targets_are_checked_without_external_or_non_markdown_fragments(self):
+        source = (
+            b"## Same heading\n"
+            b"[same](#same-heading)\n[other](Other.md#repeat-1)\n"
+            b"[explicit](Other.md#manual)\n[line](code.py#L50)\n"
+            b"[external](https://example.invalid/Other.md#does-not-exist)\n"
+        )
+        target = b'## Repeat\n## Repeat\n<a id="manual"></a>\n'
+        anchors = {
+            "docs/Guide.md": markdown_anchors(source),
+            "docs/Other.md": markdown_anchors(target),
+        }
+        tracked = {"docs/Guide.md", "docs/Other.md", "docs/code.py"}.__contains__
+        check_markdown("docs/Guide.md", source, tracked, anchors.__getitem__)
+        for link in (b"[broken](#bad)\n", b"[old](Other.md#repeat-2)\n"):
+            with self.subTest(link=link):
+                with self.assertRaisesRegex(ValueError, "missing Markdown anchor"):
+                    check_markdown("docs/Guide.md", source + link, tracked, anchors.__getitem__)
 
 
 class VerdictTests(unittest.TestCase):

@@ -5,7 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from ge_documentation_policy import check_markdown
+from ge_documentation_policy import check_markdown, is_markdown, markdown_anchors
 
 SHA = re.compile(r"[0-9a-f]{40}")
 GUIDE = re.compile(rb"docs/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md")
@@ -46,27 +46,52 @@ def classify(diff: bytes) -> str:
     return "full"
 
 
-def validate_changed_markdown(changes: list[tuple[bytes, bytes, bytes, bytes]], head: str) -> int:
-    def tracked(path: str) -> bool:
-        try:
-            return git("cat-file", "-t", f"{head}:{path}").strip() in {b"blob", b"tree"}
-        except subprocess.CalledProcessError:
-            return False
+def validate_changed_markdown(changes: list[tuple[bytes, bytes, bytes, bytes]], head: str) -> tuple[int, int]:
+    modified = {
+        path.decode("utf-8", "surrogateescape"): status
+        for path, _, _, status in changes
+        if is_markdown(path.decode("utf-8", "surrogateescape"))
+    }
+    if not modified:
+        return 0, 0
+    targets = set(modified)
+    entries = {}
+    for record in git("ls-tree", "-r", "-t", "-l", "--full-tree", "-z", head).split(b"\0"):
+        if record:
+            metadata, path = record.split(b"\t", 1)
+            mode, kind, oid, size = metadata.split()
+            entries[path.decode("utf-8", "surrogateescape")] = (mode, kind, oid, size)
+    documents = {
+        path for path, (mode, kind, _, _) in entries.items()
+        if mode in {b"100644", b"100755"} and kind == b"blob" and is_markdown(path)
+    }
+    if len(documents) > 512 or sum(int(entries[path][3]) for path in documents) > 16 * 1024 * 1024:
+        raise ValueError("Changed Markdown requires an inbound link scan beyond the documented 512-file/16 MiB bound")
+    blobs = {}
+    anchor_cache = {}
 
-    count = 0
-    for path, _, new_mode, status in changes:
-        if status == b"D" or not (
-            is_doc(path)
-            or path == b"AGENTS.md"
-            or path in {b"workbench/README.md", b"workbench/ARCHITECTURE.md"}
-        ):
-            continue
-        doc = path.decode("ascii")
-        if new_mode not in {b"100644", b"100755"}:
-            raise ValueError(f"{doc}: documentation must be tracked as a regular file")
-        check_markdown(doc, git("show", f"{head}:{doc}"), tracked)
-        count += 1
-    return count
+    def read_doc(path: str) -> bytes:
+        if path not in documents:
+            raise ValueError(f"{path!r}: documentation must be tracked as a regular file")
+        if path not in blobs:
+            blobs[path] = git("cat-file", "blob", entries[path][2].decode("ascii"))
+        return blobs[path]
+
+    def tracked(path: str) -> bool:
+        return path in entries
+
+    def anchors_for(path: str) -> set[str]:
+        if path not in anchor_cache:
+            anchor_cache[path] = markdown_anchors(read_doc(path))
+        return anchor_cache[path]
+
+    changed_docs = {path for path, status in modified.items() if status != b"D"}
+    for path in sorted(changed_docs):
+        check_markdown(path, read_doc(path), tracked, anchors_for)
+    inbound_sources = documents - changed_docs
+    for path in sorted(inbound_sources):
+        check_markdown(path, read_doc(path), tracked, anchors_for, only_targets=targets)
+    return len(changed_docs), len(inbound_sources)
 
 
 def git(*args: str) -> bytes:
@@ -86,9 +111,9 @@ def plan(base: str, head: str) -> tuple[str, str]:
     except (subprocess.SubprocessError, OSError):
         return "full", "could not compare both exact revisions"
     scope = classify(diff)
-    checked = validate_changed_markdown(records(diff) or [], head)
+    checked, inbound = validate_changed_markdown(records(diff) or [], head)
     reason = "only recognized Markdown files changed" if scope == "docs" else "full build required"
-    return scope, f"{reason}; validated {checked} changed Markdown files"
+    return scope, f"{reason}; validated {checked} changed Markdown files and {inbound} inbound-link sources"
 
 
 def main() -> None:

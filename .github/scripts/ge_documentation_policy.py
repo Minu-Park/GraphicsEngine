@@ -1,43 +1,120 @@
-"""Offline policy for changed tracked Markdown; no URL fetching or anchor checks."""
+"""Offline checks for simple Markdown links/anchors, not a full GFM renderer."""
 
+import html
 import posixpath
 import re
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Iterator
+from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
-# Simple inline links (including images) and reference definitions. These do not
-# attempt to validate the full Markdown grammar or links inside code examples.
 DESTINATION = r'(?:<([^>\n]+)>|([^\s()<>]+))'
 INLINE = re.compile(r'(?<!\\)\[[^\]\n]+\]\(\s*' + DESTINATION + r'(?:\s+["\'][^"\'\n]*["\'])?\s*\)')
 REFERENCE = re.compile(r'^ {0,3}\[[^\]\n]+\]:\s*' + DESTINATION)
 CODE = re.compile(r'(`+).*?\1')
 FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+COMMENT = re.compile(r'<!--.*?(?:-->|\Z)', re.S)
 CONFLICT = re.compile(r'^(?:<{7}|>{7})(?:\s|$)')
+ATX = re.compile(r'^ {0,3}#{1,6}[ \t]+(.+?)\s*$')
+SETEXT = re.compile(r'^ {0,3}(?:=+|-+)[ \t]*$')
+HEADING_LINK = re.compile(r'!?\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])')
+TAG = re.compile(r'</?[A-Za-z][^>]*>')
+EMPHASIS = re.compile(r'(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)')
 
 
-def check_markdown(path: str, data: bytes, tracked: Callable[[str], bool]) -> None:
-    """Reject malformed text and broken simple repository-relative links."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as errors:
-        raise ValueError(f"{path}: Markdown is not UTF-8") from errors
-    if "\0" in text:
-        raise ValueError(f"{path}: Markdown contains a NUL byte")
-    if text and not text.endswith("\n"):
-        raise ValueError(f"{path}: Markdown ends without a newline")
+def prose(text: str) -> Iterator[tuple[int, str]]:
+    """Keep line numbers while omitting fenced/indented code and HTML comments."""
+    text = COMMENT.sub(lambda m: "".join("\n" if c == "\n" else " " for c in m[0]), text)
     fence = ""
-    for line_number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         marker = FENCE.match(line)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip():
                 fence = ""
-            continue
-        if marker:
+            yield number, ""
+        elif marker:
             fence = marker[1]
-            continue
-        if CONFLICT.match(line):
-            raise ValueError(f"{path}:{line_number}: unresolved merge conflict marker")
-        # Ignore Markdown-looking examples inside inline code spans.
+            yield number, ""
+        elif line.startswith(("    ", "\t")):
+            yield number, ""
+        else:
+            yield number, line
+
+
+def slug(title: str) -> str:
+    title = HEADING_LINK.sub(r"\1", title)
+    title = TAG.sub("", title)
+    title = EMPHASIS.sub(r"\2", title)
+    title = html.unescape(title).strip().lower()
+    return "".join(
+        "-" if c == " " else c
+        for c in title
+        if c in " _-" or unicodedata.category(c)[0] in "LMN"
+    )
+
+
+class ExplicitAnchors(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.names: set[str] = set()
+
+    def handle_starttag(self, tag, attrs) -> None:
+        if tag == "a":
+            self.names.update(value for key, value in attrs if key in {"id", "name"} and value)
+
+
+def markdown_anchors(data: bytes) -> set[str]:
+    explicit = ExplicitAnchors()
+    generated: set[str] = set()
+    next_suffix: dict[str, int] = {}
+    previous = ""
+    for _, line in prose(data.decode("utf-8")):
+        explicit.feed(CODE.sub("", line) + "\n")
+        title = ""
+        if heading := ATX.match(line):
+            title = re.sub(r"[ \t]+#+$", "", heading[1])
+        elif SETEXT.fullmatch(line) and previous and previous[0] not in "#>|*+-":
+            title = previous
+        if title:
+            base = slug(title)
+            if base:
+                anchor = base
+                index = next_suffix.get(base, 1)
+                while anchor in generated:
+                    anchor = f"{base}-{index}"
+                    index += 1
+                generated.add(anchor)
+                next_suffix[base] = index
+        previous = "" if title else line.strip()
+    explicit.close()
+    return explicit.names | generated
+
+
+def is_markdown(path: str) -> bool:
+    return path.casefold().endswith(".md")
+
+
+def check_markdown(
+    path: str,
+    data: bytes,
+    tracked: Callable[[str], bool],
+    anchors_for: Callable[[str], set[str]],
+    only_targets: set[str] | None = None,
+) -> None:
+    """Check changed docs entirely, or only inbound links to changed Markdown."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as errors:
+        raise ValueError(f"{path!r}: Markdown is not UTF-8") from errors
+    if only_targets is None:
+        if "\0" in text:
+            raise ValueError(f"{path!r}: Markdown contains a NUL byte")
+        if text and not text.endswith("\n"):
+            raise ValueError(f"{path!r}: Markdown ends without a newline")
+    for line_number, line in prose(text):
+        location = f"{path!r}:{line_number}"
+        if only_targets is None and CONFLICT.match(line):
+            raise ValueError(f"{location}: unresolved merge conflict marker")
         intervals = [m.span() for m in CODE.finditer(line)]
         links = list(INLINE.finditer(line))
         if definition := REFERENCE.match(line):
@@ -49,12 +126,18 @@ def check_markdown(path: str, data: bytes, tracked: Callable[[str], bool]) -> No
             try:
                 uri = urlsplit(destination)
             except ValueError as errors:
-                raise ValueError(f"{path}:{line_number}: invalid Markdown link {destination!r}") from errors
-            # URLs, site-root links and fragment-only links are outside this offline check.
-            if uri.scheme or uri.netloc or not uri.path or uri.path.startswith("/"):
+                if only_targets is not None:
+                    continue
+                raise ValueError(f"{location}: invalid Markdown link {destination!r}") from errors
+            # No external URI, GitHub-rendered source line fragments or site-root checks.
+            if uri.scheme or uri.netloc or uri.path.startswith("/"):
                 continue
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(uri.path)))
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(uri.path))) if uri.path else path
+            if only_targets is not None and target not in only_targets:
+                continue
             if target.startswith(("/", "../")) or target == ".." or "\0" in target or "\\" in target:
-                raise ValueError(f"{path}:{line_number}: Markdown link escapes repository: {destination!r}")
+                raise ValueError(f"{location}: Markdown link escapes repository: {destination!r}")
             if target != "." and not tracked(target):
-                raise ValueError(f"{path}:{line_number}: missing tracked link target {destination!r}")
+                raise ValueError(f"{location}: missing tracked link target {destination!r}")
+            if uri.fragment and is_markdown(target) and unquote(uri.fragment) not in anchors_for(target):
+                raise ValueError(f"{location}: missing Markdown anchor {destination!r}")
