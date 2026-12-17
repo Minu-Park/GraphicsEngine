@@ -209,21 +209,9 @@ void visitAnalysisSamples(const AnalysisRegion& region,
                                                const GraphicsLengthUnit outputUnit) noexcept
 {
     const QPoint clamped = clampRangeFramePoint(frame, point);
-    if (clamped.x() < 0 || clamped.y() < 0)
-    {
-        return std::nullopt;
-    }
-
-    const std::size_t index = static_cast<std::size_t>(clamped.y())
-        * static_cast<std::size_t>(frame.width)
-        + static_cast<std::size_t>(clamped.x());
-    const float x = frame.physicalXAt(index, clamped.x(), outputUnit);
-    const float y = frame.physicalYAt(index, clamped.y(), outputUnit);
-    if (!std::isfinite(x) || !std::isfinite(y))
-    {
-        return std::nullopt;
-    }
-    return QPointF(static_cast<double>(x), static_cast<double>(y));
+    const auto xy = GraphicsCpu::detail::rangePhysicalXYAt(frame, clamped.x(), clamped.y(), outputUnit);
+    if (!xy) return std::nullopt;
+    return QPointF(xy->x, xy->y);
 }
 
 struct RangeProjectionAxes

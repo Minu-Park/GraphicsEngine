@@ -7,6 +7,21 @@
 
 namespace GraphicsCpu::detail {
 
+struct RangePhysicalPoint { double x, y; };
+
+// Physical XY is independent of the selected field and its validity mask.
+[[nodiscard]] inline std::optional<RangePhysicalPoint> rangePhysicalXYAt(
+    const RangeFrame& frame, int x, int y, GraphicsLengthUnit outputUnit) noexcept
+{
+    if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return std::nullopt;
+    const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
+        + static_cast<std::size_t>(x);
+    const float px = frame.physicalXAt(index, x, outputUnit);
+    const float py = frame.physicalYAt(index, y, outputUnit);
+    if (!std::isfinite(px) || !std::isfinite(py)) return std::nullopt;
+    return RangePhysicalPoint{static_cast<double>(px), static_cast<double>(py)};
+}
+
 [[nodiscard]] inline std::optional<double> rangeValueAt(const RangeFrame& frame,
     RangeFrameChannel field, int x, int y, GraphicsLengthUnit outputUnit) noexcept
 {

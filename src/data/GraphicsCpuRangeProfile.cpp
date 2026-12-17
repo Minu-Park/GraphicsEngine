@@ -10,21 +10,10 @@ namespace GraphicsCpu {
 namespace {
 
 struct Pixel { int x = 0, y = 0; };
-struct PhysicalPoint { double x, y; };
 
 bool coincident(const PixelLine& line) noexcept
 {
     return line.x1 == line.x2 && line.y1 == line.y2;
-}
-
-std::optional<PhysicalPoint> physicalAt(const RangeFrame& frame, Pixel point,
-                                       GraphicsLengthUnit unit) noexcept
-{
-    const auto index = static_cast<std::size_t>(point.y) * frame.width + point.x;
-    const float x = frame.physicalXAt(index, point.x, unit);
-    const float y = frame.physicalYAt(index, point.y, unit);
-    if (!std::isfinite(x) || !std::isfinite(y)) return std::nullopt;
-    return PhysicalPoint{x, y};
 }
 
 template<class Callback>
@@ -61,7 +50,7 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
     detail::StatisticsAccumulator stats;
     const bool calibrated = frame.hasPhysicalXY();
     bool physical = calibrated;
-    std::optional<PhysicalPoint> previousPhysical;
+    std::optional<detail::RangePhysicalPoint> previousPhysical;
     Pixel previousPixel;
     double distance = 0.0;
     const auto appendPixelDistance = [&previousPixel, &distance](int i, Pixel point) {
@@ -71,7 +60,7 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
     };
     visitLine(line, count, [&](int i, Pixel point) {
         if (physical) {
-            const auto xy = physicalAt(frame, point, outputUnit);
+            const auto xy = detail::rangePhysicalXYAt(frame, point.x, point.y, outputUnit);
             if (xy && previousPhysical)
                 distance += std::hypot(xy->x - previousPhysical->x, xy->y - previousPhysical->y);
             physical = xy.has_value();
@@ -86,8 +75,8 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
     });
     if (physical) {
         result.distanceUnit = outputUnit;
-        const auto start = physicalAt(frame, {result.line.x1, result.line.y1}, outputUnit);
-        const auto end = physicalAt(frame, {result.line.x2, result.line.y2}, outputUnit);
+        const auto start = detail::rangePhysicalXYAt(frame, result.line.x1, result.line.y1, outputUnit);
+        const auto end = detail::rangePhysicalXYAt(frame, result.line.x2, result.line.y2, outputUnit);
         if (start && end) result.endpoints = PhysicalLine{start->x, start->y, end->x, end->y};
     } else if (calibrated) {
         // Refill only the output axis after a broken calibrated path. Never
