@@ -22,15 +22,19 @@ runtime directories on `PATH`. From the repository root, launch:
 
     ./build/workbench/workbench/GeWorkbench
 
-The fixture preset is display-free; the native preset adds the launch, Surface3D
-and data/lifetime checks and requires a working native Qt display.
+The fixture preset is display-free. The native preset adds hidden launch,
+Surface3D, data/lifetime and image-pixel checks; use a working native Qt
+environment (Cocoa on macOS). On macOS it also reads the hidden VTK framebuffer
+for calibrated Surface3D.
 
 Append `--range` to start on calibrated range data in the surface view. Use
 `--smoke` (or `--smoke --range`) for a bounded native startup/data-acceptance
 check. Use `--exercise` to verify composition statistics, same-backing replay,
 queued cancellation and detach/restore with a retained frame.
-Successful startup is not a pixel comparison, nor does it imply that an
-offscreen Qt environment can create a native VTK OpenGL context.
+Use `--verify-pixels image` for the 2D painted output and
+`--verify-pixels surface` on native macOS for a hidden VTK framebuffer check.
+A native startup alone is not a pixel check. Qt's offscreen platform is not
+a substitute for the native VTK test.
 
 - **Image / Range:** deterministic 2D Mono8 and organized calibrated 3D range.
 - **2D / 3D, Tabs / Grid, Detach / Reattach:** existing Viewer operations; the

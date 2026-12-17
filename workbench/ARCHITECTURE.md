@@ -1,9 +1,26 @@
 # Workbench architecture
 
 GeWorkbench exercises the GE data path outside a host application. The native
-app uses the existing Qt/VTK Viewer. The independent CPU executable reads the same
-neutral inputs and writes PPM files without a display server. Neither is a
+app uses the existing Qt/VTK Viewer. The independent CPU executable authors and reads the same
+neutral inputs through GE-managed storage, then writes PPM files without a display server. Neither is a
 Playground integration change or a Playground 1.0 release gate. See [#1048](https://github.com/Minu-Park/Playground/issues/1048).
+
+## Dependency direction
+
+```
+Contracts (frame layouts, retained backing, allocator interface)
+  ↑ Engine     ↑ Cpu (numeric algorithms)    ↑ RenderInput    ↑ FrameWire
+  └────────────┴─────────┬───────────────────┘
+                  Workbench producers
+       Qt/VTK Viewer adapter | portable raster backend
+```
+
+The `Cpu` library links only Contracts. `compose` accepts the same allocation
+interface for an Engine producer or for a process-local heap. Engine and Cpu
+need neither Qt, VTK, the other library, nor any presentation runtime.
+RenderInput is a header-only contract. The portable rendering library links
+only RenderInput, not test fixtures or the managed Engine. The CLI is the
+composition root that selects both a real Engine and the portable renderer.
 
 ## Data flow and ownership
 
@@ -42,14 +59,17 @@ Playground integration change or a Playground 1.0 release gate. See [#1048](http
 - [Workbench adapter](WorkbenchAdapter.cpp): routes fixture frames or retained
   frames to the existing Viewer with a source binding, expected revision, and
   generation token. The adapter discards stale queued requests and suppresses
-  obsolete callbacks. The Viewer owns admission, paint, GUI affinity, mode,
+  obsolete callbacks. The Engine admits backing; the Viewer owns submission and commit, paint, GUI affinity, mode,
   grid/tabs, and detach/restore; the packet is not a second Scene owner. On close,
   the adapter stops status updates, advances the generation, shuts down Viewer
   presentation and destroys the Viewer before beginning Engine shutdown.
 - [Portable backend](portable/README.md): reads the same neutral frame inputs
   and uses the same CPU operations. It emits P6 bytes for supported image
   formats and a small orthographic point projection using GE's calibrated XYZ
-  and validity rules. Its cloud/mesh paths consume actual point and triangle
+  and validity rules. A shared Workbench helper gives both adapters the same
+  resource IDs, source revisions, and bounded composition. The portable
+  executable owns its producer and releases it after rendering; independent
+  processes do not share addresses. Its cloud/mesh paths consume actual point and triangle
   data, with an edge overlay for the mesh. This is an alternative renderer, not
   Qt/VTK pixel or interaction parity.
 
@@ -60,6 +80,14 @@ LocalIpc/FramePlane Host/Peer control path is not the neutral packet and does
 not become Qt-free with it. `FrameWire` is a separate frame-body codec, not a
 control transport. No WebGL, vendor hardware, editor/plugin dependency, or new
 shared Scene API is delivered here.
+
+**Existing Live Analysis is distinct.** Its ROI, range channel, profile and
+full dataset calculator still has Qt-facing types. The Viewer owns source and
+ROI generations, the latest/ordered policy, frame retention, cancellation and
+paired display/result publication. It uses the pure histogram planner, but it
+does not route all analysis through `GraphicsCpu::analyze`. Extracting exact
+deterministic ROI/field calculations is a separate scope; moving that math does
+not require changing the Viewer’s scheduler, result history, plots, or overlays.
 
 ## Build and package
 
@@ -74,24 +102,32 @@ for static and shared variants:
     ctest --preset ge-portable
     cmake --install build/portable --prefix <new-install-prefix>
 
-The standalone `GraphicsEngineEngine` package exports `GraphicsEngine::Engine`
-and `GraphicsEngine::RenderInput`; `GraphicsEngine::Cpu` is an alias of Engine,
-not another runtime. `GraphicsEngineContracts` exports
-`GraphicsEngine::Contracts`. `GraphicsEngineFrameWire` exports
-`GraphicsEngine::FrameWire`. Discover those packages with
-`find_package(<package> CONFIG REQUIRED)` from a fresh client with
-`CMAKE_PREFIX_PATH` pointing only at the relocated install. WIRE supplies
-Contracts and FrameWire, not Engine. Keep native and default Qt builds out of
-the same process or install prefix.
-
-## Evidence and open checks
-
-| Baseline | Verified scope and limits |
+| CMake package | Public target(s) and use |
 | --- | --- |
-| Windows `300bb7d`, app under `apps/GeWorkbench` | Earlier integrated native launch/data exercise and portable PPM runs; Windows loader evidence and external-consumer probes apply to that candidate or the earlier SDK revisions they name. Native startup is not a screen-pixel comparison. |
-| macOS `b34bcee`, app under `workbench/` | Root-directory lift. Repeat the focused native and portable checks on this line; do not count the Windows run as macOS evidence. |
-| Package acceptance for the current candidate | Separate positive static and production shared relocated consumers from negative package-dependency/version and archive checks. The [installed consumer harness](../tests/InstalledHeadlessConsumer/run.cmake) tests Engine/FrameWire behavior and broken Wire/Contracts installs. Record the exact revision for the additional RenderInput/Cpu package test and audit transitive Qt/VTK edges; final matrix in progress. |
+| `GraphicsEngineContracts` | `GraphicsEngine::Contracts`: shared frame/allocator interface; no Engine library. |
+| `GraphicsEngineCpu` | `GraphicsEngine::Cpu`: real static/shared numeric library. Use a process-local context when you do not need managed admission. |
+| `GraphicsEngineEngine` | `GraphicsEngine::Engine` for budgets, admission and retention; `GraphicsEngine::RenderInput` for the neutral packet. This config also makes the Cpu target discoverable; link it explicitly if used. |
+| `GraphicsEngineFrameWire` | `GraphicsEngine::FrameWire`: wire codec over Contracts, independent of Engine and Qt control IPC. |
 
-Native display interaction, cross-platform coverage, and any future
-Playground adoption are separate from the source-level boundary. No product
-CI, full hardware suite, release packaging, or visibility change is claimed.
+Discover packages with `find_package(<package> CONFIG REQUIRED)` from a fresh
+client with `CMAKE_PREFIX_PATH` pointing only at the relocated install. WIRE
+supplies only Contracts and FrameWire. A native Workbench build can install
+the native SDK packages with the corresponding Contracts; this is not a
+packaged installer for the GUI application. Keep native and default Qt builds
+out of the same process or install prefix.
+
+## Verification boundaries
+
+| Gate | What it actually checks |
+| --- | --- |
+| `ge-portable` | Native admission/retention, histogram and padded scalar CPU processing, wire-backed range and image, immutable point/triangle geometry, renderer output, and the real CLI PPM file path and sequence bounds. |
+| `ge-workbench-native` | Source commits, replay without another import copy, stale-frame replacement, composition statistics and tab transfer. The hidden 2D test checks source-mapped image samples on two revisions. On macOS, the hidden native VTK test checks calibrated geometry and reads the renderer framebuffer; it rejects a blank or stale result. |
+| [Relocated package harness](../tests/InstalledHeadlessConsumer/run.cmake) | WIRE codec without Engine, managed Engine and CPU with retained backing/budget/compose, then CPU-only configure, link and runtime with no Engine import or runtime edge. It also rejects the missing archive, missing Contracts, and wrong Contracts version. |
+
+The Mac VTK oracle does not capture the desktop or compare interactive
+compositor pixels. It is not a Qt-offscreen OpenGL claim, renderer pixel parity,
+or proof for all GPUs. Windows `300bb7d` is earlier evidence for the initial UI
+and portable renderer, not verification of the later module/pixel changes.
+The [issue’s revision-specific evidence](https://github.com/Minu-Park/Playground/issues/1048)
+records the exact integrated native and package results. No product CI,
+vendor hardware, Playground integration, or public release is claimed.

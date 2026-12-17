@@ -2,8 +2,11 @@
 
 This C++17 consumer generates P6 PPM previews without Qt, VTK, a display,
 a camera, or Playground. It uses the same immutable render-input contract and
-synthetic sources as the Qt Workbench. The native source identities are
-`image` and `range`; resource IDs come from their frame descriptors.
+synthetic sources as the Qt Workbench. Both apps use a real Engine producer for
+fixtures; this CLI uses the same bounded CPU composition and resource IDs as
+the Qt app. The native source identities are `image` and `range`; resource IDs
+come from their frame descriptors. The raster library itself only consumes
+RenderInput; it does not depend on the Engine or synthetic fixtures.
 
 Configure a standalone GE build using `GRAPHICSENGINE_PROFILE=HEADLESS`,
 `GRAPHICSENGINE_BUILD_RENDERER=OFF`, `GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE=ON`
