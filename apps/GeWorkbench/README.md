@@ -27,7 +27,9 @@ and data/lifetime checks and requires a working native Qt display.
 
 Append `--range` to start on calibrated range data in the surface view. Use
 `--smoke` (or `--smoke --range`) for a bounded native startup/data-acceptance
-check. Successful startup is not a pixel comparison, nor does it imply that an
+check. Use `--exercise` to verify composition statistics, same-backing replay,
+queued cancellation and detach/restore with a retained frame.
+Successful startup is not a pixel comparison, nor does it imply that an
 offscreen Qt environment can create a native VTK OpenGL context.
 
 - **Image / Range:** deterministic 2D Mono8 and organized calibrated 3D range.
