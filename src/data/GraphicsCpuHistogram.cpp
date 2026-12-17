@@ -1,9 +1,9 @@
 #include "GraphicsCpuHistogram.h"
 
+#include "data/detail/GraphicsHistogramReduction.h"
 #include "data/detail/GraphicsNativeScalarSampling.h"
 #include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
-#include "engine/analysis/GraphicsStatisticsAccumulator.h"
 
 #include <cmath>
 #include <limits>
@@ -16,40 +16,19 @@ namespace {
 template <typename Visit>
 GraphicsResult<HistogramAnalysis> accumulateHistogram(HistogramBinPlanInput request, const Visit& visit)
 {
-    detail::StatisticsAccumulator accumulator;
-    const bool observe = request.domain != HistogramDomainRule::Declared;
     HistogramAnalysis result;
-    if (observe) {
-        visit([&](double value) { accumulator.add(value); });
-        if (accumulator.count == 0) {
-            result.statistics.total = accumulator.total;
-            return result;
+    const auto reduced = detail::reduceHistogram(request, visit, [&](const HistogramBinPlan& plan) {
+        try {
+            result.binCounts.resize(static_cast<std::size_t>(plan.bins));
+        } catch (const std::bad_alloc&) {
+            return static_cast<std::uint64_t*>(nullptr);
         }
-        request.observedMinimum = accumulator.minimum;
-        request.observedMaximum = accumulator.maximum;
-    }
-
-    result.plan = planHistogramBins(request);
-    if (!result.plan.valid) return GraphicsFrameError::InvalidInput;
-    try {
-        result.binCounts.resize(static_cast<std::size_t>(result.plan.bins));
-    } catch (const std::bad_alloc&) {
-        return GraphicsFrameError::Allocation;
-    }
-    // A declared lattice needs no preliminary pass. Once the bounds have
-    // been observed, count bins in a second traversal without caching pixels.
-    visit([&](double value) {
-        if (!observe) accumulator.add(value);
-        const int bin = result.plan.binIndex(value);
-        if (bin >= 0) ++result.binCounts[static_cast<std::size_t>(bin)];
+        return result.binCounts.data();
     });
-    if (accumulator.count == 0) {
-        HistogramAnalysis empty;
-        empty.statistics.total = accumulator.total;
-        return empty;
-    }
-    result.statistics = {accumulator.total, accumulator.count, accumulator.minimum, accumulator.maximum,
-        static_cast<double>(accumulator.mean), accumulator.standardDeviation()};
+    if (!reduced) return reduced.error();
+    result.statistics = reduced.value().statistics;
+    result.plan = reduced.value().plan;
+    if (!result.plan.valid) return HistogramAnalysis{result.statistics, {}, {}};
     return result;
 }
 

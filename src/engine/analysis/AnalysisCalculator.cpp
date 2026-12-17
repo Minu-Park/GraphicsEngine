@@ -4,6 +4,7 @@
 #include "data/GraphicsCpuImageProfile.h"
 #include "data/GraphicsCpuProjection.h"
 #include "data/GraphicsCpuRangeProfile.h"
+#include "data/detail/GraphicsHistogramReduction.h"
 #include "data/detail/GraphicsLineSampling.h"
 #include "data/detail/GraphicsProjectionSampling.h"
 #include "data/detail/GraphicsRangeSampling.h"
@@ -1197,6 +1198,22 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     return data;
 }
 
+void appendHistogramSeries(AnalysisDataset& data, AnalysisSeries&& series)
+{
+    if (data.hasXRange)
+    {
+        data.minX = std::min(data.minX, series.binEdges.front());
+        data.maxX = std::max(data.maxX, series.binEdges.back());
+    }
+    else
+    {
+        data.minX = series.binEdges.front();
+        data.maxX = series.binEdges.back();
+        data.hasXRange = true;
+    }
+    data.series.push_back(std::move(series));
+}
+
 void appendCpuHistogram(AnalysisDataset& data, const GraphicsCpu::HistogramAnalysis& result,
                         const QString& name, const QColor& color, const MeasurementFieldDescriptor& field,
                         bool integralSourceValues)
@@ -1215,18 +1232,32 @@ void appendCpuHistogram(AnalysisDataset& data, const GraphicsCpu::HistogramAnaly
         series.binCounts[bin] = result.binCounts[static_cast<std::size_t>(bin)];
         series.y[bin] = static_cast<double>(series.binCounts[bin]);
     }
-    if (data.hasXRange)
+    appendHistogramSeries(data, std::move(series));
+}
+
+template <typename Visit>
+void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& input,
+                            const QString& name, const QColor& color, const MeasurementFieldDescriptor& field,
+                            const Visit& visit)
+{
+    AnalysisSeries series;
+    const auto reduced = GraphicsCpu::detail::reduceHistogram(input, visit, [&](const HistogramBinPlan& plan) {
+        series.name = name;
+        series.color = color;
+        series.field = field;
+        series.hasIntegralSourceValues = input.integralCodes;
+        initializeHistogramSeries(plan, series);
+        return series.binCounts.data();
+    });
+    if (!reduced || reduced.value().statistics.total == 0) return;
+    const auto& histogram = reduced.value();
+    data.statistics.push_back(toAnalysisStatistics(histogram.statistics, name, field));
+    if (!histogram.plan.valid) return;
+    for (int bin = 0; bin < histogram.plan.bins; ++bin)
     {
-        data.minX = std::min(data.minX, series.binEdges.front());
-        data.maxX = std::max(data.maxX, series.binEdges.back());
+        series.y[bin] = static_cast<double>(series.binCounts[bin]);
     }
-    else
-    {
-        data.minX = series.binEdges.front();
-        data.maxX = series.binEdges.back();
-        data.hasXRange = true;
-    }
-    data.series.push_back(std::move(series));
+    appendHistogramSeries(data, std::move(series));
 }
 
 [[nodiscard]] AnalysisDataset buildHistogram(const ImageAnalysisSource& source,
@@ -1258,7 +1289,6 @@ void appendCpuHistogram(AnalysisDataset& data, const GraphicsCpu::HistogramAnaly
         const bool wideIntegerChannel = integerChannel && denseExactBinCount == 0;
         // Float components may lie outside the declared [0, 1] domain (D6).
         const bool floatChannel = !integerChannel && source.hasFloatComponents();
-        const bool statisticsPrecomputed = wideIntegerChannel || floatChannel;
         HistogramBinPlanInput planInput;
         planInput.rules = HistogramBinRules::ImageChannel;
         planInput.domain = floatChannel
@@ -1284,95 +1314,11 @@ void appendCpuHistogram(AnalysisDataset& data, const GraphicsCpu::HistogramAnaly
             }
         }
 
-        StatisticsAccumulator accumulator;
-        if (statisticsPrecomputed)
-        {
-            // Every visited sample is an observation; a non-finite one is
-            // counted as invalid (total but not count), never dropped.
-            visitAnalysisSamples(request.region, source.width(), source.height(),
-                                 [&source, &channel, &accumulator](
-                                     const QPoint& point, const int, const int)
-            {
-                accumulator.add(source.valueAt(point.x(), point.y(), channel));
+        appendSampledHistogram(data, planInput, channel.name, channel.color, channel.field, [&](const auto& add) {
+            visitAnalysisSamples(request.region, source.width(), source.height(), [&](const QPoint& point, int, int) {
+                add(source.valueAt(point.x(), point.y(), channel));
             });
-            if (accumulator.count <= 0)
-            {
-                if (accumulator.total > 0U)
-                {
-                    data.statistics.push_back(accumulator.toStatistics(channel.name, channel.field));
-                }
-                continue;
-            }
-        }
-
-        planInput.observedMinimum = accumulator.minimum;
-        planInput.observedMaximum = accumulator.maximum;
-        const HistogramBinPlan plan = planHistogramBins(planInput);
-        if (!plan.valid)
-        {
-            continue;
-        }
-        const int bins = plan.bins;
-        AnalysisSeries series;
-        series.name = channel.name;
-        series.color = channel.color;
-        series.field = channel.field;
-        initializeHistogramSeries(plan, series);
-        series.hasIntegralSourceValues = integerChannel;
-
-        visitAnalysisSamples(request.region, source.width(), source.height(),
-                             [&source,
-                              &channel,
-                              &accumulator,
-                              &series,
-                              &plan,
-                              statisticsPrecomputed](const QPoint& point, const int, const int)
-        {
-            const double value = source.valueAt(point.x(), point.y(), channel);
-            if (!statisticsPrecomputed)
-            {
-                // Counts the observation; only a finite value is reduced.
-                accumulator.add(value);
-            }
-            const int bin = plan.binIndex(value);
-            if (bin >= 0)
-            {
-                ++series.binCounts[bin];
-            }
         });
-
-        for (int bin = 0; bin < bins; ++bin)
-        {
-            series.y[bin] = static_cast<double>(series.binCounts[bin]);
-        }
-
-        if (accumulator.count <= 0)
-        {
-            // Report an all-invalid ROI instead of dropping the channel.
-            if (accumulator.total > 0U)
-            {
-                data.statistics.push_back(accumulator.toStatistics(series.name, series.field));
-            }
-            continue;
-        }
-
-        if (!series.x.isEmpty())
-        {
-            if (!data.hasXRange)
-            {
-                data.minX = series.binEdges.front();
-                data.maxX = series.binEdges.back();
-                data.hasXRange = true;
-            }
-            else
-            {
-                data.minX = std::min(data.minX, series.binEdges.front());
-                data.maxX = std::max(data.maxX, series.binEdges.back());
-            }
-        }
-
-        data.statistics.push_back(accumulator.toStatistics(series.name, series.field));
-        data.series.push_back(series);
     }
 
     return data;
@@ -1419,81 +1365,19 @@ void appendCpuHistogram(AnalysisDataset& data, const GraphicsCpu::HistogramAnaly
         return data;
     }
 
-    StatisticsAccumulator accumulator;
-    visitAnalysisSamples(request.region, frame.width, frame.height,
-                         [&frame, channel, outputUnit, &accumulator](
-                             const QPoint& point, const int, const int)
-    {
-        const auto value = rangeChannelValueAt(frame,
-                                               channel,
-                                               point.x(),
-                                               point.y(),
-                                               outputUnit);
-        accumulator.add(value);
-    });
-
-    if (accumulator.count <= 0)
-    {
-        if (accumulator.total > 0U)
-        {
-            data.statistics.push_back(accumulator.toStatistics(
-                QString::fromStdString(sourceField.displayName), sourceField));
-        }
-        return data;
-    }
-
     HistogramBinPlanInput planInput;
     planInput.rules = HistogramBinRules::RangeField;
     planInput.domain = HistogramDomainRule::ObservedValues;
-    planInput.observedMinimum = accumulator.minimum;
-    planInput.observedMaximum = accumulator.maximum;
     planInput.mode = request.histogramBinMode;
     planInput.requestedBins = request.bins;
     planInput.requestedWidth = width;
-    const HistogramBinPlan plan = planHistogramBins(planInput);
-    if (!plan.valid)
-    {
-        return data;
-    }
-    const int bins = plan.bins;
-
-    AnalysisSeries series;
-    series.name = QString::fromStdString(sourceField.displayName);
-    series.color = QColor(40, 40, 40);
-    series.field = sourceField;
-    initializeHistogramSeries(plan, series);
-
-    visitAnalysisSamples(request.region, frame.width, frame.height,
-                         [&frame, channel, outputUnit, &series, &plan](
-                             const QPoint& point, const int, const int)
-    {
-        const auto value = rangeChannelValueAt(frame,
-                                               channel,
-                                               point.x(),
-                                               point.y(),
-                                               outputUnit);
-        if (!value.has_value())
-        {
-            return;
-        }
-
-        const int bin = plan.binIndex(*value);
-        if (bin >= 0)
-        {
-            ++series.binCounts[bin];
-        }
-    });
-
-    for (int bin = 0; bin < bins; ++bin)
-    {
-        series.y[bin] = static_cast<double>(series.binCounts[bin]);
-    }
-
-    data.minX = series.binEdges.front();
-    data.maxX = series.binEdges.back();
-    data.hasXRange = true;
-    data.statistics.push_back(accumulator.toStatistics(series.name, series.field));
-    data.series.push_back(series);
+    appendSampledHistogram(data, planInput, data.xLabel, QColor(40, 40, 40),
+        sourceField, [&](const auto& add) {
+            visitAnalysisSamples(request.region, frame.width, frame.height, [&](const QPoint& point, int, int) {
+                add(rangeChannelValueAt(frame, channel, point.x(), point.y(), outputUnit).value_or(
+                    std::numeric_limits<double>::quiet_NaN()));
+            });
+        });
     return data;
 }
 
