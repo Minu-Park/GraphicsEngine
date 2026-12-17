@@ -11,6 +11,28 @@ class GraphicsFrameBuilder;
 
 namespace GraphicsRangeGeometry
 {
+enum class ProjectionPlane { XY, XZ, YZ };
+enum class ProjectionSide { Positive, Negative };
+
+struct ProjectionOptions
+{
+    static constexpr std::size_t maximumSamples = 2'000'000;
+    ProjectionPlane plane = ProjectionPlane::XY;
+    ProjectionSide side = ProjectionSide::Positive;
+    double spacing = 1.0;
+};
+
+/** Projects finite XYZ onto the chosen coordinate plane in the cloud's unit.
+ *  Points round to their nearest grid cell. The selected side keeps the
+ *  greatest or least depth; ties retain the first point. Empty cells are NaN
+ *  with a zero validity byte. Refuses malformed/nonfinite XYZ, invalid options
+ *  or grids larger than maximumSamples. A cancellation returns InvalidInput.
+ *  Depth and validity are written directly into the caller's two reservations.
+ */
+[[nodiscard]] GraphicsResult<RangeFrame> project(
+    GraphicsFrameBuilder& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    const std::atomic_bool* cancelled = nullptr);
+
 /**
  * Derives physical XYZ in row-major order using the RangeFrame calibration and
  * geometry mask. RGB follows the surviving points; invalid scalar observations

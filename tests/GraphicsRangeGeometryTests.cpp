@@ -233,6 +233,108 @@ void gridRestoreRejectsWithoutRetainingABacking()
     refuse(mesh, GraphicsFrameError::InvalidInput, 0); // Duplicate triangle does not tile its cell.
     refuse(cloud, GraphicsFrameError::Capacity, 1, true);
 }
+PointCloudData unorganizedProjectionCloud(GraphicsFrameBuilder& source)
+{
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
+    cloud.xyz = samples<float>(source, {-4, 10, -1, -4, 10, 5, -2, 12, 3, -3.5F, 10, 4,
+        -4, 10, 5, -2, 10, -0.0F, -2, 10, 0.0F});
+    return cloud;
+}
+
+void projectsUnorganizedPointsWithoutRetainingTheirBacking()
+{
+    using namespace GraphicsRangeGeometry;
+    const auto allocator = std::make_shared<TrackingAllocator>();
+    GraphicsAllocationLifeRef sourceLife;
+    RangeFrame retained;
+    {
+        GraphicsFrameBuilder source;
+        const auto cloud = unorganizedProjectionCloud(source);
+        sourceLife = cloud.xyz.allocation()->life();
+        assert(sourceLife.alive());
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+
+        const auto upper = project(output, cloud, {ProjectionPlane::XY, ProjectionSide::Positive, 1});
+        const auto lower = project(output, cloud, {ProjectionPlane::XY, ProjectionSide::Negative, 1});
+        assert(upper && lower);
+        for (const auto* range : {&upper.value(), &lower.value()}) {
+            assert(range->isValid() && range->lengthUnit == GraphicsLengthUnit::Micrometer);
+            assert(range->xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
+            assert(range->width == 3 && range->height == 3);
+            assert(range->xOffset == -4 && range->yOffset == 10 && range->xScale == 1 && range->yScale == 1);
+            assert(range->zScale == 1 && range->zOffset == 0);
+            assert((values(range->validMask) == std::vector<std::uint8_t>{1, 1, 1, 0, 0, 0, 0, 0, 1}));
+            assert(range->zValues[1] == 4 && range->zValues[2] == 0 && std::signbit(range->zValues[2]));
+            assert(std::isnan(range->zValues[4]) && range->zValues[8] == 3);
+        }
+        assert(upper.value().zValues[0] == 5 && lower.value().zValues[0] == -1);
+        const auto xz = project(output, cloud, {ProjectionPlane::XZ, ProjectionSide::Negative, 1});
+        const auto yz = project(output, cloud, {ProjectionPlane::YZ, ProjectionSide::Positive, 1});
+        assert(xz && yz);
+        assert(xz.value().xOffset == -4 && yz.value().xOffset == 10);
+        for (const auto* range : {&xz.value(), &yz.value()}) {
+            assert(range->width == 3 && range->height == 7 && range->yOffset == -1);
+            assert(range->validMask[14] == 1);
+        }
+        assert(xz.value().zValues[14] == 12 && yz.value().zValues[14] == -2);
+        assert(xz.value().zValues[5] == 10 && yz.value().zValues[3] == -2);
+        assert(allocator->calls == 8 && output.openWriteRegions() == 0);
+
+        output.addRange("projected", upper.value());
+        const auto published = std::move(output).publish();
+        assert(published);
+        retained = published.value().ranges().front().payload;
+        assert(retained.zValues.allocation().get() != cloud.xyz.allocation().get());
+    }
+    assert(!sourceLife.alive() && retained.zValues.allocation()->state() == GraphicsAllocationState::Published);
+    assert(retained.isValid() && retained.zValues[0] == 5 && std::isnan(retained.zValues[4]));
+}
+
+void rejectsPointProjectionAndReleasesReservations()
+{
+    using namespace GraphicsRangeGeometry;
+    GraphicsFrameBuilder source;
+    const auto cloud = unorganizedProjectionCloud(source);
+    const auto check = [&](const PointCloudData& input, ProjectionOptions options, GraphicsFrameError error,
+                           unsigned reservations, unsigned failCall = 0, bool cancelOnReserve = false,
+                           bool alreadyStopped = false) {
+        const auto allocator = std::make_shared<TrackingAllocator>();
+        std::atomic_bool stop{alreadyStopped};
+        allocator->failOnCall = failCall;
+        allocator->stop = cancelOnReserve ? &stop : nullptr;
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        const auto result = project(output, input, options, &stop);
+        assert(!result && result.error() == error);
+        assert(allocator->calls == reservations && output.openWriteRegions() == 0);
+        assert(!allocator->first.alive());
+        assert(static_cast<bool>(allocator->first) == (reservations != 0 && failCall != 1));
+    };
+    auto malformed = cloud;
+    malformed.xyz = samples<float>(source, {0, 1});
+    check(malformed, {}, GraphicsFrameError::InvalidInput, 0);
+    malformed.xyz = samples<float>(source, {-4, 10, -1, -4, 10, std::numeric_limits<float>::infinity()});
+    check(malformed, {}, GraphicsFrameError::InvalidInput, 0);
+    for (const double spacing : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::quiet_NaN()})
+        check(cloud, {ProjectionPlane::XY, ProjectionSide::Positive, spacing}, GraphicsFrameError::InvalidInput, 0);
+    check(cloud, {static_cast<ProjectionPlane>(99)}, GraphicsFrameError::InvalidInput, 0);
+    check(cloud, {ProjectionPlane::XY, static_cast<ProjectionSide>(99)}, GraphicsFrameError::InvalidInput, 0);
+    malformed.xyz = samples<float>(source, {0, 0, 1, 2'000'000, 0, 2});
+    check(malformed, {}, GraphicsFrameError::InvalidInput, 0); // One cell beyond the cap.
+    malformed.xyz = samples<float>(source, {0, 0, 1, 1'999'999, 0, 2});
+    check(malformed, {}, GraphicsFrameError::Capacity, 1, 1); // Exactly at the cap; asks for storage.
+    check(cloud, {}, GraphicsFrameError::Capacity, 2, 2); // Z was reserved; mask was refused.
+    check(cloud, {}, GraphicsFrameError::InvalidInput, 2, 0, true); // Stop during allocation.
+    check(cloud, {}, GraphicsFrameError::InvalidInput, 0, 0, false, true);
+
+    GraphicsFrameContext disconnected(nullptr);
+    GraphicsFrameBuilder output(disconnected);
+    assert(project(output, cloud, {}).error() == GraphicsFrameError::Disconnected);
+}
+
 }
 
 int main()
@@ -241,4 +343,6 @@ int main()
     rejectsAndReleasesUnpublishedStorage();
     restoresShuffledUniformGridAndMesh();
     gridRestoreRejectsWithoutRetainingABacking();
+    projectsUnorganizedPointsWithoutRetainingTheirBacking();
+    rejectsPointProjectionAndReleasesReservations();
 }

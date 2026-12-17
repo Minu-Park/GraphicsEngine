@@ -1,4 +1,5 @@
 #include "GraphicsRangeGeometry.h"
+#include "detail/GraphicsPointProjection.h"
 
 #include "engine/GraphicsFrameBuilder.h"
 
@@ -584,4 +585,122 @@ GraphicsResult<RangeFrame> GraphicsRangeGeometry::restoreGrid(
     GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh)
 {
     return restore(builder, mesh.xyz, mesh.coordinateUnit, &mesh);
+}
+
+namespace GraphicsRangeGeometry::detail
+{
+namespace
+{
+std::optional<std::array<std::size_t, 3>> projectionAxes(const ProjectionPlane plane)
+{
+    switch (plane)
+    {
+    case ProjectionPlane::XY: return std::array<std::size_t, 3>{0, 1, 2};
+    case ProjectionPlane::XZ: return std::array<std::size_t, 3>{0, 2, 1};
+    case ProjectionPlane::YZ: return std::array<std::size_t, 3>{1, 2, 0};
+    }
+    return std::nullopt;
+}
+}
+
+std::optional<ProjectionBounds> projectionBounds(
+    const GraphicsSpan<float>& xyz)
+{
+    if (xyz.empty() || xyz.size() % 3 != 0) return std::nullopt;
+    ProjectionBounds bounds;
+    bounds.low.fill(std::numeric_limits<double>::infinity());
+    bounds.high.fill(-std::numeric_limits<double>::infinity());
+    for (std::size_t index = 0; index < xyz.size(); ++index)
+    {
+        const double value = xyz[index];
+        if (!std::isfinite(value)) return std::nullopt;
+        const auto axis = index % 3;
+        bounds.low[axis] = std::min(bounds.low[axis], value);
+        bounds.high[axis] = std::max(bounds.high[axis], value);
+    }
+    return bounds;
+}
+
+ProjectionEstimate estimateProjection(
+    const ProjectionBounds& bounds, const ProjectionOptions& options)
+{
+    const auto axes = projectionAxes(options.plane);
+    if (!axes || !std::isfinite(options.spacing) || options.spacing <= 0
+        || (options.side != ProjectionSide::Positive && options.side != ProjectionSide::Negative)) return {};
+    const auto count = [&](const std::size_t axis) {
+        return std::ceil((bounds.high[axis] - bounds.low[axis]) / options.spacing) + 1.0;
+    };
+    return {count((*axes)[0]), count((*axes)[1])};
+}
+
+std::optional<ProjectionLayout> describeProjection(const GraphicsSpan<float>& xyz,
+                                                   const ProjectionOptions& options)
+{
+    const auto axes = projectionAxes(options.plane);
+    const auto bounds = projectionBounds(xyz);
+    if (!axes || !bounds) return std::nullopt;
+    const auto estimate = estimateProjection(*bounds, options);
+    if (!estimate.fitsLimit()) return std::nullopt;
+    return ProjectionLayout{{static_cast<int>(estimate.width), static_cast<int>(estimate.height)},
+                            *axes, bounds->low, bounds->high};
+}
+
+GraphicsResult<ProjectionRasterRegions> projectionRaster(
+    GraphicsFrameBuilder& builder,
+    const ProjectionLayout& layout,
+    const double spacing,
+    const GraphicsLengthUnit unit)
+{
+    const auto count = static_cast<std::size_t>(layout.grid.width) * static_cast<std::size_t>(layout.grid.height);
+    auto zRes = builder.reserve<float>(count);
+    if (!zRes) return zRes.error();
+    auto maskRes = builder.reserve<std::uint8_t>(count);
+    if (!maskRes) return maskRes.error();
+
+    ProjectionRasterRegions regions;
+    regions.range.width = layout.grid.width;
+    regions.range.height = layout.grid.height;
+    regions.range.lengthUnit = unit;
+    regions.range.xOffset = layout.low[layout.axes[0]];
+    regions.range.yOffset = layout.low[layout.axes[1]];
+    regions.range.xScale = regions.range.yScale = spacing;
+    regions.zValues = std::move(zRes).value();
+    regions.validMask = std::move(maskRes).value();
+    std::fill_n(regions.zValues.data(), count, std::numeric_limits<float>::quiet_NaN());
+    std::fill_n(regions.validMask.data(), count, std::uint8_t{0});
+    return regions;
+}
+}
+
+GraphicsResult<RangeFrame> GraphicsRangeGeometry::project(
+    GraphicsFrameBuilder& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    const std::atomic_bool* cancelled)
+{
+    using namespace GraphicsRangeGeometry::detail;
+    if (stopRequested(cancelled) || !cloud.isValid()) return GraphicsFrameError::InvalidInput;
+    const auto layout = describeProjection(cloud.xyz, options);
+    if (!layout || stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
+
+    auto rasterRes = projectionRaster(builder, *layout, options.spacing, cloud.coordinateUnit);
+    if (!rasterRes) return rasterRes.error();
+    auto raster = std::move(rasterRes).value();
+    auto& range = raster.range;
+    const auto [u, v, depth] = layout->axes;
+    const bool positive = options.side == ProjectionSide::Positive;
+    for (std::size_t base = 0; base < cloud.xyz.size(); base += 3)
+    {
+        if (base % 12288 == 0 && stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
+        const auto column = std::lround((cloud.xyz[base + u] - range.xOffset) / options.spacing);
+        const auto row = std::lround((cloud.xyz[base + v] - range.yOffset) / options.spacing);
+        const auto index = static_cast<std::size_t>(row) * range.width + column;
+        const float z = cloud.xyz[base + depth];
+        if (!raster.validMask[index] || (positive ? z > raster.zValues[index] : z < raster.zValues[index]))
+        {
+            raster.validMask[index] = 1;
+            raster.zValues[index] = z;
+        }
+    }
+    range.zValues = builder.seal(std::move(raster.zValues));
+    range.validMask = builder.seal(std::move(raster.validMask));
+    return range;
 }
