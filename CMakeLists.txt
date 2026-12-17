@@ -181,6 +181,24 @@ target_link_libraries(GraphicsEngineRenderInput INTERFACE GraphicsEngine::Contra
 target_sources(GraphicsEngineRenderInput INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/data/GraphicsRenderSource.h>)
 
+# The standalone packet and Contracts may be consumed without the Engine/Cpu
+# packages. Keep them in the same already-required install component.
+if(_ge_native_engine)
+    install(FILES src/data/GraphicsRenderSource.h
+        DESTINATION include/GraphicsEngine/data ${_ge_contract_install})
+    install(TARGETS GraphicsEngineRenderInput EXPORT GraphicsEngineRenderInputTargets ${_ge_contract_install})
+    install(EXPORT GraphicsEngineRenderInputTargets NAMESPACE GraphicsEngine::
+        DESTINATION lib/cmake/GraphicsEngineRenderInput ${_ge_contract_install})
+    configure_package_config_file(cmake/GraphicsEngineRenderInputConfig.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfig.cmake"
+        INSTALL_DESTINATION lib/cmake/GraphicsEngineRenderInput)
+    write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfigVersion.cmake"
+        DESTINATION lib/cmake/GraphicsEngineRenderInput ${_ge_contract_install})
+endif()
+
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
     add_executable(GraphicsEngineFrameWireTests tests/GraphicsFrameWireTests.cpp)

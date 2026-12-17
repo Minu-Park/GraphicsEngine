@@ -138,3 +138,18 @@ if(headless)
     endif()
     message(STATUS "Rejected wrong-renderer-cpu")
 endif()
+
+if(headless)
+    set(render_input "${prefix}/lib/cmake/GraphicsEngineRenderInput")
+    file(RENAME "${render_input}" "${work}/held")
+    execute_process(COMMAND ${configure} -Dprocessing=ON -B "${work}/missing-render-input"
+                    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    file(RENAME "${work}/held" "${render_input}")
+    if(status EQUAL 0 OR NOT error MATCHES "GraphicsEngineRenderInput")
+        message(FATAL_ERROR "Unexpected missing RenderInput result ${status}: ${output}\n${error}")
+    endif()
+    message(STATUS "Legacy Engine discovery rejected missing RenderInput")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-Dproducer=${producer}" "-Dwork=${work}/render-input-only"
+        "-Dgenerator=${generator}" "-Dconfig=${config}"
+        -P "${CMAKE_CURRENT_LIST_DIR}/../InstalledRenderInputConsumer/run.cmake" COMMAND_ERROR_IS_FATAL ANY)
+endif()

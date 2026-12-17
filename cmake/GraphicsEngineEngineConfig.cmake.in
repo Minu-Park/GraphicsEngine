@@ -4,6 +4,9 @@ find_dependency(Threads)
 if(@_ge_native_engine@)
     find_dependency(GraphicsEngineContracts @PROJECT_VERSION@ EXACT CONFIG
         PATHS "${CMAKE_CURRENT_LIST_DIR}/../GraphicsEngineContracts" NO_DEFAULT_PATH)
+    # Preserve the native Engine bundle's legacy RenderInput discovery.
+    find_dependency(GraphicsEngineRenderInput @PROJECT_VERSION@ EXACT CONFIG
+        PATHS "${CMAKE_CURRENT_LIST_DIR}/../GraphicsEngineRenderInput" NO_DEFAULT_PATH)
 else()
     find_dependency(GraphicsEngineContracts)
     if(NOT @GRAPHICSENGINE_BUILD_SHARED@)

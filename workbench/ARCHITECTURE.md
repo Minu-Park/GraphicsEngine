@@ -120,7 +120,8 @@ for static and shared variants:
 | --- | --- |
 | `GraphicsEngineContracts` | `GraphicsEngine::Contracts`: shared frame/allocator interface; no Engine library. |
 | `GraphicsEngineCpu` | `GraphicsEngine::Cpu`: real static/shared numeric library. Use a process-local context when you do not need managed admission. |
-| `GraphicsEngineEngine` | `GraphicsEngine::Engine` for budgets, admission and retention; `GraphicsEngine::RenderInput` for the neutral packet. This config also makes the Cpu target discoverable; link it explicitly if used. |
+| `GraphicsEngineRenderInput` | `GraphicsEngine::RenderInput` for the retained neutral packet; imports only Contracts. Installed with `WireSDK` in HEADLESS or `PluginSDK` in standalone Workbench. |
+| `GraphicsEngineEngine` | `GraphicsEngine::Engine` for budgets, admission and retention. The native bundle still discovers RenderInput and Cpu for existing consumers; link each explicitly if used. |
 | `GraphicsEngineFrameWire` | `GraphicsEngine::FrameWire`: wire codec over Contracts, independent of Engine and Qt control IPC. |
 
 Discover packages with `find_package(<package> CONFIG REQUIRED)` from a fresh
