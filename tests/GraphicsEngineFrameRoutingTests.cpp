@@ -3148,6 +3148,7 @@ private slots:
     void invalidPresentationConfigKeepsPrevious();
     void configStateReadbackAnyThread();
     void hiddenViewerCommitsLatestDataAndRendersItOnReveal();
+    void staleRevisionRefusalDoesNotIssueATicketOrNotifyObserver();
     void hiddenViewerCommitsOrderedTicketsInOrder();
     void hiddenViewerDefers3DConversionUntilReveal();
     void hiddenViewerDropsQueuedDerivedBuilds();
@@ -5946,6 +5947,61 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerCommitsLatestDataAndRendersItO
     QCoreApplication::processEvents();
     QVERIFY(!activeRoot(engine).isValid());
     QVERIFY(displayedActivePage(engine).isNull());
+}
+
+void GraphicsEngineFrameRoutingTests::staleRevisionRefusalDoesNotIssueATicketOrNotifyObserver()
+{
+    int refusalCallbacks = 0;
+    std::vector<GraphicsFrameEvent> acceptedEvents;
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        QVERIFY(!viewer.isVisible());
+        QVERIFY(viewer.setFrame(solidColorFrame(QColor(17, 31, 57), 11U)).admitted());
+        const auto previous = viewer.activeSourceSnapshot();
+        QVERIFY(previous && previous->root);
+        QVERIFY(viewer.setFrame(solidColorFrame(QColor(23, 47, 89), 19U)).admitted());
+        const auto current = viewer.activeSourceSnapshot();
+        QVERIFY(current && current->root && current->revision != previous->revision);
+
+        GraphicsSubmitOptions stale;
+        stale.expectedRevision = previous->revision;
+        stale.onOutcome = [&](const GraphicsFrameEvent&) { ++refusalCallbacks; };
+        const auto refused = viewer.setFrame(solidColorFrame(QColor(29, 59, 113), 23U), std::move(stale));
+        QCOMPARE(refused.status, GraphicsSubmitStatus::RevisionConflict);
+        QVERIFY(!refused.admitted());
+        QVERIFY(!refused.ticket.has_value());
+        QCoreApplication::sendPostedEvents();
+        QCOMPARE(refusalCallbacks, 0);
+        const auto afterRefusal = viewer.activeSourceSnapshot();
+        QVERIFY(afterRefusal && afterRefusal->root == current->root);
+        QVERIFY(afterRefusal->revision == current->revision);
+
+        auto frame = solidColorFrame(QColor(37, 73, 139), 31U);
+        QCOMPARE(frame.images().size(), std::size_t(1));
+        const auto* payload = frame.images().front().payload.pixels.data();
+        QVERIFY(payload);
+        GraphicsSubmitOptions fresh;
+        fresh.expectedRevision = current->revision;
+        fresh.onOutcome = [&](const GraphicsFrameEvent& event) { acceptedEvents.push_back(event); };
+        const auto admitted = viewer.setFrame(std::move(frame), std::move(fresh));
+        QVERIFY(admitted.admitted() && admitted.ticket);
+        QCOMPARE(admitted.admittedAs, GraphicsDisplayQueuePolicy::Ordered);
+        QCOMPARE(acceptedEvents.size(), std::size_t(1));
+        const auto committed = viewer.activeSourceSnapshot();
+        QVERIFY(committed && committed->root && committed->revision != current->revision);
+        const auto& applied = acceptedEvents.front();
+        QCOMPARE(applied.outcome, GraphicsFrameOutcome::Applied);
+        QVERIFY(applied.ticket.source == admitted.ticket->source);
+        QCOMPARE(applied.ticket.admissionSequence, admitted.ticket->admissionSequence);
+        QVERIFY(applied.committed && *applied.committed == committed->revision);
+        QVERIFY(applied.root == committed->root);
+        QCOMPARE(applied.root->metadata().frameIndex, std::uint64_t(31));
+        QCOMPARE(applied.root->images().size(), std::size_t(1));
+        QVERIFY(applied.root->images().front().payload.pixels.data() == payload);
+    }
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(refusalCallbacks, 0);
+    QCOMPARE(acceptedEvents.size(), std::size_t(1));
 }
 
 // #783: Ordered tickets keep their order and one terminal outcome each while the viewer is hidden.
