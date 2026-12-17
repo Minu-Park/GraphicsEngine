@@ -105,22 +105,22 @@ GraphicsResult<GraphicsFrame> makeSyntheticFrame(FixtureKind kind, std::uint64_t
     return GraphicsFrameError::InvalidInput;
 }
 
+bool isFixtureFrame(FixtureKind kind, const GraphicsFrame& frame) noexcept
+{
+    if (!frame.isValid()) return false;
+    switch (kind) {
+    case FixtureKind::Image:
+        return frame.images().size() == 1 && frame.images().front().descriptor.id == kImageResourceId;
+    case FixtureKind::Range:
+        return frame.ranges().size() == 1 && frame.ranges().front().descriptor.id == kRangeResourceId;
+    }
+    return false;
+}
+
 std::optional<GraphicsRenderSource> makeFixtureRenderSource(FixtureKind kind,
     std::uint64_t generation, GraphicsFrame frame)
 {
-    if (!frame.isValid()) return std::nullopt;
-    switch (kind) {
-    case FixtureKind::Image:
-        if (frame.images().size() != 1 || frame.images().front().descriptor.id != kImageResourceId)
-            return std::nullopt;
-        break;
-    case FixtureKind::Range:
-        if (frame.ranges().size() != 1 || frame.ranges().front().descriptor.id != kRangeResourceId)
-            return std::nullopt;
-        break;
-    default:
-        return std::nullopt;
-    }
+    if (!isFixtureFrame(kind, frame)) return std::nullopt;
     const auto sequence = frame.metadata().frameIndex;
     return GraphicsRenderSource::make(fixtureSourceId(kind), {generation, sequence}, std::move(frame));
 }

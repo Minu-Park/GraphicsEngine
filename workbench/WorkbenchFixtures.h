@@ -23,6 +23,8 @@ inline constexpr char kCompositeFrameId[] = "synthetic-composite";
 [[nodiscard]] GraphicsResult<GraphicsFrame> makeSyntheticFrame(FixtureKind kind, std::uint64_t revision = 0,
     GraphicsFrameContext& context = GraphicsFrameContext::local());
 
+[[nodiscard]] bool isFixtureFrame(FixtureKind kind, const GraphicsFrame& frame) noexcept;
+
 // Packet identity comes from the same source registry and the frame's own
 // sequence in both consumers. The caller supplies the presentation generation.
 [[nodiscard]] std::optional<GraphicsRenderSource> makeFixtureRenderSource(FixtureKind kind,

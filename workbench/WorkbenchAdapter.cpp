@@ -1,5 +1,6 @@
 #include "WorkbenchAdapter.h"
 #include "WorkbenchFixtureComposition.h"
+#include "WorkbenchRenderInput.h"
 
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
@@ -290,14 +291,20 @@ private:
     void deliver(const Request& request)
     {
         if (!request.token.isCurrent()) return;
-        const auto b = binding(request.kind);
-        if (!b) {
+        if (!_viewer) {
             _status.pending = false;
             notify(QStringLiteral("Source no longer exists."));
             return;
         }
         GraphicsFrame frame;
         if (request.retained) {
+            // The Viewer may have received a different root via its legacy API.
+            // Do not import/admit that backing into this fixture producer.
+            if (!isFixtureFrame(request.kind, *request.retained)) {
+                _status.pending = false;
+                notify(QStringLiteral("Render source rejected its fixture."));
+                return;
+            }
             frame = *request.retained;
         } else {
             auto fixture = makeSyntheticFrame(request.kind, request.sequence, _producer.context());
@@ -309,26 +316,23 @@ private:
             frame = std::move(fixture).value();
         }
 
-        auto packet = makeFixtureRenderSource(request.kind, request.token.generation, std::move(frame));
-        if (!packet) {
-            _status.pending = false;
-            notify(QStringLiteral("Render source rejected its fixture."));
-            return;
-        }
         GraphicsImportReport report;
-        auto admitted = _producer.importFrame(packet->frame(), {}, &report);
+        auto admitted = _producer.importFrame(frame, {}, &report);
         if (!admitted) {
             _status.pending = false;
             notify(QStringLiteral("Engine refused the fixture backing."));
             return;
         }
+        const auto packet = makeFixtureRenderSource(request.kind, request.token.generation,
+                                                    std::move(admitted).value());
+        if (!packet) {
+            _status.pending = false;
+            notify(QStringLiteral("Render source rejected its fixture."));
+            return;
+        }
         _status.lastImportCopyBytes = report.copyBytes;
         const QPointer<Impl> guard(this);
-        GraphicsSubmitOptions options;
-        options.source = b;
-        options.expectedRevision = request.expected;
-        options.routeToken = request.token;
-        options.onOutcome = [guard, token = request.token, kind = request.kind](const GraphicsFrameEvent& event) {
+        auto onOutcome = [guard, token = request.token, kind = request.kind](const GraphicsFrameEvent& event) {
             if (!guard || guard->_closing || !token.isCurrent()) return;
             guard->_status.pending = false;
             guard->_status.lastOutcome = event.outcome;
@@ -340,10 +344,13 @@ private:
                 guard->notify(QStringLiteral("Fixture did not commit."));
             }
         };
-        const auto result = _viewer->setFrame(std::move(admitted).value(), std::move(options));
+        const auto result = submitFixtureRenderInput(*_viewer.data(), *packet, request.token, request.expected,
+                                                     std::move(onOutcome));
         if (guard && request.token.isCurrent() && !result.admitted()) {
             _status.pending = false;
-            notify(QStringLiteral("Viewer refused the fixture submission."));
+            notify(result.status == GraphicsSubmitStatus::UnregisteredSource
+                ? QStringLiteral("Source no longer exists.")
+                : QStringLiteral("Viewer refused the fixture submission."));
         }
     }
 
