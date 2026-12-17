@@ -9,6 +9,13 @@
 #include <QGraphicsView>
 #include <QOpenGLWidget>
 #include <vtkPolyData.h>
+#ifdef Q_OS_WIN
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QtCore/qt_windows.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -112,6 +119,50 @@ inline bool surfacePixelsChanged(const QImage& previous, const QImage& current)
     return changed > area / 100;
 }
 
+#ifdef Q_OS_WIN
+inline bool appLocalSoftwareWgl()
+{
+    const auto expected = QFileInfo(QCoreApplication::applicationDirPath() + QStringLiteral("/opengl32.dll"))
+        .canonicalFilePath();
+    if (expected.isEmpty() || QFileInfo(qEnvironmentVariable("QT_OPENGL_DLL")).canonicalFilePath() != expected)
+        return false;
+
+    // Check the mapped module path in addition to Qt's requested path.
+    // This does not resolve the individual VTK import-table symbols.
+    const auto module = GetModuleHandleW(L"opengl32.dll");
+    wchar_t loadedPath[MAX_PATH]{};
+    const DWORD count = module ? GetModuleFileNameW(module, loadedPath, MAX_PATH) : 0;
+    if (count == 0 || count >= MAX_PATH) return false;
+    const auto loaded = QFileInfo(QString::fromWCharArray(loadedPath, static_cast<int>(count))).canonicalFilePath();
+    if (loaded.compare(expected, Qt::CaseInsensitive) != 0) {
+        qCritical() << "Unexpected mapped opengl32.dll path:" << loaded;
+        return false;
+    }
+    qInfo() << "Mapped app-local opengl32.dll:" << loaded;
+    return true;
+}
+
+inline bool reportsSoftwareCoreContext(QOpenGLWidget& widget)
+{
+    widget.makeCurrent();
+    auto* context = widget.context();
+    if (!context || QOpenGLContext::currentContext() != context) {
+        qCritical("The software surface probe has no current Qt OpenGL context");
+        return false;
+    }
+    auto* functions = context->functions();
+    const auto format = context->format();
+    const QByteArray renderer(reinterpret_cast<const char*>(functions->glGetString(GL_RENDERER)));
+    const QByteArray version(reinterpret_cast<const char*>(functions->glGetString(GL_VERSION)));
+    widget.doneCurrent();
+    qInfo() << "Software WGL framebuffer context:" << renderer << version
+            << format.majorVersion() << format.minorVersion() << format.profile();
+    return !version.isEmpty() && renderer.toLower().contains("llvmpipe")
+        && (format.majorVersion() > 3 || (format.majorVersion() == 3 && format.minorVersion() >= 2))
+        && format.profile() == QSurfaceFormat::CoreProfile;
+}
+#endif
+
 struct PixelProbe
 {
     bool surface = false;
@@ -173,11 +224,17 @@ struct PixelProbe
                 if (!*surfaceRendered) return {};
             }
             const auto frame = view->captureImage();
-            const auto* gl = view->findChild<QOpenGLWidget*>();
+            auto* gl = view->findChild<QOpenGLWidget*>();
             if (!gl || !gl->isValid()) {
                 qCritical("The probe window could not initialize a VTK OpenGL context");
                 return 1;
             }
+#ifdef Q_OS_WIN
+            if (synchronizeSurfaceRender && !reportsSoftwareCoreContext(*gl)) {
+                qCritical("Expected an llvmpipe OpenGL 3.2+ core context for actual VTK framebuffer readback");
+                return 1;
+            }
+#endif
             if (!matchesSurfacePixels(frame)) return 1;
             if (replaced) {
                 if (!surfacePixelsChanged(firstSurface, frame)) return 1;
