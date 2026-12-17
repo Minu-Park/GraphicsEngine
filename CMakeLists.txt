@@ -227,6 +227,7 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
         DESTINATION lib/cmake/GraphicsEngineFrameWire COMPONENT WireSDK)
     if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
         include(cmake/GraphicsEngineBackend.cmake)
+        include(cmake/GraphicsEngineRangeGeometry.cmake)
     endif()
     if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE)
         enable_testing()
@@ -624,6 +625,7 @@ if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
     endforeach()
 endif()
 find_package(OpenMP REQUIRED COMPONENTS CXX)
+include(cmake/GraphicsEngineRangeGeometry.cmake)
 
 find_package(VTK REQUIRED COMPONENTS
     CommonCore
@@ -886,6 +888,7 @@ target_link_libraries(GraphicsViewer
         Qt6::Widgets
     PRIVATE
         GraphicsEngine::Cpu # AnalysisCalculator.cpp consumes the native histogram API.
+        GraphicsEngine::RangeGeometry
         Qt6::Concurrent
         ${GRAPHICSENGINE_NO_AS_NEEDED}
         Qt6::OpenGL

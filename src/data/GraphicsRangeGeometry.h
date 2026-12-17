@@ -1,0 +1,40 @@
+#pragma once
+
+#include "engine/GraphicsAllocation.h"
+#include "graphics/data/GraphicsData.h"
+
+#include <atomic>
+#include <cstddef>
+#include <vector>
+
+class GraphicsFrameBuilder;
+
+namespace GraphicsRangeGeometry
+{
+/**
+ * Derives physical XYZ in row-major order using the RangeFrame calibration and
+ * geometry mask. RGB follows the surviving points; invalid scalar observations
+ * become NaN without removing geometry. All samples are reserved and sealed via
+ * the caller's builder; there is no fallback allocator or source retention.
+ *
+ * @param rowPointStarts Optional prefix table of height + 1 entries, including
+ *        the total point count as the last entry. Cleared on failure.
+ * @param cancelled Optional stop flag, valid for the duration of the call.
+ *        Cancellation returns InvalidInput without transferring output samples.
+ * @param includeScalarFields When false, only RGB is retained if includeColors.
+ */
+[[nodiscard]] GraphicsResult<PointCloudData> buildPointCloud(
+    GraphicsFrameBuilder& builder,
+    const RangeFrame& frame,
+    bool includeColors = true,
+    std::vector<std::size_t>* rowPointStarts = nullptr,
+    const std::atomic<bool>* cancelled = nullptr,
+    bool includeScalarFields = true);
+
+/** Derives a physical mesh, taking each complete triangle of a grid cell.
+ *  Shares the builder and calibration contract of buildPointCloud; grid-height
+ *  display surfaces with pixel-only X/Y do not produce physical meshes here.
+ */
+[[nodiscard]] GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
+    GraphicsFrameBuilder& builder, const RangeFrame& frame);
+}
