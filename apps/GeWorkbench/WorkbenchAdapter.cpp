@@ -225,6 +225,7 @@ public:
 
     bool composite()
     {
+        if (_status.selected != FixtureKind::Image || _status.pending) return false;
         const auto b = binding(FixtureKind::Image);
         const auto current = b ? _viewer->sourceSnapshot(*b) : std::nullopt;
         if (!current || !current->root) return false;
