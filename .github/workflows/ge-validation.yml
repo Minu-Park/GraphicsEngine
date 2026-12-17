@@ -1,52 +1,103 @@
 name: GE PR Validation
-run-name: 'GE PR #${{ github.event.pull_request.number }} base ${{ github.event.pull_request.base.sha }}'
+run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ inputs.base }}'
 
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Reviewed GraphicsEngine pull request number
+        type: string
+        required: true
+      head:
+        description: Exact reviewed pull request head SHA
+        type: string
+        required: true
+      base:
+        description: Exact current main SHA (runs trusted workflow and planner)
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ge-pr-validation-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ge-manual-validation-${{ github.ref }}-${{ inputs.pr }}-${{ inputs.head }}
+  cancel-in-progress: false
 
 jobs:
   plan:
     name: Plan GE validation
-    # Match the existing free hosted CI policy; the final gate rejects a skipped plan.
-    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    # Any dispatch outside this public repository's exact main skips admission;
+    # the final gate rejects a skipped plan. Forks and candidate refs are not trusted.
+    if: >-
+      ${{ github.repository == 'Minu-Park/GraphicsEngine' &&
+          github.ref == 'refs/heads/main' && github.sha == inputs.base &&
+          toJSON(github.event.repository.private) == 'false' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      pr: ${{ steps.admit.outputs.pr }}
       scope: ${{ steps.scope.outputs.scope }}
       head_sha: ${{ steps.scope.outputs.head_sha }}
       base_sha: ${{ steps.scope.outputs.base_sha }}
     steps:
-      # On pull_request the default checkout is a synthetic merge commit.
-      # Validate the source head explicitly; merge tooling verifies current base ancestry.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
+          path: trusted
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check planner and verdict contracts
+      - name: Require a current independent review on the exact PR
+        id: admit
+        working-directory: trusted
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GE_VALIDATION_PR: ${{ inputs.pr }}
+          GE_VALIDATION_HEAD: ${{ inputs.head }}
+          GE_VALIDATION_BASE: ${{ inputs.base }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
+                "$GITHUB_SHA" != "$GE_VALIDATION_BASE" ||
+                ! "$GE_VALIDATION_PR" =~ ^[1-9][0-9]{0,9}$ ||
+                ! "$GE_VALIDATION_HEAD" =~ ^[0-9a-f]{40}$ ||
+                ! "$GE_VALIDATION_BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Manual GE validation requires main and exact PR, head and base inputs"
+            exit 1
+          fi
+          python3 -B tools/git/validate_pr.py "$GE_VALIDATION_PR" --expect-head "$GE_VALIDATION_HEAD" \
+            --expect-base "$GE_VALIDATION_BASE" --admit
+          printf 'pr=%s\nhead=%s\nbase=%s\n' "$GE_VALIDATION_PR" "$GE_VALIDATION_HEAD" "$GE_VALIDATION_BASE" >> "$GITHUB_OUTPUT"
+
+      - name: Check trusted planner and verdict contracts
+        working-directory: trusted
         run: python3 -B -m unittest discover -s .github/scripts -p test_ge_validation_plan.py
 
-      - name: Check Python PR tooling
-        run: |
-          test -f tools/git/test_workflow.py
-          python3 -B -m unittest discover -s tools/git -p 'test_*.py'
+      - name: Check out approved candidate as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.admit.outputs.head }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Check changed Markdown and select validation lanes
         id: scope
+        working-directory: candidate
+        shell: bash
         env:
-          GE_VALIDATION_HEAD: ${{ github.event.pull_request.head.sha }}
-          GE_VALIDATION_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 -B .github/scripts/ge_validation_plan.py
+          GE_VALIDATION_HEAD: ${{ steps.admit.outputs.head }}
+          GE_VALIDATION_BASE: ${{ steps.admit.outputs.base }}
+        run: |
+          # Check merge ancestry before applying docs-only routing.
+          git merge-base --is-ancestor "$GE_VALIDATION_BASE" "$GE_VALIDATION_HEAD"
+          python3 -B ../trusted/.github/scripts/ge_validation_plan.py
 
   headless:
     needs: plan
@@ -81,15 +132,18 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           PLAN_SCOPE: ${{ needs.plan.outputs.scope }}
+          TESTED_PR: ${{ needs.plan.outputs.pr }}
           TESTED_HEAD: ${{ needs.plan.outputs.head_sha }}
           TESTED_BASE: ${{ needs.plan.outputs.base_sha }}
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
-          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_PR: ${{ inputs.pr }}
+          EXPECTED_HEAD: ${{ inputs.head }}
+          EXPECTED_BASE: ${{ inputs.base }}
           HEADLESS: ${{ needs.headless.result }}
           LINUX_QT_VTK: ${{ needs.linux-qt-vtk.result }}
           WINDOWS_QT_VTK: ${{ needs.windows-qt-vtk.result }}
         run: |
-          if [[ "$PLAN_RESULT" != success || -z "$TESTED_HEAD" || -z "$TESTED_BASE" ||
+          if [[ "$PLAN_RESULT" != success || ! "$TESTED_PR" =~ ^[1-9][0-9]{0,9}$ ||
+                "$TESTED_PR" != "$EXPECTED_PR" || -z "$TESTED_HEAD" || -z "$TESTED_BASE" ||
                 "$TESTED_HEAD" != "$EXPECTED_HEAD" || "$TESTED_BASE" != "$EXPECTED_BASE" ]]; then
             echo "::error::GE validation plan failed, is missing, or has the wrong revision"
             exit 1
@@ -105,4 +159,6 @@ jobs:
               exit 1
             fi
           done
-          printf 'GE validation: %s (%s -> %s)\n' "$PLAN_SCOPE" "$TESTED_BASE" "$TESTED_HEAD"
+          printf 'GE validation: PR #%s, %s (%s -> %s)\n' "$TESTED_PR" "$PLAN_SCOPE" "$TESTED_BASE" "$TESTED_HEAD"
+      - name: 'Verified GE PR #${{ needs.plan.outputs.pr }} head ${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'
+        run: 'true'

@@ -1,10 +1,6 @@
 name: GE v2 Qt and VTK checks
 
 on:
-  # Preserve automatic validation on the existing release workbench during
-  # the transition; normal development branches validate through GE PR Validation.
-  push:
-    branches: [workbench/standalone-ge]
   workflow_call:
     inputs:
       revision:
@@ -29,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.revision || github.sha }}
+          ref: ${{ inputs.revision }}
           persist-credentials: false
 
       - name: Install Ubuntu Qt 6 and VTK development packages

@@ -234,13 +234,82 @@ Simple setext
                     check_markdown("docs/Guide.md", source + link, tracked, anchors.__getitem__)
 
 
+def step_shell(name):
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    block = workflow.split(f"- name: {name}\n", 1)[1]
+    return textwrap.dedent(block.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+
+
+class AdmissionTests(unittest.TestCase):
+    def invoke(self, **overrides):
+        shell = step_shell("Require a current independent review on the exact PR")
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            mock = home / "python3"
+            mock.write_text('#!/bin/bash\nprintf "%s\n" "$@" > "$ARGUMENTS"\nexit "$MOCK_EXIT"\n')
+            mock.chmod(0o700)
+            arguments = home / "arguments"
+            output = home / "output"
+            env = {
+                **os.environ, "PATH": str(home) + os.pathsep + os.environ["PATH"],
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": BASE, "GE_VALIDATION_PR": "35",
+                "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE,
+                "MOCK_EXIT": "0", "ARGUMENTS": str(arguments), "GITHUB_OUTPUT": str(output),
+                **overrides,
+            }
+            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
+                                    env=env, capture_output=True, text=True)
+            return (result, arguments.read_text().splitlines() if arguments.exists() else [],
+                    output.read_text().splitlines() if output.exists() else [])
+
+    def test_validated_pr_binding_emitted_after_trusted_admission(self):
+        result, arguments, output = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(arguments, ["-B", "tools/git/validate_pr.py", "35", "--expect-head",
+                                     HEAD, "--expect-base", BASE, "--admit"])
+        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}"])
+
+    def test_non_main_and_stale_or_invalid_dispatch_refused_before_admission(self):
+        for override in (
+            {"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_REF": "refs/heads/topic"},
+            {"GITHUB_SHA": HEAD}, {"GE_VALIDATION_PR": "35\nhead=x"},
+            {"GE_VALIDATION_HEAD": "not-a-sha"}, {"GE_VALIDATION_BASE": ""},
+        ):
+            with self.subTest(override=override):
+                result, arguments, output = self.invoke(**override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(arguments)
+                self.assertFalse(output)
+
+    def test_refused_or_stale_review_has_no_outputs(self):
+        result, arguments, output = self.invoke(MOCK_EXIT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--admit", arguments)
+        self.assertFalse(output)
+
+    def test_no_automatic_pr_push_or_pilot_trigger(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("\non:\n  workflow_dispatch:\n", text)
+        self.assertNotRegex(text, r"(?m)^  (?:push|pull_request|pull_request_target):")
+        plan, lanes = text.split("  plan:\n", 1)[1].split("  headless:\n", 1)
+        self.assertIn("actions: read", plan)
+        self.assertIn("pull-requests: read", plan)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", plan)
+        self.assertNotIn("actions: read", lanes)
+        self.assertNotIn("GH_TOKEN", lanes)
+        self.assertNotRegex(text, r"(?m)^\s+[a-z-]+:\s*write\s*$")
+        for path in WORKFLOW.parent.glob("ge-v2-*.yml"):
+            self.assertIn("\non:\n  workflow_call:\n", path.read_text(encoding="utf-8"))
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?m)^  (?:push|pull_request|workflow_dispatch):")
+
+
 class VerdictTests(unittest.TestCase):
     def verdict(self, **overrides):
-        workflow = WORKFLOW.read_text(encoding="utf-8")
-        block = workflow.split("- name: Require all planned validation lanes", 1)[1]
-        shell = textwrap.dedent(block.split("        run: |\n", 1)[1])
+        shell = step_shell("Require all planned validation lanes")
         env = {
             **os.environ, "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
+            "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
             "EXPECTED_BASE": BASE, "TESTED_BASE": BASE,
             "HEADLESS": "success", "LINUX_QT_VTK": "success", "WINDOWS_QT_VTK": "success",
@@ -250,8 +319,13 @@ class VerdictTests(unittest.TestCase):
                               env=env, capture_output=True, text=True)
 
     def test_run_name_binds_pr_number_and_base(self):
-        binding = "run-name: 'GE PR #${{ github.event.pull_request.number }} base ${{ github.event.pull_request.base.sha }}'"
-        self.assertIn(binding, WORKFLOW.read_text(encoding="utf-8").splitlines())
+        binding = "run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ inputs.base }}'"
+        proof = ("      - name: 'Verified GE PR #${{ needs.plan.outputs.pr }} head "
+                 "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'")
+        lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+        self.assertIn(binding, lines)
+        self.assertIn(proof, lines)
+        self.assertGreater(lines.index(proof), lines.index("      - name: Require all planned validation lanes"))
 
     def test_scope_result_pairs(self):
         r = self.verdict()
@@ -262,6 +336,7 @@ class VerdictTests(unittest.TestCase):
     def test_gate_refuses_incomplete_or_untrusted_evidence(self):
         for override in (
             {"PLAN_RESULT": "skipped"}, {"PLAN_SCOPE": ""}, {"TESTED_HEAD": BASE},
+            {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
             {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
             {"PLAN_SCOPE": "docs"}, {"HEADLESS": "skipped"}, {"LINUX_QT_VTK": "cancelled"},
             {"WINDOWS_QT_VTK": "failure"}, {"WINDOWS_QT_VTK": ""}, {"WINDOWS_QT_VTK": "neutral"},
