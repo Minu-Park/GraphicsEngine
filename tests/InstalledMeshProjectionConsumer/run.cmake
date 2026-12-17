@@ -1,9 +1,36 @@
 # cmake -Dproducer=<optional mesh build> -Dwork=<unused absolute path>
 #       -DVTK_DIR=<trusted VTK root> -P tests/InstalledMeshProjectionConsumer/run.cmake
-# On Windows also pass -Dvtk_runtime_directory=<absolute trusted VTK DLL directory>.
+# On Windows also pass the locked VTK provider root and DLL directory via
+# -Dvtk_dependency_prefix=<absolute Library dir> -Dvtk_runtime_directory=<absolute bin dir>.
 cmake_minimum_required(VERSION 3.21)
 if(NOT IS_ABSOLUTE "${work}" OR EXISTS "${work}" OR NOT EXISTS "${producer}/cmake_install.cmake")
     message(FATAL_ERROR "Supply -Dproducer=<build directory> and -Dwork=<unused absolute path>")
+endif()
+set(vtk_option)
+if(DEFINED VTK_DIR)
+    list(APPEND vtk_option "-DVTK_DIR=${VTK_DIR}")
+endif()
+if(WIN32 OR DEFINED vtk_dependency_prefix)
+    if(NOT IS_ABSOLUTE "${vtk_dependency_prefix}" OR NOT IS_DIRECTORY "${vtk_dependency_prefix}"
+        OR NOT IS_ABSOLUTE "${VTK_DIR}" OR NOT IS_DIRECTORY "${VTK_DIR}")
+        message(FATAL_ERROR "Supply absolute vtk_dependency_prefix and VTK_DIR directories from the locked VTK provider")
+    endif()
+    file(REAL_PATH "${vtk_dependency_prefix}" vtk_dependency_root)
+    file(REAL_PATH "${VTK_DIR}" vtk_config_dir)
+    if(WIN32)
+        string(TOLOWER "${vtk_dependency_root}" vtk_dependency_root_check)
+        string(TOLOWER "${vtk_config_dir}" vtk_config_dir_check)
+    else()
+        set(vtk_dependency_root_check "${vtk_dependency_root}")
+        set(vtk_config_dir_check "${vtk_config_dir}")
+    endif()
+    cmake_path(IS_PREFIX vtk_dependency_root_check "${vtk_config_dir_check}" NORMALIZE vtk_config_is_locked)
+    if(NOT vtk_config_is_locked)
+        message(FATAL_ERROR "VTK_DIR must be inside vtk_dependency_prefix")
+    endif()
+    # The VTK config locates additional locked packages (e.g. TBB and fmt).
+    # GE is still found only in the relocated prefix with NO_DEFAULT_PATH.
+    list(APPEND vtk_option "-DCMAKE_PREFIX_PATH=${vtk_dependency_root}")
 endif()
 foreach(component IN ITEMS WireSDK RangeGeometrySDK MeshProjectionSDK)
     execute_process(COMMAND "${CMAKE_COMMAND}" --install "${producer}" --config Release
@@ -14,10 +41,6 @@ file(RENAME "${work}/stage" "${prefix}")
 file(REAL_PATH "${prefix}" prefix)
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt" "${CMAKE_CURRENT_LIST_DIR}/main.cpp" "${CMAKE_CURRENT_LIST_DIR}/legacy_ray.cpp"
     DESTINATION "${work}/src")
-set(vtk_option)
-if(DEFINED VTK_DIR)
-    list(APPEND vtk_option "-DVTK_DIR=${VTK_DIR}")
-endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" -G Ninja -S "${work}/src" -B "${work}/build"
     -DCMAKE_BUILD_TYPE=Release "-Dstaged_prefix=${prefix}" ${vtk_option}
     COMMAND_ERROR_IS_FATAL ANY)

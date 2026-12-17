@@ -60,6 +60,7 @@ jobs:
           cmake --build "%mesh_producer%" --target GraphicsEngineMeshProjection GraphicsEngineFrameWire --parallel 2
           if errorlevel 1 exit /b 1
           cmake "-Dproducer=%mesh_producer%" "-Dwork=%mesh_consumer%" "-DVTK_DIR=%GE_WIN_QT_PREFIX%/Library/lib/cmake/vtk-9.7" ^
+            "-Dvtk_dependency_prefix=%GE_WIN_QT_PREFIX%/Library" ^
             "-Dvtk_runtime_directory=%GE_WIN_QT_PREFIX%/Library/bin" -DCMAKE_GET_RUNTIME_DEPENDENCIES_TOOL=dumpbin ^
             -P tests/InstalledMeshProjectionConsumer/run.cmake
           if errorlevel 1 exit /b 1
