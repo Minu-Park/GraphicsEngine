@@ -19,9 +19,11 @@ directly to `main`. Opening or updating a PR does not start GE validation;
 these commands do not dispatch CI or switch a draft to ready.
 
 From the trusted, current `main` checkout, first obtain an independent
-GitHub approval on the exact PR head. Then preview the manual validation:
+GitHub approval on the exact PR head. Fetch that commit so preflight can verify
+it includes current main. Then preview the manual validation:
 
 ```sh
+git fetch origin refs/pull/42/head
 python3 tools/git/validate_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dry-run
 # Only after explicit CI authorization:
 python3 tools/git/validate_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dispatch

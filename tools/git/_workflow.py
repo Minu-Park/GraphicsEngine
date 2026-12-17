@@ -618,15 +618,29 @@ def validate_in_actions(number: int, expected_head: str, expected_base: str) -> 
     return pr, reviewers
 
 
+def verify_dispatch_ancestry(number: int, base: str, head: str) -> None:
+    try:
+        kind = git("cat-file", "-t", head).strip()
+    except Refused as exc:
+        raise Refused(f"reviewed PR head is not present locally; run git fetch origin refs/pull/{number}/head "
+                      "and verify the expected full SHA before retrying") from exc
+    if kind != "commit":
+        raise Refused("the local reviewed PR head object is not a commit")
+    ancestor(base, head, "the reviewed PR head does not include current main; "
+             "update the PR and obtain independent approval on the new head")
+
+
 def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, str]:
     pr, reviewers = validation_admission(number, expected_head)
     head, base = pr["head"]["sha"], pr["base"]["sha"]
     verify_dispatch_checkout(base)
+    verify_dispatch_ancestry(number, base, head)
     identity = official_workflow()
     if not dry_run:
         latest, latest_reviewers = validation_admission(number, head, base)
         if pr_binding(pr) != pr_binding(latest) or reviewers != latest_reviewers or remote_tip(MAIN) != base:
             raise Refused("approval or validation evidence changed before dispatch")
+        verify_dispatch_ancestry(number, base, head)
         data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base}}
         # GitHub normally returns HTTP 204, so there is no JSON body to parse.
         command("gh", "api", "--hostname", "github.com", "-X", "POST",

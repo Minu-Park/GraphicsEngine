@@ -95,6 +95,8 @@ class Fake:
         self.trusted_tools = True
         self.workflow_installed = True
         self.checkout_head = HEAD
+        self.missing_commits = set()
+        self.head_kind = "commit"
         self.permissions = {}
         self.changed_paths = []
         self.version = "2.0.0"
@@ -125,6 +127,11 @@ class Fake:
             if args[0].startswith("--disambiguate="):
                 return "\n".join(self.prefix_local) + "\n"
             return (TREE if args[0].endswith("^{tree}") else self.checkout_head) + "\n"
+        if operation == "cat-file":
+            assert args[0] == "-t" and args[1] == HEAD
+            if args[1] in self.missing_commits:
+                raise flow.Refused("git no such object")
+            return self.head_kind + "\n"
         if operation == "ls-remote":
             (flag, remote, ref) = args
             assert (flag, remote) == ("--refs", "origin"), args
@@ -395,6 +402,24 @@ class ToolTest(unittest.TestCase):
                                "body": f"Local Windows validation ({HEAD})\nResult: failed"}]
         self.assertIn("Windows validation", self.cli(validate_pr, *validate, success=False))
         self.assertEqual(self.fake.writes, [])
+
+    def test_missing_and_diverged_head_require_fetch_or_review_not_dispatch(self):
+        self.fake.checkout_head = BASE
+        common = (str(PR), "--expect-head", HEAD)
+        self.fake.missing_commits.add(HEAD)
+        for action in ("--dry-run", "--dispatch"):
+            self.assertIn("git fetch origin refs/pull/77/head", self.cli(validate_pr, *common, action, success=False))
+        self.fake.missing_commits.clear()
+        self.fake.head_kind = "blob"
+        self.assertIn("not a commit", self.cli(validate_pr, *common, "--dispatch", success=False))
+        self.fake.head_kind = "commit"
+        self.fake.absent_ancestor_pairs.add((BASE, HEAD))
+        for action in ("--dry-run", "--dispatch"):
+            self.assertIn("does not include current main", self.cli(validate_pr, *common, action, success=False))
+        self.assertEqual(self.fake.writes, [])
+        self.fake.absent_ancestor_pairs.clear()
+        self.assertIn("Dispatch accepted", self.cli(validate_pr, *common, "--dispatch"))
+        self.assertEqual(self.fake.writes[0][2]["inputs"], {"pr": str(PR), "head": HEAD, "base": BASE})
 
     def test_actions_admission_checks_dispatch_context_and_both_actors(self):
         self.fake.checkout_head = BASE
