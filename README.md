@@ -141,4 +141,4 @@ Live producers submit a `GraphicsFrame` through `GraphicsViewer::setFrame()` wit
 - Several conversion/render loops use OpenMP without a module-owned concurrency budget.
 - Range analysis can copy and process a complete frame on the GUI thread.
 
-These are active hardening items, not accepted performance claims. See [docs/GRAPHICS_ENGINE_STRUCTURE.md](docs/GRAPHICS_ENGINE_STRUCTURE.md) and [docs/DEVELOPMENT_GUIDE.md](docs/DEVELOPMENT_GUIDE.md).
+These are active hardening items, not accepted performance claims. See [architecture constraints](docs/architecture/boundary-debt.md) and the [documentation index](docs/INDEX.md).
