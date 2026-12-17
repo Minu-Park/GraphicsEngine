@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <optional>
 
 namespace ge::workbench::tests {
@@ -114,9 +115,11 @@ inline bool surfacePixelsChanged(const QImage& previous, const QImage& current)
 struct PixelProbe
 {
     bool surface = false;
+    bool synchronizeSurfaceRender = false;
     bool selected = false;
     bool replaced = false;
     QImage firstSurface;
+    std::shared_ptr<bool> surfaceRendered;
 
     std::optional<int> advance(WorkbenchAdapter& adapter, QWidget& window)
     {
@@ -159,10 +162,20 @@ struct PixelProbe
             auto* mesh = view->currentPolyData();
             if (!mesh || mesh->GetNumberOfPoints() == 0) continue;
             if (!matchesSurfaceGeometry(*mesh, replaced)) continue;
+            if (synchronizeSurfaceRender) {
+                // Geometry installation is not a render. Give each expected
+                // revision one render after exposure before reading its FBO.
+                if (!surfaceRendered) {
+                    surfaceRendered = std::make_shared<bool>(false);
+                    view->whenRendered([done = surfaceRendered] { *done = true; });
+                    return {};
+                }
+                if (!*surfaceRendered) return {};
+            }
             const auto frame = view->captureImage();
             const auto* gl = view->findChild<QOpenGLWidget*>();
             if (!gl || !gl->isValid()) {
-                qCritical("The hidden window could not initialize a VTK OpenGL context");
+                qCritical("The probe window could not initialize a VTK OpenGL context");
                 return 1;
             }
             if (!matchesSurfacePixels(frame)) return 1;
@@ -177,6 +190,7 @@ struct PixelProbe
             qInfo("Blank and stale surface readbacks rejected");
             firstSurface = frame;
             replaced = true;
+            surfaceRendered.reset();
             return adapter.requestSyntheticFrame(FixtureKind::Range, 4) ? std::nullopt
                                                                       : std::optional<int>{1};
         }

@@ -46,5 +46,5 @@ jobs:
         run: |
           xvfb-run -a -s '-screen 0 1280x1024x24 +extension GLX -nolisten tcp' bash -eu -c '
             glxinfo -B
-            build/qt-vtk-workbench/workbench/GeWorkbench --verify-pixels surface --quit-after-ms 25000
+            build/qt-vtk-workbench/workbench/GeWorkbench --verify-pixels surface --map-probe-window --quit-after-ms 25000
           '

@@ -9,6 +9,7 @@
 #include <QCommandLineParser>
 #include <QDebug>
 #include <QTimer>
+#include <QWindow>
 
 #include <string_view>
 
@@ -35,6 +36,7 @@ int main(int argc, char* argv[])
     parser.addOption({QStringLiteral("smoke"), QStringLiteral("Check both committed source snapshots and exit (default timeout: 15 s).")});
     parser.addOption({QStringLiteral("exercise"), QStringLiteral("Verify composition, replay, latest delivery and tab transfers using committed image data.")});
     parser.addOption({QStringLiteral("verify-pixels"), QStringLiteral("Verify hidden viewport output for image or surface."), QStringLiteral("mode")});
+    parser.addOption({QStringLiteral("map-probe-window"), QStringLiteral("Map the Linux software surface probe inside Xvfb.")});
     parser.addOption({QStringLiteral("quit-after-ms"), QStringLiteral("Close after a positive number of milliseconds, or set the probe timeout."), QStringLiteral("ms")});
     parser.process(app);
 
@@ -43,6 +45,7 @@ int main(int argc, char* argv[])
     const bool exercise = parser.isSet(QStringLiteral("exercise"));
     const bool pixels = parser.isSet(QStringLiteral("verify-pixels"));
     const QString pixelMode = parser.value(QStringLiteral("verify-pixels"));
+    const bool mapProbeWindow = parser.isSet(QStringLiteral("map-probe-window"));
     if (pixels && (smoke || range || exercise
                    || (pixelMode != QStringLiteral("image") && pixelMode != QStringLiteral("surface")))) {
         qCritical("--verify-pixels requires image or surface, without other probe modes");
@@ -51,6 +54,21 @@ int main(int argc, char* argv[])
     if (exercise && (smoke || range)) {
         qCritical("--exercise must run separately from --smoke and --range");
         return 2;
+    }
+    if (mapProbeWindow) {
+#if defined(Q_OS_LINUX)
+        constexpr bool linuxHost = true;
+#else
+        constexpr bool linuxHost = false;
+#endif
+        const bool canMap = linuxHost && pixels && pixelMode == QStringLiteral("surface")
+            && QApplication::platformName() == QStringLiteral("xcb")
+            && qgetenv("QT_XCB_GL_INTEGRATION") == "xcb_glx"
+            && qgetenv("LIBGL_ALWAYS_SOFTWARE") == "1";
+        if (!canMap) {
+            qCritical("--map-probe-window requires the Linux xcb/GLX software --verify-pixels surface probe");
+            return 2;
+        }
     }
     const bool probe = smoke || exercise || pixels;
     int timeout = probe ? 15000 : 0;
@@ -63,20 +81,27 @@ int main(int argc, char* argv[])
         }
     }
 
+    bool windowExposed = false;
     WorkbenchWindow window;
     if (probe) {
         window.setAttribute(Qt::WA_ShowWithoutActivating);
-        window.setAttribute(Qt::WA_DontShowOnScreen);
+        if (!mapProbeWindow) window.setAttribute(Qt::WA_DontShowOnScreen);
     }
     window.show();
     QTimer startup;
     bool confirmed = false;
     tests::Exercise check;
-    tests::PixelProbe pixelCheck{pixelMode == QStringLiteral("surface")};
+    tests::PixelProbe pixelCheck{pixelMode == QStringLiteral("surface"), mapProbeWindow};
     if (probe || range) {
         QObject::connect(&startup, &QTimer::timeout, &window, [&] {
             auto& adapter = window.adapter();
             if (pixels) {
+                if (mapProbeWindow) {
+                    const auto* nativeWindow = window.windowHandle();
+                    if (!nativeWindow || !nativeWindow->isExposed()) return;
+                    if (!windowExposed) qInfo("Xcb software surface probe window exposed");
+                    windowExposed = true;
+                }
                 const auto result = pixelCheck.advance(adapter, window);
                 if (!result) return;
                 startup.stop();
@@ -122,9 +147,11 @@ int main(int argc, char* argv[])
         }
     }
     if (timeout > 0) {
-        QTimer::singleShot(timeout, &window, [probe, pixels, &app] {
-            if (probe)
-                qCritical("%s", pixels ? "Timed out waiting for matching hidden viewport output"
+        QTimer::singleShot(timeout, &window, [probe, pixels, mapProbeWindow, &windowExposed, &app] {
+            if (mapProbeWindow && !windowExposed)
+                qCritical("Timed out waiting for Xcb software surface probe window exposure");
+            else if (probe)
+                qCritical("%s", pixels ? "Timed out waiting for matching viewport output"
                                         : "Timed out waiting for the requested source commits");
             app.exit(probe ? 1 : 0);
         });
