@@ -19,8 +19,11 @@ dispatch from the trusted workflow on `main`. Opening, reopening, making ready,
 or pushing to a PR or branch does not start hosted CI. After an independent
 reviewer approves the exact current PR head and blocking findings are resolved,
 the coordinator may dispatch CI only with explicit owner authorization. This order
-applies to either review mode. Record the PR number, exact head and base, and
-run link. Approval alone does not authorize dispatch or merge.
+applies to either review mode. The trusted admission checks that approval was
+submitted before the run was created; equal-second timestamps fail closed.
+When necessary, retry only with owner authorization after the approval clearly
+precedes dispatch. Record the PR number, exact head and base, and run link.
+Approval alone does not authorize dispatch or merge.
 
 The validation workflow calls these platform lanes when required:
 
@@ -42,6 +45,8 @@ The trusted target must already contain the dispatch workflow. A PR introducing
 or changing the gate cannot supply its own workflow to satisfy that gate. If the
 trusted workflow is unavailable, report the blocker. Any initial cutover requires
 separate independent review and explicit owner authorization; do not dispatch a
-candidate-branch workflow or substitute an old integration-branch run.
+candidate-branch workflow or substitute an old integration-branch run. Do not
+push obsolete pilot branches: their historical workflow definitions can still
+contain an automatic trigger.
 
 If local Windows validation was run, record a PR comment starting with `Local Windows validation (<head SHA, 7+ chars>)` and containing a standalone `Result: passed` or `Result: failed`. Report scope and environment. A failure on the current head blocks merge; no local Windows run is implied by this reporting rule.

@@ -7,7 +7,7 @@
 - Inspect candidate commit messages and author/committer identities; do not add AI-tool attribution. PR titles, descriptions and ordinary comments follow the same rule. The separate reviewer label in [review](review.md#4-review-loop) is not attribution.
 - Publish exactly the checked commit and open/update the GE PR against its intended target. Opening or updating a PR does not dispatch hosted CI; follow the [review-before-dispatch rule](validation.md#ci-and-merge-evidence). A request to address review authorizes validated fixes within that scope, not a CI dispatch, merge, new version, tag or release.
 - A consumer's gitlink and integration PR are separate. Publish an exact GE candidate before a consumer pins it and record the validated revision. Do not require a consumer checkout for GE-only publication.
-- Until GE's own equivalent preflight/merge commands are implemented, execute the above checks explicitly and report unavailable tooling; do not invoke a consumer's private scripts as GE policy. For a remote API-only change, explicitly report equivalent checks performed and any checks not run.
+- Use the [GE PR tools](../../tools/git/README.md) after they are installed on trusted main. For the owner-reviewed bootstrap or a remote API-only change, report equivalent checks performed and any checks not run; do not invoke a consumer's private scripts as GE policy.
 
 ## Stacked PRs
 
