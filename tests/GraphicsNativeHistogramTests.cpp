@@ -6,10 +6,39 @@
 #include "engine/analysis/HistogramBinPlan.h"
 
 #include <cassert>
+#include <initializer_list>
 #include <limits>
 
 namespace
 {
+void invalidLayoutsSkipSamples()
+{
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto infinite = std::numeric_limits<double>::infinity();
+    assert(HistogramBinPlan{}.binIndex(0.0) == -1);
+    for (auto rules : {HistogramBinRules::ImageChannel, HistogramBinRules::RangeField})
+    {
+        HistogramBinPlan plan;
+        plan.rules = rules;
+        plan.valid = true;
+        plan.bins = 2;
+        plan.width = 1.0;
+        assert(plan.binIndex(-1.0) == 0 && plan.binIndex(2.0) == 1);
+        assert(plan.binIndex(nan) == -1 && plan.binIndex(infinite) == -1);
+        for (double width : {0.0, -1.0, nan, infinite})
+        {
+            plan.width = width;
+            assert(plan.binIndex(0.5) == -1);
+        }
+        plan.width = 1.0;
+        plan.minimum = nan;
+        assert(plan.binIndex(0.5) == -1);
+        plan.minimum = 0.0;
+        plan.bins = -1;
+        assert(plan.binIndex(0.5) == -1);
+    }
+}
+
 void exactWideImageCodes()
 {
     HistogramBinPlanInput input;
@@ -79,6 +108,7 @@ void tooSmallWidthDoesNotOverflow()
 
 int main()
 {
+    invalidLayoutsSkipSamples();
     exactWideImageCodes();
     floatImageDomainKeepsOrExpands();
     rangeNearConstantAndPixelBoundary();

@@ -96,7 +96,7 @@ struct HistogramBinPlan
     }
 
     /**
-     * @brief Returns the bin that counts @p value, or -1 when the value is skipped.
+     * @brief Returns the bin that counts @p value, or -1 for an invalid layout or skipped value.
      * @note Values outside the domain are clamped into the first or last bin.
      */
     [[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT int binIndex(double value) const noexcept;

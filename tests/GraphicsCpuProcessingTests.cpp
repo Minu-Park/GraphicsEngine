@@ -86,6 +86,7 @@ void countInvalidFloatSamples()
     const auto empty = GraphicsCpu::analyze(allInvalid);
     assert(empty && empty.value().total == 2 && empty.value().count == 0);
     assert(!empty.value().histogram.valid && empty.value().binCounts.empty());
+    assert(empty.value().histogram.binIndex(0.0) == -1);
 }
 
 void composeCroppedOverlapAndLifetime()

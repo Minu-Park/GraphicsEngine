@@ -33,14 +33,16 @@ double alignedMinimum(const double minimum, const double width) noexcept
 
 int HistogramBinPlan::binIndex(const double value) const noexcept
 {
+    if (!valid || bins <= 0 || !(width > 0.0) || !std::isfinite(width)
+        || !std::isfinite(minimum) || !std::isfinite(value))
+    {
+        return -1;
+    }
+
     // Clamp in floating point: converting an out-of-range quotient to int is
     // undefined behavior.
     if (rules == HistogramBinRules::ImageChannel)
     {
-        if (!std::isfinite(value))
-        {
-            return -1;
-        }
         return static_cast<int>(std::clamp(
             (value - minimum) / width, 0.0, static_cast<double>(bins - 1)));
     }
