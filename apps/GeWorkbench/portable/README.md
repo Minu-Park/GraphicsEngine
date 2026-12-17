@@ -1,0 +1,29 @@
+# Portable GE Workbench
+
+This C++17 consumer generates P6 PPM previews without Qt, VTK, a display,
+a camera, or Playground. It uses the same immutable render-input contract and
+synthetic sources as the Qt Workbench. The native source identities are
+`image` and `range`; resource IDs come from their frame descriptors.
+
+Configure a standalone GE build using `GRAPHICSENGINE_PROFILE=HEADLESS`,
+`GRAPHICSENGINE_BUILD_RENDERER=OFF`, `GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE=ON`
+and optionally `GRAPHICSENGINE_BUILD_TESTS=ON`. Build target
+`GraphicsEngineWorkbenchPortable`; with tests enabled also build and run
+`GraphicsEngineWorkbenchPortableTests`.
+
+Run `GraphicsEngineWorkbenchPortable <existing output directory> [sequence] [generation]`
+(defaults 0 and 1). The directory must not already contain any of the output
+names. It writes:
+
+- `image.ppm`: native Mono8 mapped to RGB without interpreting row padding.
+- `range.ppm`: orthographic height-colored points using GE's physical XY/Z
+  and validity semantics. It deliberately does not synthesize a mesh.
+- `composition.ppm`: side-by-side native Mono8 revisions composed by the
+  GE CPU module. The same module analyzes the output and prints sample metrics.
+
+This is a real second renderer with a small stated format/capability subset,
+not a pixel-equivalent replacement for the interactive Qt/VTK backend.
+The backend accepts native Mono8 and RGB24 image resources and calibrated
+physical range resources with known units. It rejects unsupported formats,
+absent resource IDs, and invalid data rather than inventing display values.
+It does not own session state, presentation generation ordering, or scheduling.
