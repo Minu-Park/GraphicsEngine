@@ -885,6 +885,7 @@ target_link_libraries(GraphicsViewer
         GraphicsEngine::Presentation
         Qt6::Widgets
     PRIVATE
+        GraphicsEngine::Cpu # AnalysisCalculator.cpp consumes the native histogram API.
         Qt6::Concurrent
         ${GRAPHICSENGINE_NO_AS_NEEDED}
         Qt6::OpenGL
