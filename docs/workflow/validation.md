@@ -8,7 +8,7 @@ Do not repeat a full CI run locally merely by convention. Reuse evidence only fo
 
 ## PR watch
 
-After authorized publication, link the PR to its task and register the orchestrator's PR watch when available. Keep the exact head, unresolved findings and required check links in that task; reuse an existing watch. In automatic review mode the bot reviews each new head; in manual mode the coordinator obtains the required independent review. Coordinate required CI when eligible, using the actual GE workflow triggers. If the client cannot register a watch or dispatch a workflow, report it; do not claim it happened.
+After authorized publication, link the PR to its task and register the orchestrator's PR watch when available. Keep the exact head, unresolved findings and required check links in that task; reuse an existing watch. In automatic mode, use the GE review bot only when it is configured and verified. In manual mode, the implementer starts the independent reviewer and owns the review loop under the [review contract](review.md#4-review-loop). Coordinate required CI when eligible, using the actual GE workflow triggers. If the client cannot register a watch or dispatch a workflow, report it; do not claim it happened.
 
 On a new head, inspect the incremental diff, affected contracts, review disposition and current-head checks; never use a stale approval or run to merge. Resolve prerequisite PRs and integrate their accepted changes before final evidence. Reproduce platform failures on the affected platform when possible. Cancel obsolete queued checks only when appropriate and preserve evidence of failed runs.
 

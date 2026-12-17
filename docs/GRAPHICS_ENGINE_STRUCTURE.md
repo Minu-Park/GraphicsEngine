@@ -100,7 +100,7 @@ This legacy path is a navigation-only migration pointer. Start at the [single ro
 
 ## Shared Backing Broker and Leases
 
-- [architecture/frame-broker.md#shared-backing-broker-and-leases](architecture/frame-plane.md#shared-backing-broker-and-leases)
+- [architecture/frame-broker.md#shared-backing-broker-and-leases](architecture/frame-broker.md#shared-backing-broker-and-leases)
 
 ## Frame Plane Sessions
 
