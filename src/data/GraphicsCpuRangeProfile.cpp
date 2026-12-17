@@ -1,64 +1,30 @@
 #include "GraphicsCpuRangeProfile.h"
+#include "data/detail/GraphicsLineSampling.h"
 #include "data/detail/GraphicsRangeSampling.h"
 #include "engine/analysis/GraphicsStatisticsAccumulator.h"
 
-#include <algorithm>
 #include <cmath>
 #include <limits>
 
 namespace GraphicsCpu {
-namespace {
-
-struct Pixel { int x = 0, y = 0; };
-
-bool coincident(const PixelLine& line) noexcept
-{
-    return line.x1 == line.x2 && line.y1 == line.y2;
-}
-
-template<class Callback>
-void visitLine(const PixelLine& line, int count, Callback&& callback)
-{
-    const int dx = line.x2 - line.x1, dy = line.y2 - line.y1;
-    for (int i = 0; i < count; ++i) {
-        const double t = count == 1 ? 0.0 : static_cast<double>(i) / (count - 1);
-        callback(i, Pixel{static_cast<int>(std::round(line.x1 + dx * t)),
-                          static_cast<int>(std::round(line.y1 + dy * t))});
-    }
-}
-
-} // namespace
 
 std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeFrameChannel channel,
                                                GraphicsLengthUnit outputUnit, PixelLine requested)
 {
     if (!frame.isValid()) return std::nullopt;
-    const int center = (frame.height - 1) / 2;
-    const PixelLine centerRow{0, center, frame.width - 1, center};
+    const auto path = detail::profileLine(requested, frame.width, frame.height);
     RangeLineProfile result;
-    result.line = coincident(requested) ? centerRow : PixelLine{
-        std::clamp(requested.x1, 0, frame.width - 1), std::clamp(requested.y1, 0, frame.height - 1),
-        std::clamp(requested.x2, 0, frame.width - 1), std::clamp(requested.y2, 0, frame.height - 1)};
-    // The legacy sampler defaults a degenerate clamped line independently of
-    // the display endpoints. Preserve both instead of reporting the fallback
-    // sampling line as the user's selection.
-    const auto line = coincident(result.line) ? centerRow : result.line;
-    const int count = (std::max)(std::abs(line.x2 - line.x1), std::abs(line.y2 - line.y1)) + 1;
-    result.distance.reserve(count);
-    result.values.reserve(count);
+    result.line = path.reported;
+    result.distance.reserve(path.sampled.count);
+    result.values.reserve(path.sampled.count);
 
     detail::StatisticsAccumulator stats;
     const bool calibrated = frame.hasPhysicalXY();
     bool physical = calibrated;
     std::optional<detail::RangePhysicalPoint> previousPhysical;
-    Pixel previousPixel;
+    detail::PixelPathDistance pixelDistance;
     double distance = 0.0;
-    const auto appendPixelDistance = [&previousPixel, &distance](int i, Pixel point) {
-        if (i > 0) distance += std::hypot(static_cast<double>(point.x - previousPixel.x),
-                                         static_cast<double>(point.y - previousPixel.y));
-        previousPixel = point;
-    };
-    visitLine(line, count, [&](int i, Pixel point) {
+    detail::visitLine(path.sampled, [&](int i, detail::PixelPoint point) {
         if (physical) {
             const auto xy = detail::rangePhysicalXYAt(frame, point.x, point.y, outputUnit);
             if (xy && previousPhysical)
@@ -66,7 +32,7 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
             physical = xy.has_value();
             previousPhysical = xy;
         } else if (!calibrated) {
-            appendPixelDistance(i, point);
+            distance = pixelDistance.append(i, point);
         }
         result.distance.push_back(distance);
         const auto value = detail::rangeValueAt(frame, channel, point.x, point.y, outputUnit);
@@ -81,10 +47,8 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
     } else if (calibrated) {
         // Refill only the output axis after a broken calibrated path. Never
         // mix physical and pixel distances or revisit the scalar observations.
-        distance = 0.0;
-        visitLine(line, count, [&](int i, Pixel point) {
-            appendPixelDistance(i, point);
-            result.distance[static_cast<std::size_t>(i)] = distance;
+        detail::visitLine(path.sampled, [&](int i, detail::PixelPoint point) {
+            result.distance[static_cast<std::size_t>(i)] = pixelDistance.append(i, point);
         });
     }
     result.statistics.total = stats.total;

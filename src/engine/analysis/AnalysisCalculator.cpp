@@ -1,6 +1,8 @@
 #include "AnalysisCalculator.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/GraphicsCpuImageProfile.h"
 #include "data/GraphicsCpuRangeProfile.h"
+#include "data/detail/GraphicsLineSampling.h"
 #include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 #include "engine/analysis/HistogramBinPlanner.h"
@@ -112,45 +114,22 @@ void visitRectangleSamples(const AnalysisRegion& region, const int width, const 
         [&callback](int x, int y, int column, int row) { callback(QPoint(x, y), column, row); });
 }
 
+[[nodiscard]] GraphicsCpu::PixelLine pixelLine(const QLine& line) noexcept
+{
+    return {line.x1(), line.y1(), line.x2(), line.y2()};
+}
+
 /** @brief Collects the rounded source-pixel samples along a Line region. */
 [[nodiscard]] QVector<QPoint> lineSamples(const QLine& sourceLine,
-                                           const int width,
-                                           const int height)
+                                         const int width,
+                                         const int height)
 {
     QVector<QPoint> samples;
-    if (width <= 0 || height <= 0)
-    {
-        return samples;
-    }
-
-    QLine line = sourceLine;
-    if (line.isNull())
-    {
-        const int y = (height - 1) / 2;
-        line = QLine(0, y, width - 1, y);
-    }
-    line = QLine(QPoint(std::clamp(line.x1(), 0, width - 1),
-                       std::clamp(line.y1(), 0, height - 1)),
-                 QPoint(std::clamp(line.x2(), 0, width - 1),
-                       std::clamp(line.y2(), 0, height - 1)));
-
-    const int steps = std::max(std::abs(line.dx()), std::abs(line.dy())) + 1;
-    samples.reserve(steps);
-    for (int index = 0; index < steps; ++index)
-    {
-        const double t = steps == 1
-            ? 0.0
-            : static_cast<double>(index) / static_cast<double>(steps - 1);
-        const QPoint point(
-            static_cast<int>(std::round(static_cast<double>(line.x1())
-                                        + static_cast<double>(line.dx()) * t)),
-            static_cast<int>(std::round(static_cast<double>(line.y1())
-                                        + static_cast<double>(line.dy()) * t)));
-        if (QRect(0, 0, width, height).contains(point))
-        {
-            samples.push_back(point);
-        }
-    }
+    const auto sampled = GraphicsCpu::detail::sampledLine(pixelLine(sourceLine), width, height);
+    samples.reserve(sampled.count);
+    GraphicsCpu::detail::visitLine(sampled, [&samples](int, GraphicsCpu::detail::PixelPoint point) {
+        samples.push_back(QPoint(point.x, point.y));
+    });
     return samples;
 }
 
@@ -801,17 +780,9 @@ struct NativeImageFormatInfo
 {
     QVector<double> distances;
     distances.reserve(samples.size());
-    double distance = 0.0;
-    for (int index = 0; index < samples.size(); ++index)
-    {
-        if (index > 0)
-        {
-            distance += std::hypot(
-                static_cast<double>(samples[index].x() - samples[index - 1].x()),
-                static_cast<double>(samples[index].y() - samples[index - 1].y()));
-        }
-        distances.push_back(distance);
-    }
+    GraphicsCpu::detail::PixelPathDistance distance;
+    for (qsizetype i = 0; i < samples.size(); ++i)
+        distances.push_back(distance.append(static_cast<int>(i), {samples[i].x(), samples[i].y()}));
     return distances;
 }
 
@@ -1208,33 +1179,14 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     data.title = QStringLiteral("Line Profile");
     data.region = request.region;
 
-    const QRect roi(0, 0, source.width(), source.height());
-    if (roi.isEmpty())
+    const int width = source.width(), height = source.height();
+    if (width <= 0 || height <= 0)
     {
         return data;
     }
-
-    QLine line = request.region.line;
-    if (line.isNull())
-    {
-        const int y = roi.center().y();
-        line = QLine(roi.left(), y, roi.right(), y);
-    }
-    else
-    {
-        line = QLine(
-            QPoint(std::clamp(line.x1(), 0, source.width() - 1),
-                   std::clamp(line.y1(), 0, source.height() - 1)),
-            QPoint(std::clamp(line.x2(), 0, source.width() - 1),
-                   std::clamp(line.y2(), 0, source.height() - 1)));
-    }
-    data.region.line = line;
-
-    const QVector<QPoint> samples = lineSamples(line, source.width(), source.height());
-    if (samples.isEmpty())
-    {
-        return data;
-    }
+    const auto requested = pixelLine(request.region.line);
+    const auto line = GraphicsCpu::detail::profileLine(requested, width, height).reported;
+    data.region.line = QLine(line.x1, line.y1, line.x2, line.y2);
 
     const QVector<SampleChannel>& channels = source.channels;
     data.xField = imagePathField();
@@ -1248,6 +1200,25 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
         data.yField = imageAggregateField(source);
     }
     data.yLabel = QString::fromStdString(data.yField.displayName);
+    if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
+        image && graphicsImageHasScalar(image->pixelFormat) && channels.size() == 1
+        && channels.front().kind == SampleChannel::Kind::Raw)
+    {
+        if (const auto profile = GraphicsCpu::profileImageLine(*image, requested))
+        {
+            const auto& channel = channels.front();
+            AnalysisSeries series;
+            series.name = channel.name;
+            series.color = channel.color;
+            series.field = channel.field;
+            series.x = QVector<double>(profile->distance.begin(), profile->distance.end());
+            series.y = QVector<double>(profile->values.begin(), profile->values.end());
+            data.statistics.push_back(toAnalysisStatistics(profile->statistics, series.name, series.field));
+            data.series.push_back(std::move(series));
+            return data;
+        }
+    }
+    const auto samples = lineSamples(data.region.line, width, height);
     const QVector<double> pathDistances = cumulativePixelDistances(samples);
     for (const SampleChannel& channel : channels)
     {

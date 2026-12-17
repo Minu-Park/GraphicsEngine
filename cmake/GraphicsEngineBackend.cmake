@@ -20,6 +20,7 @@ generate_export_header(GraphicsEngineCpu
     EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/cpu/GraphicsEngineCpuExport.h")
 target_sources(GraphicsEngineCpu PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cpu/GraphicsEngineCpuExport.h")
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuRangeProfile.cpp src/data/GraphicsCpuRangeProfile.h)
+target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuImageProfile.cpp src/data/GraphicsCpuImageProfile.h)
 if(NOT GRAPHICSENGINE_BUILD_SHARED)
     target_compile_definitions(GraphicsEngineCpu PUBLIC GRAPHICSENGINECPU_STATIC_DEFINE)
     # Static CPU can be linked by the native or Qt shared composition.
@@ -45,6 +46,7 @@ else()
     set(_ge_cpu_install COMPONENT EngineSDK EXCLUDE_FROM_ALL)
 endif()
 install(FILES src/data/GraphicsCpuProcessing.h src/data/GraphicsCpuRangeProfile.h
+    src/data/GraphicsCpuImageProfile.h
     "${CMAKE_CURRENT_BINARY_DIR}/cpu/GraphicsEngineCpuExport.h"
     DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
 install(FILES src/engine/analysis/HistogramBinMode.h src/engine/analysis/HistogramBinPlan.h
@@ -160,6 +162,11 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     set_target_properties(GraphicsEngineCpuRangeProfileTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_link_libraries(GraphicsEngineCpuRangeProfileTests PRIVATE GraphicsEngine::Cpu)
     add_test(NAME GraphicsEngineCpuRangeProfileTests COMMAND GraphicsEngineCpuRangeProfileTests)
+
+    add_executable(GraphicsEngineCpuImageProfileTests tests/GraphicsCpuImageProfileTests.cpp)
+    set_target_properties(GraphicsEngineCpuImageProfileTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineCpuImageProfileTests PRIVATE GraphicsEngine::Cpu)
+    add_test(NAME GraphicsEngineCpuImageProfileTests COMMAND GraphicsEngineCpuImageProfileTests)
 
     add_executable(GraphicsEngineNativeHistogramTests tests/GraphicsNativeHistogramTests.cpp)
     set_target_properties(GraphicsEngineNativeHistogramTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)

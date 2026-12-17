@@ -57,6 +57,7 @@ struct SampleStatistics
     const RangeFrame& frame, RangeFrameChannel field, GraphicsLengthUnit outputUnit,
     const RectangleRoi& roi) noexcept;
 
+struct PixelLine { int x1 = 0, y1 = 0, x2 = 0, y2 = 0; };
 struct ImageRect { int x = 0, y = 0, width = 0, height = 0; };
 struct ImagePlacement { ImageRect source; int x = 0, y = 0; };
 

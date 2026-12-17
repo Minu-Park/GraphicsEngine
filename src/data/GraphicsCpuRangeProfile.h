@@ -7,7 +7,6 @@
 
 namespace GraphicsCpu {
 
-struct PixelLine { int x1 = 0, y1 = 0, x2 = 0, y2 = 0; };
 struct PhysicalLine { double x1, y1, x2, y2; };
 
 struct RangeLineProfile
