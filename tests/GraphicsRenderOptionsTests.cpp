@@ -2603,6 +2603,77 @@ private slots:
         QCOMPARE(projectionY->x, QVector<double>({1.5, 4.5}));
     }
 
+    void irregularRangeProjectionRetainsMaskedCoordinateSupport()
+    {
+        RangeFrame frame;
+        frame.width = frame.height = 3;
+        frame.lengthUnit = GraphicsLengthUnit::Micrometer;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        frame.xValues = makeSpan<float>({0, 2, 8, 0, 2, 8, 0, 2, 11});
+        frame.yValues = makeSpan<float>({0, 0, 0, 3, 3, 3, 9, 9, 12});
+        frame.zValues = makeSpan<float>({1, 2, 3, 4, 5, 6, 7, 8, 9});
+        frame.validMask = makeSpan<std::uint8_t>({1U, 0U, 1U, 1U, 0U, 1U, 1U, 0U, 0U});
+        QVERIFY(frame.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::ProjectionProfile;
+        setRectangle(request.region, QRect(0, 0, 3, 3));
+        const auto project = [&]
+        {
+            return AnalysisCalculator::fromRangeFrame(
+                frame, RangeFrameChannel::Range, request, GraphicsLengthDisplayUnit::Micrometer);
+        };
+
+        const auto physical = project();
+        const auto micrometers = std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer);
+        QCOMPARE(physical.xUnit, micrometers);
+        QCOMPARE(physical.yUnit, micrometers);
+        QVERIFY(physical.hasExactSourceSampleCounts);
+        QCOMPARE(physical.sourceSampleTotal, std::uint64_t(9));
+        QCOMPARE(physical.sourceSampleValid, std::uint64_t(5));
+        QCOMPARE(physical.series.size(), 2);
+        const auto& x = physical.series.front();
+        const auto& y = physical.series.back();
+        QCOMPARE(x.role, AnalysisSeriesRole::ProjectionX);
+        QCOMPARE(y.role, AnalysisSeriesRole::ProjectionY);
+        // The last masked sample contributes (11, 12) to the physical axes,
+        // so the unshifted bin coordinates are [0,2,9] and [0,3,10].
+        QCOMPARE(x.x, QVector<double>({1.0, 3.0, 10.0}));
+        QCOMPARE(y.x, QVector<double>({1.5, 4.5, 11.5}));
+        QCOMPARE(x.sampleCounts, QVector<std::uint64_t>({3, 0, 2}));
+        QCOMPARE(y.sampleCounts, QVector<std::uint64_t>({2, 2, 1}));
+        QCOMPARE(x.totalSampleCounts, QVector<std::uint64_t>({3, 3, 3}));
+        QCOMPARE(y.totalSampleCounts, QVector<std::uint64_t>({3, 3, 3}));
+        QCOMPARE(x.y.size(), 3);
+        QCOMPARE(x.y[0], 4.0);
+        QVERIFY(std::isnan(x.y[1]));
+        QCOMPARE(x.y[2], 4.5);
+        QCOMPARE(y.y, QVector<double>({2.0, 5.0, 7.0}));
+
+        // Even a depth-masked sample with missing XY invalidates both axes;
+        // support, measurement means and measurement unit must be unchanged.
+        const auto nan = std::numeric_limits<float>::quiet_NaN();
+        frame.xValues = makeSpan<float>({0, 2, 8, 0, 2, 8, 0, 2, nan});
+        const auto pixels = project();
+        QVERIFY(!pixels.xUnit.has_value());
+        QCOMPARE(pixels.yUnit, micrometers);
+        QVERIFY(pixels.hasExactSourceSampleCounts);
+        QCOMPARE(pixels.sourceSampleTotal, physical.sourceSampleTotal);
+        QCOMPARE(pixels.sourceSampleValid, physical.sourceSampleValid);
+        QCOMPARE(pixels.series.size(), 2);
+        QCOMPARE(pixels.series.front().x, QVector<double>({0.5, 1.5, 2.5}));
+        QCOMPARE(pixels.series.back().x, pixels.series.front().x);
+        QCOMPARE(pixels.series.front().sampleCounts, x.sampleCounts);
+        QCOMPARE(pixels.series.back().sampleCounts, y.sampleCounts);
+        QCOMPARE(pixels.series.front().totalSampleCounts, x.totalSampleCounts);
+        QCOMPARE(pixels.series.back().totalSampleCounts, y.totalSampleCounts);
+        const auto& pixelMeans = pixels.series.front().y;
+        QCOMPARE(pixelMeans.size(), 3);
+        QCOMPARE(pixelMeans[0], x.y[0]);
+        QVERIFY(std::isnan(pixelMeans[1]));
+        QCOMPARE(pixelMeans[2], x.y[2]);
+        QCOMPARE(pixels.series.back().y, y.y);
+    }
+
     void rotatedRangeProjectionSeparatesAxisAndMeasurementSupport()
     {
         const float nan = std::numeric_limits<float>::quiet_NaN();
