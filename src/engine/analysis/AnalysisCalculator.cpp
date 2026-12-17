@@ -1,7 +1,7 @@
 #include "AnalysisCalculator.h"
 #include "data/GraphicsCpuHistogram.h"
 #include "data/GraphicsCpuProcessing.h"
-#include "data/detail/GraphicsAnalysisLuma.h"
+#include "data/detail/GraphicsAnalysisPixelReader.h"
 #include "data/GraphicsCpuImageProfile.h"
 #include "data/GraphicsCpuProjection.h"
 #include "data/GraphicsCpuRangeProfile.h"
@@ -675,33 +675,25 @@ using GraphicsCpu::detail::bt601Luma;
     }
 }
 
-/** @brief Returns one exact native image field value at a source pixel. */
-[[nodiscard]] double nativeValueAt(const GraphicsImage& image,
-                                   const int x,
-                                   const int y,
-                                   const SampleChannel& channel) noexcept
+[[nodiscard]] std::optional<GraphicsCpu::AnalysisPixelChannel> nativeChannel(const SampleChannel& channel) noexcept
 {
     using Pixel = GraphicsCpu::AnalysisPixelChannel;
-    const auto sample = [&]() -> std::optional<Pixel> {
-        switch (channel.kind) {
-        case SampleChannel::Kind::Raw: return Pixel::Raw;
-        case SampleChannel::Kind::Gray:
-        case SampleChannel::Kind::Luma: return Pixel::Luma;
-        case SampleChannel::Kind::ChromaBlue: return Pixel::ChromaBlue;
-        case SampleChannel::Kind::ChromaRed: return Pixel::ChromaRed;
-        case SampleChannel::Kind::Component:
-            switch (channel.index) {
-            case 0: return Pixel::Red;
-            case 1: return Pixel::Green;
-            case 2: return Pixel::Blue;
-            case 3: return Pixel::Alpha;
-            default: return std::nullopt;
-            }
+    switch (channel.kind) {
+    case SampleChannel::Kind::Raw: return Pixel::Raw;
+    case SampleChannel::Kind::Gray:
+    case SampleChannel::Kind::Luma: return Pixel::Luma;
+    case SampleChannel::Kind::ChromaBlue: return Pixel::ChromaBlue;
+    case SampleChannel::Kind::ChromaRed: return Pixel::ChromaRed;
+    case SampleChannel::Kind::Component:
+        switch (channel.index) {
+        case 0: return Pixel::Red;
+        case 1: return Pixel::Green;
+        case 2: return Pixel::Blue;
+        case 3: return Pixel::Alpha;
+        default: return std::nullopt;
         }
-        return std::nullopt;
-    }();
-    const auto value = sample ? GraphicsCpu::sampleAnalysisPixel(image, x, y, *sample) : std::nullopt;
-    return value.value_or(std::numeric_limits<double>::quiet_NaN());
+    }
+    return std::nullopt;
 }
 
 /** @brief Returns the representable histogram range for a decoded image field. */
@@ -775,16 +767,19 @@ struct ImageAnalysisSource
         return std::get<GraphicsImage>(payload).height;
     }
 
-    /** @brief Reads one channel value without changing the source representation. */
-    [[nodiscard]] double valueAt(const int x,
-                                 const int y,
-                                 const SampleChannel& channel) const noexcept
+    // Line and ROI visitors supply in-bounds coordinates. Bind the native
+    // layout and channel once per series, not at each visited pixel.
+    [[nodiscard]] auto pixelReader(const SampleChannel& channel) const noexcept
     {
-        if (const auto* image = std::get_if<QImage>(&payload))
-        {
-            return ::valueAt(*image, x, y, channel);
+        const auto* decoded = std::get_if<QImage>(&payload);
+        GraphicsCpu::detail::AnalysisPixelReader native;
+        if (!decoded) {
+            if (const auto sample = nativeChannel(channel))
+                native = GraphicsCpu::detail::AnalysisPixelReader(std::get<GraphicsImage>(payload), *sample);
         }
-        return nativeValueAt(std::get<GraphicsImage>(payload), x, y, channel);
+        return [decoded, native, &channel](int x, int y) {
+            return decoded ? ::valueAt(*decoded, x, y, channel) : native.sampleInBounds(x, y);
+        };
     }
 
     /** @brief Reports whether channel values are read from float components. */
@@ -996,12 +991,13 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
         series.field = channel.field;
         series.x.reserve(samples.size());
         series.y.reserve(samples.size());
+        const auto readPixel = source.pixelReader(channel);
 
         for (int index = 0; index < samples.size(); ++index)
         {
             const QPoint& point = samples[index];
             series.x.push_back(pathDistances[index]);
-            series.y.push_back(source.valueAt(point.x(), point.y(), channel));
+            series.y.push_back(readPixel(point.x(), point.y()));
         }
 
         appendStatistics(data, series);
@@ -1177,9 +1173,10 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
             }
         }
 
+        const auto readPixel = source.pixelReader(channel);
         appendSampledHistogram(data, planInput, channel.name, channel.color, channel.field, [&](const auto& add) {
             visitAnalysisSamples(request.region, source.width(), source.height(), [&](const QPoint& point, int, int) {
-                add(source.valueAt(point.x(), point.y(), channel));
+                add(readPixel(point.x(), point.y()));
             });
         });
     }
@@ -1283,12 +1280,12 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     for (const auto& channel : source.channels)
     {
         // Channels and decoding remain a presentation/source decision.
+        const auto readPixel = source.pixelReader(channel);
         const auto projection = native && graphicsImageHasScalar(native->pixelFormat)
             && channel.kind == SampleChannel::Kind::Raw
             ? GraphicsCpu::projectRectangle(*native, roi)
             : std::optional(GraphicsCpu::detail::projectRectangleSamples(
-                roi, source.width(), source.height(),
-                [&](int x, int y) { return source.valueAt(x, y, channel); }));
+                roi, source.width(), source.height(), readPixel));
         if (!projection || projection->total == 0) continue;
         if (!data.hasExactSourceSampleCounts)
         {
@@ -1376,12 +1373,10 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     {
         const MeasurementFieldDescriptor field = channel.field;
         StatisticsAccumulator accumulator;
-        visitAnalysisSamples(request.region, source.width(), source.height(),
-                             [&source, &channel, &accumulator](const QPoint& point,
-                                                              const int,
-                                                              const int)
+        const auto readPixel = source.pixelReader(channel);
+        visitAnalysisSamples(request.region, source.width(), source.height(), [&](const QPoint& point, int, int)
         {
-            accumulator.add(source.valueAt(point.x(), point.y(), channel));
+            accumulator.add(readPixel(point.x(), point.y()));
         });
         data.statistics.push_back(accumulator.toStatistics(channel.name, field));
     }

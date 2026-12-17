@@ -1,6 +1,5 @@
 #include "data/GraphicsCpuProcessing.h"
-#include "data/detail/GraphicsAnalysisLuma.h"
-#include "data/detail/GraphicsImageCodeReaders.h"
+#include "data/detail/GraphicsAnalysisPixelReader.h"
 #include "data/detail/GraphicsNativeScalarSampling.h"
 #include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
@@ -20,52 +19,10 @@ namespace GraphicsCpu {
 std::optional<double> sampleAnalysisPixel(
     const GraphicsImage& image, int x, int y, AnalysisPixelChannel channel) noexcept
 {
-    if (x < 0 || y < 0 || x >= image.width || y >= image.height || !image.isValid())
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height)
         return std::nullopt;
-    using Alignment = GraphicsImageBitAlignment;
-    if (image.bitAlignment != Alignment::Packed && image.bitAlignment != Alignment::LeastSignificant
-        && image.bitAlignment != Alignment::MostSignificant)
-        return std::nullopt;
-    using Channel = AnalysisPixelChannel;
-    using Family = GraphicsImagePixelFamily;
-    const auto info = graphicsImagePixelFormatInfo(image.pixelFormat);
-    if (graphicsImageHasWideScalar(image.pixelFormat))
-        return channel == Channel::Raw ? std::optional<double>(graphicsImageScalarAt(image, x, y)) : std::nullopt;
-
-    const auto* row = image.data() + static_cast<std::size_t>(y) * image.stride;
-    const auto pixel = static_cast<std::size_t>(x);
-    if (info.family == Family::YCbCr422) {
-        const auto* pair = row + (pixel & ~std::size_t{1}) * 2;
-        switch (channel) {
-        case Channel::Luma: return pair[(pixel & 1U) * 2U + (info.cbFirst ? 1U : 0U)];
-        case Channel::ChromaBlue: return pair[info.cbFirst ? 0 : 1];
-        case Channel::ChromaRed: return pair[info.cbFirst ? 2 : 3];
-        default: return std::nullopt;
-        }
-    }
-
-    const bool raw = info.family == Family::Mono || info.family == Family::Binary
-        || info.family == Family::Bayer || info.family == Family::BiColor;
-    if ((!raw && info.family != Family::Rgb) || (raw != (channel == Channel::Raw)))
-        return std::nullopt;
-    const auto bits = info.componentBits;
-    const auto components = info.componentCount;
-    const auto words = detail::usesWordAlignedComponents(image, bits, components);
-    const auto read = [&](std::size_t component) {
-        return detail::readComponent(row, pixel * components + component, bits, image.bitAlignment, words);
-    };
-    switch (channel) {
-    case Channel::Raw: return read(0);
-    case Channel::Red: return read(info.bgr ? 2 : 0);
-    case Channel::Green: return read(1);
-    case Channel::Blue: return read(info.bgr ? 0 : 2);
-    case Channel::Alpha: return info.alpha ? std::optional<double>(read(3)) : std::nullopt;
-    case Channel::Luma: {
-        const auto rgb = detail::readRgbCodes(row, pixel, bits, components, info.bgr, false, image.bitAlignment, words);
-        return detail::bt601Luma(rgb.red, rgb.green, rgb.blue);
-    }
-    default: return std::nullopt;
-    }
+    const detail::AnalysisPixelReader reader(image, channel);
+    return reader ? std::optional<double>(reader.sampleInBounds(x, y)) : std::nullopt;
 }
 
 namespace {

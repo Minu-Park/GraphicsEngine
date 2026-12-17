@@ -5,6 +5,7 @@
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "data/detail/Bayer8RowDemosaic.h"
+#include "data/detail/GraphicsAnalysisPixelReader.h"
 #include "engine/GraphicsImageWriter.h"
 
 #include <algorithm>
@@ -145,6 +146,14 @@ void readsNativeAnalysisCodesWithoutDisplayScaling()
     const auto luma = sampleAnalysisPixel(bgr, 0, 0, Channel::Luma);
     assert(luma && std::abs(*luma - 37894.060) < 1e-9);
     assert(!sampleAnalysisPixel(bgr, 0, 0, Channel::Alpha));
+    // Reusing a bound reader across rows preserves BGR ordering and source
+    // precision while ignoring the bytes between rows.
+    using GraphicsCpu::detail::AnalysisPixelReader;
+    const auto bgr8 = encodedImage(Format::BGR24, 1, 2, 4, {181, 73, 19, 245, 91, 37, 201, 247});
+    const AnalysisPixelReader bgrLuma(bgr8, Channel::Luma);
+    assert(bgrLuma && std::abs(bgrLuma.sampleInBounds(0, 0) - 69.166) < 1e-9
+           && std::abs(bgrLuma.sampleInBounds(0, 1) - 92.192) < 1e-9);
+    assert(!AnalysisPixelReader(bgr8, Channel::Alpha));
     const auto rgba = encodedImage(Format::RGBA32, 1, 1, 4, {201, 37, 91, 5});
     assert(sampleAnalysisPixel(rgba, 0, 0, Channel::Alpha) == 5);
 
@@ -158,6 +167,15 @@ void readsNativeAnalysisCodesWithoutDisplayScaling()
         assert(sampleAnalysisPixel(*source, 3, 0, Channel::ChromaBlue) == 59);
         assert(sampleAnalysisPixel(*source, 3, 0, Channel::ChromaRed) == 127);
         assert(!sampleAnalysisPixel(*source, 3, 0, Channel::Red));
+        const AnalysisPixelReader y(*source, Channel::Luma), cb(*source, Channel::ChromaBlue),
+            cr(*source, Channel::ChromaRed);
+        assert(y && cb && cr);
+        assert(y.sampleInBounds(0, 0) == 17 && y.sampleInBounds(1, 0) == 29
+               && y.sampleInBounds(2, 0) == 41 && y.sampleInBounds(3, 0) == 53);
+        assert(cb.sampleInBounds(0, 0) == 71 && cb.sampleInBounds(1, 0) == 71
+               && cb.sampleInBounds(2, 0) == 59 && cb.sampleInBounds(3, 0) == 59);
+        assert(cr.sampleInBounds(0, 0) == 103 && cr.sampleInBounds(1, 0) == 103
+               && cr.sampleInBounds(2, 0) == 127 && cr.sampleInBounds(3, 0) == 127);
     }
 
     const auto signedWords = image<std::int32_t>(Format::Mono32Signed, 1, 1, 4,
