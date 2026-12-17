@@ -19,7 +19,8 @@ file(RENAME "${work}/stage" "${prefix}")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt" "${CMAKE_CURRENT_LIST_DIR}/wire.cpp"
      DESTINATION "${work}/client")
 if(headless)
-    file(COPY "${CMAKE_CURRENT_LIST_DIR}/engine.cpp" DESTINATION "${work}/client")
+    file(COPY "${CMAKE_CURRENT_LIST_DIR}/engine.cpp" "${CMAKE_CURRENT_LIST_DIR}/processing.cpp"
+         DESTINATION "${work}/client")
     if(WIN32)
         set(ENV{PATH} "${prefix}/bin;$ENV{PATH}")
     endif()
@@ -31,10 +32,24 @@ execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/positive" --parallel
 include("${work}/positive/paths-${config}.cmake")
 execute_process(COMMAND "${program}" COMMAND_ERROR_IS_FATAL ANY)
 message(STATUS "FrameWire: padded Mono8 + range, backing identity, truncated input passed")
+set(programs "${program}")
 if(headless)
     message(STATUS "Engine: publish, import without recharge, retirement, budget refusal, recovery, shutdown passed")
+    execute_process(COMMAND ${configure} -Dprocessing=ON -B "${work}/processing" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/processing" --parallel 1 --verbose
+                    COMMAND_ERROR_IS_FATAL ANY)
+    include("${work}/processing/paths-${config}.cmake")
+    foreach(engine_path IN ITEMS "${engine_file}" "${engine_link_file}")
+        cmake_path(IS_PREFIX prefix "${engine_path}" NORMALIZE staged_engine)
+        if(NOT staged_engine)
+            message(FATAL_ERROR "Engine artifact is outside the relocated prefix: ${engine_path}")
+        endif()
+    endforeach()
+    execute_process(COMMAND "${processing_program}" COMMAND_ERROR_IS_FATAL ANY)
+    message(STATUS "Engine-only: installed CPU analysis and composition, retained RenderInput passed")
+    list(APPEND programs "${processing_program}")
 endif()
-file(GET_RUNTIME_DEPENDENCIES EXECUTABLES "${program}" RESOLVED_DEPENDENCIES_VAR dependencies
+file(GET_RUNTIME_DEPENDENCIES EXECUTABLES ${programs} RESOLVED_DEPENDENCIES_VAR dependencies
      DIRECTORIES "${prefix}/bin"
      PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
      POST_INCLUDE_REGEXES "/[Qq][Tt]" "/[Vv][Tt][Kk]"

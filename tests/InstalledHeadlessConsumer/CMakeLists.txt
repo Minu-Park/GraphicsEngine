@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(InstalledHeadlessConsumer LANGUAGES CXX)
 
-# Discover the transitive Contracts dependency through FrameWire, not the source tree.
+# Discover transitive dependencies only from the installed package.
 set(CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH OFF)
 set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH OFF)
 set(CMAKE_FIND_USE_CMAKE_SYSTEM_PATH OFF)
@@ -11,6 +11,17 @@ set(CMAKE_FIND_USE_PACKAGE_ROOT_PATH OFF)
 set(CMAKE_DISABLE_FIND_PACKAGE_Qt5 ON)
 set(CMAKE_DISABLE_FIND_PACKAGE_Qt6 ON)
 set(CMAKE_DISABLE_FIND_PACKAGE_VTK ON)
+if(processing AND headless)
+    find_package(GraphicsEngineEngine CONFIG REQUIRED)
+    if(TARGET GraphicsEngine::FrameWire)
+        message(FATAL_ERROR "The Engine-only package imported FrameWire")
+    endif()
+    add_executable(processing processing.cpp)
+    target_link_libraries(processing PRIVATE GraphicsEngine::Cpu GraphicsEngine::RenderInput)
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/paths-$<CONFIG>.cmake" CONTENT
+        "set(processing_program [[$<TARGET_FILE:processing>]])\nset(engine_file [[$<TARGET_FILE:GraphicsEngine::Engine>]])\nset(engine_link_file [[$<TARGET_LINKER_FILE:GraphicsEngine::Engine>]])\n")
+    return()
+endif()
 find_package(GraphicsEngineFrameWire CONFIG REQUIRED)
 add_executable(wire wire.cpp)
 target_link_libraries(wire PRIVATE GraphicsEngine::FrameWire)
