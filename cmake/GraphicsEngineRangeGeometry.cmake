@@ -35,6 +35,12 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     endif()
     add_test(NAME GraphicsEngineRangeGeometryCancellationTests
         COMMAND GraphicsEngineRangeGeometryCancellationTests)
+    if(NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+        # This oracle requires a real two-worker team, even in a shell that
+        # constrains unrelated OpenMP workloads to one worker.
+        set_tests_properties(GraphicsEngineRangeGeometryCancellationTests PROPERTIES
+            ENVIRONMENT "OMP_THREAD_LIMIT=2")
+    endif()
 endif()
 
 if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
