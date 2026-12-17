@@ -13,6 +13,7 @@ option(GRAPHICSENGINE_BUILD_TESTS "Build GraphicsEngine contract tests." OFF)
 option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Release recommended; includes a CTest smoke when tests are enabled)." OFF)
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
+option(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE "Build the Qt/VTK-free Workbench reference consumer." OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,8 +29,20 @@ endif()
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
 set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
 if(GRAPHICSENGINE_BUILD_WORKBENCH AND
-   (NOT PROJECT_IS_TOP_LEVEL OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" OR NOT GRAPHICSENGINE_BUILD_RENDERER))
-    message(FATAL_ERROR "GeWorkbench requires a standalone DEFAULT build with the Qt/VTK renderer enabled")
+   (NOT PROJECT_IS_TOP_LEVEL OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" OR NOT GRAPHICSENGINE_BUILD_RENDERER
+    OR GRAPHICSENGINE_BUILD_PERF_TESTS))
+    message(FATAL_ERROR "GeWorkbench requires standalone DEFAULT with the renderer enabled and private performance workloads disabled")
+endif()
+if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE AND
+   (NOT PROJECT_IS_TOP_LEVEL OR NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS"))
+    message(FATAL_ERROR "The portable Workbench consumer requires a standalone HEADLESS build")
+endif()
+
+# Standalone consumers use the same native Engine, whether or not they build a
+# separate Qt renderer. The normal embedded composition keeps its Qt IPC.
+set(_ge_native_engine OFF)
+if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS" OR GRAPHICSENGINE_BUILD_WORKBENCH)
+    set(_ge_native_engine ON)
 endif()
 if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" OR GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     if(NOT PROJECT_IS_TOP_LEVEL OR GRAPHICSENGINE_BUILD_RENDERER OR GRAPHICSENGINE_BUILD_PERF_TESTS)
@@ -156,6 +169,12 @@ target_link_libraries(GraphicsEngineFrameWire PUBLIC GraphicsEngine::Contracts)
 set_target_properties(GraphicsEngineFrameWire PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)
 
+add_library(GraphicsEngineRenderInput INTERFACE)
+add_library(GraphicsEngine::RenderInput ALIAS GraphicsEngineRenderInput)
+target_link_libraries(GraphicsEngineRenderInput INTERFACE GraphicsEngine::Contracts)
+target_sources(GraphicsEngineRenderInput INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/data/GraphicsRenderSource.h>)
+
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
     add_executable(GraphicsEngineFrameWireTests tests/GraphicsFrameWireTests.cpp)
@@ -203,11 +222,21 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
     if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
         include(cmake/GraphicsEngineBackend.cmake)
     endif()
+    if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE)
+        enable_testing()
+        add_subdirectory(apps/GeWorkbench/portable)
+    endif()
     return()
 endif()
 
 include(GenerateExportHeader)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
+if(GRAPHICSENGINE_BUILD_WORKBENCH)
+    include(cmake/GraphicsEngineBackend.cmake)
+    if(GRAPHICSENGINE_BUILD_TESTS)
+        find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+    endif()
+else()
 
 if(GRAPHICSENGINE_BUILD_SHARED)
     set(GRAPHICSENGINE_LOCALIPC_LIBRARY_TYPE SHARED)
@@ -519,6 +548,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::FramePlane>"
     )
 endif()
+
+endif() # Qt transport is not a Workbench dependency.
 
 include(tests/bench/BenchTargets.cmake)
 

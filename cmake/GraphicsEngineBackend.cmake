@@ -18,11 +18,12 @@ set(_ge_backend_sources
     src/backend/GraphicsSharedBroker.h
     src/backend/ManagedArenaBlock.h
 )
-if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+if(_ge_native_engine)
     list(APPEND _ge_backend_sources src/ipc/NativeSharedRegion.cpp src/ipc/RegionDescriptor.cpp)
 endif()
 add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE} ${_ge_backend_sources})
 add_library(GraphicsEngine::Engine ALIAS GraphicsEngineBackend)
+add_library(GraphicsEngine::Cpu ALIAS GraphicsEngineBackend)
 generate_export_header(GraphicsEngineBackend
     EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h")
 target_sources(GraphicsEngineBackend PRIVATE
@@ -57,7 +58,7 @@ target_link_libraries(GraphicsEngineBackend
         GraphicsEngine::Contracts
         Threads::Threads
 )
-if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+if(_ge_native_engine)
     target_compile_definitions(GraphicsEngineBackend PRIVATE GRAPHICSENGINE_NATIVE_BACKING)
     if(UNIX AND NOT APPLE)
         target_link_libraries(GraphicsEngineBackend PRIVATE rt)
@@ -73,6 +74,10 @@ install(FILES
     src/backend/GraphicsEngine.h
     "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
     DESTINATION "include/GraphicsEngine/backend" ${_ge_engine_install})
+if(_ge_native_engine)
+    install(FILES src/data/GraphicsRenderSource.h
+        DESTINATION include/GraphicsEngine/data ${_ge_engine_install})
+endif()
 install(TARGETS GraphicsEngineBackend EXPORT GraphicsEngineEngineTargets
     ARCHIVE DESTINATION lib ${_ge_engine_install}
     LIBRARY DESTINATION lib ${_ge_engine_install}
@@ -101,7 +106,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         AUTORCC OFF
         AUTOUIC OFF
     )
-    if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+    if(_ge_native_engine)
         target_link_libraries(GraphicsEngineBackendTests PRIVATE GraphicsEngine::Engine Threads::Threads)
         target_compile_definitions(GraphicsEngineBackendTests PRIVATE
             GRAPHICSENGINE_NATIVE_BACKING GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
@@ -135,7 +140,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_BINARY_DIR}/backend
     )
-    if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+    if(_ge_native_engine)
         target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
         target_compile_definitions(GraphicsEngineBackendZeroAllocTests PRIVATE GRAPHICSENGINE_NATIVE_BACKING)
         if(UNIX AND NOT APPLE)

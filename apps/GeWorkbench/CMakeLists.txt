@@ -9,7 +9,7 @@ add_executable(GeWorkbench
     WorkbenchAdapter.cpp WorkbenchAdapter.h
 )
 target_link_libraries(GeWorkbench PRIVATE
-    GeWorkbenchFixtures GraphicsEngine::Engine GraphicsEngine::Viewer Qt6::Widgets
+    GeWorkbenchFixtures GraphicsEngine::Cpu GraphicsEngine::RenderInput GraphicsEngine::Viewer Qt6::Widgets
 )
 
 add_executable(GeWorkbenchFixtureTests tests/WorkbenchFixtureTests.cpp)
