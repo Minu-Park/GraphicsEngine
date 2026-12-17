@@ -48,6 +48,8 @@ jobs:
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
           if not defined GE_WIN_QT_PREFIX exit /b 1
+          python tests/InstalledMeshProjectionConsumer/check_windows_runtime.py
+          if errorlevel 1 exit /b 1
           set "mesh_producer=%RUNNER_TEMP%\ge-v2-mesh-producer"
           set "mesh_consumer=%RUNNER_TEMP%\ge-v2-mesh-consumer"
           cmake -S . -B "%mesh_producer%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL ^
