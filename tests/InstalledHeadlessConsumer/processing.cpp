@@ -2,7 +2,10 @@
 #undef NDEBUG
 #endif
 
+#include <data/GraphicsCpuHistogram.h>
+#include <data/GraphicsCpuImageProfile.h>
 #include <data/GraphicsCpuProcessing.h>
+#include <data/GraphicsCpuProjection.h>
 #include <data/GraphicsCpuRangeProfile.h>
 #ifdef WITH_MANAGED_ENGINE
 #include <backend/GraphicsEngine.h>
@@ -60,10 +63,31 @@ int main()
     assert(bins.size() == 256 && bins[3] == 2 && bins[9] == 2 && bins[253] == 0);
     // This rectangle includes only the left column. The right column and
     // the inter-row padding must not contribute to the installed ROI API.
-    const auto measured = GraphicsCpu::measureRectangle(a, {0, 0.5, 1, 2, 0});
+    const GraphicsCpu::RectangleRoi leftColumn{0, 0.5, 1, 2, 0};
+    const auto measured = GraphicsCpu::measureRectangle(a, leftColumn);
     assert(measured && measured.value().total == 2 && measured.value().count == 2
            && measured.value().minimum == 3 && measured.value().maximum == 3
            && measured.value().mean == 3 && measured.value().stddev == 0);
+
+    const auto imageLine = GraphicsCpu::profileImageLine(a, {7, 1, -7, 1});
+    assert(imageLine && imageLine->line.x1 == 1 && imageLine->line.x2 == 0
+           && imageLine->line.y1 == 1 && imageLine->line.y2 == 1);
+    assert(imageLine->distance == std::vector<double>({0, 1})
+           && imageLine->values == std::vector<double>({9, 3})
+           && imageLine->statistics.count == 2 && imageLine->statistics.mean == 6);
+
+    HistogramBinPlanInput mono8;
+    mono8.declaredMaximum = 255;
+    mono8.integralCodes = true;
+    mono8.denseExactBinCount = 256;
+    const auto rectangleHistogram = GraphicsCpu::histogramRectangle(a, leftColumn, mono8);
+    assert(rectangleHistogram);
+    const auto& histogram = rectangleHistogram.value();
+    assert(histogram.plan.valid && histogram.plan.discreteUnitBins
+           && histogram.statistics.total == 2 && histogram.statistics.count == 2);
+    std::vector<std::uint64_t> expectedBins(256);
+    expectedBins[3] = 2;
+    assert(histogram.binCounts == expectedBins);
 
     GraphicsFrameBuilder rangeBuilder(context);
     RangeFrame range;
@@ -109,6 +133,19 @@ int main()
     assert(absent && absent->distance == profile->distance && absent->values.size() == 3
            && std::isnan(absent->values[0]) && std::isnan(absent->values[1]) && std::isnan(absent->values[2])
            && absent->statistics.total == 3 && absent->statistics.count == 0);
+    // Masked depth keeps geometric axis support, but is not a valid mean.
+    const auto projection = GraphicsCpu::projectRectangle(
+        payload, RangeFrameChannel::Range, outputUnit, {1, 0, 3, 1, 0});
+    assert(projection && projection->coordinateUnit == outputUnit
+           && projection->total == 3 && projection->count == 2);
+    const auto& horizontal = projection->horizontal.bins;
+    const auto& vertical = projection->vertical.bins;
+    assert(horizontal.size() == 3 && vertical.size() == 1);
+    assert(horizontal[0].position == 0.125 && horizontal[0].mean == 0.25);
+    assert(horizontal[1].position == 0.375 && horizontal[1].total == 1
+           && horizontal[1].count == 0 && std::isnan(horizontal[1].mean));
+    assert(horizontal[2].position == 0.625 && horizontal[2].mean == 0.75);
+    assert(vertical[0].total == 3 && vertical[0].count == 2 && vertical[0].mean == 0.5);
     assert(payload.zValues.data() == originalDepth && payload.zValues[1] == 950
            && profile->values[0] == 0.25 && std::isnan(profile->values[1]));
 
