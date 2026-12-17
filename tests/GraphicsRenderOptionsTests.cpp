@@ -2135,6 +2135,87 @@ private slots:
         QCOMPARE(statistics.statistics.front().maximum, 32.0);
     }
 
+    void nativeScalarLineProfileKeepsClampedOrderAndDefault()
+    {
+        std::vector<std::uint8_t> bytes;
+        for (std::int32_t y = 0; y < 3; ++y)
+        {
+            for (std::int32_t x = 0; x < 5; ++x)
+                appendLittleEndian32(bytes, static_cast<std::uint32_t>(y * 5 + x - 7));
+            bytes.insert(bytes.end(), 3, 0xFEU);
+        }
+        const auto image = makeNativeImage(GraphicsImagePixelFormat::Mono32Signed, 5, 3, 23, bytes);
+        QVERIFY(image.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.id = 34U;
+        request.region.sourceId = QStringLiteral("native-image");
+        request.region.line = QLine(8, 6, -3, -4);
+        const auto clipped = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(clipped.region.line, QLine(4, 2, 0, 0));
+        QCOMPARE(clipped.region.id, std::uint64_t(34));
+        QCOMPARE(clipped.region.sourceId, QStringLiteral("native-image"));
+        QCOMPARE(clipped.xField.id, std::string("image.path-distance"));
+        QCOMPARE(clipped.xField.unitSymbol, std::string("px"));
+        QCOMPARE(clipped.yField.id, std::string("image.gray"));
+        QCOMPARE(clipped.series.size(), 1);
+        // Reversed, clamped and rounded source indices are [14, 13, 7, 6, 0].
+        QCOMPARE(clipped.series.front().y, QVector<double>({7.0, 6.0, 0.0, -1.0, -7.0}));
+        const double diagonal = std::sqrt(2.0);
+        const QVector<double> expected{0.0, 1.0, 1.0 + diagonal, 2.0 + diagonal, 2.0 + 2.0 * diagonal};
+        const auto& distance = clipped.series.front().x;
+        QCOMPARE(distance.size(), expected.size());
+        for (qsizetype i = 0; i < expected.size(); ++i)
+            QVERIFY(std::abs(distance[i] - expected[i]) < 1e-12);
+        QCOMPARE(clipped.statistics.size(), 1);
+        QCOMPARE(clipped.statistics.front().count, std::uint64_t(5));
+        QCOMPARE(clipped.statistics.front().mean, 1.0);
+
+        request.region.line = QLine();
+        const auto fallback = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(fallback.region.line, QLine(0, 1, 4, 1));
+        QCOMPARE(fallback.series.size(), 1);
+        QCOMPARE(fallback.series.front().x, QVector<double>({0.0, 1.0, 2.0, 3.0, 4.0}));
+        QCOMPARE(fallback.series.front().y, QVector<double>({-2.0, -1.0, 0.0, 1.0, 2.0}));
+    }
+
+    void nativeFloatLineProfileKeepsInvalidPositionsAndFiniteCounts()
+    {
+        const auto infinity = std::numeric_limits<float>::infinity();
+        const auto nan = std::numeric_limits<float>::quiet_NaN();
+        std::vector<std::uint8_t> bytes;
+        for (const float value : {-2.0F, nan, infinity, -infinity, 5.0F})
+        {
+            std::uint32_t bits = 0;
+            static_assert(sizeof(bits) == sizeof(value));
+            std::memcpy(&bits, &value, sizeof(bits));
+            appendLittleEndian32(bytes, bits);
+        }
+        const auto image = makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 5, 1, 20, bytes);
+        QVERIFY(image.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(0, 0, 4, 0);
+        const auto profile = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(profile.series.size(), 1);
+        const auto& line = profile.series.front();
+        QCOMPARE(line.x, QVector<double>({0.0, 1.0, 2.0, 3.0, 4.0}));
+        QCOMPARE(line.y.size(), 5);
+        QCOMPARE(line.y[0], -2.0);
+        QVERIFY(std::isnan(line.y[1]));
+        QCOMPARE(line.y[2], std::numeric_limits<double>::infinity());
+        QCOMPARE(line.y[3], -std::numeric_limits<double>::infinity());
+        QCOMPARE(line.y[4], 5.0);
+        QCOMPARE(profile.statistics.size(), 1);
+        const auto& stats = profile.statistics.front();
+        QCOMPARE(stats.count, std::uint64_t(2));
+        QCOMPARE(stats.total, std::uint64_t(5));
+        QCOMPARE(stats.mean, 1.5);
+        QCOMPARE(stats.stddev, 3.5);
+    }
+
     void lineHistogramAndStatisticsUseSampledLineValues()
     {
         QImage image(QSize(5, 1), QImage::Format_Grayscale8);
