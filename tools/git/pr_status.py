@@ -8,6 +8,9 @@ from dataclasses import asdict
 import json
 import sys
 
+# Running preflight, including --dry-run, must not dirty the worktree.
+sys.dont_write_bytecode = True
+
 from _workflow import Refused, eligibility
 
 

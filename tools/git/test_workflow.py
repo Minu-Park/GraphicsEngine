@@ -5,7 +5,11 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -75,6 +79,9 @@ class Fake:
         self.status = ""
         self.remote = {"main": BASE, BRANCH: HEAD}
         self.ancestor_error = False
+        self.absent_ancestor_pairs = set()
+        self.prefix_local = [HEAD]
+        self.prefix_remote = HEAD
         self.writes = []
         self.calls = []
         self.permission = "write"
@@ -108,6 +115,8 @@ class Fake:
         if operation == "status":
             return self.status
         if operation == "rev-parse":
+            if args[0].startswith("--disambiguate="):
+                return "\n".join(self.prefix_local) + "\n"
             return (TREE if args[0].endswith("^{tree}") else HEAD) + "\n"
         if operation == "ls-remote":
             (flag, remote, ref) = args
@@ -115,7 +124,7 @@ class Fake:
             branch = ref.removeprefix("refs/heads/")
             return f"{self.remote[branch]}\t{ref}\n" if branch in self.remote else ""
         if operation == "merge-base":
-            if self.ancestor_error:
+            if self.ancestor_error or tuple(args[1:]) in self.absent_ancestor_pairs:
                 raise flow.Refused("git ancestry returns nonzero")
             return ""
         if operation == "show":
@@ -158,6 +167,8 @@ class Fake:
         if path == f"issues/{PR}/comments":
             assert "--paginate" in args and "--slurp" in args
             return [self.comments]
+        if path.startswith("commits/"):
+            return {"sha": self.prefix_remote}
         if path in self.prerequisites:
             return self.prerequisites[path]
         if path.startswith("collaborators/"):
@@ -196,6 +207,19 @@ class ToolTest(unittest.TestCase):
 
     def merge_dry(self, *, success=True):
         return self.cli(merge_pr, str(PR), "--dry-run", success=success)
+
+    def test_plain_cli_imports_do_not_dirty_a_clean_tree(self):
+        filenames = ("open_pr.py", "push.py", "merge_pr.py", "pr_status.py")
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for name in ("_workflow.py", *filenames):
+                shutil.copyfile(flow.ROOT / "tools/git" / name, folder / name)
+            clean_env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            for name in filenames:
+                invocation = subprocess.run([sys.executable, str(folder / name), "--help"], env=clean_env,
+                                            capture_output=True, text=True, check=False)
+                self.assertEqual(invocation.returncode, 0, invocation.stderr)
+            self.assertFalse((folder / "__pycache__").exists())
 
     def test_all_dry_runs_are_read_only(self):
         self.assertIn("Would squash", self.merge_dry())
@@ -374,21 +398,53 @@ class ToolTest(unittest.TestCase):
         record["body"] = f"## Local Windows validation ({OTHER})\nResult: failed"
         self.fake.comments = [record]
         self.assertIn("Would squash", self.merge_dry())
-        record["body"] = f"## Local Windows validation ({HEAD})\nResult: failed"
+        record["body"] = f"## Local Windows validation ({HEAD})\nScope: SDK\nResult: failed"
         self.assertIn("comment 91", self.merge_dry(success=False))
         record["author_association"] = "CONTRIBUTOR"
         self.assertIn("Would squash", self.merge_dry())
         record["author_association"] = "COLLABORATOR"
-        self.fake.comments.append({**record, "body": f"Local Windows validation ({HEAD})\nResult: passed",
-                                   "id": 92, "created_at": "2026-12-17T22:00:00Z"})
+        passed = {**record, "body": f"Local Windows validation ({HEAD})\nScope: Workbench\nResult: passed",
+                  "id": 92, "created_at": "2026-12-17T22:00:00Z"}
+        self.fake.comments.append(passed)
+        self.assertIn("comment 91", self.merge_dry(success=False))
+        passed["body"] = passed["body"].replace("Scope: Workbench", "Scope: sdk")
         self.assertIn("Would squash", self.merge_dry())
+
+    def test_short_windows_prefix_requires_unique_local_and_remote_resolution(self):
+        comment = {"id": 91, "created_at": "2026-12-17T20:00:00Z", "user": {"login": "tester"},
+                   "author_association": "OWNER", "body": f"Local Windows validation ({HEAD[:7]})\nResult: failed"}
+        self.fake.comments = [comment]
+        self.assertIn("comment 91", self.merge_dry(success=False))
+        conflicting = HEAD[:7] + OTHER[7:]
+        self.fake.prefix_local = [HEAD, conflicting]
+        self.assertIn("prefix is ambiguous", self.merge_dry(success=False))
+        self.fake.prefix_local = [HEAD]
+        self.fake.prefix_remote = conflicting
+        self.assertIn("does not resolve", self.merge_dry(success=False))
+        comment["body"] = comment["body"].replace(HEAD[:7], OTHER[:7])
+        self.assertIn("Would squash", self.merge_dry())
+
+    def test_unscoped_windows_failure_survives_unscoped_and_scoped_passes(self):
+        common = {"user": {"login": "tester"}, "author_association": "OWNER",
+                  "created_at": "2026-12-17T20:00:00Z"}
+        heading = f"Local Windows validation ({HEAD})"
+        self.fake.comments = [
+            {**common, "id": 1, "body": f"{heading}\nResult: failed"},
+            {**common, "id": 2, "body": f"{heading}\nResult: passed"},
+            {**common, "id": 3, "body": f"{heading}\nScope: SDK\nResult: passed"},
+        ]
+        self.assertIn("comment 1", self.merge_dry(success=False))
 
     def test_unmerged_or_invalid_dependency_blocks(self):
         self.fake.pr["body"] = "Merges after: #88"
         target = {"ref": "main", "repo": {"full_name": REPO}}
         self.fake.prerequisites["pulls/88"] = {"number": 88, "state": "closed", "base": target, "merged_at": None}
         self.assertIn("prerequisite PR #88", self.merge_dry(success=False))
-        self.fake.prerequisites["pulls/88"]["merged_at"] = "2026-12-17T22:00:00Z"
+        done = self.fake.prerequisites["pulls/88"]
+        done.update(merged_at="2026-12-17T22:00:00Z", merge_commit_sha=OTHER)
+        self.fake.absent_ancestor_pairs.add((OTHER, BASE))
+        self.assertIn("absent from validated main", self.merge_dry(success=False))
+        self.fake.absent_ancestor_pairs.clear()
         self.assertIn("Would squash", self.merge_dry())
         self.fake.pr["body"] = "Merges after: example.invalid/pull/88"
         self.assertIn("same-repository", self.merge_dry(success=False))

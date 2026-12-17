@@ -7,6 +7,9 @@ import argparse
 from pathlib import Path
 import sys
 
+# Running preflight, including --dry-run, must not dirty the worktree.
+sys.dont_write_bytecode = True
+
 from _workflow import (MAIN, REPO, Refused, api, branch_pull, check_attribution, object_value, positive_id,
                        prepare, push_candidate, remote_tip, verify_pr)
 

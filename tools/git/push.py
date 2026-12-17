@@ -6,6 +6,9 @@ from __future__ import annotations
 import argparse
 import sys
 
+# Running preflight, including --dry-run, must not dirty the worktree.
+sys.dont_write_bytecode = True
+
 from _workflow import (Refused, branch_pull, pr_binding, prepare, pull,
                        push_candidate, remote_tip)
 

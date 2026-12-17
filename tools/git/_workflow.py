@@ -43,8 +43,9 @@ DEPENDENCY_LIST = re.compile(r"\s*#([1-9][0-9]*)(?:[ ,]+#[1-9][0-9]*)*\s*")
 PROJECT_VERSION = re.compile(r"(?im)^[ \t]*project\s*\(\s*GraphicsEngine\s+VERSION\s+([0-9]+(?:\.[0-9]+){1,3})\b")
 OWNER_PATHS = ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS")
 TRUSTED_POLICY_PATHS = (".github/workflows", ".github/scripts", "tools/git")
-WINDOWS_VALIDATION = re.compile(r"^(?:#{1,6}\s+)?Local Windows validation\s*\(([0-9a-f]{40})\)\s*$", re.I)
+WINDOWS_VALIDATION = re.compile(r"^(?:#{1,6}\s+)?Local Windows validation\s*\(([0-9a-f]{7,40})\)\s*$", re.I)
 WINDOWS_RESULT = re.compile(r"^Result:\s*(passed|failed)\s*$", re.I)
+WINDOWS_SCOPE = re.compile(r"^Scope:[ \t]*(\S.*)$", re.I)
 
 
 class Refused(RuntimeError):
@@ -323,11 +324,30 @@ def can_write(actor: str) -> bool:
     return permission.get("permission") in WRITE_ACCESS or permission.get("role_name") in WRITE_ACCESS
 
 
+def verify_windows_sha(prefix: str, head: str) -> None:
+    if prefix == head:
+        return
+    # The prefix is relevant to this head but may also identify another object.
+    # Require both GitHub and the local Git database to resolve it unambiguously.
+    local = git("rev-parse", f"--disambiguate={prefix}").splitlines()
+    if local != [head]:
+        raise Refused("local Windows validation SHA prefix is ambiguous or unavailable; provide the full SHA")
+    result = object_value(api(f"commits/{prefix}"), "local Windows validation SHA prefix")
+    if sha(result.get("sha"), "GitHub commit") != head:
+        raise Refused("GitHub Windows validation SHA prefix does not resolve to the current head")
+
+
 def check_windows_evidence(comments: list[dict], head: str) -> None:
-    # Only re-evaluate explicit records on this exact SHA, authored by an actual
-    # repository writer. A positive record never substitutes for official CI.
-    records = []
+    """Use only exact-head records from writers; passes never replace official CI.
+
+    A later pass may supersede a failed record only with the identical explicit
+    `Scope: ...`. An unscoped failure cannot silently disappear by posting an
+    unscoped or unrelated pass.
+    """
+    failures = []
+    scoped = {}
     allowed = {}
+    verified_prefixes = set()
     for item in comments:
         author = login(item.get("user"))
         if not author or item.get("author_association") not in TRUSTED_ASSOCIATIONS:
@@ -337,23 +357,36 @@ def check_windows_evidence(comments: list[dict], head: str) -> None:
             raise Refused("invalid GitHub issue comment body")
         lines = body.lstrip("\ufeff").strip().splitlines()
         heading = WINDOWS_VALIDATION.fullmatch(lines[0].strip()) if lines else None
-        if not heading or heading.group(1).casefold() != head:
+        if not heading or not head.startswith(prefix := heading.group(1).casefold()):
             continue
         if author not in allowed:
             allowed[author] = can_write(author)
         if not allowed[author]:
             continue
+        if prefix not in verified_prefixes:
+            verify_windows_sha(prefix, head)
+            verified_prefixes.add(prefix)
         statuses = [match.group(1).casefold() for line in lines[1:]
                     if (match := WINDOWS_RESULT.fullmatch(line.strip()))]
+        scopes = [" ".join(match.group(1).split()).casefold() for line in lines[1:]
+                  if (match := WINDOWS_SCOPE.fullmatch(line.strip()))]
         outcome = statuses[0] if len(statuses) == 1 else "failed"
-        records.append((review_order(item, "created_at"), positive_id(item.get("id"), "comment ID"), outcome))
-    if records:
-        _, identifier, outcome = max(records)
-        if outcome == "failed":
-            raise Refused(f"trusted local Windows validation on this exact head failed (comment {identifier})")
+        order = review_order(item, "created_at")
+        if len(scopes) != 1:
+            if outcome == "failed":
+                failures.append(order)
+            continue
+        scope = scopes[0]
+        if scope not in scoped or order > scoped[scope][0]:
+            scoped[scope] = (order, outcome)
+    failures.extend(order for order, outcome in scoped.values() if outcome == "failed")
+    if failures:
+        _, identifier = max(failures)
+        raise Refused(f"trusted local Windows validation on this exact head failed (comment {identifier}); "
+                      "an unrelated pass cannot clear it")
 
 
-def check_dependencies(number: int, body: str) -> None:
+def check_dependencies(number: int, body: str, base: str) -> None:
     declared = set()
     for line in PREREQUISITES.findall(body):
         if not DEPENDENCY_LIST.fullmatch(line):
@@ -368,6 +401,8 @@ def check_dependencies(number: int, body: str) -> None:
                 not prerequisite.get("merged_at") or target.get("ref") != MAIN or
                 repo_name(target.get("repo")) != REPO.casefold()):
             raise Refused(f"prerequisite PR #{item} is not merged into this repository's main")
+        merged = sha(prerequisite.get("merge_commit_sha"), f"prerequisite PR #{item} merge commit")
+        ancestor(merged, base, f"prerequisite PR #{item} merge commit is absent from validated main")
 
 
 def review_has_blocker(body: str) -> bool:
@@ -538,7 +573,7 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
         raise Refused("invalid PR body")
     check_attribution(f"{title}\n{body}", "PR title or description")
     require_delegator_for_metadata(base, head, body)
-    check_dependencies(number, body)
+    check_dependencies(number, body, base)
     reviewers = review_decision(pages(f"pulls/{number}/reviews", query=("per_page=100",)),
                                 head, login(pr.get("user")))
     check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
