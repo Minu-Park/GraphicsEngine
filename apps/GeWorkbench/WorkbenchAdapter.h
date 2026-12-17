@@ -20,6 +20,13 @@ namespace ge::workbench {
 class WorkbenchAdapter final
 {
 public:
+    struct ImageStatistics
+    {
+        std::uint64_t count;
+        double minimum, maximum, mean;
+        std::size_t bins;
+    };
+
     struct Status
     {
         FixtureKind selected = FixtureKind::Image;
@@ -33,6 +40,7 @@ public:
         std::size_t lastImportCopyBytes = 0;
         QString message;
         QString analysis;
+        std::optional<ImageStatistics> imageStatistics;
     };
 
     explicit WorkbenchAdapter(QWidget* viewerParent);

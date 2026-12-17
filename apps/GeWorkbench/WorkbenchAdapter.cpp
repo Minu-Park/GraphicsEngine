@@ -123,7 +123,10 @@ public:
     Status status() const
     {
         auto result = _status;
-        if (result.selected == FixtureKind::Image) result.analysis = _imageAnalysis;
+        if (result.selected == FixtureKind::Image) {
+            result.analysis = _imageAnalysis;
+            result.imageStatistics = _imageStatistics;
+        }
         result.hasDetachedView = !_detached.isNull();
         if (const auto view = selectedHost()) {
             const auto state = view->viewState();
@@ -377,6 +380,7 @@ private:
 
     void analyzeImage(const std::shared_ptr<const GraphicsFrame>& root)
     {
+        _imageStatistics.reset();
         if (!root || root->images().empty()) {
             _imageAnalysis.clear();
             return;
@@ -387,6 +391,8 @@ private:
             return;
         }
         const auto& analysis = result.value();
+        _imageStatistics = ImageStatistics{analysis.count, analysis.minimum, analysis.maximum,
+                                            analysis.mean, analysis.binCounts.size()};
         _imageAnalysis = QStringLiteral("Min %1 / Max %2\nMean %3 codes\nHistogram: %4 bins")
             .arg(analysis.minimum, 0, 'f', 0)
             .arg(analysis.maximum, 0, 'f', 0)
@@ -460,6 +466,7 @@ private:
     std::optional<Request> _request;
     Status _status;
     QString _imageAnalysis;
+    std::optional<ImageStatistics> _imageStatistics;
     std::function<void(const QString&)> _callback;
     bool _closing = false;
     bool _detachedClosePending = false;
