@@ -3144,6 +3144,7 @@ private slots:
     void guiSetFrameAppliesPastWaitingWorkerTicket();
     void setFrameWorkerOrderedTicketWait();
     void setFrameUsesConfiguredPolicy();
+    void defaultLatestOnlySettlesDisplacedTicketBeforeGuiDrain();
     void displayOptionsCarryPresentationConfig();
     void invalidPresentationConfigKeepsPrevious();
     void configStateReadbackAnyThread();
@@ -5704,6 +5705,96 @@ void GraphicsEngineFrameRoutingTests::setFrameUsesConfiguredPolicy()
     QCOMPARE(fourth.load(), GraphicsSubmitStatus::Accepted);
     // The earlier LatestOnly slot remains until the policy barrier drains it.
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(3U));
+}
+
+void GraphicsEngineFrameRoutingTests::defaultLatestOnlySettlesDisplacedTicketBeforeGuiDrain()
+{
+    QImage olderPixels(3, 2, QImage::Format_RGB888);
+    olderPixels.fill(QColor(23, 61, 109));
+    QImage newerPixels(2, 3, QImage::Format_RGB888);
+    newerPixels.fill(QColor(37, 83, 149));
+    const auto older = singleImageFrame("image", olderPixels, {}, {}, 217U);
+    const auto newer = singleImageFrame("image", newerPixels, {}, {}, 218U);
+
+    struct Receipt
+    {
+        GraphicsFrameEvent event;
+        std::thread::id thread;
+    };
+    std::mutex receiptMutex;
+    std::vector<Receipt> receipts;
+    const auto readReceipts = [&] {
+        const std::lock_guard lock(receiptMutex);
+        return receipts;
+    };
+
+    // This viewer never becomes a foreground window and uses its untouched defaults.
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QCOMPARE(viewer.displayOptions().presentation.policy, GraphicsDisplayQueuePolicy::LatestOnly);
+    QCOMPARE(viewer.presentationConfigState().effective.policy, GraphicsDisplayQueuePolicy::LatestOnly);
+    const auto observe = [&](const GraphicsFrameEvent& event) {
+        const std::lock_guard lock(receiptMutex);
+        receipts.push_back({event, std::this_thread::get_id()});
+    };
+    GraphicsSubmitResult first, second;
+    std::size_t receiptsAtFirstReturn = 0;
+    std::size_t receiptsAtSecondReturn = 0;
+    std::thread::id ingressThread;
+    const auto guiThread = std::this_thread::get_id();
+    std::thread producer([&] {
+        ingressThread = std::this_thread::get_id();
+        GraphicsSubmitOptions options;
+        options.onOutcome = observe;
+        first = viewer.setFrame(older, options);
+        receiptsAtFirstReturn = readReceipts().size();
+        second = viewer.setFrame(newer, std::move(options));
+        receiptsAtSecondReturn = readReceipts().size();
+    });
+    producer.join(); // No GUI event processing before both admissions have returned.
+
+    QCOMPARE(first.status, GraphicsSubmitStatus::Accepted);
+    QCOMPARE(second.status, GraphicsSubmitStatus::ReplacedPending);
+    QCOMPARE(first.admittedAs, GraphicsDisplayQueuePolicy::LatestOnly);
+    QCOMPARE(second.admittedAs, GraphicsDisplayQueuePolicy::LatestOnly);
+    QVERIFY(first.ticket && second.ticket);
+    QVERIFY(first.ticket->source == second.ticket->source);
+    QVERIFY(first.ticket->admissionSequence < second.ticket->admissionSequence);
+    QCOMPARE(receiptsAtFirstReturn, std::size_t(0));
+    QCOMPARE(receiptsAtSecondReturn, std::size_t(1));
+    const auto before = readReceipts();
+    QCOMPARE(before.size(), std::size_t(1));
+    QCOMPARE(before.front().event.outcome, GraphicsFrameOutcome::Superseded);
+    QVERIFY(before.front().thread == ingressThread);
+    QVERIFY(before.front().event.ticket.source == first.ticket->source);
+    QCOMPARE(before.front().event.ticket.admissionSequence, first.ticket->admissionSequence);
+    QVERIFY(!before.front().event.committed && !before.front().event.root);
+    QVERIFY(!viewer.activeSourceSnapshot());
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    QCOMPARE(viewer.presentationStats().coalesced, std::uint64_t(1));
+    QCOMPARE(viewer.presentationStats().presented, std::uint64_t(0));
+
+    QTRY_COMPARE_WITH_TIMEOUT(readReceipts().size(), std::size_t(2), 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(viewer.presentationStats().queueDepth, std::uint64_t(0), 2000);
+    QCoreApplication::processEvents();
+    const auto after = readReceipts();
+    QCOMPARE(after.size(), std::size_t(2));
+    QCOMPARE(after.front().event.outcome, GraphicsFrameOutcome::Superseded);
+    const auto& applied = after.back();
+    QCOMPARE(applied.event.outcome, GraphicsFrameOutcome::Applied);
+    QVERIFY(applied.thread == guiThread);
+    QVERIFY(applied.event.ticket.source == second.ticket->source);
+    QCOMPARE(applied.event.ticket.admissionSequence, second.ticket->admissionSequence);
+    const auto snapshot = viewer.activeSourceSnapshot();
+    QVERIFY(snapshot && applied.event.committed == snapshot->revision);
+    QVERIFY(applied.event.root && applied.event.root == snapshot->root);
+    QCOMPARE(snapshot->root->metadata().frameIndex, std::uint64_t(218));
+    QCOMPARE(snapshot->root->images().size(), std::size_t(1));
+    const auto& shown = snapshot->root->images().front().payload;
+    QCOMPARE(shown.width, 2);
+    QCOMPARE(shown.height, 3);
+    QVERIFY(shown.pixels.data() == newer.images().front().payload.pixels.data());
+    QCOMPARE(viewer.presentationStats().presented, std::uint64_t(1));
+    QCOMPARE(viewer.presentationStats().coalesced, std::uint64_t(1));
 }
 
 // WP-G3: the display options and scheduler carry the same presentation config.
