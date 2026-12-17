@@ -81,13 +81,17 @@ not become Qt-free with it. `FrameWire` is a separate frame-body codec, not a
 control transport. No WebGL, vendor hardware, editor/plugin dependency, or new
 shared Scene API is delivered here.
 
-**Existing Live Analysis is distinct.** Its ROI, range channel, profile and
-full dataset calculator still has Qt-facing types. The Viewer owns source and
-ROI generations, the latest/ordered policy, frame retention, cancellation and
-paired display/result publication. It uses the pure histogram planner, but it
-does not route all analysis through `GraphicsCpu::analyze`. Extracting exact
-deterministic ROI/field calculations is a separate scope; moving that math does
-not require changing the Viewer’s scheduler, result history, plots, or overlays.
+**Live Analysis math and presentation are separate responsibilities.**
+`GraphicsCpu::measureRectangle` reads native Mono8/Mono16/Mono32 scalar
+images or the selected RangeFrame channel and returns plain numeric statistics.
+Both paths share the same pixel-center rectangle rules. Range, intensity and
+confidence use their own validity policy; only range/depth applies the requested
+length calibration. The Qt adapter supplies existing field names and result
+metadata. Qt-specific image decoding and the other analysis modes remain in the
+full dataset calculator; none are implicitly routed through `GraphicsCpu::analyze`.
+The Viewer still owns source/ROI generations, latest/ordered scheduling,
+retention, cancellation, and paired display/result publication. A change to
+the math does not require changing its scheduler, history, plots or overlays.
 
 ## Build and package
 
