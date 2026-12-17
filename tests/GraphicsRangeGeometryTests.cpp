@@ -102,6 +102,39 @@ void calibratedGeometryAndLifetime()
     assert(std::isnan(confidence.values[5]) && intensity.values[5] == 8);
 }
 
+void preservesSignedCalibrationAndMaskedRowOrder()
+{
+    GraphicsFrameBuilder source;
+    RangeFrame grid;
+    grid.width = 2;
+    grid.height = 3;
+    grid.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    grid.lengthUnit = GraphicsLengthUnit::Micrometer;
+    grid.zScale = -2;
+    grid.zOffset = 3000;
+    // Explicit coordinates are not sorted: row 0 moves left and downward,
+    // row 2 reverses both directions. The middle row has no valid geometry.
+    grid.xValues = samples<float>(source, {-500, -1250, 0, 0, -1750, 250});
+    grid.yValues = samples<float>(source, {500, -250, 0, 0, -1500, -750});
+    grid.zValues = samples<float>(source, {500, 1000, 1500, 2000, 2500, 3000});
+    grid.validMask = samples<std::uint8_t>(source, {1, 1, 0, 0, 1, 1});
+    grid.rgb = samples<std::uint8_t>(source, {11, 12, 13, 21, 22, 23, 31, 32, 33,
+        41, 42, 43, 51, 52, 53, 61, 62, 63});
+
+    GraphicsFrameBuilder output;
+    std::vector<std::size_t> rows;
+    auto points = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows);
+    assert(points && (rows == std::vector<std::size_t>{0, 2, 2, 4}));
+    output.addPointCloud("signed-z", std::move(points).value());
+    const auto published = std::move(output).publish();
+    assert(published && published.value().pointClouds().size() == 1);
+    const auto& cloud = published.value().pointClouds().front().payload;
+    assert(cloud.coordinateUnit == GraphicsLengthUnit::Millimeter);
+    assert((values(cloud.xyz) == std::vector<float>{-0.5F, 0.5F, 2.0F, -1.25F, -0.25F, 1.0F,
+        -1.75F, -1.5F, -2.0F, 0.25F, -0.75F, -3.0F}));
+    assert((values(cloud.rgb) == std::vector<std::uint8_t>{11, 12, 13, 21, 22, 23, 51, 52, 53, 61, 62, 63}));
+}
+
 class TrackingAllocator final : public GraphicsFrameAllocator
 {
 public:
@@ -340,6 +373,7 @@ void rejectsPointProjectionAndReleasesReservations()
 int main()
 {
     calibratedGeometryAndLifetime();
+    preservesSignedCalibrationAndMaskedRowOrder();
     rejectsAndReleasesUnpublishedStorage();
     restoresShuffledUniformGridAndMesh();
     gridRestoreRejectsWithoutRetainingABacking();
