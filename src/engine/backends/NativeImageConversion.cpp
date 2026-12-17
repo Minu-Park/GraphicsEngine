@@ -1,5 +1,7 @@
 #include "engine/backends/NativeImageConversion.h"
 
+#include "data/detail/Bayer8RowDemosaic.h"
+
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/ImageConversionPolicy.h"
 #include "engine/backends/ImageDisplayTransform.h"
@@ -656,113 +658,26 @@ void convertBayer8FullInto(
     const int maxWorkerThreads,
     QImage& output)
 {
-    const int width = frame.width;
-    const int height = frame.height;
-    const int stride = frame.stride;
-    const auto* const source = frame.data();
-    const auto raw = [&](const int x, const int y) -> std::uint32_t
+    using Phase = GraphicsImageCfaPattern;
+    const Phase phase = [pattern]
     {
-        return source[static_cast<std::size_t>(y) * stride + x];
-    };
-    const auto neighborMean = [&](const int x, const int y,
-                                  const BayerChannel wanted) -> uchar
-    {
-        std::uint32_t total = 0U;
-        std::uint32_t count = 0U;
-        for (int dy = -1; dy <= 1; ++dy)
+        switch (pattern)
         {
-            const int ny = y + dy;
-            if (ny < 0 || ny >= height) continue;
-            for (int dx = -1; dx <= 1; ++dx)
-            {
-                const int nx = x + dx;
-                if (nx < 0 || nx >= width || bayerChannelAt(pattern, nx, ny) != wanted)
-                    continue;
-                total += raw(nx, ny);
-                ++count;
-            }
+        case BayerPattern::RG: return Phase::RG;
+        case BayerPattern::GR: return Phase::GR;
+        case BayerPattern::GB: return Phase::GB;
+        case BayerPattern::BG: return Phase::BG;
         }
-        return count > 0U ? static_cast<uchar>((total + count / 2U) / count)
-                          : static_cast<uchar>(0);
-    };
-    const auto genericPixel = [&](const int x, const int y, uchar* const outputRow)
-    {
-        const BayerChannel own = bayerChannelAt(pattern, x, y);
-        const auto value = [&](const BayerChannel wanted) -> uchar
-        {
-            return own == wanted ? static_cast<uchar>(raw(x, y))
-                                 : neighborMean(x, y, wanted);
-        };
-        outputRow[x * 3] = value(BayerChannel::Red);
-        outputRow[x * 3 + 1] = value(BayerChannel::Green);
-        outputRow[x * 3 + 2] = value(BayerChannel::Blue);
-    };
+        return Phase::None;
+    }();
+    const graphics::detail::Bayer8Rows rows{
+        frame.data(), static_cast<std::size_t>(frame.stride), frame.width, frame.height,
+        graphics::detail::bayer8Cell(phase)};
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(output.size(), kExpensiveOpenMpPixelThreshold))
-    for (int y = 0; y < height; ++y)
+    for (int y = 0; y < frame.height; ++y)
     {
-        auto* const outputRow = output.scanLine(y);
-        if (y == 0 || y == height - 1 || width < 3)
-        {
-            for (int x = 0; x < width; ++x) genericPixel(x, y, outputRow);
-            continue;
-        }
-        genericPixel(0, y, outputRow);
-        genericPixel(width - 1, y, outputRow);
-        const auto* const centerLine =
-            source + static_cast<std::size_t>(y) * stride;
-        const auto* const upLine = centerLine - stride;
-        const auto* const downLine = centerLine + stride;
-        for (int parity = 0; parity < 2; ++parity)
-        {
-            const int start = parity == 0 ? 2 : 1;
-            if (start >= width - 1) continue;
-            const BayerChannel own = bayerChannelAt(pattern, start, y);
-            if (own == BayerChannel::Green)
-            {
-                const bool redRow = bayerChannelAt(pattern, start + 1, y)
-                    == BayerChannel::Red;
-                for (int x = start; x < width - 1; x += 2)
-                {
-                    const std::uint32_t center = centerLine[x];
-                    const std::uint32_t left = centerLine[x - 1];
-                    const std::uint32_t right = centerLine[x + 1];
-                    const std::uint32_t up = upLine[x];
-                    const std::uint32_t down = downLine[x];
-                    outputRow[x * 3 + 1] = static_cast<uchar>(center);
-                    if (redRow)
-                    {
-                        outputRow[x * 3] = static_cast<uchar>((left + right + 1U) / 2U);
-                        outputRow[x * 3 + 2] = static_cast<uchar>((up + down + 1U) / 2U);
-                    }
-                    else
-                    {
-                        outputRow[x * 3] = static_cast<uchar>((up + down + 1U) / 2U);
-                        outputRow[x * 3 + 2] = static_cast<uchar>((left + right + 1U) / 2U);
-                    }
-                }
-            }
-            else
-            {
-                for (int x = start; x < width - 1; x += 2)
-                {
-                    const std::uint32_t center = centerLine[x];
-                    const std::uint32_t left = centerLine[x - 1];
-                    const std::uint32_t right = centerLine[x + 1];
-                    const std::uint32_t up = upLine[x];
-                    const std::uint32_t down = downLine[x];
-                    const std::uint32_t diagonal =
-                        (upLine[x - 1] + upLine[x + 1] + downLine[x - 1]
-                         + downLine[x + 1] + 2U) / 4U;
-                    outputRow[x * 3 + 1] =
-                        static_cast<uchar>((left + right + up + down + 2U) / 4U);
-                    outputRow[x * 3] = static_cast<uchar>(
-                        own == BayerChannel::Red ? center : diagonal);
-                    outputRow[x * 3 + 2] = static_cast<uchar>(
-                        own == BayerChannel::Blue ? center : diagonal);
-                }
-            }
-        }
+        graphics::detail::demosaicBayer8Row(rows, y, output.scanLine(y));
     }
 }
 

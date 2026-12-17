@@ -1,4 +1,5 @@
 #include "GraphicsRangeGeometry.h"
+#include "data/detail/GraphicsOrganizedQuad.h"
 #include "detail/GraphicsPointProjection.h"
 
 #include "engine/GraphicsFrameBuilder.h"
@@ -471,8 +472,8 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
             const std::int64_t p10 = pointIds[p10Index];
             const std::int64_t p01 = pointIds[p01Index];
             const std::int64_t p11 = pointIds[p11Index];
-            if (p00 >= 0 && p10 >= 0 && p11 >= 0) ++triangleCount;
-            if (p00 >= 0 && p11 >= 0 && p01 >= 0) ++triangleCount;
+            GraphicsGeometryDetail::visitOrganizedQuadTriangles(
+                p00, p10, p01, p11, [&](auto, auto, auto) { ++triangleCount; });
         }
     }
 
@@ -543,18 +544,12 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
             const std::int64_t p10 = pointIds[p10Index];
             const std::int64_t p01 = pointIds[p01Index];
             const std::int64_t p11 = pointIds[p11Index];
-            if (p00 >= 0 && p10 >= 0 && p11 >= 0)
-            {
-                triRegion[triWrite++] = static_cast<std::uint32_t>(p00);
-                triRegion[triWrite++] = static_cast<std::uint32_t>(p10);
-                triRegion[triWrite++] = static_cast<std::uint32_t>(p11);
-            }
-            if (p00 >= 0 && p11 >= 0 && p01 >= 0)
-            {
-                triRegion[triWrite++] = static_cast<std::uint32_t>(p00);
-                triRegion[triWrite++] = static_cast<std::uint32_t>(p11);
-                triRegion[triWrite++] = static_cast<std::uint32_t>(p01);
-            }
+            GraphicsGeometryDetail::visitOrganizedQuadTriangles(
+                p00, p10, p01, p11, [&](auto a, auto b, auto c) {
+                    triRegion[triWrite++] = static_cast<std::uint32_t>(a);
+                    triRegion[triWrite++] = static_cast<std::uint32_t>(b);
+                    triRegion[triWrite++] = static_cast<std::uint32_t>(c);
+                });
         }
     }
 

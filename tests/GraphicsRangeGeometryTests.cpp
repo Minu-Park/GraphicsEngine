@@ -102,6 +102,53 @@ void calibratedGeometryAndLifetime()
     assert(std::isnan(confidence.values[5]) && intensity.values[5] == 8);
 }
 
+void cellPerimeterTriangulatesEveryValidityMask()
+{
+    // Bits are row-major TL, TR, BL, BR. Enumerate expected compact indices
+    // independently to pin the TL-to-BR diagonal and the triangle order.
+    for (unsigned mask = 0; mask != 16; ++mask) {
+        GraphicsFrameBuilder source;
+        RangeFrame grid;
+        grid.width = grid.height = 2;
+        grid.lengthUnit = GraphicsLengthUnit::Millimeter;
+        grid.zValues = samples<float>(source, {3, 1, 4, 2});
+        grid.validMask = samples<std::uint8_t>(source, {std::uint8_t(bool(mask & 1U)),
+            std::uint8_t(bool(mask & 2U)), std::uint8_t(bool(mask & 4U)), std::uint8_t(bool(mask & 8U))});
+        GraphicsFrameBuilder output;
+        const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, grid);
+        switch (mask) {
+        case 0b1011:
+            assert(mesh && (values(mesh.value().triangles) == std::vector<std::uint32_t>{0, 1, 2}));
+            break;
+        case 0b1101:
+            assert(mesh && (values(mesh.value().triangles) == std::vector<std::uint32_t>{0, 2, 1}));
+            break;
+        case 0b1111:
+            assert(mesh && (values(mesh.value().triangles) == std::vector<std::uint32_t>{0, 1, 3, 0, 3, 2}));
+            break;
+        default:
+            assert(!mesh && mesh.error() == GraphicsFrameError::InvalidInput);
+        }
+        assert(output.openWriteRegions() == 0);
+    }
+}
+
+void centerHoleKeepsCompactSurfaceTriangles()
+{
+    GraphicsFrameBuilder source;
+    RangeFrame grid;
+    grid.width = grid.height = 3;
+    grid.lengthUnit = GraphicsLengthUnit::Millimeter;
+    grid.zValues = samples<float>(source, {2, 3, 5, 7, 11, 13, 17, 19, 23});
+    grid.validMask = samples<std::uint8_t>(source, {1, 1, 1, 1, 0, 1, 1, 1, 1});
+    GraphicsFrameBuilder output;
+    const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, grid);
+    assert(mesh && mesh.value().isValid() && mesh.value().xyz.size() == 8 * 3);
+    assert((values(mesh.value().scalars) == std::vector<float>{2, 3, 5, 7, 13, 17, 19, 23}));
+    assert((values(mesh.value().triangles) == std::vector<std::uint32_t>{1, 2, 4, 3, 6, 5}));
+    assert(output.openWriteRegions() == 0);
+}
+
 void preservesSignedCalibrationAndMaskedRowOrder()
 {
     GraphicsFrameBuilder source;
@@ -373,6 +420,8 @@ void rejectsPointProjectionAndReleasesReservations()
 int main()
 {
     calibratedGeometryAndLifetime();
+    cellPerimeterTriangulatesEveryValidityMask();
+    centerHoleKeepsCompactSurfaceTriangles();
     preservesSignedCalibrationAndMaskedRowOrder();
     rejectsAndReleasesUnpublishedStorage();
     restoresShuffledUniformGridAndMesh();

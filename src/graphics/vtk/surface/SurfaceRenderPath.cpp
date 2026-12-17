@@ -1,5 +1,6 @@
 #include "engine/GraphicsDiagnosticBuffers.h"
 #include "SurfaceRenderPath.h"
+#include "data/detail/GraphicsOrganizedQuad.h"
 #include "engine/GraphicsImageScalar.h"
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
@@ -273,9 +274,8 @@ try
             for (int x = 0; x < image.width - 1; ++x) {
                 const auto sample = static_cast<std::size_t>(y) * image.width + x;
                 const vtkIdType a = pointIds[sample], b = pointIds[sample + 1];
-                const vtkIdType c = pointIds[sample + image.width + 1], d = pointIds[sample + image.width];
-                if (a >= 0 && b >= 0 && c >= 0) emitTriangle(a, b, c);
-                if (a >= 0 && c >= 0 && d >= 0) emitTriangle(a, c, d);
+                const vtkIdType c = pointIds[sample + image.width], d = pointIds[sample + image.width + 1];
+                GraphicsGeometryDetail::visitOrganizedQuadTriangles(a, b, c, d, emitTriangle);
             }
         }
     };

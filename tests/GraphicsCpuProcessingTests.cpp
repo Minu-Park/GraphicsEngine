@@ -4,8 +4,11 @@
 
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/detail/Bayer8RowDemosaic.h"
 #include "engine/GraphicsImageWriter.h"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -40,6 +43,49 @@ GraphicsImage image(GraphicsImagePixelFormat format, int width, int height, int 
     const auto published = std::move(builder).publish();
     assert(published);
     return published.value().images().front().payload;
+}
+
+void interpolatePrivateBayerRowsWithOddBorders()
+{
+    using Phase = GraphicsImageCfaPattern;
+    constexpr std::array<std::uint8_t, 3> color{19, 73, 181};
+    struct Pattern { Phase phase; std::array<unsigned, 4> order; };
+    constexpr Pattern patterns[]{
+        {Phase::RG, {0, 1, 1, 2}}, {Phase::GR, {1, 0, 2, 1}},
+        {Phase::GB, {1, 2, 0, 1}}, {Phase::BG, {2, 1, 1, 0}},
+    };
+    constexpr unsigned width = 5, height = 3, stride = 7;
+    std::array<std::uint8_t, 3 * width + 2> rgb{};
+    for (const auto& pattern : patterns) {
+        std::array<std::uint8_t, (height - 1) * stride + width> samples{};
+        samples.fill(239);
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x)
+                samples[y * stride + x] = color[pattern.order[(y % 2) * 2 + x % 2]];
+        const auto original = samples;
+        const graphics::detail::Bayer8Rows rows{samples.data(), stride, width, height,
+            graphics::detail::bayer8Cell(pattern.phase)};
+        for (unsigned y = 0; y < height; ++y) {
+            rgb.fill(253);
+            graphics::detail::demosaicBayer8Row(rows, y, rgb.data() + 1);
+            for (unsigned x = 0; x < width; ++x)
+                assert(std::equal(color.begin(), color.end(), rgb.begin() + 1 + 3 * x));
+            assert(rgb.front() == 253 && rgb.back() == 253);
+        }
+        assert(samples == original);
+    }
+
+    // Asymmetric data exercises rounded center interpolation as well as both
+    // odd-width row borders, with padding excluded from the neighbor sums.
+    const std::array<std::uint8_t, (height - 1) * stride + width> samples{
+        20, 43, 70, 81, 100, 241, 242, 33, 60, 45, 90, 51, 243, 244, 48, 27, 56, 63, 84};
+    const graphics::detail::Bayer8Rows rows{samples.data(), stride, width, height,
+        graphics::detail::bayer8Cell(Phase::RG)};
+    rgb.fill(253);
+    graphics::detail::demosaicBayer8Row(rows, 1, rgb.data() + 1);
+    constexpr std::array<std::uint8_t, 17> expected{
+        253, 34, 33, 60, 49, 37, 60, 63, 45, 75, 78, 60, 90, 92, 51, 90, 253};
+    assert(rgb == expected);
 }
 
 void analyzePaddedAndExact()
@@ -230,6 +276,7 @@ void failCompositionWithoutAllocatingOrMutatingInputs()
 
 int main()
 {
+    interpolatePrivateBayerRowsWithOddBorders();
     analyzePaddedAndExact();
     countInvalidFloatSamples();
     measureNativeScalarRectangles();
