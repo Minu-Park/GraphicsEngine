@@ -14,8 +14,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -1358,6 +1359,206 @@ private slots:
         QCOMPARE(result.minimum, 2.0);
         QCOMPARE(result.maximum, 6.0);
         QCOMPARE(result.mean, 4.0);
+    }
+
+    void nativeMeasureClipsPaddedRotatedRectangle()
+    {
+        const GraphicsImage image = makeNativeImage(GraphicsImagePixelFormat::Mono8, 4, 3, 7,
+            {1, 2, 3, 4, 0xFE, 0xFE, 0xFE,
+             5, 6, 7, 8, 0xFE, 0xFE, 0xFE,
+             9, 10, 11, 12, 0xFE, 0xFE, 0xFE});
+        QVERIFY(image.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.id = 42U;
+        request.region.sourceId = QStringLiteral("image-page");
+        request.region.center = QPointF(0.0, 1.0);
+        request.region.width = 3.0;
+        request.region.height = 1.5;
+        request.region.angle = 45.0;
+
+        // The clipped, rotated ROI visits logical source values 1, 5, 6, 9, 10.
+        const AnalysisDataset rotated = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(rotated.mode, AnalysisMode::Measure);
+        QCOMPARE(rotated.region.id, std::uint64_t(42));
+        QCOMPARE(rotated.region.sourceId, QStringLiteral("image-page"));
+        QVERIFY(rotated.series.isEmpty());
+        QCOMPARE(rotated.statistics.size(), 1);
+        const auto& rotatedStats = rotated.statistics.front();
+        QCOMPARE(rotatedStats.field.id, std::string("image.gray"));
+        QCOMPARE(rotatedStats.total, std::uint64_t(5));
+        QCOMPARE(rotatedStats.count, std::uint64_t(5));
+        QCOMPARE(rotatedStats.minimum, 1.0);
+        QCOMPARE(rotatedStats.maximum, 10.0);
+        QCOMPARE(rotatedStats.mean, 6.2);
+
+        // At an exact half-extent boundary, the edge pixel centers are included.
+        request.region.center = QPointF(0.0, 0.0);
+        request.region.width = request.region.height = 2.0;
+        request.region.angle = 0.0;
+        const AnalysisDataset boundary = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(boundary.statistics.size(), 1);
+        const auto& boundaryStats = boundary.statistics.front();
+        QCOMPARE(boundaryStats.total, std::uint64_t(4));
+        QCOMPARE(boundaryStats.count, std::uint64_t(4));
+        QCOMPARE(boundaryStats.minimum, 1.0);
+        QCOMPARE(boundaryStats.maximum, 6.0);
+        QCOMPARE(boundaryStats.mean, 3.5);
+    }
+
+    void nativeMeasureReadsPaddedLittleEndianMono16()
+    {
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian16(bytes, 0x0102U);
+        appendLittleEndian16(bytes, 0x1020U);
+        bytes.insert(bytes.end(), 3, 0xFEU);
+        appendLittleEndian16(bytes, 0x0201U);
+        appendLittleEndian16(bytes, 0x2010U);
+        bytes.insert(bytes.end(), 3, 0xFEU);
+        const GraphicsImage image = makeNativeImage(GraphicsImagePixelFormat::Mono16, 2, 2, 7, bytes);
+        QVERIFY(image.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 2, 2));
+        const AnalysisDataset measured = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(measured.statistics.size(), 1);
+        const auto& stats = measured.statistics.front();
+        QCOMPARE(stats.field.bitsPerSample, std::uint8_t(16));
+        QCOMPARE(stats.field.domain, MeasurementValueDomain::Native);
+        QCOMPARE(stats.total, std::uint64_t(4));
+        QCOMPARE(stats.count, std::uint64_t(4));
+        QCOMPARE(stats.minimum, 258.0);
+        QCOMPARE(stats.maximum, 8208.0);
+        QCOMPARE(stats.mean, 3276.75);
+    }
+
+    void nativeMeasureKeepsAdjacentMono32CodesDistinct()
+    {
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian32(bytes, 16777216U);
+        appendLittleEndian32(bytes, 16777217U);
+        const GraphicsImage image = makeNativeImage(GraphicsImagePixelFormat::Mono32, 2, 1, 8, bytes);
+        QVERIFY(image.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        const AnalysisDataset measured = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(measured.statistics.size(), 1);
+        const auto& stats = measured.statistics.front();
+        QCOMPARE(stats.field.bitsPerSample, std::uint8_t(32));
+        QCOMPARE(stats.total, std::uint64_t(2));
+        QCOMPARE(stats.count, std::uint64_t(2));
+        QCOMPARE(stats.minimum, 16777216.0);
+        QCOMPARE(stats.maximum, 16777217.0);
+        QCOMPARE(stats.mean, 16777216.5);
+        QCOMPARE(stats.stddev, 0.5);
+    }
+
+    void nativeFloatMeasurePreservesNonFiniteSampleCounts()
+    {
+        const auto nan = std::numeric_limits<float>::quiet_NaN();
+        const auto infinity = std::numeric_limits<float>::infinity();
+        const auto makeFloatMono = [](const std::array<float, 4>& values)
+        {
+            std::vector<std::uint8_t> bytes;
+            for (std::size_t index = 0; index < values.size(); ++index)
+            {
+                std::uint32_t bits = 0;
+                static_assert(sizeof(bits) == sizeof(float));
+                std::memcpy(&bits, &values[index], sizeof(bits));
+                appendLittleEndian32(bytes, bits);
+                if (index % 2 == 1)
+                    bytes.insert(bytes.end(), 5, 0xFEU);
+            }
+            return makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 2, 2, 13, bytes);
+        };
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 2, 2));
+        const GraphicsImage mixed = makeFloatMono({-2.0F, nan, infinity, 5.0F});
+        QVERIFY(mixed.isValid());
+        const AnalysisDataset measured = AnalysisCalculator::fromGraphicsImage(mixed, request);
+        QCOMPARE(measured.statistics.size(), 1);
+        const auto& stats = measured.statistics.front();
+        QCOMPARE(stats.field.id, std::string("image.gray"));
+        QCOMPARE(stats.total, std::uint64_t(4));
+        QCOMPARE(stats.count, std::uint64_t(2));
+        QCOMPARE(stats.minimum, -2.0);
+        QCOMPARE(stats.maximum, 5.0);
+        QCOMPARE(stats.mean, 1.5);
+        QCOMPARE(stats.stddev, 3.5);
+
+        const GraphicsImage invalid = makeFloatMono({nan, infinity, -infinity, nan});
+        QVERIFY(invalid.isValid());
+        const AnalysisDataset noFinite = AnalysisCalculator::fromGraphicsImage(invalid, request);
+        QCOMPARE(noFinite.statistics.size(), 1);
+        QCOMPARE(noFinite.statistics.front().total, std::uint64_t(4));
+        QCOMPARE(noFinite.statistics.front().count, std::uint64_t(0));
+        QVERIFY(noFinite.series.isEmpty());
+
+        request.region.center = QPointF(-10.0, -10.0);
+        const AnalysisDataset outside = AnalysisCalculator::fromGraphicsImage(mixed, request);
+        QCOMPARE(outside.statistics.size(), 1);
+        QCOMPARE(outside.statistics.front().total, std::uint64_t(0));
+        QCOMPARE(outside.statistics.front().count, std::uint64_t(0));
+    }
+
+    void rangeMeasureKeepsCalibrationAndIndependentAuxiliaryMasks()
+    {
+        RangeFrame frame;
+        frame.width = frame.height = 2;
+        frame.lengthUnit = GraphicsLengthUnit::Micrometer;
+        frame.xScale = 250.0;
+        frame.yScale = 500.0;
+        frame.zScale = 2.0;
+        frame.zOffset = -50.0;
+        frame.zValues = makeSpan<float>({100.0F, std::numeric_limits<float>::quiet_NaN(), 300.0F, 400.0F});
+        frame.validMask = makeSpan<std::uint8_t>({1U, 1U, 0U, 1U});
+        frame.intensity = makeSpan<float>({10.0F, 20.0F, 30.0F, 40.0F});
+        frame.intensityValidMask = makeSpan<std::uint8_t>({0U, 1U, 1U, 0U});
+        frame.confidence = makeSpan<float>({1.0F, 2.0F, 3.0F, 4.0F});
+        frame.confidenceValidMask = makeSpan<std::uint8_t>({0U, 0U, 1U, 0U});
+        QVERIFY(frame.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 2, 2));
+        const auto measure = [&](RangeFrameChannel channel)
+        {
+            return AnalysisCalculator::fromRangeFrame(frame, channel, request, GraphicsLengthDisplayUnit::Millimeter);
+        };
+        const AnalysisDataset depth = measure(RangeFrameChannel::Range);
+        QCOMPARE(depth.statisticsUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter));
+        QCOMPARE(depth.statistics.size(), 1);
+        const auto& depthStats = depth.statistics.front();
+        QCOMPARE(depthStats.field.id, std::string("range"));
+        QCOMPARE(depthStats.field.domain, MeasurementValueDomain::Calibrated);
+        QCOMPARE(depthStats.total, std::uint64_t(4));
+        QCOMPARE(depthStats.count, std::uint64_t(2));
+        QVERIFY(std::abs(depthStats.minimum - 0.15) < 1e-7);
+        QVERIFY(std::abs(depthStats.maximum - 0.75) < 1e-7);
+        QVERIFY(std::abs(depthStats.mean - 0.45) < 1e-7);
+        QVERIFY(std::abs(depthStats.stddev - 0.30) < 1e-7);
+
+        // These masks admit pixels whose depth is invalid, and vice versa.
+        const AnalysisDataset intensity = measure(RangeFrameChannel::Intensity);
+        QVERIFY(!intensity.statisticsUnit.has_value());
+        QCOMPARE(intensity.statistics.size(), 1);
+        QCOMPARE(intensity.statistics.front().field.id, std::string("intensity"));
+        QCOMPARE(intensity.statistics.front().total, std::uint64_t(4));
+        QCOMPARE(intensity.statistics.front().count, std::uint64_t(2));
+        QCOMPARE(intensity.statistics.front().minimum, 20.0);
+        QCOMPARE(intensity.statistics.front().maximum, 30.0);
+        QCOMPARE(intensity.statistics.front().mean, 25.0);
+        const AnalysisDataset confidence = measure(RangeFrameChannel::Confidence);
+        QVERIFY(!confidence.statisticsUnit.has_value());
+        QCOMPARE(confidence.statistics.size(), 1);
+        QCOMPARE(confidence.statistics.front().field.id, std::string("confidence"));
+        QCOMPARE(confidence.statistics.front().total, std::uint64_t(4));
+        QCOMPARE(confidence.statistics.front().count, std::uint64_t(1));
+        QCOMPARE(confidence.statistics.front().mean, 3.0);
     }
 
     void measureUsesSharedReducerAndKeepsMeasureMode()
