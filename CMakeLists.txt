@@ -758,7 +758,6 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
 )
 
 add_library(GraphicsEngine::Viewer ALIAS GraphicsViewer)
-target_link_libraries(GraphicsViewer PUBLIC GraphicsEngine::Engine)
 if(GRAPHICSENGINE_BUILD_SHARED)
     # Presentation objects are part of this library, not imports from another DLL.
     target_compile_definitions(GraphicsViewer PRIVATE GraphicsEnginePresentation_EXPORTS)
@@ -889,6 +888,7 @@ target_link_libraries(GraphicsViewer
     PRIVATE
         GraphicsEngine::Cpu # AnalysisCalculator.cpp consumes the native histogram API.
         GraphicsEngine::RangeGeometry
+        Threads::Threads
         Qt6::Concurrent
         ${GRAPHICSENGINE_NO_AS_NEEDED}
         Qt6::OpenGL
@@ -1059,6 +1059,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         GraphicsEngineFrameRoutingTests
         PRIVATE
             GraphicsEngine::Viewer
+            GraphicsEngine::Engine
             Qt6::Test
             Qt6::Concurrent
             Qt6::OpenGLWidgets
@@ -1116,6 +1117,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         GraphicsEngineSaveFormatPlanTests
         PRIVATE
             GraphicsEngine::Viewer
+            GraphicsEngine::Engine
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineSaveFormatPlanTests)
@@ -1132,6 +1134,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         GraphicsEngineSaveCoordinatorTests
         PRIVATE
             GraphicsEngine::Viewer
+            GraphicsEngine::Engine
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineSaveCoordinatorTests)

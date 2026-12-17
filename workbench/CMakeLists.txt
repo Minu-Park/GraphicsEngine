@@ -7,7 +7,7 @@ add_executable(GeWorkbench
     tests/WorkbenchExercise.h tests/WorkbenchPixels.h
 )
 target_link_libraries(GeWorkbench PRIVATE
-    GeWorkbenchFixtures GraphicsEngine::Cpu GraphicsEngine::RenderInput GraphicsEngine::Viewer
+    GeWorkbenchFixtures GraphicsEngine::Cpu GraphicsEngine::RenderInput GraphicsEngine::Viewer GraphicsEngine::Engine
     Qt6::Widgets Qt6::OpenGLWidgets VTK::CommonDataModel
 )
 
