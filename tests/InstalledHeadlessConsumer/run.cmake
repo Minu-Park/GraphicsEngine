@@ -12,6 +12,18 @@ endif()
 if(NOT config)
     set(config Release)
 endif()
+# Accept an explicit release-mode expectation, and keep one authoritative
+# version in the producer for routine locally built SDKs.
+file(STRINGS "${producer}/CMakeCache.txt" version_entry
+     REGEX "^CMAKE_PROJECT_VERSION:STATIC=" LIMIT_COUNT 1)
+if(NOT version_entry MATCHES "^CMAKE_PROJECT_VERSION:STATIC=([0-9]+[.][0-9]+[.][0-9]+)$")
+    message(FATAL_ERROR "Could not read a standalone GraphicsEngine project version from the producer cache")
+endif()
+set(producer_version "${CMAKE_MATCH_1}")
+if(DEFINED sdk_version AND NOT "${sdk_version}" STREQUAL "${producer_version}")
+    message(FATAL_ERROR "Expected GraphicsEngine SDK ${sdk_version}, producer is ${producer_version}")
+endif()
+set(sdk_version "${producer_version}")
 set(prefix "${work}/relocated")
 execute_process(COMMAND "${CMAKE_COMMAND}" --install "${producer}" --config "${config}"
                 --prefix "${work}/stage" COMMAND_ERROR_IS_FATAL ANY)
@@ -32,9 +44,14 @@ if(headless)
         set(ENV{PATH} "${prefix}/bin;$ENV{PATH}")
     endif()
 endif()
-set(configure "${CMAKE_COMMAND}" "-Dheadless=${headless}" -G "${generator}" -S "${work}/client" "-DCMAKE_BUILD_TYPE=${config}"
+set(configure "${CMAKE_COMMAND}" "-Dheadless=${headless}" "-Dsdk_version=${sdk_version}" -G "${generator}" -S "${work}/client" "-DCMAKE_BUILD_TYPE=${config}"
               "-DCMAKE_PREFIX_PATH=${prefix}")
 execute_process(COMMAND ${configure} -B "${work}/positive" COMMAND_ERROR_IS_FATAL ANY)
+message(STATUS "Relocated SDK consumer found GraphicsEngine ${sdk_version} EXACT")
+if(sdk_version VERSION_GREATER_EQUAL "2.0.0")
+    execute_process(COMMAND ${configure} -Dlegacy_sdk_probe=ON -B "${work}/legacy-major"
+                    COMMAND_ERROR_IS_FATAL ANY)
+endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/positive" --parallel 1 --verbose COMMAND_ERROR_IS_FATAL ANY)
 include("${work}/positive/paths-${config}.cmake")
 execute_process(COMMAND "${program}" COMMAND_ERROR_IS_FATAL ANY)

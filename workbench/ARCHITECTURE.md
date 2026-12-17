@@ -1,9 +1,10 @@
 # Workbench architecture
 
 GeWorkbench exercises the GE data path outside a host application. The native
-app uses the existing Qt/VTK Viewer. The independent CPU executable authors and reads the same
-neutral inputs through GE-managed storage, then writes PPM files without a display server. Neither is a
-Playground integration change or a Playground 1.0 release gate. See [#1048](https://github.com/Minu-Park/Playground/issues/1048).
+app uses the existing Qt/VTK Viewer. The independent CPU executable authors and
+reads the same neutral inputs through GE-managed storage, then writes PPM files
+without a display server. Both verify standalone GraphicsEngine behavior, not
+integration with a host application.
 
 ## Dependency direction
 
@@ -143,6 +144,8 @@ The Mac VTK oracle does not capture the desktop or compare interactive
 compositor pixels. It is not a Qt-offscreen OpenGL claim, renderer pixel parity,
 or proof for all GPUs. Windows `300bb7d` is earlier evidence for the initial UI
 and portable renderer, not verification of the later module/pixel changes.
-The [issue’s revision-specific evidence](https://github.com/Minu-Park/Playground/issues/1048)
-records the exact integrated native and package results. No product CI,
-vendor hardware, Playground integration, or public release is claimed.
+See the GraphicsEngine [headless](../.github/workflows/ge-v2-headless.yml),
+[Linux Qt/VTK](../.github/workflows/ge-v2-qt-vtk.yml), and
+[Windows framebuffer](../.github/workflows/ge-v2-qt-vtk-windows.yml) workflows
+for the checks run on each supported CI lane. These are not vendor-hardware
+or host-integration tests.

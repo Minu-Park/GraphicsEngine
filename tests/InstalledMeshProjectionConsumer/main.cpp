@@ -13,8 +13,17 @@
 #include <iostream>
 #include <iomanip>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#endif
 
 std::optional<float> legacyXyPositiveRay(const SurfaceMeshData& mesh, double x, double y, double spacing);
 
@@ -62,6 +71,43 @@ public:
     unsigned count = 0;
     GraphicsAllocationLifeRef first;
 };
+
+#ifdef _WIN32
+void checkLoadedWindowsModules()
+{
+    HANDLE snapshot = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+        if (snapshot != INVALID_HANDLE_VALUE || GetLastError() != ERROR_BAD_LENGTH)
+            break;
+    }
+    assert(snapshot != INVALID_HANDLE_VALUE);
+    MODULEENTRY32W module{};
+    module.dwSize = sizeof(module);
+    assert(Module32FirstW(snapshot, &module));
+    unsigned verified = 0;
+    do {
+        std::wstring name(module.szModule);
+        for (auto& c : name)
+            if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        if (name.compare(0, 3, L"lib") == 0) name.erase(0, 3);
+        constexpr const wchar_t* forbidden[]{L"qt", L"vtkrendering", L"vtkinteraction", L"vtkviews",
+            L"vtkguisupport", L"opengl", L"glx", L"egl", L"gl.", L"gles", L"gldispatch", L"x11",
+            L"xcb", L"wayland", L"d3d", L"dxgi", L"dcomp", L"dwmapi"};
+        for (const auto* prefix : forbidden) {
+            if (name.find(prefix) == 0) {
+                std::wcerr << L"Unexpected graphics module loaded: " << module.szModule << L'\n';
+                assert(false);
+            }
+        }
+        ++verified;
+    } while (Module32NextW(snapshot, &module));
+    const DWORD ended = GetLastError();
+    CloseHandle(snapshot);
+    assert(ended == ERROR_NO_MORE_FILES && verified != 0);
+    std::cout << "Verified " << verified << " loaded Windows modules after mesh projection\n";
+}
+#endif
 
 void layersAndLifetime()
 {
@@ -209,4 +255,7 @@ int main()
     nearEdgeUsesVtkTolerance();
     spatialBinsPreserveLegacyNearEdgeHits();
     failuresDoNotPublish();
+#ifdef _WIN32
+    checkLoadedWindowsModules();
+#endif
 }

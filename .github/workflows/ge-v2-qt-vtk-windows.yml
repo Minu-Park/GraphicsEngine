@@ -40,3 +40,26 @@ jobs:
       - name: Verify two real 2D and software 3D framebuffer revisions
         shell: pwsh
         run: ./.github/scripts/check-windows-qt-vtk.ps1 -Stage probe
+
+      - name: Verify the relocated MeshProjection SDK without Qt or OpenGL
+        shell: cmd
+        timeout-minutes: 5
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          if not defined GE_WIN_QT_PREFIX exit /b 1
+          set "mesh_producer=%RUNNER_TEMP%\ge-v2-mesh-producer"
+          set "mesh_consumer=%RUNNER_TEMP%\ge-v2-mesh-consumer"
+          cmake -S . -B "%mesh_producer%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL ^
+            -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DGRAPHICSENGINE_BUILD_MESH_PROJECTION=ON ^
+            -DGRAPHICSENGINE_BUILD_SHARED=OFF -DGRAPHICSENGINE_BUILD_TESTS=OFF -DGRAPHICSENGINE_BUILD_PERF_TESTS=OFF ^
+            -DCMAKE_DISABLE_FIND_PACKAGE_Qt5=ON -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON -DCMAKE_DISABLE_FIND_PACKAGE_OpenGL=ON ^
+            -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON ^
+            "-DCMAKE_PREFIX_PATH=%GE_WIN_QT_PREFIX%/Library" "-DVTK_DIR=%GE_WIN_QT_PREFIX%/Library/lib/cmake/vtk-9.7"
+          if errorlevel 1 exit /b 1
+          cmake --build "%mesh_producer%" --target GraphicsEngineMeshProjection GraphicsEngineFrameWire --parallel 2
+          if errorlevel 1 exit /b 1
+          cmake "-Dproducer=%mesh_producer%" "-Dwork=%mesh_consumer%" "-DVTK_DIR=%GE_WIN_QT_PREFIX%/Library/lib/cmake/vtk-9.7" ^
+            "-Dvtk_runtime_directory=%GE_WIN_QT_PREFIX%/Library/bin" -DCMAKE_GET_RUNTIME_DEPENDENCIES_TOOL=dumpbin ^
+            -P tests/InstalledMeshProjectionConsumer/run.cmake
+          if errorlevel 1 exit /b 1
