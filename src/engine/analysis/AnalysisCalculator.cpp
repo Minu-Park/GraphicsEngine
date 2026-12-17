@@ -1,5 +1,6 @@
 #include "AnalysisCalculator.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/GraphicsCpuRangeProfile.h"
 #include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 #include "engine/analysis/HistogramBinPlanner.h"
@@ -69,11 +70,6 @@ struct StatisticsAccumulator : GraphicsCpu::detail::StatisticsAccumulator
     const MeasurementFieldDescriptor& field)
 {
     return {name, samples.count, samples.minimum, samples.maximum, samples.mean, samples.stddev, field, samples.total};
-}
-
-[[nodiscard]] QRect rangeFrameRect(const RangeFrame& frame)
-{
-    return QRect(0, 0, frame.width, frame.height);
 }
 
 [[nodiscard]] GraphicsCpu::RectangleRoi rectangleRoi(const AnalysisRegion& region) noexcept
@@ -1306,104 +1302,35 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     }
     data.region = request.region;
 
-    if (!frame.isValid())
+    const auto& line = request.region.line;
+    const auto profile = GraphicsCpu::profileRangeLine(frame, channel, outputUnit,
+        {line.x1(), line.y1(), line.x2(), line.y2()});
+    if (!profile)
     {
         return data;
     }
 
-    const QRect roi = rangeFrameRect(frame);
-    if (roi.isEmpty())
-    {
-        return data;
-    }
-
-    QLine line = request.region.line;
-    if (line.isNull())
-    {
-        const int y = roi.center().y();
-        line = QLine(roi.left(), y, roi.right(), y);
-    }
-    else
-    {
-        line = QLine(clampRangeFramePoint(frame, line.p1()), clampRangeFramePoint(frame, line.p2()));
-    }
-
-    const QVector<QPoint> samples = lineSamples(line, frame.width, frame.height);
-    if (samples.isEmpty())
-    {
-        return data;
-    }
-
-    bool usePhysicalAxis = frame.hasPhysicalXY();
-    QVector<std::optional<QPointF>> physicalCoordinates;
-    if (usePhysicalAxis)
-    {
-        physicalCoordinates.reserve(samples.size());
-        for (const QPoint& point : samples)
-        {
-            physicalCoordinates.push_back(rangeXYAt(frame, point, outputUnit));
-            if (!physicalCoordinates.back().has_value())
-            {
-                usePhysicalAxis = false;
-            }
-        }
-    }
-
-    data.xField = rangePathField(usePhysicalAxis, outputUnit);
+    data.xField = rangePathField(profile->distanceUnit.has_value(), outputUnit);
     data.xLabel = QString::fromStdString(data.xField.displayName);
-    if (usePhysicalAxis)
+    data.xUnit = profile->distanceUnit;
+    if (profile->endpoints)
     {
-        data.xUnit = outputUnit;
-
-        const std::optional<QPointF> start = rangeXYAt(frame, line.p1(), outputUnit);
-        const std::optional<QPointF> end = rangeXYAt(frame, line.p2(), outputUnit);
-        if (start.has_value() && end.has_value())
-        {
-            data.lineCoordinateUnit = outputUnit;
-            data.lineStartCoordinate = start;
-            data.lineEndCoordinate = end;
-        }
+        const auto& ends = *profile->endpoints;
+        data.lineCoordinateUnit = profile->distanceUnit;
+        data.lineStartCoordinate = QPointF(ends.x1, ends.y1);
+        data.lineEndCoordinate = QPointF(ends.x2, ends.y2);
     }
-    data.region.line = line;
 
+    const auto& reported = profile->line;
+    data.region.line = QLine(reported.x1, reported.y1, reported.x2, reported.y2);
     AnalysisSeries series;
     series.name = rangeChannelName(channel);
     series.color = QColor(40, 40, 40);
     series.field = sourceField;
-    series.x.reserve(samples.size());
-    series.y.reserve(samples.size());
-
-    StatisticsAccumulator accumulator;
-    double pathDistance = 0.0;
-    std::optional<QPointF> previousPhysical;
-    for (int index = 0; index < samples.size(); ++index)
-    {
-        const QPoint& point = samples[index];
-        if (usePhysicalAxis)
-        {
-            const QPointF& physical = *physicalCoordinates[index];
-            if (previousPhysical.has_value())
-            {
-                pathDistance += std::hypot(physical.x() - previousPhysical->x(),
-                                           physical.y() - previousPhysical->y());
-            }
-            previousPhysical = physical;
-        }
-        else if (index > 0)
-        {
-            pathDistance += std::hypot(
-                static_cast<double>(point.x() - samples[index - 1].x()),
-                static_cast<double>(point.y() - samples[index - 1].y()));
-        }
-
-        series.x.push_back(pathDistance);
-        const auto value = rangeChannelValueAt(frame, channel, point.x(), point.y(), outputUnit);
-        accumulator.add(value);
-        series.y.push_back(value.value_or(std::numeric_limits<double>::quiet_NaN()));
-    }
-
-    data.statistics.push_back(accumulator.toStatistics(series.name, sourceField));
-    data.series.push_back(series);
+    series.x = QVector<double>(profile->distance.begin(), profile->distance.end());
+    series.y = QVector<double>(profile->values.begin(), profile->values.end());
+    data.statistics.push_back(toAnalysisStatistics(profile->statistics, series.name, sourceField));
+    data.series.push_back(std::move(series));
     return data;
 }
 
