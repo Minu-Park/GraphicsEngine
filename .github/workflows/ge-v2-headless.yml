@@ -1,0 +1,41 @@
+name: GE v2 headless checks
+
+on:
+  push:
+    branches: [workbench/standalone-ge]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ge-v2-headless-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  headless:
+    # Fail closed on visibility changes: this pilot is for public repositories only.
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build, test and check relocated SDK (Linux)
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/check-headless.py
+
+      - name: Build, test and check relocated SDK (Windows x64)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python .github/scripts/check-headless.py
