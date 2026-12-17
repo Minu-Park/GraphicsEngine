@@ -20,7 +20,7 @@ offline configure to the existing libtiff 4.7.1 source directory:
 On Windows, use the x64 Visual Studio developer prompt and put the Qt and VTK
 runtime directories on `PATH`. From the repository root, launch:
 
-    ./build/workbench/apps/GeWorkbench/GeWorkbench
+    ./build/workbench/workbench/GeWorkbench
 
 The fixture preset is display-free; the native preset adds the launch, Surface3D
 and data/lifetime checks and requires a working native Qt display.
@@ -45,7 +45,7 @@ offscreen Qt environment can create a native VTK OpenGL context.
     cmake --build --preset ge-portable --parallel 4
     ctest --preset ge-portable
     mkdir preview
-    ./build/portable/apps/GeWorkbench/portable/GraphicsEngineWorkbenchPortable preview 1
+    ./build/portable/workbench/portable/GraphicsEngineWorkbenchPortable preview 1
 
 The portable preset disallows Qt/VTK discovery. The output directory must exist;
 the command writes the native image preview, calibrated range projection and

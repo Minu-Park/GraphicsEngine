@@ -12,6 +12,11 @@ GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organ
 - Save full-resolution 2D images as PNG, TIFF, BMP, JPEG, and available portable-map/WebP/GIF formats, and the whole scene as GFD (schema version 7). Save never captures the rendered viewport.
 - Provide line profile, projection, histogram, statistics, and one rotatable Rectangle analysis region model, plus color and render controls.
 
+## Standalone Workbench
+
+See [Workbench build and run instructions](workbench/README.md) for the native Qt/VTK app
+and the independent portable consumer. Both use real GraphicsEngine frame data and run without a host application.
+
 ## Requirements
 
 - CMake 3.21 or newer and a C++17 compiler.
