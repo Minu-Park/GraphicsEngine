@@ -1,9 +1,8 @@
 #include "WorkbenchAdapter.h"
+#include "WorkbenchFixtureComposition.h"
 
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
-#include "data/GraphicsRenderSource.h"
-#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsViewer.h"
 
 #include <QCloseEvent>
@@ -12,7 +11,6 @@
 #include <QTimer>
 #include <QToolButton>
 
-#include <algorithm>
 #include <array>
 #include <utility>
 
@@ -20,11 +18,6 @@ namespace ge::workbench {
 namespace {
 
 constexpr std::array<FixtureKind, 2> kSources{FixtureKind::Image, FixtureKind::Range};
-
-const char* sourceId(FixtureKind kind)
-{
-    return kind == FixtureKind::Image ? "image" : "range";
-}
 
 QString sourceName(FixtureKind kind)
 {
@@ -65,8 +58,8 @@ public:
             return placeDetached(detached, title);
         });
         if (!_viewer->setSources({
-            {0U, sourceId(FixtureKind::Image), "Synthetic Image"},
-            {1U, sourceId(FixtureKind::Range), "Synthetic Range"}
+            {0U, fixtureSourceId(FixtureKind::Image), "Synthetic Image"},
+            {1U, fixtureSourceId(FixtureKind::Range), "Synthetic Range"}
         })) {
             notify(QStringLiteral("Could not register fixture sources."));
             return;
@@ -233,37 +226,14 @@ public:
         const auto current = b ? _viewer->sourceSnapshot(*b) : std::nullopt;
         if (!current || !current->root) return false;
 
-        // Always compose bounded fixtures. A previous composite is not fed
-        // back as an input and cannot grow the new result on repeated use.
-        const auto sequence = current->root->metadata().frameIndex;
-        auto first = makeSyntheticFrame(FixtureKind::Image, sequence);
-        auto second = makeSyntheticFrame(FixtureKind::Image, sequence + 1U);
-        if (!first || !second || first.value().images().empty() || second.value().images().empty()) {
-            notify(QStringLiteral("Could not construct the two composite fixtures."));
-            return false;
-        }
-        const auto& a = first.value().images().front().payload;
-        const auto& bImage = second.value().images().front().payload;
-        auto image = GraphicsCpu::compose(_producer.context(),
-            a.width + bImage.width, (std::max)(a.height, bImage.height),
-            a, {{0, 0, a.width, a.height}, 0, 0},
-            bImage, {{0, 0, bImage.width, bImage.height}, a.width, 0});
-        if (!image) {
+        auto result = composeSyntheticImage(*current->root, _producer.context());
+        if (!result) {
             notify(QStringLiteral("Engine refused the composite."));
             return false;
         }
-        image.value().frameSequence = sequence + 1U;
-        GraphicsFrameBuilder builder(_producer.context());
-        auto metadata = first.value().metadata();
-        metadata.frameId = "synthetic-composite";
-        metadata.frameIndex = sequence + 1U;
-        builder.setMetadata(metadata);
-        // Keep the image resource ID so the existing view and detached tab
-        // keep their state on a content-only replacement.
-        builder.addImage(first.value().images().front().descriptor.id, std::move(image).value(), "Image Composite");
-        auto result = std::move(builder).publish();
-        if (!result || !selectSource(FixtureKind::Image)) return false;
-        return queue(Request{FixtureKind::Image, sequence + 1U, nextGeneration(),
+        if (!selectSource(FixtureKind::Image)) return false;
+        const auto sequence = result.value().metadata().frameIndex;
+        return queue(Request{FixtureKind::Image, sequence, nextGeneration(),
             std::make_shared<const GraphicsFrame>(std::move(result).value()), current->revision});
     }
 
@@ -280,7 +250,7 @@ private:
     std::optional<GraphicsSourceBinding> binding(FixtureKind kind) const
     {
         Q_ASSERT(QThread::currentThread() == thread());
-        return _viewer ? _viewer->sourceBinding(sourceId(kind)) : std::nullopt;
+        return _viewer ? _viewer->sourceBinding(fixtureSourceId(kind)) : std::nullopt;
     }
 
     GraphicsViewer* selectedHost() const
@@ -330,7 +300,7 @@ private:
         if (request.retained) {
             frame = *request.retained;
         } else {
-            auto fixture = makeSyntheticFrame(request.kind, request.sequence);
+            auto fixture = makeSyntheticFrame(request.kind, request.sequence, _producer.context());
             if (!fixture) {
                 _status.pending = false;
                 notify(QStringLiteral("Could not construct a synthetic frame."));
@@ -339,8 +309,7 @@ private:
             frame = std::move(fixture).value();
         }
 
-        auto packet = GraphicsRenderSource::make(
-            sourceId(request.kind), {request.token.generation, request.sequence}, std::move(frame));
+        auto packet = makeFixtureRenderSource(request.kind, request.token.generation, std::move(frame));
         if (!packet) {
             _status.pending = false;
             notify(QStringLiteral("Render source rejected its fixture."));
@@ -456,7 +425,7 @@ private:
         callback(text);
     }
 
-    GraphicsEngine _engine{GraphicsEngine::Config{32U * 1024U * 1024U}};
+    GraphicsEngine _engine{GraphicsEngine::Config{kWorkbenchFrameBudget}};
     GraphicsProducer _producer;
     QPointer<GraphicsViewer> _viewer;
     QPointer<GraphicsViewer> _detached;

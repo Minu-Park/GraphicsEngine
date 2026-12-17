@@ -3,20 +3,100 @@
 #endif
 
 #include "PortableRender.h"
+#include "WorkbenchFixtureComposition.h"
 #include "WorkbenchFixtures.h"
+#include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <algorithm>
 #include <cassert>
+#include <limits>
+#include <optional>
 #include <sstream>
 #include <vector>
 
 using namespace ge::workbench;
 using namespace ge::workbench::portable;
 
+namespace {
+
+std::uint64_t payloadDigest(const GraphicsSpan<std::uint8_t>& pixels)
+{
+    std::uint64_t digest = 0xcbf29ce484222325ULL;
+    for (const auto byte : pixels)
+        digest = (digest ^ byte) * 1099511628211ULL;
+    return digest;
+}
+
+void managedFixturePath()
+{
+    std::optional<GraphicsRenderSource> retained;
+    {
+        GraphicsEngine engine(GraphicsEngine::Config{kWorkbenchFrameBudget});
+        auto owner = engine.registerProducer({"fixture-test"}).value();
+        auto& context = owner.context();
+        const auto image = makeFixtureRenderSource(FixtureKind::Image, 3,
+            makeSyntheticFrame(FixtureKind::Image, 0, context).value()).value();
+        const auto range = makeFixtureRenderSource(FixtureKind::Range, 3,
+            makeSyntheticFrame(FixtureKind::Range, 0, context).value()).value();
+        assert(!makeFixtureRenderSource(FixtureKind::Image, 3, range.frame()));
+        assert(!makeFixtureRenderSource(FixtureKind::Image, 0, image.frame()));
+        const auto& raw = image.images()[0].payload;
+        const auto& map = range.ranges()[0].payload;
+        assert(raw.pixels.allocation()->origin() == GraphicsAllocationOrigin::Managed);
+        assert(raw.pixels.allocation()->domainId() == context.domainId());
+        assert(map.zValues.allocation()->domainId() == context.domainId());
+        assert(map.validMask.allocation()->domainId() == context.domainId());
+        assert(map.lengthUnit == GraphicsLengthUnit::Micrometer && map.xScale == 250 && map.zScale == 125);
+        assert((image.revision() == GraphicsRenderRevision{3, 0}) && image.sourceId() == "image");
+        assert((range.revision() == GraphicsRenderRevision{3, 0}) && range.sourceId() == "range");
+        assert(payloadDigest(raw.pixels) == 0x9b4afb2fb2570a50ULL); // includes 0xCD padding
+
+        retained = makeFixtureRenderSource(FixtureKind::Image, 3, composeSyntheticImage(image.frame(), context).value());
+        assert(retained && (retained->revision() == GraphicsRenderRevision{3, 1}));
+        assert(retained->sourceId() == image.sourceId() && retained->frame().metadata().frameId == kCompositeFrameId);
+        assert(retained->images()[0].descriptor.id == kImageResourceId);
+        const auto& output = retained->images()[0].payload;
+        assert(output.stride == 322 && output.frameSequence == 1);
+        assert(output.pixels.allocation()->domainId() == context.domainId());
+        assert(output.pixels.data() != raw.pixels.data() && payloadDigest(output.pixels) == 0x89f248f86e181259ULL);
+        const auto metrics = GraphicsCpu::analyze(output).value();
+        assert(metrics.count == 322U * 97U && metrics.minimum == 24 && metrics.maximum == 238);
+        const auto repeated = composeSyntheticImage(retained->frame(), context).value();
+        assert(repeated.metadata().frameIndex == 2 && repeated.images()[0].payload.width == 322);
+        assert(repeated.images()[0].payload.data()[0] == 28 && repeated.images()[0].payload.data()[161] == 32);
+
+        const auto bytes = engine.stats().managedBytes;
+        assert(bytes >= raw.pixels.sizeBytes() + map.zValues.sizeBytes() + map.validMask.sizeBytes()
+            + output.pixels.sizeBytes());
+        GraphicsImportReport report;
+        auto replay = owner.importFrame(retained->frame(), {}, &report).value();
+        assert(report.sameFrame && report.copyBytes == 0 && report.reboundBytes == 0);
+        assert(replay.images()[0].payload.pixels.allocation() == output.pixels.allocation());
+        assert(engine.stats().managedBytes == bytes);
+
+        const auto last = (std::numeric_limits<std::uint64_t>::max)();
+        const auto beforeLast = makeSyntheticFrame(FixtureKind::Image, last - 1U, context).value();
+        const auto lastComposite = composeSyntheticImage(beforeLast, context).value();
+        assert(lastComposite.metadata().frameIndex == last && lastComposite.images()[0].payload.frameSequence == last);
+        assert(composeSyntheticImage(lastComposite, context).error() == GraphicsFrameError::Capacity);
+        auto capped = engine.registerProducer({"capped", 0U, 1024U}).value();
+        assert(makeSyntheticFrame(FixtureKind::Image, 0, capped.context()).error()
+            == GraphicsFrameError::Capacity);
+        owner = GraphicsProducer{};
+        assert(payloadDigest(output.pixels) == 0x89f248f86e181259ULL);
+        engine.beginShutdown();
+    }
+    assert(retained && payloadDigest(retained->images()[0].payload.pixels) == 0x89f248f86e181259ULL);
+    assert(renderImage(*retained, kImageResourceId).value().rgb[0] == 24);
+}
+
+} // namespace
+
 int main()
 {
+    managedFixturePath();
     auto images = GraphicsRenderSource::make("image", {1, 0}, makeSyntheticFrame(FixtureKind::Image).value()).value();
     assert(images.sourceId() == "image" && images.revision().sequence == 0);
     const auto* originalPixels = images.images()[0].payload.pixels.data();
@@ -34,14 +114,6 @@ int main()
         makeSyntheticFrame(FixtureKind::Image, 1).value()).value();
     assert(renderImage(revised, "synthetic-image").value().rgb[0] == 28);
     assert(images.images()[0].payload.pixels.data() == originalPixels && originalPixels[0] == 24);
-    const auto& a = images.images()[0].payload;
-    const auto& b = revised.images()[0].payload;
-    auto composition = GraphicsCpu::compose(GraphicsFrameContext::local(), 322, 97,
-        a, {{0, 0, 161, 97}, 0, 0}, b, {{0, 0, 161, 97}, 161, 0}).value();
-    assert(composition.stride == 322 && composition.pixels[0] == 24 && composition.pixels[161] == 28);
-    const auto metrics = GraphicsCpu::analyze(composition).value();
-    assert(metrics.count == 322U * 97U && metrics.minimum == 24 && metrics.maximum == 238);
-
     const auto range = GraphicsRenderSource::make("range", {1, 0}, makeSyntheticFrame(FixtureKind::Range).value()).value();
     const auto geometry = renderRange(range, "synthetic-range").value();
     assert(geometry.width == 480 && geometry.height == 360);

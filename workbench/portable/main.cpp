@@ -1,19 +1,20 @@
 #include "PortableRender.h"
+#include "WorkbenchFixtureComposition.h"
 #include "WorkbenchFixtures.h"
+#include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
-#include "engine/GraphicsFrameBuilder.h"
 
 #include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string_view>
 #include <utility>
 
 namespace {
 
-using ge::workbench::FixtureKind;
-using ge::workbench::makeSyntheticFrame;
+using namespace ge::workbench;
 using namespace ge::workbench::portable;
 
 bool save(const std::filesystem::path& path, const Raster& raster)
@@ -40,6 +41,10 @@ int main(int argc, char** argv)
         std::cerr << "Usage: GraphicsEngineWorkbenchPortable <existing output directory> [sequence] [generation]\n";
         return 2;
     }
+    if (revision == (std::numeric_limits<std::uint64_t>::max)()) {
+        std::cerr << "The last sequence has no adjacent sequence to compose\n";
+        return 2;
+    }
     const std::filesystem::path directory(argv[1]);
     const auto original = directory / "image.ppm";
     const auto points = directory / "range.ppm";
@@ -51,31 +56,26 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    auto image = makeSyntheticFrame(FixtureKind::Image, revision);
-    auto range = makeSyntheticFrame(FixtureKind::Range, revision);
-    auto adjacent = makeSyntheticFrame(FixtureKind::Image, (revision % 8 + 1) % 8);
-    if (!image || !range || !adjacent) return 1;
-    const auto sourceImage = GraphicsRenderSource::make("image", {generation, revision}, std::move(image).value());
-    const auto sourceRange = GraphicsRenderSource::make("range", {generation, revision}, std::move(range).value());
+    GraphicsEngine engine(GraphicsEngine::Config{kWorkbenchFrameBudget});
+    auto registered = engine.registerProducer({"workbench"});
+    if (!registered) return 1;
+    auto producer = std::move(registered).value();
+    auto& context = producer.context();
+    auto image = makeSyntheticFrame(FixtureKind::Image, revision, context);
+    auto range = makeSyntheticFrame(FixtureKind::Range, revision, context);
+    if (!image || !range) return 1;
+    const auto sourceImage = makeFixtureRenderSource(FixtureKind::Image, generation, std::move(image).value());
+    const auto sourceRange = makeFixtureRenderSource(FixtureKind::Range, generation, std::move(range).value());
     if (!sourceImage || !sourceRange) return 1;
-    auto rawRaster = renderImage(*sourceImage, "synthetic-image");
-    auto rangeRaster = renderRange(*sourceRange, "synthetic-range");
-
-    const auto& a = sourceImage->images()[0].payload;
-    const auto& b = adjacent.value().images()[0].payload;
-    auto composed = GraphicsCpu::compose(GraphicsFrameContext::local(), a.width + b.width, a.height,
-        a, {{0, 0, a.width, a.height}, 0, 0}, b, {{0, 0, b.width, b.height}, a.width, 0});
+    auto rawRaster = renderImage(*sourceImage, kImageResourceId);
+    auto rangeRaster = renderRange(*sourceRange, kRangeResourceId);
+    auto composed = composeSyntheticImage(sourceImage->frame(), context);
     if (!rawRaster || !rangeRaster || !composed) return 1;
-    auto metrics = GraphicsCpu::analyze(composed.value());
-    if (!metrics) return 1;
-    GraphicsFrameBuilder builder;
-    builder.setMetadata(sourceImage->frame().metadata());
-    builder.addImage("composition", std::move(composed).value(), "Side-by-side revisions");
-    auto frame = std::move(builder).publish();
-    if (!frame) return 1;
-    const auto sourceComposition = GraphicsRenderSource::make(sourceImage->sourceId(), sourceImage->revision(), std::move(frame).value());
+    const auto sourceComposition = makeFixtureRenderSource(FixtureKind::Image, generation, std::move(composed).value());
     if (!sourceComposition) return 1;
-    auto composedRaster = renderImage(*sourceComposition, "composition");
+    auto metrics = GraphicsCpu::analyze(sourceComposition->images().front().payload);
+    if (!metrics) return 1;
+    auto composedRaster = renderImage(*sourceComposition, kImageResourceId);
     if (!composedRaster || !save(original, rawRaster.value()) || !save(points, rangeRaster.value())
         || !save(processed, composedRaster.value()))
     {

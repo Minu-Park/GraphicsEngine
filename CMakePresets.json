@@ -82,7 +82,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GraphicsEngine(WorkbenchPortable|CpuProcessing|NativeHistogram|NativeSharedRegion|Backend)Tests$"
+          "name": "^GraphicsEngine(WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|NativeHistogram|NativeSharedRegion|Backend)Tests$"
         }
       }
     },

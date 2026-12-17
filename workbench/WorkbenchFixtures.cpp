@@ -9,11 +9,11 @@
 namespace ge::workbench {
 namespace {
 
-GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision)
+GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision, GraphicsFrameContext& context)
 {
     constexpr int width = 161, height = 97, stride = 168;
     const auto phase = static_cast<int>(revision % 8);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameBuilder builder(context);
     auto pixels = builder.reserve<std::uint8_t>(stride * height);
     if (!pixels) return pixels.error();
 
@@ -37,17 +37,17 @@ GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision)
     image.bitsPerPixel = 8;
     image.frameSequence = revision;
     image.pixels = builder.seal(std::move(pixels).value());
-    builder.setMetadata({"Synthetic workbench", "workbench", "synthetic-image", revision, false,
+    builder.setMetadata({"Synthetic workbench", "workbench", kImageResourceId, revision, false,
                          GraphicsFrameComponent::None});
-    builder.addImage("synthetic-image", std::move(image), "Padded Mono8");
+    builder.addImage(kImageResourceId, std::move(image), "Padded Mono8");
     return std::move(builder).publish();
 }
 
-GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision)
+GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision, GraphicsFrameContext& context)
 {
     constexpr int width = 73, height = 49, count = width * height;
     const auto phase = static_cast<int>(revision % 8);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameBuilder builder(context);
     auto z = builder.reserve<float>(count);
     if (!z) return z.error();
     auto mask = builder.reserve<std::uint8_t>(count);
@@ -77,22 +77,52 @@ GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision)
     range.zOffset = -500.0;
     range.zValues = builder.seal(std::move(z).value());
     range.validMask = builder.seal(std::move(mask).value());
-    builder.setMetadata({"Synthetic workbench", "workbench", "synthetic-range", revision, false,
+    builder.setMetadata({"Synthetic workbench", "workbench", kRangeResourceId, revision, false,
                          GraphicsFrameComponent::None});
-    builder.addRange("synthetic-range", std::move(range), "Calibrated height map");
+    builder.addRange(kRangeResourceId, std::move(range), "Calibrated height map");
     return std::move(builder).publish();
 }
 
 } // namespace
 
-GraphicsResult<GraphicsFrame> makeSyntheticFrame(FixtureKind kind, std::uint64_t revision)
+const char* fixtureSourceId(FixtureKind kind) noexcept
+{
+    switch (kind) {
+    case FixtureKind::Image: return "image";
+    case FixtureKind::Range: return "range";
+    }
+    return "";
+}
+
+GraphicsResult<GraphicsFrame> makeSyntheticFrame(FixtureKind kind, std::uint64_t revision,
+                                                 GraphicsFrameContext& context)
 {
     switch (kind)
     {
-    case FixtureKind::Image: return makeImage(revision);
-    case FixtureKind::Range: return makeRange(revision);
+    case FixtureKind::Image: return makeImage(revision, context);
+    case FixtureKind::Range: return makeRange(revision, context);
     }
     return GraphicsFrameError::InvalidInput;
+}
+
+std::optional<GraphicsRenderSource> makeFixtureRenderSource(FixtureKind kind,
+    std::uint64_t generation, GraphicsFrame frame)
+{
+    if (!frame.isValid()) return std::nullopt;
+    switch (kind) {
+    case FixtureKind::Image:
+        if (frame.images().size() != 1 || frame.images().front().descriptor.id != kImageResourceId)
+            return std::nullopt;
+        break;
+    case FixtureKind::Range:
+        if (frame.ranges().size() != 1 || frame.ranges().front().descriptor.id != kRangeResourceId)
+            return std::nullopt;
+        break;
+    default:
+        return std::nullopt;
+    }
+    const auto sequence = frame.metadata().frameIndex;
+    return GraphicsRenderSource::make(fixtureSourceId(kind), {generation, sequence}, std::move(frame));
 }
 
 } // namespace ge::workbench

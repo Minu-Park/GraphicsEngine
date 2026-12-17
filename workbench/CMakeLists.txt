@@ -1,7 +1,4 @@
-add_library(GeWorkbenchFixtures STATIC WorkbenchFixtures.cpp WorkbenchFixtures.h)
-set_target_properties(GeWorkbenchFixtures PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
-target_link_libraries(GeWorkbenchFixtures PUBLIC GraphicsEngine::Contracts)
-target_include_directories(GeWorkbenchFixtures PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+include("${CMAKE_CURRENT_LIST_DIR}/fixtures.cmake")
 
 add_executable(GeWorkbench
     main.cpp
