@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <ostream>
+#include <utility>
 
 namespace ge::workbench::portable {
 
@@ -57,9 +58,14 @@ Projected project(const Point& p)
 
 } // namespace
 
-GraphicsResult<Raster> pointRaster(const std::vector<Point>& millimeters)
+GraphicsResult<Raster> pointRaster(
+    const std::vector<Point>& millimeters, GraphicsSpan<std::uint32_t> triangleIndices)
 {
     if (millimeters.empty()) return GraphicsFrameError::InvalidInput;
+    if (triangleIndices.size() % 3U) return GraphicsFrameError::InvalidInput;
+    if (triangleIndices.size() > 12U * 1024U) return GraphicsFrameError::Capacity;
+    for (const auto index : triangleIndices)
+        if (index >= millimeters.size()) return GraphicsFrameError::InvalidInput;
     auto lo = project(millimeters.front());
     auto hi = lo;
     double minZ = millimeters.front().z, maxZ = minZ;
@@ -85,13 +91,16 @@ GraphicsResult<Raster> pointRaster(const std::vector<Point>& millimeters)
     const auto left = (width - 1 - uSpan * scale) * 0.5;
     const auto top = (height - 1 - vSpan * scale) * 0.5;
 
+    const auto screen = [&](const Projected& spot) {
+        return std::pair<int, int>{static_cast<int>(std::lround(left + (spot.u - lo.u) * scale)),
+                                   static_cast<int>(std::lround(top + (spot.v - lo.v) * scale))};
+    };
     Raster raster{width, height, std::vector<std::uint8_t>(width * height * 3, 12)};
     std::vector<double> depth(width * height, -(std::numeric_limits<double>::infinity)());
     for (const auto& p : millimeters)
     {
         const auto spot = project(p);
-        const auto x = static_cast<int>(std::lround(left + (spot.u - lo.u) * scale));
-        const auto y = static_cast<int>(std::lround(top + (spot.v - lo.v) * scale));
+        const auto [x, y] = screen(spot);
         const double zRatio = zSpan > 0 ? (p.z - minZ) / zSpan : 0.5;
         // Draw tiny points; keep holes and silhouette visible without inferring topology.
         for (int dy = -1; dy <= 1; ++dy)
@@ -105,6 +114,25 @@ GraphicsResult<Raster> pointRaster(const std::vector<Point>& millimeters)
                 dst[1] = static_cast<std::uint8_t>(110.0 + 110.0 * zRatio);
                 dst[2] = static_cast<std::uint8_t>(210.0 - 100.0 * zRatio);
             }
+    }
+    // Draw submitted connectivity (including back-facing edges), not shading.
+    const auto edge = [&](std::uint32_t a, std::uint32_t b) {
+        const auto [x0, y0] = screen(project(millimeters[a]));
+        const auto [x1, y1] = screen(project(millimeters[b]));
+        const auto steps = (std::max)({1, std::abs(x1 - x0), std::abs(y1 - y0)});
+        for (int step = 0; step <= steps; ++step)
+        {
+            const double t = static_cast<double>(step) / steps;
+            const auto x = std::lround(x0 + (x1 - x0) * t);
+            const auto y = std::lround(y0 + (y1 - y0) * t);
+            std::fill_n(raster.rgb.data() + 3 * (y * width + x), 3, 245);
+        }
+    };
+    for (std::size_t i = 0; i < triangleIndices.size(); i += 3)
+    {
+        edge(triangleIndices[i], triangleIndices[i + 1]);
+        edge(triangleIndices[i + 1], triangleIndices[i + 2]);
+        edge(triangleIndices[i + 2], triangleIndices[i]);
     }
     return raster;
 }

@@ -24,6 +24,8 @@ names. It writes:
 This is a real second renderer with a small stated format/capability subset,
 not a pixel-equivalent replacement for the interactive Qt/VTK backend.
 The backend accepts native Mono8 and RGB24 image resources and calibrated
-physical range resources with known units. It rejects unsupported formats,
+physical range, native point clouds, and triangle meshes with known units.
+The focused test validates point/mesh resource ingestion and renders submitted
+mesh connectivity as a wire overlay using the same projection as the range. It rejects unsupported formats,
 absent resource IDs, and invalid data rather than inventing display values.
 It does not own session state, presentation generation ordering, or scheduling.

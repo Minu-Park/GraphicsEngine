@@ -76,4 +76,42 @@ int main()
         std::move(alteredBuilder).publish().value()).value();
     assert(altered.ranges()[0].payload.zValues.data() == unchanged);
     assert(renderRange(altered, "synthetic-range").value().rgb != geometry.rgb);
+    // Same backing for the native micrometer cloud and mesh.
+    GraphicsFrameBuilder xyzBuilder;
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
+    cloud.xyz = xyzBuilder.adopt(std::vector<float>{0, 0, 0, 2000, 0, 0, 0, 3000, 1000, 0, 2000, 3000}).value();
+    SurfaceMeshData mesh;
+    mesh.xyz = cloud.xyz;
+    mesh.coordinateUnit = cloud.coordinateUnit;
+    mesh.triangles = xyzBuilder.adopt(std::vector<std::uint32_t>{0, 1, 2}).value();
+    xyzBuilder.addPointCloud("native-points", cloud).addSurface("native-mesh", mesh);
+    auto xyz = GraphicsRenderSource::make("geometry", {2, 9},
+        std::move(xyzBuilder).publish().value()).value();
+    assert(xyz.sourceId() == "geometry" && xyz.revision().generation == 2 && xyz.revision().sequence == 9);
+    assert(xyz.pointClouds()[0].payload.xyz.data() == xyz.surfaces()[0].payload.xyz.data());
+    const auto clouds = renderCloud(xyz, "native-points").value();
+    const auto edges = renderMesh(xyz, "native-mesh").value();
+    assert(clouds.rgb != edges.rgb);
+    assert(std::count(clouds.rgb.cbegin(), clouds.rgb.cend(), 245) == 0);
+    assert(std::count(edges.rgb.cbegin(), edges.rgb.cend(), 245) > 300);
+    assert(!renderCloud(xyz, "native-mesh") && !renderMesh(xyz, "native-points"));
+
+    // Equivalent canonical millimeter values render identically. Changing
+    // triangle connectivity with the same vertices changes the edge pixels.
+    GraphicsFrameBuilder mmBuilder;
+    PointCloudData mm = cloud;
+    mm.coordinateUnit = GraphicsLengthUnit::Millimeter;
+    mm.xyz = mmBuilder.adopt(std::vector<float>{0, 0, 0, 2, 0, 0, 0, 3, 1, 0, 2, 3}).value();
+    mesh.triangles = mmBuilder.adopt(std::vector<std::uint32_t>{0, 1, 3}).value();
+    mmBuilder.addPointCloud("native-points", mm).addSurface("native-mesh", mesh);
+    auto changed = GraphicsRenderSource::make("geometry", {2, 10},
+        std::move(mmBuilder).publish().value()).value();
+    assert(renderCloud(changed, "native-points").value().rgb == clouds.rgb);
+    assert(renderMesh(changed, "native-mesh").value().rgb != edges.rgb);
+
+    GraphicsFrameBuilder badBuilder;
+    mesh.triangles = badBuilder.adopt(std::vector<std::uint32_t>{0, 1, 4}).value();
+    badBuilder.addSurface("invalid-index", mesh);
+    assert(!std::move(badBuilder).publish());
 }

@@ -23,6 +23,7 @@ struct Point {
 // These are private implementation details of the PPM consumer. Resource
 // lookup, measurement calibration and revision ownership happen before this.
 [[nodiscard]] GraphicsResult<Raster> imageRaster(const GraphicsImage& image);
-[[nodiscard]] GraphicsResult<Raster> pointRaster(const std::vector<Point>& millimeters);
+[[nodiscard]] GraphicsResult<Raster> pointRaster(
+    const std::vector<Point>& millimeters, GraphicsSpan<std::uint32_t> triangleIndices = {});
 
 } // namespace ge::workbench::portable
