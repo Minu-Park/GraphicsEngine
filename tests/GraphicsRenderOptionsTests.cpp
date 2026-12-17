@@ -2216,6 +2216,97 @@ private slots:
         QCOMPARE(stats.stddev, 3.5);
     }
 
+    void nativeFloatRoiHistogramChoosesDomainFromSelectedFiniteSamples()
+    {
+        const auto nan = std::numeric_limits<float>::quiet_NaN();
+        const auto makeImage = [](const std::array<float, 6>& values)
+        {
+            std::vector<std::uint8_t> bytes;
+            for (std::size_t i = 0; i < values.size(); ++i)
+            {
+                std::uint32_t bits = 0;
+                static_assert(sizeof(bits) == sizeof(float));
+                std::memcpy(&bits, &values[i], sizeof(bits));
+                appendLittleEndian32(bytes, bits);
+                if (i % 3 == 2)
+                    bytes.push_back(0xFEU);
+            }
+            return makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 3, 2, 13, bytes);
+        };
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.histogramBinMode = HistogramBinMode::FixedCount;
+        request.bins = 4;
+        setRectangle(request.region, QRect(0, 0, 2, 2));
+        const auto histogram = [&](const std::array<float, 6>& values)
+        {
+            return AnalysisCalculator::fromGraphicsImage(makeImage(values), request);
+        };
+
+        // Values outside the ROI must not expand the declared float domain.
+        const auto declared = histogram({0.125F, 0.75F, 9.0F, nan, 0.375F, -8.0F});
+        QCOMPARE(declared.series.size(), 1);
+        const auto& fixed = declared.series.front();
+        QVERIFY(!fixed.hasObservedDomain);
+        QCOMPARE(fixed.binEdges, QVector<double>({0.0, 0.25, 0.5, 0.75, 1.0}));
+        QCOMPARE(fixed.binCounts, QVector<std::uint64_t>({1, 1, 0, 1}));
+        QCOMPARE(declared.statistics.size(), 1);
+        QCOMPARE(declared.statistics.front().count, std::uint64_t(3));
+        QCOMPARE(declared.statistics.front().total, std::uint64_t(4));
+
+        // The same outside values now have no influence; a selected value expands it.
+        const auto observed = histogram({-0.5F, 0.75F, 9.0F, nan, 0.375F, -8.0F});
+        QCOMPARE(observed.series.size(), 1);
+        QVERIFY(observed.series.front().hasObservedDomain);
+        QCOMPARE(observed.series.front().binEdges, QVector<double>({-0.5, -0.1875, 0.125, 0.4375, 0.75}));
+        QCOMPARE(observed.series.front().binCounts, QVector<std::uint64_t>({1, 0, 1, 1}));
+
+        const auto empty = histogram({nan, nan, 9.0F, nan, nan, -8.0F});
+        QVERIFY(empty.series.isEmpty());
+        QCOMPARE(empty.statistics.size(), 1);
+        QCOMPARE(empty.statistics.front().count, std::uint64_t(0));
+        QCOMPARE(empty.statistics.front().total, std::uint64_t(4));
+    }
+
+    void nativeRoiHistogramKeepsExactCodesAndIndependentRangeMask()
+    {
+        std::vector<std::uint8_t> bytes;
+        for (const std::uint32_t code : {16777216U, 16777217U, 4000000000U})
+            appendLittleEndian32(bytes, code);
+        const auto image = makeNativeImage(GraphicsImagePixelFormat::Mono32, 3, 1, 12, bytes);
+        QVERIFY(image.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        const auto exact = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(exact.series.size(), 1);
+        QVERIFY(exact.series.front().hasExactBins);
+        QCOMPARE(exact.series.front().binEdges, QVector<double>({16777215.5, 16777216.5, 16777217.5}));
+        QCOMPARE(exact.series.front().binCounts, QVector<std::uint64_t>({1, 1}));
+
+        RangeFrame frame;
+        frame.width = 3;
+        frame.height = 2;
+        frame.zValues = makeSpan<float>({1, 2, 3, 4, 5, 6});
+        frame.validMask = makeSpan<std::uint8_t>({1U, 0U, 1U, 0U, 1U, 1U});
+        frame.intensity = makeSpan<float>({0, 20, 99, 80, 100, 99});
+        frame.intensityValidMask = makeSpan<std::uint8_t>({0U, 1U, 1U, 1U, 0U, 1U});
+        QVERIFY(frame.isValid());
+        request.histogramBinMode = HistogramBinMode::FixedCount;
+        request.bins = 2;
+        setRectangle(request.region, QRect(0, 0, 2, 2));
+        const auto auxiliary = AnalysisCalculator::fromRangeFrame(frame, RangeFrameChannel::Intensity, request);
+        QVERIFY(!auxiliary.xUnit && !auxiliary.statisticsUnit);
+        QCOMPARE(auxiliary.series.size(), 1);
+        QCOMPARE(auxiliary.series.front().field.id, std::string("intensity"));
+        QCOMPARE(auxiliary.series.front().binEdges, QVector<double>({20.0, 50.0, 80.0}));
+        QCOMPARE(auxiliary.series.front().binCounts, QVector<std::uint64_t>({1, 1}));
+        QCOMPARE(auxiliary.statistics.size(), 1);
+        QCOMPARE(auxiliary.statistics.front().total, std::uint64_t(4));
+        QCOMPARE(auxiliary.statistics.front().count, std::uint64_t(2));
+        QCOMPARE(auxiliary.statistics.front().mean, 50.0);
+    }
+
     void lineHistogramAndStatisticsUseSampledLineValues()
     {
         QImage image(QSize(5, 1), QImage::Format_Grayscale8);
