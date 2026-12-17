@@ -1,0 +1,108 @@
+name: GE PR Validation
+run-name: 'GE PR #${{ github.event.pull_request.number }} base ${{ github.event.pull_request.base.sha }}'
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ge-pr-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan GE validation
+    # Match the existing free hosted CI policy; the final gate rejects a skipped plan.
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+      head_sha: ${{ steps.scope.outputs.head_sha }}
+      base_sha: ${{ steps.scope.outputs.base_sha }}
+    steps:
+      # On pull_request the default checkout is a synthetic merge commit.
+      # Validate the source head explicitly; merge tooling verifies current base ancestry.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check planner and verdict contracts
+        run: python3 -B -m unittest discover -s .github/scripts -p test_ge_validation_plan.py
+
+      - name: Check Python PR tooling
+        run: |
+          test -f tools/git/test_workflow.py
+          python3 -B -m unittest discover -s tools/git -p 'test_*.py'
+
+      - name: Check changed Markdown and select validation lanes
+        id: scope
+        env:
+          GE_VALIDATION_HEAD: ${{ github.event.pull_request.head.sha }}
+          GE_VALIDATION_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -B .github/scripts/ge_validation_plan.py
+
+  headless:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
+    uses: ./.github/workflows/ge-v2-headless.yml
+    with:
+      revision: ${{ needs.plan.outputs.head_sha }}
+
+  linux-qt-vtk:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
+    uses: ./.github/workflows/ge-v2-qt-vtk.yml
+    with:
+      revision: ${{ needs.plan.outputs.head_sha }}
+
+  windows-qt-vtk:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
+    uses: ./.github/workflows/ge-v2-qt-vtk-windows.yml
+    with:
+      revision: ${{ needs.plan.outputs.head_sha }}
+
+  validation:
+    name: GE Validation
+    needs: [plan, headless, linux-qt-vtk, windows-qt-vtk]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all planned validation lanes
+        shell: bash
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_SCOPE: ${{ needs.plan.outputs.scope }}
+          TESTED_HEAD: ${{ needs.plan.outputs.head_sha }}
+          TESTED_BASE: ${{ needs.plan.outputs.base_sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          HEADLESS: ${{ needs.headless.result }}
+          LINUX_QT_VTK: ${{ needs.linux-qt-vtk.result }}
+          WINDOWS_QT_VTK: ${{ needs.windows-qt-vtk.result }}
+        run: |
+          if [[ "$PLAN_RESULT" != success || -z "$TESTED_HEAD" || -z "$TESTED_BASE" ||
+                "$TESTED_HEAD" != "$EXPECTED_HEAD" || "$TESTED_BASE" != "$EXPECTED_BASE" ]]; then
+            echo "::error::GE validation plan failed, is missing, or has the wrong revision"
+            exit 1
+          fi
+          case "$PLAN_SCOPE" in
+            full) expected=success ;;
+            docs) expected=skipped ;;
+            *) echo "::error::Unknown GE validation plan"; exit 1 ;;
+          esac
+          for lane in HEADLESS LINUX_QT_VTK WINDOWS_QT_VTK; do
+            if [[ "${!lane}" != "$expected" ]]; then
+              echo "::error::$lane result was '${!lane}', expected '$expected' for scope '$PLAN_SCOPE'"
+              exit 1
+            fi
+          done
+          printf 'GE validation: %s (%s -> %s)\n' "$PLAN_SCOPE" "$TESTED_BASE" "$TESTED_HEAD"
