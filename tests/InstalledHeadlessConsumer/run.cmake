@@ -46,21 +46,40 @@ if(headless)
         endif()
     endforeach()
     execute_process(COMMAND "${processing_program}" COMMAND_ERROR_IS_FATAL ANY)
-    message(STATUS "Engine-only: installed CPU analysis and composition, retained RenderInput passed")
+    message(STATUS "Managed Engine with installed CPU and retained RenderInput passed")
     list(APPEND programs "${processing_program}")
 endif()
-file(GET_RUNTIME_DEPENDENCIES EXECUTABLES ${programs} RESOLVED_DEPENDENCIES_VAR dependencies
-     DIRECTORIES "${prefix}/bin"
-     PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
-     POST_INCLUDE_REGEXES "/[Qq][Tt]" "/[Vv][Tt][Kk]"
-     POST_EXCLUDE_REGEXES "/[Ss][Yy][Ss][Tt][Ee][Mm]32/")
-foreach(dep IN LISTS dependencies)
-    get_filename_component(name "${dep}" NAME)
-    string(TOLOWER "${name}" name)
-    if(name MATCHES "^(lib)?(qt[56]?|vtk)")
-        message(FATAL_ERROR "Unexpected runtime dependency: ${dep}")
-    endif()
-endforeach()
+function(check_runtime consumer_programs cpu_only)
+    file(GET_RUNTIME_DEPENDENCIES EXECUTABLES ${consumer_programs} RESOLVED_DEPENDENCIES_VAR dependencies
+         DIRECTORIES "${prefix}/bin"
+         PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
+         POST_INCLUDE_REGEXES "/[Qq][Tt]" "/[Vv][Tt][Kk]"
+         POST_EXCLUDE_REGEXES "/[Ss][Yy][Ss][Tt][Ee][Mm]32/")
+    foreach(dep IN LISTS dependencies)
+        get_filename_component(name "${dep}" NAME)
+        string(TOLOWER "${name}" name)
+        if(name MATCHES "^(lib)?(qt[56]?|vtk)" OR (cpu_only AND name MATCHES "^(lib)?graphicsengine(backend|engine)"))
+            message(FATAL_ERROR "Unexpected runtime dependency: ${dep}")
+        endif()
+    endforeach()
+endfunction()
+check_runtime("${programs}" FALSE)
+
+if(headless)
+    execute_process(COMMAND ${configure} -Dcpu_only=ON -B "${work}/cpu-only" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/cpu-only" --parallel 1 --verbose
+                    COMMAND_ERROR_IS_FATAL ANY)
+    include("${work}/cpu-only/paths-${config}.cmake")
+    foreach(cpu_path IN ITEMS "${cpu_file}" "${cpu_link_file}")
+        cmake_path(IS_PREFIX prefix "${cpu_path}" NORMALIZE staged_cpu)
+        if(NOT staged_cpu)
+            message(FATAL_ERROR "CPU artifact is outside the relocated prefix: ${cpu_path}")
+        endif()
+    endforeach()
+    execute_process(COMMAND "${cpu_program}" COMMAND_ERROR_IS_FATAL ANY)
+    check_runtime("${cpu_program}" TRUE)
+    message(STATUS "CPU-only: standalone installed analysis and composition passed without Engine")
+endif()
 
 # Each broken package must fail for the expected reason in a fresh CMake cache.
 function(reject name pattern)
