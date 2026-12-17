@@ -19,7 +19,14 @@ file(RENAME "${work}/stage" "${prefix}")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt" "${CMAKE_CURRENT_LIST_DIR}/wire.cpp"
      DESTINATION "${work}/client")
 if(headless)
+    set(workbench "${CMAKE_CURRENT_LIST_DIR}/../../workbench")
+    file(COPY "${workbench}/tests/WorkbenchFixtureContract.h"
+         DESTINATION "${work}/client/tests")
     file(COPY "${CMAKE_CURRENT_LIST_DIR}/engine.cpp" "${CMAKE_CURRENT_LIST_DIR}/processing.cpp"
+         "${CMAKE_CURRENT_LIST_DIR}/render_contract.cpp"
+         "${workbench}/WorkbenchFixtures.cpp" "${workbench}/WorkbenchFixtures.h"
+         "${workbench}/portable/PortableRender.cpp" "${workbench}/portable/PortableRender.h"
+         "${workbench}/portable/Raster.cpp" "${workbench}/portable/Raster.h"
          DESTINATION "${work}/client")
     if(WIN32)
         set(ENV{PATH} "${prefix}/bin;$ENV{PATH}")
@@ -48,6 +55,14 @@ if(headless)
     execute_process(COMMAND "${processing_program}" COMMAND_ERROR_IS_FATAL ANY)
     message(STATUS "Managed Engine with installed CPU and retained RenderInput passed")
     list(APPEND programs "${processing_program}")
+    execute_process(COMMAND ${configure} -Drenderer_boundary=ON -B "${work}/renderer"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/renderer" --parallel 1 --verbose
+                    COMMAND_ERROR_IS_FATAL ANY)
+    include("${work}/renderer/paths-${config}.cmake")
+    execute_process(COMMAND "${renderer_program}" COMMAND_ERROR_IS_FATAL ANY)
+    message(STATUS "Public RenderInput: external portable renderer and retained managed fixture passed")
+    list(APPEND programs "${renderer_program}")
 endif()
 function(check_runtime consumer_programs cpu_only)
     file(GET_RUNTIME_DEPENDENCIES EXECUTABLES ${consumer_programs} RESOLVED_DEPENDENCIES_VAR dependencies
@@ -106,3 +121,20 @@ file(RENAME "${version}" "${work}/held")
 file(WRITE "${version}" "set(PACKAGE_VERSION 999.0.0)\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\nset(PACKAGE_VERSION_EXACT FALSE)\n")
 reject(wrong-version "999.0.0")
 file(RENAME "${work}/held" "${version}")
+
+
+if(headless)
+    # The independent renderer cannot silently obtain a mismatched Cpu package
+    # from the build tree or host package registry.
+    set(cpu_version "${prefix}/lib/cmake/GraphicsEngineCpu/GraphicsEngineCpuConfigVersion.cmake")
+    file(RENAME "${cpu_version}" "${work}/held")
+    file(WRITE "${cpu_version}" "set(PACKAGE_VERSION 999.0.0)\nset(PACKAGE_VERSION_EXACT FALSE)\n")
+    execute_process(COMMAND ${configure} -Drenderer_boundary=ON -B "${work}/wrong-renderer-cpu"
+                    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    file(REMOVE "${cpu_version}")
+    file(RENAME "${work}/held" "${cpu_version}")
+    if(status EQUAL 0 OR NOT error MATCHES "GraphicsEngineCpu" OR NOT error MATCHES "999.0.0")
+        message(FATAL_ERROR "Unexpected wrong-renderer-cpu result ${status}: ${output}\n${error}")
+    endif()
+    message(STATUS "Rejected wrong-renderer-cpu")
+endif()

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../WorkbenchAdapter.h"
+#include "WorkbenchFixtureContract.h"
 #include "engine/GraphicsViewer.h"
 
 #include <QDebug>
@@ -15,37 +16,9 @@
 
 namespace ge::workbench::tests {
 
-// The reference sums cover logical pixels only; the fixture's row padding
-// must not contribute to the histogram or the composite mean.
-struct ExpectedImage
-{
-    int width;
-    std::uint64_t sequence;
-    std::uint64_t sum;
-    int minimum;
-};
-constexpr ExpectedImage initial{161, 0, 1400292, 24};
-constexpr ExpectedImage composite{322, 1, 1400292 + 1458140, 24};
-constexpr ExpectedImage nextFrame{161, 2, 1515988, 32};
-
 inline const GraphicsImage* checkedImage(const GraphicsSourceSnapshot& snapshot, ExpectedImage expected)
 {
-    if (!snapshot.root || snapshot.root->images().size() != 1
-        || snapshot.root->metadata().frameIndex != expected.sequence)
-        return nullptr;
-    const auto& image = snapshot.root->images().front().payload;
-    if (!image.isValid() || image.pixelFormat != GraphicsImagePixelFormat::Mono8
-        || image.width != expected.width || image.height != 97 || image.data()[0] != expected.minimum)
-        return nullptr;
-    if (image.width == 322 && (image.data()[160] != 104 || image.data()[161] != 28))
-        return nullptr;
-    std::uint64_t sum = 0;
-    for (int y = 0; y < image.height; ++y) {
-        const auto* row = image.data() + static_cast<std::size_t>(y) * image.stride;
-        for (int x = 0; x < image.width; ++x)
-            sum += row[x];
-    }
-    return sum == expected.sum ? &image : nullptr;
+    return snapshot.root ? checkedFixtureImage(*snapshot.root, expected) : nullptr;
 }
 
 // Progress follows actual submission outcomes, never a fixed rendering delay.
