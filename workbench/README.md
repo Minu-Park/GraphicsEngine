@@ -54,6 +54,9 @@ intended to reproduce VTK's camera, coloring or antialiasing.
 
 ## Boundary
 
+See [architecture and validation boundaries](ARCHITECTURE.md) for the retained
+frame lifecycle, installed targets, and evidence by revision.
+
 - `GraphicsEngine::Contracts` supplies immutable frame layouts/resources and
   safe frame writers. `GraphicsEngine::Engine` owns producer admission,
   budgeting, and native backing lifetime.
