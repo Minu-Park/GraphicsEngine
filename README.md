@@ -60,6 +60,12 @@ Use `find_package(GraphicsEngineEngine CONFIG REQUIRED)` and link
 `WIRE` is the smaller standalone profile if only the frame wire codec and
 contracts are needed; use `find_package(GraphicsEngineFrameWire CONFIG REQUIRED)`
 and link `GraphicsEngine::FrameWire`. `HEADLESS` includes these packages as well.
+For native range-to-point-cloud and range-to-surface conversion, use
+`find_package(GraphicsEngineRangeGeometry CONFIG REQUIRED)` and link
+`GraphicsEngine::RangeGeometry`. This static HEADLESS package depends only on
+Contracts, not Engine, Qt, VTK, or OpenMP. A component-only installation needs
+both `WireSDK` (which contains the matching Contracts) and `RangeGeometrySDK`
+in the same prefix.
 Neither standalone profile provides the Qt process/session adapter or the Viewer.
 Use different build directories and install prefixes for each composition.
 

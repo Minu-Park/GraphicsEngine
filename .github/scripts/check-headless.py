@@ -22,6 +22,7 @@ EXPECTED_TESTS = {
         "NativeHistogram",
         "NativeSharedRegion",
         "Backend",
+        "RangeGeometry",
     )
 }
 
@@ -79,6 +80,13 @@ def main():
             "-Dheadless=ON",
             "-P",
             "tests/InstalledHeadlessConsumer/run.cmake",
+        )
+        run(
+            "cmake",
+            f"-Dproducer={BUILD.as_posix()}",
+            f"-Dwork={(proof / 'range-geometry').as_posix()}",
+            "-P",
+            "tests/InstalledRangeGeometryConsumer/run.cmake",
         )
 
 
