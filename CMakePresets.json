@@ -1,0 +1,33 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "ge-workbench",
+      "displayName": "Standalone GE Workbench (offline dependencies)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/workbench",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "GRAPHICSENGINE_PROFILE": "DEFAULT",
+        "GRAPHICSENGINE_BUILD_RENDERER": "ON",
+        "GRAPHICSENGINE_BUILD_WORKBENCH": "ON",
+        "GRAPHICSENGINE_BUILD_SHARED": "OFF",
+        "GRAPHICSENGINE_BUILD_TESTS": "OFF",
+        "GRAPHICSENGINE_BUILD_PERF_TESTS": "OFF",
+        "FETCHCONTENT_FULLY_DISCONNECTED": "ON",
+        "FETCHCONTENT_UPDATES_DISCONNECTED": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "ge-workbench", "configurePreset": "ge-workbench", "targets": ["GeWorkbench", "GeWorkbenchFixtureTests"] }
+  ],
+  "testPresets": [
+    {
+      "name": "ge-workbench",
+      "configurePreset": "ge-workbench",
+      "output": { "outputOnFailure": true },
+      "filter": { "include": { "name": "^GeWorkbenchFixtureTests$" } }
+    }
+  ]
+}

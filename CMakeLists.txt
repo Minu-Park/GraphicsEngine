@@ -12,6 +12,7 @@ option(GRAPHICSENGINE_BUILD_SHARED "Build GraphicsEngine as a shared runtime lib
 option(GRAPHICSENGINE_BUILD_TESTS "Build GraphicsEngine contract tests." OFF)
 option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Release recommended; includes a CTest smoke when tests are enabled)." OFF)
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
+option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +27,10 @@ endif()
 
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
 set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
+if(GRAPHICSENGINE_BUILD_WORKBENCH AND
+   (NOT PROJECT_IS_TOP_LEVEL OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" OR NOT GRAPHICSENGINE_BUILD_RENDERER))
+    message(FATAL_ERROR "GeWorkbench requires a standalone DEFAULT build with the Qt/VTK renderer enabled")
+endif()
 if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" OR GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     if(NOT PROJECT_IS_TOP_LEVEL OR GRAPHICSENGINE_BUILD_RENDERER OR GRAPHICSENGINE_BUILD_PERF_TESTS)
         message(FATAL_ERROR "${GRAPHICSENGINE_PROFILE} requires a standalone build with renderer and performance tests OFF")
@@ -1393,4 +1398,10 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
         # dladdr() locates the loaded OpenMP runtime for the report metadata.
         target_link_libraries(GraphicsEnginePerfTests PRIVATE ${CMAKE_DL_LIBS})
     endif()
+endif()
+
+if(GRAPHICSENGINE_BUILD_WORKBENCH)
+    # The app is a consumer of GE and never a dependency of any GE target.
+    enable_testing()
+    add_subdirectory(apps/GeWorkbench)
 endif()
