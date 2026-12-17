@@ -36,9 +36,9 @@ namespace GraphicsCpu::detail {
     return static_cast<int>(std::clamp(std::ceil(extent), 1.0, static_cast<double>(maxSlots)));
 }
 
-[[nodiscard]] inline int rectangleSlot(double local, double halfExtent, int slots) noexcept
+[[nodiscard]] inline int rectangleSlot(double local, double halfExtent, int slotCount) noexcept
 {
-    return static_cast<int>(std::clamp(std::floor(local + halfExtent), 0.0, static_cast<double>(slots - 1)));
+    return static_cast<int>(std::clamp(std::floor(local + halfExtent), 0.0, static_cast<double>(slotCount - 1)));
 }
 
 // No intermediate index list or sample buffer. Keep the existing row-major
