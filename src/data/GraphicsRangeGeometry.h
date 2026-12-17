@@ -37,4 +37,15 @@ namespace GraphicsRangeGeometry
  */
 [[nodiscard]] GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
     GraphicsFrameBuilder& builder, const RangeFrame& frame);
+
+/** Restores a complete uniform XY grid with one finite height per location.
+ *  Exact duplicate positions with the same height are accepted. Writes rows in
+ *  ascending Y, then X, into the caller's builder and preserves coordinate units.
+ */
+[[nodiscard]] GraphicsResult<RangeFrame> restoreGrid(
+    GraphicsFrameBuilder& builder, const PointCloudData& cloud);
+
+/** Also requires two triangles meeting on a diagonal in every grid cell. */
+[[nodiscard]] GraphicsResult<RangeFrame> restoreGrid(
+    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh);
 }

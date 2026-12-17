@@ -144,10 +144,101 @@ void rejectsAndReleasesUnpublishedStorage()
     GraphicsFrameBuilder output(disconnected);
     assert(GraphicsRangeGeometry::buildSurfaceMesh(output, grid).error() == GraphicsFrameError::Disconnected);
 }
+
+PointCloudData shuffledGridCloud(GraphicsFrameBuilder& source)
+{
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Nanometer;
+    // Input order is unrelated to grid order. Float32 0.2 is not the exact
+    // midpoint of stored 0.1 and 0.3, and the final sample is a duplicate.
+    cloud.xyz = samples<float>(source, {0.3F, 14, 60, 0.1F, 10, 10, 0.2F, 14, 50, 0.3F, 10, 30,
+                                       0.1F, 14, 40, 0.2F, 10, 20, 0.1F, 10, 10});
+    return cloud;
+}
+
+void restoresShuffledUniformGridAndMesh()
+{
+    GraphicsAllocationLifeRef sourceLife;
+    RangeFrame cloudRange, meshRange;
+    const auto allocator = std::make_shared<TrackingAllocator>();
+    {
+        GraphicsFrameBuilder source;
+        const auto cloud = shuffledGridCloud(source);
+        sourceLife = cloud.xyz.allocation()->life();
+        assert(sourceLife && sourceLife.alive());
+
+        SurfaceMeshData mesh;
+        mesh.xyz = cloud.xyz;
+        mesh.coordinateUnit = GraphicsLengthUnit::Unspecified;
+        // The two adjacent quads use opposite diagonals.
+        mesh.triangles = samples<std::uint32_t>(source, {1, 5, 2, 1, 2, 4, 5, 3, 2, 3, 0, 2});
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        auto restoredCloud = GraphicsRangeGeometry::restoreGrid(output, cloud);
+        auto restoredMesh = GraphicsRangeGeometry::restoreGrid(output, mesh);
+        assert(restoredCloud && restoredMesh && allocator->calls == 2 && output.openWriteRegions() == 0);
+        output.addRange("cloud", std::move(restoredCloud).value());
+        output.addRange("mesh", std::move(restoredMesh).value());
+        auto published = std::move(output).publish();
+        assert(published);
+        cloudRange = published.value().ranges()[0].payload;
+        meshRange = published.value().ranges()[1].payload;
+    }
+    assert(!sourceLife.alive());
+    assert(cloudRange.lengthUnit == GraphicsLengthUnit::Nanometer);
+    assert(meshRange.lengthUnit == GraphicsLengthUnit::Unspecified);
+    for (const auto* grid : {&cloudRange, &meshRange}) {
+        assert(grid->isValid() && grid->xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
+        assert(grid->width == 3 && grid->height == 2 && grid->validMask.empty());
+        assert(grid->xOffset == static_cast<double>(0.1F) && grid->yOffset == 10);
+        assert(grid->xScale == (static_cast<double>(0.3F) - static_cast<double>(0.1F)) / 2 && grid->yScale == 4);
+        assert(grid->zScale == 1 && grid->zOffset == 0);
+        assert((values(grid->zValues) == std::vector<float>{10, 20, 30, 40, 50, 60}));
+    }
+}
+
+void gridRestoreRejectsWithoutRetainingABacking()
+{
+    GraphicsFrameBuilder source;
+    const auto cloud = shuffledGridCloud(source);
+    const auto refuse = [](const auto& geometry, GraphicsFrameError error, unsigned reservations,
+                          bool denyCapacity = false) {
+        auto allocator = std::make_shared<TrackingAllocator>();
+        if (denyCapacity) allocator->failOnCall = 1;
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder output(context);
+        const auto restored = GraphicsRangeGeometry::restoreGrid(output, geometry);
+        assert(!restored && restored.error() == error);
+        assert(allocator->calls == reservations && !allocator->first.alive() && output.openWriteRegions() == 0);
+        assert(static_cast<bool>(allocator->first) == (reservations != 0 && !denyCapacity));
+    };
+    const auto invalid = [&](std::vector<float> xyz, unsigned reservations) {
+        PointCloudData invalidCloud = cloud;
+        invalidCloud.xyz = samples(source, std::move(xyz));
+        refuse(invalidCloud, GraphicsFrameError::InvalidInput, reservations);
+    };
+    auto conflict = values(cloud.xyz);
+    conflict.back() = 11;
+    invalid(std::move(conflict), 1); // Reject a second height for one location after reserving Z.
+    auto hole = values(cloud.xyz);
+    hole.erase(hole.begin() + 15, hole.begin() + 18); // Remove a unique point while the duplicate remains.
+    invalid(std::move(hole), 1);
+    auto irregular = values(cloud.xyz);
+    irregular[6] = irregular[15] = 0.21F;
+    invalid(std::move(irregular), 0);
+
+    SurfaceMeshData mesh;
+    mesh.xyz = cloud.xyz;
+    mesh.triangles = samples<std::uint32_t>(source, {1, 5, 2, 1, 2, 4, 5, 3, 2, 5, 3, 2});
+    refuse(mesh, GraphicsFrameError::InvalidInput, 0); // Duplicate triangle does not tile its cell.
+    refuse(cloud, GraphicsFrameError::Capacity, 1, true);
+}
 }
 
 int main()
 {
     calibratedGeometryAndLifetime();
     rejectsAndReleasesUnpublishedStorage();
+    restoresShuffledUniformGridAndMesh();
+    gridRestoreRejectsWithoutRetainingABacking();
 }

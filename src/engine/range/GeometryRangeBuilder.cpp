@@ -1,5 +1,6 @@
 #include "GeometryRangeBuilder.h"
 
+#include "data/GraphicsRangeGeometry.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <vtkCellArray.h>
@@ -14,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <iterator>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -93,163 +93,18 @@ GraphicsResult<ProjectionRasterRegions> projectionRaster(
     std::fill_n(regions.validMask.data(), count, std::uint8_t{0});
     return regions;
 }
-
-struct GridAxis
-{
-    std::vector<float> coordinates;
-    double origin = 0.0;
-    double pitch = 0.0;
-
-    bool describe()
-    {
-        std::sort(coordinates.begin(), coordinates.end());
-        coordinates.erase(std::unique(coordinates.begin(), coordinates.end()), coordinates.end());
-        if (coordinates.size() < 2 || coordinates.size() > std::numeric_limits<int>::max())
-            return false;
-
-        origin = coordinates.front();
-        const double end = coordinates.back();
-        pitch = (end - origin) / (coordinates.size() - 1);
-        // Allow Float32 storage rounding while excluding deviations that approach a grid cell.
-        const double tolerance = std::min(pitch / 1000.0, std::numeric_limits<float>::epsilon()
-            * std::max({std::abs(origin), std::abs(end), pitch}));
-        for (std::size_t index = 1; index + 1 < coordinates.size(); ++index)
-        {
-            if (std::abs(coordinates[index] - (origin + index * pitch)) > tolerance)
-                return false;
-        }
-        return true;
-    }
-
-    [[nodiscard]] std::size_t indexOf(const float coordinate) const
-    {
-        return std::distance(coordinates.begin(),
-                             std::lower_bound(coordinates.begin(), coordinates.end(), coordinate));
-    }
-};
-
-bool coversGrid(const SurfaceMeshData& mesh,
-                const std::size_t width,
-                const std::size_t height,
-                const GridAxis& x,
-                const GridAxis& y)
-{
-    const auto cells = (width - 1U) * (height - 1U);
-    if (mesh.triangles.size() % 6U != 0U || mesh.triangles.size() / 6U != cells)
-        return false;
-
-    const auto pointCount = mesh.xyz.size() / 3U;
-    std::vector<std::size_t> vertexIndices;
-    vertexIndices.reserve(pointCount);
-    for (std::size_t base = 0; base < mesh.xyz.size(); base += 3U)
-    {
-        vertexIndices.push_back(y.indexOf(mesh.xyz[base + 1U]) * width + x.indexOf(mesh.xyz[base]));
-    }
-
-    std::vector<unsigned char> covered(cells, 0U);
-    for (std::size_t base = 0; base < mesh.triangles.size(); base += 3U)
-    {
-        std::array<std::size_t, 3> columns{}, rows{};
-        for (std::size_t corner = 0; corner < 3U; ++corner)
-        {
-            const auto vertex = mesh.triangles[base + corner];
-            if (vertex >= vertexIndices.size()) return false;
-            const auto index = vertexIndices[vertex];
-            columns[corner] = index % width;
-            rows[corner] = index / width;
-        }
-        const auto [left, right] = std::minmax_element(columns.begin(), columns.end());
-        const auto [bottom, top] = std::minmax_element(rows.begin(), rows.end());
-        if (*right - *left != 1U || *top - *bottom != 1U) return false;
-
-        unsigned int corners = 0;
-        for (std::size_t i = 0; i < 3U; ++i)
-            corners |= 1U << ((rows[i] - *bottom) * 2U + columns[i] - *left);
-        const auto missing = corners ^ 0x0fU;
-        if (missing != 1 && missing != 2 && missing != 4 && missing != 8) return false;
-        auto& cell = covered[*bottom * (width - 1U) + *left];
-        if ((cell & missing) != 0) return false;
-        cell |= missing;
-    }
-    // Opposite omitted corners mean the two triangles meet along a diagonal.
-    return std::all_of(covered.begin(), covered.end(), [](const auto cell) { return cell == 6 || cell == 9; });
-}
-
-GraphicsResult<RangeFrame> restore(GraphicsFrameBuilder& builder,
-                                   const GraphicsSpan<float>& xyz,
-                                   const GraphicsLengthUnit unit,
-                                   const SurfaceMeshData* const mesh)
-{
-    const auto pointCount = xyz.size() / 3U;
-    if (pointCount < 4U || xyz.size() % 3U != 0U)
-        return GraphicsFrameError::InvalidInput;
-
-    GridAxis x, y;
-    x.coordinates.reserve(pointCount);
-    y.coordinates.reserve(pointCount);
-    for (std::size_t base = 0; base < xyz.size(); base += 3U)
-    {
-        if (!std::isfinite(xyz[base]) || !std::isfinite(xyz[base + 1U]) || !std::isfinite(xyz[base + 2U]))
-            return GraphicsFrameError::InvalidInput;
-        x.coordinates.push_back(xyz[base]);
-        y.coordinates.push_back(xyz[base + 1U]);
-    }
-    if (!x.describe() || !y.describe() || x.coordinates.size() > pointCount / y.coordinates.size())
-        return GraphicsFrameError::InvalidInput;
-
-    const auto width = x.coordinates.size();
-    const auto height = y.coordinates.size();
-    const auto count = width * height;
-    if (mesh != nullptr && !coversGrid(*mesh, width, height, x, y))
-        return GraphicsFrameError::InvalidInput;
-
-    auto zRegionRes = builder.reserve<float>(count);
-    if (!zRegionRes)
-        return zRegionRes.error();
-    GraphicsWriteRegion<float> zRegion = std::move(zRegionRes).value();
-    std::fill_n(zRegion.data(), count, std::numeric_limits<float>::quiet_NaN());
-
-    std::size_t filled = 0U;
-    for (std::size_t base = 0; base < xyz.size(); base += 3U)
-    {
-        const auto index = y.indexOf(xyz[base + 1U]) * width + x.indexOf(xyz[base]);
-        float& z = zRegion[index];
-        if (std::isnan(z))
-        {
-            z = xyz[base + 2U];
-            ++filled;
-        }
-        else if (z != xyz[base + 2U])
-        {
-            return GraphicsFrameError::InvalidInput;
-        }
-    }
-    if (filled != count)
-        return GraphicsFrameError::InvalidInput;
-
-    RangeFrame range;
-    range.width = static_cast<int>(width);
-    range.height = static_cast<int>(height);
-    range.lengthUnit = unit;
-    range.xScale = x.pitch;
-    range.yScale = y.pitch;
-    range.xOffset = x.origin;
-    range.yOffset = y.origin;
-    range.zValues = builder.seal(std::move(zRegion));
-    return range;
-}
 }
 
 GraphicsResult<RangeFrame> GeometryRangeBuilder::restoreGrid(
     GraphicsFrameBuilder& builder, const PointCloudData& cloud)
 {
-    return restore(builder, cloud.xyz, cloud.coordinateUnit, nullptr);
+    return GraphicsRangeGeometry::restoreGrid(builder, cloud);
 }
 
 GraphicsResult<RangeFrame> GeometryRangeBuilder::restoreGrid(
     GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh)
 {
-    return restore(builder, mesh.xyz, mesh.coordinateUnit, &mesh);
+    return GraphicsRangeGeometry::restoreGrid(builder, mesh);
 }
 
 std::optional<GeometryRangeBuilder::ProjectionGrid> GeometryRangeBuilder::projectionGrid(
