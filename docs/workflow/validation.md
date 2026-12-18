@@ -32,14 +32,14 @@ authorization to dispatch. This order applies to both review modes.
   GitHub `APPROVED` on the exact head with all blocking findings resolved.
   The existing pre-dispatch and current-review checks still apply.
 
-An explicitly empty Findings section may be followed by a standalone
-`Ref` heading and optional prose. Ref labels and wording are not approval
-conditions. Describe resolved history in plain text without repeating
-severity or suggestion markers: explicit findings, suggestions or another
-verdict anywhere in the review make the owner approval ineligible, even if
-quoted in Ref. Hidden or malformed structure is rejected. The parser checks
-structure and explicit markers; it does not infer findings from unlabelled
-prose. Put current findings in Findings, not Ref.
+An owner approval body must begin with the standalone `판정: 승인` and
+include a visible `지적 사항: 없음` (or a Findings heading immediately
+followed by `- 없음`). Keep other text out of the Findings block, for example
+by separating it with a blank line. Audit prose is optional; no heading or
+wording is required for it. Explicit findings, suggestions or another verdict
+anywhere in the review make owner approval ineligible, even if quoted as
+resolved history. The parser does not infer findings from unlabelled prose.
+Explain prior resolutions in ordinary words without repeating finding markers.
 
 Only the official successful first-attempt run from the current trusted
 `main` counts. For owner approval the successful `GE Owner Validation` job

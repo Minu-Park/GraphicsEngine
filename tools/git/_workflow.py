@@ -44,7 +44,7 @@ TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITE_ACCESS = {"admin", "maintain", "write"}
 REVIEW_FINDING = re.compile(
     r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?"
-    r"(?:\[P[0-3]\]|P[0-3])(?=\s|[:|]|$)", re.I,
+    r"(?:\[P[0-3]\]|P[0-3])(?=\s|[:：](?![:：])|\||$)", re.I,
 )
 REVIEW_VERDICT = re.compile(
     r"^(?:(?:#{1,6}|[-+]|\d+[.)])\s+)?판정\s*:\s*(승인|변경 요청|수정 필요)\s*$"
@@ -442,8 +442,6 @@ def review_body_decision(body: str) -> str | None:
     verdict_seen = False
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
-        if verdict_seen and re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
-            break
         verdict = REVIEW_VERDICT.fullmatch(line)
         if REVIEW_FINDING.match(line) or (verdict and verdict.group(1) != "승인"):
             return "CHANGES_REQUESTED"
@@ -552,34 +550,33 @@ def authenticated_actor() -> dict:
 
 
 def clean_owner_comment(body: str) -> bool:
-    # Only an explicit empty Findings section can open a terminal Ref. Ref is
-    # optional prose, not another authority or an exception for marked findings.
+    # Audit prose has no special field. Only the visible verdict and explicit
+    # empty Findings block can grant approval; explicit veto markers are
+    # scanned everywhere, including code excerpts and historical quotations.
     if not isinstance(body, str):
         return False
     lines = body.splitlines()
     first = next((line.strip() for line in lines if line.strip()), "")
     if first != "판정: 승인":
         return False
-    approved = in_findings = in_reference = empty = False
+    approved = saw_findings = in_findings = empty = False
+    fence: str | None = None
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
-    reference = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*[:：]?", re.I)
-    finding_section = re.compile(r"(?:#+\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", re.I)
-    reopened_findings = re.compile(
+    finding_section = re.compile(r"(?:#{1,6}[ \t]+)?(?:findings|지적[ \t]*사항)(?:[ \t]*[:：][ \t]*(.*))?", re.I)
+    other_findings = re.compile(
         r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*"
         r"(?:(?:current\s+)?findings|(?:현재\s*)?지적\s*사항)\s*(?:[:：]|$)", re.I,
     )
+    heading = re.compile(r"#{1,6}[ \t]+\S.*|[^\s#>*+`~\-:：][^:：]*[:：]")
+    code_fence = re.compile(r"^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})(.*)$")
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     for raw in lines:
         visible = raw.rstrip()
         if not visible.strip():
+            if in_findings and empty:
+                in_findings = False
             continue
         line = visible.replace("*", "").replace("_", "").strip()
-        # Opening a fence cannot disguise the verdict/Findings/Ref boundary.
-        # Code in an already delimited Ref is visible evidence and is scanned
-        # for the same explicit markers as every other line.
-        if hidden_markup.search(raw) or (
-                not in_reference and re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line)):
-            return False
         if OWNER_VERDICT_MARKER.search(line):
             if approved or line != "판정: 승인":
                 return False
@@ -587,28 +584,37 @@ def clean_owner_comment(body: str) -> bool:
             continue
         if OWNER_BARE_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.search(line):
             return False
-        if reference.fullmatch(visible):
-            if in_reference or not (approved and in_findings and empty):
-                return False
-            in_reference = True
+        delimiter = code_fence.match(visible)
+        if fence is not None:
+            if (delimiter and delimiter.group(1).startswith(fence) and not delimiter.group(2).strip()):
+                fence = None
             continue
-        if in_reference:
-            if reopened_findings.match(line):
+        if hidden_markup.search(raw):
+            return False
+        if delimiter:
+            if in_findings and not empty:
                 return False
+            in_findings = False
+            fence = delimiter.group(1)
             continue
         if section := finding_section.fullmatch(line):
-            if in_findings or visible.startswith((" ", "\t")):
+            if saw_findings or visible.startswith((" ", "\t")):
                 return False
-            in_findings = True
+            saw_findings = in_findings = True
             if section.group(1):
                 empty = bool(empty_findings.fullmatch(section.group(1)))
                 if not empty:
                     return False
+        elif other_findings.match(line):
+            return False
         elif in_findings:
-            if not empty_findings.fullmatch(line):
+            if empty and heading.fullmatch(visible):
+                in_findings = False
+            elif visible.startswith(("    ", "\t")) or not empty_findings.fullmatch(line):
                 return False
-            empty = True
-    return approved and in_findings and empty
+            else:
+                empty = True
+    return approved and saw_findings and empty
 
 
 OWNER_REVIEW_QUERY = """query($id: ID!) {
