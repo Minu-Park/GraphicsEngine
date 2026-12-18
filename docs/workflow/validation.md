@@ -86,9 +86,16 @@ The validation workflow calls these platform lanes when required:
 
 | Workflow | Required coverage when affected |
 | --- | --- |
-| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDK |
+| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDK; Windows native FramePlane process test |
 | [GE v2 Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk.yml) | Linux full Qt/VTK and software OpenGL framebuffer |
 | [GE v2 Windows Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows full Qt/VTK, Workbench 2D/3D framebuffer and relocated MeshProjection SDK |
+
+The Windows headless lane also opts into static native FramePlane with Qt/VTK
+discovery disabled. It checks the process test executable's ordinary and
+delay-load imports for Qt/VTK and requires the non-skipped Win32 parent/worker
+test: the real worker publishes shared pixels, exits forcibly, and the host
+retains the frame, recovers credits and releases the backing. The regular
+portable preset and SDK checks remain in place.
 
 Both Qt/VTK lanes build the full DEFAULT renderer composition with tests enabled.
 They require the same [CTest registry](../../.github/scripts/qt-vtk-tests.txt),
