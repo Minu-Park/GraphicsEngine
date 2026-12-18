@@ -388,7 +388,10 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
             graphicsengine_add_frame_plane(GraphicsEngineNativeIpc)
             if(GRAPHICSENGINE_BUILD_TESTS)
                 add_executable(GraphicsEngineNativeFramePlaneProcessTests
-                    tests/GraphicsNativeFramePlaneProcessTests.cpp)
+                    tests/GraphicsNativeFramePlaneProcessTests.cpp
+                    src/framebridge/FrameBridge.cpp
+                    src/framebridge/FrameBridge_p.h
+                    src/framebridge/FrameBridgeComposition_p.h)
                 target_link_libraries(GraphicsEngineNativeFramePlaneProcessTests
                     PRIVATE GraphicsEngine::FramePlane)
                 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeFramePlaneProcessTests)
