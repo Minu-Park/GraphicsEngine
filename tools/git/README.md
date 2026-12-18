@@ -18,18 +18,16 @@ refs explicitly and retry. Open/push do not force-update branches or push
 directly to `main`. Opening or updating a PR does not start GE validation;
 these commands do not dispatch CI or switch a draft to ready.
 
-From the trusted, current `main` checkout, first obtain qualifying
-[exact-head approval](../../docs/workflow/validation.md#ci-and-merge-evidence).
-The authenticated GE owner may approve in a clean native GitHub review,
-including on their own PR, and then dispatch for the owner-approved route.
-Independent native approval remains a separate route. Fetch that commit so
-preflight can verify it includes current main, then preview validation:
+From the trusted, current `main` checkout, fetch the candidate commit so
+preflight can verify that the ready PR's current head includes current main.
+Preview or explicitly dispatch as an authenticated repository writer.
+The local and Actions dispatch checks do not read review records.
 
 ```sh
 git fetch origin refs/pull/42/head
-python3 tools/git/validate_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dry-run
+python3 tools/git/validate_pr.py 42 --expect-head FULL_PR_HEAD_SHA --dry-run
 # Only after explicit CI authorization:
-python3 tools/git/validate_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dispatch
+python3 tools/git/validate_pr.py 42 --expect-head FULL_PR_HEAD_SHA --dispatch
 ```
 
 Review or merge from that trusted checkout after fetching the PR head:
@@ -43,18 +41,17 @@ python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dry-run
 python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA
 ```
 
-The merge policy requires qualifying current exact-head approval, current
-base in the candidate, and the latest successful applicable proof from the
-[official manual workflow](../../.github/workflows/validation.yml).
-`GE Owner Validation` binds the exact current owner review record as well
-as the PR, head and base. The same verified record must strictly predate
-the first dispatch and remain current. `GE Validation` supplies independent
-proof. Legacy `GE Owner Check (not merge evidence)` and display-only commit
-statuses never satisfy the merge gate. A new head/base needs fresh evidence.
-Use a fresh authorized dispatch to retry; GitHub reruns cannot reuse prior
-admission evidence. The dispatch-time check reconstructs review decisions from
-the current GitHub review records and submitted timestamps, not an immutable
-history of review edits or dismissals. Recognized Markdown-only changes
+The merge policy requires both a qualifying current exact-head
+[approval](../../docs/workflow/validation.md#ci-and-merge-evidence) and the
+latest successful proof from the
+[official manual workflow](../../.github/workflows/validation.yml) for the
+same PR, head and current trusted base. Only the versioned v2 proof from
+the canonical `GE Validation` job counts. Review and validation may
+finish independently in either order. A new head/base needs fresh validation;
+a new review on the same head does not invalidate that CI. Legacy evidence
+and display-only commit statuses never satisfy the merge gate. Retry with a
+new authorized dispatch; GitHub reruns cannot replace first-attempt evidence.
+Recognized Markdown-only changes
 may skip platform builds after the offline docs policy passes; other changes
 take all GE hosted lanes. The docs policy checks ordinary relative file links
 and fragments using simple ATX/Setext heading slugs and explicit HTML anchors.
