@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: Reviewed GraphicsEngine pull request number
+        description: GraphicsEngine pull request number
         type: string
         required: true
       head:
-        description: Exact reviewed pull request head SHA
+        description: Exact current pull request head SHA
         type: string
         required: true
       base:
@@ -41,8 +41,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       pr: ${{ steps.admit.outputs.pr }}
-      admission: ${{ steps.admit.outputs.admission }}
-      review_record: ${{ steps.admit.outputs.review_record }}
       scope: ${{ steps.scope.outputs.scope }}
       head_sha: ${{ steps.scope.outputs.head_sha }}
       base_sha: ${{ steps.scope.outputs.base_sha }}
@@ -55,7 +53,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Require a qualifying current review on the exact PR
+      - name: Verify trusted dispatch and exact PR revision
         id: admit
         working-directory: trusted
         shell: bash
@@ -74,24 +72,16 @@ jobs:
             echo "::error::Manual GE validation requires main and exact PR, head and base inputs"
             exit 1
           fi
-          admission_report=$(python3 -B tools/git/validate_pr.py "$GE_VALIDATION_PR" --expect-head "$GE_VALIDATION_HEAD" \
-            --expect-base "$GE_VALIDATION_BASE" --admit)
-          printf '%s\n' "$admission_report"
-          admission=$(printf '%s\n' "$admission_report" | sed -n 's/^admission=//p')
-          review_record=$(printf '%s\n' "$admission_report" | sed -n 's/^review_record=//p')
-          case "$admission" in
-            independent) [[ -z "$review_record" ]] || exit 1 ;;
-            owner-approved) [[ "$review_record" =~ ^[A-Za-z0-9_-]{1,160}$ ]] || exit 1 ;;
-            *) echo "::error::Unknown GE review admission mode"; exit 1 ;;
-          esac
-          printf 'pr=%s\nhead=%s\nbase=%s\nadmission=%s\nreview_record=%s\n' \
-            "$GE_VALIDATION_PR" "$GE_VALIDATION_HEAD" "$GE_VALIDATION_BASE" "$admission" "$review_record" >> "$GITHUB_OUTPUT"
+          python3 -B tools/git/validate_pr.py "$GE_VALIDATION_PR" --expect-head "$GE_VALIDATION_HEAD" \
+            --expect-base "$GE_VALIDATION_BASE" --admit
+          printf 'pr=%s\nhead=%s\nbase=%s\n' \
+            "$GE_VALIDATION_PR" "$GE_VALIDATION_HEAD" "$GE_VALIDATION_BASE" >> "$GITHUB_OUTPUT"
 
       - name: Check trusted planner and verdict contracts
         working-directory: trusted
         run: python3 -B -m unittest discover -s .github/scripts -p 'test_ge_validation*.py'
 
-      - name: Check out approved candidate as data
+      - name: Check out candidate as data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.admit.outputs.head }}
@@ -124,7 +114,6 @@ jobs:
       pr: ${{ needs.plan.outputs.pr }}
       head: ${{ needs.plan.outputs.head_sha }}
       base: ${{ needs.plan.outputs.base_sha }}
-      admission: ${{ needs.plan.outputs.admission }}
       result: pending
 
   headless:
@@ -149,7 +138,7 @@ jobs:
       revision: ${{ needs.plan.outputs.head_sha }}
 
   validation:
-    name: ${{ needs.plan.outputs.admission == 'owner-approved' && 'GE Owner Validation' || 'GE Validation' }}
+    name: GE Validation
     needs: [plan, headless, linux-qt-vtk, windows-qt-vtk]
     if: always()
     runs-on: ubuntu-24.04
@@ -160,8 +149,6 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           PLAN_SCOPE: ${{ needs.plan.outputs.scope }}
-          ADMISSION: ${{ needs.plan.outputs.admission }}
-          REVIEW_RECORD: ${{ needs.plan.outputs.review_record }}
           TESTED_PR: ${{ needs.plan.outputs.pr }}
           TESTED_HEAD: ${{ needs.plan.outputs.head_sha }}
           TESTED_BASE: ${{ needs.plan.outputs.base_sha }}
@@ -182,11 +169,6 @@ jobs:
             echo "::error::GE validation plan failed, is missing, or has the wrong revision"
             exit 1
           fi
-          case "$ADMISSION" in
-            independent) [[ -z "$REVIEW_RECORD" ]] || exit 1 ;;
-            owner-approved) [[ "$REVIEW_RECORD" =~ ^[A-Za-z0-9_-]{1,160}$ ]] || exit 1 ;;
-            *) echo "::error::Missing or unknown GE review admission"; exit 1 ;;
-          esac
           case "$PLAN_SCOPE" in
             full) expected=success ;;
             docs) expected=skipped ;;
@@ -199,11 +181,7 @@ jobs:
             fi
           done
           printf 'GE validation: PR #%s, %s (%s -> %s)\n' "$TESTED_PR" "$PLAN_SCOPE" "$TESTED_BASE" "$TESTED_HEAD"
-      - name: 'Verified GE PR #${{ needs.plan.outputs.pr }} head ${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'
-        if: needs.plan.outputs.admission == 'independent'
-        run: 'true'
-      - name: 'Verified owner approval v1 for GE PR #${{ needs.plan.outputs.pr }} head ${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }} review ${{ needs.plan.outputs.review_record }}'
-        if: needs.plan.outputs.admission == 'owner-approved'
+      - name: 'Verified GE validation v2 for GE PR #${{ needs.plan.outputs.pr }} head ${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'
         run: 'true'
 
   status-result:
@@ -219,5 +197,4 @@ jobs:
       pr: ${{ needs.plan.outputs.pr }}
       head: ${{ needs.plan.outputs.head_sha }}
       base: ${{ needs.plan.outputs.base_sha }}
-      admission: ${{ needs.plan.outputs.admission }}
       result: ${{ needs.validation.result }}

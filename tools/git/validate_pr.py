@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preview or explicitly dispatch approved exact-head GE validation on trusted main."""
+"""Preview or explicitly dispatch exact-revision GE validation on trusted main."""
 
 from __future__ import annotations
 
@@ -9,19 +9,16 @@ import sys
 # Running preflight, including --dry-run, must not dirty the worktree.
 sys.dont_write_bytecode = True
 
-from _workflow import Refused, dispatch_title, dispatch_validation, validate_in_actions
+from _workflow import REPO, Refused, dispatch_title, dispatch_validation, validate_in_actions
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Run from the checked-out current main commit. The exact head needs "
-        "a clean, verified repository-owner review or an independent GitHub approval. "
-        "Owner-approved validation requires the authenticated owner to dispatch. Use --dispatch "
-        "only when authorized to run CI. Use a fresh dispatch to retry; GitHub reruns "
-        "are not valid validation evidence. Admission uses current review records "
-        "and submitted timestamps, not an immutable review edit history. "
-        "Installing or replacing the workflow "
-        "on trusted main is a separate owner-reviewed bootstrap."))
+        "Run from the checked-out current main commit with repository write authority. "
+        "Use --dispatch only when authorized to run CI. Validation binds the PR, head and base; "
+        "review approval is independently required for merge. Use a fresh dispatch to retry; "
+        "GitHub reruns are not validation evidence. Installing or replacing the workflow on "
+        "trusted main is a separate owner-reviewed bootstrap."))
     parser.add_argument("pr", type=int, metavar="PR")
     parser.add_argument("--expect-head", required=True, metavar="SHA")
     action = parser.add_mutually_exclusive_group(required=True)
@@ -31,23 +28,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expect-base", metavar="SHA", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
+        run_id = None
         if args.admit:
             if not args.expect_base:
                 raise Refused("Actions admission needs --expect-base")
-            pr, reviewers = validate_in_actions(args.pr, args.expect_head, args.expect_base)
+            pr = validate_in_actions(args.pr, args.expect_head, args.expect_base)
             prefix = "Admitted"
         else:
             if args.expect_base is not None:
                 raise Refused("--expect-base is only for the trusted workflow admission")
-            pr, reviewers = dispatch_validation(args.pr, args.expect_head, dry_run=args.dry_run)
+            pr, run_id = dispatch_validation(args.pr, args.expect_head, dry_run=args.dry_run)
             prefix = "Would dispatch" if args.dry_run else "Dispatch accepted"
-        print(f"{prefix}: {dispatch_title(pr)}; {reviewers.mode}, reviewed by {reviewers.reviewers}")
-        if args.admit:
-            print(f"admission={reviewers.mode}")
-            print(f"review_record={reviewers.record}")
-        if reviewers.mode == "owner-approved":
-            print("Same-account owner approval is not independent review. "
-                  "Only the new trusted owner validation proof can support guarded merge.")
+        print(f"{prefix}: {dispatch_title(pr)}")
+        if args.dispatch:
+            if run_id is None:
+                print(f"The exact run is not confirmed yet. Check https://github.com/{REPO}/actions; "
+                      "do not send another dispatch just because the run has not appeared.")
+            else:
+                print(f"Run: https://github.com/{REPO}/actions/runs/{run_id}")
         return 0
     except Refused as exc:
         print(f"validation refused: {exc}", file=sys.stderr)

@@ -20,7 +20,7 @@ ENV = {
     "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_RUN_ATTEMPT": "1",
     "GITHUB_REPOSITORY": flow.REPO, "GITHUB_RUN_ID": "121",
     "GE_STATUS_PR": "42", "GE_STATUS_HEAD": HEAD, "GE_STATUS_BASE": BASE,
-    "GE_STATUS_ADMISSION": "independent", "GE_STATUS_RESULT": "pending",
+    "GE_STATUS_RESULT": "pending",
 }
 RUN = {
     "id": 121, "run_attempt": 1, "workflow_id": 8, "run_number": 11,
@@ -91,11 +91,11 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual(self.posts[-1]["target_url"], status.RUN_URL + "121")
         self.assertEqual(len(self.posts), 5)
 
-    def test_owner_approval_has_a_separate_display_context(self):
-        self.assertTrue(status.publish({**ENV, "GE_STATUS_ADMISSION": "owner-approved", "GE_STATUS_RESULT": "success"}))
-        self.assertEqual(self.posts[0]["context"], "GE owner validation (display only) / PR #42")
+    def test_status_never_uses_a_review_mode_as_merge_evidence(self):
+        self.assertTrue(status.publish({**ENV, "GE_STATUS_RESULT": "success"}))
+        self.assertEqual(self.posts[0]["context"], "GE validation / PR #42")
         self.assertNotEqual(self.posts[0]["context"], flow.CHECK)
-        self.assertNotEqual(self.posts[0]["context"], flow.OWNER_APPROVAL_CHECK)
+        self.assertNotEqual(self.posts[0]["context"], flow.LEGACY_OWNER_APPROVAL_CHECK)
 
     def test_bad_event_first_attempt_ref_and_unadmitted_values_make_no_post(self):
         for key, val in (
@@ -103,7 +103,7 @@ class StatusTests(unittest.TestCase):
             ("GITHUB_REF", "refs/heads/other"), ("GITHUB_SHA", HEAD), ("GITHUB_RUN_ATTEMPT", "2"),
             ("GITHUB_REPOSITORY", "someone/GraphicsEngine"), ("GITHUB_RUN_ID", ".."),
             ("GE_STATUS_PR", "0042"), ("GE_STATUS_HEAD", "not-a-sha"),
-            ("GE_STATUS_BASE", HEAD), ("GE_STATUS_ADMISSION", ""), ("GE_STATUS_ADMISSION", "owner-check"), ("GE_STATUS_RESULT", "neutral"),
+            ("GE_STATUS_BASE", HEAD), ("GE_STATUS_RESULT", "neutral"),
         ):
             with self.subTest(key=key, val=val), self.assertRaises(flow.Refused):
                 status.publish({**ENV, key: val})
@@ -157,7 +157,7 @@ class StatusTests(unittest.TestCase):
             self.assertFalse(status.publish({**ENV, "GE_STATUS_RESULT": result}))
         self.assertEqual(self.posts, [])
 
-    def test_other_mode_other_base_and_foreign_urls_do_not_replace_latest(self):
+    def test_legacy_context_other_base_and_foreign_urls_do_not_replace_latest(self):
         self.history = [
             {"context": "GE owner validation (display only) / PR #42", "target_url": status.RUN_URL + "122"},
             {"context": "GE validation / PR #42", "target_url": "https://example.invalid/runs/9999"},
