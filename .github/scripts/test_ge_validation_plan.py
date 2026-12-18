@@ -1,6 +1,7 @@
 """Exercise the path selector and the production verdict shell on a hosted runner."""
 
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -361,13 +362,18 @@ class AdmissionTests(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("\non:\n  workflow_dispatch:\n", text)
         self.assertNotRegex(text, r"(?m)^  (?:push|pull_request|pull_request_target):")
-        plan, lanes = text.split("  plan:\n", 1)[1].split("  headless:\n", 1)
+        jobs = dict(re.findall(r"(?ms)^  ([a-z][a-z-]*):\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)",
+                               text.split("\njobs:\n", 1)[1]))
+        plan = jobs["plan"]
         self.assertIn("actions: read", plan)
         self.assertIn("pull-requests: read", plan)
         self.assertIn("GH_TOKEN: ${{ github.token }}", plan)
-        self.assertNotIn("actions: read", lanes)
-        self.assertNotIn("GH_TOKEN", lanes)
-        self.assertNotRegex(text, r"(?m)^\s+[a-z-]+:\s*write\s*$")
+        for lane in ("headless", "linux-qt-vtk", "windows-qt-vtk", "validation"):
+            self.assertNotIn("actions: read", jobs[lane])
+            self.assertNotIn("GH_TOKEN", jobs[lane])
+        publishers = {"status-pending", "status-result"}
+        self.assertEqual({name for name, job in jobs.items() if "statuses: write" in job}, publishers)
+        self.assertEqual(re.findall(r"(?m)^\s+([a-z-]+):\s*write\s*$", text), ["statuses", "statuses"])
         # Protect each caller and callee even if a partial rerun reuses the
         # previous attempt's successful planner outputs.
         self.assertEqual(text.count("github.run_attempt == 1"), 4)
@@ -376,6 +382,28 @@ class AdmissionTests(unittest.TestCase):
             self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?m)^  (?:push|pull_request|workflow_dispatch):")
             self.assertEqual(path.read_text(encoding="utf-8").count("github.run_attempt == 1"), 1)
 
+
+    def test_status_publisher_only_uses_trusted_plan_outputs_and_no_candidate_checkout(self):
+        caller = WORKFLOW.read_text(encoding="utf-8")
+        publish = WORKFLOW.with_name("ge-validation-status.yml").read_text(encoding="utf-8")
+        self.assertIn("\n  status-pending:\n    needs: plan\n    if: needs.plan.result == 'success'\n", caller)
+        self.assertIn("\n  status-result:\n    needs: [plan, status-pending, validation]\n"
+                      "    if: always() && needs.plan.result == 'success'\n", caller)
+        for name, value in (("pr", "pr"), ("head", "head_sha"), ("base", "base_sha"), ("admission", "admission")):
+            self.assertEqual(caller.count(f"      {name}: ${{{{ needs.plan.outputs.{value} }}}}"), 2)
+        self.assertIn("      result: ${{ needs.validation.result }}", caller)
+        self.assertIn("      result: pending", caller)
+        self.assertIn("\non:\n  workflow_call:\n", publish)
+        self.assertNotRegex(publish, r"(?m)^  (?:push|pull_request|pull_request_target|workflow_dispatch):")
+        self.assertIn("github.run_attempt == 1", publish)
+        self.assertIn("github.ref == 'refs/heads/main'", publish)
+        self.assertIn("github.sha == inputs.base", publish)
+        self.assertIn("ref: ${{ github.sha }}", publish)
+        self.assertIn("persist-credentials: false", publish)
+        self.assertNotIn("ref: ${{ inputs.head }}", publish)
+        self.assertNotIn("secrets", publish)
+        self.assertEqual(re.findall(r"(?m)^\s+([a-z-]+):\s*write\s*$", publish), ["statuses"])
+        self.assertIn("continue-on-error: true", publish)
 
     def test_manual_dispatches_do_not_share_a_global_main_lane_lock(self):
         caller = WORKFLOW.read_text(encoding="utf-8")
