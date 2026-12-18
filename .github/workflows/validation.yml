@@ -101,6 +101,23 @@ jobs:
           git merge-base --is-ancestor "$GE_VALIDATION_BASE" "$GE_VALIDATION_HEAD"
           python3 -B ../trusted/.github/scripts/ge_validation_plan.py
 
+  status-plan-failure:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'failure' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    uses: ./.github/workflows/ge-validation-status.yml
+    with:
+      # A failed Plan has no guaranteed outputs. The isolated publisher
+      # checks dispatch inputs against live metadata and native job evidence.
+      pr: ${{ inputs.pr }}
+      head: ${{ inputs.head }}
+      base: ${{ inputs.base }}
+      result: plan-failure
+
   status-pending:
     needs: plan
     if: needs.plan.result == 'success'
