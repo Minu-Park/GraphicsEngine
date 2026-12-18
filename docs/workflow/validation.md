@@ -26,10 +26,13 @@ The authenticated repository owner must dispatch; the latest exact-head review
 from that same authenticated account must be an unedited, visible GitHub
 `COMMENTED` review with an explicit approval verdict and no findings or
 suggestions, including P3. An explicit empty findings section may be followed
-by a terminal `Ref` section that cites resolved historical findings (for
-example, `- Previously resolved: [P3] ...`). New findings, suggestions and
-verdicts are not allowed in `Ref`. A separately run reviewer can post via the same
-account for validation. GitHub does not distinguish that reviewer from the
+by a terminal `Ref` section. Use one bullet per resolved historical item
+(for example, `- Previously resolved: [P3] ...`) or labelled review metadata
+(`Review depth:`, `Coverage:`, `Verification:` or their supported Korean
+review-template labels). The owner-check rejects unlabelled bullets, wrapped
+continuations and hidden markup; this format check cannot attest to the
+meaning of the reviewer’s prose. Put any current finding in Findings, not
+`Ref`. A separately run reviewer can post via the same account for validation. GitHub does not distinguish that reviewer from the
 owner or attest their independence. Existing review vetoes still apply.
 The resulting `GE Owner Check (not merge evidence)` verdict cannot approve
 or satisfy squash merge. The same current head needs separate independent

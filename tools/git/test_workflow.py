@@ -466,7 +466,7 @@ class ToolTest(unittest.TestCase):
         self.fake.pr["user"] = dict(account)
         self.fake.authenticated = dict(account)
         row = {**review("COMMENTED", reviewer="Minu-Park", association="OWNER"),
-               "user": dict(account), "body": "판정: 승인\n\n지적 사항:\n- 없음\n\nRef\nCovered all files.",
+               "user": dict(account), "body": "판정: 승인\n\n지적 사항:\n- 없음\n\nRef\n- Coverage: All changed files.",
                "node_id": "owner-node"}
         self.fake.review_rows = [row]
         self.fake.active_run.update(actor=dict(account), triggering_actor=dict(account))
@@ -602,6 +602,13 @@ class ToolTest(unittest.TestCase):
             "current tagged prose after ref": empty + ref + "- New [P1] crash",
             "unresolved historical tag": empty + ref.replace("해결됨", "미해결"),
             "extra advisory same line": empty + ref.rstrip() + " [P3] Not fixed",
+            "untagged actionable bullet": empty + ref + "- The cache drops the last item. Fix it.",
+            "untagged indented continuation": empty + ref + "  This is still broken; add a fix.",
+            "untagged standalone continuation": empty + ref + "Current data loss requires a fix.",
+            "untagged after valid metadata": empty + ref + "- 검토 범위: `tests/example.cpp`\n"
+            "Please fix the unreleased lock.",
+            "unlabelled HTML context": "<div>\n" + empty + ref + "</div>",
+            "hidden HTML context": '<span style="display:none">\n' + empty + ref + "</span>",
             "second verdict": empty + ref + "판정: 승인",
             "second ref": empty + ref + "Ref:\n" + historical,
             "second findings section": empty + ref + "## Findings:\n- New broken output",
@@ -618,6 +625,10 @@ class ToolTest(unittest.TestCase):
                 self.assertFalse(flow.clean_owner_comment(verdict + body))
         self.assertTrue(flow.clean_owner_comment(
             verdict + "Findings: none\n## Ref\n- Previously resolved: [P2] add test coverage"))
+        self.assertTrue(flow.clean_owner_comment(
+            verdict + empty + "Ref\n- 이전 [P3·제안] 해결 확인: 테스트 추가.\n"
+            "- 깊이 등급 (B) 후속 리뷰: `1234abc..5678def` 확인.\n"
+            "- 별도 스킬·probe·직접 빌드/테스트 미실행(수동 CI 미트리거)."))
         self.assertTrue(flow.clean_owner_comment(
             verdict + "지적 사항: 없음\nRef:\n- 검토 범위: `tests/example.cpp`"))
 

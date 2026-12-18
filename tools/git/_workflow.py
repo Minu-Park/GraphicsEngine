@@ -549,17 +549,26 @@ def clean_owner_comment(body: str) -> bool:
     in_findings = in_reference = empty = False
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
     reference = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
+    severity = r"`?\[\s*P[0-3][^\]]*\]`?"
     historical_finding = re.compile(
-        r"^[-+*] +(?:이전 지적 처리:.*?`?\[\s*P[0-3][^\]]*\]`? +해결됨(?=\s|[.!。]|$)"
-        r"|Previously resolved:.*?`?\[\s*P[0-3][^\]]*\]`?(?=\s|[.!。]|$))",
+        rf"^[-+*] +(?:이전 지적 처리:.*?{severity} +해결됨(?=\s|[.!。]|$)"
+        rf"|이전 +{severity} +해결 확인: +\S"
+        rf"|Previously resolved:.*?{severity}(?=\s|[.!。]|$))",
         re.I,
     )
+    reference_metadata = re.compile(
+        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|스킬/probe|"
+        r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
+        r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
+        re.I,
+    )
+    hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     for raw in lines:
         visible = raw.rstrip()
-        line = visible.replace("*", "").replace("_", "").strip()
-        if not line:
+        if not visible.strip():
             continue
-        if "<!--" in raw or "-->" in raw or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,}|</?details\b)", line, re.I):
+        line = visible.replace("*", "").replace("_", "").strip()
+        if hidden_markup.search(raw) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
             return False
         if reference.fullmatch(visible):
             if in_reference or verdicts != 1 or not (in_findings and empty):
@@ -572,13 +581,11 @@ def clean_owner_comment(body: str) -> bool:
             verdicts += 1
         section = re.fullmatch(r"(?:#+\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", line, re.I)
         if in_reference:
-            if (section or line.startswith(("#", ">")) or REVIEW_FINDING.match(line) or
-                    OWNER_ADVISORY.match(line) or re.match(
-                        r"^(?:[-+]\s+|\d+[.)]\s+)?(?:current findings|findings|현재 지적(?: 사항)?|지적 사항|지적사항)\s*[:：]",
-                        line, re.I)):
-                return False
             tags = OWNER_FINDING.findall(line)
-            if tags and (len(tags) != 1 or not historical_finding.match(visible)):
+            if tags:
+                if len(tags) != 1 or not historical_finding.match(visible):
+                    return False
+            elif not reference_metadata.fullmatch(visible):
                 return False
         elif REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
             return False
