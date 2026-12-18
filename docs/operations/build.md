@@ -43,7 +43,9 @@ inside `HEADLESS`. Keep separate build directories for separate profiles.
 
 The regular `HEADLESS` install provides the transport-only
 `GraphicsEngineNativeIpc` package and `GraphicsEngine::NativeIpc` target.
-It uses the matching native Engine for region descriptor ownership.
+It uses the same installation's native Engine for region descriptor
+ownership; mixing prefixes or static and shared Engine/IPC packages is
+rejected even if both report the same version.
 If installing components separately, include the sibling `WireSDK`,
 `CpuSDK`, `EngineSDK` and `NativeIpcSDK` in the same prefix. The v2.0.0
 tag predates this package. `GraphicsEngine::FramePlane` remains source-only:
@@ -64,6 +66,13 @@ offers and release/credit accounting. The relocated install probe separately
 checks native IPC message exchange, a read-only descriptor and peer exit
 across fresh connections. Both require OS local-process facilities; macOS
 build or sandbox evidence does not substitute for native runtime proof.
+After running the probe with both a static and a shared producer, check
+that an earlier Engine import or cached Engine package path cannot mix the
+two installations:
+
+```text
+cmake -Dstatic_prefix=/path/to/static-probe/relocated -Dshared_prefix=/path/to/shared-probe/relocated -Dwork=/path/to/fresh-binding-probe -P tests/InstalledNativeIpcConsumer/check-binding.cmake
+```
 
 The existing Qt Core `GraphicsEngineLocalIpc` package (target
 `GraphicsEngine::LocalIpc`) and DEFAULT source
