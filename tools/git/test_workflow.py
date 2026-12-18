@@ -734,7 +734,7 @@ class ToolTest(unittest.TestCase):
             "quoted findings authority": "> 지적 사항: 없음",
             "fenced empty finding": "지적 사항:\n```text\n- 없음\n```",
             "fenced findings authority": "```text\n" + empty + "```",
-            "quoted fence with unquoted fake authority": "> ```text\n" + empty + "> ```",
+            "quoted fence with quoted fake authority": "> ```text\n> 지적 사항: 없음\n> ```",
         }
         for case, body in bodies.items():
             with self.subTest(case=case):
@@ -751,6 +751,47 @@ class ToolTest(unittest.TestCase):
                 with self.subTest(heading=heading, veto=veto):
                     self.assertFalse(flow.clean_owner_comment(verdict + empty + "\n" + heading + veto))
                     self.assertFalse(flow.clean_owner_comment(verdict + heading + veto + "\n\n" + empty))
+
+    def test_owner_review_markup_is_not_hidden_by_an_inline_or_ended_quote_fence(self):
+        prefix = "판정: 승인\n지적 사항: 없음\n\n"
+        for markup in (
+            "```code```\n",
+            "```foo`bar\n",
+            "> ```text\n> tool output\n",
+            "> ```text\n> tool output\n\n",
+            "> > ```text\n> > tool output\n> normal quoted text\n",
+        ):
+            with self.subTest(markup=markup):
+                self.assertTrue(flow.clean_owner_comment(prefix + markup + "Ordinary audit prose."))
+                for following in (
+                    "## Findings:\n- Additional finding",
+                    "<!-- hidden note -->",
+                    "<span style='display:none'>hidden note</span>",
+                ):
+                    with self.subTest(following=following):
+                        self.assertFalse(flow.clean_owner_comment(prefix + markup + following))
+        # The first shallower line is outside the nested code block, even
+        # when there is still an outer quote and no intervening blank.
+        self.assertFalse(flow.clean_owner_comment(
+            prefix + "> > ```text\n> > output\n> ## Findings:\n> - Additional finding"))
+
+    def test_owner_review_preserves_valid_fences_and_checks_the_global_markers(self):
+        prefix = "판정: 승인\n지적 사항: 없음\n\n"
+        snippets = (
+            "````text\n```\nFindings: example log\n````",
+            "~~~ `tool`\nFindings: example log\n~~~",
+            "> ```text\n> > ```\n> Findings: example log\n> ```",
+            "> > ```text\n> > Findings: example log\n> > ```",
+        )
+        for snippet in snippets:
+            with self.subTest(snippet=snippet):
+                self.assertTrue(flow.clean_owner_comment(prefix + snippet))
+                self.assertFalse(flow.clean_owner_comment(
+                    prefix + snippet.replace("Findings: example log", "[P3·제안] explicit advisory")))
+                self.assertFalse(flow.clean_owner_comment(
+                    prefix + snippet + "\n## Findings:\n- Additional finding"))
+        self.assertTrue(flow.clean_owner_comment(
+            "판정: 승인\n\n> ```text\n> tool output\n지적 사항: 없음"))
 
     def test_owner_review_rejects_inline_priorities_and_compound_decisions(self):
         prefix = "판정: 승인\n지적 사항: 없음\n\n"

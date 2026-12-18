@@ -560,7 +560,7 @@ def clean_owner_comment(body: str) -> bool:
     if first != "판정: 승인":
         return False
     approved = saw_findings = in_findings = empty = False
-    fence: str | None = None
+    fence: tuple[str, int] | None = None
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
     finding_section = re.compile(r"(?:#{1,6}[ \t]+)?(?:findings|지적[ \t]*사항)(?:[ \t]*[:：][ \t]*(.*))?", re.I)
     other_findings = re.compile(
@@ -568,10 +568,16 @@ def clean_owner_comment(body: str) -> bool:
         r"(?:(?:current\s+)?findings|(?:현재\s*)?지적\s*사항)\s*(?:[:：]|$)", re.I,
     )
     heading = re.compile(r"#{1,6}[ \t]+\S.*|[^\s#>*+`~\-:：][^:：]*[:：]")
-    code_fence = re.compile(r"^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})(.*)$")
+    quote_prefix = re.compile(r"^(?: {0,3}>[ \t]?)+")
+    code_fence = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     for raw in lines:
         visible = raw.rstrip()
+        quote = quote_prefix.match(visible)
+        depth = quote.group().count(">") if quote else 0
+        if fence is not None and depth < fence[1]:
+            # A fence cannot outlive its block quote, even across a blank line.
+            fence = None
         if not visible.strip():
             if in_findings and empty:
                 in_findings = False
@@ -584,18 +590,21 @@ def clean_owner_comment(body: str) -> bool:
             continue
         if OWNER_BARE_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.search(line):
             return False
-        delimiter = code_fence.match(visible)
+        delimiter = code_fence.match(visible[quote.end():] if quote else visible)
         if fence is not None:
-            if (delimiter and delimiter.group(1).startswith(fence) and not delimiter.group(2).strip()):
+            if (depth == fence[1] and delimiter and delimiter.group(1).startswith(fence[0])
+                    and not delimiter.group(2).strip()):
                 fence = None
             continue
         if hidden_markup.search(raw):
             return False
-        if delimiter:
+        # Backticks in a backtick fence's info string make this an ordinary
+        # Markdown line, not a fence opener. A tilde info string can use them.
+        if delimiter and (delimiter.group(1).startswith("~") or "`" not in delimiter.group(2)):
             if in_findings and not empty:
                 return False
             in_findings = False
-            fence = delimiter.group(1)
+            fence = (delimiter.group(1), depth)
             continue
         if section := finding_section.fullmatch(line):
             if saw_findings or visible.startswith((" ", "\t")):
