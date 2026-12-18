@@ -9,29 +9,51 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from time import sleep
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "Minu-Park/GraphicsEngine"
 MAIN = "main"
 WORKFLOW = ".github/workflows/validation.yml"
+DISPATCH_API_VERSION = "2026-03-10"
+READ_BACKOFF = (0, 0.5, 1, 2)
 CHECK = "GE Validation"
 LEGACY_OWNER_CHECK = "GE Owner Check (not merge evidence)"
-OWNER_APPROVAL_CHECK = "GE Owner Validation"
+LEGACY_OWNER_APPROVAL_CHECK = "GE Owner Validation"
 REVIEW_NODE_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 OWNER_LOGIN = "minu-park"
 OWNER_ID = 139185865
-OWNER_FINDING = re.compile(r"\[\s*P[0-3](?=\s|[\]·/:;–-])", re.I)
-OWNER_ADVISORY = re.compile(
-    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?"
-    r"(?:P[0-3][·/–-]|suggestions?\s*[:：]|제안\s*[:：])", re.I,
+REVIEW_MARKED_FINDING = re.compile(r"\[\s*(?:severity[ \t]*[:：][ \t]*)?P[0-3](?=\s|[\]·/:;–-])", re.I)
+REVIEW_ADVISORY = re.compile(
+    # A single colon labels a finding; C++ scope delimiters are not labels.
+    r"(?<!\w)(?:P[0-3]`*[ \t]*(?:[:：](?![:：])|[·/–-]|제안\b|suggestions?\b)"
+    r"|(?:suggestions?|제안|수정[ \t]*필요|변경[ \t]*요청|changes? requested)[ \t]*[:：])", re.I,
+)
+# Native review prose can discuss a range like "P0–P3", which is not an
+# explicit finding. Only bare labels, marked labels, or named suggestions veto it.
+REVIEW_INLINE_LABEL = re.compile(
+    r"(?<!\w)(?:P[0-3]`*[ \t]*(?:[:：](?![:：])|(?:[·/–-][ \t]*)?(?:제안|suggestions?)\b)"
+    r"|(?:suggestions?|제안)[ \t]*[:：])", re.I,
+)
+OWNER_BARE_FINDING = re.compile(
+    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*[:：]\s*)?P[0-3](?=\s|\||$)", re.I,
+)
+OWNER_VERDICT_MARKER = re.compile(
+    r"(?<!\w)(?:판정|verdict)`*[ \t]*[:：](?![:：])"
+    # Korean compound labels have no word boundary before 판정. Require a
+    # recognizable review decision there, not unrelated classifiers such as
+    # 품질판정: nominal range.
+    r"|판정`*[ \t]*[:：](?![:：])[ \t]*`*"
+    r"(?:승인|수정[ \t]*필요|변경[ \t]*요청|반려|거부)(?!\w)",
+    re.I,
 )
 SHA = re.compile(r"[0-9a-f]{40}")
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITE_ACCESS = {"admin", "maintain", "write"}
 REVIEW_FINDING = re.compile(
     r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?"
-    r"(?:\[P[0-3]\]|P[0-3])(?=\s|[:|]|$)", re.I,
+    r"(?:\[P[0-3]\]|P[0-3])(?=\s|[:：](?![:：])|\||$)", re.I,
 )
 REVIEW_VERDICT = re.compile(
     r"^(?:(?:#{1,6}|[-+]|\d+[.)])\s+)?판정\s*:\s*(승인|변경 요청|수정 필요)\s*$"
@@ -66,10 +88,10 @@ class IndependentApprovalMissing(Refused):
     """A clean independent approval was absent, not vetoed."""
 
 
-def command(*args: str, input_text: str | None = None) -> str:
+def command(*args: str, input_text: str | None = None, timeout: float = 120) -> str:
     try:
         result = subprocess.run(args, cwd=ROOT, input=input_text, capture_output=True,
-                                text=True, timeout=120, check=False,
+                                text=True, timeout=timeout, check=False,
                                 env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0',
                                      'GIT_NO_REPLACE_OBJECTS': '1'})
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -85,7 +107,7 @@ def git(*args: str) -> str:
 
 
 def api(path: str, *, method: str = "GET", pages: bool = False,
-        fields: dict | None = None, query: tuple[str, ...] = ()):
+        fields: dict | None = None, query: tuple[str, ...] = (), timeout: float = 120):
     args = ["gh", "api", "--hostname", "github.com", "-X", method]
     if pages:
         args += ["--paginate", "--slurp"]
@@ -95,7 +117,7 @@ def api(path: str, *, method: str = "GET", pages: bool = False,
     if fields is not None:
         args += ["--input", "-"]
     try:
-        return json.loads(command(*args, input_text=None if fields is None else json.dumps(fields)))
+        return json.loads(command(*args, input_text=None if fields is None else json.dumps(fields), timeout=timeout))
     except json.JSONDecodeError as exc:
         raise Refused(f"GitHub did not return JSON for {path}") from exc
 
@@ -429,22 +451,19 @@ def review_body_decision(body: str) -> str | None:
     verdict_seen = False
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
-        if verdict_seen and re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
-            break
         verdict = REVIEW_VERDICT.fullmatch(line)
-        if REVIEW_FINDING.match(line) or (verdict and verdict.group(1) != "승인"):
+        if (REVIEW_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_INLINE_LABEL.search(line)
+                or (verdict and verdict.group(1) != "승인")):
             return "CHANGES_REQUESTED"
         verdict_seen |= bool(verdict)
     return "APPROVED" if verdict_seen else None
 
 
-def review_decision(reviews: list[dict], head: str, author: str,
-                    *, approval_before: datetime | None = None) -> str:
+def review_decision(reviews: list[dict], head: str, author: str) -> str:
     """Use current GitHub records; mirror their submitted order, not an immutable edit history."""
     if not author:
         raise Refused("cannot identify the PR author")
     native, textual, revoked = {}, {}, {}
-    dispatch_native, dispatch_textual, dispatch_revoked = {}, {}, {}
     authorized = {}
 
     def record(track, reviewer, order, state):
@@ -467,60 +486,36 @@ def review_decision(reviews: list[dict], head: str, author: str,
         if not authorized[reviewer]:
             continue
         order = review_order(item, "submitted_at")
-        tracks = [(native, textual, revoked)]
-        if approval_before is not None and order[0] < approval_before:
-            tracks.append((dispatch_native, dispatch_textual, dispatch_revoked))
-        for formal, commentary, no_grant in tracks:
-            if state == "COMMENTED":
-                # Formal COMMENTED decisions track only this writer's textual
-                # veto and cannot clear a native change request.
-                record(commentary, reviewer, order, disposition)
+        if state == "COMMENTED":
+            # A textual decision cannot clear a native change request.
+            record(textual, reviewer, order, disposition)
+            continue
+        if disposition == "CHANGES_REQUESTED":
+            # A contradictory native approval revokes the writer's older grant,
+            # but its veto remains textual, not a native change request.
+            record(textual, reviewer, order, disposition)
+            record(revoked, reviewer, order, "NO_APPROVAL")
+            continue
+        if state == "APPROVED":
+            record(textual, reviewer, order, "APPROVED")
+            if reviewer == author:
                 continue
-            if disposition == "CHANGES_REQUESTED":
-                # A nominal native approval with contradictory body does not
-                # grant anything (including an older grant from this writer),
-                # but its veto is textual, not a native changes request.
-                record(commentary, reviewer, order, disposition)
-                record(no_grant, reviewer, order, "NO_APPROVAL")
-                continue
-            if state == "APPROVED":
-                # Formal clean approval also reconciles this writer's own
-                # textual veto, but self-review never grants approval.
-                record(commentary, reviewer, order, "APPROVED")
-                if reviewer == author:
-                    continue
-            record(formal, reviewer, order, state)
+        record(native, reviewer, order, state)
 
-    def blockers(*tracks):
-        return sorted({reviewer for track in tracks for reviewer, (_, state) in track.items()
-                       if state == "CHANGES_REQUESTED"})
-
-    def granted(formal, no_grant):
-        return {
-            reviewer for reviewer, (order, state) in formal.items()
-            if state == "APPROVED" and (reviewer not in no_grant or order > no_grant[reviewer][0])
-        }
-
-    if blocked := blockers(native, textual):
+    blocked = sorted({reviewer for track in (native, textual) for reviewer, (_, state) in track.items()
+                      if state == "CHANGES_REQUESTED"})
+    if blocked:
         raise Refused(f"current-head changes requested by {', '.join(blocked)}")
-    approvals = granted(native, revoked)
-    if approval_before is not None:
-        if blocked := blockers(dispatch_native, dispatch_textual):
-            raise Refused(f"current-head changes were requested at dispatch by {', '.join(blocked)}")
-        before_dispatch = granted(dispatch_native, dispatch_revoked)
-        if not before_dispatch:
-            raise IndependentApprovalMissing("need an independent GitHub approval submitted before manual CI dispatch")
-        # Match effective native reviewer identities. A later clean reaffirmation
-        # by the same reviewer must not erase their valid pre-dispatch approval.
-        approvals &= before_dispatch
+    approvals = {reviewer for reviewer, (order, state) in native.items()
+                 if state == "APPROVED" and (reviewer not in revoked or order > revoked[reviewer][0])}
     if not approvals:
-        timing = " from a reviewer who also approved before manual CI dispatch" if approval_before is not None else ""
-        raise IndependentApprovalMissing("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head" + timing)
+        raise IndependentApprovalMissing(
+            "need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head")
     return ", ".join(sorted(approvals))
 
 
 @dataclass(frozen=True)
-class ValidationReview:
+class MergeReview:
     mode: str
     reviewers: str
     record: str = ""
@@ -539,71 +534,89 @@ def authenticated_actor() -> dict:
 
 
 def clean_owner_comment(body: str) -> bool:
-    # Only an explicit empty current findings section can open a terminal Ref.
-    # Historical disposition is not a license to put a new finding after Ref.
+    # Audit prose has no special field. Only the visible verdict and explicit
+    # empty Findings block can grant approval; explicit veto markers are
+    # scanned everywhere, including code excerpts and historical quotations.
     if not isinstance(body, str):
         return False
     lines = body.splitlines()
-    nonempty = [line.strip() for line in lines if line.strip()]
-    if not nonempty or nonempty[0] != "판정: 승인":
+    first = next((line.strip() for line in lines if line.strip()), "")
+    if first != "판정: 승인":
         return False
-    verdicts = 0
-    in_findings = in_reference = empty = False
+    approved = saw_findings = in_findings = empty = False
+    fence: tuple[str, int] | None = None
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
-    reference = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
-    severity = r"`?\[\s*P[0-3][^\]]*\]`?"
-    historical_finding = re.compile(
-        rf"^[-+*] +(?:이전 지적 처리:.*?{severity} +해결됨(?=\s|[.!。]|$)"
-        rf"|이전 +{severity} +해결 확인: +\S"
-        rf"|Previously resolved:.*?{severity}(?=\s|[.!。]|$))",
-        re.I,
+    finding_section = re.compile(r"(?:#{1,6}[ \t]+)?(?:findings|지적[ \t]*사항)(?:[ \t]*[:：][ \t]*(.*))?", re.I)
+    other_findings = re.compile(
+        r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*"
+        r"(?:(?:current\s+)?findings|(?:현재\s*)?지적\s*사항)\s*(?:[:：]|$)", re.I,
     )
-    reference_metadata = re.compile(
-        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|스킬/probe|"
-        r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
-        r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
-        re.I,
-    )
+    heading = re.compile(r"#{1,6}[ \t]+\S.*|[^\s#>*+`~\-:：][^:：]*[:：]")
+    quote_prefix = re.compile(r"^(?:> ?)+")
+    # Only column-zero fences, optionally with an exact left-aligned quote
+    # prefix, are tracked. Detect broader fence-like prefixes so we can decline
+    # ambiguous Markdown containers instead of trusting their field boundaries.
+    code_fence = re.compile(r"^((?:[ \t>]|[-+*][ \t]|\d{1,9}[.)][ \t])*)(`{3,}|~{3,})(.*)$")
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     for raw in lines:
         visible = raw.rstrip()
+        quote = quote_prefix.match(visible)
+        depth = quote.group().count(">") if quote else 0
+        if fence is not None and depth < fence[1]:
+            # A fence cannot outlive its block quote, even across a blank line.
+            fence = None
         if not visible.strip():
+            if in_findings and empty:
+                in_findings = False
             continue
         line = visible.replace("*", "").replace("_", "").strip()
-        if hidden_markup.search(raw) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
-            return False
-        if reference.fullmatch(visible):
-            if in_reference or verdicts != 1 or not (in_findings and empty):
+        if OWNER_VERDICT_MARKER.search(line):
+            if approved or line != "판정: 승인":
                 return False
-            in_reference = True
+            approved = True
             continue
-        if verdict := REVIEW_VERDICT.fullmatch(line):
-            if in_reference or verdict.group(1) != "승인":
-                return False
-            verdicts += 1
-        section = re.fullmatch(r"(?:#+\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", line, re.I)
-        if in_reference:
-            tags = OWNER_FINDING.findall(line)
-            if tags:
-                if len(tags) != 1 or not historical_finding.match(visible):
-                    return False
-            elif not reference_metadata.fullmatch(visible):
-                return False
-        elif REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
+        if OWNER_BARE_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_ADVISORY.search(line):
             return False
-        elif section:
-            if in_findings or visible.startswith((" ", "\t")):
+        delimiter = code_fence.match(visible)
+        if delimiter:
+            prefix, marker, info = delimiter.groups()
+            aligned = prefix == (quote.group() if quote else "")
+        if fence is not None:
+            if delimiter and depth == fence[1] and marker.startswith(fence[0]) and not info.strip():
+                # A superficially indented marker could close the rendered
+                # fence. Never carry a possibly closed fence across the review.
+                if not aligned:
+                    return False
+                fence = None
+            continue
+        if hidden_markup.search(raw):
+            return False
+        # Backticks in a backtick fence's info string make this an ordinary
+        # Markdown line, not a fence opener. A tilde info string can use them.
+        if delimiter and (marker.startswith("~") or "`" not in info):
+            if not aligned or (in_findings and not empty):
                 return False
-            in_findings = True
+            in_findings = False
+            fence = (marker, depth)
+            continue
+        if section := finding_section.fullmatch(line):
+            if saw_findings or visible.startswith((" ", "\t")):
+                return False
+            saw_findings = in_findings = True
             if section.group(1):
                 empty = bool(empty_findings.fullmatch(section.group(1)))
                 if not empty:
                     return False
+        elif other_findings.match(line):
+            return False
         elif in_findings:
-            if not empty_findings.fullmatch(line):
+            if empty and heading.fullmatch(visible):
+                in_findings = False
+            elif visible.startswith(("    ", "\t")) or not empty_findings.fullmatch(line):
                 return False
-            empty = True
-    return verdicts == 1 and in_findings and empty
+            else:
+                empty = True
+    return approved and saw_findings and empty
 
 
 OWNER_REVIEW_QUERY = """query($id: ID!) {
@@ -647,55 +660,34 @@ def verify_owner_review_node(item: dict, pr: dict) -> str:
     return node_id
 
 
-def owner_validation_review(rows: list[dict], pr: dict, dispatchers: tuple[dict, ...],
-                            approval_before: datetime | None) -> ValidationReview:
-    if not dispatchers or not all(is_repo_owner(actor) for actor in dispatchers) or not can_write(OWNER_LOGIN):
-        raise Refused("need independent GitHub approval or an authenticated repository-owner dispatch "
-                      "after their qualifying review")
+def owner_merge_review(rows: list[dict], pr: dict) -> MergeReview:
+    if not can_write(OWNER_LOGIN):
+        raise Refused("need independent GitHub approval or an authenticated repository-owner review")
     head = pr["head"]["sha"]
     own = [row for row in rows if row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN
            and row.get("state") in {"COMMENTED", "APPROVED", "DISMISSED", "CHANGES_REQUESTED"}]
     if not own:
-        raise Refused("owner approval requires an exact-head clean owner COMMENTED review")
+        raise Refused("need independent GitHub approval or an exact-head clean owner COMMENTED review")
     latest = max(own, key=lambda row: review_order(row, "submitted_at"))
     if (latest.get("state") != "COMMENTED" or latest.get("author_association") != "OWNER" or
             not is_repo_owner(latest.get("user")) or not clean_owner_comment(latest.get("body"))):
-        raise Refused("owner approval requires the latest exact-head owner COMMENTED approval with no findings or suggestions")
-    if approval_before is not None and review_order(latest, "submitted_at")[0] >= approval_before:
-        raise Refused("the still-current owner approval must be submitted before manual CI dispatch")
-    body = pr.get("body") or ""
-    if not isinstance(body, str):
-        raise Refused("invalid PR body")
-    check_dependencies(pr["number"], body, pr["base"]["sha"])
-    return ValidationReview("owner-approved", OWNER_LOGIN, verify_owner_review_node(latest, pr))
+        raise Refused("merge requires the latest exact-head owner COMMENTED approval with no findings or suggestions")
+    return MergeReview("owner-approved", OWNER_LOGIN, verify_owner_review_node(latest, pr))
 
 
-def validation_review(pr: dict, *, approval_before: datetime | None,
-                      dispatchers: tuple[dict, ...] = (), operator: bool = False,
-                      owner_route: bool = False) -> ValidationReview:
+def merge_review(pr: dict) -> MergeReview:
     number, head = pr["number"], pr["head"]["sha"]
-    rows = pages(f"pulls/{number}/reviews", query=("per_page=100",))
-    independent = None
+    path, query = f"pulls/{number}/reviews", ("per_page=100",)
+    rows = pages(path, query=query)
     try:
-        independent = review_decision(rows, head, login(pr.get("user")), approval_before=approval_before)
+        result = MergeReview("independent", review_decision(rows, head, login(pr.get("user"))))
     except IndependentApprovalMissing:
-        if (not owner_route and not is_repo_owner(pr.get("user")) and not
-                any(row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN for row in rows)):
-            raise
-    # Never catch a substantive review veto. When verifying an already-recorded
-    # owner run, a subsequent independent approval does not reclassify its mode.
-    if independent and not owner_route:
-        result = ValidationReview("independent", independent)
-    else:
-        if operator:
-            dispatchers = (authenticated_actor(),)
-        result = owner_validation_review(rows, pr, dispatchers, approval_before)
-        # The node check catches edits to the selected body; reread the exact
-        # head review list to detect a newer veto or withdrawal during admission.
-        confirmed = pages(f"pulls/{number}/reviews", query=("per_page=100",))
-        if ([row for row in confirmed if row.get("commit_id") == head] !=
-                [row for row in rows if row.get("commit_id") == head]):
-            raise Refused("GitHub review records changed during owner approval verification")
+        # Only an absent approval can fall back. Never bypass a real veto.
+        result = owner_merge_review(rows, pr)
+    confirmed = pages(path, query=query)
+    if ([row for row in confirmed if row.get("commit_id") == head] !=
+            [row for row in rows if row.get("commit_id") == head]):
+        raise Refused("GitHub review records changed during merge review verification")
     check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
     return result
 
@@ -729,11 +721,11 @@ def official_workflow() -> int:
     return identity
 
 
-def owner_proof_title(pr: dict, record: str) -> str:
-    return f"Verified owner approval v1 for {dispatch_title(pr)} review {record}"
+def validation_proof_title(pr: dict) -> str:
+    return f"Verified GE validation v2 for {dispatch_title(pr)}"
 
 
-def exact_ci(pr: dict, independent: str | None) -> tuple[tuple[int, int], ValidationReview]:
+def exact_ci(pr: dict) -> tuple[int, int]:
     identity = official_workflow()
     result = object_value(api(f"actions/workflows/{identity}/runs",
                                query=("event=workflow_dispatch", f"head_sha={pr['base']['sha']}",
@@ -750,38 +742,25 @@ def exact_ci(pr: dict, independent: str | None) -> tuple[tuple[int, int], Valida
     if latest.get("status") != "completed" or latest.get("conclusion") != "success":
         raise Refused(f"latest official manual CI run {run_id} attempt {attempt} is "
                       f"{latest.get('status')}/{latest.get('conclusion')}; need completed/success")
+    verify_run_dispatcher(latest)
     job_list = object_value(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs",
                                 query=("per_page=100",)), "CI attempt jobs")
     attempt_jobs = list_value(job_list.get("jobs"), "CI jobs")
-    if any(job.get("name") == LEGACY_OWNER_CHECK for job in attempt_jobs):
-        raise Refused("legacy owner-check is not merge CI evidence; use fresh owner-approved or independent validation")
-    jobs = [job for job in attempt_jobs if job.get("name") in {CHECK, OWNER_APPROVAL_CHECK}]
+    if any(job.get("name") in {LEGACY_OWNER_CHECK, LEGACY_OWNER_APPROVAL_CHECK} for job in attempt_jobs):
+        raise Refused("legacy owner validation is not merge CI evidence; use fresh validation v2")
+    jobs = [job for job in attempt_jobs if job.get("name") == CHECK]
     if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
             jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != pr["base"]["sha"] or
             jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt):
         raise Refused("latest official CI run does not have one successful canonical validation job on trusted main")
-    if jobs[0]["name"] == OWNER_APPROVAL_CHECK:
-        created = checked_timestamp(latest.get("created_at"), "owner validation dispatch creation")
-        review = validation_review(pr, approval_before=created,
-                                   dispatchers=(latest.get("actor"), latest.get("triggering_actor")), owner_route=True)
-        marker = owner_proof_title(pr, review.record)
-    else:
-        if independent is None:
-            raise IndependentApprovalMissing("need independent GitHub approval for this independent validation result")
-        review = ValidationReview("independent", independent)
-        marker = f"Verified {dispatch_title(pr)}"
-    # Successful job and proof from the trusted workflow itself, never a PR
-    # comment, candidate job, or cosmetic commit status.
+    # Only the versioned trusted proof counts. Older review-bound evidence,
+    # arbitrary candidate jobs and cosmetic commit statuses do not count.
     steps = list_value(jobs[0].get("steps"), "CI verdict steps")
-    proof = [step for step in steps if step.get("name") == marker]
-    if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
-        raise Refused("manual CI lacks successful proof of the reviewed PR, exact tested head and current main")
-    opposite = (f"Verified {dispatch_title(pr)}" if review.mode == "owner-approved"
-                else f"Verified owner approval v1 for {dispatch_title(pr)} review ")
-    if any(isinstance(step.get("name"), str) and step["name"].startswith(opposite) and
-           step.get("conclusion") == "success" for step in steps):
-        raise Refused("manual CI contains contradictory review-mode proof")
-    return (run_id, attempt), review
+    for expected in ("Require all planned validation lanes", validation_proof_title(pr)):
+        proof = [step for step in steps if step.get("name") == expected]
+        if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
+            raise Refused("manual CI lacks successful proof of the required lanes, exact PR, head and current main")
+    return run_id, attempt
 
 
 @dataclass(frozen=True)
@@ -813,18 +792,8 @@ def verify_tools_at_base(base: str, paths: tuple[str, ...]) -> None:
             raise Refused("tool differs from current main; run it from an up-to-date trusted checkout")
 
 
-def checked_review(pr: dict, *, approval_before: datetime | None = None) -> str:
-    number, head = pr["number"], pr["head"]["sha"]
-    reviewers = review_decision(pages(f"pulls/{number}/reviews", query=("per_page=100",)),
-                                head, login(pr.get("user")), approval_before=approval_before)
-    check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
-    return reviewers
-
-
-def validation_admission(number: int, expected_head: str, expected_base: str | None = None, *,
-                         approval_before: datetime | None = None, dispatchers: tuple[dict, ...] = (),
-                         operator: bool = False) -> tuple[dict, ValidationReview]:
-    """Read-only; use this from both the trusted operator and workflow planner."""
+def validation_admission(number: int, expected_head: str, expected_base: str | None = None) -> dict:
+    """Bind current same-repository PR and refs without reading review records."""
     verify_origin()
     head = sha(expected_head, "expected head")
     pr = pull(number, ready=True)
@@ -835,14 +804,22 @@ def validation_admission(number: int, expected_head: str, expected_base: str | N
         raise Refused("PR base does not match the recorded validation base")
     if remote_tip(MAIN) != base or remote_tip(pr["head"]["ref"]) != head:
         raise Refused("PR and origin disagree about the current base or head")
-    reviewers = validation_review(pr, approval_before=approval_before, dispatchers=dispatchers, operator=operator)
-    confirmed = pull(number, ready=True)
-    if pr_binding(confirmed) != pr_binding(pr):
+    if pr_binding(pull(number, ready=True)) != pr_binding(pr):
         raise Refused("PR head or base changed during validation admission")
-    if reviewers.mode == "owner-approved" and (confirmed.get("user") != pr.get("user") or
-                                                confirmed.get("body") != pr.get("body")):
-        raise Refused("PR author or prerequisite declarations changed during owner approval verification")
-    return pr, reviewers
+    return pr
+
+
+def verify_run_dispatcher(run: dict, *, expected: tuple[str, str] | None = None) -> None:
+    # Only first attempts are eligible, so the registered triggering actor is
+    # the original dispatcher. A matching display name is not a user identity.
+    actor, trigger = run.get("actor"), run.get("triggering_actor")
+    dispatcher = login(actor)
+    if (not dispatcher or dispatcher != login(trigger) or
+            positive_id(actor.get("id"), "dispatcher identity") !=
+            positive_id(trigger.get("id"), "triggering actor identity") or
+            (expected is not None and expected != (dispatcher, dispatcher)) or
+            not can_write(dispatcher)):
+        raise Refused("manual CI requires the verified original dispatcher with repository write authority")
 
 
 def verify_dispatch_checkout(base: str) -> None:
@@ -855,7 +832,7 @@ def verify_dispatch_checkout(base: str) -> None:
         raise Refused("manual CI workflow is not installed on main; owner-reviewed bootstrap is required") from exc
 
 
-def validate_in_actions(number: int, expected_head: str, expected_base: str) -> tuple[dict, ValidationReview]:
+def validate_in_actions(number: int, expected_head: str, expected_base: str) -> dict:
     base = sha(expected_base, "expected Actions base")
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
             os.environ.get("GITHUB_REF") != f"refs/heads/{MAIN}" or os.environ.get("GITHUB_SHA") != base or
@@ -871,52 +848,76 @@ def validate_in_actions(number: int, expected_head: str, expected_base: str) -> 
     run = object_value(api(f"actions/runs/{run_id}"), "manual validation run")
     if run.get("id") != run_id or run.get("run_attempt") != attempt:
         raise Refused("GitHub did not confirm the same running attempt from Actions")
-    dispatched = checked_timestamp(run.get("created_at"), "dispatch creation")
-    actors = {os.environ.get("GITHUB_ACTOR", "").casefold(), os.environ.get("GITHUB_TRIGGERING_ACTOR", "").casefold()}
-    dispatchers = (run.get("actor"), run.get("triggering_actor"))
-    registered_actors = {login(actor) for actor in dispatchers}
-    if "" in actors or actors != registered_actors or not all(can_write(actor) for actor in actors):
-        raise Refused("manual CI dispatch and any rerun require verified repository write authority")
-    pr, reviewers = validation_admission(number, expected_head, base, approval_before=dispatched,
-                                         dispatchers=dispatchers)
+    verify_run_dispatcher(run, expected=(os.environ.get("GITHUB_ACTOR", "").casefold(),
+                                         os.environ.get("GITHUB_TRIGGERING_ACTOR", "").casefold()))
+    pr = validation_admission(number, expected_head, base)
     verify_dispatch_checkout(base)
     if not run_is_exact(run, pr, official_workflow()):
-        raise Refused("GitHub run metadata does not bind the official dispatch to this reviewed head and current main")
+        raise Refused("GitHub run metadata does not bind the official dispatch to this exact PR, head and current main")
     if remote_tip(MAIN) != base or remote_tip(pr["head"]["ref"]) != pr["head"]["sha"]:
         raise Refused("PR head or main changed before Actions admission completed")
-    return pr, reviewers
+    return pr
 
 
 def verify_dispatch_ancestry(number: int, base: str, head: str) -> None:
     try:
         kind = git("cat-file", "-t", head).strip()
     except Refused as exc:
-        raise Refused(f"reviewed PR head is not present locally; run git fetch origin refs/pull/{number}/head "
+        raise Refused(f"PR head is not present locally; run git fetch origin refs/pull/{number}/head "
                       "and verify the expected full SHA before retrying") from exc
     if kind != "commit":
-        raise Refused("the local reviewed PR head object is not a commit")
-    ancestor(base, head, "the reviewed PR head does not include current main; "
-             "update the PR and obtain qualifying approval on the new head")
+        raise Refused("the local PR head object is not a commit")
+    ancestor(base, head, "the PR head does not include current main; update the PR before validation")
 
 
-def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, ValidationReview]:
-    pr, reviewers = validation_admission(number, expected_head, operator=True)
+def confirmed_dispatch_run(raw: str, pr: dict, workflow_id: int, actor: dict) -> int | None:
+    # GitHub's versioned dispatch reply identifies our own run; do not infer
+    # ownership from a concurrent run with the same workflow inputs.
+    try:
+        receipt = object_value(json.loads(raw), "dispatch receipt")
+        run_id = positive_id(receipt.get("workflow_run_id"), "dispatched run ID")
+    except (json.JSONDecodeError, Refused):
+        return None
+    for delay in READ_BACKOFF:
+        if delay:
+            sleep(delay)
+        try:
+            run = object_value(api(f"actions/runs/{run_id}", timeout=5), "dispatched run")
+        except Refused:
+            continue
+        if (run.get("id") == run_id and run.get("run_attempt") == 1 and run_is_exact(run, pr, workflow_id)
+                and all(login(run.get(role)) == login(actor) and run[role].get("id") == actor["id"]
+                        for role in ("actor", "triggering_actor"))):
+            return run_id
+    return None
+
+
+def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, int | None]:
+    actor = authenticated_actor()
+    dispatcher = login(actor)
+    if not dispatcher or not can_write(dispatcher):
+        raise Refused("manual CI requires the authenticated dispatcher to have repository write authority")
+    positive_id(actor.get("id"), "authenticated dispatcher identity")
+    pr = validation_admission(number, expected_head)
     head, base = pr["head"]["sha"], pr["base"]["sha"]
     verify_dispatch_checkout(base)
     verify_dispatch_ancestry(number, base, head)
     identity = official_workflow()
     if not dry_run:
-        latest, latest_reviewers = validation_admission(number, head, base, operator=True)
-        if (pr_binding(pr) != pr_binding(latest) or reviewers != latest_reviewers or remote_tip(MAIN) != base or
-                (reviewers.mode == "owner-approved" and latest.get("body") != pr.get("body"))):
-            raise Refused("approval or validation evidence changed before dispatch")
+        latest = validation_admission(number, head, base)
+        if pr_binding(pr) != pr_binding(latest):
+            raise Refused("PR binding changed before dispatch")
         verify_dispatch_ancestry(number, base, head)
         data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base}}
-        # GitHub normally returns HTTP 204, so there is no JSON body to parse.
-        command("gh", "api", "--hostname", "github.com", "-X", "POST",
-                f"repos/{REPO}/actions/workflows/{identity}/dispatches", "--input", "-",
-                input_text=json.dumps(data))
-    return pr, reviewers
+        try:
+            receipt = command("gh", "api", "--hostname", "github.com", "-X", "POST",
+                              f"repos/{REPO}/actions/workflows/{identity}/dispatches",
+                              "-H", f"X-GitHub-Api-Version: {DISPATCH_API_VERSION}", "--input", "-",
+                              input_text=json.dumps(data))
+        except Refused as exc:
+            raise Refused(f"GitHub did not confirm the dispatch response; check Actions before retrying ({exc})") from exc
+        return pr, confirmed_dispatch_run(receipt, pr, identity, actor)
+    return pr, None
 
 
 def eligibility(number: int, expected: str | None = None) -> MergePlan:
@@ -940,12 +941,8 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     check_attribution(f"{title}\n{body}", "PR title or description")
     require_delegator_for_metadata(base, head, body)
     check_dependencies(number, body, base)
-    independent = None
-    try:
-        independent = checked_review(pr)
-    except IndependentApprovalMissing:
-        pass
-    run, review = exact_ci(pr, independent)
+    run = exact_ci(pr)
+    review = merge_review(pr)
     confirmed = pull(number, ready=True)
     if (pr_binding(confirmed) != pr_binding(pr) or confirmed.get("body") != pr.get("body") or
             confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head):

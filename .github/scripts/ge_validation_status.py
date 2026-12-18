@@ -9,10 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "git"))
 import _workflow as flow
 
 RUN_URL = f"https://github.com/{flow.REPO}/actions/runs/"
-LABELS = {
-    "independent": "GE validation",
-    "owner-approved": "GE owner validation (display only)",
-}
 STATES = {
     "pending": ("pending", "Validation is running"),
     "success": ("success", "Validation passed"),
@@ -85,14 +81,13 @@ def publish(env) -> bool:
     number_text = env.get("GE_STATUS_PR", "")
     head = flow.sha(env.get("GE_STATUS_HEAD", ""), "admitted head")
     base = flow.sha(env.get("GE_STATUS_BASE", ""), "admitted base")
-    admission = env.get("GE_STATUS_ADMISSION")
     result = env.get("GE_STATUS_RESULT")
     run_id_text = env.get("GITHUB_RUN_ID", "")
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
             env.get("GITHUB_REF") != "refs/heads/main" or env.get("GITHUB_SHA") != base or
             env.get("GITHUB_REPOSITORY") != flow.REPO or env.get("GITHUB_RUN_ATTEMPT") != "1" or
             not re.fullmatch(r"[1-9][0-9]{0,9}", number_text) or
-            not re.fullmatch(r"[1-9][0-9]*", run_id_text) or admission not in LABELS or result not in STATES):
+            not re.fullmatch(r"[1-9][0-9]*", run_id_text) or result not in STATES):
         raise flow.Refused("status requires an admitted first-attempt GE dispatch on trusted main")
 
     number, run_id = int(number_text), int(run_id_text)
@@ -106,7 +101,7 @@ def publish(env) -> bool:
         raise flow.Refused("status source run is not official validation for the admitted PR, head and base")
     flow.positive_id(run.get("run_number"), "status source run number")
 
-    context = f"{LABELS[admission]} / PR #{number}"
+    context = f"GE validation / PR #{number}"
     if older_than_displayed(run, pr, identity, context):
         return False
     current = same_revision(number, head, base)

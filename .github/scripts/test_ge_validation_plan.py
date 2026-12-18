@@ -303,11 +303,11 @@ def step_shell(name):
 
 class AdmissionTests(unittest.TestCase):
     def invoke(self, **overrides):
-        shell = step_shell("Require a qualifying current review on the exact PR")
+        shell = step_shell("Verify trusted dispatch and exact PR revision")
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             mock = home / "python3"
-            mock.write_text('#!/bin/bash\nprintf "%s\n" "$@" > "$ARGUMENTS"\nprintf "admission=%s\nreview_record=%s\n" "$MOCK_MODE" "$MOCK_RECORD"\nexit "$MOCK_EXIT"\n')
+            mock.write_text('#!/bin/bash\nprintf "%s\n" "$@" > "$ARGUMENTS"\nprintf "%s\n" "$MOCK_OUTPUT"\nexit "$MOCK_EXIT"\n')
             mock.chmod(0o700)
             arguments = home / "arguments"
             output = home / "output"
@@ -317,7 +317,7 @@ class AdmissionTests(unittest.TestCase):
                 "GITHUB_RUN_ATTEMPT": "1",
                 "GITHUB_SHA": BASE, "GE_VALIDATION_PR": "35",
                 "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE,
-                "MOCK_EXIT": "0", "MOCK_MODE": "independent", "MOCK_RECORD": "",
+                "MOCK_EXIT": "0", "MOCK_OUTPUT": "",
                 "ARGUMENTS": str(arguments), "GITHUB_OUTPUT": str(output),
                 **overrides,
             }
@@ -331,17 +331,12 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(arguments, ["-B", "tools/git/validate_pr.py", "35", "--expect-head",
                                      HEAD, "--expect-base", BASE, "--admit"])
-        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}", "admission=independent", "review_record="])
-        result, _, output = self.invoke(MOCK_MODE="owner-approved", MOCK_RECORD="PRR_abcd-12")
+        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}"])
+
+    def test_binding_is_not_read_from_helper_stdout(self):
+        result, _, output = self.invoke(MOCK_OUTPUT=f"head={BASE}\nreview_record=fake")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}",
-                                  "admission=owner-approved", "review_record=PRR_abcd-12"])
-        for mode, record in (("owner-check", "owner-node"), ("unexpected", ""), ("owner-approved", ""),
-                             ("owner-approved", "node\nreview_record=forged"), ("independent", "owner-node")):
-            with self.subTest(mode=mode, record=record):
-                result, _, output = self.invoke(MOCK_MODE=mode, MOCK_RECORD=record)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(output)
+        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}"])
 
     def test_non_main_and_stale_or_invalid_dispatch_refused_before_admission(self):
         for override in (
@@ -356,7 +351,7 @@ class AdmissionTests(unittest.TestCase):
                 self.assertFalse(arguments)
                 self.assertFalse(output)
 
-    def test_refused_or_stale_review_has_no_outputs(self):
+    def test_rejected_dispatch_has_no_outputs(self):
         result, arguments, output = self.invoke(MOCK_EXIT="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--admit", arguments)
@@ -393,10 +388,12 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn("\n  status-pending:\n    needs: plan\n    if: needs.plan.result == 'success'\n", caller)
         self.assertIn("\n  status-result:\n    needs: [plan, status-pending, validation]\n"
                       "    if: always() && needs.plan.result == 'success'\n", caller)
-        for name, value in (("pr", "pr"), ("head", "head_sha"), ("base", "base_sha"), ("admission", "admission")):
+        for name, value in (("pr", "pr"), ("head", "head_sha"), ("base", "base_sha")):
             self.assertEqual(caller.count(f"      {name}: ${{{{ needs.plan.outputs.{value} }}}}"), 2)
         self.assertIn("      result: ${{ needs.validation.result }}", caller)
         self.assertIn("      result: pending", caller)
+        self.assertNotIn("GE_STATUS_ADMISSION", publish)
+        self.assertNotIn("review_record", caller)
         self.assertIn("\non:\n  workflow_call:\n", publish)
         self.assertNotRegex(publish, r"(?m)^  (?:push|pull_request|pull_request_target|workflow_dispatch):")
         self.assertIn("github.run_attempt == 1", publish)
@@ -422,7 +419,7 @@ class VerdictTests(unittest.TestCase):
         shell = step_shell("Require all planned validation lanes")
         env = {
             **os.environ, "GITHUB_RUN_ATTEMPT": "1", "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
-            "ADMISSION": "independent", "REVIEW_RECORD": "", "EXPECTED_PR": "35", "TESTED_PR": "35",
+            "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
             "EXPECTED_BASE": BASE, "TESTED_BASE": BASE,
             "HEADLESS": "success", "LINUX_QT_VTK": "success", "WINDOWS_QT_VTK": "success",
@@ -431,39 +428,28 @@ class VerdictTests(unittest.TestCase):
         return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
                               env=env, capture_output=True, text=True)
 
-    def test_run_name_binds_pr_number_and_base(self):
+    def test_run_name_and_v2_proof_bind_exact_revision_without_review(self):
         binding = "run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ inputs.base }}'"
-        proof = ("      - name: 'Verified GE PR #${{ needs.plan.outputs.pr }} head "
+        proof = ("      - name: 'Verified GE validation v2 for GE PR #${{ needs.plan.outputs.pr }} head "
                  "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'")
         lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
         self.assertIn(binding, lines)
         self.assertIn(proof, lines)
         self.assertGreater(lines.index(proof), lines.index("      - name: Require all planned validation lanes"))
-        self.assertEqual(lines[lines.index(proof) + 1].strip(), "if: needs.plan.outputs.admission == 'independent'")
-        owner_proof = ("      - name: 'Verified owner approval v1 for GE PR #${{ needs.plan.outputs.pr }} head "
-                       "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }} "
-                       "review ${{ needs.plan.outputs.review_record }}'")
-        self.assertIn(owner_proof, lines)
-        self.assertGreater(lines.index(owner_proof), lines.index("      - name: Require all planned validation lanes"))
-        self.assertEqual(lines[lines.index(owner_proof) + 1].strip(),
-                         "if: needs.plan.outputs.admission == 'owner-approved'")
-        self.assertIn("GE Owner Validation", "\n".join(lines))
-        self.assertNotIn("GE Owner Check (not merge evidence)", "\n".join(lines))
+        self.assertEqual(lines[lines.index(proof) + 1].strip(), "run: 'true'")
+        for obsolete in ("Verified owner approval", "GE Owner Validation", "review_record", "ADMISSION"):
+            self.assertNotIn(obsolete, "\n".join(lines))
 
     def test_scope_result_pairs(self):
         r = self.verdict()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        r = self.verdict(ADMISSION="owner-approved", REVIEW_RECORD="owner-node", PLAN_SCOPE="docs", HEADLESS="skipped",
+        r = self.verdict(PLAN_SCOPE="docs", HEADLESS="skipped",
                          LINUX_QT_VTK="skipped", WINDOWS_QT_VTK="skipped")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_gate_refuses_incomplete_or_untrusted_evidence(self):
         for override in (
             {"PLAN_RESULT": "skipped"}, {"PLAN_SCOPE": ""}, {"TESTED_HEAD": BASE},
-            {"ADMISSION": ""}, {"ADMISSION": "owner"}, {"ADMISSION": "owner-check"},
-            {"ADMISSION": "owner-approved"}, {"ADMISSION": "owner-approved", "REVIEW_RECORD": "node here"},
-            {"REVIEW_RECORD": "owner-node"},
-            {"ADMISSION": "owner-approved", "REVIEW_RECORD": "owner-node", "WINDOWS_QT_VTK": "failure"},
             {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
             {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
