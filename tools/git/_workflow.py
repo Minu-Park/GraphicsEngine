@@ -23,10 +23,22 @@ OWNER_LOGIN = "minu-park"
 OWNER_ID = 139185865
 OWNER_FINDING = re.compile(r"\[\s*(?:severity[ \t]*[:：][ \t]*)?P[0-3](?=\s|[\]·/:;–-])", re.I)
 OWNER_ADVISORY = re.compile(
-    r"(?<!\w)(?:P[0-3][ \t]*(?:[·/–-]|제안\b|suggestions?\b)"
+    # A single colon labels a finding; C++ scope delimiters are not labels.
+    r"(?<!\w)(?:P[0-3]`*[ \t]*(?:[:：](?![:：])|[·/–-]|제안\b|suggestions?\b)"
     r"|(?:suggestions?|제안|수정[ \t]*필요|변경[ \t]*요청|changes? requested)[ \t]*[:：])", re.I,
 )
-OWNER_VERDICT_MARKER = re.compile(r"(?<!\w)(?:판정|verdict)[ \t]*[:：]", re.I)
+OWNER_BARE_FINDING = re.compile(
+    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*[:：]\s*)?P[0-3](?=\s|\||$)", re.I,
+)
+OWNER_VERDICT_MARKER = re.compile(
+    r"(?<!\w)(?:판정|verdict)`*[ \t]*[:：](?![:：])"
+    # Korean compound labels have no word boundary before 판정. Require a
+    # recognizable review decision there, not unrelated classifiers such as
+    # 품질판정: nominal range.
+    r"|판정`*[ \t]*[:：](?![:：])[ \t]*`*"
+    r"(?:승인|수정[ \t]*필요|변경[ \t]*요청|반려|거부)(?!\w)",
+    re.I,
+)
 SHA = re.compile(r"[0-9a-f]{40}")
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITE_ACCESS = {"admin", "maintain", "write"}
@@ -573,7 +585,7 @@ def clean_owner_comment(body: str) -> bool:
                 return False
             approved = True
             continue
-        if REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.search(line):
+        if OWNER_BARE_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.search(line):
             return False
         if reference.fullmatch(visible):
             if in_reference or not (approved and in_findings and empty):

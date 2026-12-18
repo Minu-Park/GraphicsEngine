@@ -744,6 +744,36 @@ class ToolTest(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertFalse(flow.clean_owner_comment(verdict + body))
 
+    def test_owner_ref_rejects_inline_priorities_and_compound_decisions(self):
+        prefix = "판정: 승인\n지적 사항: 없음\nRef:\n"
+        for line in (
+            "- Note: P1: current data loss",
+            "- Note: Severity: P0: crash",
+            "- P1： current data loss",
+            "- `P1:` crash",
+            "- Note: `P1`： error",
+            "> **P2** : regression",
+            "- 재판정: 수정 필요",
+            "- 최종판정: 변경 요청",
+            "- 요약: **최종판정** ： `수정 필요`",
+            "- 검토판정: 승인",
+            "- 최종판정: 반려",
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(flow.clean_owner_comment(prefix + line))
+
+    def test_owner_ref_does_not_mistake_code_scope_or_ordinary_prose_for_findings(self):
+        prefix = "판정: 승인\n지적 사항: 없음\nRef:\n"
+        for line in (
+            "- P1::decode describes a C++ scope",
+            "- Notes: `P1::Uploader::load` and `P0::Frame` were read",
+            "- Doxygen refers to **P2::hasValue**",
+            "- 품질판정: nominal output class",
+            "- 코드 검사: `final_verdict_counter`와 여러 후보 단계를 확인했습니다.",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(flow.clean_owner_comment(prefix + line))
+
     def test_owner_check_rejects_advisories_and_other_trusted_vetoes(self):
         args = (str(PR), "--expect-head", HEAD, "--dry-run")
         for line in ("- [P3·제안] tighten this", "- [P3/suggestion] clarify", "Ref\n- [P3] zero findings",
