@@ -49,7 +49,15 @@ The validation workflow calls these platform lanes when required:
 | --- | --- |
 | [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDK |
 | [GE v2 Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk.yml) | Linux full Qt/VTK and software OpenGL framebuffer |
-| [GE v2 Windows Qt and VTK framebuffer](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows Workbench, software framebuffer and relocated MeshProjection SDK |
+| [GE v2 Windows Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows full Qt/VTK, Workbench 2D/3D framebuffer and relocated MeshProjection SDK |
+
+Both Qt/VTK lanes build the full DEFAULT renderer composition with tests enabled.
+They require the same [CTest registry](../../.github/scripts/qt-vtk-tests.txt),
+a non-skipped passing result for every registered test and the same named
+QtTest witnesses. Any platform-specific or explicit opt-in QtTest row skips
+are reported separately and are not verification. Workbench is built in a
+separate composition for framebuffer evidence; the Windows lane also checks
+the relocated VTK compute-only MeshProjection SDK.
 
 For docs-only changes the required gate is the exact-head documentation/policy
 check. For source, test or build changes, retain the required hosted lanes and
