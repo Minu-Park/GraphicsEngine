@@ -1,13 +1,14 @@
 """Build and run the full Qt/VTK composition, not the portable profile."""
 
+import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / "build" / "qt-vtk"
 EXPECTED = (Path(__file__).with_name("qt-vtk-tests.txt")).read_text().splitlines()
 
 
@@ -26,12 +27,27 @@ def check_names(names, context):
         )
 
 
-def configure(build, *, workbench):
+def windows_sdk_options(prefix):
+    library = prefix.resolve() / "Library"
+    plugins = library / "lib" / "qt6" / "plugins"
+    os.environ["PATH"] = os.pathsep.join((str(library / "bin"), os.environ["PATH"]))
+    os.environ["QT_PLUGIN_PATH"] = str(plugins)
+    os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(plugins / "platforms")
+    return (
+        f"-DCMAKE_PREFIX_PATH={library.as_posix()}",
+        f"-DQt6_DIR={(library / 'lib' / 'cmake' / 'Qt6').as_posix()}",
+        f"-DVTK_DIR={(library / 'lib' / 'cmake' / 'vtk-9.7').as_posix()}",
+        "-DCMAKE_CXX_COMPILER=cl",
+        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL",
+    )
+
+
+def configure(build, *, workbench, tests, sdk_options):
     run(
         "cmake", "-S", ".", "-B", str(build), "-G", "Ninja",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DGRAPHICSENGINE_PROFILE=DEFAULT",
-        "-DGRAPHICSENGINE_BUILD_TESTS=ON",
+        f"-DGRAPHICSENGINE_BUILD_TESTS={'ON' if tests else 'OFF'}",
         "-DGRAPHICSENGINE_BUILD_RENDERER=ON",
         "-DGRAPHICSENGINE_BUILD_SHARED=OFF",
         f"-DGRAPHICSENGINE_BUILD_WORKBENCH={'ON' if workbench else 'OFF'}",
@@ -40,19 +56,31 @@ def configure(build, *, workbench):
         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF",
         "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF",
         "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
+        *sdk_options,
     )
 
+
 def main():
-    configure(BUILD, workbench=False)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--windows-sdk-prefix", type=Path,
+                        help="the locked SDK installation prefix containing Library/ (MSVC x64)")
+    args = parser.parse_args()
+    windows = os.name == "nt"
+    if windows != (args.windows_sdk_prefix is not None):
+        parser.error("Windows requires --windows-sdk-prefix; other hosts use their installed SDK")
+    sdk_options = windows_sdk_options(args.windows_sdk_prefix) if windows else ()
+    build = ROOT / "build" / "qt-vtk"
+    configure(build, workbench=False, tests=True, sdk_options=sdk_options)
     registry = json.loads(run(
-        "ctest", "--test-dir", str(BUILD), "--show-only=json-v1", capture=True
+        "ctest", "--test-dir", str(build), "--show-only=json-v1", capture=True
     ))
     check_names([test["name"] for test in registry["tests"]], "CTest registration")
-    run("cmake", "--build", str(BUILD))
+    run("cmake", "--build", str(build))
     with tempfile.TemporaryDirectory(prefix="ge-qt-vtk-") as temp:
         report = str(Path(temp) / "ctest.xml")
         run(
-            "ctest", "--test-dir", str(BUILD), "--parallel", "1",
+            "ctest", "--test-dir", str(build), "--parallel", "1",
             "--no-tests=error", "--stop-on-failure", "--output-on-failure",
             "--output-junit", report,
         )
@@ -63,7 +91,7 @@ def main():
                 raise SystemExit(f"CTest did not pass: {case.attrib['name']}")
         print(f"Passed all {len(cases)} registered Qt/VTK CTests", flush=True)
 
-    reports = BUILD / "Testing" / "QtTest"
+    reports = build / "Testing" / "QtTest"
     required = {
         "GraphicsEngineGeometryPreviewTests": ("meshProjectsToAutomaticGridWithRainbowRange",),
         "GraphicsEngineImageViewBackendRoiTests": ("packedBayerKeepsFixedPixelsAtPreviewThreshold",),
@@ -84,8 +112,8 @@ def main():
 
     # Workbench uses the native Engine, unlike the legacy Qt IPC build above.
     # Do not replace the full registry with this separate rendering probe.
-    workbench = ROOT / "build" / "qt-vtk-workbench"
-    configure(workbench, workbench=True)
+    workbench = ROOT / "build" / ("windows-qt-vtk" if windows else "qt-vtk-workbench")
+    configure(workbench, workbench=True, tests=not windows, sdk_options=sdk_options)
     run("cmake", "--build", str(workbench), "--target", "GeWorkbench")
 
 
