@@ -18,6 +18,13 @@ void describe(QString* error, const std::string& detail)
     if (error && !detail.empty())
         *error = QString::fromLocal8Bit(detail.data(), static_cast<qsizetype>(detail.size()));
 }
+
+bool complete(bool result, QString* error, const std::string& detail)
+{
+    if (error && result) error->clear();
+    else describe(error, detail);
+    return result;
+}
 }
 
 struct IpcChannel::Impl
@@ -71,24 +78,21 @@ bool IpcChannel::childProcessSetup(std::function<void()>* setup, QString* error)
 {
     std::string detail;
     const auto result = _impl->implementation->childProcessSetup(setup, error ? &detail : nullptr);
-    describe(error, detail);
-    return result;
+    return complete(result, error, detail);
 }
 
 bool IpcChannel::waitForPeer(qint64 processId, int timeoutMs, QString* error)
 {
     std::string detail;
     const auto result = _impl->implementation->waitForPeer(processId, timeoutMs, error ? &detail : nullptr);
-    describe(error, detail);
-    return result;
+    return complete(result, error, detail);
 }
 
 bool IpcChannel::beginDuplex(QString* error)
 {
     std::string detail;
     const auto result = _impl->implementation->beginDuplex(error ? &detail : nullptr);
-    describe(error, detail);
-    return result;
+    return complete(result, error, detail);
 }
 
 void IpcChannel::wakeDuplex() noexcept { _impl->implementation->wakeDuplex(); }
@@ -126,8 +130,7 @@ bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor*
     const bool result = !descriptor ? ipc.send(bytes(payload), nativeError)
         : readOnlyDescriptor ? ipc.sendReadOnlyDescriptor(bytes(payload), *descriptor, nativeError)
         : ipc.sendWithDescriptor(bytes(payload), *descriptor, nativeError);
-    describe(error, detail);
-    return result;
+    return complete(result, error, detail);
 }
 
 IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, QString* error)
@@ -191,8 +194,7 @@ bool IpcChannel::setSocketBufferSizesForTest(int sendBytes, int receiveBytes,
     std::string detail;
     const auto result = _impl->implementation->setSocketBufferSizesForTest(
         sendBytes, receiveBytes, actualSendBytes, actualReceiveBytes, error ? &detail : nullptr);
-    describe(error, detail);
-    return result;
+    return complete(result, error, detail);
 }
 
 bool IpcChannel::getSocketBufferSizesForTest(int* actualSendBytes, int* actualReceiveBytes, QString* error) const
@@ -200,8 +202,7 @@ bool IpcChannel::getSocketBufferSizesForTest(int* actualSendBytes, int* actualRe
     std::string detail;
     const auto result = _impl->implementation->getSocketBufferSizesForTest(
         actualSendBytes, actualReceiveBytes, error ? &detail : nullptr);
-    describe(error, detail);
-    return result;
+    return complete(result, error, detail);
 }
 #endif
 

@@ -4506,7 +4506,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::accept(
     }
 
     PlaneText waitError;
-    if (!invitation.m_channel->waitForPeer(static_cast<Ipc::ChannelSize>(expectedPid), timeoutMs, &waitError)) {
+    if (!invitation.m_channel->waitForPeer(static_cast<std::int64_t>(expectedPid), timeoutMs, &waitError)) {
         invitation.consume();
         invitation.m_channel->close();
         invitation.m_channel.reset();
@@ -4551,7 +4551,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::accept(
     }
 
     PlaneText waitError;
-    if (!invitation.m_channel->waitForPeer(static_cast<Ipc::ChannelSize>(pinnedProcess->osProcessId()), timeoutMs, &waitError)) {
+    if (!invitation.m_channel->waitForPeer(static_cast<std::int64_t>(pinnedProcess->osProcessId()), timeoutMs, &waitError)) {
         invitation.consume();
         invitation.m_channel->close();
         invitation.m_channel.reset();
