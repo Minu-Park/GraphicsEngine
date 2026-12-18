@@ -1,0 +1,53 @@
+name: Publish GE validation status
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        type: string
+        required: true
+      head:
+        type: string
+        required: true
+      base:
+        type: string
+        required: true
+      admission:
+        type: string
+        required: true
+      result:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  commit-status:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+          github.repository == 'Minu-Park/GraphicsEngine' && github.ref == 'refs/heads/main' &&
+          github.sha == inputs.base && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # This projection is not the validation verdict or merge evidence.
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Check out only trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Publish display-only candidate commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GE_STATUS_PR: ${{ inputs.pr }}
+          GE_STATUS_HEAD: ${{ inputs.head }}
+          GE_STATUS_BASE: ${{ inputs.base }}
+          GE_STATUS_ADMISSION: ${{ inputs.admission }}
+          GE_STATUS_RESULT: ${{ inputs.result }}
+        run: python3 -B .github/scripts/ge_validation_status.py

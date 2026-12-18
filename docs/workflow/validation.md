@@ -56,6 +56,22 @@ Record the exact PR, head, base, approval mode and official run link. Approval
 alone does not authorize a CI dispatch or merge. Use a fresh authorized
 dispatch to retry or replace old evidence, never the Actions rerun control.
 
+After admission and a successful plan, the PR's commit status links to the
+official run and shows pending, then its validation result and tested base.
+It appears in the PR's Conversation merge-status box, not as a native run in
+its Checks tab. The status is attached to the admitted PR head even though the
+run itself belongs to trusted `main`.
+Owner-approved validation appears separately, labeled **display only**.
+Status contexts are not merge evidence; merge still verifies the official
+run and its exact owner or independent proof.
+Rejected or stale plans do not publish a status. If `main` moves without a new
+PR commit, an older green status can remain on that same head until the next
+approved run; its tested base is shown and it is never current merge evidence.
+A fully cancelled run may
+never reach the final publisher, leaving a pending status until a fresh
+approved run publishes. Pending never counts as a pass; follow its run link
+for the final Actions state.
+
 The validation workflow calls these platform lanes when required:
 
 | Workflow | Required coverage when affected |
