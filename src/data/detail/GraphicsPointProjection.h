@@ -48,6 +48,11 @@ struct ProjectionRasterRegions
     GraphicsWriteRegion<std::uint8_t> validMask;
 };
 
+#ifdef GRAPHICSENGINE_TEST_PROJECTION_CANCEL
+// Compiled only into the isolated cancellation test, never the SDK.
+void testBeforeProjectionSeal(const std::atomic_bool* cancelled) noexcept;
+#endif
+
 [[nodiscard]] inline bool stopRequested(const std::atomic_bool* cancelled)
 {
     return cancelled && cancelled->load(std::memory_order_relaxed);
