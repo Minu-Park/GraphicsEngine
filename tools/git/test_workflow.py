@@ -438,13 +438,13 @@ class ToolTest(unittest.TestCase):
     def test_independent_route_blocks_explicit_p3_suggestions_even_with_native_approval(self):
         clean = review(reviewer="b", ident=5)
         for state in ("APPROVED", "COMMENTED"):
-            for note in ("[P3·제안]", "[P3/suggestion]", "Note: P3：", "[P3]"):
+            for note in ("[P3·제안]", "[P3/suggestion]", "P3·제안", "Suggestions:", "Note: P3：", "[P3]"):
                 with self.subTest(state=state, note=note):
                     row = {**review(state, reviewer="a", ident=2), "body": f"판정: 승인\n\n## Audit\n- {note} Wording"}
                     self.fake.review_rows = [row, clean]
                     self.assertIn("changes requested by a", self.merge_dry(success=False))
                     clean_followup = {**review(reviewer="a", ident=3),
-                                      "body": "판정: 승인\n- P3::decode and optional behavior explained"}
+                                      "body": "판정: 승인\n- P3::decode and P0–P3 coverage explained"}
                     self.fake.review_rows.append(clean_followup)
                     self.assertIn("Would squash", self.merge_dry())
         self.assertFalse(self.fake.writes)

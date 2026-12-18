@@ -30,6 +30,12 @@ REVIEW_ADVISORY = re.compile(
     r"(?<!\w)(?:P[0-3]`*[ \t]*(?:[:：](?![:：])|[·/–-]|제안\b|suggestions?\b)"
     r"|(?:suggestions?|제안|수정[ \t]*필요|변경[ \t]*요청|changes? requested)[ \t]*[:：])", re.I,
 )
+# Native review prose can discuss a range like "P0–P3", which is not an
+# explicit finding. Only bare labels, marked labels, or named suggestions veto it.
+REVIEW_INLINE_LABEL = re.compile(
+    r"(?<!\w)(?:P[0-3]`*[ \t]*(?:[:：](?![:：])|(?:[·/–-][ \t]*)?(?:제안|suggestions?)\b)"
+    r"|(?:suggestions?|제안)[ \t]*[:：])", re.I,
+)
 OWNER_BARE_FINDING = re.compile(
     r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*[:：]\s*)?P[0-3](?=\s|\||$)", re.I,
 )
@@ -446,7 +452,7 @@ def review_body_decision(body: str) -> str | None:
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
         verdict = REVIEW_VERDICT.fullmatch(line)
-        if (REVIEW_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_ADVISORY.search(line)
+        if (REVIEW_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_INLINE_LABEL.search(line)
                 or (verdict and verdict.group(1) != "승인")):
             return "CHANGES_REQUESTED"
         verdict_seen |= bool(verdict)
