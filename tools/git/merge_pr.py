@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Squash a reviewed, green GraphicsEngine PR whose exact head includes current main."""
+"""Squash a reviewed GraphicsEngine PR whose prospective tree has qualifying evidence."""
 
 from __future__ import annotations
 
@@ -87,9 +87,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             plan = eligibility(args.pr, args.expect_head)
         if args.dry_run:
-            evidence = (f"reviewed by {plan.reviewers} ({plan.review_mode}); CI run {plan.run[0]} attempt {plan.run[1]}"
-                        if plan.run is not None else "other merge gates passed; no merge attempted")
-            print(f"Would squash PR #{plan.number}: {plan.head} onto {plan.base}; {evidence}")
+            evidence = (f"reviewed by {plan.reviewers} ({plan.review_mode}); CI run {plan.run[0]} attempt "
+                        f"{plan.run[1]} on {plan.tested_base}" if plan.run is not None else
+                        "other merge gates passed; no merge attempted")
+            if plan.tested_base is not None and plan.tested_base != plan.base:
+                evidence += " (verified same squash tree; previous-base CI)"
+            print(f"Would squash PR #{plan.number}: {plan.head} onto {plan.base}; "
+                  f"tree {plan.tree}; {evidence}")
             return 0
         merged = squash(plan)
         print(f"Squash-merged PR #{plan.number}: {merged}")

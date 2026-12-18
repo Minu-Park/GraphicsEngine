@@ -12,6 +12,9 @@ on:
       base:
         type: string
         required: true
+      tree:
+        type: string
+        required: true
       result:
         type: string
         required: true
@@ -45,5 +48,6 @@ jobs:
           GE_STATUS_PR: ${{ inputs.pr }}
           GE_STATUS_HEAD: ${{ inputs.head }}
           GE_STATUS_BASE: ${{ inputs.base }}
+          GE_STATUS_TREE: ${{ inputs.tree }}
           GE_STATUS_RESULT: ${{ inputs.result }}
         run: python3 -B .github/scripts/ge_validation_status.py

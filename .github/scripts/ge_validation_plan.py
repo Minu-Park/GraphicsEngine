@@ -1,8 +1,9 @@
-"""Select hosted GE lanes from a verified PR head and its event base."""
+"""Select hosted GE lanes from a verified prospective squash and its event base."""
 
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from ge_documentation_policy import check_markdown, is_markdown, markdown_anchors
@@ -100,6 +101,23 @@ def git(*args: str) -> bytes:
     ).stdout
 
 
+def compare_squash_scope(old_base: str, base: str, result: str) -> None:
+    """Re-check current documentation and refuse a previous docs-only binary proof."""
+    if any(SHA.fullmatch(value) is None for value in (old_base, base, result)):
+        raise ValueError("expected three full commits for squash scope comparison")
+    older, current = [
+        git("diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", start, result, "--")
+        for start in (old_base, base)
+    ]
+    old_rows, rows = records(older), records(current)
+    if not old_rows or not rows:
+        raise ValueError("cannot classify both nonempty exact squash deltas")
+    if classify(older) == "docs" and classify(current) == "full":
+        raise ValueError("previous CI validated only documentation; current squash needs full validation")
+    validate_changed_markdown(rows, result)
+    print("compatible")
+
+
 def plan(base: str, head: str) -> tuple[str, str]:
     if not SHA.fullmatch(base) or not SHA.fullmatch(head):
         raise ValueError("Expected full pull request base and head commit IDs")
@@ -126,4 +144,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 5 and sys.argv[1] == "--compare-squash-scope":
+        try:
+            compare_squash_scope(*sys.argv[2:])
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise SystemExit(str(exc)) from exc
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit("unrecognized validation planner arguments")

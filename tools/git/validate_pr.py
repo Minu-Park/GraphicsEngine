@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Preview or explicitly dispatch exact-revision GE validation on trusted main."""
+"""Preview or explicitly dispatch validation of the exact GE squash tree on trusted main."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 # Running preflight, including --dry-run, must not dirty the worktree.
@@ -15,7 +16,7 @@ from _workflow import REPO, Refused, dispatch_title, dispatch_validation, valida
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Run from the checked-out current main commit with repository write authority. "
-        "Use --dispatch only when authorized to run CI. Validation binds the PR, head and base; "
+        "Use --dispatch only when authorized to run CI. Validation binds PR, head, current base and squash tree; "
         "review approval is independently required for merge. Use a fresh dispatch to retry; "
         "GitHub reruns are not validation evidence. Installing or replacing the workflow on "
         "trusted main is a separate owner-reviewed bootstrap."))
@@ -26,20 +27,25 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--dispatch", action="store_true", help="submit the manual GitHub workflow request")
     action.add_argument("--admit", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--expect-base", metavar="SHA", help=argparse.SUPPRESS)
+    parser.add_argument("--expect-tree", metavar="SHA", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         run_id = None
         if args.admit:
-            if not args.expect_base:
-                raise Refused("Actions admission needs --expect-base")
-            pr = validate_in_actions(args.pr, args.expect_head, args.expect_base)
+            if not args.expect_base or not args.expect_tree:
+                raise Refused("Actions admission needs --expect-base and --expect-tree")
+            pr, preview = validate_in_actions(args.pr, args.expect_head, args.expect_base, args.expect_tree)
+            output = os.environ.get("GITHUB_OUTPUT")
+            if output:
+                with open(output, "a", encoding="utf-8") as stream:
+                    stream.write(f"merge={preview.commit}\n")
             prefix = "Admitted"
         else:
-            if args.expect_base is not None:
-                raise Refused("--expect-base is only for the trusted workflow admission")
-            pr, run_id = dispatch_validation(args.pr, args.expect_head, dry_run=args.dry_run)
+            if args.expect_base is not None or args.expect_tree is not None:
+                raise Refused("--expect-base and --expect-tree are only for trusted workflow admission")
+            pr, preview, run_id = dispatch_validation(args.pr, args.expect_head, dry_run=args.dry_run)
             prefix = "Would dispatch" if args.dry_run else "Dispatch accepted"
-        print(f"{prefix}: {dispatch_title(pr)}")
+        print(f"{prefix}: {dispatch_title(pr)} squash tree {preview.tree}")
         if args.dispatch:
             if run_id is None:
                 print(f"The exact run is not confirmed yet. Check https://github.com/{REPO}/actions; "
@@ -47,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"Run: https://github.com/{REPO}/actions/runs/{run_id}")
         return 0
-    except Refused as exc:
+    except (Refused, OSError) as exc:
         print(f"validation refused: {exc}", file=sys.stderr)
         return 1
 

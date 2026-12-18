@@ -18,15 +18,17 @@ On a new head, inspect the incremental diff and affected contracts. A new head i
 dispatch from the trusted workflow on `main`. Opening, reopening, making
 ready or pushing a PR does not start hosted CI. An authorized coordinator
 arranges validation; explicit authorization to dispatch is separate from code
-review. A verified repository writer can dispatch for the exact current
-head of a ready, mergeable same-repository PR based on current `main`.
-The trusted planner verifies the dispatch actor and revision binding, not
-review text, review status or a review record.
+review. A verified repository writer can dispatch for a ready, mergeable
+same-repository PR targeting current `main`, without updating its branch.
+The trusted planner verifies the dispatch actor, exact PR/head/base and the
+current GitHub test-merge commit and tree, not review text or review status.
+It classifies the effective change from current main to that result; the
+native lanes build the verified test-merge commit, not the PR tip alone.
 
-Merge requires **both** current exact-head approval and successful official
-CI for the same PR, head and current trusted base. Review and validation may
-finish in either order. A new review on the unchanged head does not invalidate
-otherwise current CI. A changed head or base cannot reuse that CI.
+Merge requires **both** current exact-head approval and official CI evidence
+for the actual prospective squash tree. Review and validation may finish in
+either order. A new review on the unchanged head does not invalidate otherwise
+qualifying CI. A changed head never reuses that CI.
 
 - **Authenticated owner-account route:** The latest native GitHub
   `COMMENTED` review from the verified repository owner's account on the
@@ -53,19 +55,28 @@ without repeating finding markers. Keep Markdown fences unambiguous and do not
 hide review fields in code, quotes, indent or HTML. Ordinary issue comments or
 display labels cannot grant approval. These checks apply only to merge eligibility.
 
-The latest official validation for the exact PR, head and base must be
-successful on its first attempt. The canonical `GE Validation` job must
-verify every required lane and emit the `Verified GE validation v2` step
-for the exact PR, head and base. Previous proof formats, including
-`GE Owner Validation` and `GE Owner Check (not merge evidence)`, cannot
-be promoted to v2. Jobs skipped outside the declared scope, older successful
-runs, reruns, stale review and display-only commit status do not replace the
-required evidence. Expected platform skips on a Markdown-only plan are
-checked by the canonical job.
+The latest official current-base validation for the same PR and exact head
+must be successful on its first attempt. The canonical `GE Validation` job
+verifies all required lanes and emits `Verified GE validation v3` for the PR,
+head, tested base and tested squash tree. An older v2 run proved a PR-tip
+checkout, not this combined result; do not promote v1/v2, skipped or failed
+required lanes, reruns, or a display-only status to v3.
 
-Record the exact PR, head, base, approval mode and official run link. Approval
-alone does not authorize a CI dispatch or merge. Use a fresh authorized
-dispatch to retry or replace old evidence, never the Actions rerun control.
+If there is no current-base run, the latest eligible previous-base dispatch
+for that same PR/head may be reused only when its v3 tree equals the actual
+current squash tree, its base is an ancestor of current main, trusted
+workflow/policy inputs have not changed, and its required scope covers the
+current result. The trusted current planner rechecks the current Markdown
+policy. A new current-base run, missing proof or any unverified difference
+blocks reuse. Changed bytes are not accepted simply because files are disjoint
+or the merge is conflict-free: dispatch against the new tree without altering
+the PR branch. A recognized documentation-only effective change still runs the
+policy check without platform builds.
+
+Record the PR, head, current base, prospective tree and the actual CI tested
+base, approval mode and run link. Approval alone does not authorize a CI
+dispatch or merge. Use a fresh authorized dispatch to replace old evidence;
+do not rerun an Actions attempt.
 
 After admission and a successful plan, the PR's commit status links to the
 official run and shows pending, then its validation result and tested base.
@@ -73,7 +84,7 @@ It appears in the PR's Conversation merge-status box, not as a native run in
 its Checks tab. The status is attached to the admitted PR head even though the
 run itself belongs to trusted `main`.
 The build status is not approval or merge evidence; merge verifies the
-official v2 run and separately checks current authorized review.
+official v3 run and separately checks current authorized review.
 A separate **GE validation plan (display only)** status links to a genuine
 trusted Plan/setup failure after successful binding to the current PR head
 and base. It does not represent a build failure or replace the build status.
@@ -82,9 +93,9 @@ failures are not published on the PR; see the Actions run for those details.
 A later successful Plan clears its earlier diagnostic. If `main` moves
 while validation is running, the final publisher can replace only that run's
 latest pending status on the unchanged open PR head. A previous-base pass is
-shown as **Finished on previous main; revalidate**, never as a pass. A failure
+shown as **Finished on previous main; recheck**, never as a current pass. A failure
 or cancellation is labeled as such. The status still links to the original run
-and tested base, and never replaces a newer status or supplies merge evidence.
+and tested base, and never replaces a newer status or supplies merge evidence. The merge preflight separately decides whether that result is reusable.
 An already published result is not automatically refreshed after `main` moves.
 A fully cancelled run may never reach the final publisher, leaving pending until
 a fresh approved run publishes. Follow the pending status's run link for the
@@ -117,9 +128,7 @@ the relocated VTK compute-only MeshProjection SDK.
 For docs-only changes the required gate is the exact-head documentation/policy
 check. For source, test or build changes, retain the required hosted lanes and
 all applicable owner acceptance. Shared build or package changes require the union
-of affected profiles; when impact is uncertain, widen coverage. Before a
-separately authorized merge, verify a successful required verdict for the current
-PR head and base. An unstarted, queued, skipped, stale or failed required check
+of affected profiles; when impact is uncertain, widen coverage. Before a separately authorized merge, verify a successful required verdict for the current prospective squash tree under the evidence rules above. An unstarted, queued, skipped, stale or failed required check
 is not a pass. These workflows do not establish macOS, real GPU or device coverage.
 
 The trusted target must already contain the policy and dispatcher. A PR
@@ -128,8 +137,7 @@ change against the prior trusted rules, records local and independent
 verification and its limitations, and obtains explicit owner approval for a
 separate delegator-only cutover. Do not treat prior owner-checks as new
 evidence or dispatch the candidate branch to bootstrap its own proofs.
-Once installed on `main`, ordinary PRs need a fresh run against that
-effective base. Do not push obsolete pilot branches: their historical workflow
+Once installed on `main`, ordinary PRs need a v3 run under that effective policy. Do not push obsolete pilot branches: their historical workflow
 definitions can still contain an automatic trigger.
 
 If local Windows validation was run, record a PR comment starting with `Local Windows validation (<head SHA, 7+ chars>)` and containing a standalone `Result: passed` or `Result: failed`. Report scope and environment. A failure on the current head blocks merge; no local Windows run is implied by this reporting rule.

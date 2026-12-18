@@ -16,6 +16,10 @@ on:
         description: Exact current main SHA (runs trusted workflow and planner)
         type: string
         required: true
+      tree:
+        description: Exact prospective squash tree from the canonical GitHub test merge
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -42,8 +46,10 @@ jobs:
     outputs:
       pr: ${{ steps.admit.outputs.pr }}
       scope: ${{ steps.scope.outputs.scope }}
-      head_sha: ${{ steps.scope.outputs.head_sha }}
+      head_sha: ${{ steps.admit.outputs.head }}
       base_sha: ${{ steps.scope.outputs.base_sha }}
+      result_sha: ${{ steps.scope.outputs.head_sha }}
+      tree: ${{ steps.scope.outputs.tree }}
     steps:
       - name: Check out trusted main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,18 +68,20 @@ jobs:
           GE_VALIDATION_PR: ${{ inputs.pr }}
           GE_VALIDATION_HEAD: ${{ inputs.head }}
           GE_VALIDATION_BASE: ${{ inputs.base }}
+          GE_EXPECTED_TREE: ${{ inputs.tree }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
                 "$GITHUB_RUN_ATTEMPT" != 1 ||
                 "$GITHUB_SHA" != "$GE_VALIDATION_BASE" ||
                 ! "$GE_VALIDATION_PR" =~ ^[1-9][0-9]{0,9}$ ||
                 ! "$GE_VALIDATION_HEAD" =~ ^[0-9a-f]{40}$ ||
-                ! "$GE_VALIDATION_BASE" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Manual GE validation requires main and exact PR, head and base inputs"
+                ! "$GE_VALIDATION_BASE" =~ ^[0-9a-f]{40}$ ||
+                ! "$GE_EXPECTED_TREE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Manual GE validation requires main and exact PR, head, base and squash tree inputs"
             exit 1
           fi
           python3 -B tools/git/validate_pr.py "$GE_VALIDATION_PR" --expect-head "$GE_VALIDATION_HEAD" \
-            --expect-base "$GE_VALIDATION_BASE" --admit
+            --expect-base "$GE_VALIDATION_BASE" --expect-tree "$GE_EXPECTED_TREE" --admit
           printf 'pr=%s\nhead=%s\nbase=%s\n' \
             "$GE_VALIDATION_PR" "$GE_VALIDATION_HEAD" "$GE_VALIDATION_BASE" >> "$GITHUB_OUTPUT"
 
@@ -84,7 +92,7 @@ jobs:
       - name: Check out candidate as data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.admit.outputs.head }}
+          ref: ${{ steps.admit.outputs.merge }}
           path: candidate
           fetch-depth: 0
           persist-credentials: false
@@ -94,12 +102,21 @@ jobs:
         working-directory: candidate
         shell: bash
         env:
-          GE_VALIDATION_HEAD: ${{ steps.admit.outputs.head }}
+          GE_VALIDATION_HEAD: ${{ steps.admit.outputs.merge }}
+          GE_PR_HEAD: ${{ steps.admit.outputs.head }}
           GE_VALIDATION_BASE: ${{ steps.admit.outputs.base }}
+          GE_EXPECTED_TREE: ${{ inputs.tree }}
         run: |
-          # Check merge ancestry before applying docs-only routing.
-          git merge-base --is-ancestor "$GE_VALIDATION_BASE" "$GE_VALIDATION_HEAD"
+          # Checkout and build the admitted server result, not the PR-only tree.
+          tested_tree="$(git rev-parse 'HEAD^{tree}')"
+          parents="$(git rev-list --parents -n 1 HEAD)"
+          if [[ "$tested_tree" != "$GE_EXPECTED_TREE" ||
+                "$parents" != "$GE_VALIDATION_HEAD $GE_VALIDATION_BASE $GE_PR_HEAD" ]]; then
+            echo "::error::Checkout does not match the verified GitHub test merge"
+            exit 1
+          fi
           python3 -B ../trusted/.github/scripts/ge_validation_plan.py
+          printf 'tree=%s\n' "$tested_tree" >> "$GITHUB_OUTPUT"
 
   status-plan-failure:
     needs: plan
@@ -116,6 +133,7 @@ jobs:
       pr: ${{ inputs.pr }}
       head: ${{ inputs.head }}
       base: ${{ inputs.base }}
+      tree: ${{ inputs.tree }}
       result: plan-failure
 
   status-pending:
@@ -131,6 +149,7 @@ jobs:
       pr: ${{ needs.plan.outputs.pr }}
       head: ${{ needs.plan.outputs.head_sha }}
       base: ${{ needs.plan.outputs.base_sha }}
+      tree: ${{ needs.plan.outputs.tree }}
       result: pending
 
   headless:
@@ -138,21 +157,21 @@ jobs:
     if: github.run_attempt == 1 && needs.plan.outputs.scope == 'full'
     uses: ./.github/workflows/ge-v2-headless.yml
     with:
-      revision: ${{ needs.plan.outputs.head_sha }}
+      revision: ${{ needs.plan.outputs.result_sha }}
 
   linux-qt-vtk:
     needs: plan
     if: github.run_attempt == 1 && needs.plan.outputs.scope == 'full'
     uses: ./.github/workflows/ge-v2-qt-vtk.yml
     with:
-      revision: ${{ needs.plan.outputs.head_sha }}
+      revision: ${{ needs.plan.outputs.result_sha }}
 
   windows-qt-vtk:
     needs: plan
     if: github.run_attempt == 1 && needs.plan.outputs.scope == 'full'
     uses: ./.github/workflows/ge-v2-qt-vtk-windows.yml
     with:
-      revision: ${{ needs.plan.outputs.head_sha }}
+      revision: ${{ needs.plan.outputs.result_sha }}
 
   validation:
     name: GE Validation
@@ -169,9 +188,12 @@ jobs:
           TESTED_PR: ${{ needs.plan.outputs.pr }}
           TESTED_HEAD: ${{ needs.plan.outputs.head_sha }}
           TESTED_BASE: ${{ needs.plan.outputs.base_sha }}
+          TESTED_RESULT: ${{ needs.plan.outputs.result_sha }}
+          TESTED_TREE: ${{ needs.plan.outputs.tree }}
           EXPECTED_PR: ${{ inputs.pr }}
           EXPECTED_HEAD: ${{ inputs.head }}
           EXPECTED_BASE: ${{ inputs.base }}
+          EXPECTED_TREE: ${{ inputs.tree }}
           HEADLESS: ${{ needs.headless.result }}
           LINUX_QT_VTK: ${{ needs.linux-qt-vtk.result }}
           WINDOWS_QT_VTK: ${{ needs.windows-qt-vtk.result }}
@@ -182,7 +204,9 @@ jobs:
           fi
           if [[ "$PLAN_RESULT" != success || ! "$TESTED_PR" =~ ^[1-9][0-9]{0,9}$ ||
                 "$TESTED_PR" != "$EXPECTED_PR" || -z "$TESTED_HEAD" || -z "$TESTED_BASE" ||
-                "$TESTED_HEAD" != "$EXPECTED_HEAD" || "$TESTED_BASE" != "$EXPECTED_BASE" ]]; then
+                "$TESTED_HEAD" != "$EXPECTED_HEAD" || "$TESTED_BASE" != "$EXPECTED_BASE" ||
+                ! "$TESTED_RESULT" =~ ^[0-9a-f]{40}$ || ! "$TESTED_TREE" =~ ^[0-9a-f]{40}$ ||
+                "$TESTED_TREE" != "$EXPECTED_TREE" ]]; then
             echo "::error::GE validation plan failed, is missing, or has the wrong revision"
             exit 1
           fi
@@ -197,8 +221,9 @@ jobs:
               exit 1
             fi
           done
-          printf 'GE validation: PR #%s, %s (%s -> %s)\n' "$TESTED_PR" "$PLAN_SCOPE" "$TESTED_BASE" "$TESTED_HEAD"
-      - name: 'Verified GE validation v2 for GE PR #${{ needs.plan.outputs.pr }} head ${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'
+          printf 'GE validation: PR #%s, %s (base %s, head %s, result %s, tree %s)\n' \
+            "$TESTED_PR" "$PLAN_SCOPE" "$TESTED_BASE" "$TESTED_HEAD" "$TESTED_RESULT" "$TESTED_TREE"
+      - name: 'Verified GE validation v3 for GE PR #${{ needs.plan.outputs.pr }} head ${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }} tree ${{ needs.plan.outputs.tree }}'
         run: 'true'
 
   status-result:
@@ -214,4 +239,5 @@ jobs:
       pr: ${{ needs.plan.outputs.pr }}
       head: ${{ needs.plan.outputs.head_sha }}
       base: ${{ needs.plan.outputs.base_sha }}
+      tree: ${{ needs.plan.outputs.tree }}
       result: ${{ needs.validation.result }}

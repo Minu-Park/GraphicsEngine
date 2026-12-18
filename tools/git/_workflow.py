@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from time import sleep
 from urllib.parse import quote
 
@@ -83,6 +84,9 @@ DEPENDENCY_LIST = re.compile(r"\s*#([1-9][0-9]*)(?:[ ,]+#[1-9][0-9]*)*\s*")
 PROJECT_VERSION = re.compile(r"(?im)^[ \t]*project\s*\(\s*GraphicsEngine\s+VERSION\s+([0-9]+(?:\.[0-9]+){1,3})\b")
 OWNER_PATHS = ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS")
 TRUSTED_POLICY_PATHS = (".github/workflows", ".github/scripts", "tools/git")
+# A prior tree proof may not carry over across any trusted contract change.
+CI_POLICY_INPUTS = (*TRUSTED_POLICY_PATHS, *OWNER_PATHS, "AGENTS.md", "docs/workflow")
+PREVIEW_TOOL = "tools/git/docs_merge_preview.py"
 WINDOWS_VALIDATION = re.compile(r"^(?:#{1,6}\s+)?Local Windows validation\s*\(([0-9a-f]{7,40})\)\s*$", re.I)
 WINDOWS_RESULT = re.compile(r"^Result:\s*(passed|failed)\s*$", re.I)
 WINDOWS_SCOPE = re.compile(r"^Scope:[ \t]*(\S.*)$", re.I)
@@ -99,7 +103,7 @@ class IndependentApprovalMissing(Refused):
 def command(*args: str, input_text: str | None = None, timeout: float = 120) -> str:
     try:
         result = subprocess.run(args, cwd=ROOT, input=input_text, capture_output=True,
-                                text=True, timeout=timeout, check=False,
+                                text=True, errors="surrogateescape", timeout=timeout, check=False,
                                 env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0',
                                      'GIT_NO_REPLACE_OBJECTS': '1'})
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -819,21 +823,105 @@ def official_workflow() -> int:
     return identity
 
 
-def validation_proof_title(pr: dict) -> str:
-    return f"Verified GE validation v2 for {dispatch_title(pr)}"
+def validation_proof_title(pr: dict, tree: str) -> str:
+    return f"Verified GE validation v3 for {dispatch_title(pr)} tree {tree}"
 
 
-def exact_ci(pr: dict) -> tuple[int, int]:
+@dataclass(frozen=True)
+class SquashPreview:
+    commit: str
+    tree: str
+
+
+def prospective_squash(pr: dict, *, fetch: bool = True) -> SquashPreview:
+    """Bind the actual GitHub test merge, not a guessed diff or a local merge strategy."""
+    from docs_merge_preview import PreviewRefused, read_refs
+
+    number = pr["number"]
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
+    merge = sha(pr.get("merge_commit_sha"), "GitHub test merge commit")
+    if git("replace", "--list").strip():
+        raise Refused("local Git replacement objects prevent an exact squash preview")
+    try:
+        refs = read_refs(git, number)
+        if refs != (base, head, merge):
+            raise Refused("live GitHub test-merge refs disagree with PR head/base; retry preflight")
+        if fetch:
+            git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
+                "--no-auto-maintenance", "origin", "refs/heads/main",
+                f"refs/pull/{number}/head", f"refs/pull/{number}/merge")
+        if git("rev-list", "--parents", "-n", "1", merge).split() != [merge, base, head]:
+            raise Refused("GitHub test merge does not have exact live main and PR head as parents")
+        tree = sha(git("rev-parse", f"{merge}^{{tree}}").strip(), "prospective squash tree")
+        if tree == git("rev-parse", f"{base}^{{tree}}").strip():
+            raise Refused("the prospective squash has no changes")
+        if read_refs(git, number) != refs:
+            raise Refused("GitHub squash preview changed during verification; retry preflight")
+    except PreviewRefused as exc:
+        raise Refused(str(exc)) from exc
+    return SquashPreview(merge, tree)
+
+
+def official_runs(identity: int, **filters: str) -> list[dict]:
+    query = ("event=workflow_dispatch", f"branch={MAIN}", "per_page=100",
+             *(f"{key}={value}" for key, value in filters.items()))
+    payload = api(f"actions/workflows/{identity}/runs", pages=True, query=query)
+    if not isinstance(payload, list) or not payload:
+        raise Refused("GitHub did not confirm the official validation history")
+    runs, counts = {}, set()
+    for page in payload:
+        page = object_value(page, "official validation history page")
+        count = page.get("total_count")
+        if type(count) is not int or count < 0:
+            raise Refused("GitHub did not confirm the official validation history count")
+        counts.add(count)
+        for row in list_value(page.get("workflow_runs"), "official validation runs"):
+            run_id = positive_id(row.get("id"), "official validation run ID")
+            if run_id in runs:
+                raise Refused("official validation history moved while being read")
+            runs[run_id] = row
+    if counts != {len(runs)}:
+        raise Refused("GitHub returned incomplete or changing official validation history")
+    return list(runs.values())
+
+
+def prior_scope_covers(pr: dict, old_base: str, preview: SquashPreview) -> None:
+    """A previously tested identical result must still meet the current plan."""
+    base = pr["base"]["sha"]
+    ancestor(old_base, base, "the previous CI base is not an ancestor of current main")
+    if git("diff", "--name-only", "-z", old_base, base, "--", *CI_POLICY_INPUTS):
+        raise Refused("the trusted validation or repository policy changed; validate the current squash tree")
+    scripts = ".github/scripts"
+    verify_tools_at_base(base, (f"{scripts}/ge_validation_plan.py", f"{scripts}/ge_documentation_policy.py"))
+    # Run only the trusted main planner, from this repo; the candidate is Git data.
+    script = str(ROOT / scripts / "ge_validation_plan.py")
+    result = command(sys.executable, "-B", script, "--compare-squash-scope",
+                     old_base, base, preview.commit).strip()
+    if result != "compatible":
+        raise Refused("could not prove the previous CI scope covers the current squash plan")
+
+
+def exact_ci(pr: dict, preview: SquashPreview) -> tuple[tuple[int, int], str]:
     identity = official_workflow()
-    result = object_value(api(f"actions/workflows/{identity}/runs",
-                               query=("event=workflow_dispatch", f"head_sha={pr['base']['sha']}",
-                                      f"branch={MAIN}", "per_page=100")),
-                          "CI runs")
-    eligible = [run for run in list_value(result.get("workflow_runs"), "workflow runs")
-                if run_is_exact(run, pr, identity)]
-    if not eligible:
-        raise Refused("no official manual CI run bound to this PR, exact head and current main")
-    latest = max(eligible, key=run_order)
+    live_base = pr["base"]["sha"]
+    choices = [(row, pr) for row in official_runs(identity, head_sha=live_base)
+               if run_is_exact(row, pr, identity)]
+    if not choices:
+        # No present-base attempt may be masked by an earlier green result.
+        # Filter only official, same exact-head dispatches and demand evidence
+        # from the most recent one, never cherry-pick an older passing run.
+        created = checked_timestamp(pr.get("created_at"), "PR creation")
+        for row in official_runs(identity, created=f">={created.isoformat()}"):
+            old_base = row.get("head_sha")
+            if not isinstance(old_base, str) or not SHA.fullmatch(old_base) or old_base == live_base:
+                continue
+            prior = {**pr, "base": {**pr["base"], "sha": old_base}}
+            if run_is_exact(row, prior, identity):
+                choices.append((row, prior))
+    if not choices:
+        raise Refused("no official manual CI run for this PR and exact head; validate its current squash tree")
+    latest, binding = max(choices, key=lambda choice: run_order(choice[0]))
+    tested_base = binding["base"]["sha"]
     _, attempt, run_id = run_order(latest)
     if attempt != 1:
         raise Refused(f"latest official manual CI run {run_id} is a rerun (attempt {attempt}); use a fresh manual dispatch")
@@ -844,21 +932,29 @@ def exact_ci(pr: dict) -> tuple[int, int]:
     job_list = object_value(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs",
                                 query=("per_page=100",)), "CI attempt jobs")
     attempt_jobs = list_value(job_list.get("jobs"), "CI jobs")
+    if type(job_list.get("total_count")) is not int or job_list["total_count"] != len(attempt_jobs):
+        raise Refused("GitHub returned incomplete official validation jobs")
     if any(job.get("name") in {LEGACY_OWNER_CHECK, LEGACY_OWNER_APPROVAL_CHECK} for job in attempt_jobs):
-        raise Refused("legacy owner validation is not merge CI evidence; use fresh validation v2")
+        raise Refused("legacy owner validation is not merge CI evidence; validate the current squash tree")
     jobs = [job for job in attempt_jobs if job.get("name") == CHECK]
     if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
-            jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != pr["base"]["sha"] or
+            jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != tested_base or
             jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt):
         raise Refused("latest official CI run does not have one successful canonical validation job on trusted main")
     # Only the versioned trusted proof counts. Older review-bound evidence,
     # arbitrary candidate jobs and cosmetic commit statuses do not count.
     steps = list_value(jobs[0].get("steps"), "CI verdict steps")
-    for expected in ("Require all planned validation lanes", validation_proof_title(pr)):
+    for expected in ("Require all planned validation lanes", validation_proof_title(binding, preview.tree)):
         proof = [step for step in steps if step.get("name") == expected]
         if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
-            raise Refused("manual CI lacks successful proof of the required lanes, exact PR, head and current main")
-    return run_id, attempt
+            raise Refused("manual CI lacks successful proof for the exact current squash tree; validate it from current main")
+    if tested_base != live_base:
+        prior_scope_covers(pr, tested_base, preview)
+        # Re-read present-base history so a concurrent new failure, pending
+        # run or explicit replacement cannot be hidden by carried evidence.
+        if any(run_is_exact(row, pr, identity) for row in official_runs(identity, head_sha=live_base)):
+            raise Refused("current-base validation appeared during merge preflight; retry")
+    return (run_id, attempt), tested_base
 
 
 @dataclass(frozen=True)
@@ -872,6 +968,7 @@ class MergePlan:
     review_mode: str
     review_record: str
     run: tuple[int, int] | None
+    tested_base: str | None
     title: str
     message: str
     override: OwnerOverrideRequest | None = None
@@ -924,15 +1021,17 @@ def verify_run_dispatcher(run: dict, *, expected: tuple[str, str] | None = None)
 def verify_dispatch_checkout(base: str) -> None:
     if git("rev-parse", "HEAD").strip() != base:
         raise Refused("manual dispatch preflight must run from the checked-out current main commit")
-    verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/validate_pr.py"))
+    verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/validate_pr.py", PREVIEW_TOOL))
     try:
         git("show", f"{base}:{WORKFLOW}")
     except Refused as exc:
         raise Refused("manual CI workflow is not installed on main; owner-reviewed bootstrap is required") from exc
 
 
-def validate_in_actions(number: int, expected_head: str, expected_base: str) -> dict:
+def validate_in_actions(number: int, expected_head: str, expected_base: str,
+                        expected_tree: str) -> tuple[dict, SquashPreview]:
     base = sha(expected_base, "expected Actions base")
+    tree = sha(expected_tree, "expected Actions squash tree")
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
             os.environ.get("GITHUB_REF") != f"refs/heads/{MAIN}" or os.environ.get("GITHUB_SHA") != base or
             os.environ.get("GITHUB_REPOSITORY", "").casefold() != REPO.casefold()):
@@ -953,20 +1052,13 @@ def validate_in_actions(number: int, expected_head: str, expected_base: str) -> 
     verify_dispatch_checkout(base)
     if not run_is_exact(run, pr, official_workflow()):
         raise Refused("GitHub run metadata does not bind the official dispatch to this exact PR, head and current main")
-    if remote_tip(MAIN) != base or remote_tip(pr["head"]["ref"]) != pr["head"]["sha"]:
-        raise Refused("PR head or main changed before Actions admission completed")
-    return pr
-
-
-def verify_dispatch_ancestry(number: int, base: str, head: str) -> None:
-    try:
-        kind = git("cat-file", "-t", head).strip()
-    except Refused as exc:
-        raise Refused(f"PR head is not present locally; run git fetch origin refs/pull/{number}/head "
-                      "and verify the expected full SHA before retrying") from exc
-    if kind != "commit":
-        raise Refused("the local PR head object is not a commit")
-    ancestor(base, head, "the PR head does not include current main; update the PR before validation")
+    preview = prospective_squash(pr)
+    if preview.tree != tree:
+        raise Refused("the current squash tree does not match the approved dispatch input")
+    latest = validation_admission(number, expected_head, base)
+    if pr_binding(latest) != pr_binding(pr) or latest.get("merge_commit_sha") != preview.commit:
+        raise Refused("PR or test merge changed before Actions admission completed")
+    return pr, preview
 
 
 def confirmed_dispatch_run(raw: str, pr: dict, workflow_id: int, actor: dict) -> int | None:
@@ -991,7 +1083,8 @@ def confirmed_dispatch_run(raw: str, pr: dict, workflow_id: int, actor: dict) ->
     return None
 
 
-def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, int | None]:
+def dispatch_validation(number: int, expected_head: str, *, dry_run: bool
+                        ) -> tuple[dict, SquashPreview, int | None]:
     actor = authenticated_actor()
     dispatcher = login(actor)
     if not dispatcher or not can_write(dispatcher):
@@ -1000,14 +1093,13 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tu
     pr = validation_admission(number, expected_head)
     head, base = pr["head"]["sha"], pr["base"]["sha"]
     verify_dispatch_checkout(base)
-    verify_dispatch_ancestry(number, base, head)
+    preview = prospective_squash(pr)
     identity = official_workflow()
     if not dry_run:
         latest = validation_admission(number, head, base)
-        if pr_binding(pr) != pr_binding(latest):
-            raise Refused("PR binding changed before dispatch")
-        verify_dispatch_ancestry(number, base, head)
-        data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base}}
+        if pr_binding(pr) != pr_binding(latest) or prospective_squash(latest, fetch=False) != preview:
+            raise Refused("PR or test merge changed before dispatch")
+        data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base, "tree": preview.tree}}
         try:
             receipt = command("gh", "api", "--hostname", "github.com", "-X", "POST",
                               f"repos/{REPO}/actions/workflows/{identity}/dispatches",
@@ -1015,8 +1107,8 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tu
                               input_text=json.dumps(data))
         except Refused as exc:
             raise Refused(f"GitHub did not confirm the dispatch response; check Actions before retrying ({exc})") from exc
-        return pr, confirmed_dispatch_run(receipt, pr, identity, actor)
-    return pr, None
+        return pr, preview, confirmed_dispatch_run(receipt, pr, identity, actor)
+    return pr, preview, None
 
 
 def eligibility(number: int, expected: str | None = None, *, override: OwnerOverrideRequest | None = None) -> MergePlan:
@@ -1035,13 +1127,17 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
         raise Refused("PR HEAD does not match --expect-head")
     if remote_tip(MAIN) != base or remote_tip(branch) != head:
         raise Refused("PR and origin disagree about the current base or head")
-    ancestor(base, head, "PR has not integrated current main")
-    tools = ("tools/git/_workflow.py", "tools/git/merge_pr.py")
+    tools = ("tools/git/_workflow.py", "tools/git/merge_pr.py", PREVIEW_TOOL)
     if override is not None:
         tools += ("tools/git/owner_override.py",)
     verify_tools_at_base(base, tools)
-    check_commit_policy(base, head)
-    tree = sha(git("rev-parse", f"{head}^{{tree}}").strip(), "reviewed tree")
+    preview = prospective_squash(pr)
+    fork = git("merge-base", "--all", base, head).split()
+    if len(fork) != 1:
+        raise Refused("cannot identify a unique comparison base for repository policy")
+    comparison = sha(fork[0], "comparison base")
+    check_commit_policy(comparison, head)
+    git("diff", "--no-ext-diff", "--check", f"{base}..{preview.commit}")
     title = pr.get("title")
     if not isinstance(title, str) or not title.strip() or "\n" in title or "\r" in title:
         raise Refused("invalid PR title")
@@ -1049,28 +1145,32 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
     if not isinstance(body, str):
         raise Refused("invalid PR body")
     check_attribution(f"{title}\n{body}", "PR title or description")
-    require_delegator_for_metadata(base, head, body)
+    # A protected proposal may not disappear from the effective delta and
+    # thereby gain approval. Check both the reviewed proposal and what will land.
+    require_delegator_for_metadata(comparison, head, body)
+    require_delegator_for_metadata(base, preview.commit, body)
     check_dependencies(number, body, base)
     if override is None:
-        run = exact_ci(pr)
+        run, tested_base = exact_ci(pr, preview)
         review = merge_review(pr)
     else:
         # A reported local failure is a separate repository veto, not missing
         # hosted evidence or a review verdict.
         check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
-        run, review = None, MergeReview("skipped", "review verdict skipped by repository owner")
+        run, tested_base, review = None, None, MergeReview("skipped", "review verdict skipped by repository owner")
     confirmed = pull(number, ready=True)
     if (pr_binding(confirmed) != pr_binding(pr) or confirmed.get("body") != pr.get("body") or
-            confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head):
-        raise Refused("PR bindings or prerequisite declarations changed while verifying merge evidence")
+            confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head or
+            prospective_squash(confirmed, fetch=False) != preview):
+        raise Refused("PR bindings, test merge or prerequisite declarations changed while verifying merge evidence")
     links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
     message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
     if override is not None:
         from owner_override import audit
 
         message += f"\n\n{audit(head)}"
-    return MergePlan(number, branch, base, head, tree, review.reviewers, review.mode, review.record,
-                     run, f"{title} (#{number})", message, override)
+    return MergePlan(number, branch, base, head, preview.tree, review.reviewers, review.mode, review.record,
+                     run, tested_base, f"{title} (#{number})", message, override)
 
 
 def squash(plan: MergePlan) -> str:

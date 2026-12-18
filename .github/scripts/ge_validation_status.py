@@ -29,7 +29,7 @@ STATES = {
 }
 LANES_STEP = "Require all planned validation lanes"
 PREVIOUS_MAIN = {
-    "success": ("error", "Finished on previous main; revalidate"),
+    "success": ("error", "Finished on previous main; recheck"),
     "failure": ("failure", "Failed on previous main; revalidate"),
     "cancelled": ("error", "Cancelled on previous main; revalidate"),
 }
@@ -201,6 +201,7 @@ def publish_previous_main(env, number: int, head: str, base: str, run_id: int,
     # Actions binds the dispatch to the tested base, not live main. Never
     # substitute current main here or treat this as present-day merge evidence.
     binding = {**pr, "base": {**pr["base"], "sha": base}}
+    tree = flow.sha(env.get("GE_STATUS_TREE", ""), "reported squash tree")
     identity = flow.official_workflow()
     run = flow.object_value(flow.api(f"actions/runs/{run_id}"), "previous-main status run")
     if (run.get("id") != run_id or run.get("run_attempt") != 1 or
@@ -215,7 +216,7 @@ def publish_previous_main(env, number: int, head: str, base: str, run_id: int,
     if (plan.get("conclusion") != "success" or verdict.get("conclusion") != result or
             not all(concluded_step(plan, name, "success") for name in (BINDING_STEP, *PLAN_STEPS)) or
             (result == "success" and not all(concluded_step(verdict, name, "success")
-                for name in (LANES_STEP, flow.validation_proof_title(binding))))):
+                for name in (LANES_STEP, flow.validation_proof_title(binding, tree))))):
         return False
 
     # The parent workflow serializes publishers for this PR/head across bases.
@@ -237,6 +238,7 @@ def publish(env) -> bool:
     number_text = env.get("GE_STATUS_PR", "")
     head = flow.sha(env.get("GE_STATUS_HEAD", ""), "reported PR head")
     base = flow.sha(env.get("GE_STATUS_BASE", ""), "reported base")
+    flow.sha(env.get("GE_STATUS_TREE", ""), "reported squash tree")
     result = env.get("GE_STATUS_RESULT")
     plan_failure = result == PLAN_FAILURE
     valid_result = plan_failure or result in STATES

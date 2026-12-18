@@ -11,10 +11,12 @@ import unittest
 from unittest.mock import patch
 
 from ge_documentation_policy import check_markdown, markdown_anchors
-from ge_validation_plan import classify, plan
+from ge_validation_plan import classify, compare_squash_scope, plan
 
 BASE = "a" * 40
 HEAD = "b" * 40
+TREE = "c" * 40
+RESULT = "d" * 40
 PLANNER = Path(__file__).with_name("ge_validation_plan.py").resolve()
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "validation.yml"
 
@@ -316,7 +318,7 @@ class AdmissionTests(unittest.TestCase):
                 "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
                 "GITHUB_RUN_ATTEMPT": "1",
                 "GITHUB_SHA": BASE, "GE_VALIDATION_PR": "35",
-                "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE,
+                "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE, "GE_EXPECTED_TREE": TREE,
                 "MOCK_EXIT": "0", "MOCK_OUTPUT": "",
                 "ARGUMENTS": str(arguments), "GITHUB_OUTPUT": str(output),
                 **overrides,
@@ -330,7 +332,7 @@ class AdmissionTests(unittest.TestCase):
         result, arguments, output = self.invoke()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(arguments, ["-B", "tools/git/validate_pr.py", "35", "--expect-head",
-                                     HEAD, "--expect-base", BASE, "--admit"])
+                                     HEAD, "--expect-base", BASE, "--expect-tree", TREE, "--admit"])
         self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}"])
 
     def test_binding_is_not_read_from_helper_stdout(self):
@@ -343,7 +345,7 @@ class AdmissionTests(unittest.TestCase):
             {"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_REF": "refs/heads/topic"},
             {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"GITHUB_SHA": HEAD}, {"GE_VALIDATION_PR": "35\nhead=x"},
-            {"GE_VALIDATION_HEAD": "not-a-sha"}, {"GE_VALIDATION_BASE": ""},
+            {"GE_VALIDATION_HEAD": "not-a-sha"}, {"GE_VALIDATION_BASE": ""}, {"GE_EXPECTED_TREE": HEAD + "X"},
         ):
             with self.subTest(override=override):
                 result, arguments, output = self.invoke(**override)
@@ -388,7 +390,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn("\n  status-pending:\n    needs: plan\n    if: needs.plan.result == 'success'\n", caller)
         self.assertIn("\n  status-result:\n    needs: [plan, status-pending, validation]\n"
                       "    if: always() && needs.plan.result == 'success'\n", caller)
-        for name, value in (("pr", "pr"), ("head", "head_sha"), ("base", "base_sha")):
+        for name, value in (("pr", "pr"), ("head", "head_sha"), ("base", "base_sha"), ("tree", "tree")):
             self.assertEqual(caller.count(f"      {name}: ${{{{ needs.plan.outputs.{value} }}}}"), 2)
         self.assertIn("      result: ${{ needs.validation.result }}", caller)
         self.assertIn("      result: pending", caller)
@@ -398,7 +400,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() && needs.plan.result == 'failure' }}", failed)
         self.assertIn("uses: ./.github/workflows/ge-validation-status.yml", failed)
         self.assertNotIn("needs.plan.outputs", failed)
-        for name in ("pr", "head", "base"):
+        for name in ("pr", "head", "base", "tree"):
             self.assertIn(f"      {name}: ${{{{ inputs.{name} }}}}", failed)
         self.assertIn("      result: plan-failure", failed)
         plan = caller.split("\n  plan:\n", 1)[1].split("\n  status-plan-failure:\n", 1)[0]
@@ -427,6 +429,20 @@ class AdmissionTests(unittest.TestCase):
             self.assertNotIn("\nconcurrency:", lane.read_text(encoding="utf-8"), lane.name)
 
 
+class PreviousScopeTests(unittest.TestCase):
+    def test_old_docs_green_cannot_cover_full_current_plan(self):
+        with patch("ge_validation_plan.git", side_effect=[raw(b"docs/guide.md"), raw(b"src/a.cpp")]):
+            with self.assertRaisesRegex(ValueError, "needs full validation"):
+                compare_squash_scope(BASE, HEAD, RESULT)
+
+    def test_current_docs_are_rechecked_before_promoting_old_tree(self):
+        with (patch("ge_validation_plan.git", side_effect=[raw(b"src/a.cpp"), raw(b"docs/guide.md")]),
+              patch("ge_validation_plan.validate_changed_markdown", side_effect=ValueError("invalid link")) as policy):
+            with self.assertRaisesRegex(ValueError, "invalid link"):
+                compare_squash_scope(BASE, HEAD, RESULT)
+            self.assertEqual(policy.call_args.args[1], RESULT)
+
+
 class VerdictTests(unittest.TestCase):
     def verdict(self, **overrides):
         shell = step_shell("Require all planned validation lanes")
@@ -434,20 +450,24 @@ class VerdictTests(unittest.TestCase):
             **os.environ, "GITHUB_RUN_ATTEMPT": "1", "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
             "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
-            "EXPECTED_BASE": BASE, "TESTED_BASE": BASE,
+            "EXPECTED_BASE": BASE, "TESTED_BASE": BASE, "EXPECTED_TREE": TREE, "TESTED_TREE": TREE,
+            "TESTED_RESULT": RESULT,
             "HEADLESS": "success", "LINUX_QT_VTK": "success", "WINDOWS_QT_VTK": "success",
             **overrides,
         }
         return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
                               env=env, capture_output=True, text=True)
 
-    def test_run_name_and_v2_proof_bind_exact_revision_without_review(self):
+    def test_run_name_and_v3_proof_bind_exact_squash_without_review(self):
         binding = "run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ inputs.base }}'"
-        proof = ("      - name: 'Verified GE validation v2 for GE PR #${{ needs.plan.outputs.pr }} head "
-                 "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'")
+        proof = ("      - name: 'Verified GE validation v3 for GE PR #${{ needs.plan.outputs.pr }} head "
+                 "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }} "
+                 "tree ${{ needs.plan.outputs.tree }}'")
         lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
         self.assertIn(binding, lines)
         self.assertIn(proof, lines)
+        self.assertEqual(lines.count("      revision: ${{ needs.plan.outputs.result_sha }}"), 3)
+        self.assertIn("          ref: ${{ steps.admit.outputs.merge }}", lines)
         self.assertGreater(lines.index(proof), lines.index("      - name: Require all planned validation lanes"))
         self.assertEqual(lines[lines.index(proof) + 1].strip(), "run: 'true'")
         for obsolete in ("Verified owner approval", "GE Owner Validation", "review_record", "ADMISSION"):
@@ -466,6 +486,7 @@ class VerdictTests(unittest.TestCase):
             {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
             {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
+            {"TESTED_RESULT": ""}, {"TESTED_TREE": ""}, {"TESTED_TREE": BASE}, {"EXPECTED_TREE": HEAD},
             {"PLAN_SCOPE": "docs"}, {"HEADLESS": "skipped"}, {"LINUX_QT_VTK": "cancelled"},
             {"WINDOWS_QT_VTK": "failure"}, {"WINDOWS_QT_VTK": ""}, {"WINDOWS_QT_VTK": "neutral"},
         ):
