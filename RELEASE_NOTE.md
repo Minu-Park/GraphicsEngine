@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The standalone HEADLESS build can opt into a Qt-free native FramePlane for local peer processes and shared backing. The existing Qt LocalIpc SDK is unchanged as a consumer API, and the wire format remains compatible.
+- Fresh HEADLESS builds on Windows, Linux and desktop macOS enable Qt-free native IPC and the source-built FramePlane unless explicitly disabled. HEADLESS can also be added to a CMake parent. The new `GraphicsEngineNativeIpc` package installs the native channel and region descriptor API, not FramePlane. The legacy Qt LocalIpc SDK and DEFAULT FramePlane retain their API and behavior.
 
 - Shared host icons now load from the `:/DesignSystem/icon/...` resource prefix, matching the host's renamed `Playground::UI` DesignSystem. The themed settings tests and live harness install the host theme with `Playground::UI::installDesignSystem`, and their opt-in definitions are now `GRAPHICSENGINE_LIVE_HARNESS_HAS_DESIGNSYSTEM` and `GRAPHICSENGINE_FRAME_ROUTING_HAS_DESIGNSYSTEM`. A standalone build without the host theme keeps plain Qt styling and empty icon fallbacks as before.
 - `GraphicsViewer` shows engine long tasks in the viewport overlay bubble with an inline spinner, painted before the synchronous VTK upload starts. `setLongTaskOverlaySuppressed()` / `isLongTaskOverlaySuppressed()` let a consumer hide that badge (for example during live acquisition) without changing the `longTaskStarted`/`longTaskFinished` pairing; detached views inherit the setting.
