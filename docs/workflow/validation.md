@@ -79,12 +79,15 @@ and base. It does not represent a build failure or replace the build status.
 Stale or invalid bindings, unauthorized dispatches, and initial checkout
 failures are not published on the PR; see the Actions run for those details.
 A later successful Plan clears its earlier diagnostic. If `main` moves
-without a new PR commit, an older status can remain on that same head until
-the next run; its tested base is shown and it is never current merge evidence.
-A fully cancelled run may
-never reach the final publisher, leaving a pending status until a fresh
-approved run publishes. Pending never counts as a pass; follow its run link
-for the final Actions state.
+while validation is running, the final publisher can replace only that run's
+latest pending status on the unchanged open PR head. A previous-base pass is
+shown as **Finished on previous main; revalidate**, never as a pass. A failure
+or cancellation is labeled as such. The status still links to the original run
+and tested base, and never replaces a newer status or supplies merge evidence.
+An already published result is not automatically refreshed after `main` moves.
+A fully cancelled run may never reach the final publisher, leaving pending until
+a fresh approved run publishes. Follow the pending status's run link for the
+final Actions state.
 
 The validation workflow calls these platform lanes when required:
 
