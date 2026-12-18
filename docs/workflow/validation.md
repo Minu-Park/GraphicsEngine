@@ -28,29 +28,25 @@ CI for the same PR, head and current trusted base. Review and validation may
 finish in either order. A new review on the unchanged head does not invalidate
 otherwise current CI. A changed head or base cannot reuse that CI.
 
-- **Owner-approved route:** The authenticated GE repository owner can
-  approve the exact head, including on their own PR, in a visible, unedited
-  native GitHub `COMMENTED` review. It must say `판정: 승인` and explicitly
-  report no findings or suggestions at any severity, including P3. This is
-  **owner approval**, not independent review. The owner need not be the CI
-  dispatcher.
-- **Independent route:** A separate, authorized non-author may give native
-  GitHub `APPROVED` on the exact head. Explicit marked findings and
-  suggestions, including P3, block approval. Review vetoes and reported
-  local Windows failures still block merge.
+- **Authenticated owner-account route:** The latest native GitHub
+  `COMMENTED` review from the verified repository owner's account on the
+  exact head may record a clean standalone `판정: 승인`, including when
+  that account owns the PR. GitHub must confirm the same visible, unedited
+  review. This verifies the account, not independent reviewer identities or
+  authority to merge. The account need not be the CI dispatcher.
+- **Independent route:** A currently authorized repository writer who is
+  not the PR author may give native GitHub `APPROVED` or a clean native
+  `COMMENTED` verdict on the exact head. Existing trusted-review vetoes
+  and reported local Windows failures still block merge.
 
-An owner approval body must begin with the standalone `판정: 승인` and
-include a visible `지적 사항: 없음` (or a Findings heading immediately
-followed by `- 없음`). Keep other text out of the Findings block, for example
-by separating it with a blank line. Audit prose is optional; no heading or
-wording is required for it. Explicit findings, suggestions or another verdict
-anywhere in the review make owner approval ineligible, even if quoted as
-resolved history. The parser does not infer findings from unlabelled prose.
-Explain prior resolutions in ordinary words without repeating finding markers.
-If you include a fenced audit snippet, place its markers at the start of the
-line, optionally after left-aligned `> ` quote markers. Keep fences out of
-lists and indented blocks; ambiguous Markdown cannot establish approval or hide
-review fields. These review checks apply only when verifying merge eligibility.
+For a `COMMENTED` approval, place one standalone `판정: 승인` on a visible
+review line. No particular first line or separate empty Findings field is
+required. If an explicit Findings field is used, it must report none. Findings,
+suggestions (including P3), or another verdict still block everywhere, including
+under `Ref`, in quoted history, and in audit excerpts. Clarify prior resolutions
+without repeating finding markers. Keep Markdown fences unambiguous and do not
+hide review fields in code, quotes, indent or HTML. Ordinary issue comments or
+display labels cannot grant approval. These checks apply only to merge eligibility.
 
 The latest official validation for the exact PR, head and base must be
 successful on its first attempt. The canonical `GE Validation` job must

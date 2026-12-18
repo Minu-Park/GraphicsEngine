@@ -63,6 +63,9 @@ REVIEW_FINDING = re.compile(
 REVIEW_VERDICT = re.compile(
     r"^(?:(?:#{1,6}|[-+]|\d+[.)])\s+)?판정\s*:\s*(승인|변경 요청|수정 필요)\s*$"
 )
+SELF_REVIEW_MARKER = re.compile(
+    r"^(?:(?:#{1,6}|[-+]|\d+[.)])\s+)?(?:자체[ \t]*리뷰|self[ -]review)(?=\s*[:：]|$)", re.I,
+)
 ORIGIN = {
     f"https://github.com/{REPO}",
     f"git@github.com:{REPO}",
@@ -468,7 +471,7 @@ def review_decision(reviews: list[dict], head: str, author: str) -> str:
     """Use current GitHub records; mirror their submitted order, not an immutable edit history."""
     if not author:
         raise Refused("cannot identify the PR author")
-    native, textual, revoked = {}, {}, {}
+    native, textual, grants = {}, {}, {}
     authorized = {}
 
     def record(track, reviewer, order, state):
@@ -483,39 +486,46 @@ def review_decision(reviews: list[dict], head: str, author: str) -> str:
         state = item.get("state")
         if state not in {"CHANGES_REQUESTED", "APPROVED", "DISMISSED", "COMMENTED"}:
             continue
-        disposition = review_body_decision(item.get("body") or "") if state in {"APPROVED", "COMMENTED"} else None
-        if state == "COMMENTED" and disposition is None:
-            continue  # Discussion or suggestions alone do not reconcile findings.
+        body = item.get("body") or ""
+        disposition = review_body_decision(body) if state in {"APPROVED", "COMMENTED"} else None
+        if state == "COMMENTED":
+            if disposition is None:
+                continue  # Discussion is not a verdict.
+            if disposition == "APPROVED" and not clean_commented_approval(body):
+                continue  # Hidden, duplicated, or self-review text cannot clear a veto.
         if reviewer not in authorized:
             authorized[reviewer] = can_write(reviewer)
         if not authorized[reviewer]:
             continue
         order = review_order(item, "submitted_at")
         if state == "COMMENTED":
-            # A textual decision cannot clear a native change request.
+            # A textual decision cannot clear a native change request. Owner
+            # account comments additionally need the verified-node route.
             record(textual, reviewer, order, disposition)
+            if disposition == "APPROVED" and reviewer not in {author, OWNER_LOGIN}:
+                record(grants, reviewer, order, "APPROVED")
             continue
         if disposition == "CHANGES_REQUESTED":
             # A contradictory native approval revokes the writer's older grant,
             # but its veto remains textual, not a native change request.
             record(textual, reviewer, order, disposition)
-            record(revoked, reviewer, order, "NO_APPROVAL")
+            record(grants, reviewer, order, "NO_APPROVAL")
             continue
         if state == "APPROVED":
             record(textual, reviewer, order, "APPROVED")
             if reviewer == author:
                 continue
         record(native, reviewer, order, state)
+        record(grants, reviewer, order, state)
 
     blocked = sorted({reviewer for track in (native, textual) for reviewer, (_, state) in track.items()
                       if state == "CHANGES_REQUESTED"})
     if blocked:
         raise Refused(f"current-head changes requested by {', '.join(blocked)}")
-    approvals = {reviewer for reviewer, (order, state) in native.items()
-                 if state == "APPROVED" and (reviewer not in revoked or order > revoked[reviewer][0])}
+    approvals = {reviewer for reviewer, (_, state) in grants.items() if state == "APPROVED"}
     if not approvals:
         raise IndependentApprovalMissing(
-            "need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head")
+            "need an independent trusted GitHub approval or conclusive review on the exact current head")
     return ", ".join(sorted(approvals))
 
 
@@ -538,16 +548,13 @@ def authenticated_actor() -> dict:
         raise Refused("cannot verify which GitHub account will dispatch") from exc
 
 
-def clean_owner_comment(body: str) -> bool:
-    # Audit prose has no special field. Only the visible verdict and explicit
-    # empty Findings block can grant approval; explicit veto markers are
-    # scanned everywhere, including code excerpts and historical quotations.
+def clean_commented_approval(body: str) -> bool:
+    # A native COMMENTED review needs one visible standalone verdict, not an
+    # owner-specific heading or a redundant empty Findings block. A declared
+    # Findings block must be empty; explicit vetoes still count everywhere.
     if not isinstance(body, str):
         return False
-    lines = body.splitlines()
-    first = next((line.strip() for line in lines if line.strip()), "")
-    if first != "판정: 승인":
-        return False
+    lines = body.lstrip("\ufeff").splitlines()
     approved = saw_findings = in_findings = empty = False
     fence: tuple[str, int] | None = None
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
@@ -576,11 +583,14 @@ def clean_owner_comment(body: str) -> bool:
             continue
         line = visible.replace("*", "").replace("_", "").strip()
         if OWNER_VERDICT_MARKER.search(line):
-            if approved or line != "판정: 승인":
+            verdict = REVIEW_VERDICT.fullmatch(line)
+            if (approved or fence is not None or visible.startswith((" ", "\t")) or
+                    not verdict or verdict.group(1) != "승인"):
                 return False
             approved = True
             continue
-        if OWNER_BARE_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_ADVISORY.search(line):
+        if (OWNER_BARE_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or
+                REVIEW_ADVISORY.search(line) or SELF_REVIEW_MARKER.match(line)):
             return False
         delimiter = code_fence.match(visible)
         if delimiter:
@@ -621,7 +631,7 @@ def clean_owner_comment(body: str) -> bool:
                 return False
             else:
                 empty = True
-    return approved and saw_findings and empty
+    return approved and (not saw_findings or empty)
 
 
 OWNER_REVIEW_QUERY = """query($id: ID!) {
@@ -675,9 +685,9 @@ def owner_merge_review(rows: list[dict], pr: dict) -> MergeReview:
         raise Refused("need independent GitHub approval or an exact-head clean owner COMMENTED review")
     latest = max(own, key=lambda row: review_order(row, "submitted_at"))
     if (latest.get("state") != "COMMENTED" or latest.get("author_association") != "OWNER" or
-            not is_repo_owner(latest.get("user")) or not clean_owner_comment(latest.get("body"))):
-        raise Refused("merge requires the latest exact-head owner COMMENTED approval with no findings or suggestions")
-    return MergeReview("owner-approved", OWNER_LOGIN, verify_owner_review_node(latest, pr))
+            not is_repo_owner(latest.get("user")) or not clean_commented_approval(latest.get("body"))):
+        raise Refused("merge requires the latest exact-head owner-account COMMENTED verdict with no findings or suggestions")
+    return MergeReview("trusted-owner-account", OWNER_LOGIN, verify_owner_review_node(latest, pr))
 
 
 def merge_review(pr: dict) -> MergeReview:

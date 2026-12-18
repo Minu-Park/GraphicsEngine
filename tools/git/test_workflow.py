@@ -358,6 +358,48 @@ class ToolTest(unittest.TestCase):
         self.assertIn("independent", self.merge_dry(success=False))
         self.assertEqual(self.fake.writes, [])
 
+    def test_exact_conclusive_commented_review_does_not_need_native_approve(self):
+        row = {**review("COMMENTED"), "body": "Code review\n리뷰: Dot\n\nRef evidence reviewed.\n\n판정: 승인"}
+        self.fake.review_rows = [row]
+        self.assertIn("reviewed by reviewer (independent)", self.merge_dry())
+        self.fake.runs = []
+        self.assertIn("no official manual CI run", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
+    def test_ordinary_comments_or_untrusted_self_or_stale_reviews_cannot_grant(self):
+        body = f"리뷰: Dot\nhead {HEAD}\n\n판정: 승인"
+        self.fake.comments = [{"id": 12, "user": {"login": "reviewer"}, "author_association": "COLLABORATOR",
+                               "created_at": "2026-12-17T20:00:00Z", "body": body}]
+        variants = [
+            [],
+            [{**review("COMMENTED", head=OTHER), "body": body}],
+            [{**review("COMMENTED", reviewer="pr-author"), "body": body}],
+            [{**review("COMMENTED", reviewer="reader"), "body": body}],
+            [{**review("COMMENTED", association="CONTRIBUTOR"), "body": body}],
+            [{**review("COMMENTED"), "body": "자체 리뷰: 지적 없음\n판정: 승인"}],
+            [{**review("COMMENTED"), "body": "검토 결과: 지적 없음 (오너 승인 아님)\n리뷰: Dot"}],
+        ]
+        self.fake.permissions["reader"] = "read"
+        for rows in variants:
+            with self.subTest(rows=rows):
+                self.fake.review_rows = rows
+                self.assertIn("exact-head", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
+    def test_commented_approval_keeps_latest_veto_even_with_ref_or_native_approval(self):
+        green = {**review("COMMENTED", reviewer="a", ident=1), "body": "판정: 승인"}
+        survivor = review(reviewer="b", ident=2)
+        self.fake.review_rows = [green, survivor]
+        self.assertIn("reviewed by a, b", self.merge_dry())
+        for body in ("판정: 수정 필요", "판정: 승인\nRef\n- [P3·제안] Follow up",
+                     "판정: 승인\nRef\nSuggestions: use the existing path"):
+            with self.subTest(body=body):
+                self.fake.review_rows = [green, survivor, {**green, "id": 3, "body": body}]
+                self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.fake.review_rows = [green, {**green, "id": 4, "state": "DISMISSED"}]
+        self.assertIn("exact-head", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
     def test_latest_effective_decision_controls(self):
         # Creation id order is not submission order for a review saved as a draft.
         later = review("CHANGES_REQUESTED", ident=1)
@@ -389,7 +431,7 @@ class ToolTest(unittest.TestCase):
             self.assertIn("changes requested by checker", self.merge_dry(success=False))
         note["body"] = "판정: 승인\nRef\n- P1::decode is a C++ symbol"
         self.fake.review_rows = [note]
-        self.assertIn("independent", self.merge_dry(success=False))
+        self.assertIn("reviewed by checker (independent)", self.merge_dry())
 
     def test_clean_explicit_comment_clears_only_own_textual_veto(self):
         old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
@@ -397,9 +439,9 @@ class ToolTest(unittest.TestCase):
                  "body": "리뷰: Maintainer\n판정: 승인\n지적 사항:\n- 없음"}
         b = review(reviewer="b", ident=3)
         self.fake.review_rows = [clean, b, old]
-        self.assertIn("reviewed by b", self.merge_dry())
+        self.assertIn("reviewed by a, b", self.merge_dry())
         self.fake.review_rows = [old, clean, {**b, "state": "COMMENTED", "body": "판정: 승인"}]
-        self.assertIn("independent", self.merge_dry(success=False))
+        self.assertIn("reviewed by a, b", self.merge_dry())
         native_red = review("CHANGES_REQUESTED", reviewer="a")
         self.fake.review_rows = [native_red, clean, b]
         self.assertIn("changes requested by a", self.merge_dry(success=False))
@@ -415,9 +457,9 @@ class ToolTest(unittest.TestCase):
         self.fake.review_rows = [original, contradictory, other]
         self.assertIn("changes requested by a", self.merge_dry(success=False))
         self.fake.review_rows.append(reconciled)
-        self.assertIn("reviewed by b", self.merge_dry())
+        self.assertIn("reviewed by a, b", self.merge_dry())
         self.fake.review_rows.remove(other)
-        self.assertIn("independent", self.merge_dry(success=False))
+        self.assertIn("reviewed by a", self.merge_dry())
         self.fake.review_rows = [review("CHANGES_REQUESTED", reviewer="a"), contradictory, reconciled, other]
         self.assertIn("changes requested by a", self.merge_dry(success=False))
 
@@ -570,11 +612,45 @@ class ToolTest(unittest.TestCase):
                 args = (str(PR), "--expect-head", HEAD)
                 result = json.loads(self.cli(pr_status, *args, "--json"))
                 self.assertEqual((result["review_mode"], result["review_record"], result["run"]),
-                                 ("owner-approved", "owner-node", [20, 1]))
+                                 ("trusted-owner-account", "owner-node", [20, 1]))
         self.assertEqual(self.fake.writes, [])
         self.assertIn(self.fake.result_commit, self.cli(merge_pr, str(PR), "--expect-head", HEAD))
         self.assertEqual(self.fake.writes[0][:2], ("PUT", f"pulls/{PR}/merge"))
         self.assertEqual(self.fake.writes[0][2]["sha"], HEAD)
+
+    def test_shared_owner_account_native_verdict_needs_no_extra_owner_statement(self):
+        row = self.owner_merge_setup()
+        body = ("Review of this exact change\n리뷰: Dot\n\n"
+                "Coverage: Docs and the unchanged implementation.\n\n판정: 승인")
+        row["body"] = self.fake.review_node["body"] = body
+        evidence = json.loads(self.cli(pr_status, str(PR), "--expect-head", HEAD, "--json"))
+        self.assertEqual(evidence["review_mode"], "trusted-owner-account")
+        self.assertEqual(evidence["review_record"], "owner-node")
+        self.assertEqual(evidence["run"], [20, 1])
+        # The same declarative review still uses the immutable owner path
+        # when the owner reviews another author's PR.
+        self.fake.pr["user"] = {"login": "teammate", "id": 725}
+        self.fake.review_node["lastEditedAt"] = "2026-12-17T20:03:00Z"
+        self.assertIn("unedited", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
+    def test_owner_display_label_or_plain_issue_comment_is_not_a_verdict(self):
+        row = self.owner_merge_setup()
+        row["body"] = self.fake.review_node["body"] = "검토 결과: 지적 없음 (오너 승인 아님)\n리뷰: Dot"
+        self.fake.comments = [{"id": 14, "user": row["user"], "author_association": "OWNER",
+                               "created_at": row["submitted_at"], "body": f"head {HEAD}\n\n판정: 승인"}]
+        self.assertIn("latest exact-head owner-account", self.merge_dry(success=False))
+
+    def test_commented_approval_needs_one_visible_standalone_verdict(self):
+        self.assertTrue(flow.clean_commented_approval("판정: 승인"))
+        self.assertTrue(flow.clean_commented_approval("Files checked.\n\n## **판정: 승인**"))
+        for body in ("discussion only", "Ref\nThey wrote '판정: 승인'",
+                     "판정: 승인 by Dot", "판정: 승인\n판정: 승인", "판정: 승인\n판정: 수정 필요",
+                     "    판정: 승인", "> 판정: 승인", "\x60\x60\x60text\n판정: 승인\n\x60\x60\x60",
+                     "<!--\n판정: 승인\n-->", "자체 리뷰: 지적 없음\n판정: 승인",
+                     "판정: 승인\n## Findings\n- actual unsupported edge"):
+            with self.subTest(body=body):
+                self.assertFalse(flow.clean_commented_approval(body))
 
     def test_exact_ci_and_current_approval_are_each_required_to_merge(self):
         self.owner_merge_setup()
@@ -687,27 +763,25 @@ class ToolTest(unittest.TestCase):
         empty = "지적 사항:\n- 없음\n"
         prose = ("- 깊이 (A) 전체 리뷰: `src/example.cpp` 확인.\n"
                  "- 별도 probe·직접 빌드/테스트 미실행(검증 근거 기록).\n")
-        self.assertTrue(flow.clean_owner_comment(verdict + empty))
+        self.assertTrue(flow.clean_commented_approval(verdict + empty))
         for heading in ("", "Ref:\n", "Ref ：\n", "## Evidence\n", "검토 방법:\n",
                         "Ref: Evidence details\n", "> Ref:\n", "    Ref:\n"):
             with self.subTest(heading=heading):
-                self.assertTrue(flow.clean_owner_comment(verdict + empty + "\n" + heading + prose))
-                self.assertTrue(flow.clean_owner_comment(verdict + heading + prose + "\n" + empty))
-        for audit in ("Ref\nRef:\nnext paragraph", "```text\nFindings: example (not a declaration)\n```",
+                self.assertTrue(flow.clean_commented_approval(verdict + empty + "\n" + heading + prose))
+                self.assertTrue(flow.clean_commented_approval(verdict + heading + prose + "\n" + empty))
+        for audit in ("", "## Coverage\nEverything checked.", "Ref\nRef:\nnext paragraph", "```text\nFindings: example (not a declaration)\n```",
                       "Findings from a previous build were archived.", "## Review\n- Files and tests checked."):
             with self.subTest(audit=audit):
-                self.assertTrue(flow.clean_owner_comment(verdict + empty + "\n" + audit))
+                self.assertTrue(flow.clean_commented_approval(verdict + empty + "\n" + audit))
         # A real section boundary also ends a completed empty block without a blank line.
-        self.assertTrue(flow.clean_owner_comment(verdict + empty + "Coverage:\n" + prose))
-        self.assertTrue(flow.clean_owner_comment(verdict + empty + "## Verification\n" + prose))
+        self.assertTrue(flow.clean_commented_approval(verdict + empty + "Coverage:\n" + prose))
+        self.assertTrue(flow.clean_commented_approval(verdict + empty + "## Verification\n" + prose))
 
     def test_owner_audit_prose_cannot_hide_vetoes_or_forge_empty_findings(self):
         verdict = "판정: 승인\n"
         empty = "지적 사항:\n- 없음\n"
         bodies = {
-            "approval alone": "",
             "empty heading without declaration": "지적 사항:",
-            "prose without findings": "## Coverage\nEverything checked.",
             "heading without empty declaration": "지적 사항:\n## Coverage\nEverything checked.",
             "untagged finding in declared block": "지적 사항:\n- Fix invalid output",
             "untagged finding appended to declared block": empty + "- Fix invalid output",
@@ -718,12 +792,12 @@ class ToolTest(unittest.TestCase):
             "indented findings authority": "    지적 사항: 없음",
             "quoted findings authority": "> 지적 사항: 없음",
             "fenced empty finding": "지적 사항:\n```text\n- 없음\n```",
-            "fenced findings authority": "```text\n" + empty + "```",
-            "quoted fence with quoted fake authority": "> ```text\n> 지적 사항: 없음\n> ```",
+            "fenced findings cannot fill a declared section": "지적 사항:\n```text\n" + empty + "```",
+            "quoted fence cannot fill a declared section": "지적 사항:\n> ```text\n> 지적 사항: 없음\n> ```",
         }
         for case, body in bodies.items():
             with self.subTest(case=case):
-                self.assertFalse(flow.clean_owner_comment(verdict + body))
+                self.assertFalse(flow.clean_commented_approval(verdict + body))
         for heading in ("", "Ref:\n", "## Audit\n"):
             for veto in (
                 "> - P1: current data loss", "- Note: [P2] wrong mapping",
@@ -734,8 +808,8 @@ class ToolTest(unittest.TestCase):
                 "판정: 승인", "## Findings:\n- New broken output", "- Current findings: new issue",
             ):
                 with self.subTest(heading=heading, veto=veto):
-                    self.assertFalse(flow.clean_owner_comment(verdict + empty + "\n" + heading + veto))
-                    self.assertFalse(flow.clean_owner_comment(verdict + heading + veto + "\n\n" + empty))
+                    self.assertFalse(flow.clean_commented_approval(verdict + empty + "\n" + heading + veto))
+                    self.assertFalse(flow.clean_commented_approval(verdict + heading + veto + "\n\n" + empty))
 
     def test_owner_review_markup_is_not_hidden_by_an_inline_or_ended_quote_fence(self):
         prefix = "판정: 승인\n지적 사항: 없음\n\n"
@@ -747,17 +821,17 @@ class ToolTest(unittest.TestCase):
             "> > ```text\n> > tool output\n> normal quoted text\n",
         ):
             with self.subTest(markup=markup):
-                self.assertTrue(flow.clean_owner_comment(prefix + markup + "Ordinary audit prose."))
+                self.assertTrue(flow.clean_commented_approval(prefix + markup + "Ordinary audit prose."))
                 for following in (
                     "## Findings:\n- Additional finding",
                     "<!-- hidden note -->",
                     "<span style='display:none'>hidden note</span>",
                 ):
                     with self.subTest(following=following):
-                        self.assertFalse(flow.clean_owner_comment(prefix + markup + following))
+                        self.assertFalse(flow.clean_commented_approval(prefix + markup + following))
         # The first shallower line is outside the nested code block, even
         # when there is still an outer quote and no intervening blank.
-        self.assertFalse(flow.clean_owner_comment(
+        self.assertFalse(flow.clean_commented_approval(
             prefix + "> > ```text\n> > output\n> ## Findings:\n> - Additional finding"))
 
     def test_owner_review_declines_fences_in_ambiguous_markdown_containers(self):
@@ -776,19 +850,19 @@ class ToolTest(unittest.TestCase):
         ):
             with self.subTest(opener=opener):
                 # A dedented heading does not belong to a list item's fence.
-                self.assertFalse(flow.clean_owner_comment(
+                self.assertFalse(flow.clean_commented_approval(
                     verdict + empty + opener + "  Test output\n\n## Findings:\n- Additional finding"))
-                self.assertFalse(flow.clean_owner_comment(
+                self.assertFalse(flow.clean_commented_approval(
                     verdict + empty + opener + "  Test output\n\n<!-- outside the snippet -->"))
                 # Unindented content in an indented fence may still render as
                 # code. It cannot become the mandatory visible approval field.
-                self.assertFalse(flow.clean_owner_comment(verdict + opener + empty + "```"))
+                self.assertFalse(flow.clean_commented_approval(verdict + opener + empty + "```"))
         for snippet in ("\x60\x60\x60text\nTest output\n  \x60\x60\x60\n",
                         "> \x60\x60\x60text\n> Test output\n>   \x60\x60\x60\n"):
             with self.subTest(ambiguous_close=snippet):
-                self.assertFalse(flow.clean_owner_comment(
+                self.assertFalse(flow.clean_commented_approval(
                     verdict + empty + snippet + "## Findings:\n- Additional finding"))
-        self.assertTrue(flow.clean_owner_comment(verdict + empty + "1. ```inline```\n- ordinary notes"))
+        self.assertTrue(flow.clean_commented_approval(verdict + empty + "1. ```inline```\n- ordinary notes"))
 
     def test_owner_review_preserves_valid_fences_and_checks_the_global_markers(self):
         prefix = "판정: 승인\n지적 사항: 없음\n\n"
@@ -800,12 +874,12 @@ class ToolTest(unittest.TestCase):
         )
         for snippet in snippets:
             with self.subTest(snippet=snippet):
-                self.assertTrue(flow.clean_owner_comment(prefix + snippet))
-                self.assertFalse(flow.clean_owner_comment(
+                self.assertTrue(flow.clean_commented_approval(prefix + snippet))
+                self.assertFalse(flow.clean_commented_approval(
                     prefix + snippet.replace("Findings: example log", "[P3·제안] explicit advisory")))
-                self.assertFalse(flow.clean_owner_comment(
+                self.assertFalse(flow.clean_commented_approval(
                     prefix + snippet + "\n## Findings:\n- Additional finding"))
-        self.assertTrue(flow.clean_owner_comment(
+        self.assertTrue(flow.clean_commented_approval(
             "판정: 승인\n\n> ```text\n> tool output\n지적 사항: 없음"))
 
     def test_owner_review_rejects_inline_priorities_and_compound_decisions(self):
@@ -825,7 +899,7 @@ class ToolTest(unittest.TestCase):
         ):
             for heading in ("", "Ref:\n", "## Evidence\n"):
                 with self.subTest(line=line, heading=heading):
-                    self.assertFalse(flow.clean_owner_comment(prefix + heading + line))
+                    self.assertFalse(flow.clean_commented_approval(prefix + heading + line))
 
     def test_owner_review_does_not_mistake_code_scope_or_ordinary_prose_for_findings(self):
         prefix = "판정: 승인\n지적 사항: 없음\n\n"
@@ -838,7 +912,7 @@ class ToolTest(unittest.TestCase):
         ):
             for heading in ("", "Ref:\n", "## Evidence\n"):
                 with self.subTest(line=line, heading=heading):
-                    self.assertTrue(flow.clean_owner_comment(prefix + heading + line))
+                    self.assertTrue(flow.clean_commented_approval(prefix + heading + line))
 
     def test_owner_merge_rejects_advisories_and_other_trusted_vetoes(self):
         for line in ("- [P3·제안] tighten this", "- [P3/suggestion] clarify", "Ref\n- [P3] zero findings",

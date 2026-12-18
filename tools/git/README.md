@@ -54,6 +54,10 @@ finish independently in either order. A new head/base needs fresh validation;
 a new review on the same head does not invalidate that CI. Legacy evidence
 and display-only commit statuses never satisfy the merge gate. Retry with a
 new authorized dispatch; GitHub reruns cannot replace first-attempt evidence.
+A trusted `COMMENTED` review may supply the single visible verdict
+`판정: 승인` without a separate owner-only template. A shared owner
+account is reported as `trusted-owner-account`, never as proof of
+independent identities. A reviewer label or ordinary comment is not evidence.
 Recognized Markdown-only changes
 may skip platform builds after the offline docs policy passes; other changes
 take all GE hosted lanes. The docs policy checks ordinary relative file links
