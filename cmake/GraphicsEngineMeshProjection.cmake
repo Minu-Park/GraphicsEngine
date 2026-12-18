@@ -16,6 +16,19 @@ target_link_libraries(GraphicsEngineMeshProjection
     PRIVATE VTK::CommonCore VTK::CommonDataModel)
 graphicsengine_assert_target_dependencies(GraphicsEngineMeshProjection FALSE TRUE)
 
+if(TARGET GraphicsEngineRangeGeometryCancellationTests)
+    # Add the real mesh projection to the existing test-only copy of the
+    # geometry code when VTK compute is present; pure HEADLESS stays VTK-free.
+    target_sources(GraphicsEngineRangeGeometryCancellationTests PRIVATE src/data/GraphicsMeshProjection.cpp)
+    target_compile_definitions(GraphicsEngineRangeGeometryCancellationTests
+        PRIVATE GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL)
+    if(WIN32)
+        target_compile_definitions(GraphicsEngineRangeGeometryCancellationTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    target_link_libraries(GraphicsEngineRangeGeometryCancellationTests PRIVATE VTK::CommonCore VTK::CommonDataModel)
+    graphicsengine_assert_target_dependencies(GraphicsEngineRangeGeometryCancellationTests FALSE TRUE)
+endif()
+
 if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     install(FILES src/data/GraphicsMeshProjection.h
         DESTINATION include/GraphicsEngine/data COMPONENT MeshProjectionSDK)

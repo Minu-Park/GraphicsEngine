@@ -35,7 +35,7 @@ add_subdirectory(path/to/GraphicsEngine GraphicsEngine-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 ```
 
-`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::LocalIpc` holds the Qt Core local IPC primitives, `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker over LocalIpc (authenticated handshake, epochs, credits, publish, share and release) without renderer, VTK or OpenGL dependencies.
+`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker (authenticated handshake, epochs, credits, publish, share and release) without a renderer. New IPC consumers use the native `HEADLESS` composition. The Qt Core `GraphicsEngine::LocalIpc` API in `DEFAULT` remains for existing consumers.
 
 Consumers that only convert SDK payloads into neutral frame values can link `GraphicsEngine::Contracts` instead. It has no Qt, VTK, OpenGL, or OpenMP dependency. The full visualization target consumes the contracts target and retains the presentation dependencies.
 
@@ -66,6 +66,21 @@ For native range-to-point-cloud and range-to-surface conversion, use
 Contracts, not Engine, Qt, VTK, or OpenMP. A component-only installation needs
 both `WireSDK` (which contains the matching Contracts) and `RangeGeometrySDK`
 in the same prefix.
+On Windows, Linux and desktop macOS, a fresh `HEADLESS` build enables the
+native IPC and source-build FramePlane targets unless
+`GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=OFF` is requested. For installed
+C++ transport clients, use:
+
+```cmake
+find_package(GraphicsEngineNativeIpc CONFIG REQUIRED)
+target_link_libraries(consumer PRIVATE GraphicsEngine::NativeIpc)
+```
+
+Include `<ipc/NativeIpcChannel.h>` and use `Ipc::native::IpcChannel`.
+This is the local-process transport, not an installed FramePlane SDK.
+See [the build guide](docs/operations/build.md#native-frame-plane)
+for installation, validation and migration boundaries.
+
 Neither standalone profile provides the Qt process/session adapter or the Viewer.
 Use different build directories and install prefixes for each composition.
 

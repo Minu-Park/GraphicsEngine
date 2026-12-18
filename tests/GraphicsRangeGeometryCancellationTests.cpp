@@ -3,9 +3,13 @@
 #endif
 
 #include "data/GraphicsRangeGeometry.h"
+#ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
+#include "data/GraphicsMeshProjection.h"
+#endif
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "engine/GraphicsFrameBuilder.h"
 
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -23,6 +27,8 @@ std::atomic_bool stopSource{false};
 std::atomic_uint pulses{0};
 // Set only by the caller, before entering or after leaving the write phase.
 bool pulseEnabled = false;
+std::atomic_bool* projectionStop = nullptr;
+unsigned projectionPulses = 0;
 
 class TrackingAllocator final : public GraphicsFrameAllocator
 {
@@ -36,6 +42,84 @@ public:
 
     GraphicsAllocationLifeRef last;
 };
+
+class ProjectionAllocator final : public GraphicsFrameAllocator
+{
+public:
+    GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t bytes, std::size_t alignment) noexcept override
+    {
+        auto allocation = GraphicsFrameContext::local().allocate(bytes, alignment);
+        if (allocation && count < regions.size()) regions[count++] = allocation.value().backing->life();
+        return allocation;
+    }
+
+    std::array<GraphicsAllocationLifeRef, 2> regions{};
+    std::size_t count = 0;
+};
+
+template <typename T>
+GraphicsSpan<T> samples(GraphicsFrameBuilder& source, std::vector<T> values)
+{
+    auto adopted = source.adopt(std::move(values));
+    assert(adopted);
+    return std::move(adopted).value();
+}
+
+template <typename Project>
+void rejectsCancellationAfterRaster(Project project, std::size_t sampleIndex)
+{
+    const auto allocator = std::make_shared<ProjectionAllocator>();
+    GraphicsFrameContext context(allocator);
+    GraphicsFrameBuilder output(context);
+    std::atomic_bool stop{false};
+    projectionStop = &stop;
+    projectionPulses = 0;
+
+    auto stopped = project(output, &stop);
+    projectionStop = nullptr;
+    assert(projectionPulses == 1 && stop.load(std::memory_order_relaxed));
+    assert(!stopped && stopped.error() == GraphicsFrameError::InvalidInput);
+    assert(output.openWriteRegions() == 0 && allocator->count == 2);
+    for (const auto& region : allocator->regions) assert(region && !region.alive());
+
+    stop.store(false, std::memory_order_relaxed);
+    auto retry = project(output, &stop);
+    assert(retry && output.openWriteRegions() == 0);
+    auto& range = retry.value();
+    assert(range.isValid() && sampleIndex < range.zValues.size());
+    assert(range.validMask[sampleIndex] && range.zValues[sampleIndex] == 7);
+    output.addRange("retry", std::move(range));
+    const auto published = std::move(output).publish();
+    assert(published && published.value().ranges().size() == 1);
+}
+
+void rejectsLatePointProjection()
+{
+    GraphicsFrameBuilder source;
+    constexpr unsigned pointCount = 4097;
+    std::vector<float> xyz(3 * pointCount);
+    // The last point is the only point in the second block and writes the last row.
+    xyz[xyz.size() - 2] = 1;
+    xyz.back() = 7;
+    PointCloudData cloud;
+    cloud.xyz = samples(source, std::move(xyz));
+    rejectsCancellationAfterRaster([&](auto& output, const auto* stop) {
+        return GraphicsRangeGeometry::project(output, cloud, {}, stop);
+    }, 1);
+}
+
+#ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
+void rejectsLateMeshProjection()
+{
+    GraphicsFrameBuilder source;
+    SurfaceMeshData mesh;
+    mesh.xyz = samples<float>(source, {0, 0, 7, 2, 0, 7, 2, 2, 7, 0, 2, 7});
+    mesh.triangles = samples<std::uint32_t>(source, {0, 1, 2, 0, 2, 3});
+    rejectsCancellationAfterRaster([&](auto& output, const auto* stop) {
+        return GraphicsMeshProjection::project(output, mesh, {}, stop);
+    }, 4);
+}
+#endif
 }
 
 namespace GraphicsRangeGeometry::detail
@@ -56,10 +140,23 @@ bool testPointCloudWriteStop(
     pulses.fetch_add(1U, std::memory_order_relaxed);
     return observed;
 }
+
+void testBeforeProjectionSeal(const std::atomic_bool* cancelled) noexcept
+{
+    if (projectionStop == nullptr || cancelled != projectionStop) return;
+    // On this same thread, raise cancellation after the last block/row and
+    // leave it set for the real final check. No timings or worker races.
+    projectionStop->store(true, std::memory_order_relaxed);
+    ++projectionPulses;
+}
 }
 
 int main()
 {
+    rejectsLatePointProjection();
+#ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
+    rejectsLateMeshProjection();
+#endif
 #if defined(_OPENMP)
     omp_set_dynamic(0);
     omp_set_num_threads(2);

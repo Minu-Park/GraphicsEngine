@@ -14,7 +14,6 @@ option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Rel
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
 option(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE "Build the Qt/VTK-free Workbench reference consumer." OFF)
-option(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE "Build the optional Qt-free local process transport in HEADLESS." OFF)
 option(GRAPHICSENGINE_BUILD_MESH_PROJECTION "Build the optional VTK compute-only MeshProjection SDK in HEADLESS." OFF)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -30,8 +29,18 @@ endif()
 
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
 set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
+# Default to native for new HEADLESS builds on the supported process transports.
+# Keep the existing DEFAULT profile and any explicit ON/OFF cache or parent value.
+set(_ge_native_frameplane_default OFF)
+if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS" AND
+   CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$")
+    set(_ge_native_frameplane_default ON)
+endif()
+option(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE "Build the Qt-free local process transport in HEADLESS."
+    ${_ge_native_frameplane_default})
+unset(_ge_native_frameplane_default)
 if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-    message(FATAL_ERROR "The native FramePlane target requires the standalone HEADLESS profile")
+    message(FATAL_ERROR "The native FramePlane target requires the HEADLESS profile")
 endif()
 if(GRAPHICSENGINE_BUILD_MESH_PROJECTION AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     message(FATAL_ERROR
@@ -47,15 +56,18 @@ if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE AND
     message(FATAL_ERROR "The portable Workbench consumer requires a standalone HEADLESS build")
 endif()
 
-# Standalone consumers use the same native Engine, whether or not they build a
-# separate Qt renderer. The normal embedded composition keeps its Qt IPC.
+# HEADLESS consumers and the standalone Workbench use the native Engine.
+# The standard DEFAULT composition keeps its Qt IPC, including when embedded.
 set(_ge_native_engine OFF)
 if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS" OR GRAPHICSENGINE_BUILD_WORKBENCH)
     set(_ge_native_engine ON)
 endif()
 if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" OR GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-    if(NOT PROJECT_IS_TOP_LEVEL OR GRAPHICSENGINE_BUILD_RENDERER OR GRAPHICSENGINE_BUILD_PERF_TESTS)
-        message(FATAL_ERROR "${GRAPHICSENGINE_PROFILE} requires a standalone build with renderer and performance tests OFF")
+    if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" AND NOT PROJECT_IS_TOP_LEVEL)
+        message(FATAL_ERROR "WIRE requires a standalone build")
+    endif()
+    if(GRAPHICSENGINE_BUILD_RENDERER OR GRAPHICSENGINE_BUILD_PERF_TESTS)
+        message(FATAL_ERROR "${GRAPHICSENGINE_PROFILE} requires renderer and performance tests OFF")
     endif()
     set(CMAKE_AUTOMOC OFF)
     set(CMAKE_AUTORCC OFF)
@@ -340,13 +352,27 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
                 src/ipc/NativeIpcChannel.h
                 src/ipc/NativeMessageFramer.h
             )
+            add_library(GraphicsEngine::NativeIpc ALIAS GraphicsEngineNativeIpc)
             # Keep the channel implementation and its process registry in one
             # library when FramePlane and its caller are separate DLLs.
             generate_export_header(GraphicsEngineNativeIpc
                 EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/native-ipc/GraphicsEngineNativeIpcExport.h")
             target_include_directories(GraphicsEngineNativeIpc PUBLIC
-                $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/native-ipc>)
-            set_target_properties(GraphicsEngineNativeIpc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+                $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+                $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/native-ipc>
+                $<INSTALL_INTERFACE:include/GraphicsEngine>)
+            set_target_properties(GraphicsEngineNativeIpc PROPERTIES
+                EXPORT_NAME NativeIpc VERSION ${PROJECT_VERSION}
+                POSITION_INDEPENDENT_CODE ON
+                INTERFACE_GRAPHICSENGINE_IPC_ABI native)
+            set_property(TARGET GraphicsEngineNativeIpc APPEND PROPERTY
+                COMPATIBLE_INTERFACE_STRING GRAPHICSENGINE_IPC_ABI)
+            target_compile_features(GraphicsEngineNativeIpc PUBLIC cxx_std_17)
+            if(APPLE)
+                set_property(TARGET GraphicsEngineNativeIpc PROPERTY INSTALL_RPATH "@loader_path")
+            elseif(UNIX)
+                set_property(TARGET GraphicsEngineNativeIpc PROPERTY INSTALL_RPATH "$ORIGIN")
+            endif()
             target_compile_definitions(GraphicsEngineNativeIpc PUBLIC
                 GRAPHICSENGINE_NATIVE_BACKING GRAPHICSENGINE_NATIVE_IPC_TARGET)
             if(NOT GRAPHICSENGINE_BUILD_SHARED)
@@ -358,6 +384,7 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
                 target_link_libraries(GraphicsEngineNativeIpc PRIVATE advapi32 bcrypt)
             endif()
             graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeIpc)
+            include(cmake/GraphicsEngineInstallNativeIpc.cmake)
             graphicsengine_add_frame_plane(GraphicsEngineNativeIpc)
             if(GRAPHICSENGINE_BUILD_TESTS)
                 add_executable(GraphicsEngineNativeFramePlaneProcessTests
@@ -437,10 +464,13 @@ endif()
 set_target_properties(GraphicsEngineLocalIpc PROPERTIES
     EXPORT_NAME LocalIpc
     VERSION ${PROJECT_VERSION}
+    INTERFACE_GRAPHICSENGINE_IPC_ABI qt
     AUTOMOC OFF
     AUTORCC OFF
     AUTOUIC OFF
 )
+set_property(TARGET GraphicsEngineLocalIpc APPEND PROPERTY
+    COMPATIBLE_INTERFACE_STRING GRAPHICSENGINE_IPC_ABI)
 target_compile_features(GraphicsEngineLocalIpc PUBLIC cxx_std_17)
 target_include_directories(GraphicsEngineLocalIpc
     PUBLIC
