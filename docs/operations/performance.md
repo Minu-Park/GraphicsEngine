@@ -271,3 +271,14 @@ observed render/finish intervals. `qt.frameSwap.latency` ends at Qt's swap signa
 not physical display/compositor completion. Offscreen reports mark unavailable
 GPU/swap stages explicitly and retain identical stage names. No acquisition,
 admission, routing, ownership or OpenMP policy is changed by this harness.
+
+## 127 MP ownership smoke
+
+A standalone Qt Core build with tests enabled includes
+`GraphicsEngineFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit`.
+The test publishes one 13376×9528 BayerRG8 frame from a real peer, checks
+three bytes in the retained frame after a clean Goodbye and peer exit, and
+requires no outstanding writer credits after release. It touches only three
+payload bytes and grants one 128 MiB credit. It is excluded when GraphicsEngine
+is embedded by a host such as Playground. This is a lifetime and credit
+check, not a frame-rate or rendering benchmark.

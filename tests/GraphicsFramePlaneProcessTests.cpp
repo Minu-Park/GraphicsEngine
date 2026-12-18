@@ -1,6 +1,8 @@
 #include "backend/GraphicsEngine.h"
 #include "FramePlaneProcessResources.h"
 #include "FramePlaneProtocolDriver.h"
+#include "FramePlaneTestSupport.h"
+#include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
@@ -122,6 +124,9 @@ class GraphicsFramePlaneProcessTests : public QObject
     Q_OBJECT
 private slots:
     void killedProducerRetainedFrameSurvives();
+#ifdef GRAPHICSENGINE_STANDALONE_LARGE_FRAME_TEST
+    void retained127MpBayerSurvivesCleanProducerExit();
+#endif
     void readersReceiveAndOneDies();
     void readerWriteFaults();
     void wrongNonceIsRefused();
@@ -189,6 +194,89 @@ void GraphicsFramePlaneProcessTests::killedProducerRetainedFrameSurvives()
     }
     QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
 }
+
+#ifdef GRAPHICSENGINE_STANDALONE_LARGE_FRAME_TEST
+void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit()
+{
+    constexpr auto credit = FramePlaneTest::kLargeBayerCredit;
+    constexpr auto bytes = FramePlaneTest::kLargeBayerBytes;
+    GraphicsEngine engine({2U * credit});
+    auto producer = engine.registerProducer({"process-bayer127mp", 0U, 2U * credit});
+    QVERIFY(producer.hasValue());
+    GraphicsSharedBroker broker(engine);
+    std::mutex mutex;
+    GraphicsFrame retained;
+    std::size_t received = 0;
+    std::optional<GraphicsSessionEndReason> endReason;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& frame : batch) {
+            ++received;
+            retained = frame;
+        }
+    };
+    callbacks.onSessionEvent = [&](const GraphicsSessionEvent& event) {
+        if (event.kind != GraphicsSessionEvent::Kind::Ended) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        endReason = event.reason;
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    QString error;
+    auto invitation = host.createProducerInvitation(100U, producer.value(), {{credit, 64U, 1U}}, &error);
+    QVERIFY2(invitation, qPrintable(error));
+
+    QProcess process;
+    auto cleanup = qScopeGuard([&] {
+        if (process.state() == QProcess::NotRunning) return;
+        process.kill();
+        process.waitForFinished(5000);
+    });
+    QVERIFY2(startPeerProcess(process, invitation->childToken(), QStringLiteral("goodbye-bayer127mp"), {},
+        [&](std::function<void()>* setup, QString* err) { return invitation->channel()->childProcessSetup(setup, err); },
+        &error), qPrintable(error));
+    auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
+    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    auto accepted = host.accept(*invitation, std::move(pinned).value(), 15000);
+    QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+    QVERIFY2(process.waitForFinished(25000) || process.state() == QProcess::NotRunning, qPrintable(process.errorString()));
+    QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(process.exitCode(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return endReason.has_value();
+    })(), 10000);
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        QCOMPARE(*endReason, GraphicsSessionEndReason::CleanGoodbye);
+        QCOMPARE(received, std::size_t{1U});
+        QVERIFY(retained.isValid());
+        QCOMPARE(retained.images().size(), std::size_t{1U});
+        const auto& image = retained.images()[0].payload;
+        QCOMPARE(image.width, FramePlaneTest::kLargeBayerWidth);
+        QCOMPARE(image.height, FramePlaneTest::kLargeBayerHeight);
+        QCOMPARE(image.stride, FramePlaneTest::kLargeBayerWidth);
+        QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::BayerRG8);
+        QCOMPARE(image.bitsPerPixel, 8);
+        QCOMPARE(image.pixels.size(), bytes);
+        // The producer grant is Managed; the host retains the broker's read-only shared view.
+        const auto* shared = dynamic_cast<const GraphicsSharedAllocation*>(image.pixels.allocation().get());
+        QVERIFY(shared);
+        QVERIFY(shared->isReadOnlyView());
+        QCOMPARE(shared->provenance().kind, GraphicsSharedProvenance::Kind::BrokerLocalView);
+        QCOMPARE(shared->origin(), GraphicsAllocationOrigin::Borrowed);
+        QCOMPARE(shared->state(), GraphicsAllocationState::Published);
+        QCOMPARE(image.pixels[0], std::uint8_t{0x3dU});
+        QCOMPARE(image.pixels[bytes / 2U], std::uint8_t{0x67U});
+        QCOMPARE(image.pixels[bytes - 1U], std::uint8_t{0x98U});
+        retained = {};
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(broker.totalGrantedCredits(), std::size_t{0U}, 10000);
+}
+#endif
 
 void GraphicsFramePlaneProcessTests::bidirectionalPeerWriteThroughTheReaderMappingFaults()
 {

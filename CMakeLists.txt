@@ -574,6 +574,9 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_dependencies(GraphicsEngineFramePlaneProcessTests GraphicsFramePlaneTestPeer)
     target_compile_definitions(GraphicsEngineFramePlaneProcessTests PRIVATE
         GRAPHICS_FRAMEPLANE_TEST_PEER_PATH="$<TARGET_FILE:GraphicsFramePlaneTestPeer>")
+    if(PROJECT_IS_TOP_LEVEL)
+        target_compile_definitions(GraphicsEngineFramePlaneProcessTests PRIVATE GRAPHICSENGINE_STANDALONE_LARGE_FRAME_TEST)
+    endif()
     target_include_directories(GraphicsEngineFramePlaneProcessTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/tests

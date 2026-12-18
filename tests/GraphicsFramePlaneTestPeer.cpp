@@ -5,6 +5,7 @@
 //   GraphicsFramePlaneTestPeer <token> hold            prints PUBLISHED and waits for stdin to close
 //   GraphicsFramePlaneTestPeer <token> abandon         closes the channel without Goodbye and keeps running until killed
 //   GraphicsFramePlaneTestPeer <token> goodbye         drops its frame, says Goodbye and exits with code 0
+//   GraphicsFramePlaneTestPeer <token> goodbye-bayer127mp   same handshake with one 13376x9528 BayerRG8 grant
 //   GraphicsFramePlaneTestPeer <token> crash           exits with code 9 at once, without Goodbye or cleanup
 //   GraphicsFramePlaneTestPeer <token> foreign-pid     sends a Hello with another process id and expects the refusal
 //
@@ -717,7 +718,9 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
-    GraphicsFrame frame = FramePlaneTest::makeFilledImageFrame(*session.context(), 0x5AU);
+    const bool largeBayer = std::strcmp(mode, "goodbye-bayer127mp") == 0;
+    GraphicsFrame frame = largeBayer ? FramePlaneTest::makeSparseLargeBayerFrame(*session.context())
+                                     : FramePlaneTest::makeFilledImageFrame(*session.context(), 0x5AU);
     if (!frame.isValid() || session.publish(frame) != GraphicsPublishResult::Sent) return 5;
     while (session.stats().frames == 0U) {
         if (std::chrono::steady_clock::now() > deadline) return 6;
@@ -733,7 +736,7 @@ int main(int argc, char** argv)
     if (std::strcmp(mode, "crash") == 0) {
         std::_Exit(9);
     }
-    if (std::strcmp(mode, "goodbye") == 0) {
+    if (largeBayer || std::strcmp(mode, "goodbye") == 0) {
         frame = {};
         session.goodbye();
         std::unique_lock<std::mutex> lock(eventMutex);
