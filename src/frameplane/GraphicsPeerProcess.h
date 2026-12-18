@@ -5,7 +5,7 @@
 
 #include "frameplane/FramePlaneValues.h"
 
-#ifdef Q_OS_MACOS
+#ifdef __APPLE__
 struct kevent;
 #endif
 
@@ -59,7 +59,7 @@ private:
     struct Impl;
     explicit GraphicsPeerProcess(std::uint64_t osProcessId, std::unique_ptr<Impl> impl) noexcept;
     bool pollExitLocked() const;
-#ifdef Q_OS_MACOS
+#ifdef __APPLE__
     bool applyExitEventLocked(const struct kevent& event) const;
 #endif
 
