@@ -1,19 +1,19 @@
 name: GE v2 Qt and VTK checks
 
 on:
-  push:
-    branches: [workbench/standalone-ge]
+  workflow_call:
+    inputs:
+      revision:
+        description: Exact source head selected by GE PR Validation
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: ge-v2-qt-vtk-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   qt-vtk:
-    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
@@ -21,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
 
       - name: Install Ubuntu Qt 6 and VTK development packages

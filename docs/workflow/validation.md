@@ -8,13 +8,36 @@ Do not repeat a full CI run locally merely by convention. Reuse evidence only fo
 
 ## PR watch
 
-After authorized publication, link the PR to its task and register the orchestrator's PR watch when available. Keep the exact head, unresolved findings and required check links in that task; reuse an existing watch. In automatic mode, use the GE review bot only when it is configured and verified. In manual mode, the implementer starts the independent reviewer and owns the review loop under the [review contract](review.md#4-review-loop). Coordinate required CI when eligible, using the actual GE workflow triggers. If the client cannot register a watch or dispatch a workflow, report it; do not claim it happened.
+After authorized publication, link the PR to its task and register the orchestrator's PR watch when available. Keep the exact head, unresolved findings and required check links in that task; reuse an existing watch. In automatic mode, use the GE review bot only when it is configured and verified. In manual mode, the implementer starts the independent reviewer and owns the review loop under the [review contract](review.md#4-review-loop). Automatic and manual refer to review, not CI. If a PR watch is unavailable, report it; do not claim it was registered.
 
-On a new head, inspect the incremental diff, affected contracts, review disposition and current-head checks; never use a stale approval or run to merge. Resolve prerequisite PRs and integrate their accepted changes before final evidence. Reproduce platform failures on the affected platform when possible. Cancel obsolete queued checks only when appropriate and preserve evidence of failed runs.
+On a new head, inspect the incremental diff and affected contracts. A new head invalidates the previous review approval and CI evidence; require a new approval before any new dispatch. Resolve prerequisite PRs and integrate their accepted changes before final evidence. Reproduce platform failures on the affected platform when possible. Cancel obsolete queued checks only when appropriate and preserve evidence of failed runs.
 
 ## CI and merge evidence
 
-GE's standalone SDK candidate currently defines these Actions workflows:
+[GE Validation](../../.github/workflows/validation.yml) runs only by manual
+dispatch from the trusted workflow on `main`. Opening, reopening, making ready,
+or pushing to a PR or branch does not start hosted CI. The normal route requires
+independent native GitHub approval on the exact current PR head, with all
+blocking findings resolved, before an explicitly owner-authorized dispatch.
+This order applies to either review mode.
+
+An owner-authored PR can instead run an **owner-check**, for validation only.
+The authenticated repository owner must dispatch; the latest exact-head review
+from that same authenticated account must be an unedited, visible GitHub
+`COMMENTED` review with an explicit approval verdict and no findings or
+suggestions, including P3. A separately run reviewer can post via the same
+account for validation. GitHub does not distinguish that reviewer from the
+owner or attest their independence. Existing review vetoes still apply.
+The resulting `GE Owner Check (not merge evidence)` verdict cannot approve
+or satisfy squash merge. The same current head needs separate independent
+native approval and a new merge-eligible validation run before merge.
+
+The required review must precede run creation and remain valid at admission.
+Equal-second timestamps fail closed. Record the PR number, exact head and base,
+and run link. Approval alone does not authorize dispatch or merge. Actions'
+rerun controls are not supported: retry only through a new authorized dispatch.
+
+The validation workflow calls these platform lanes when required:
 
 | Workflow | Required coverage when affected |
 | --- | --- |
@@ -22,8 +45,20 @@ GE's standalone SDK candidate currently defines these Actions workflows:
 | [GE v2 Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk.yml) | Linux full Qt/VTK and software OpenGL framebuffer |
 | [GE v2 Windows Qt and VTK framebuffer](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows Workbench, software framebuffer and relocated MeshProjection SDK |
 
-These workflows currently run on pushes to the standalone integration branch, not arbitrary PR heads; that is an implementation gap for exact-head merge evidence. They are public-repository pilots, not a general private-runner policy. For docs-only changes the required gate is the exact-head documentation/policy check; for source, test or build changes the required gate includes the affected workflows and all applicable owner acceptance. Shared build or package changes require the union of affected profiles; when impact is uncertain, widen coverage. A workflow not dispatched, skipped by visibility, or still queued does not count as successful required evidence. Existing mandatory acceptance remains in force pending a reviewed selector. Do not claim these workflows provide macOS, real GPU or device coverage.
+For docs-only changes the required gate is the exact-head documentation/policy
+check. For source, test or build changes, retain the required hosted lanes and
+all applicable owner acceptance. Shared build or package changes require the union
+of affected profiles; when impact is uncertain, widen coverage. Before a
+separately authorized merge, verify a successful required verdict for the current
+PR head and base. An unstarted, queued, skipped, stale or failed required check
+is not a pass. These workflows do not establish macOS, real GPU or device coverage.
 
-An automated review/policy/validation gate must be configured and verified for GE itself before relying on it. Until then, use actual exact-head evidence and report blockers; a successful integration-branch run on a different SHA is not a substitute.
+The trusted target must already contain the dispatch workflow. A PR introducing
+or changing the gate cannot supply its own workflow to satisfy that gate. If the
+trusted workflow is unavailable, report the blocker. Any initial cutover requires
+separate independent review and explicit owner authorization; do not dispatch a
+candidate-branch workflow or substitute an old integration-branch run. Do not
+push obsolete pilot branches: their historical workflow definitions can still
+contain an automatic trigger.
 
 If local Windows validation was run, record a PR comment starting with `Local Windows validation (<head SHA, 7+ chars>)` and containing a standalone `Result: passed` or `Result: failed`. Report scope and environment. A failure on the current head blocks merge; no local Windows run is implied by this reporting rule.

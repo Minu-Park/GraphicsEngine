@@ -1,0 +1,850 @@
+"""Unit and command-entrypoint tests; never access a real GitHub repository."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import _workflow as flow
+import merge_pr
+import open_pr
+import pr_status
+import push
+import validate_pr
+
+BASE = "a" * 40
+HEAD = "b" * 40
+OTHER = "c" * 40
+TREE = "d" * 40
+BRANCH = "topic/pr-tools"
+PR = 77
+REPO = flow.REPO
+
+
+def pr_state(*, head=HEAD, base=BASE, draft=False, state="open", repo=REPO):
+    return {
+        "number": PR, "state": state, "draft": draft, "mergeable": True,
+        "user": {"login": "pr-author"}, "title": "Example change",
+        "body": "Context\nRefs #4\nCloses #8\n", "html_url": f"https://github.com/{REPO}/pull/{PR}",
+        "head": {"ref": BRANCH, "sha": head, "repo": {"full_name": repo}},
+        "base": {"ref": "main", "sha": base, "repo": {"full_name": REPO}},
+    }
+
+
+def review(state="APPROVED", *, reviewer="reviewer", head=HEAD, ident=1, association="COLLABORATOR"):
+    return {"state": state, "commit_id": head, "id": ident, "submitted_at": "2026-12-17T20:00:00Z",
+            "user": {"login": reviewer}, "author_association": association}
+
+
+def run(*, ident=20, attempt=1, status="completed", conclusion="success",
+        head=HEAD, base=BASE, event="workflow_dispatch", linked=PR, workflow=8, path=flow.WORKFLOW,
+        trusted_head=None, branch="main"):
+    return {
+        "id": ident, "run_attempt": attempt, "run_number": ident,
+        "status": status, "conclusion": conclusion,
+        "head_sha": trusted_head or base, "head_branch": branch, "workflow_id": workflow,
+        "event": event, "path": path, "repository": {"full_name": REPO},
+        "display_title": f"GE PR #{linked} head {head} base {base}",
+        "head_repository": {"full_name": REPO}, "pull_requests": [],
+    }
+
+
+def job(*, conclusion="success", name=flow.CHECK, head=BASE, run_id=20, attempt=1, proof=True):
+    proof_name = f"Verified GE PR #{PR} head {HEAD} base {BASE}"
+    return {"name": name, "status": "completed", "conclusion": conclusion,
+            "head_sha": head, "run_id": run_id, "run_attempt": attempt,
+            "steps": [{"name": proof_name, "status": "completed", "conclusion": "success"}] if proof else []}
+
+
+class Fake:
+    """Fixture at the subprocess boundary for the real argparse and preflight code."""
+
+    def __init__(self):
+        self.pr_exists = True
+        self.pr = pr_state()
+        self.review_rows = [review()]
+        self.comments = []
+        self.prerequisites = {}
+        self.runs = [run()]
+        self.active_run = {**run(), "created_at": "2026-12-17T20:01:00Z",
+                           "actor": {"login": "dispatcher"}, "triggering_actor": {"login": "rerunner"}}
+        self.jobs = [job()]
+        self.branch = BRANCH
+        self.push_url = f"git@github.com:{REPO}.git"
+        self.status = ""
+        self.remote = {"main": BASE, BRANCH: HEAD}
+        self.ancestor_error = False
+        self.absent_ancestor_pairs = set()
+        self.prefix_local = [HEAD]
+        self.prefix_remote = HEAD
+        self.writes = []
+        self.calls = []
+        self.permission = "write"
+        self.merged_tree = TREE
+        self.result_commit = "e" * 40
+        self.pr_get_count = 0
+        self.trusted_tools = True
+        self.workflow_installed = True
+        self.checkout_head = HEAD
+        self.missing_commits = set()
+        self.head_kind = "commit"
+        self.permissions = {}
+        self.changed_paths = []
+        self.version = "2.0.0"
+        self.author = "GE developer"
+        self.message = "Scoped change"
+        self.cleanup = True
+        self.authenticated = {"login": "someone-else", "id": 44}
+        self.review_node = {}
+
+    def command(self, *args, input_text=None):
+        self.calls.append(args)
+        if args[0] == "git":
+            return self.git(*args[1:])
+        assert args[:4] == ("gh", "api", "--hostname", "github.com"), args
+        assert args[4] == "-X", args
+        method = args[5]
+        if args[6] == "user":
+            assert method == "GET"
+            return json.dumps(self.authenticated)
+        if args[6] == "graphql":
+            assert method == "POST"
+            request = json.loads(input_text)
+            assert request["query"].lstrip().startswith("query(")
+            assert request["variables"] == {"id": "owner-node"}
+            return json.dumps({"data": {"node": self.review_node}})
+        path = next(x for x in args if x.startswith(f"repos/{REPO}/"))[len(f"repos/{REPO}/"):]
+        return json.dumps(self.api(method, path, args, json.loads(input_text) if input_text else None))
+
+    def git(self, operation, *args):
+        if operation == "remote":
+            return self.push_url + "\n"
+        if operation == "check-ref-format":
+            return ""
+        if operation == "symbolic-ref":
+            return self.branch + "\n"
+        if operation == "status":
+            return self.status
+        if operation == "rev-parse":
+            if args[0].startswith("--disambiguate="):
+                return "\n".join(self.prefix_local) + "\n"
+            return (TREE if args[0].endswith("^{tree}") else self.checkout_head) + "\n"
+        if operation == "cat-file":
+            assert args[0] == "-t" and args[1] == HEAD
+            if args[1] in self.missing_commits:
+                raise flow.Refused("git no such object")
+            return self.head_kind + "\n"
+        if operation == "ls-remote":
+            (flag, remote, ref) = args
+            assert (flag, remote) == ("--refs", "origin"), args
+            branch = ref.removeprefix("refs/heads/")
+            return f"{self.remote[branch]}\t{ref}\n" if branch in self.remote else ""
+        if operation == "merge-base":
+            if self.ancestor_error or tuple(args[1:]) in self.absent_ancestor_pairs:
+                raise flow.Refused("git ancestry returns nonzero")
+            return ""
+        if operation == "show":
+            oid, name = args[0].split(":", 1)
+            if name == "CMakeLists.txt":
+                return f"project(GraphicsEngine VERSION {self.version if oid == HEAD else '2.0.0'})\n"
+            if name == flow.WORKFLOW and not self.workflow_installed:
+                raise flow.Refused("missing workflow on main")
+            return (flow.ROOT / name).read_text(encoding="utf-8") if self.trusted_tools else "old tool\n"
+        if operation == "diff":
+            if args[:2] == ("--name-only", "-z"):
+                return "\0".join(path for path in self.changed_paths if
+                                 any(path == part or path.startswith(part + "/") for part in args[4:]))
+            assert args[:2] == ("--no-ext-diff", "--check"), args
+            return ""
+        if operation == "log":
+            return "\x1f".join([HEAD, self.author, "dev@example.com", "GE developer",
+                                "dev@example.com", self.message]) + "\0\n"
+        if operation == "push":
+            assert "--force" not in args and not any(a.startswith("+") for a in args)
+            self.writes.append((operation, args))
+            self.remote[BRANCH] = HEAD
+            self.pr["head"]["sha"] = HEAD
+            return ""
+        raise AssertionError((operation, args))
+
+    def api(self, method, path, args, fields):
+        if method != "GET":
+            self.writes.append((method, path, fields))
+        if path == "pulls":
+            if method == "POST":
+                self.pr_exists = True
+                return pr_state(draft=fields["draft"])
+            assert "--paginate" in args and "--slurp" in args
+            return [[self.pr] if self.pr_exists else []]
+        if path == f"pulls/{PR}":
+            self.pr_get_count += 1
+            return self.pr
+        if path == f"pulls/{PR}/reviews":
+            assert "--paginate" in args and "--slurp" in args
+            return [self.review_rows[:1], self.review_rows[1:]]
+        if path == f"issues/{PR}/comments":
+            assert "--paginate" in args and "--slurp" in args
+            return [self.comments]
+        if path.startswith("commits/"):
+            return {"sha": self.prefix_remote}
+        if path in self.prerequisites:
+            return self.prerequisites[path]
+        if path.startswith("collaborators/"):
+            username = path.split("/")[1]
+            return {"permission": self.permissions.get(username, self.permission), "user": {"login": username}}
+        if path == "actions/workflows/validation.yml":
+            return {"path": flow.WORKFLOW, "id": 8, "state": "active"}
+        if path == "actions/workflows/8/runs":
+            assert f"head_sha={BASE}" in args and "event=workflow_dispatch" in args and "branch=main" in args
+            return {"total_count": len(self.runs), "workflow_runs": self.runs}
+        if path == "actions/workflows/8/dispatches":
+            assert method == "POST"
+            return None
+        if path == "actions/runs/20":
+            return self.active_run
+        if path.startswith("actions/runs/"):
+            assert "/attempts/" in path, path
+            return {"total_count": len(self.jobs), "jobs": self.jobs}
+        if path == f"pulls/{PR}/merge":
+            if self.cleanup:
+                self.remote.pop(BRANCH, None)
+            return {"merged": True, "sha": self.result_commit}
+        if path == f"git/commits/{self.result_commit}":
+            return {"sha": self.result_commit, "tree": {"sha": self.merged_tree}, "parents": [{"sha": BASE}]}
+        raise AssertionError((method, path, args, fields))
+
+
+class ToolTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = Fake()
+        stub = patch.object(flow, "command", self.fake.command)
+        stub.start()
+        self.addCleanup(stub.stop)
+
+    def cli(self, module, *args, success=True):
+        with contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            result = module.main(list(args))
+        message = stdout.getvalue() if success else stderr.getvalue()
+        self.assertEqual(result, 0 if success else 1, stdout.getvalue() + stderr.getvalue())
+        return message
+
+    def merge_dry(self, *, success=True):
+        return self.cli(merge_pr, str(PR), "--dry-run", success=success)
+
+    def test_plain_cli_imports_do_not_dirty_a_clean_tree(self):
+        filenames = ("open_pr.py", "push.py", "merge_pr.py", "pr_status.py", "validate_pr.py")
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for name in ("_workflow.py", *filenames):
+                shutil.copyfile(flow.ROOT / "tools/git" / name, folder / name)
+            clean_env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            for name in filenames:
+                invocation = subprocess.run([sys.executable, str(folder / name), "--help"], env=clean_env,
+                                            capture_output=True, text=True, check=False)
+                self.assertEqual(invocation.returncode, 0, invocation.stderr)
+            self.assertFalse((folder / "__pycache__").exists())
+
+    def test_all_dry_runs_are_read_only(self):
+        self.assertIn("Would squash", self.merge_dry())
+        self.assertIn("Would push", self.cli(push, str(PR), "--dry-run"))
+        self.fake.pr_exists = False
+        with tempfile.TemporaryDirectory() as temp:
+            body = Path(temp) / "pr-body.md"
+            body.write_text("Review this change", encoding="utf-8")
+            self.assertIn("Would open", self.cli(open_pr, "--dry-run", "--title", "Test", "--body-file", str(body)))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_cannot_target_main_or_dirty_worktree(self):
+        self.fake.branch = "main"
+        self.assertIn("direct pushes", self.cli(push, "--dry-run", success=False))
+        self.fake.branch = BRANCH
+        self.fake.status = "?? local.txt"
+        self.assertIn("uncommitted", self.cli(push, "--dry-run", success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_rejects_wrong_origin_before_api(self):
+        self.fake.push_url = "https://github.com/not-owner/GraphicsEngine"
+        self.assertIn("origin must have", self.cli(push, success=False))
+        self.assertTrue(all(row[0] == "git" for row in self.fake.calls))
+
+    def test_update_non_fast_forward_refused(self):
+        self.fake.ancestor_error = True
+        with patch.object(flow, "ancestor", side_effect=[None, flow.Refused("would overwrite remote work")]):
+            self.assertIn("overwrite", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_verified_commit_only(self):
+        self.fake.remote[BRANCH] = OTHER
+        self.fake.pr = pr_state(head=OTHER)
+        self.assertIn(HEAD, self.cli(push, str(PR), "--expect-head", HEAD))
+        self.assertEqual(self.fake.writes, [
+            ("push", ("--no-follow-tags", "--recurse-submodules=no", "origin",
+                      f"{HEAD}:refs/heads/{BRANCH}")),
+        ])
+
+    def test_pr_does_not_publish_duplicate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            body = Path(temp) / "pr-body.md"
+            body.write_text("Review this change", encoding="utf-8")
+            self.assertIn("already exists", self.cli(open_pr, "--title", "Test", "--body-file", str(body), success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_open_pr_after_checked_push(self):
+        self.fake.pr_exists = False
+        self.fake.remote.pop(BRANCH)
+        with tempfile.TemporaryDirectory() as temp:
+            body = Path(temp) / "pr-body.md"
+            body.write_text("Review this change", encoding="utf-8")
+            self.assertIn(f"/pull/{PR}", self.cli(open_pr, "--draft", "--title", "Test", "--body-file", str(body)))
+        self.assertEqual(self.fake.writes[0][0], "push")
+        self.assertEqual(self.fake.writes[1], ("POST", "pulls", {
+            "title": "Test", "body": "Review this change", "head": BRANCH, "base": "main", "draft": True,
+        }))
+
+    def test_merge_refuses_fork_draft_or_unintegrated_base(self):
+        self.fake.pr = pr_state(repo="fork/GraphicsEngine")
+        self.assertIn("no fork", self.merge_dry(success=False))
+        self.fake.pr = pr_state(draft=True)
+        self.assertIn("draft", self.merge_dry(success=False))
+        self.fake.pr = pr_state()
+        self.fake.ancestor_error = True
+        self.assertIn("not integrated", self.merge_dry(success=False))
+
+    def test_stale_self_comment_and_outsider_cannot_approve(self):
+        self.fake.review_rows = [review(head=OTHER), review(reviewer="pr-author", ident=2),
+                                 review("COMMENTED", ident=3), review(association="CONTRIBUTOR", ident=4)]
+        self.assertIn("independent", self.merge_dry(success=False))
+        self.fake.review_rows = [review()]
+        self.fake.permission = "read"
+        self.assertIn("independent", self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_latest_effective_decision_controls(self):
+        # Creation id order is not submission order for a review saved as a draft.
+        later = review("CHANGES_REQUESTED", ident=1)
+        later["submitted_at"] = "2026-12-17T21:00:00Z"
+        self.fake.review_rows = [review(ident=2), later, review(reviewer="another", ident=3)]
+        self.assertIn("changes requested", self.merge_dry(success=False))
+        self.fake.review_rows[1]["state"] = "DISMISSED"
+        self.assertIn("reviewed by another", self.merge_dry())
+
+    def test_approval_with_blocking_finding_cannot_merge(self):
+        self.fake.review_rows[0]["body"] = "판정: 승인\n- [P2] Behavior regresses\nRef\n- [P3] evidence"
+        self.assertIn("changes requested", self.merge_dry(success=False))
+        self.fake.review_rows[0]["body"] = "판정: 승인\nRef\n- [P3] evidence"
+        self.assertIn("Would squash", self.merge_dry())
+
+    def test_trusted_native_red_comment_blocks_without_granting_approval(self):
+        note = review("COMMENTED", ident=3, reviewer="checker")
+        note["body"] = "판정: 수정 필요"
+        self.fake.review_rows = [review(), note]
+        self.assertIn("changes requested by checker", self.merge_dry(success=False))
+        note["body"] = "판정: 승인\n2. Severity: [P1] Unsupported dependency"
+        self.assertIn("changes requested by checker", self.merge_dry(success=False))
+        note["body"] = "판정: 승인\nRef\n2. Severity: [P1] Existing evidence"
+        self.fake.review_rows = [note]
+        self.assertIn("independent", self.merge_dry(success=False))
+
+    def test_clean_explicit_comment_clears_only_own_textual_veto(self):
+        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
+        clean = {**review("COMMENTED", reviewer="a", ident=2),
+                 "body": "리뷰: Maintainer\n판정: 승인\n지적 사항:\n- 없음"}
+        b = review(reviewer="b", ident=3)
+        self.fake.review_rows = [clean, b, old]
+        self.assertIn("reviewed by b", self.merge_dry())
+        self.fake.review_rows = [old, clean, {**b, "state": "COMMENTED", "body": "판정: 승인"}]
+        self.assertIn("independent", self.merge_dry(success=False))
+        native_red = review("CHANGES_REQUESTED", reviewer="a")
+        self.fake.review_rows = [native_red, clean, b]
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.fake.review_rows = [old, clean, b, {**old, "user": {"login": "c"}, "id": 4}]
+        self.assertIn("changes requested by c", self.merge_dry(success=False))
+
+    def test_contradictory_native_approval_veto_is_textual_but_cannot_grant(self):
+        original = review(reviewer="a")
+        contradictory = {**review(reviewer="a", ident=2),
+                         "body": "판정: 승인\n- [P2] Unresolved behavior"}
+        reconciled = {**review("COMMENTED", reviewer="a", ident=3), "body": "판정: 승인"}
+        other = review(reviewer="b", ident=4)
+        self.fake.review_rows = [original, contradictory, other]
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.fake.review_rows.append(reconciled)
+        self.assertIn("reviewed by b", self.merge_dry())
+        self.fake.review_rows.remove(other)
+        self.assertIn("independent", self.merge_dry(success=False))
+        self.fake.review_rows = [review("CHANGES_REQUESTED", reviewer="a"), contradictory, reconciled, other]
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+
+    def test_stale_implicit_or_forged_comment_cannot_clear_textual_veto(self):
+        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
+        b = review(reviewer="b", ident=5)
+        clean = {**review("COMMENTED", reviewer="a", ident=4), "body": "판정: 승인"}
+        variants = [
+            {**clean, "commit_id": OTHER},
+            {**clean, "body": "LGTM"},
+            {**clean, "body": "Ref\nThe reviewer wrote `판정: 승인`"},
+            {**clean, "author_association": "CONTRIBUTOR"},
+            {**clean, "user": {"login": "stranger"}, "body": "리뷰: a\n판정: 승인"},
+            {**clean, "id": 6, "submitted_at": "2026-12-17T19:00:00Z"},
+        ]
+        for invalid in variants:
+            with self.subTest(invalid=invalid):
+                self.fake.review_rows = [old, b, invalid]
+                self.assertIn("changes requested by a", self.merge_dry(success=False))
+
+    def test_suggestion_tags_are_not_p3_findings(self):
+        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 변경 요청"}
+        b = review(reviewer="b", ident=5)
+        for note in ("[P3·제안]", "[P3/suggestion]"):
+            for state in ("APPROVED", "COMMENTED"):
+                updated = {**review(state, reviewer="a", ident=2), "body": f"판정: 승인\n- {note} Wording"}
+                self.fake.review_rows = [old, updated, b]
+                self.assertIn("Would squash", self.merge_dry())
+        for body in ("판정: 승인\n- [P3] Actual cleanup finding",
+                     "판정: 수정 필요\n- [P3/suggestion] Wording",
+                     "판정: 승인\n- [P3·제안] Wording\n- [P2] Actual finding"):
+            with self.subTest(body=body):
+                self.fake.review_rows = [{**review("COMMENTED", reviewer="a"), "body": body}, b]
+                self.assertIn("changes requested by a", self.merge_dry(success=False))
+
+    def test_old_green_or_wrong_event_never_substitute(self):
+        self.fake.runs = [run(), run(ident=21, status="in_progress", conclusion=None)]
+        self.assertIn("21 attempt 1", self.merge_dry(success=False))
+        self.fake.runs = [run(event="push"), run(event="pull_request"),
+                          run(ident=21, path=".github/workflows/other.yml")]
+        self.assertIn("no official manual", self.merge_dry(success=False))
+        for wrong in (run(linked=78), run(base=OTHER), run(head=OTHER),
+                      run(trusted_head=HEAD), run(branch=BRANCH)):
+            with self.subTest(wrong=wrong):
+                self.fake.runs = [wrong]
+                self.assertIn("no official manual", self.merge_dry(success=False))
+
+    def test_manual_title_alone_does_not_prove_successful_validation(self):
+        exact = run()
+        self.fake.runs = [exact]
+        self.assertIn("Would squash", self.merge_dry())
+        self.fake.jobs = [job(proof=False)]
+        self.assertIn("lacks successful proof", self.merge_dry(success=False))
+        self.fake.jobs = [job()]
+        for bad in ("wrong-input", "skipped", "duplicate-proof"):
+            with self.subTest(bad=bad):
+                step = dict(job()["steps"][0])
+                steps = [step]
+                if bad == "wrong-input":
+                    step["name"] = step["name"].replace(HEAD, OTHER)
+                if bad == "skipped":
+                    step["conclusion"] = "skipped"
+                if bad == "duplicate-proof":
+                    steps.append(dict(step))
+                self.fake.jobs = [{**job(), "steps": steps}]
+                self.assertIn("lacks successful proof", self.merge_dry(success=False))
+
+    def test_operator_dry_run_and_explicit_dispatch_requires_exact_approval(self):
+        self.fake.checkout_head = BASE
+        self.assertIn("Would dispatch", self.cli(validate_pr, str(PR), "--expect-head", HEAD, "--dry-run"))
+        self.assertEqual(self.fake.writes, [])
+        self.fake.review_rows = [review(head=OTHER)]
+        self.assertIn("independent", self.cli(validate_pr, str(PR), "--expect-head", HEAD, "--dispatch", success=False))
+        self.assertEqual(self.fake.writes, [])
+        self.fake.review_rows = [review()]
+        self.assertIn("Dispatch accepted", self.cli(validate_pr, str(PR), "--expect-head", HEAD, "--dispatch"))
+        self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
+                                               {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD, "base": BASE}})])
+
+    def owner_setup(self):
+        account = {"login": "Minu-Park", "id": flow.OWNER_ID}
+        self.fake.checkout_head = BASE
+        self.fake.pr["user"] = dict(account)
+        self.fake.authenticated = dict(account)
+        row = {**review("COMMENTED", reviewer="Minu-Park", association="OWNER"),
+               "user": dict(account), "body": "판정: 승인\n\n지적 사항:\n- 없음\n\nRef\nCovered all files.",
+               "node_id": "owner-node"}
+        self.fake.review_rows = [row]
+        self.fake.active_run.update(actor=dict(account), triggering_actor=dict(account))
+        self.fake.review_node = {
+            "id": "owner-node", "state": "COMMENTED", "authorAssociation": "OWNER",
+            "author": {"login": "Minu-Park", "databaseId": flow.OWNER_ID},
+            "commit": {"oid": HEAD}, "pullRequest": {"number": PR, "repository": {"nameWithOwner": REPO}},
+            "body": row["body"], "submittedAt": row["submitted_at"], "lastEditedAt": None,
+            "includesCreatedEdit": False, "isMinimized": False,
+        }
+        return row
+
+    def owner_actions(self):
+        return {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
+                "GITHUB_ACTOR": "Minu-Park", "GITHUB_TRIGGERING_ACTOR": "Minu-Park",
+                "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "1"}
+
+    def test_owner_same_account_manually_checks_exact_head_but_cannot_merge(self):
+        self.owner_setup()
+        common = (str(PR), "--expect-head", HEAD)
+        self.assertIn("owner-check", self.cli(validate_pr, *common, "--dry-run"))
+        self.assertFalse(self.fake.writes)
+        with patch.dict(os.environ, self.owner_actions(), clear=True):
+            result = self.cli(validate_pr, *common, "--expect-base", BASE, "--admit")
+            self.assertIn("admission=owner-check", result)
+        self.assertFalse(self.fake.writes)
+        self.assertIn("owner-check", self.cli(validate_pr, *common, "--dispatch"))
+        self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
+                                             {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD, "base": BASE}})])
+        self.assertIn("independent", self.merge_dry(success=False))
+        # Even obtaining a real independent approval later cannot upgrade
+        # existing owner-check evidence, including a contradictory proof list.
+        self.fake.review_rows.append(review(ident=4))
+        self.fake.jobs = [job(name=flow.OWNER_CHECK), job()]
+        self.assertIn("not merge CI evidence", self.merge_dry(success=False))
+
+    def test_independent_native_approval_remains_the_merge_grade_ci_route(self):
+        self.owner_setup()
+        self.fake.review_rows.append(review(ident=4))
+        common = (str(PR), "--expect-head", HEAD)
+        with patch.dict(os.environ, self.owner_actions(), clear=True):
+            result = self.cli(validate_pr, *common, "--expect-base", BASE, "--admit")
+            self.assertIn("admission=independent", result)
+        self.assertIn("Would squash", self.merge_dry())
+        self.assertFalse(self.fake.writes)
+        self.assertFalse(any(call[6:7] == ("graphql",) for call in self.fake.calls))
+
+    def test_owner_check_refuses_fake_identity_stale_review_or_unmerged_dependency(self):
+        common = (str(PR), "--expect-head", HEAD, "--dry-run")
+        for party in ("operator", "reviewer", "author", "association", "stale", "dependency"):
+            with self.subTest(party=party):
+                row = self.owner_setup()
+                self.fake.pr["body"] = ""
+                if party == "operator":
+                    self.fake.authenticated["id"] = 999
+                elif party == "reviewer":
+                    row["user"]["id"] = 999
+                elif party == "author":
+                    self.fake.pr["user"]["id"] = 999
+                elif party == "association":
+                    row["author_association"] = "COLLABORATOR"
+                elif party == "stale":
+                    row["commit_id"] = OTHER
+                else:
+                    self.fake.pr["body"] = "Merges after: #42"
+                    self.fake.prerequisites["pulls/42"] = {**pr_state(), "number": 42}
+                self.cli(validate_pr, *common, success=False)
+        self.assertFalse(self.fake.writes)
+
+    def test_owner_check_refuses_post_dispatch_edited_or_revoked_review(self):
+        args = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--admit")
+        for failure in ("after", "same-second", "edited", "unsupported", "minimized", "moved-body",
+                        "dismissed", "later-comment", "nonowner-dispatcher", "different-triggering-actor"):
+            with self.subTest(failure=failure):
+                row = self.owner_setup()
+                env = self.owner_actions()
+                if failure in ("after", "same-second"):
+                    row["submitted_at"] = self.fake.active_run["created_at"] if failure == "same-second" else "2026-12-17T20:01:01Z"
+                    self.fake.review_node["submittedAt"] = row["submitted_at"]
+                elif failure == "edited":
+                    self.fake.review_node["lastEditedAt"] = "2026-12-17T20:01:01Z"
+                elif failure == "unsupported":
+                    self.fake.review_node.pop("lastEditedAt")
+                elif failure == "minimized":
+                    self.fake.review_node["isMinimized"] = True
+                elif failure == "moved-body":
+                    self.fake.review_node["body"] = "changed between reads"
+                elif failure == "dismissed":
+                    row["state"] = "DISMISSED"
+                elif failure == "later-comment":
+                    self.fake.review_rows.append({**row, "id": 3, "body": "Not approved yet.",
+                                                  "submitted_at": "2026-12-17T20:00:59Z"})
+                elif failure == "nonowner-dispatcher":
+                    self.fake.active_run["actor"]["id"] = 123
+                else:
+                    self.fake.active_run["triggering_actor"] = {"login": "different", "id": 123}
+                    env["GITHUB_TRIGGERING_ACTOR"] = "different"
+                with patch.dict(os.environ, env, clear=True):
+                    self.cli(validate_pr, *args, success=False)
+        self.assertFalse(self.fake.writes)
+
+    def test_owner_check_rejects_advisories_and_other_trusted_vetoes(self):
+        args = (str(PR), "--expect-head", HEAD, "--dry-run")
+        for line in ("- [P3·제안] tighten this", "- [P3/suggestion] clarify", "Ref\n- [P3] zero findings",
+                     "- P3·제안 refine", "지적 사항:\n- this requires fixing", "Suggestions: polish",
+                     "판정: 승인", "판정: 수정 필요"):
+            with self.subTest(line=line):
+                row = self.owner_setup()
+                row["body"] = "판정: 승인\n" + line
+                self.fake.review_node["body"] = row["body"]
+                self.cli(validate_pr, *args, success=False)
+        self.owner_setup()
+        self.fake.review_rows.append(review("CHANGES_REQUESTED", ident=4))
+        self.assertIn("changes requested", self.cli(validate_pr, *args, success=False))
+        self.assertFalse(self.fake.writes)
+
+    def test_manual_dispatch_rejects_untrusted_checkout_bootstrap_draft_and_windows_failure(self):
+        validate = (str(PR), "--expect-head", HEAD, "--dispatch")
+        self.assertIn("checked-out current main", self.cli(validate_pr, *validate, success=False))
+        self.fake.checkout_head = BASE
+        self.fake.workflow_installed = False
+        self.assertIn("not installed on main", self.cli(validate_pr, *validate, success=False))
+        self.fake.workflow_installed = True
+        self.fake.pr = pr_state(draft=True)
+        self.assertIn("draft", self.cli(validate_pr, *validate, success=False))
+        self.fake.pr = pr_state()
+        self.fake.comments = [{"id": 5, "created_at": "2026-12-17T20:00:00Z",
+                               "user": {"login": "tester"}, "author_association": "OWNER",
+                               "body": f"Local Windows validation ({HEAD})\nResult: failed"}]
+        self.assertIn("Windows validation", self.cli(validate_pr, *validate, success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_missing_and_diverged_head_require_fetch_or_review_not_dispatch(self):
+        self.fake.checkout_head = BASE
+        common = (str(PR), "--expect-head", HEAD)
+        self.fake.missing_commits.add(HEAD)
+        for action in ("--dry-run", "--dispatch"):
+            self.assertIn("git fetch origin refs/pull/77/head", self.cli(validate_pr, *common, action, success=False))
+        self.fake.missing_commits.clear()
+        self.fake.head_kind = "blob"
+        self.assertIn("not a commit", self.cli(validate_pr, *common, "--dispatch", success=False))
+        self.fake.head_kind = "commit"
+        self.fake.absent_ancestor_pairs.add((BASE, HEAD))
+        for action in ("--dry-run", "--dispatch"):
+            self.assertIn("does not include current main", self.cli(validate_pr, *common, action, success=False))
+        self.assertEqual(self.fake.writes, [])
+        self.fake.absent_ancestor_pairs.clear()
+        self.assertIn("Dispatch accepted", self.cli(validate_pr, *common, "--dispatch"))
+        self.assertEqual(self.fake.writes[0][2]["inputs"], {"pr": str(PR), "head": HEAD, "base": BASE})
+
+    def test_actions_admission_checks_dispatch_context_and_both_actors(self):
+        self.fake.checkout_head = BASE
+        admission = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--admit")
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
+               "GITHUB_ACTOR": "dispatcher", "GITHUB_TRIGGERING_ACTOR": "rerunner",
+               "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIn("Admitted", self.cli(validate_pr, *admission))
+            self.fake.permissions["rerunner"] = "read"
+            self.assertIn("write authority", self.cli(validate_pr, *admission, success=False))
+            self.fake.permissions["rerunner"] = "write"
+            self.fake.review_rows[0]["submitted_at"] = "2026-12-17T20:01:01Z"
+            self.assertIn("submitted before manual CI dispatch", self.cli(validate_pr, *admission, success=False))
+            self.fake.review_rows[0]["submitted_at"] = self.fake.active_run["created_at"]
+            self.assertIn("submitted before manual CI dispatch", self.cli(validate_pr, *admission, success=False))
+            os.environ["GITHUB_EVENT_NAME"] = "pull_request"
+            self.assertIn("requires a genuine workflow_dispatch", self.cli(validate_pr, *admission, success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_actions_admission_requires_clean_review_at_dispatch_and_now(self):
+        self.fake.checkout_head = BASE
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
+               "GITHUB_ACTOR": "dispatcher", "GITHUB_TRIGGERING_ACTOR": "rerunner",
+               "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "1"}
+        approval = review()
+        veto = {**review("COMMENTED", ident=2), "body": "판정: 수정 필요",
+                "submitted_at": "2026-12-17T20:00:15Z"}
+        clear = {**review("COMMENTED", ident=3), "body": "판정: 승인",
+                 "submitted_at": "2026-12-17T20:01:01Z"}
+        self.fake.review_rows = [approval, veto, clear]
+        args = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--admit")
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIn("changes were requested at dispatch", self.cli(validate_pr, *args, success=False))
+            clear["submitted_at"] = self.fake.active_run["created_at"]
+            self.assertIn("changes were requested at dispatch", self.cli(validate_pr, *args, success=False))
+            clear["submitted_at"] = "2026-12-17T20:00:45Z"
+            self.assertIn("Admitted", self.cli(validate_pr, *args))
+            newer = {**veto, "id": 4, "submitted_at": "2026-12-17T20:01:40Z"}
+            self.fake.review_rows.append(newer)
+            self.assertIn("current-head changes requested by", self.cli(validate_pr, *args, success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_dispatch_accepts_same_reviewer_reaffirming_native_approval(self):
+        cutoff = flow.checked_timestamp("2026-12-17T20:01:00Z", "dispatch")
+        before = review(reviewer="a")
+        reaffirmed = {**review(reviewer="a", ident=2), "submitted_at": "2026-12-17T20:01:30Z"}
+        later = {**review(reviewer="b", ident=3), "submitted_at": "2026-12-17T20:01:35Z"}
+        state = flow.review_decision([reaffirmed, later, before], HEAD, "pr-author", approval_before=cutoff)
+        self.assertEqual(state, "a")
+
+    def test_dispatch_rejects_no_reviewer_in_both_clean_snapshots(self):
+        cutoff = flow.checked_timestamp("2026-12-17T20:01:00Z", "dispatch")
+        before = review(reviewer="a")
+        dismissed = {**review("DISMISSED", reviewer="a", ident=2), "submitted_at": "2026-12-17T20:01:30Z"}
+        revoked = {**review(reviewer="a", ident=2), "submitted_at": "2026-12-17T20:01:30Z",
+                   "body": "판정: 수정 필요"}
+        comment = {**review("COMMENTED", reviewer="a", ident=3), "submitted_at": "2026-12-17T20:01:35Z",
+                   "body": "판정: 승인"}
+        later = {**review(reviewer="b", ident=4), "submitted_at": "2026-12-17T20:01:40Z"}
+        for lost in ([dismissed], [revoked, comment]):
+            with self.subTest(lost=lost), self.assertRaisesRegex(flow.Refused, "also approved before"):
+                flow.review_decision([before, *lost, later], HEAD, "pr-author", approval_before=cutoff)
+        with self.assertRaisesRegex(flow.Refused, "submitted before"):
+            flow.review_decision([{**before, "commit_id": OTHER}, later], HEAD, "pr-author", approval_before=cutoff)
+
+    def test_rerun_cannot_use_cached_clean_admission_even_with_green_proof(self):
+        self.fake.runs = [run(ident=19), run(attempt=2)]
+        self.fake.jobs = [job(attempt=2)]
+        self.assertIn("fresh manual dispatch", self.merge_dry(success=False))
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
+               "GITHUB_ACTOR": "dispatcher", "GITHUB_TRIGGERING_ACTOR": "rerunner",
+               "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "2"}
+        self.fake.checkout_head = BASE
+        self.fake.active_run["run_attempt"] = 2
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIn("fresh manual dispatch", self.cli(validate_pr, str(PR), "--expect-head", HEAD,
+                                                            "--expect-base", BASE, "--admit", success=False))
+        self.fake.runs.append(run(ident=21))
+        self.fake.jobs = [job(run_id=21)]
+        self.assertIn("CI run 21 attempt 1", self.merge_dry())
+        self.assertEqual(self.fake.writes, [])
+
+    def test_merge_gate_must_match_current_trusted_main(self):
+        self.fake.trusted_tools = False
+        self.assertIn("tool differs from current main", self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_job_filtered_on_exact_first_attempt_and_run(self):
+        self.assertIn("attempt 1", self.merge_dry())
+        self.assertTrue(any("repos/" + REPO + "/actions/runs/20/attempts/1/jobs" in call for call in self.fake.calls))
+        for invalid_jobs in ([job(conclusion="skipped")], [job(head=HEAD)],
+                             [job(run_id=19)], [job(), job()], [job(attempt=2)], []):
+            with self.subTest(invalid_jobs=invalid_jobs):
+                self.fake.jobs = invalid_jobs
+                self.assertIn("one successful", self.merge_dry(success=False))
+
+    def test_handled_api_failure_is_not_a_pass(self):
+        with patch.object(flow, "api", side_effect=flow.Refused("GitHub request denied")):
+            self.assertIn("denied", self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_merge_uses_atomic_head_squash_and_clean_message(self):
+        result = self.cli(merge_pr, str(PR), "--expect-head", HEAD)
+        self.assertIn(self.fake.result_commit, result)
+        self.assertIn("no longer exists", result)
+        self.assertEqual(self.fake.writes, [
+            ("PUT", f"pulls/{PR}/merge", {
+                "sha": HEAD, "merge_method": "squash", "commit_title": f"Example change (#{PR})",
+                "commit_message": "Refs #4\nCloses #8",
+            }),
+        ])
+        self.assertGreaterEqual(self.fake.pr_get_count, 2)
+
+    def test_changes_between_plan_and_commit_refuse(self):
+        plan = flow.eligibility(PR)
+        self.fake.review_rows = [review("CHANGES_REQUESTED")]
+        with self.assertRaisesRegex(flow.Refused, "changes requested"):
+            flow.squash(plan)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_mismatched_merged_tree_stops_release(self):
+        self.fake.merged_tree = OTHER
+        self.assertIn("do not tag", self.cli(merge_pr, str(PR), "--expect-head", HEAD, success=False))
+        self.assertEqual(len(self.fake.writes), 1)
+
+
+    def test_verified_local_windows_failure_blocks_only_current_head(self):
+        record = {"id": 91, "created_at": "2026-12-17T20:00:00Z",
+                  "user": {"login": "tester"}, "author_association": "COLLABORATOR"}
+        record["body"] = f"## Local Windows validation ({OTHER})\nResult: failed"
+        self.fake.comments = [record]
+        self.assertIn("Would squash", self.merge_dry())
+        record["body"] = f"## Local Windows validation ({HEAD})\nScope: SDK\nResult: failed"
+        self.assertIn("comment 91", self.merge_dry(success=False))
+        record["author_association"] = "CONTRIBUTOR"
+        self.assertIn("Would squash", self.merge_dry())
+        record["author_association"] = "COLLABORATOR"
+        passed = {**record, "body": f"Local Windows validation ({HEAD})\nScope: Workbench\nResult: passed",
+                  "id": 92, "created_at": "2026-12-17T22:00:00Z"}
+        self.fake.comments.append(passed)
+        self.assertIn("comment 91", self.merge_dry(success=False))
+        passed["body"] = passed["body"].replace("Scope: Workbench", "Scope: sdk")
+        self.assertIn("Would squash", self.merge_dry())
+
+    def test_short_windows_prefix_requires_unique_local_and_remote_resolution(self):
+        comment = {"id": 91, "created_at": "2026-12-17T20:00:00Z", "user": {"login": "tester"},
+                   "author_association": "OWNER", "body": f"Local Windows validation ({HEAD[:7]})\nResult: failed"}
+        self.fake.comments = [comment]
+        self.assertIn("comment 91", self.merge_dry(success=False))
+        conflicting = HEAD[:7] + OTHER[7:]
+        self.fake.prefix_local = [HEAD, conflicting]
+        self.assertIn("prefix is ambiguous", self.merge_dry(success=False))
+        self.fake.prefix_local = [HEAD]
+        self.fake.prefix_remote = conflicting
+        self.assertIn("does not resolve", self.merge_dry(success=False))
+        comment["body"] = comment["body"].replace(HEAD[:7], OTHER[:7])
+        self.assertIn("Would squash", self.merge_dry())
+
+    def test_unscoped_windows_failure_survives_unscoped_and_scoped_passes(self):
+        common = {"user": {"login": "tester"}, "author_association": "OWNER",
+                  "created_at": "2026-12-17T20:00:00Z"}
+        heading = f"Local Windows validation ({HEAD})"
+        self.fake.comments = [
+            {**common, "id": 1, "body": f"{heading}\nResult: failed"},
+            {**common, "id": 2, "body": f"{heading}\nResult: passed"},
+            {**common, "id": 3, "body": f"{heading}\nScope: SDK\nResult: passed"},
+        ]
+        self.assertIn("comment 1", self.merge_dry(success=False))
+
+    def test_unmerged_or_invalid_dependency_blocks(self):
+        self.fake.pr["body"] = "Merges after: #88"
+        target = {"ref": "main", "repo": {"full_name": REPO}}
+        self.fake.prerequisites["pulls/88"] = {"number": 88, "state": "closed", "base": target, "merged_at": None}
+        self.assertIn("prerequisite PR #88", self.merge_dry(success=False))
+        done = self.fake.prerequisites["pulls/88"]
+        done.update(merged_at="2026-12-17T22:00:00Z", merge_commit_sha=OTHER)
+        self.fake.absent_ancestor_pairs.add((OTHER, BASE))
+        self.assertIn("absent from validated main", self.merge_dry(success=False))
+        self.fake.absent_ancestor_pairs.clear()
+        self.assertIn("Would squash", self.merge_dry())
+        self.fake.pr["body"] = "Merges after: example.invalid/pull/88"
+        self.assertIn("same-repository", self.merge_dry(success=False))
+        self.fake.pr["body"] = f"Depends on: #{PR}"
+        self.assertIn("itself", self.merge_dry(success=False))
+
+    def test_self_red_native_review_still_blocks_others(self):
+        note = review("COMMENTED", ident=3, reviewer="pr-author")
+        note["body"] = "판정: 변경 요청"
+        self.fake.review_rows = [review(), note]
+        self.assertIn("changes requested by pr-author", self.merge_dry(success=False))
+
+    def test_metadata_and_ai_attribution_gates(self):
+        self.fake.pr["body"] = "Generated with Codex"
+        self.assertIn("AI-tool attribution", self.merge_dry(success=False))
+        self.fake.pr["body"] = "Plain description"
+        self.fake.message = "Change\n\nCo-authored-by: Codex <dev@example.com>"
+        self.assertIn("AI-tool attribution", self.merge_dry(success=False))
+        self.fake.message = "Change"
+        self.fake.author = "dot"
+        self.assertIn("AI-tool Git identity", self.merge_dry(success=False))
+
+    def test_delegator_required_for_policy_versions_and_ownership_not_docs(self):
+        self.fake.changed_paths = [".github/workflows/validation.yml"]
+        self.assertIn("CI or merge-policy changes", self.merge_dry(success=False))
+        self.fake.changed_paths = [".github/CODEOWNERS"]
+        self.assertIn("ownership changes", self.merge_dry(success=False))
+        self.fake.changed_paths = ["docs/development.md"]
+        self.fake.version = "2.0.1"
+        self.assertIn("release/version", self.merge_dry(success=False))
+        self.fake.version = "2.0.0"
+        self.assertIn("Would squash", self.merge_dry())
+
+    def test_status_read_only_and_execute_requires_saved_head(self):
+        data = self.cli(pr_status, str(PR), "--json")
+        self.assertEqual(json.loads(data)["head"], HEAD)
+        self.assertIn("requires --expect-head", self.cli(merge_pr, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_verified_branch_retention_does_not_delete(self):
+        self.fake.cleanup = False
+        result = self.cli(merge_pr, str(PR), "--expect-head", HEAD)
+        self.assertIn("no deletion attempted", result)
+        self.assertEqual(len(self.fake.writes), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

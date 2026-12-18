@@ -1,20 +1,20 @@
 name: GE v2 headless checks
 
 on:
-  push:
-    branches: [workbench/standalone-ge]
+  workflow_call:
+    inputs:
+      revision:
+        description: Exact source head selected by GE PR Validation
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: ge-v2-headless-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   headless:
     # Fail closed on visibility changes: this pilot is for public repositories only.
-    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -26,7 +26,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
+
+      - name: Check candidate Python PR tooling
+        if: runner.os == 'Linux'
+        run: |
+          test -f tools/git/test_workflow.py
+          python3 -B -m unittest discover -s tools/git -p 'test_*.py'
 
       - name: Build, test and check relocated SDK (Linux)
         if: runner.os == 'Linux'
