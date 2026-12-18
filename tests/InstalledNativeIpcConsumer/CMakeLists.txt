@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.21)
+project(GraphicsEngineInstalledNativeIpc LANGUAGES CXX)
+
+if(NOT DEFINED sdk_version)
+    message(FATAL_ERROR "Pass the exact SDK version being tested.")
+endif()
+find_package(GraphicsEngineNativeIpc "${sdk_version}" EXACT REQUIRED CONFIG)
+find_package(Threads REQUIRED)
+add_executable(InstalledNativeIpcConsumer main.cpp)
+target_link_libraries(InstalledNativeIpcConsumer PRIVATE GraphicsEngine::NativeIpc Threads::Threads)
+enable_testing()
+add_test(NAME InstalledNativeIpcConsumer COMMAND InstalledNativeIpcConsumer)
+set_tests_properties(InstalledNativeIpcConsumer PROPERTIES TIMEOUT 30)

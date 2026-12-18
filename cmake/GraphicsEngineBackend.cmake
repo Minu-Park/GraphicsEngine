@@ -127,7 +127,12 @@ target_link_libraries(GraphicsEngineBackend
         GraphicsEngine::Contracts
         Threads::Threads
 )
+# An installed NativeIpc consumer must bind the Engine variant that owns its
+# native RegionDescriptor symbols, not a Qt Engine from another prefix.
+set_property(TARGET GraphicsEngineBackend APPEND PROPERTY
+    COMPATIBLE_INTERFACE_STRING GRAPHICSENGINE_ENGINE_BACKING)
 if(_ge_native_engine)
+    set_property(TARGET GraphicsEngineBackend PROPERTY INTERFACE_GRAPHICSENGINE_ENGINE_BACKING native)
     target_compile_definitions(GraphicsEngineBackend PRIVATE GRAPHICSENGINE_NATIVE_BACKING)
     if(UNIX AND NOT APPLE)
         target_link_libraries(GraphicsEngineBackend PRIVATE rt)
@@ -135,6 +140,7 @@ if(_ge_native_engine)
     graphicsengine_assert_no_qt_or_vtk(GraphicsEngineBackend)
     set(_ge_engine_install COMPONENT EngineSDK)
 else()
+    set_property(TARGET GraphicsEngineBackend PROPERTY INTERFACE_GRAPHICSENGINE_ENGINE_BACKING qt)
     target_link_libraries(GraphicsEngineBackend PRIVATE GraphicsEngine::LocalIpc)
     graphicsengine_assert_qt_core_only(GraphicsEngineBackend)
     set(_ge_engine_install COMPONENT EngineSDK EXCLUDE_FROM_ALL)

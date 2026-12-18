@@ -1,0 +1,17 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+# Prefer this installation's same-version Engine package, and check that the
+# actual imported target has the native ABI even if the caller found it first.
+find_dependency(GraphicsEngineEngine @PROJECT_VERSION@ EXACT CONFIG
+    PATHS "${CMAKE_CURRENT_LIST_DIR}/../GraphicsEngineEngine" NO_DEFAULT_PATH)
+get_target_property(_ge_native_ipc_backing GraphicsEngine::Engine INTERFACE_GRAPHICSENGINE_ENGINE_BACKING)
+if(NOT _ge_native_ipc_backing STREQUAL "native")
+    unset(_ge_native_ipc_backing)
+    set(GraphicsEngineNativeIpc_FOUND FALSE)
+    set(GraphicsEngineNativeIpc_NOT_FOUND_MESSAGE "Native IPC requires a native GraphicsEngine::Engine.")
+    return()
+endif()
+unset(_ge_native_ipc_backing)
+include("${CMAKE_CURRENT_LIST_DIR}/GraphicsEngineNativeIpcTargets.cmake")
+check_required_components(GraphicsEngineNativeIpc)
