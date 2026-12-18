@@ -1,6 +1,6 @@
 #pragma once
 
-// Private native source-build facade. This header and target are not installed.
+#include "GraphicsEngineFrameBridgeExport.h"
 #include "engine/GraphicsFrameContext.h"
 
 #include <chrono>
@@ -12,7 +12,6 @@
 #include <string>
 
 class GraphicsFrame;
-class GraphicsProducer;
 
 namespace GraphicsFrameBridge
 {
@@ -22,7 +21,7 @@ struct WriterClass
 {
     std::size_t bytes;
     std::size_t alignment;
-    std::size_t slots;
+    std::size_t slots; // Used to invite writers; a peer credit request uses only bytes and alignment.
 };
 
 struct Launch
@@ -40,7 +39,7 @@ struct ByteView
     std::size_t size = 0;
 };
 
-struct OfferView
+struct FrameView
 {
     const GraphicsFrame* frames;
     std::size_t count;
@@ -62,7 +61,11 @@ struct OfferResult
     std::uint64_t id;
 };
 
-class HostSession final
+/**
+ * Hold through peer exit. An accepted writer session retains its original
+ * producer registration even if the registration handle is dropped.
+ */
+class GRAPHICSENGINEFRAMEBRIDGE_EXPORT HostSession final
 {
 public:
     ~HostSession();
@@ -80,7 +83,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-class Invitation final
+class GRAPHICSENGINEFRAMEBRIDGE_EXPORT Invitation final
 {
 public:
     ~Invitation();
@@ -97,20 +100,61 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-/** Refers to the composition's existing host. Does not create a credit authority. */
-class Host final
+struct SessionEvent
+{
+    enum class Kind : std::uint8_t { Ended, EpochDead };
+    std::uint64_t peerId;
+    std::uint64_t epoch;
+    Kind kind;
+    bool cleanGoodbye;
+};
+
+struct HostCallbacks
+{
+    // Callbacks run on the native session thread and must not throw, shut down the host,
+    // or destroy the owner there. Copy a frame to retain it; the view is borrowed.
+    std::function<void(std::uint64_t peerId, std::uint64_t epoch, FrameView)> onPublication;
+    std::function<void(std::uint64_t peerId, std::uint64_t epoch, std::uint64_t offer)> onOfferReleased;
+    std::function<void(SessionEvent)> onSessionEvent;
+};
+
+/** A producer registration belongs to exactly one standalone Host. */
+class GRAPHICSENGINEFRAMEBRIDGE_EXPORT ProducerHandle final
 {
 public:
+    ~ProducerHandle();
+    ProducerHandle(ProducerHandle&&) noexcept;
+    ProducerHandle& operator=(ProducerHandle&&) noexcept;
+
+private:
+    friend class Host;
+    friend struct detail::Composition;
+    struct Impl;
+    explicit ProducerHandle(std::unique_ptr<Impl> impl) noexcept;
+    std::unique_ptr<Impl> m_impl;
+};
+
+class GRAPHICSENGINEFRAMEBRIDGE_EXPORT Host final
+{
+public:
+    /** Creates and owns one native Engine, Broker and FramePlane host with a positive fixed payload budget. */
+    [[nodiscard]] static std::unique_ptr<Host> createStandalone(
+        std::size_t budgetBytes, HostCallbacks callbacks = {}, std::string* error = nullptr);
     ~Host();
 
+    /** Stops the standalone host and joins its callbacks. Stop and reap your peers first. */
+    void shutdown() noexcept;
+    [[nodiscard]] std::unique_ptr<ProducerHandle> registerProducer(
+        std::string name, std::size_t budgetBytes, std::string* error = nullptr);
+
     [[nodiscard]] std::optional<Invitation> inviteProducer(
-        std::uint64_t peerId, std::shared_ptr<const GraphicsProducer> producer,
-        WriterClass writerClass, std::string* error = nullptr) const;
+        std::uint64_t peerId, const ProducerHandle& producer, WriterClass writerClass,
+        std::string* error = nullptr) const;
     [[nodiscard]] std::optional<Invitation> inviteOfferedReader(
         std::uint64_t peerId, std::string* error = nullptr) const;
     [[nodiscard]] std::optional<Invitation> inviteReadWrite(
-        std::uint64_t peerId, std::shared_ptr<const GraphicsProducer> producer,
-        WriterClass writerClass, std::string* error = nullptr) const;
+        std::uint64_t peerId, const ProducerHandle& producer, WriterClass writerClass,
+        std::string* error = nullptr) const;
     /**
      * Pins the newly spawned child before waiting for its handshake.
      * Call immediately after spawn, on its owner thread before reaping it.
@@ -126,20 +170,20 @@ private:
     struct Impl;
     explicit Host(std::unique_ptr<Impl> impl) noexcept;
     [[nodiscard]] std::optional<Invitation> inviteWriter(
-        Role role, std::uint64_t peerId, std::shared_ptr<const GraphicsProducer> producer,
+        Role role, std::uint64_t peerId, const ProducerHandle& producer,
         WriterClass writerClass, std::string* error) const;
     std::unique_ptr<Impl> m_impl;
 };
 
 struct PeerCallbacks
 {
-    // Both callbacks run on the IPC thread. Copy a frame to retain it; do not keep the view or route pointer.
+    // Both callbacks run on the IPC thread and must not throw. Copy a frame to retain it; do not keep the view or route pointer.
     // Do not destroy the Peer inside a callback. Callback state must outlive the Peer.
-    std::function<void(OfferView)> onOffer;
+    std::function<void(FrameView)> onOffer;
     std::function<void()> onEnded;
 };
 
-class Peer final
+class GRAPHICSENGINEFRAMEBRIDGE_EXPORT Peer final
 {
 public:
     /** A child connects through its invitation; the role cannot change. */

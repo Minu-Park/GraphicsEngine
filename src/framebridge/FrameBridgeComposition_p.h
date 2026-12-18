@@ -1,12 +1,14 @@
 #pragma once
 
-#include "framebridge/FrameBridge_p.h"
+#include "framebridge/GraphicsFrameBridge.h"
+
+class GraphicsProducer;
 
 namespace GraphicsFramePlane { class GraphicsFramePlaneHost; }
 
 namespace GraphicsFrameBridge::detail
 {
-struct Composition
+struct GRAPHICSENGINEFRAMEBRIDGE_EXPORT Composition
 {
     /**
      * Native composition seam, not a consuming API. The pointer's ownership
@@ -16,5 +18,8 @@ struct Composition
      */
     [[nodiscard]] static std::unique_ptr<Host> useExistingHost(
         std::shared_ptr<GraphicsFramePlane::GraphicsFramePlaneHost> existing);
+    /** Internal only: bind a producer already registered by that composition, not by the facade. */
+    [[nodiscard]] static std::unique_ptr<ProducerHandle> bindProducer(
+        const Host& host, std::shared_ptr<const GraphicsProducer> producer);
 };
 } // namespace GraphicsFrameBridge::detail

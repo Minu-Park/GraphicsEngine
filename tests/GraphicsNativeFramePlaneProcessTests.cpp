@@ -350,10 +350,13 @@ void hostFrameBridge(const std::filesystem::path& executable)
     auto bridge = GraphicsFrameBridge::detail::Composition::useExistingHost(
         std::shared_ptr<GraphicsFramePlaneHost>(owner, owner->native.get()));
     require(bool(bridge), "could not attach the existing FramePlane host to FrameBridge");
+    auto bridgeProducer = GraphicsFrameBridge::detail::Composition::bindProducer(*bridge, owner->producer);
+    require(bool(bridgeProducer), "could not bind an existing producer to FrameBridge");
+
 
     const auto start = [&](Child& child, const char* mode) {
         std::string error;
-        auto invitation = bridge->inviteProducer(kBridgePeerId, owner->producer, kBridgeClass, &error);
+        auto invitation = bridge->inviteProducer(kBridgePeerId, *bridgeProducer, kBridgeClass, &error);
         require(bool(invitation), "FrameBridge invitation: " + error);
         auto launch = invitation->prepareChild(&error);
         require(bool(launch), "FrameBridge child preparation: " + error);
@@ -487,7 +490,7 @@ int offeredReaderPeer(const std::string& token)
     bool malformed = false;
     std::atomic<bool> ended{false};
     GraphicsFrameBridge::PeerCallbacks callbacks;
-    callbacks.onOffer = [&](GraphicsFrameBridge::OfferView offer) {
+    callbacks.onOffer = [&](GraphicsFrameBridge::FrameView offer) {
         std::lock_guard<std::mutex> lock(mutex);
         if (offer.count != 1U || offer.correlation.size != 1U || count == frames.size()
             || offer.correlation.data[0] != kReaderRoute + count) {
@@ -540,7 +543,7 @@ int readWritePeer(const std::string& token, bool reconnect)
     bool invalidOffer = false;
     std::atomic<bool> ended{false};
     GraphicsFrameBridge::PeerCallbacks callbacks;
-    callbacks.onOffer = [&](GraphicsFrameBridge::OfferView offer) {
+    callbacks.onOffer = [&](GraphicsFrameBridge::FrameView offer) {
         std::lock_guard<std::mutex> lock(mutex);
         if (offer.count != 1U || offer.correlation.size != 1U || offer.correlation.data[0] != kOfferRoute
             || offered.isValid()) invalidOffer = true;
@@ -642,6 +645,9 @@ void hostReadWrite(const std::filesystem::path& executable)
     auto bridge = GraphicsFrameBridge::detail::Composition::useExistingHost(
         std::shared_ptr<GraphicsFramePlaneHost>(owner, owner->native.get()));
     require(bool(bridge), "ReadWrite FrameBridge attachment failed");
+    auto bridgeProducer = GraphicsFrameBridge::detail::Composition::bindProducer(*bridge, owner->producer);
+    require(bool(bridgeProducer), "could not bind an existing producer to FrameBridge");
+
 
     const auto start = [&](Child& child, std::optional<GraphicsFrameBridge::Invitation> invitation, const char* mode) {
         std::string error;
@@ -714,7 +720,7 @@ void hostReadWrite(const std::filesystem::path& executable)
             // would see that uncorrelated publication and fail this fixture.
             reader = start(readerChild, std::move(readerInvitation), "frame-bridge-reader");
         }
-        auto invitation = bridge->inviteReadWrite(kWorkerPeerId, owner->producer, kBridgeClass, &error);
+        auto invitation = bridge->inviteReadWrite(kWorkerPeerId, *bridgeProducer, kBridgeClass, &error);
         require(bool(invitation), "ReadWrite invitation failed: " + error);
         Child child;
         auto worker = start(child, std::move(invitation), reconnect ? "read-write-reconnect-peer" : "read-write-peer");

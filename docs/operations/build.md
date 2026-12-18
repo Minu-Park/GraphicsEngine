@@ -105,3 +105,29 @@ optional tests. For a minimal parent project, see
 WIRE and the Workbenches still require standalone builds.
 
 For supported standalone profiles, installed SDKs, and Workbench integration, see the [consumer README](../../README.md) and [Workbench instructions](../../workbench/README.md).
+
+## Standalone native FrameBridge SDK
+
+`GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK=ON` enables the optional package in the
+native HEADLESS profile. Use the same installation for its `WireSDK`, `CpuSDK`,
+`EngineSDK`, `NativeIpcSDK` and `FrameBridgeSDK` components. The FrameBridge
+package checks physical prefix and matching linkage for its native
+dependencies. It does not install the private FramePlane or Broker headers.
+
+```cmake
+find_package(GraphicsEngineFrameBridge 2.0.0 EXACT CONFIG REQUIRED)
+target_link_libraries(your_app PRIVATE GraphicsEngine::FrameBridge)
+```
+
+Include `framebridge/GraphicsFrameBridge.h`. A Qt UI can coexist with a native
+FrameBridge application, but do not link both GE IPC ABI variants into one
+process. For a relocated package test with no source include paths:
+
+```text
+cmake -Dproducer=/absolute/path/to/build -Dwork=/absolute/path/to/fresh-probe -P tests/InstalledFrameBridgeConsumer/run.cmake
+```
+
+The probe stages the components, relocates them to a path with a space, builds
+an external application from its own source, and exchanges actual frames with
+a child using only the installed target. The public package is not in the
+`v2.0.0` tag. Platform results must be reported separately.
