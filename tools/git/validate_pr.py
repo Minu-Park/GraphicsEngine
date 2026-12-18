@@ -17,7 +17,9 @@ def main(argv: list[str] | None = None) -> int:
         "Run from the checked-out current main commit. A trusted independent "
         "GitHub approval must already exist on the exact head. Use --dispatch "
         "only when authorized to run CI. Use a fresh dispatch to retry; GitHub reruns "
-        "are not valid validation evidence. Installing or replacing the workflow "
+        "are not valid validation evidence. Admission uses current review records "
+        "and submitted timestamps, not an immutable review edit history. "
+        "Installing or replacing the workflow "
         "on trusted main is a separate owner-reviewed bootstrap."))
     parser.add_argument("pr", type=int, metavar="PR")
     parser.add_argument("--expect-head", required=True, metavar="SHA")

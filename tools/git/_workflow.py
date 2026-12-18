@@ -426,11 +426,11 @@ def review_body_decision(body: str) -> str | None:
 
 def review_decision(reviews: list[dict], head: str, author: str,
                     *, approval_before: datetime | None = None) -> str:
-    """Accept current-head native review only; comments cannot grant approval."""
+    """Use current GitHub records; mirror their submitted order, not an immutable edit history."""
     if not author:
         raise Refused("cannot identify the PR author")
-    native, textual = {}, {}
-    dispatch_native, dispatch_textual = {}, {}
+    native, textual, revoked = {}, {}, {}
+    dispatch_native, dispatch_textual, dispatch_revoked = {}, {}, {}
     authorized = {}
 
     def record(track, reviewer, order, state):
@@ -453,17 +453,21 @@ def review_decision(reviews: list[dict], head: str, author: str,
         if not authorized[reviewer]:
             continue
         order = review_order(item, "submitted_at")
-        tracks = [(native, textual)]
+        tracks = [(native, textual, revoked)]
         if approval_before is not None and order[0] < approval_before:
-            tracks.append((dispatch_native, dispatch_textual))
-        for formal, commentary in tracks:
+            tracks.append((dispatch_native, dispatch_textual, dispatch_revoked))
+        for formal, commentary, no_grant in tracks:
             if state == "COMMENTED":
                 # Formal COMMENTED decisions track only this writer's textual
                 # veto and cannot clear a native change request.
                 record(commentary, reviewer, order, disposition)
                 continue
             if disposition == "CHANGES_REQUESTED":
-                record(formal, reviewer, order, disposition)
+                # A nominal native approval with contradictory body does not
+                # grant anything (including an older grant from this writer),
+                # but its veto is textual, not a native changes request.
+                record(commentary, reviewer, order, disposition)
+                record(no_grant, reviewer, order, "NO_APPROVAL")
                 continue
             if state == "APPROVED":
                 # Formal clean approval also reconciles this writer's own
@@ -477,16 +481,22 @@ def review_decision(reviews: list[dict], head: str, author: str,
         return sorted({reviewer for track in tracks for reviewer, (_, state) in track.items()
                        if state == "CHANGES_REQUESTED"})
 
+    def granted(formal, no_grant):
+        return {
+            reviewer: order for reviewer, (order, state) in formal.items()
+            if state == "APPROVED" and (reviewer not in no_grant or order > no_grant[reviewer][0])
+        }
+
     if blocked := blockers(native, textual):
         raise Refused(f"current-head changes requested by {', '.join(blocked)}")
     if approval_before is not None:
         if blocked := blockers(dispatch_native, dispatch_textual):
             raise Refused(f"current-head changes were requested at dispatch by {', '.join(blocked)}")
-        if not any(state == "APPROVED" for _, state in dispatch_native.values()):
+        if not granted(dispatch_native, dispatch_revoked):
             raise Refused("need an independent GitHub approval submitted before manual CI dispatch")
     approvals = [
-        reviewer for reviewer, ((submitted, _), state) in sorted(native.items())
-        if state == "APPROVED" and (approval_before is None or submitted < approval_before)
+        reviewer for reviewer, (submitted, _) in sorted(granted(native, revoked).items())
+        if approval_before is None or submitted < approval_before
     ]
     if not approvals:
         timing = " submitted before manual CI dispatch" if approval_before is not None else ""

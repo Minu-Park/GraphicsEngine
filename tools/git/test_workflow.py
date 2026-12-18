@@ -358,6 +358,21 @@ class ToolTest(unittest.TestCase):
         self.fake.review_rows = [old, clean, b, {**old, "user": {"login": "c"}, "id": 4}]
         self.assertIn("changes requested by c", self.merge_dry(success=False))
 
+    def test_contradictory_native_approval_veto_is_textual_but_cannot_grant(self):
+        original = review(reviewer="a")
+        contradictory = {**review(reviewer="a", ident=2),
+                         "body": "판정: 승인\n- [P2] Unresolved behavior"}
+        reconciled = {**review("COMMENTED", reviewer="a", ident=3), "body": "판정: 승인"}
+        other = review(reviewer="b", ident=4)
+        self.fake.review_rows = [original, contradictory, other]
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.fake.review_rows.append(reconciled)
+        self.assertIn("reviewed by b", self.merge_dry())
+        self.fake.review_rows.remove(other)
+        self.assertIn("independent", self.merge_dry(success=False))
+        self.fake.review_rows = [review("CHANGES_REQUESTED", reviewer="a"), contradictory, reconciled, other]
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+
     def test_stale_implicit_or_forged_comment_cannot_clear_textual_veto(self):
         old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
         b = review(reviewer="b", ident=5)
