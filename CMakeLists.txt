@@ -367,7 +367,10 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
                 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeFramePlaneProcessTests)
                 add_test(NAME GraphicsEngineNativeFramePlaneProcessTests
                     COMMAND GraphicsEngineNativeFramePlaneProcessTests)
-                set_tests_properties(GraphicsEngineNativeFramePlaneProcessTests PROPERTIES TIMEOUT 35)
+                add_test(NAME GraphicsEngineNativeFramePlaneReadWriteTest
+                    COMMAND GraphicsEngineNativeFramePlaneProcessTests --read-write)
+                set_tests_properties(GraphicsEngineNativeFramePlaneProcessTests
+                    GraphicsEngineNativeFramePlaneReadWriteTest PROPERTIES TIMEOUT 35)
             endif()
         endif()
 

@@ -4,15 +4,19 @@
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -34,9 +38,9 @@ void require(bool value, const std::string& message)
 }
 
 template <typename Predicate>
-bool await(Predicate predicate)
+bool await(Predicate predicate, std::chrono::milliseconds timeout = 5s)
 {
-    const auto end = std::chrono::steady_clock::now() + 5s;
+    const auto end = std::chrono::steady_clock::now() + timeout;
     do {
         if (predicate()) return true;
         std::this_thread::sleep_for(2ms);
@@ -80,12 +84,14 @@ public:
 #endif
     }
 
-    void start(const std::filesystem::path& executable, GraphicsPeerInvitation& invitation)
+    void start(const std::filesystem::path& executable, GraphicsPeerInvitation& invitation,
+               const std::string& mode = "hold")
     {
         const auto token = invitation.childToken();
 #ifdef _WIN32
         auto command = quotedArgument(executable.native()) + L" "
-            + quotedArgument(std::wstring(token.begin(), token.end())) + L" hold";
+            + quotedArgument(std::wstring(token.begin(), token.end())) + L" "
+            + quotedArgument(std::wstring(mode.begin(), mode.end()));
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION info{};
@@ -108,7 +114,7 @@ public:
             // The fixture may also exercise a separately built legacy Qt peer.
             if (input[0] != STDIN_FILENO && ::dup2(input[0], STDIN_FILENO) < 0) _exit(126);
             if (input[0] != STDIN_FILENO) ::close(input[0]);
-            ::execl(executable.c_str(), executable.c_str(), token.c_str(), "hold", nullptr);
+            ::execl(executable.c_str(), executable.c_str(), token.c_str(), mode.c_str(), nullptr);
             _exit(127);
         }
         ::close(input[0]);
@@ -137,6 +143,28 @@ public:
         const bool exited = result == _pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
         _pid = -1;
         return terminated && exited;
+#endif
+    }
+
+    bool waitForSuccess() noexcept
+    {
+#ifdef _WIN32
+        if (WaitForSingleObject(_process, 5000) != WAIT_OBJECT_0) return false;
+        DWORD code = 0;
+        const bool succeeded = GetExitCodeProcess(_process, &code) && code == 0;
+        CloseHandle(_process);
+        _process = nullptr;
+        return succeeded;
+#else
+        int status = 0;
+        pid_t result = 0;
+        if (!await([&] {
+                do { result = ::waitpid(_pid, &status, WNOHANG); } while (result < 0 && errno == EINTR);
+                return result != 0;
+            })) return false;
+        const bool succeeded = result == _pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        _pid = -1;
+        return succeeded;
 #endif
     }
 
@@ -226,14 +254,165 @@ void host(const std::filesystem::path& executable)
     require(await([&] { return !life.alive() && engine.stats().publishedBytes == 0U; }),
             "host frame release failed to return its publication backing");
 }
+
+// One ReadWrite peer offers no second transport, and one writer slot makes
+// reclaim observable: the second publication cannot use a spare credit.
+constexpr std::uint8_t kFirstPixel = 0x63U;
+constexpr std::uint8_t kSecondPixel = 0xa7U;
+constexpr std::uint8_t kOfferRoute = 0x31U;
+
+int readWritePeer(const std::string& token)
+{
+    std::mutex mutex;
+    GraphicsFrame offered;
+    bool invalidOffer = false;
+    std::atomic<bool> ended{false};
+    GraphicsPeerOptions options;
+    options.onFrame = [&](GraphicsFrameBatchView batch) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto route = batch.routeBytes();
+        if (batch.size() != 1U || route.size() != 1U || route[0] != kOfferRoute || offered.isValid())
+            invalidOffer = true;
+        else
+            offered = batch[0];
+    };
+    options.onSessionEvent = [&](const GraphicsSessionEvent& event) {
+        if (event.kind == GraphicsSessionEvent::Kind::Ended) ended.store(true, std::memory_order_release);
+    };
+    auto connected = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::ReadWrite, std::move(options));
+    require(bool(connected), "ReadWrite peer connection failed: " + connected.errorMessage);
+    auto& session = *connected.session;
+    require(await([&] { return session.availableCredits() == 1U; }), "ReadWrite peer did not get its one writer credit");
+    auto written = FramePlaneTest::makeFilledImageFrame(*session.context(), kFirstPixel);
+    require(written.isValid() && session.publish(written) == GraphicsPublishResult::Sent, "first ReadWrite publish failed");
+    require(await([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return offered.isValid() || invalidOffer;
+    }), "ReadWrite peer did not receive its targeted offer");
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        require(!invalidOffer && offered.images().size() == 1U, "malformed ReadWrite offer or wrong route");
+        const auto& readPixels = offered.images()[0].payload.pixels;
+        const auto& writePixels = written.images()[0].payload.pixels;
+        const auto* view = dynamic_cast<const GraphicsSharedAllocation*>(readPixels.allocation().get());
+        require(readPixels.size() == 256U && readPixels[0] == kFirstPixel && readPixels[255] == kFirstPixel
+                    && readPixels.data() != writePixels.data() && view && view->isReadOnlyView(),
+                "offered pixels must use a distinct read-only view of the worker's published backing");
+        require(session.checkBorrowedSpan(readPixels.allocation(), readPixels.data(), readPixels.size())
+                    == GraphicsBorrowCheck::Authorized, "the received reader lease must authorize borrowing its pixels");
+        require(session.availableCredits() == 0U, "another writer credit was available while the first backing was held");
+        offered = {};
+    }
+    written = {};
+    GraphicsFrame next;
+    require(await([&] {
+        next = FramePlaneTest::makeFilledImageFrame(*session.context(), kSecondPixel);
+        return next.isValid();
+    }), "demand did not recover the writer credit after both leases ended");
+    require(session.publish(next) == GraphicsPublishResult::Sent, "recovered writer credit could not publish again");
+    next = {};
+    session.goodbye();
+    require(await([&] { return ended.load(std::memory_order_acquire); }), "ReadWrite peer did not finish Goodbye");
+    return 0;
+}
+
+void hostReadWrite(const std::filesystem::path& executable)
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"native-read-write", 0U, 4096U});
+    require(producer.hasValue(), "ReadWrite host producer registration failed");
+    GraphicsSharedBroker broker(engine);
+    std::mutex mutex;
+    std::array<GraphicsFrame, 2> frames;
+    std::size_t frameCount = 0;
+    GraphicsOfferId releasedOffer = 0;
+    std::size_t releaseCount = 0;
+    std::optional<GraphicsSessionEndReason> end;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (frameCount < frames.size() && batch.size() == 1U) frames[frameCount++] = batch[0];
+    };
+    callbacks.onOfferReleased = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsOfferId offer) {
+        std::lock_guard<std::mutex> lock(mutex);
+        releasedOffer = offer;
+        ++releaseCount;
+    };
+    callbacks.onSessionEvent = [&](const GraphicsSessionEvent& event) {
+        if (event.kind != GraphicsSessionEvent::Kind::Ended) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        end = event.reason;
+    };
+
+    auto supervisor = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    require(supervisor.hasValue(), "ReadWrite host creation failed");
+    std::string error;
+    auto invitation = supervisor.value()->createReadWriteInvitation(1U, producer.value(), {{256U, 64U, 1U}}, &error);
+    require(bool(invitation), "ReadWrite host invitation failed: " + error);
+    Child child;
+    child.start(executable, *invitation, "read-write-peer");
+    auto pinned = GraphicsPeerProcess::pin(child.pid(), &error);
+    require(pinned.hasValue(), "cannot pin the ReadWrite peer: " + error);
+    auto accepted = supervisor.value()->accept(*invitation, std::move(pinned).value(), 5000);
+    require(bool(accepted), "ReadWrite host accept failed: " + accepted.errorMessage);
+    require(accepted.session->role() == GraphicsPeerRole::ReadWrite, "expected one session with both capabilities");
+    require(await([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return frames[0].isValid();
+    }), "ReadWrite host did not receive the first publication");
+
+    auto first = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return std::exchange(frames[0], {});
+    }();
+    require(first.images().size() == 1U, "first ReadWrite publication must contain one image");
+    const auto firstBacking = broker.identifyLocalView(*first.images()[0].payload.pixels.allocation().get());
+    require(firstBacking.hasValue(), "cannot identify the first broker backing");
+    {
+        const auto& pixels = first.images()[0].payload.pixels;
+        require(pixels.size() == 256U && pixels[0] == kFirstPixel && pixels[255] == kFirstPixel,
+                "first ReadWrite publication changed the fixture pixels");
+    }
+    // Offer the broker-visible backing without a materializer (no copy).
+    const auto offer = accepted.session->offerFrame(first, {&kOfferRoute, 1U});
+    first = {}; // Let the peer's reader/writer leases determine when the single credit returns.
+    require(offer.enqueued() && offer.offerId != 0U, "ReadWrite host could not offer the existing backing");
+    require(await([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return frames[1].isValid() && releaseCount != 0U;
+    }, 7s), "ReadWrite host missed the offer release or the second publication");
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        require(releaseCount == 1U && releasedOffer == offer.offerId, "targeted reader lease was not released exactly once");
+        require(frames[1].images().size() == 1U, "second ReadWrite publication must contain one image");
+        const auto& pixels = frames[1].images()[0].payload.pixels;
+        require(pixels.size() == 256U && pixels[0] == kSecondPixel && pixels[255] == kSecondPixel,
+                "second ReadWrite publication changed the fixture pixels");
+        const auto secondBacking = broker.identifyLocalView(*pixels.allocation().get());
+        require(secondBacking.hasValue() && secondBacking.value().allocationId == firstBacking.value().allocationId
+                    && secondBacking.value().generation == firstBacking.value().generation + 1U,
+                "the sole released backing was not regranted at the next generation");
+        frames[1] = {};
+    }
+    require(child.waitForSuccess(), "ReadWrite child failed or did not exit after Goodbye");
+    require(await([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return end == GraphicsSessionEndReason::CleanGoodbye;
+    }), "ReadWrite epoch did not end cleanly");
+    require(await([&] { return accepted.session->liveOffers() == 0U && broker.totalGrantedCredits() == 0U
+                            && broker.quarantinedBackingCount() == 0U && engine.stats().publishedBytes == 0U; }),
+            "ReadWrite session leaked an offer, a credit or a backing");
+}
 }
 
 int main(int argc, char** argv)
 {
     try {
         if (argc == 3 && std::string_view(argv[2]) == "hold") return peer(argv[1]);
-        require(argc == 1 || (argc == 3 && std::string_view(argv[1]) == "--peer"),
-                "usage: GraphicsNativeFramePlaneProcessTests [--peer <path>]");
+        if (argc == 3 && std::string_view(argv[2]) == "read-write-peer") return readWritePeer(argv[1]);
+        const bool readWrite = argc == 2 && std::string_view(argv[1]) == "--read-write";
+        require(argc == 1 || readWrite || (argc == 3 && std::string_view(argv[1]) == "--peer"),
+                "usage: GraphicsNativeFramePlaneProcessTests [--read-write | --peer <path>]");
 #ifdef _WIN32
         std::wstring ownPath(32768, L'\0');
         const auto size = GetModuleFileNameW(nullptr, ownPath.data(), static_cast<DWORD>(ownPath.size()));
@@ -244,8 +423,13 @@ int main(int argc, char** argv)
         auto executable = std::filesystem::absolute(argv[0]);
 #endif
         if (argc == 3) executable = std::filesystem::u8path(argv[2]);
-        host(executable);
-        std::cout << "Native FramePlane retained a real peer publication through process death and released it\n";
+        if (readWrite) {
+            hostReadWrite(executable);
+            std::cout << "Native FramePlane ReadWrite peer released its read-only offer and reused its writer credit\n";
+        } else {
+            host(executable);
+            std::cout << "Native FramePlane retained a real peer publication through process death and released it\n";
+        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
