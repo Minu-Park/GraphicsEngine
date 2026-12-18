@@ -18,7 +18,7 @@ concurrency:
 jobs:
   headless:
     # Fail closed on visibility changes: this pilot is for public repositories only.
-    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:

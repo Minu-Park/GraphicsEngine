@@ -91,21 +91,24 @@ class ScopeTests(unittest.TestCase):
             run_planner("docs", head, next_head)
             run_planner("full", BASE.encode(), next_head)
 
-            (repo / "docs" / "doc.md").write_text("```inline```\n[untracked link](target.md)\n")
-            (repo / "docs" / "target.md").write_text("Not in tested commit.\n")
-            run("add", "docs/doc.md")
-            run("commit", "--quiet", "-m", "broken docs")
-            broken_head = run("rev-parse", "HEAD")
-            (repo / "output").write_text("")
-            result = subprocess.run(
-                [sys.executable, "-B", str(PLANNER)], cwd=repo,
-                env={**os.environ, "GE_VALIDATION_BASE": next_head.decode(),
-                     "GE_VALIDATION_HEAD": broken_head.decode(), "GITHUB_OUTPUT": str(repo / "output")},
-                capture_output=True, text=True,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("missing tracked link target", result.stderr)
-            self.assertEqual((repo / "output").read_text(), "")
+            for prefix in ("```inline```\n", "```html\n<!-- literal\n```\n", "`<!--` inline\n"):
+                with self.subTest(prefix=prefix):
+                    run("reset", "--hard", next_head.decode())
+                    (repo / "docs" / "doc.md").write_text(prefix + "[untracked link](target.md)\n")
+                    (repo / "docs" / "target.md").write_text("Not in tested commit.\n")
+                    run("add", "docs/doc.md")
+                    run("commit", "--quiet", "-m", "broken docs")
+                    broken_head = run("rev-parse", "HEAD")
+                    (repo / "output").write_text("")
+                    result = subprocess.run(
+                        [sys.executable, "-B", str(PLANNER)], cwd=repo,
+                        env={**os.environ, "GE_VALIDATION_BASE": next_head.decode(),
+                             "GE_VALIDATION_HEAD": broken_head.decode(), "GITHUB_OUTPUT": str(repo / "output")},
+                        capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("missing tracked link target", result.stderr)
+                    self.assertEqual((repo / "output").read_text(), "")
 
 
     def test_inbound_links_on_unchanged_sources_use_the_exact_head(self):
@@ -271,6 +274,26 @@ Simple setext
         check_markdown(path, data, lambda item: item == path, lambda _: markdown_anchors(data))
 
 
+    def test_code_comments_are_literal_but_real_multiline_comments_hide_markup(self):
+        path = "docs/Guide.md"
+        for prefix in (b"```html\n<!-- fenced sample\n```\n", b"`<!--` inline example\n"):
+            with self.subTest(prefix=prefix):
+                data = prefix + b"## Visible\n[broken](missing.md)\n"
+                self.assertEqual(markdown_anchors(data), {"visible"})
+                with self.assertRaisesRegex(ValueError, "missing tracked link target"):
+                    check_markdown(path, data, lambda item: item == path, lambda _: markdown_anchors(data))
+
+        real = (
+            b"<!-- real multiline comment\n"
+            b"```html\n## Hidden\n[ignored](missing.md)\n"
+            b"-->\n"
+            b"## Visible\n"
+            b"<!-- inline -->[visible](#visible)\n"
+        )
+        self.assertEqual(markdown_anchors(real), {"visible"})
+        check_markdown(path, real, lambda item: item == path, lambda _: markdown_anchors(real))
+
+
 def step_shell(name):
     workflow = WORKFLOW.read_text(encoding="utf-8")
     block = workflow.split(f"- name: {name}\n", 1)[1]
@@ -290,6 +313,7 @@ class AdmissionTests(unittest.TestCase):
             env = {
                 **os.environ, "PATH": str(home) + os.pathsep + os.environ["PATH"],
                 "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+                "GITHUB_RUN_ATTEMPT": "1",
                 "GITHUB_SHA": BASE, "GE_VALIDATION_PR": "35",
                 "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE,
                 "MOCK_EXIT": "0", "ARGUMENTS": str(arguments), "GITHUB_OUTPUT": str(output),
@@ -310,6 +334,7 @@ class AdmissionTests(unittest.TestCase):
     def test_non_main_and_stale_or_invalid_dispatch_refused_before_admission(self):
         for override in (
             {"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_REF": "refs/heads/topic"},
+            {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"GITHUB_SHA": HEAD}, {"GE_VALIDATION_PR": "35\nhead=x"},
             {"GE_VALIDATION_HEAD": "not-a-sha"}, {"GE_VALIDATION_BASE": ""},
         ):
@@ -336,16 +361,20 @@ class AdmissionTests(unittest.TestCase):
         self.assertNotIn("actions: read", lanes)
         self.assertNotIn("GH_TOKEN", lanes)
         self.assertNotRegex(text, r"(?m)^\s+[a-z-]+:\s*write\s*$")
+        # Protect each caller and callee even if a partial rerun reuses the
+        # previous attempt's successful planner outputs.
+        self.assertEqual(text.count("github.run_attempt == 1"), 4)
         for path in WORKFLOW.parent.glob("ge-v2-*.yml"):
             self.assertIn("\non:\n  workflow_call:\n", path.read_text(encoding="utf-8"))
             self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?m)^  (?:push|pull_request|workflow_dispatch):")
+            self.assertEqual(path.read_text(encoding="utf-8").count("github.run_attempt == 1"), 1)
 
 
 class VerdictTests(unittest.TestCase):
     def verdict(self, **overrides):
         shell = step_shell("Require all planned validation lanes")
         env = {
-            **os.environ, "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
+            **os.environ, "GITHUB_RUN_ATTEMPT": "1", "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
             "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
             "EXPECTED_BASE": BASE, "TESTED_BASE": BASE,
@@ -373,6 +402,7 @@ class VerdictTests(unittest.TestCase):
     def test_gate_refuses_incomplete_or_untrusted_evidence(self):
         for override in (
             {"PLAN_RESULT": "skipped"}, {"PLAN_SCOPE": ""}, {"TESTED_HEAD": BASE},
+            {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
             {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
             {"PLAN_SCOPE": "docs"}, {"HEADLESS": "skipped"}, {"LINUX_QT_VTK": "cancelled"},

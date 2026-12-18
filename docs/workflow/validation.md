@@ -23,7 +23,9 @@ applies to either review mode. The trusted admission checks that approval was
 submitted before the run was created; equal-second timestamps fail closed.
 When necessary, retry only with owner authorization after the approval clearly
 precedes dispatch. Record the PR number, exact head and base, and run link.
-Approval alone does not authorize dispatch or merge.
+Approval alone does not authorize dispatch or merge. Actions' rerun controls
+are not supported: a retry requires another authorized dispatch so admission
+cannot reuse the old approval snapshot or prerequisite outputs.
 
 The validation workflow calls these platform lanes when required:
 

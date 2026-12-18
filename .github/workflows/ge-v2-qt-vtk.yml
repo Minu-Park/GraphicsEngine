@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   qt-vtk:
-    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:

@@ -30,7 +30,7 @@ jobs:
     # Any dispatch outside this public repository's exact main skips admission;
     # the final gate rejects a skipped plan. Forks and candidate refs are not trusted.
     if: >-
-      ${{ github.repository == 'Minu-Park/GraphicsEngine' &&
+      ${{ github.run_attempt == 1 && github.repository == 'Minu-Park/GraphicsEngine' &&
           github.ref == 'refs/heads/main' && github.sha == inputs.base &&
           toJSON(github.event.repository.private) == 'false' }}
     permissions:
@@ -64,6 +64,7 @@ jobs:
           GE_VALIDATION_BASE: ${{ inputs.base }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
+                "$GITHUB_RUN_ATTEMPT" != 1 ||
                 "$GITHUB_SHA" != "$GE_VALIDATION_BASE" ||
                 ! "$GE_VALIDATION_PR" =~ ^[1-9][0-9]{0,9}$ ||
                 ! "$GE_VALIDATION_HEAD" =~ ^[0-9a-f]{40}$ ||
@@ -101,21 +102,21 @@ jobs:
 
   headless:
     needs: plan
-    if: needs.plan.outputs.scope == 'full'
+    if: github.run_attempt == 1 && needs.plan.outputs.scope == 'full'
     uses: ./.github/workflows/ge-v2-headless.yml
     with:
       revision: ${{ needs.plan.outputs.head_sha }}
 
   linux-qt-vtk:
     needs: plan
-    if: needs.plan.outputs.scope == 'full'
+    if: github.run_attempt == 1 && needs.plan.outputs.scope == 'full'
     uses: ./.github/workflows/ge-v2-qt-vtk.yml
     with:
       revision: ${{ needs.plan.outputs.head_sha }}
 
   windows-qt-vtk:
     needs: plan
-    if: needs.plan.outputs.scope == 'full'
+    if: github.run_attempt == 1 && needs.plan.outputs.scope == 'full'
     uses: ./.github/workflows/ge-v2-qt-vtk-windows.yml
     with:
       revision: ${{ needs.plan.outputs.head_sha }}
@@ -142,6 +143,10 @@ jobs:
           LINUX_QT_VTK: ${{ needs.linux-qt-vtk.result }}
           WINDOWS_QT_VTK: ${{ needs.windows-qt-vtk.result }}
         run: |
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::Manual GE validation does not accept Actions reruns; request a new authorized dispatch"
+            exit 1
+          fi
           if [[ "$PLAN_RESULT" != success || ! "$TESTED_PR" =~ ^[1-9][0-9]{0,9}$ ||
                 "$TESTED_PR" != "$EXPECTED_PR" || -z "$TESTED_HEAD" || -z "$TESTED_BASE" ||
                 "$TESTED_HEAD" != "$EXPECTED_HEAD" || "$TESTED_BASE" != "$EXPECTED_BASE" ]]; then

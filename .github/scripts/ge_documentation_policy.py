@@ -13,7 +13,6 @@ INLINE = re.compile(r'(?<!\\)\[[^\]\n]+\]\(\s*' + DESTINATION + r'(?:\s+["\'][^"
 REFERENCE = re.compile(r'^ {0,3}\[[^\]\n]+\]:\s*' + DESTINATION)
 CODE = re.compile(r'(`+).*?\1')
 FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
-COMMENT = re.compile(r'<!--.*?(?:-->|\Z)', re.S)
 CONFLICT = re.compile(r'^(?:<{7}|>{7})(?:\s|$)')
 ATX = re.compile(r'^ {0,3}#{1,6}[ \t]+(.+?)\s*$')
 SETEXT = re.compile(r'^ {0,3}(?:=+|-+)[ \t]*$')
@@ -22,10 +21,39 @@ TAG = re.compile(r'</?[A-Za-z][^>]*>')
 EMPHASIS = re.compile(r'(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)')
 
 
+def mask_html_comments(line: str, active: bool) -> tuple[str, bool]:
+    """Mask comment text without interpreting inline code as an opener."""
+    out = []
+    position = 0
+    while position < len(line):
+        if active:
+            end = line.find("-->", position)
+            limit = len(line) if end < 0 else end + 3
+            out.append(" " * (limit - position))
+            position = limit
+            active = end < 0
+        else:
+            opener = line.find("<!--", position)
+            if opener < 0:
+                out.append(line[position:])
+                break
+            for code in CODE.finditer(line, position):
+                if opener < code.start():
+                    break
+                if opener < code.end():
+                    opener = line.find("<!--", code.end())
+                    if opener < 0:
+                        return "".join(out) + line[position:], False
+            out.append(line[position:opener])
+            position = opener
+            active = True
+    return "".join(out), active
+
+
 def prose(text: str) -> Iterator[tuple[int, str]]:
     """Keep line numbers while omitting fenced/indented code and HTML comments."""
-    text = COMMENT.sub(lambda m: "".join("\n" if c == "\n" else " " for c in m[0]), text)
     fence = ""
+    comment = False
     for number, line in enumerate(text.splitlines(), 1):
         marker = FENCE.match(line)
         if fence:
@@ -34,13 +62,14 @@ def prose(text: str) -> Iterator[tuple[int, str]]:
             yield number, ""
         # CommonMark §4.5: a backtick opener's info string cannot itself
         # contain a backtick, so a leading inline code span stays prose.
-        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+        elif not comment and marker and (marker[1][0] == "~" or "`" not in marker[2]):
             fence = marker[1]
             yield number, ""
-        elif line.startswith(("    ", "\t")):
+        elif not comment and line.startswith(("    ", "\t")):
             yield number, ""
         else:
-            yield number, line
+            visible, comment = mask_html_comments(line, comment)
+            yield number, visible
 
 
 def slug(title: str) -> str:

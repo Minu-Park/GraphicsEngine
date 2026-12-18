@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   windows-framebuffer:
-    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
