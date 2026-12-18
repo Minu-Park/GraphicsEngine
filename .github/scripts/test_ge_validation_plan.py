@@ -370,6 +370,14 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8").count("github.run_attempt == 1"), 1)
 
 
+    def test_manual_dispatches_do_not_share_a_global_main_lane_lock(self):
+        caller = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("group: ge-manual-validation-${{ github.ref }}-${{ inputs.pr }}-${{ inputs.head }}", caller)
+        self.assertIn("cancel-in-progress: false", caller)
+        for lane in WORKFLOW.parent.glob("ge-v2-*.yml"):
+            self.assertNotIn("\nconcurrency:", lane.read_text(encoding="utf-8"), lane.name)
+
+
 class VerdictTests(unittest.TestCase):
     def verdict(self, **overrides):
         shell = step_shell("Require all planned validation lanes")

@@ -11,10 +11,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ge-v2-qt-vtk-windows-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   windows-framebuffer:
     if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}

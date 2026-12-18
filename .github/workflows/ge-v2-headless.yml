@@ -11,10 +11,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ge-v2-headless-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   headless:
     # Fail closed on visibility changes: this pilot is for public repositories only.
