@@ -14,8 +14,16 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "Minu-Park/GraphicsEngine"
 MAIN = "main"
-WORKFLOW = ".github/workflows/ge-validation.yml"
+WORKFLOW = ".github/workflows/validation.yml"
 CHECK = "GE Validation"
+OWNER_CHECK = "GE Owner Check (not merge evidence)"
+OWNER_LOGIN = "minu-park"
+OWNER_ID = 139185865
+OWNER_FINDING = re.compile(r"\[\s*P[0-3](?=\s|[\]·/:;–-])", re.I)
+OWNER_ADVISORY = re.compile(
+    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?"
+    r"(?:P[0-3][·/–-]|suggestions?\s*[:：]|제안\s*[:：])", re.I,
+)
 SHA = re.compile(r"[0-9a-f]{40}")
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITE_ACCESS = {"admin", "maintain", "write"}
@@ -50,6 +58,10 @@ WINDOWS_SCOPE = re.compile(r"^Scope:[ \t]*(\S.*)$", re.I)
 
 class Refused(RuntimeError):
     """An input, precondition or remote check could not be verified."""
+
+
+class IndependentApprovalMissing(Refused):
+    """A clean independent approval was absent, not vetoed."""
 
 
 def command(*args: str, input_text: str | None = None) -> str:
@@ -495,14 +507,152 @@ def review_decision(reviews: list[dict], head: str, author: str,
             raise Refused(f"current-head changes were requested at dispatch by {', '.join(blocked)}")
         before_dispatch = granted(dispatch_native, dispatch_revoked)
         if not before_dispatch:
-            raise Refused("need an independent GitHub approval submitted before manual CI dispatch")
+            raise IndependentApprovalMissing("need an independent GitHub approval submitted before manual CI dispatch")
         # Match effective native reviewer identities. A later clean reaffirmation
         # by the same reviewer must not erase their valid pre-dispatch approval.
         approvals &= before_dispatch
     if not approvals:
         timing = " from a reviewer who also approved before manual CI dispatch" if approval_before is not None else ""
-        raise Refused("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head" + timing)
+        raise IndependentApprovalMissing("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head" + timing)
     return ", ".join(sorted(approvals))
+
+
+@dataclass(frozen=True)
+class ValidationReview:
+    mode: str
+    reviewers: str
+    record: str = ""
+
+
+def is_repo_owner(account) -> bool:
+    return login(account) == OWNER_LOGIN and account.get("id") == OWNER_ID
+
+
+def authenticated_actor() -> dict:
+    try:
+        return object_value(json.loads(command("gh", "api", "--hostname", "github.com", "-X", "GET", "user")),
+                            "authenticated GitHub account")
+    except json.JSONDecodeError as exc:
+        raise Refused("cannot verify which GitHub account will dispatch") from exc
+
+
+def clean_owner_comment(body: str) -> bool:
+    # Ordinary review text remains useful for vetoes. The exception needs
+    # one clean verdict and refuses tagged advisories anywhere in its record.
+    if not isinstance(body, str):
+        return False
+    lines = [line.strip() for line in body.splitlines()]
+    nonempty = [line for line in lines if line]
+    if not nonempty or nonempty[0] != "판정: 승인":
+        return False
+    verdicts = 0
+    in_findings = False
+    empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
+    for raw in lines:
+        line = raw.replace("*", "").replace("_", "").strip()
+        if REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
+            return False
+        if verdict := REVIEW_VERDICT.fullmatch(line):
+            if verdict.group(1) != "승인":
+                return False
+            verdicts += 1
+        section = re.fullmatch(r"(?:#+\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", line, re.I)
+        if section:
+            in_findings = True
+            if section.group(1) and not empty_findings.fullmatch(section.group(1)):
+                return False
+        elif re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
+            in_findings = False
+        elif in_findings and line and not empty_findings.fullmatch(line):
+            return False
+    return verdicts == 1
+
+
+OWNER_REVIEW_QUERY = """query($id: ID!) {
+  node(id: $id) { ... on PullRequestReview {
+    id state authorAssociation author { login ... on User { databaseId } }
+    commit { oid } pullRequest { number repository { nameWithOwner } }
+    body submittedAt lastEditedAt includesCreatedEdit isMinimized
+  } }
+}"""
+
+
+def verify_owner_review_node(item: dict, pr: dict) -> str:
+    # REST submitted_at does not change on edit. Independently check this
+    # same GitHub review node has never been edited or hidden.
+    node_id = item.get("node_id")
+    if not isinstance(node_id, str) or not node_id:
+        raise Refused("owner-check requires a verifiable GitHub review node")
+    payload = {"query": OWNER_REVIEW_QUERY, "variables": {"id": node_id}}
+    try:
+        response = object_value(json.loads(command("gh", "api", "--hostname", "github.com", "-X", "POST",
+                                                  "graphql", "--input", "-", input_text=json.dumps(payload))),
+                                "GitHub owner review response")
+    except json.JSONDecodeError as exc:
+        raise Refused("owner-check review provenance is unavailable") from exc
+    if response.get("errors"):
+        raise Refused("owner-check review provenance is unavailable")
+    node = object_value(object_value(response.get("data"), "owner review data").get("node"), "owner review node")
+    author = object_value(node.get("author"), "owner review author")
+    pull_request = object_value(node.get("pullRequest"), "owner review PR")
+    repository = object_value(pull_request.get("repository"), "owner review repository")
+    commit = object_value(node.get("commit"), "owner review commit")
+    if (node.get("id") != node_id or node.get("state") != "COMMENTED" or
+            node.get("authorAssociation") != "OWNER" or login(author) != OWNER_LOGIN or
+            author.get("databaseId") != OWNER_ID or pull_request.get("number") != pr["number"] or
+            str(repository.get("nameWithOwner", "")).casefold() != REPO.casefold() or
+            commit.get("oid") != pr["head"]["sha"] or node.get("body") != item.get("body") or
+            node.get("submittedAt") != item.get("submitted_at") or
+            "lastEditedAt" not in node or node["lastEditedAt"] is not None or
+            node.get("includesCreatedEdit") is not False or node.get("isMinimized") is not False):
+        raise Refused("owner-check requires the same unedited, visible, exact-head owner review")
+    return node_id
+
+
+def owner_validation_review(rows: list[dict], pr: dict, dispatchers: tuple[dict, ...],
+                            approval_before: datetime | None) -> ValidationReview:
+    if not dispatchers or not all(is_repo_owner(actor) for actor in dispatchers) or not can_write(OWNER_LOGIN):
+        raise Refused("owner-check requires the authenticated repository owner to dispatch their own PR")
+    head = pr["head"]["sha"]
+    own = [row for row in rows if row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN
+           and row.get("state") in {"COMMENTED", "APPROVED", "DISMISSED", "CHANGES_REQUESTED"}]
+    if not own:
+        raise Refused("owner-check requires an exact-head clean owner COMMENTED review")
+    latest = max(own, key=lambda row: review_order(row, "submitted_at"))
+    if (latest.get("state") != "COMMENTED" or latest.get("author_association") != "OWNER" or
+            not is_repo_owner(latest.get("user")) or not clean_owner_comment(latest.get("body"))):
+        raise Refused("owner-check requires the latest exact-head owner COMMENTED approval with no findings or suggestions")
+    if approval_before is not None and review_order(latest, "submitted_at")[0] >= approval_before:
+        raise Refused("the still-current owner-check review must be submitted before manual CI dispatch")
+    body = pr.get("body") or ""
+    if not isinstance(body, str):
+        raise Refused("invalid PR body")
+    check_dependencies(pr["number"], body, pr["base"]["sha"])
+    return ValidationReview("owner-check", OWNER_LOGIN, verify_owner_review_node(latest, pr))
+
+
+def validation_review(pr: dict, *, approval_before: datetime | None,
+                      dispatchers: tuple[dict, ...] = (), operator: bool = False) -> ValidationReview:
+    number, head = pr["number"], pr["head"]["sha"]
+    rows = pages(f"pulls/{number}/reviews", query=("per_page=100",))
+    author = pr.get("user")
+    try:
+        result = ValidationReview("independent", review_decision(rows, head, login(author),
+                                                                approval_before=approval_before))
+    except IndependentApprovalMissing:
+        if not is_repo_owner(author):
+            raise
+        if operator:
+            dispatchers = (authenticated_actor(),)
+        result = owner_validation_review(rows, pr, dispatchers, approval_before)
+        # The node check catches edits to the selected body; reread the exact
+        # head review list to detect a newer veto or withdrawal during admission.
+        confirmed = pages(f"pulls/{number}/reviews", query=("per_page=100",))
+        if ([row for row in confirmed if row.get("commit_id") == head] !=
+                [row for row in rows if row.get("commit_id") == head]):
+            raise Refused("GitHub review records changed during owner-check admission")
+    check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
+    return result
 
 
 def dispatch_title(pr: dict) -> str:
@@ -553,7 +703,10 @@ def exact_ci(pr: dict) -> tuple[int, int]:
                       f"{latest.get('status')}/{latest.get('conclusion')}; need completed/success")
     job_list = object_value(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs",
                                 query=("per_page=100",)), "CI attempt jobs")
-    jobs = [job for job in list_value(job_list.get("jobs"), "CI jobs") if job.get("name") == CHECK]
+    attempt_jobs = list_value(job_list.get("jobs"), "CI jobs")
+    if any(job.get("name") == OWNER_CHECK for job in attempt_jobs):
+        raise Refused("the latest owner-check run is validation only, not merge CI evidence")
+    jobs = [job for job in attempt_jobs if job.get("name") == CHECK]
     if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
             jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != pr["base"]["sha"] or
             jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt):
@@ -604,7 +757,8 @@ def checked_review(pr: dict, *, approval_before: datetime | None = None) -> str:
 
 
 def validation_admission(number: int, expected_head: str, expected_base: str | None = None, *,
-                         approval_before: datetime | None = None) -> tuple[dict, str]:
+                         approval_before: datetime | None = None, dispatchers: tuple[dict, ...] = (),
+                         operator: bool = False) -> tuple[dict, ValidationReview]:
     """Read-only; use this from both the trusted operator and workflow planner."""
     verify_origin()
     head = sha(expected_head, "expected head")
@@ -616,9 +770,13 @@ def validation_admission(number: int, expected_head: str, expected_base: str | N
         raise Refused("PR base does not match the recorded validation base")
     if remote_tip(MAIN) != base or remote_tip(pr["head"]["ref"]) != head:
         raise Refused("PR and origin disagree about the current base or head")
-    reviewers = checked_review(pr, approval_before=approval_before)
-    if pr_binding(pull(number, ready=True)) != pr_binding(pr):
+    reviewers = validation_review(pr, approval_before=approval_before, dispatchers=dispatchers, operator=operator)
+    confirmed = pull(number, ready=True)
+    if pr_binding(confirmed) != pr_binding(pr):
         raise Refused("PR head or base changed during validation admission")
+    if reviewers.mode == "owner-check" and (not is_repo_owner(confirmed.get("user")) or
+                                            confirmed.get("body") != pr.get("body")):
+        raise Refused("owner PR or prerequisite declarations changed during validation admission")
     return pr, reviewers
 
 
@@ -632,7 +790,7 @@ def verify_dispatch_checkout(base: str) -> None:
         raise Refused("manual CI workflow is not installed on main; owner-reviewed bootstrap is required") from exc
 
 
-def validate_in_actions(number: int, expected_head: str, expected_base: str) -> tuple[dict, str]:
+def validate_in_actions(number: int, expected_head: str, expected_base: str) -> tuple[dict, ValidationReview]:
     base = sha(expected_base, "expected Actions base")
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
             os.environ.get("GITHUB_REF") != f"refs/heads/{MAIN}" or os.environ.get("GITHUB_SHA") != base or
@@ -649,14 +807,16 @@ def validate_in_actions(number: int, expected_head: str, expected_base: str) -> 
     if run.get("id") != run_id or run.get("run_attempt") != attempt:
         raise Refused("GitHub did not confirm the same running attempt from Actions")
     dispatched = checked_timestamp(run.get("created_at"), "dispatch creation")
-    pr, reviewers = validation_admission(number, expected_head, base, approval_before=dispatched)
+    actors = {os.environ.get("GITHUB_ACTOR", "").casefold(), os.environ.get("GITHUB_TRIGGERING_ACTOR", "").casefold()}
+    dispatchers = (run.get("actor"), run.get("triggering_actor"))
+    registered_actors = {login(actor) for actor in dispatchers}
+    if "" in actors or actors != registered_actors or not all(can_write(actor) for actor in actors):
+        raise Refused("manual CI dispatch and any rerun require verified repository write authority")
+    pr, reviewers = validation_admission(number, expected_head, base, approval_before=dispatched,
+                                         dispatchers=dispatchers)
     verify_dispatch_checkout(base)
     if not run_is_exact(run, pr, official_workflow()):
         raise Refused("GitHub run metadata does not bind the official dispatch to this reviewed head and current main")
-    actors = {os.environ.get("GITHUB_ACTOR", "").casefold(), os.environ.get("GITHUB_TRIGGERING_ACTOR", "").casefold()}
-    registered_actors = {login(run.get("actor")), login(run.get("triggering_actor"))}
-    if "" in actors or actors != registered_actors or not all(can_write(actor) for actor in actors):
-        raise Refused("manual CI dispatch and any rerun require verified repository write authority")
     if remote_tip(MAIN) != base or remote_tip(pr["head"]["ref"]) != pr["head"]["sha"]:
         raise Refused("PR head or main changed before Actions admission completed")
     return pr, reviewers
@@ -674,15 +834,16 @@ def verify_dispatch_ancestry(number: int, base: str, head: str) -> None:
              "update the PR and obtain independent approval on the new head")
 
 
-def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, str]:
-    pr, reviewers = validation_admission(number, expected_head)
+def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, ValidationReview]:
+    pr, reviewers = validation_admission(number, expected_head, operator=True)
     head, base = pr["head"]["sha"], pr["base"]["sha"]
     verify_dispatch_checkout(base)
     verify_dispatch_ancestry(number, base, head)
     identity = official_workflow()
     if not dry_run:
-        latest, latest_reviewers = validation_admission(number, head, base)
-        if pr_binding(pr) != pr_binding(latest) or reviewers != latest_reviewers or remote_tip(MAIN) != base:
+        latest, latest_reviewers = validation_admission(number, head, base, operator=True)
+        if (pr_binding(pr) != pr_binding(latest) or reviewers != latest_reviewers or remote_tip(MAIN) != base or
+                (reviewers.mode == "owner-check" and latest.get("body") != pr.get("body"))):
             raise Refused("approval or validation evidence changed before dispatch")
         verify_dispatch_ancestry(number, base, head)
         data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base}}

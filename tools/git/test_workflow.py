@@ -103,6 +103,8 @@ class Fake:
         self.author = "GE developer"
         self.message = "Scoped change"
         self.cleanup = True
+        self.authenticated = {"login": "someone-else", "id": 44}
+        self.review_node = {}
 
     def command(self, *args, input_text=None):
         self.calls.append(args)
@@ -111,6 +113,15 @@ class Fake:
         assert args[:4] == ("gh", "api", "--hostname", "github.com"), args
         assert args[4] == "-X", args
         method = args[5]
+        if args[6] == "user":
+            assert method == "GET"
+            return json.dumps(self.authenticated)
+        if args[6] == "graphql":
+            assert method == "POST"
+            request = json.loads(input_text)
+            assert request["query"].lstrip().startswith("query(")
+            assert request["variables"] == {"id": "owner-node"}
+            return json.dumps({"data": {"node": self.review_node}})
         path = next(x for x in args if x.startswith(f"repos/{REPO}/"))[len(f"repos/{REPO}/"):]
         return json.dumps(self.api(method, path, args, json.loads(input_text) if input_text else None))
 
@@ -190,7 +201,7 @@ class Fake:
         if path.startswith("collaborators/"):
             username = path.split("/")[1]
             return {"permission": self.permissions.get(username, self.permission), "user": {"login": username}}
-        if path == "actions/workflows/ge-validation.yml":
+        if path == "actions/workflows/validation.yml":
             return {"path": flow.WORKFLOW, "id": 8, "state": "active"}
         if path == "actions/workflows/8/runs":
             assert f"head_sha={BASE}" in args and "event=workflow_dispatch" in args and "branch=main" in args
@@ -449,6 +460,130 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
                                                {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD, "base": BASE}})])
 
+    def owner_setup(self):
+        account = {"login": "Minu-Park", "id": flow.OWNER_ID}
+        self.fake.checkout_head = BASE
+        self.fake.pr["user"] = dict(account)
+        self.fake.authenticated = dict(account)
+        row = {**review("COMMENTED", reviewer="Minu-Park", association="OWNER"),
+               "user": dict(account), "body": "판정: 승인\n\n지적 사항:\n- 없음\n\nRef\nCovered all files.",
+               "node_id": "owner-node"}
+        self.fake.review_rows = [row]
+        self.fake.active_run.update(actor=dict(account), triggering_actor=dict(account))
+        self.fake.review_node = {
+            "id": "owner-node", "state": "COMMENTED", "authorAssociation": "OWNER",
+            "author": {"login": "Minu-Park", "databaseId": flow.OWNER_ID},
+            "commit": {"oid": HEAD}, "pullRequest": {"number": PR, "repository": {"nameWithOwner": REPO}},
+            "body": row["body"], "submittedAt": row["submitted_at"], "lastEditedAt": None,
+            "includesCreatedEdit": False, "isMinimized": False,
+        }
+        return row
+
+    def owner_actions(self):
+        return {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
+                "GITHUB_ACTOR": "Minu-Park", "GITHUB_TRIGGERING_ACTOR": "Minu-Park",
+                "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "1"}
+
+    def test_owner_same_account_manually_checks_exact_head_but_cannot_merge(self):
+        self.owner_setup()
+        common = (str(PR), "--expect-head", HEAD)
+        self.assertIn("owner-check", self.cli(validate_pr, *common, "--dry-run"))
+        self.assertFalse(self.fake.writes)
+        with patch.dict(os.environ, self.owner_actions(), clear=True):
+            result = self.cli(validate_pr, *common, "--expect-base", BASE, "--admit")
+            self.assertIn("admission=owner-check", result)
+        self.assertFalse(self.fake.writes)
+        self.assertIn("owner-check", self.cli(validate_pr, *common, "--dispatch"))
+        self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
+                                             {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD, "base": BASE}})])
+        self.assertIn("independent", self.merge_dry(success=False))
+        # Even obtaining a real independent approval later cannot upgrade
+        # existing owner-check evidence, including a contradictory proof list.
+        self.fake.review_rows.append(review(ident=4))
+        self.fake.jobs = [job(name=flow.OWNER_CHECK), job()]
+        self.assertIn("not merge CI evidence", self.merge_dry(success=False))
+
+    def test_independent_native_approval_remains_the_merge_grade_ci_route(self):
+        self.owner_setup()
+        self.fake.review_rows.append(review(ident=4))
+        common = (str(PR), "--expect-head", HEAD)
+        with patch.dict(os.environ, self.owner_actions(), clear=True):
+            result = self.cli(validate_pr, *common, "--expect-base", BASE, "--admit")
+            self.assertIn("admission=independent", result)
+        self.assertIn("Would squash", self.merge_dry())
+        self.assertFalse(self.fake.writes)
+        self.assertFalse(any(call[6:7] == ("graphql",) for call in self.fake.calls))
+
+    def test_owner_check_refuses_fake_identity_stale_review_or_unmerged_dependency(self):
+        common = (str(PR), "--expect-head", HEAD, "--dry-run")
+        for party in ("operator", "reviewer", "author", "association", "stale", "dependency"):
+            with self.subTest(party=party):
+                row = self.owner_setup()
+                self.fake.pr["body"] = ""
+                if party == "operator":
+                    self.fake.authenticated["id"] = 999
+                elif party == "reviewer":
+                    row["user"]["id"] = 999
+                elif party == "author":
+                    self.fake.pr["user"]["id"] = 999
+                elif party == "association":
+                    row["author_association"] = "COLLABORATOR"
+                elif party == "stale":
+                    row["commit_id"] = OTHER
+                else:
+                    self.fake.pr["body"] = "Merges after: #42"
+                    self.fake.prerequisites["pulls/42"] = {**pr_state(), "number": 42}
+                self.cli(validate_pr, *common, success=False)
+        self.assertFalse(self.fake.writes)
+
+    def test_owner_check_refuses_post_dispatch_edited_or_revoked_review(self):
+        args = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--admit")
+        for failure in ("after", "same-second", "edited", "unsupported", "minimized", "moved-body",
+                        "dismissed", "later-comment", "nonowner-dispatcher", "different-triggering-actor"):
+            with self.subTest(failure=failure):
+                row = self.owner_setup()
+                env = self.owner_actions()
+                if failure in ("after", "same-second"):
+                    row["submitted_at"] = self.fake.active_run["created_at"] if failure == "same-second" else "2026-12-17T20:01:01Z"
+                    self.fake.review_node["submittedAt"] = row["submitted_at"]
+                elif failure == "edited":
+                    self.fake.review_node["lastEditedAt"] = "2026-12-17T20:01:01Z"
+                elif failure == "unsupported":
+                    self.fake.review_node.pop("lastEditedAt")
+                elif failure == "minimized":
+                    self.fake.review_node["isMinimized"] = True
+                elif failure == "moved-body":
+                    self.fake.review_node["body"] = "changed between reads"
+                elif failure == "dismissed":
+                    row["state"] = "DISMISSED"
+                elif failure == "later-comment":
+                    self.fake.review_rows.append({**row, "id": 3, "body": "Not approved yet.",
+                                                  "submitted_at": "2026-12-17T20:00:59Z"})
+                elif failure == "nonowner-dispatcher":
+                    self.fake.active_run["actor"]["id"] = 123
+                else:
+                    self.fake.active_run["triggering_actor"] = {"login": "different", "id": 123}
+                    env["GITHUB_TRIGGERING_ACTOR"] = "different"
+                with patch.dict(os.environ, env, clear=True):
+                    self.cli(validate_pr, *args, success=False)
+        self.assertFalse(self.fake.writes)
+
+    def test_owner_check_rejects_advisories_and_other_trusted_vetoes(self):
+        args = (str(PR), "--expect-head", HEAD, "--dry-run")
+        for line in ("- [P3·제안] tighten this", "- [P3/suggestion] clarify", "Ref\n- [P3] zero findings",
+                     "- P3·제안 refine", "지적 사항:\n- this requires fixing", "Suggestions: polish",
+                     "판정: 승인", "판정: 수정 필요"):
+            with self.subTest(line=line):
+                row = self.owner_setup()
+                row["body"] = "판정: 승인\n" + line
+                self.fake.review_node["body"] = row["body"]
+                self.cli(validate_pr, *args, success=False)
+        self.owner_setup()
+        self.fake.review_rows.append(review("CHANGES_REQUESTED", ident=4))
+        self.assertIn("changes requested", self.cli(validate_pr, *args, success=False))
+        self.assertFalse(self.fake.writes)
+
     def test_manual_dispatch_rejects_untrusted_checkout_bootstrap_draft_and_windows_failure(self):
         validate = (str(PR), "--expect-head", HEAD, "--dispatch")
         self.assertIn("checked-out current main", self.cli(validate_pr, *validate, success=False))
@@ -688,7 +823,7 @@ class ToolTest(unittest.TestCase):
         self.assertIn("AI-tool Git identity", self.merge_dry(success=False))
 
     def test_delegator_required_for_policy_versions_and_ownership_not_docs(self):
-        self.fake.changed_paths = [".github/workflows/ge-validation.yml"]
+        self.fake.changed_paths = [".github/workflows/validation.yml"]
         self.assertIn("CI or merge-policy changes", self.merge_dry(success=False))
         self.fake.changed_paths = [".github/CODEOWNERS"]
         self.assertIn("ownership changes", self.merge_dry(success=False))

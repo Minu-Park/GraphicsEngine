@@ -19,8 +19,11 @@ directly to `main`. Opening or updating a PR does not start GE validation;
 these commands do not dispatch CI or switch a draft to ready.
 
 From the trusted, current `main` checkout, first obtain an independent
-GitHub approval on the exact PR head. Fetch that commit so preflight can verify
-it includes current main. Then preview the manual validation:
+GitHub approval on the exact PR head. The same-account owner may instead use
+the [CI-only owner-check](../../docs/workflow/validation.md#ci-and-merge-evidence)
+on an owner-authored PR; it is not independent approval or merge evidence.
+Fetch that commit so preflight can verify it includes current main. Then
+preview the manual validation:
 
 ```sh
 git fetch origin refs/pull/42/head
@@ -42,11 +45,13 @@ python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA
 
 The merge policy requires an independent exact-head review, current base in the
 head, and the latest successful `GE Validation` check from the
-[official manual workflow](../../.github/workflows/ge-validation.yml).
-Dispatch runs on trusted `main`, rechecks independent approval, and validates
+[official manual workflow](../../.github/workflows/validation.yml).
+Dispatch runs on trusted `main`, rechecks the applicable review, and validates
 the supplied exact PR head rather than the synthetic merge SHA. A successful
 run title alone is not proof: the gate checks the current main revision and
 the successful verdict and admitted-head proof step for the first attempt.
+An owner-check emits a different verdict and cannot satisfy the merge gate,
+even after a native approval is added.
 Use a fresh authorized dispatch to retry; GitHub reruns cannot reuse prior
 admission evidence. The dispatch-time check reconstructs review decisions from
 the current GitHub review records and submitted timestamps, not an immutable

@@ -14,18 +14,28 @@ On a new head, inspect the incremental diff and affected contracts. A new head i
 
 ## CI and merge evidence
 
-[GE Validation](../../.github/workflows/ge-validation.yml) runs only by manual
+[GE Validation](../../.github/workflows/validation.yml) runs only by manual
 dispatch from the trusted workflow on `main`. Opening, reopening, making ready,
-or pushing to a PR or branch does not start hosted CI. After an independent
-reviewer approves the exact current PR head and blocking findings are resolved,
-the coordinator may dispatch CI only with explicit owner authorization. This order
-applies to either review mode. The trusted admission checks that approval was
-submitted before the run was created; equal-second timestamps fail closed.
-When necessary, retry only with owner authorization after the approval clearly
-precedes dispatch. Record the PR number, exact head and base, and run link.
-Approval alone does not authorize dispatch or merge. Actions' rerun controls
-are not supported: a retry requires another authorized dispatch so admission
-cannot reuse the old approval snapshot or prerequisite outputs.
+or pushing to a PR or branch does not start hosted CI. The normal route requires
+independent native GitHub approval on the exact current PR head, with all
+blocking findings resolved, before an explicitly owner-authorized dispatch.
+This order applies to either review mode.
+
+An owner-authored PR can instead run an **owner-check**, for validation only.
+The authenticated repository owner must dispatch; the latest exact-head review
+from that same authenticated account must be an unedited, visible GitHub
+`COMMENTED` review with an explicit approval verdict and no findings or
+suggestions, including P3. A separately run reviewer can post via the same
+account for validation. GitHub does not distinguish that reviewer from the
+owner or attest their independence. Existing review vetoes still apply.
+The resulting `GE Owner Check (not merge evidence)` verdict cannot approve
+or satisfy squash merge. The same current head needs separate independent
+native approval and a new merge-eligible validation run before merge.
+
+The required review must precede run creation and remain valid at admission.
+Equal-second timestamps fail closed. Record the PR number, exact head and base,
+and run link. Approval alone does not authorize dispatch or merge. Actions'
+rerun controls are not supported: retry only through a new authorized dispatch.
 
 The validation workflow calls these platform lanes when required:
 

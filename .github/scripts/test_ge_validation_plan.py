@@ -15,7 +15,7 @@ from ge_validation_plan import classify, plan
 BASE = "a" * 40
 HEAD = "b" * 40
 PLANNER = Path(__file__).with_name("ge_validation_plan.py").resolve()
-WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ge-validation.yml"
+WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "validation.yml"
 
 
 def raw(path, status=b"M", old_mode=b"100644", new_mode=b"100644"):
@@ -30,7 +30,7 @@ class ScopeTests(unittest.TestCase):
         for diff in (
             b"", b"malformed\0", raw(b"docs/a.md")[:-1], raw(b"src/a.md"),
             raw(b"docs/AGENTS.md"), raw(b"docs/data.json"), raw(b"AGENTS.md"),
-            raw(b".github/workflows/ge-validation.yml"), raw(b"tools/git/push.py"),
+            raw(b".github/workflows/validation.yml"), raw(b"tools/git/push.py"),
             raw(b"docs/a.md", b"D", new_mode=b"000000"),
             raw(b"docs/a.md", b"T", new_mode=b"120000"), raw(b"docs/a.md", new_mode=b"100755"),
             raw(b"docs/a.md") + raw(b"new/unmapped.path"),
@@ -302,11 +302,11 @@ def step_shell(name):
 
 class AdmissionTests(unittest.TestCase):
     def invoke(self, **overrides):
-        shell = step_shell("Require a current independent review on the exact PR")
+        shell = step_shell("Require a qualifying current review on the exact PR")
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             mock = home / "python3"
-            mock.write_text('#!/bin/bash\nprintf "%s\n" "$@" > "$ARGUMENTS"\nexit "$MOCK_EXIT"\n')
+            mock.write_text('#!/bin/bash\nprintf "%s\n" "$@" > "$ARGUMENTS"\nprintf "admission=%s\n" "$MOCK_MODE"\nexit "$MOCK_EXIT"\n')
             mock.chmod(0o700)
             arguments = home / "arguments"
             output = home / "output"
@@ -316,7 +316,8 @@ class AdmissionTests(unittest.TestCase):
                 "GITHUB_RUN_ATTEMPT": "1",
                 "GITHUB_SHA": BASE, "GE_VALIDATION_PR": "35",
                 "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE,
-                "MOCK_EXIT": "0", "ARGUMENTS": str(arguments), "GITHUB_OUTPUT": str(output),
+                "MOCK_EXIT": "0", "MOCK_MODE": "independent",
+                "ARGUMENTS": str(arguments), "GITHUB_OUTPUT": str(output),
                 **overrides,
             }
             result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
@@ -329,7 +330,13 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(arguments, ["-B", "tools/git/validate_pr.py", "35", "--expect-head",
                                      HEAD, "--expect-base", BASE, "--admit"])
-        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}"])
+        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}", "admission=independent"])
+        result, _, output = self.invoke(MOCK_MODE="owner-check")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}", "admission=owner-check"])
+        result, _, output = self.invoke(MOCK_MODE="unexpected")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(output)
 
     def test_non_main_and_stale_or_invalid_dispatch_refused_before_admission(self):
         for override in (
@@ -383,7 +390,7 @@ class VerdictTests(unittest.TestCase):
         shell = step_shell("Require all planned validation lanes")
         env = {
             **os.environ, "GITHUB_RUN_ATTEMPT": "1", "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
-            "EXPECTED_PR": "35", "TESTED_PR": "35",
+            "ADMISSION": "independent", "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
             "EXPECTED_BASE": BASE, "TESTED_BASE": BASE,
             "HEADLESS": "success", "LINUX_QT_VTK": "success", "WINDOWS_QT_VTK": "success",
@@ -400,16 +407,22 @@ class VerdictTests(unittest.TestCase):
         self.assertIn(binding, lines)
         self.assertIn(proof, lines)
         self.assertGreater(lines.index(proof), lines.index("      - name: Require all planned validation lanes"))
+        self.assertEqual(lines[lines.index(proof) + 1].strip(), "if: needs.plan.outputs.admission == 'independent'")
+        owner_proof = next(i for i, line in enumerate(lines) if "Owner-check GE PR #" in line)
+        self.assertEqual(lines[owner_proof + 1].strip(), "if: needs.plan.outputs.admission == 'owner-check'")
+        self.assertIn("GE Owner Check (not merge evidence)", "\n".join(lines))
 
     def test_scope_result_pairs(self):
         r = self.verdict()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        r = self.verdict(PLAN_SCOPE="docs", HEADLESS="skipped", LINUX_QT_VTK="skipped", WINDOWS_QT_VTK="skipped")
+        r = self.verdict(ADMISSION="owner-check", PLAN_SCOPE="docs", HEADLESS="skipped",
+                         LINUX_QT_VTK="skipped", WINDOWS_QT_VTK="skipped")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_gate_refuses_incomplete_or_untrusted_evidence(self):
         for override in (
             {"PLAN_RESULT": "skipped"}, {"PLAN_SCOPE": ""}, {"TESTED_HEAD": BASE},
+            {"ADMISSION": ""}, {"ADMISSION": "owner"},
             {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
             {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
