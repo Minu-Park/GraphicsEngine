@@ -2,6 +2,13 @@
 
 #include "ipc/IpcTransportTypes.h"
 
+#ifdef GRAPHICSENGINE_NATIVE_IPC_TARGET
+#include "GraphicsEngineNativeIpcExport.h"
+#define GE_NATIVE_CHANNEL_EXPORT GRAPHICSENGINENATIVEIPC_EXPORT
+#else
+#define GE_NATIVE_CHANNEL_EXPORT
+#endif
+
 #include <functional>
 #include <memory>
 #include <string>
@@ -57,7 +64,7 @@ private:
  * `close()` is safe from any thread and wakes a blocked `receive()` promptly.
  * Every received message is one complete bounded frame from MessageFramer.
  */
-class IpcChannel final
+class GE_NATIVE_CHANNEL_EXPORT IpcChannel final
 {
 public:
     enum class ReceiveStatus
@@ -206,3 +213,5 @@ private:
     std::unique_ptr<Impl> _impl;
 };
 }
+
+#undef GE_NATIVE_CHANNEL_EXPORT

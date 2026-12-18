@@ -328,15 +328,30 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
         include(cmake/GraphicsEngineRangeGeometry.cmake)
         if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
             include(GenerateExportHeader)
-            add_library(GraphicsEngineNativeIpc STATIC
+            if(GRAPHICSENGINE_BUILD_SHARED)
+                set(_ge_native_ipc_library_type SHARED)
+            else()
+                set(_ge_native_ipc_library_type STATIC)
+            endif()
+            add_library(GraphicsEngineNativeIpc ${_ge_native_ipc_library_type}
                 src/ipc/IpcEnvelope.h
                 src/ipc/IpcTransportTypes.h
                 src/ipc/NativeIpcChannel.cpp
                 src/ipc/NativeIpcChannel.h
                 src/ipc/NativeMessageFramer.h
             )
+            # Keep the channel implementation and its process registry in one
+            # library when FramePlane and its caller are separate DLLs.
+            generate_export_header(GraphicsEngineNativeIpc
+                EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/native-ipc/GraphicsEngineNativeIpcExport.h")
+            target_include_directories(GraphicsEngineNativeIpc PUBLIC
+                $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/native-ipc>)
             set_target_properties(GraphicsEngineNativeIpc PROPERTIES POSITION_INDEPENDENT_CODE ON)
-            target_compile_definitions(GraphicsEngineNativeIpc PUBLIC GRAPHICSENGINE_NATIVE_BACKING)
+            target_compile_definitions(GraphicsEngineNativeIpc PUBLIC
+                GRAPHICSENGINE_NATIVE_BACKING GRAPHICSENGINE_NATIVE_IPC_TARGET)
+            if(NOT GRAPHICSENGINE_BUILD_SHARED)
+                target_compile_definitions(GraphicsEngineNativeIpc PUBLIC GRAPHICSENGINENATIVEIPC_STATIC_DEFINE)
+            endif()
             target_link_libraries(GraphicsEngineNativeIpc PUBLIC GraphicsEngine::Engine Threads::Threads)
             if(WIN32)
                 target_compile_definitions(GraphicsEngineNativeIpc PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
