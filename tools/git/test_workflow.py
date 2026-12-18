@@ -343,6 +343,53 @@ class ToolTest(unittest.TestCase):
         self.fake.review_rows = [note]
         self.assertIn("independent", self.merge_dry(success=False))
 
+    def test_clean_explicit_comment_clears_only_own_textual_veto(self):
+        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
+        clean = {**review("COMMENTED", reviewer="a", ident=2),
+                 "body": "리뷰: Maintainer\n판정: 승인\n지적 사항:\n- 없음"}
+        b = review(reviewer="b", ident=3)
+        self.fake.review_rows = [clean, b, old]
+        self.assertIn("reviewed by b", self.merge_dry())
+        self.fake.review_rows = [old, clean, {**b, "state": "COMMENTED", "body": "판정: 승인"}]
+        self.assertIn("independent", self.merge_dry(success=False))
+        native_red = review("CHANGES_REQUESTED", reviewer="a")
+        self.fake.review_rows = [native_red, clean, b]
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.fake.review_rows = [old, clean, b, {**old, "user": {"login": "c"}, "id": 4}]
+        self.assertIn("changes requested by c", self.merge_dry(success=False))
+
+    def test_stale_implicit_or_forged_comment_cannot_clear_textual_veto(self):
+        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
+        b = review(reviewer="b", ident=5)
+        clean = {**review("COMMENTED", reviewer="a", ident=4), "body": "판정: 승인"}
+        variants = [
+            {**clean, "commit_id": OTHER},
+            {**clean, "body": "LGTM"},
+            {**clean, "body": "Ref\nThe reviewer wrote `판정: 승인`"},
+            {**clean, "author_association": "CONTRIBUTOR"},
+            {**clean, "user": {"login": "stranger"}, "body": "리뷰: a\n판정: 승인"},
+            {**clean, "id": 6, "submitted_at": "2026-12-17T19:00:00Z"},
+        ]
+        for invalid in variants:
+            with self.subTest(invalid=invalid):
+                self.fake.review_rows = [old, b, invalid]
+                self.assertIn("changes requested by a", self.merge_dry(success=False))
+
+    def test_suggestion_tags_are_not_p3_findings(self):
+        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 변경 요청"}
+        b = review(reviewer="b", ident=5)
+        for note in ("[P3·제안]", "[P3/suggestion]"):
+            for state in ("APPROVED", "COMMENTED"):
+                updated = {**review(state, reviewer="a", ident=2), "body": f"판정: 승인\n- {note} Wording"}
+                self.fake.review_rows = [old, updated, b]
+                self.assertIn("Would squash", self.merge_dry())
+        for body in ("판정: 승인\n- [P3] Actual cleanup finding",
+                     "판정: 수정 필요\n- [P3/suggestion] Wording",
+                     "판정: 승인\n- [P3·제안] Wording\n- [P2] Actual finding"):
+            with self.subTest(body=body):
+                self.fake.review_rows = [{**review("COMMENTED", reviewer="a"), "body": body}, b]
+                self.assertIn("changes requested by a", self.merge_dry(success=False))
+
     def test_old_green_or_wrong_event_never_substitute(self):
         self.fake.runs = [run(), run(ident=21, attempt=2, status="in_progress", conclusion=None)]
         self.assertIn("21 attempt 2", self.merge_dry(success=False))
@@ -439,6 +486,30 @@ class ToolTest(unittest.TestCase):
             self.assertIn("submitted before manual CI dispatch", self.cli(validate_pr, *admission, success=False))
             os.environ["GITHUB_EVENT_NAME"] = "pull_request"
             self.assertIn("requires a genuine workflow_dispatch", self.cli(validate_pr, *admission, success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_actions_admission_requires_clean_review_at_dispatch_and_now(self):
+        self.fake.checkout_head = BASE
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
+               "GITHUB_ACTOR": "dispatcher", "GITHUB_TRIGGERING_ACTOR": "rerunner",
+               "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "1"}
+        approval = review()
+        veto = {**review("COMMENTED", ident=2), "body": "판정: 수정 필요",
+                "submitted_at": "2026-12-17T20:00:15Z"}
+        clear = {**review("COMMENTED", ident=3), "body": "판정: 승인",
+                 "submitted_at": "2026-12-17T20:01:01Z"}
+        self.fake.review_rows = [approval, veto, clear]
+        args = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--admit")
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIn("changes were requested at dispatch", self.cli(validate_pr, *args, success=False))
+            clear["submitted_at"] = self.fake.active_run["created_at"]
+            self.assertIn("changes were requested at dispatch", self.cli(validate_pr, *args, success=False))
+            clear["submitted_at"] = "2026-12-17T20:00:45Z"
+            self.assertIn("Admitted", self.cli(validate_pr, *args))
+            newer = {**veto, "id": 4, "submitted_at": "2026-12-17T20:01:40Z"}
+            self.fake.review_rows.append(newer)
+            self.assertIn("current-head changes requested by", self.cli(validate_pr, *args, success=False))
         self.assertEqual(self.fake.writes, [])
 
     def test_merge_gate_must_match_current_trusted_main(self):

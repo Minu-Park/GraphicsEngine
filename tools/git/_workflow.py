@@ -20,8 +20,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITE_ACCESS = {"admin", "maintain", "write"}
 REVIEW_FINDING = re.compile(
-    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?\[?P[0-3]"
-    r"(?:[·/](?:제안|suggestion))?\]?(?=\s|[:|]|$)", re.I,
+    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?"
+    r"(?:\[P[0-3]\]|P[0-3])(?=\s|[:|]|$)", re.I,
 )
 REVIEW_VERDICT = re.compile(
     r"^(?:(?:#{1,6}|[-+]|\d+[.)])\s+)?판정\s*:\s*(승인|변경 요청|수정 필요)\s*$"
@@ -409,7 +409,7 @@ def check_dependencies(number: int, body: str, base: str) -> None:
         ancestor(merged, base, f"prerequisite PR #{item} merge commit is absent from validated main")
 
 
-def review_has_blocker(body: str) -> bool:
+def review_body_decision(body: str) -> str | None:
     if not isinstance(body, str):
         raise Refused("invalid review body")
     verdict_seen = False
@@ -419,9 +419,9 @@ def review_has_blocker(body: str) -> bool:
             break
         verdict = REVIEW_VERDICT.fullmatch(line)
         if REVIEW_FINDING.match(line) or (verdict and verdict.group(1) != "승인"):
-            return True
+            return "CHANGES_REQUESTED"
         verdict_seen |= bool(verdict)
-    return False
+    return "APPROVED" if verdict_seen else None
 
 
 def review_decision(reviews: list[dict], head: str, author: str,
@@ -429,7 +429,14 @@ def review_decision(reviews: list[dict], head: str, author: str,
     """Accept current-head native review only; comments cannot grant approval."""
     if not author:
         raise Refused("cannot identify the PR author")
-    decisive = {}
+    native, textual = {}, {}
+    dispatch_native, dispatch_textual = {}, {}
+    authorized = {}
+
+    def record(track, reviewer, order, state):
+        if reviewer not in track or order > track[reviewer][0]:
+            track[reviewer] = (order, state)
+
     for item in reviews:
         reviewer = login(item.get("user"))
         if (item.get("commit_id") != head or not reviewer or
@@ -438,27 +445,49 @@ def review_decision(reviews: list[dict], head: str, author: str,
         state = item.get("state")
         if state not in {"CHANGES_REQUESTED", "APPROVED", "DISMISSED", "COMMENTED"}:
             continue
-        if state in {"COMMENTED", "APPROVED"}:
-            if review_has_blocker(item.get("body") or ""):
-                state = "CHANGES_REQUESTED"
-            elif state == "COMMENTED":
-                # A native review with findings can refuse merge, but even an explicit
-                # approval written in a comment cannot authorize merge.
-                continue
-        if state == "APPROVED" and reviewer == author:
+        disposition = review_body_decision(item.get("body") or "") if state in {"APPROVED", "COMMENTED"} else None
+        if state == "COMMENTED" and disposition is None:
+            continue  # Discussion or suggestions alone do not reconcile findings.
+        if reviewer not in authorized:
+            authorized[reviewer] = can_write(reviewer)
+        if not authorized[reviewer]:
             continue
         order = review_order(item, "submitted_at")
-        if reviewer not in decisive or order > decisive[reviewer][0]:
-            decisive[reviewer] = (order, state)
-    blocked = sorted(reviewer for reviewer, (_, state) in decisive.items() if state == "CHANGES_REQUESTED")
-    if blocked:
+        tracks = [(native, textual)]
+        if approval_before is not None and order[0] < approval_before:
+            tracks.append((dispatch_native, dispatch_textual))
+        for formal, commentary in tracks:
+            if state == "COMMENTED":
+                # Formal COMMENTED decisions track only this writer's textual
+                # veto and cannot clear a native change request.
+                record(commentary, reviewer, order, disposition)
+                continue
+            if disposition == "CHANGES_REQUESTED":
+                record(formal, reviewer, order, disposition)
+                continue
+            if state == "APPROVED":
+                # Formal clean approval also reconciles this writer's own
+                # textual veto, but self-review never grants approval.
+                record(commentary, reviewer, order, "APPROVED")
+                if reviewer == author:
+                    continue
+            record(formal, reviewer, order, state)
+
+    def blockers(*tracks):
+        return sorted({reviewer for track in tracks for reviewer, (_, state) in track.items()
+                       if state == "CHANGES_REQUESTED"})
+
+    if blocked := blockers(native, textual):
         raise Refused(f"current-head changes requested by {', '.join(blocked)}")
-    approvals = []
-    for reviewer, ((submitted, _), state) in sorted(decisive.items()):
-        if state != "APPROVED" or (approval_before is not None and submitted >= approval_before):
-            continue
-        if can_write(reviewer):
-            approvals.append(reviewer)
+    if approval_before is not None:
+        if blocked := blockers(dispatch_native, dispatch_textual):
+            raise Refused(f"current-head changes were requested at dispatch by {', '.join(blocked)}")
+        if not any(state == "APPROVED" for _, state in dispatch_native.values()):
+            raise Refused("need an independent GitHub approval submitted before manual CI dispatch")
+    approvals = [
+        reviewer for reviewer, ((submitted, _), state) in sorted(native.items())
+        if state == "APPROVED" and (approval_before is None or submitted < approval_before)
+    ]
     if not approvals:
         timing = " submitted before manual CI dispatch" if approval_before is not None else ""
         raise Refused("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head" + timing)
