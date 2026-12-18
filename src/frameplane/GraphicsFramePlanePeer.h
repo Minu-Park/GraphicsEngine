@@ -21,7 +21,7 @@
 #include "frameplane/GraphicsFramePlaneProtocol.h"
 #include "frameplane/GraphicsFramePlaneTypes.h"
 
-#include <QString>
+#include "frameplane/FramePlaneValues.h"
 
 #include <atomic>
 #include <chrono>
@@ -217,7 +217,7 @@ public:
     /** Producer only: current live preparation/refusal/readiness state for (bytes, alignment). */
     [[nodiscard]] GraphicsClassState classState(std::size_t bytes, std::size_t alignment) const noexcept;
     /** Producer only: refusal reason string if (bytes, alignment) was refused by the host. */
-    [[nodiscard]] QString classRefusalReason(std::size_t bytes, std::size_t alignment) const;
+    [[nodiscard]] PlaneText classRefusalReason(std::size_t bytes, std::size_t alignment) const;
 
     /** Copies the latest known demand state for the exact class without allocating. Diagnostic path only. */
     [[nodiscard]] std::optional<GraphicsClassDemandObservation> classDemandObservation(
@@ -345,7 +345,7 @@ struct GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerConnectResult
 {
     std::unique_ptr<GraphicsFramePlanePeerSession> session;
     GraphicsPeerRejectReason rejectReason = GraphicsPeerRejectReason::None;
-    QString errorMessage;
+    PlaneText errorMessage;
 
     [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(session); }
 };
@@ -355,7 +355,7 @@ class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlanePeer final
 public:
     /** Connects with the invitation text the host gave the process and runs the handshake. */
     [[nodiscard]] static GraphicsPeerConnectResult connect(
-        const QString& invitationToken,
+        const PlaneText& invitationToken,
         GraphicsPeerRole role,
         GraphicsPeerOptions options = {});
 };

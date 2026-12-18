@@ -5,7 +5,7 @@
 #include <cstring>
 #include <limits>
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -16,9 +16,9 @@
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#if defined(Q_OS_LINUX)
+#if defined(__linux__)
 #include <sys/syscall.h>
-#elif defined(Q_OS_MACOS)
+#elif defined(__APPLE__)
 #include <sys/event.h>
 #include <sys/types.h>
 #endif
@@ -28,32 +28,32 @@ namespace GraphicsFramePlane {
 
 namespace {
 
-#ifdef Q_OS_WIN
-QString winErrorText(const QString& op, DWORD code)
+#ifdef _WIN32
+PlaneText winErrorText(const PlaneText& op, DWORD code)
 {
-    return QStringLiteral("%1 failed (%2).").arg(op).arg(code);
+    return detail::formatText("%1 failed (%2).", op, code);
 }
 #else
-#if defined(Q_OS_LINUX)
+#if defined(__linux__)
 // P_PIDFD (Linux 5.4); older libc headers do not define it.
 constexpr int kWaitIdPidfd = 3;
 #endif
 
-QString posixErrorText(const QString& op, int err)
+PlaneText posixErrorText(const PlaneText& op, int err)
 {
-    return QStringLiteral("%1 failed: %2.").arg(op, QString::fromLocal8Bit(std::strerror(err)));
+    return detail::formatText("%1 failed: %2.", op, detail::textFromLocal(std::strerror(err)));
 }
 
-bool setNonBlockCloexec(int fd, QString* error)
+bool setNonBlockCloexec(int fd, PlaneText* error)
 {
     const int fdFlags = ::fcntl(fd, F_GETFD);
     if (fdFlags < 0 || ::fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC) != 0) {
-        if (error) *error = posixErrorText(QStringLiteral("fcntl(F_SETFD)"), errno);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("fcntl(F_SETFD)"), errno);
         return false;
     }
     const int stFlags = ::fcntl(fd, F_GETFL);
     if (stFlags < 0 || ::fcntl(fd, F_SETFL, stFlags | O_NONBLOCK) != 0) {
-        if (error) *error = posixErrorText(QStringLiteral("fcntl(F_SETFL)"), errno);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("fcntl(F_SETFL)"), errno);
         return false;
     }
     return true;
@@ -65,7 +65,7 @@ bool setNonBlockCloexec(int fd, QString* error)
 struct GraphicsPeerProcess::Impl
 {
     std::atomic<bool> cancelled{false};
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     HANDLE processHandle = nullptr;
     HANDLE cancelEvent = nullptr;
 #else
@@ -75,7 +75,7 @@ struct GraphicsPeerProcess::Impl
 
     ~Impl()
     {
-#ifdef Q_OS_WIN
+#ifdef _WIN32
         if (processHandle) {
             CloseHandle(processHandle);
             processHandle = nullptr;
@@ -113,22 +113,22 @@ GraphicsPeerProcess::~GraphicsPeerProcess() = default;
 
 GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> GraphicsPeerProcess::pin(
     const std::uint64_t osProcessId,
-    QString* error)
+    PlaneText* error)
 {
     if (osProcessId == 0U) {
-        if (error) *error = QStringLiteral("Peer OS process id cannot be zero.");
+        if (error) *error = GE_PLANE_TEXT("Peer OS process id cannot be zero.");
         return GraphicsFrameError::InvalidInput;
     }
     auto impl = std::make_unique<Impl>();
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     if (osProcessId > static_cast<std::uint64_t>((std::numeric_limits<DWORD>::max)())) {
-        if (error) *error = QStringLiteral("Peer OS process id is out of Windows DWORD range.");
+        if (error) *error = GE_PLANE_TEXT("Peer OS process id is out of Windows DWORD range.");
         return GraphicsFrameError::InvalidInput;
     }
     impl->cancelEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!impl->cancelEvent) {
-        if (error) *error = winErrorText(QStringLiteral("CreateEvent"), GetLastError());
+        if (error) *error = winErrorText(GE_PLANE_TEXT("CreateEvent"), GetLastError());
         return GraphicsFrameError::Allocation;
     }
     impl->processHandle = OpenProcess(
@@ -137,16 +137,16 @@ GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> GraphicsPeerProcess::pin(
         static_cast<DWORD>(osProcessId));
     if (!impl->processHandle) {
         const DWORD code = GetLastError();
-        if (error) *error = winErrorText(QStringLiteral("OpenProcess"), code);
+        if (error) *error = winErrorText(GE_PLANE_TEXT("OpenProcess"), code);
         return code == ERROR_INVALID_PARAMETER ? GraphicsFrameError::Disconnected : GraphicsFrameError::InvalidInput;
     }
-#elif defined(Q_OS_LINUX)
+#elif defined(__linux__)
     if (osProcessId > static_cast<std::uint64_t>((std::numeric_limits<pid_t>::max)())) {
-        if (error) *error = QStringLiteral("Peer OS process id is out of pid_t range.");
+        if (error) *error = GE_PLANE_TEXT("Peer OS process id is out of pid_t range.");
         return GraphicsFrameError::InvalidInput;
     }
     if (::pipe(impl->cancelPipe) != 0) {
-        if (error) *error = posixErrorText(QStringLiteral("pipe"), errno);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("pipe"), errno);
         return GraphicsFrameError::Allocation;
     }
     if (!setNonBlockCloexec(impl->cancelPipe[0], error) || !setNonBlockCloexec(impl->cancelPipe[1], error)) {
@@ -155,17 +155,17 @@ GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> GraphicsPeerProcess::pin(
     const long pidfd = ::syscall(SYS_pidfd_open, static_cast<pid_t>(osProcessId), 0U);
     if (pidfd < 0) {
         const int err = errno;
-        if (error) *error = posixErrorText(QStringLiteral("pidfd_open"), err);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("pidfd_open"), err);
         return err == ESRCH ? GraphicsFrameError::Disconnected : GraphicsFrameError::InvalidInput;
     }
     impl->waitFd = static_cast<int>(pidfd);
-#elif defined(Q_OS_MACOS)
+#elif defined(__APPLE__)
     if (osProcessId > static_cast<std::uint64_t>((std::numeric_limits<pid_t>::max)())) {
-        if (error) *error = QStringLiteral("Peer OS process id is out of pid_t range.");
+        if (error) *error = GE_PLANE_TEXT("Peer OS process id is out of pid_t range.");
         return GraphicsFrameError::InvalidInput;
     }
     if (::pipe(impl->cancelPipe) != 0) {
-        if (error) *error = posixErrorText(QStringLiteral("pipe"), errno);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("pipe"), errno);
         return GraphicsFrameError::Allocation;
     }
     if (!setNonBlockCloexec(impl->cancelPipe[0], error) || !setNonBlockCloexec(impl->cancelPipe[1], error)) {
@@ -173,12 +173,12 @@ GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> GraphicsPeerProcess::pin(
     }
     impl->waitFd = ::kqueue();
     if (impl->waitFd < 0) {
-        if (error) *error = posixErrorText(QStringLiteral("kqueue"), errno);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("kqueue"), errno);
         return GraphicsFrameError::Allocation;
     }
     const int kqFlags = ::fcntl(impl->waitFd, F_GETFD);
     if (kqFlags < 0 || ::fcntl(impl->waitFd, F_SETFD, kqFlags | FD_CLOEXEC) != 0) {
-        if (error) *error = posixErrorText(QStringLiteral("fcntl(kqueue)"), errno);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("fcntl(kqueue)"), errno);
         return GraphicsFrameError::Allocation;
     }
     struct kevent kev{};
@@ -191,7 +191,7 @@ GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> GraphicsPeerProcess::pin(
     while (::kevent(impl->waitFd, &kev, 1, nullptr, 0, nullptr) != 0) {
         if (errno == EINTR) continue;
         const int err = errno;
-        if (error) *error = posixErrorText(QStringLiteral("kevent(EVFILT_PROC)"), err);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("kevent(EVFILT_PROC)"), err);
         return err == ESRCH ? GraphicsFrameError::Disconnected : GraphicsFrameError::InvalidInput;
     }
     // cancelWait() writes the cancel pipe, which wakes a blocked kevent in waitForExit().
@@ -199,11 +199,11 @@ GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> GraphicsPeerProcess::pin(
     EV_SET(&cancelKev, static_cast<uintptr_t>(impl->cancelPipe[0]), EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, nullptr);
     while (::kevent(impl->waitFd, &cancelKev, 1, nullptr, 0, nullptr) != 0) {
         if (errno == EINTR) continue;
-        if (error) *error = posixErrorText(QStringLiteral("kevent(EVFILT_READ)"), errno);
+        if (error) *error = posixErrorText(GE_PLANE_TEXT("kevent(EVFILT_READ)"), errno);
         return GraphicsFrameError::Allocation;
     }
 #else
-    if (error) *error = QStringLiteral("Process pinning is unsupported on this platform.");
+    if (error) *error = GE_PLANE_TEXT("Process pinning is unsupported on this platform.");
     return GraphicsFrameError::InvalidInput;
 #endif
 
@@ -214,7 +214,7 @@ GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> GraphicsPeerProcess::pin(
 bool GraphicsPeerProcess::pollExitLocked() const
 {
     if (m_status.exited) return true;
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     if (!m_impl || !m_impl->processHandle) return false;
     if (WaitForSingleObject(m_impl->processHandle, 0) != WAIT_OBJECT_0) {
         return false;
@@ -225,7 +225,7 @@ bool GraphicsPeerProcess::pollExitLocked() const
         m_status.exitCode = static_cast<std::int64_t>(code);
     }
     return true;
-#elif defined(Q_OS_LINUX)
+#elif defined(__linux__)
     if (!m_impl || m_impl->waitFd < 0) return false;
     struct pollfd pfd{m_impl->waitFd, POLLIN, 0};
     int ready = 0;
@@ -250,7 +250,7 @@ bool GraphicsPeerProcess::pollExitLocked() const
         }
     }
     return true;
-#elif defined(Q_OS_MACOS)
+#elif defined(__APPLE__)
     if (!m_impl || m_impl->waitFd < 0) return false;
     struct kevent events[2]{};
     struct timespec zeroTimeout{0, 0};
@@ -267,7 +267,7 @@ bool GraphicsPeerProcess::pollExitLocked() const
 #endif
 }
 
-#ifdef Q_OS_MACOS
+#ifdef __APPLE__
 bool GraphicsPeerProcess::applyExitEventLocked(const struct kevent& ev) const
 {
     if (ev.filter != EVFILT_PROC || (ev.fflags & NOTE_EXIT) == 0U) return false;
@@ -307,7 +307,7 @@ bool GraphicsPeerProcess::waitForExit(const int timeoutMs)
     }
     if (!m_impl || m_impl->cancelled.load(std::memory_order_acquire)) return false;
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     HANDLE handles[2] = {m_impl->processHandle, m_impl->cancelEvent};
     const DWORD waitTimeout = timeoutMs < 0 ? INFINITE : static_cast<DWORD>(timeoutMs);
     const DWORD wait = WaitForMultipleObjects(2, handles, FALSE, waitTimeout);
@@ -316,7 +316,7 @@ bool GraphicsPeerProcess::waitForExit(const int timeoutMs)
         return pollExitLocked();
     }
     return false;
-#elif defined(Q_OS_MACOS)
+#elif defined(__APPLE__)
     struct kevent events[2]{};
     struct timespec timeout{};
     const struct timespec* timeoutPtr = nullptr;
@@ -358,7 +358,7 @@ void GraphicsPeerProcess::cancelWait() noexcept
 {
     if (!m_impl) return;
     if (m_impl->cancelled.exchange(true, std::memory_order_acq_rel)) return;
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     if (m_impl->cancelEvent) SetEvent(m_impl->cancelEvent);
 #else
     if (m_impl->cancelPipe[1] >= 0) {

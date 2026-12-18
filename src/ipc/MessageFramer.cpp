@@ -1,6 +1,8 @@
 #include "ipc/MessageFramer.h"
 
-#include <QtEndian>
+#include "ipc/IpcEnvelope.h"
+
+#include <array>
 
 #include <cstring>
 
@@ -27,20 +29,19 @@ bool MessageFramer::append(const QByteArray& bytes, QString* error)
 
 std::optional<QByteArray> MessageFramer::take(QString* error)
 {
-    if (_buffer.size() < qsizetype(headerBytes)) return std::nullopt;
-    quint64 header[2]{};
-    std::memcpy(header, _buffer.constData(), sizeof(header));
-    const quint64 identity = qFromLittleEndian(header[0]);
-    const quint64 size = qFromLittleEndian(header[1]);
-    if (quint32(identity) != _magic || (identity >> 32) != _version
-        || size == 0 || quint64(_maximumPayloadBytes) < size) {
+    static_assert(headerBytes == detail::envelopeBytes);
+    std::size_t size = 0;
+    const auto state = detail::inspectEnvelope(_buffer.constData(),
+        static_cast<std::size_t>(_buffer.size()), static_cast<std::uint64_t>(_maximumPayloadBytes),
+        _magic, _version, size);
+    if (state == detail::EnvelopeState::Invalid) {
         if (error) *error = QStringLiteral("Invalid IPC message header.");
         _buffer.clear();
         return std::nullopt;
     }
-    if (_buffer.size() < qsizetype(headerBytes + qint64(size))) return std::nullopt;
-    const auto payload = _buffer.mid(qsizetype(headerBytes), qsizetype(size));
-    _buffer.remove(0, qsizetype(headerBytes + qint64(size)));
+    if (state == detail::EnvelopeState::Incomplete) return std::nullopt;
+    const auto payload = _buffer.mid(headerBytes, static_cast<qsizetype>(size));
+    _buffer.remove(0, headerBytes + static_cast<qsizetype>(size));
     return payload;
 }
 
@@ -60,10 +61,9 @@ void MessageFramer::clear()
 
 QByteArray encodeMessageFrame(const QByteArray& payload, quint32 magic, quint16 version)
 {
-    quint64 header[2]{};
-    header[0] = qToLittleEndian(quint64(magic) | (quint64(version) << 32));
-    header[1] = qToLittleEndian(quint64(payload.size()));
-    QByteArray frame(reinterpret_cast<const char*>(header), sizeof(header));
+    std::array<char, detail::envelopeBytes> header{};
+    detail::writeEnvelope(header.data(), static_cast<std::uint64_t>(payload.size()), magic, version);
+    QByteArray frame(header.data(), static_cast<qsizetype>(header.size()));
     frame.append(payload);
     return frame;
 }

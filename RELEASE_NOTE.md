@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The standalone HEADLESS build can opt into a Qt-free native FramePlane for local peer processes and shared backing. The existing Qt LocalIpc SDK is unchanged as a consumer API, and the wire format remains compatible.
+
 - Shared host icons now load from the `:/DesignSystem/icon/...` resource prefix, matching the host's renamed `Playground::UI` DesignSystem. The themed settings tests and live harness install the host theme with `Playground::UI::installDesignSystem`, and their opt-in definitions are now `GRAPHICSENGINE_LIVE_HARNESS_HAS_DESIGNSYSTEM` and `GRAPHICSENGINE_FRAME_ROUTING_HAS_DESIGNSYSTEM`. A standalone build without the host theme keeps plain Qt styling and empty icon fallbacks as before.
 - `GraphicsViewer` shows engine long tasks in the viewport overlay bubble with an inline spinner, painted before the synchronous VTK upload starts. `setLongTaskOverlaySuppressed()` / `isLongTaskOverlaySuppressed()` let a consumer hide that badge (for example during live acquisition) without changing the `longTaskStarted`/`longTaskFinished` pairing; detached views inherit the setting.
 - Changing the plot length display unit now converts an active zoom into the new unit, as it already did for a manual Y-axis range; previously the zoom kept its old numbers and showed the wrong part of the data. Inspect points and A/B intervals are still cleared on a unit change.
