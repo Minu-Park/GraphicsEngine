@@ -71,12 +71,16 @@ official run and shows pending, then its validation result and tested base.
 It appears in the PR's Conversation merge-status box, not as a native run in
 its Checks tab. The status is attached to the admitted PR head even though the
 run itself belongs to trusted `main`.
-GE uses one display-only validation context per PR. The status is not
-approval or merge evidence; merge verifies the official v2 run and separately
-checks current authorized review.
-Rejected or stale plans do not publish a status. If `main` moves without a new
-PR commit, an older green status can remain on that same head until the next
-approved run; its tested base is shown and it is never current merge evidence.
+The build status is not approval or merge evidence; merge verifies the
+official v2 run and separately checks current authorized review.
+A separate **GE validation plan (display only)** status links to a genuine
+trusted Plan/setup failure after successful binding to the current PR head
+and base. It does not represent a build failure or replace the build status.
+Stale or invalid bindings, unauthorized dispatches, and initial checkout
+failures are not published on the PR; see the Actions run for those details.
+A later successful Plan clears its earlier diagnostic. If `main` moves
+without a new PR commit, an older status can remain on that same head until
+the next run; its tested base is shown and it is never current merge evidence.
 A fully cancelled run may
 never reach the final publisher, leaving a pending status until a fresh
 approved run publishes. Pending never counts as a pass; follow its run link
