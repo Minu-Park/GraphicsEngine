@@ -483,25 +483,26 @@ def review_decision(reviews: list[dict], head: str, author: str,
 
     def granted(formal, no_grant):
         return {
-            reviewer: order for reviewer, (order, state) in formal.items()
+            reviewer for reviewer, (order, state) in formal.items()
             if state == "APPROVED" and (reviewer not in no_grant or order > no_grant[reviewer][0])
         }
 
     if blocked := blockers(native, textual):
         raise Refused(f"current-head changes requested by {', '.join(blocked)}")
+    approvals = granted(native, revoked)
     if approval_before is not None:
         if blocked := blockers(dispatch_native, dispatch_textual):
             raise Refused(f"current-head changes were requested at dispatch by {', '.join(blocked)}")
-        if not granted(dispatch_native, dispatch_revoked):
+        before_dispatch = granted(dispatch_native, dispatch_revoked)
+        if not before_dispatch:
             raise Refused("need an independent GitHub approval submitted before manual CI dispatch")
-    approvals = [
-        reviewer for reviewer, (submitted, _) in sorted(granted(native, revoked).items())
-        if approval_before is None or submitted < approval_before
-    ]
+        # Match effective native reviewer identities. A later clean reaffirmation
+        # by the same reviewer must not erase their valid pre-dispatch approval.
+        approvals &= before_dispatch
     if not approvals:
-        timing = " submitted before manual CI dispatch" if approval_before is not None else ""
+        timing = " from a reviewer who also approved before manual CI dispatch" if approval_before is not None else ""
         raise Refused("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head" + timing)
-    return ", ".join(approvals)
+    return ", ".join(sorted(approvals))
 
 
 def dispatch_title(pr: dict) -> str:

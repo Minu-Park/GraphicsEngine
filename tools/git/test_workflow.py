@@ -527,6 +527,29 @@ class ToolTest(unittest.TestCase):
             self.assertIn("current-head changes requested by", self.cli(validate_pr, *args, success=False))
         self.assertEqual(self.fake.writes, [])
 
+    def test_dispatch_accepts_same_reviewer_reaffirming_native_approval(self):
+        cutoff = flow.checked_timestamp("2026-12-17T20:01:00Z", "dispatch")
+        before = review(reviewer="a")
+        reaffirmed = {**review(reviewer="a", ident=2), "submitted_at": "2026-12-17T20:01:30Z"}
+        later = {**review(reviewer="b", ident=3), "submitted_at": "2026-12-17T20:01:35Z"}
+        state = flow.review_decision([reaffirmed, later, before], HEAD, "pr-author", approval_before=cutoff)
+        self.assertEqual(state, "a")
+
+    def test_dispatch_rejects_no_reviewer_in_both_clean_snapshots(self):
+        cutoff = flow.checked_timestamp("2026-12-17T20:01:00Z", "dispatch")
+        before = review(reviewer="a")
+        dismissed = {**review("DISMISSED", reviewer="a", ident=2), "submitted_at": "2026-12-17T20:01:30Z"}
+        revoked = {**review(reviewer="a", ident=2), "submitted_at": "2026-12-17T20:01:30Z",
+                   "body": "판정: 수정 필요"}
+        comment = {**review("COMMENTED", reviewer="a", ident=3), "submitted_at": "2026-12-17T20:01:35Z",
+                   "body": "판정: 승인"}
+        later = {**review(reviewer="b", ident=4), "submitted_at": "2026-12-17T20:01:40Z"}
+        for lost in ([dismissed], [revoked, comment]):
+            with self.subTest(lost=lost), self.assertRaisesRegex(flow.Refused, "also approved before"):
+                flow.review_decision([before, *lost, later], HEAD, "pr-author", approval_before=cutoff)
+        with self.assertRaisesRegex(flow.Refused, "submitted before"):
+            flow.review_decision([{**before, "commit_id": OTHER}, later], HEAD, "pr-author", approval_before=cutoff)
+
     def test_rerun_cannot_use_cached_clean_admission_even_with_green_proof(self):
         self.fake.runs = [run(ident=19), run(attempt=2)]
         self.fake.jobs = [job(attempt=2)]
