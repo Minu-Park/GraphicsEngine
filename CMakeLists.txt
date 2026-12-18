@@ -291,6 +291,11 @@ endif()
 add_library(GraphicsEngineLocalIpc ${GRAPHICSENGINE_LOCALIPC_LIBRARY_TYPE}
     src/ipc/IpcChannel.cpp
     src/ipc/IpcChannel.h
+    src/ipc/IpcEnvelope.h
+    src/ipc/IpcTransportTypes.h
+    src/ipc/NativeIpcChannel.cpp
+    src/ipc/NativeIpcChannel.h
+    src/ipc/NativeMessageFramer.h
     src/ipc/MessageFramer.cpp
     src/ipc/MessageFramer.h
     src/ipc/RegionDescriptor.cpp
@@ -330,13 +335,14 @@ target_link_libraries(GraphicsEngineLocalIpc
         Qt6::Core
 )
 if(WIN32)
-    target_link_libraries(GraphicsEngineLocalIpc PRIVATE advapi32)
+    target_link_libraries(GraphicsEngineLocalIpc PRIVATE advapi32 bcrypt)
 elseif(UNIX AND NOT APPLE)
     target_link_libraries(GraphicsEngineLocalIpc PRIVATE rt)
 endif()
 graphicsengine_assert_qt_core_only(GraphicsEngineLocalIpc)
 install(FILES
     src/ipc/IpcChannel.h
+    src/ipc/IpcTransportTypes.h
     src/ipc/MessageFramer.h
     src/ipc/RegionDescriptor.h
     src/ipc/SharedRegion.h
