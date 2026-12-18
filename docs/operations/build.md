@@ -36,21 +36,72 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 
 ## Native Frame Plane
 
-The optional standalone transport is part of the `HEADLESS` source build,
-not an installed SDK. It builds the host, peer, native IPC and shared backing
-without Qt, VTK or OpenGL. The default Qt LocalIpc SDK stays available in
-the `DEFAULT` profile. Do not mix the two FramePlane C++ API variants inside
-one process.
+Fresh `HEADLESS` builds on Windows, Linux and desktop macOS default to the
+native local-process transport and FramePlane. For an Engine-only build use
+`GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=OFF`; nothing selects a Qt fallback
+inside `HEADLESS`. Keep separate build directories for separate profiles.
+
+The regular `HEADLESS` install provides the transport-only
+`GraphicsEngineNativeIpc` package and `GraphicsEngine::NativeIpc` target.
+It uses the same installation's native Engine for region descriptor
+ownership; mixing prefixes or static and shared Engine/IPC packages is
+rejected even if both report the same version.
+If installing components separately, include the sibling `WireSDK`,
+`CpuSDK`, `EngineSDK` and `NativeIpcSDK` in the same prefix. The v2.0.0
+tag predates this package. `GraphicsEngine::FramePlane` remains source-only:
+it uses the private Broker and owns authenticated sessions, epochs, credits
+and leases. The installed transport does not expose the Broker or add new
+frame or session APIs.
 
 ```text
-cmake -S . -B build/native-frame-plane -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DGRAPHICSENGINE_BUILD_TESTS=ON -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON -DCMAKE_DISABLE_FIND_PACKAGE_VTK=ON
-cmake --build build/native-frame-plane --config Release --target GraphicsEngineNativeFramePlaneProcessTests
-ctest --test-dir build/native-frame-plane -C Release -R "^GraphicsEngineNativeFramePlaneProcessTests$" --output-on-failure
+cmake -S . -B build/native-frame-plane -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DGRAPHICSENGINE_BUILD_TESTS=ON -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON -DCMAKE_DISABLE_FIND_PACKAGE_VTK=ON
+cmake --build build/native-frame-plane --config Release
+ctest --test-dir build/native-frame-plane -C Release -R "^GraphicsEngineNativeFramePlane(ProcessTests|ReadWriteTest)$" --output-on-failure
+cmake -Dproducer=/absolute/path/to/build/native-frame-plane -Dwork=/absolute/path/to/fresh-probe -P tests/InstalledNativeIpcConsumer/run.cmake
 ```
 
-For a single-config generator, add `-DCMAKE_BUILD_TYPE=Release` at configure time.
-The test observes a real worker publication, process exit, retained pixels and
-released credits and backing. It requires the platform's local IPC and shared
-memory to be allowed in both processes.
+For a single-config generator, add `-DCMAKE_BUILD_TYPE=Release`. Source
+FramePlane tests cover real peer processes, retained pixels, read/write
+offers and release/credit accounting. The relocated install probe separately
+checks native IPC message exchange, a read-only descriptor and peer exit
+across fresh connections. Both require OS local-process facilities; macOS
+build or sandbox evidence does not substitute for native runtime proof.
+After running the probe with both a static and a shared producer, check
+that an earlier Engine import or cached Engine package path cannot mix the
+two installations:
+
+```text
+cmake -Dstatic_prefix=/path/to/static-probe/relocated -Dshared_prefix=/path/to/shared-probe/relocated -Dwork=/path/to/fresh-binding-probe -P tests/InstalledNativeIpcConsumer/check-binding.cmake
+```
+
+The existing Qt Core `GraphicsEngineLocalIpc` package (target
+`GraphicsEngine::LocalIpc`) and DEFAULT source
+FramePlane remain compatibility paths with the existing targets and C++ ABI.
+Migrate direct users of the Qt `IpcChannel`, `MessageFramer` and
+`SharedRegion` headers separately from higher-level FramePlane
+`GraphicsFramePlaneHost` and `GraphicsFramePlanePeer` consumers. Use one
+variant per process: migrate host and worker together unless mixed-process
+wire compatibility has been specifically validated. This does not change the
+Qt renderer or select a new ABI for existing applications.
+
+### Embed a HEADLESS source build
+
+A parent CMake project can use the same HEADLESS targets without a separate
+configure. Select the profile before adding GE:
+
+```cmake
+set(GRAPHICSENGINE_PROFILE HEADLESS)
+set(GRAPHICSENGINE_BUILD_RENDERER OFF)
+add_subdirectory(path/to/GraphicsEngine ge EXCLUDE_FROM_ALL)
+target_link_libraries(my_worker PRIVATE GraphicsEngine::FramePlane)
+```
+
+Link `GraphicsEngine::Engine` directly if only frame storage is needed. Use one
+GE composition per CMake build graph: DEFAULT and HEADLESS define the same
+target names. `EXCLUDE_FROM_ALL` keeps GE's standalone install rules out of the
+parent install. Enable CTest at the parent root if it should discover GE's
+optional tests. For a minimal parent project, see
+[EmbeddedHeadlessConsumer](../../tests/EmbeddedHeadlessConsumer/CMakeLists.txt).
+WIRE and the Workbenches still require standalone builds.
 
 For supported standalone profiles, installed SDKs, and Workbench integration, see the [consumer README](../../README.md) and [Workbench instructions](../../workbench/README.md).
