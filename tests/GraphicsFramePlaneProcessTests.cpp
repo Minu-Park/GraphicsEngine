@@ -249,6 +249,9 @@ void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit
         return endReason.has_value();
     })(), 10000);
 
+    // The producer no longer has an outstanding grant even though the host still pins the backing.
+    QTRY_COMPARE_WITH_TIMEOUT(broker.totalGrantedCredits(), std::size_t{0U}, 10000);
+    GraphicsAllocationLifeRef hostViewLife;
     {
         std::lock_guard<std::mutex> lock(mutex);
         QCOMPARE(*endReason, GraphicsSessionEndReason::CleanGoodbye);
@@ -272,9 +275,14 @@ void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit
         QCOMPARE(image.pixels[0], std::uint8_t{0x3dU});
         QCOMPARE(image.pixels[bytes / 2U], std::uint8_t{0x67U});
         QCOMPARE(image.pixels[bytes - 1U], std::uint8_t{0x98U});
+        hostViewLife = shared->life();
+        QVERIFY(hostViewLife.alive());
+        QCOMPARE(engine.stats().publishedBytes, credit);
         retained = {};
     }
-    QTRY_COMPARE_WITH_TIMEOUT(broker.totalGrantedCredits(), std::size_t{0U}, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hostViewLife.alive(), 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{0U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0U}, 10000);
 }
 #endif
 

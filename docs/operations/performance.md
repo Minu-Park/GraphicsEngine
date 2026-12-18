@@ -278,7 +278,9 @@ A standalone Qt Core build with tests enabled includes
 `GraphicsEngineFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit`.
 The test publishes one 13376×9528 BayerRG8 frame from a real peer, checks
 three bytes in the retained frame after a clean Goodbye and peer exit, and
-requires no outstanding writer credits after release. It touches only three
-payload bytes and grants one 128 MiB credit. It is excluded when GraphicsEngine
-is embedded by a host such as Playground. This is a lifetime and credit
-check, not a frame-rate or rendering benchmark.
+checks that writer credits are already zero while the host still pins the
+published backing. Dropping the frame must retire the read-only view and leave
+no published bytes or quarantined backings; this does not require freeing idle
+arena capacity. The test touches only three payload bytes and grants one 128
+MiB credit. It runs only in standalone GraphicsEngine builds, not when
+embedded by a host such as Playground. It does not measure frame rate or rendering.
