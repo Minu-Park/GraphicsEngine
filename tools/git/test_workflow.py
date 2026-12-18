@@ -391,8 +391,8 @@ class ToolTest(unittest.TestCase):
                 self.assertIn("changes requested by a", self.merge_dry(success=False))
 
     def test_old_green_or_wrong_event_never_substitute(self):
-        self.fake.runs = [run(), run(ident=21, attempt=2, status="in_progress", conclusion=None)]
-        self.assertIn("21 attempt 2", self.merge_dry(success=False))
+        self.fake.runs = [run(), run(ident=21, status="in_progress", conclusion=None)]
+        self.assertIn("21 attempt 1", self.merge_dry(success=False))
         self.fake.runs = [run(event="push"), run(event="pull_request"),
                           run(ident=21, path=".github/workflows/other.yml")]
         self.assertIn("no official manual", self.merge_dry(success=False))
@@ -512,18 +512,34 @@ class ToolTest(unittest.TestCase):
             self.assertIn("current-head changes requested by", self.cli(validate_pr, *args, success=False))
         self.assertEqual(self.fake.writes, [])
 
+    def test_rerun_cannot_use_cached_clean_admission_even_with_green_proof(self):
+        self.fake.runs = [run(ident=19), run(attempt=2)]
+        self.fake.jobs = [job(attempt=2)]
+        self.assertIn("fresh manual dispatch", self.merge_dry(success=False))
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
+               "GITHUB_ACTOR": "dispatcher", "GITHUB_TRIGGERING_ACTOR": "rerunner",
+               "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "2"}
+        self.fake.checkout_head = BASE
+        self.fake.active_run["run_attempt"] = 2
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIn("fresh manual dispatch", self.cli(validate_pr, str(PR), "--expect-head", HEAD,
+                                                            "--expect-base", BASE, "--admit", success=False))
+        self.fake.runs.append(run(ident=21))
+        self.fake.jobs = [job(run_id=21)]
+        self.assertIn("CI run 21 attempt 1", self.merge_dry())
+        self.assertEqual(self.fake.writes, [])
+
     def test_merge_gate_must_match_current_trusted_main(self):
         self.fake.trusted_tools = False
         self.assertIn("tool differs from current main", self.merge_dry(success=False))
         self.assertEqual(self.fake.writes, [])
 
-    def test_job_filtered_on_exact_current_attempt_and_run(self):
-        self.fake.runs = [run(attempt=2)]
-        self.fake.jobs = [job(attempt=2)]
-        self.assertIn("attempt 2", self.merge_dry())
-        self.assertTrue(any("repos/" + REPO + "/actions/runs/20/attempts/2/jobs" in call for call in self.fake.calls))
-        for invalid_jobs in ([job(conclusion="skipped", attempt=2)], [job(head=HEAD, attempt=2)],
-                             [job(run_id=19, attempt=2)], [job(attempt=2), job(attempt=2)], [job()], []):
+    def test_job_filtered_on_exact_first_attempt_and_run(self):
+        self.assertIn("attempt 1", self.merge_dry())
+        self.assertTrue(any("repos/" + REPO + "/actions/runs/20/attempts/1/jobs" in call for call in self.fake.calls))
+        for invalid_jobs in ([job(conclusion="skipped")], [job(head=HEAD)],
+                             [job(run_id=19)], [job(), job()], [job(attempt=2)], []):
             with self.subTest(invalid_jobs=invalid_jobs):
                 self.fake.jobs = invalid_jobs
                 self.assertIn("one successful", self.merge_dry(success=False))

@@ -535,6 +535,8 @@ def exact_ci(pr: dict) -> tuple[int, int]:
         raise Refused("no official manual CI run bound to this PR, exact head and current main")
     latest = max(eligible, key=run_order)
     _, attempt, run_id = run_order(latest)
+    if attempt != 1:
+        raise Refused(f"latest official manual CI run {run_id} is a rerun (attempt {attempt}); use a fresh manual dispatch")
     if latest.get("status") != "completed" or latest.get("conclusion") != "success":
         raise Refused(f"latest official manual CI run {run_id} attempt {attempt} is "
                       f"{latest.get('status')}/{latest.get('conclusion')}; need completed/success")
@@ -630,6 +632,8 @@ def validate_in_actions(number: int, expected_head: str, expected_base: str) -> 
         attempt = positive_id(int(os.environ.get("GITHUB_RUN_ATTEMPT", "")), "Actions attempt")
     except ValueError as exc:
         raise Refused("cannot identify the registered GitHub Actions run and attempt") from exc
+    if attempt != 1:
+        raise Refused("manual CI does not accept GitHub reruns; use a fresh manual dispatch")
     run = object_value(api(f"actions/runs/{run_id}"), "manual validation run")
     if run.get("id") != run_id or run.get("run_attempt") != attempt:
         raise Refused("GitHub did not confirm the same running attempt from Actions")

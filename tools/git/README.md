@@ -46,7 +46,9 @@ head, and the latest successful `GE Validation` check from the
 Dispatch runs on trusted `main`, rechecks independent approval, and validates
 the supplied exact PR head rather than the synthetic merge SHA. A successful
 run title alone is not proof: the gate checks the current main revision and
-the successful verdict and admitted-head proof step for that run attempt. Recognized Markdown-only changes
+the successful verdict and admitted-head proof step for the first attempt.
+Use a fresh authorized dispatch to retry; GitHub reruns cannot reuse prior
+admission evidence. Recognized Markdown-only changes
 may skip platform builds after the offline docs policy passes; other changes
 take all GE hosted lanes. The docs policy checks ordinary relative file links
 and fragments using simple ATX/Setext heading slugs and explicit HTML anchors.
