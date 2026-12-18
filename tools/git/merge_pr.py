@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import subprocess
 import sys
 
 # Running preflight, including --dry-run, must not dirty the worktree.
@@ -27,13 +29,38 @@ def preview_docs(number: int, expected_head: str | None) -> None:
 
         rows = [(entry.path.encode("ascii"), b":" + entry.old_mode.encode("ascii"),
                  entry.new_mode.encode("ascii"), entry.kind.encode("ascii")) for entry in entries]
-        changed, inbound = validate_changed_markdown(rows, merge)
+        # The trusted planner's Git calls use the process cwd. This synchronous
+        # CLI can be invoked by path from another checkout; root the policy
+        # read at this one without requiring Python 3.11's contextlib.chdir.
+        previous = os.getcwd()
+        try:
+            os.chdir(ROOT)
+            changed, inbound = validate_changed_markdown(rows, merge)
+        finally:
+            os.chdir(previous)
         if changed != len(entries):
             raise preview.PreviewRefused("trusted policy did not check every changed document")
         return f"trusted main Markdown policy passed ({changed} edited, {inbound} inbound sources)"
 
     preview.report(preview.inspect(git, lambda: pull(number, ready=True), policy,
                                    number, REPO, expected_head))
+
+
+def owner_squash(number: int, head: str | None, reason: str | None, *, dry_run: bool) -> None:
+    import json
+    import owner_override
+    from _workflow import REPO, check_attribution, command, git, verify_origin
+
+    verify_origin()
+
+    def api(path, *, method="GET", fields=None):
+        args = ["gh", "api", "--hostname", "github.com", "-X", method, path]
+        if fields is not None:
+            args += ["--input", "-"]
+        return json.loads(command(*args, input_text=None if fields is None else json.dumps(fields)))
+
+    owner_override.run(api, git, REPO, number, head, reason, dry_run=dry_run,
+                       check_message=lambda message: check_attribution(message, "override audit message"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,14 +74,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="perform only read-only checks")
     parser.add_argument("--preview-docs", action="store_true",
                         help="inspect the current GitHub test merge for ordinary Markdown (requires --dry-run)")
+    parser.add_argument("--owner-override", action="store_true",
+                        help="owner-authorized squash without local gates; GitHub rules still apply")
+    parser.add_argument("--reason", help="short audit reason printed locally; only for --owner-override")
     args = parser.parse_args(argv)
+    if args.reason is not None and not args.owner_override:
+        parser.error("--reason requires --owner-override")
+    if args.owner_override:
+        if args.preview_docs or not args.expect_head or args.reason is None:
+            parser.error("--owner-override requires --expect-head and --reason and cannot preview docs")
+        try:
+            owner_squash(args.pr, args.expect_head, args.reason, dry_run=args.dry_run)
+            return 0
+        except (Refused, ValueError, OSError) as exc:
+            print(f"owner override: {exc}", file=sys.stderr)
+            return 1
     if args.preview_docs and not args.dry_run:
         parser.error("--preview-docs requires --dry-run")
     if args.preview_docs:
         try:
             preview_docs(args.pr, args.expect_head)
             return 0
-        except (Refused, ValueError, OSError) as exc:
+        except (Refused, ValueError, OSError, subprocess.SubprocessError) as exc:
             print(f"documentation preview refused: {exc}", file=sys.stderr)
             return 1
     try:

@@ -1,6 +1,10 @@
 """Exercise review-only Markdown previews on real Git history, no GitHub writes."""
 
+import contextlib
+import io
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -172,6 +176,44 @@ class PreviewTests(unittest.TestCase):
               patch.object(merge_pr, gate, side_effect=AssertionError("entered normal merge gate"))):
             self.assertEqual(merge_pr.main(["8", "--dry-run", "--preview-docs"]), 0)
             inspect_mode.assert_called_once()
+
+    def test_real_preview_policy_reads_exact_trial_from_foreign_repository(self):
+        import _workflow as flow
+        import merge_pr
+
+        scripts = self.root / ".github/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("ge_validation_plan.py", "ge_documentation_policy.py"):
+            shutil.copyfile(flow.ROOT / ".github/scripts" / name, scripts / name)
+        with tempfile.TemporaryDirectory() as foreign:
+            subprocess.run(["git", "init", "-q", foreign], check=True)
+            previous = os.getcwd()
+            try:
+                os.chdir(foreign)
+                with (patch.multiple(flow, ROOT=self.root, REPO=REPO, git=self.git,
+                                     pull=lambda *_a, **_k: self.pr(),
+                                     verify_origin=lambda: None, verify_tools_at_base=lambda *_a: None),
+                      patch.object(sys, "path", list(sys.path)),
+                      patch.dict(sys.modules, {k: v for k, v in sys.modules.items()
+                                               if k not in ("ge_validation_plan", "ge_documentation_policy")}, clear=True),
+                      contextlib.redirect_stdout(io.StringIO()) as output):
+                    self.assertEqual(merge_pr.main(["8", "--preview-docs", "--dry-run"]), 0)
+                self.assertIn("trusted main Markdown policy passed (1 edited", output.getvalue())
+                self.assertEqual(Path.cwd(), Path(foreign).resolve())
+            finally:
+                os.chdir(previous)
+
+    def test_preview_subprocess_failure_is_a_cli_refusal(self):
+        import merge_pr
+
+        for failure in (subprocess.CalledProcessError(1, ["git", "ls-tree"]),
+                        subprocess.TimeoutExpired(["git", "cat-file"], 30)):
+            with (self.subTest(kind=type(failure).__name__),
+                  patch.object(merge_pr, "preview_docs", side_effect=failure),
+                  contextlib.redirect_stderr(io.StringIO()) as message):
+                self.assertEqual(merge_pr.main(["8", "--preview-docs", "--dry-run"]), 1)
+                self.assertIn("documentation preview refused:", message.getvalue())
+                self.assertNotIn("Traceback", message.getvalue())
 
     def test_preview_cli_cannot_fall_through_to_merge(self):
         script = Path(__file__).with_name("merge_pr.py")
