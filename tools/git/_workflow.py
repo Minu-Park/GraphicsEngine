@@ -537,34 +537,70 @@ def authenticated_actor() -> dict:
 
 
 def clean_owner_comment(body: str) -> bool:
-    # Ordinary review text remains useful for vetoes. The exception needs
-    # one clean verdict and refuses tagged advisories anywhere in its record.
+    # Only an explicit empty current findings section can open a terminal Ref.
+    # Historical disposition is not a license to put a new finding after Ref.
     if not isinstance(body, str):
         return False
-    lines = [line.strip() for line in body.splitlines()]
-    nonempty = [line for line in lines if line]
+    lines = body.splitlines()
+    nonempty = [line.strip() for line in lines if line.strip()]
     if not nonempty or nonempty[0] != "판정: 승인":
         return False
     verdicts = 0
-    in_findings = False
+    in_findings = in_reference = empty = False
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
+    reference = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
+    severity = r"`?\[\s*P[0-3][^\]]*\]`?"
+    historical_finding = re.compile(
+        rf"^[-+*] +(?:이전 지적 처리:.*?{severity} +해결됨(?=\s|[.!。]|$)"
+        rf"|이전 +{severity} +해결 확인: +\S"
+        rf"|Previously resolved:.*?{severity}(?=\s|[.!。]|$))",
+        re.I,
+    )
+    reference_metadata = re.compile(
+        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|스킬/probe|"
+        r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
+        r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
+        re.I,
+    )
+    hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     for raw in lines:
-        line = raw.replace("*", "").replace("_", "").strip()
-        if REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
+        visible = raw.rstrip()
+        if not visible.strip():
+            continue
+        line = visible.replace("*", "").replace("_", "").strip()
+        if hidden_markup.search(raw) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
             return False
+        if reference.fullmatch(visible):
+            if in_reference or verdicts != 1 or not (in_findings and empty):
+                return False
+            in_reference = True
+            continue
         if verdict := REVIEW_VERDICT.fullmatch(line):
-            if verdict.group(1) != "승인":
+            if in_reference or verdict.group(1) != "승인":
                 return False
             verdicts += 1
         section = re.fullmatch(r"(?:#+\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", line, re.I)
-        if section:
-            in_findings = True
-            if section.group(1) and not empty_findings.fullmatch(section.group(1)):
+        if in_reference:
+            tags = OWNER_FINDING.findall(line)
+            if tags:
+                if len(tags) != 1 or not historical_finding.match(visible):
+                    return False
+            elif not reference_metadata.fullmatch(visible):
                 return False
-        elif re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
-            in_findings = False
-        elif in_findings and line and not empty_findings.fullmatch(line):
+        elif REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
             return False
+        elif section:
+            if in_findings or visible.startswith((" ", "\t")):
+                return False
+            in_findings = True
+            if section.group(1):
+                empty = bool(empty_findings.fullmatch(section.group(1)))
+                if not empty:
+                    return False
+        elif in_findings:
+            if not empty_findings.fullmatch(line):
+                return False
+            empty = True
     return verdicts == 1
 
 
