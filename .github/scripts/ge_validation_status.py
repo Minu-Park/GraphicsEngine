@@ -11,7 +11,7 @@ import _workflow as flow
 RUN_URL = f"https://github.com/{flow.REPO}/actions/runs/"
 LABELS = {
     "independent": "GE validation",
-    "owner-check": "GE owner check (not merge evidence)",
+    "owner-approved": "GE owner validation (display only)",
 }
 STATES = {
     "pending": ("pending", "Validation is running"),

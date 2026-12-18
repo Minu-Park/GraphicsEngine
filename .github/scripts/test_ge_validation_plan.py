@@ -307,7 +307,7 @@ class AdmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             mock = home / "python3"
-            mock.write_text('#!/bin/bash\nprintf "%s\n" "$@" > "$ARGUMENTS"\nprintf "admission=%s\n" "$MOCK_MODE"\nexit "$MOCK_EXIT"\n')
+            mock.write_text('#!/bin/bash\nprintf "%s\n" "$@" > "$ARGUMENTS"\nprintf "admission=%s\nreview_record=%s\n" "$MOCK_MODE" "$MOCK_RECORD"\nexit "$MOCK_EXIT"\n')
             mock.chmod(0o700)
             arguments = home / "arguments"
             output = home / "output"
@@ -317,7 +317,7 @@ class AdmissionTests(unittest.TestCase):
                 "GITHUB_RUN_ATTEMPT": "1",
                 "GITHUB_SHA": BASE, "GE_VALIDATION_PR": "35",
                 "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE,
-                "MOCK_EXIT": "0", "MOCK_MODE": "independent",
+                "MOCK_EXIT": "0", "MOCK_MODE": "independent", "MOCK_RECORD": "",
                 "ARGUMENTS": str(arguments), "GITHUB_OUTPUT": str(output),
                 **overrides,
             }
@@ -331,13 +331,17 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(arguments, ["-B", "tools/git/validate_pr.py", "35", "--expect-head",
                                      HEAD, "--expect-base", BASE, "--admit"])
-        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}", "admission=independent"])
-        result, _, output = self.invoke(MOCK_MODE="owner-check")
+        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}", "admission=independent", "review_record="])
+        result, _, output = self.invoke(MOCK_MODE="owner-approved", MOCK_RECORD="PRR_abcd-12")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}", "admission=owner-check"])
-        result, _, output = self.invoke(MOCK_MODE="unexpected")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(output)
+        self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}",
+                                  "admission=owner-approved", "review_record=PRR_abcd-12"])
+        for mode, record in (("owner-check", "owner-node"), ("unexpected", ""), ("owner-approved", ""),
+                             ("owner-approved", "node\nreview_record=forged"), ("independent", "owner-node")):
+            with self.subTest(mode=mode, record=record):
+                result, _, output = self.invoke(MOCK_MODE=mode, MOCK_RECORD=record)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(output)
 
     def test_non_main_and_stale_or_invalid_dispatch_refused_before_admission(self):
         for override in (
@@ -418,7 +422,7 @@ class VerdictTests(unittest.TestCase):
         shell = step_shell("Require all planned validation lanes")
         env = {
             **os.environ, "GITHUB_RUN_ATTEMPT": "1", "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
-            "ADMISSION": "independent", "EXPECTED_PR": "35", "TESTED_PR": "35",
+            "ADMISSION": "independent", "REVIEW_RECORD": "", "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
             "EXPECTED_BASE": BASE, "TESTED_BASE": BASE,
             "HEADLESS": "success", "LINUX_QT_VTK": "success", "WINDOWS_QT_VTK": "success",
@@ -436,21 +440,30 @@ class VerdictTests(unittest.TestCase):
         self.assertIn(proof, lines)
         self.assertGreater(lines.index(proof), lines.index("      - name: Require all planned validation lanes"))
         self.assertEqual(lines[lines.index(proof) + 1].strip(), "if: needs.plan.outputs.admission == 'independent'")
-        owner_proof = next(i for i, line in enumerate(lines) if "Owner-check GE PR #" in line)
-        self.assertEqual(lines[owner_proof + 1].strip(), "if: needs.plan.outputs.admission == 'owner-check'")
-        self.assertIn("GE Owner Check (not merge evidence)", "\n".join(lines))
+        owner_proof = ("      - name: 'Verified owner approval v1 for GE PR #${{ needs.plan.outputs.pr }} head "
+                       "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }} "
+                       "review ${{ needs.plan.outputs.review_record }}'")
+        self.assertIn(owner_proof, lines)
+        self.assertGreater(lines.index(owner_proof), lines.index("      - name: Require all planned validation lanes"))
+        self.assertEqual(lines[lines.index(owner_proof) + 1].strip(),
+                         "if: needs.plan.outputs.admission == 'owner-approved'")
+        self.assertIn("GE Owner Validation", "\n".join(lines))
+        self.assertNotIn("GE Owner Check (not merge evidence)", "\n".join(lines))
 
     def test_scope_result_pairs(self):
         r = self.verdict()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        r = self.verdict(ADMISSION="owner-check", PLAN_SCOPE="docs", HEADLESS="skipped",
+        r = self.verdict(ADMISSION="owner-approved", REVIEW_RECORD="owner-node", PLAN_SCOPE="docs", HEADLESS="skipped",
                          LINUX_QT_VTK="skipped", WINDOWS_QT_VTK="skipped")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_gate_refuses_incomplete_or_untrusted_evidence(self):
         for override in (
             {"PLAN_RESULT": "skipped"}, {"PLAN_SCOPE": ""}, {"TESTED_HEAD": BASE},
-            {"ADMISSION": ""}, {"ADMISSION": "owner"},
+            {"ADMISSION": ""}, {"ADMISSION": "owner"}, {"ADMISSION": "owner-check"},
+            {"ADMISSION": "owner-approved"}, {"ADMISSION": "owner-approved", "REVIEW_RECORD": "node here"},
+            {"REVIEW_RECORD": "owner-node"},
+            {"ADMISSION": "owner-approved", "REVIEW_RECORD": "owner-node", "WINDOWS_QT_VTK": "failure"},
             {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
             {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},

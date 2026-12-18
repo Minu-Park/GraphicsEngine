@@ -8,48 +8,62 @@ Do not repeat a full CI run locally merely by convention. Reuse evidence only fo
 
 ## PR watch
 
-After authorized publication, link the PR to its task and register the orchestrator's PR watch when available. Keep the exact head, unresolved findings and required check links in that task; reuse an existing watch. In automatic mode, use the GE review bot only when it is configured and verified. In manual mode, the implementer starts the independent reviewer and owns the review loop under the [review contract](review.md#4-review-loop). Automatic and manual refer to review, not CI. If a PR watch is unavailable, report it; do not claim it was registered.
+After authorized publication, link the PR to its task and register the orchestrator's PR watch when available. Keep the exact head, unresolved findings and required check links in that task; reuse an existing watch. In automatic mode, use the GE review bot only when it is configured and verified. In manual mode, the implementer coordinates the selected reviewer or owner review and owns the review loop under the [review contract](review.md#4-review-loop). Automatic and manual refer to review, not CI. If a PR watch is unavailable, report it; do not claim it was registered.
 
 On a new head, inspect the incremental diff and affected contracts. A new head invalidates the previous review approval and CI evidence; require a new approval before any new dispatch. Resolve prerequisite PRs and integrate their accepted changes before final evidence. Reproduce platform failures on the affected platform when possible. Cancel obsolete queued checks only when appropriate and preserve evidence of failed runs.
 
 ## CI and merge evidence
 
 [GE Validation](../../.github/workflows/validation.yml) runs only by manual
-dispatch from the trusted workflow on `main`. Opening, reopening, making ready,
-or pushing to a PR or branch does not start hosted CI. The normal route requires
-independent native GitHub approval on the exact current PR head, with all
-blocking findings resolved, before an explicitly owner-authorized dispatch.
-This order applies to either review mode.
+dispatch from the trusted workflow on `main`. Opening, reopening, making
+ready, or pushing a PR or branch does not start hosted CI. First obtain
+qualifying approval on the exact current PR head, then obtain explicit
+authorization to dispatch. This order applies to both review modes.
 
-An owner-authored PR can instead run an **owner-check**, for validation only.
-The authenticated repository owner must dispatch; the latest exact-head review
-from that same authenticated account must be an unedited, visible GitHub
-`COMMENTED` review with an explicit approval verdict and no findings or
-suggestions, including P3. An explicit empty findings section may be followed
-by a terminal `Ref` section. Use one bullet per resolved historical item
-(for example, `- Previously resolved: [P3] ...`) or labelled review metadata
+- **Owner-approved route:** The authenticated GE repository owner can
+  approve a ready same-repository PR, including their own, in a visible,
+  unedited native GitHub `COMMENTED` review on the exact commit. The
+  latest such owner review must say `판정: 승인` and explicitly report no
+  findings or suggestions at any severity, including P3. The authenticated
+  owner must dispatch after that review; GitHub does not distinguish a
+  separately operated reviewer using the same account from the owner.
+  Call this **owner approval**, not independent review.
+- **Independent route:** A separate, authorized non-author may give native
+  GitHub `APPROVED` on the exact head with all blocking findings resolved.
+  The existing pre-dispatch and current-review checks still apply.
+
+An explicitly empty Findings section may be followed by a terminal `Ref`
+section. Use one bullet per resolved historical item (for example,
+`- Previously resolved: [P3] ...`) or labelled review metadata
 (`Review depth:`, `Coverage:`, `Verification:` or their supported Korean
-review-template labels). The owner-check rejects unlabelled bullets, wrapped
-continuations and hidden markup; this format check cannot attest to the
-meaning of the reviewer’s prose. Put any current finding in Findings, not
-`Ref`. A separately run reviewer can post via the same account for validation. GitHub does not distinguish that reviewer from the
-owner or attest their independence. Existing review vetoes still apply.
-The resulting `GE Owner Check (not merge evidence)` verdict cannot approve
-or satisfy squash merge. The same current head needs separate independent
-native approval and a new merge-eligible validation run before merge.
+review-template labels). The owner route rejects unlabelled bullets, wrapped
+continuations and hidden markup; this checks the format, not the meaning of
+the reviewer's prose. Put current findings in Findings, not `Ref`.
 
-The required review must precede run creation and remain valid at admission.
-Equal-second timestamps fail closed. Record the PR number, exact head and base,
-and run link. Approval alone does not authorize dispatch or merge. Actions'
-rerun controls are not supported: retry only through a new authorized dispatch.
+Only the official successful first-attempt run from the current trusted
+`main` counts. For owner approval the successful `GE Owner Validation` job
+must emit the new versioned proof of PR number, exact head, trusted base and
+the admitted GitHub review record, **after** all required lanes pass. Before
+squash, recheck that the same owner review is still current, visible and
+unedited, and strictly predates the same run's creation. A same-second
+timestamp, new review record, moved head/base, rejected or skipped required
+job, rerun, or obsolete proof does not pass. The independent path retains
+its existing `GE Validation` proof. The legacy `GE Owner Check (not merge
+evidence)` is never eligible, even when green; no commit status or PR
+comment replaces the official proof. Existing review vetoes remain in force.
+
+Record the exact PR, head, base, approval mode and official run link. Approval
+alone does not authorize a CI dispatch or merge. Use a fresh authorized
+dispatch to retry or replace old evidence, never the Actions rerun control.
 
 After admission and a successful plan, the PR's commit status links to the
 official run and shows pending, then its validation result and tested base.
 It appears in the PR's Conversation merge-status box, not as a native run in
 its Checks tab. The status is attached to the admitted PR head even though the
 run itself belongs to trusted `main`.
-Owner-check appears separately, labeled **not merge evidence**. Statuses are
-for display only; merge still verifies the official run and exact proof.
+Owner-approved validation appears separately, labeled **display only**.
+Status contexts are not merge evidence; merge still verifies the official
+run and its exact owner or independent proof.
 Rejected or stale plans do not publish a status. If `main` moves without a new
 PR commit, an older green status can remain on that same head until the next
 approved run; its tested base is shown and it is never current merge evidence.
@@ -74,12 +88,14 @@ separately authorized merge, verify a successful required verdict for the curren
 PR head and base. An unstarted, queued, skipped, stale or failed required check
 is not a pass. These workflows do not establish macOS, real GPU or device coverage.
 
-The trusted target must already contain the dispatch workflow. A PR introducing
-or changing the gate cannot supply its own workflow to satisfy that gate. If the
-trusted workflow is unavailable, report the blocker. Any initial cutover requires
-separate independent review and explicit owner authorization; do not dispatch a
-candidate-branch workflow or substitute an old integration-branch run. Do not
-push obsolete pilot branches: their historical workflow definitions can still
-contain an automatic trigger.
+The trusted target must already contain the policy and dispatcher. A PR
+changing them cannot authorize itself. The coordinator reviews the exact
+change against the prior trusted rules, records local and independent
+verification and its limitations, and obtains explicit owner approval for a
+separate delegator-only cutover. Do not treat prior owner-checks as new
+evidence or dispatch the candidate branch to bootstrap its own proofs.
+Once installed on `main`, ordinary PRs need a fresh run against that
+effective base. Do not push obsolete pilot branches: their historical workflow
+definitions can still contain an automatic trigger.
 
 If local Windows validation was run, record a PR comment starting with `Local Windows validation (<head SHA, 7+ chars>)` and containing a standalone `Result: passed` or `Result: failed`. Report scope and environment. A failure on the current head blocks merge; no local Windows run is implied by this reporting rule.

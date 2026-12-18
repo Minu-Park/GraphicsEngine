@@ -15,8 +15,8 @@ from _workflow import Refused, dispatch_title, dispatch_validation, validate_in_
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Run from the checked-out current main commit. The exact head needs "
-        "an independent GitHub approval, or a clean owner review for a separate "
-        "owner-check that cannot authorize merge. Use --dispatch "
+        "a clean, verified repository-owner review or an independent GitHub approval. "
+        "Owner-approved validation requires the authenticated owner to dispatch. Use --dispatch "
         "only when authorized to run CI. Use a fresh dispatch to retry; GitHub reruns "
         "are not valid validation evidence. Admission uses current review records "
         "and submitted timestamps, not an immutable review edit history. "
@@ -44,8 +44,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{prefix}: {dispatch_title(pr)}; {reviewers.mode}, reviewed by {reviewers.reviewers}")
         if args.admit:
             print(f"admission={reviewers.mode}")
-        if reviewers.mode == "owner-check":
-            print("Owner-check is validation only, not independent approval or merge CI evidence.")
+            print(f"review_record={reviewers.record}")
+        if reviewers.mode == "owner-approved":
+            print("Same-account owner approval is not independent review. "
+                  "Only the new trusted owner validation proof can support guarded merge.")
         return 0
     except Refused as exc:
         print(f"validation refused: {exc}", file=sys.stderr)

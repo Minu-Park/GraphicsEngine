@@ -16,7 +16,9 @@ REPO = "Minu-Park/GraphicsEngine"
 MAIN = "main"
 WORKFLOW = ".github/workflows/validation.yml"
 CHECK = "GE Validation"
-OWNER_CHECK = "GE Owner Check (not merge evidence)"
+LEGACY_OWNER_CHECK = "GE Owner Check (not merge evidence)"
+OWNER_APPROVAL_CHECK = "GE Owner Validation"
+REVIEW_NODE_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 OWNER_LOGIN = "minu-park"
 OWNER_ID = 139185865
 OWNER_FINDING = re.compile(r"\[\s*P[0-3](?=\s|[\]·/:;–-])", re.I)
@@ -601,7 +603,7 @@ def clean_owner_comment(body: str) -> bool:
             if not empty_findings.fullmatch(line):
                 return False
             empty = True
-    return verdicts == 1
+    return verdicts == 1 and in_findings and empty
 
 
 OWNER_REVIEW_QUERY = """query($id: ID!) {
@@ -617,17 +619,17 @@ def verify_owner_review_node(item: dict, pr: dict) -> str:
     # REST submitted_at does not change on edit. Independently check this
     # same GitHub review node has never been edited or hidden.
     node_id = item.get("node_id")
-    if not isinstance(node_id, str) or not node_id:
-        raise Refused("owner-check requires a verifiable GitHub review node")
+    if not isinstance(node_id, str) or not REVIEW_NODE_ID.fullmatch(node_id):
+        raise Refused("owner approval requires a verifiable GitHub review node")
     payload = {"query": OWNER_REVIEW_QUERY, "variables": {"id": node_id}}
     try:
         response = object_value(json.loads(command("gh", "api", "--hostname", "github.com", "-X", "POST",
                                                   "graphql", "--input", "-", input_text=json.dumps(payload))),
                                 "GitHub owner review response")
     except json.JSONDecodeError as exc:
-        raise Refused("owner-check review provenance is unavailable") from exc
+        raise Refused("owner approval review provenance is unavailable") from exc
     if response.get("errors"):
-        raise Refused("owner-check review provenance is unavailable")
+        raise Refused("owner approval review provenance is unavailable")
     node = object_value(object_value(response.get("data"), "owner review data").get("node"), "owner review node")
     author = object_value(node.get("author"), "owner review author")
     pull_request = object_value(node.get("pullRequest"), "owner review PR")
@@ -641,43 +643,50 @@ def verify_owner_review_node(item: dict, pr: dict) -> str:
             node.get("submittedAt") != item.get("submitted_at") or
             "lastEditedAt" not in node or node["lastEditedAt"] is not None or
             node.get("includesCreatedEdit") is not False or node.get("isMinimized") is not False):
-        raise Refused("owner-check requires the same unedited, visible, exact-head owner review")
+        raise Refused("owner approval requires the same unedited, visible, exact-head owner review")
     return node_id
 
 
 def owner_validation_review(rows: list[dict], pr: dict, dispatchers: tuple[dict, ...],
                             approval_before: datetime | None) -> ValidationReview:
     if not dispatchers or not all(is_repo_owner(actor) for actor in dispatchers) or not can_write(OWNER_LOGIN):
-        raise Refused("owner-check requires the authenticated repository owner to dispatch their own PR")
+        raise Refused("need independent GitHub approval or an authenticated repository-owner dispatch "
+                      "after their qualifying review")
     head = pr["head"]["sha"]
     own = [row for row in rows if row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN
            and row.get("state") in {"COMMENTED", "APPROVED", "DISMISSED", "CHANGES_REQUESTED"}]
     if not own:
-        raise Refused("owner-check requires an exact-head clean owner COMMENTED review")
+        raise Refused("owner approval requires an exact-head clean owner COMMENTED review")
     latest = max(own, key=lambda row: review_order(row, "submitted_at"))
     if (latest.get("state") != "COMMENTED" or latest.get("author_association") != "OWNER" or
             not is_repo_owner(latest.get("user")) or not clean_owner_comment(latest.get("body"))):
-        raise Refused("owner-check requires the latest exact-head owner COMMENTED approval with no findings or suggestions")
+        raise Refused("owner approval requires the latest exact-head owner COMMENTED approval with no findings or suggestions")
     if approval_before is not None and review_order(latest, "submitted_at")[0] >= approval_before:
-        raise Refused("the still-current owner-check review must be submitted before manual CI dispatch")
+        raise Refused("the still-current owner approval must be submitted before manual CI dispatch")
     body = pr.get("body") or ""
     if not isinstance(body, str):
         raise Refused("invalid PR body")
     check_dependencies(pr["number"], body, pr["base"]["sha"])
-    return ValidationReview("owner-check", OWNER_LOGIN, verify_owner_review_node(latest, pr))
+    return ValidationReview("owner-approved", OWNER_LOGIN, verify_owner_review_node(latest, pr))
 
 
 def validation_review(pr: dict, *, approval_before: datetime | None,
-                      dispatchers: tuple[dict, ...] = (), operator: bool = False) -> ValidationReview:
+                      dispatchers: tuple[dict, ...] = (), operator: bool = False,
+                      owner_route: bool = False) -> ValidationReview:
     number, head = pr["number"], pr["head"]["sha"]
     rows = pages(f"pulls/{number}/reviews", query=("per_page=100",))
-    author = pr.get("user")
+    independent = None
     try:
-        result = ValidationReview("independent", review_decision(rows, head, login(author),
-                                                                approval_before=approval_before))
+        independent = review_decision(rows, head, login(pr.get("user")), approval_before=approval_before)
     except IndependentApprovalMissing:
-        if not is_repo_owner(author):
+        if (not owner_route and not is_repo_owner(pr.get("user")) and not
+                any(row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN for row in rows)):
             raise
+    # Never catch a substantive review veto. When verifying an already-recorded
+    # owner run, a subsequent independent approval does not reclassify its mode.
+    if independent and not owner_route:
+        result = ValidationReview("independent", independent)
+    else:
         if operator:
             dispatchers = (authenticated_actor(),)
         result = owner_validation_review(rows, pr, dispatchers, approval_before)
@@ -686,7 +695,7 @@ def validation_review(pr: dict, *, approval_before: datetime | None,
         confirmed = pages(f"pulls/{number}/reviews", query=("per_page=100",))
         if ([row for row in confirmed if row.get("commit_id") == head] !=
                 [row for row in rows if row.get("commit_id") == head]):
-            raise Refused("GitHub review records changed during owner-check admission")
+            raise Refused("GitHub review records changed during owner approval verification")
     check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
     return result
 
@@ -720,7 +729,11 @@ def official_workflow() -> int:
     return identity
 
 
-def exact_ci(pr: dict) -> tuple[int, int]:
+def owner_proof_title(pr: dict, record: str) -> str:
+    return f"Verified owner approval v1 for {dispatch_title(pr)} review {record}"
+
+
+def exact_ci(pr: dict, independent: str | None) -> tuple[tuple[int, int], ValidationReview]:
     identity = official_workflow()
     result = object_value(api(f"actions/workflows/{identity}/runs",
                                query=("event=workflow_dispatch", f"head_sha={pr['base']['sha']}",
@@ -740,21 +753,35 @@ def exact_ci(pr: dict) -> tuple[int, int]:
     job_list = object_value(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs",
                                 query=("per_page=100",)), "CI attempt jobs")
     attempt_jobs = list_value(job_list.get("jobs"), "CI jobs")
-    if any(job.get("name") == OWNER_CHECK for job in attempt_jobs):
-        raise Refused("the latest owner-check run is validation only, not merge CI evidence")
-    jobs = [job for job in attempt_jobs if job.get("name") == CHECK]
+    if any(job.get("name") == LEGACY_OWNER_CHECK for job in attempt_jobs):
+        raise Refused("legacy owner-check is not merge CI evidence; use fresh owner-approved or independent validation")
+    jobs = [job for job in attempt_jobs if job.get("name") in {CHECK, OWNER_APPROVAL_CHECK}]
     if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
             jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != pr["base"]["sha"] or
             jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt):
-        raise Refused(f"latest official CI run does not have one successful {CHECK} job on trusted main")
-    # The dispatch title is derived directly from caller inputs. The successful
-    # proof step below is emitted by the trusted planner from admitted inputs
-    # after exact-head review and all selected validators have really passed.
-    proof = [step for step in list_value(jobs[0].get("steps"), "CI verdict steps")
-             if step.get("name") == f"Verified {dispatch_title(pr)}"]
+        raise Refused("latest official CI run does not have one successful canonical validation job on trusted main")
+    if jobs[0]["name"] == OWNER_APPROVAL_CHECK:
+        created = checked_timestamp(latest.get("created_at"), "owner validation dispatch creation")
+        review = validation_review(pr, approval_before=created,
+                                   dispatchers=(latest.get("actor"), latest.get("triggering_actor")), owner_route=True)
+        marker = owner_proof_title(pr, review.record)
+    else:
+        if independent is None:
+            raise IndependentApprovalMissing("need independent GitHub approval for this independent validation result")
+        review = ValidationReview("independent", independent)
+        marker = f"Verified {dispatch_title(pr)}"
+    # Successful job and proof from the trusted workflow itself, never a PR
+    # comment, candidate job, or cosmetic commit status.
+    steps = list_value(jobs[0].get("steps"), "CI verdict steps")
+    proof = [step for step in steps if step.get("name") == marker]
     if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
         raise Refused("manual CI lacks successful proof of the reviewed PR, exact tested head and current main")
-    return run_id, attempt
+    opposite = (f"Verified {dispatch_title(pr)}" if review.mode == "owner-approved"
+                else f"Verified owner approval v1 for {dispatch_title(pr)} review ")
+    if any(isinstance(step.get("name"), str) and step["name"].startswith(opposite) and
+           step.get("conclusion") == "success" for step in steps):
+        raise Refused("manual CI contains contradictory review-mode proof")
+    return (run_id, attempt), review
 
 
 @dataclass(frozen=True)
@@ -765,6 +792,8 @@ class MergePlan:
     head: str
     tree: str
     reviewers: str
+    review_mode: str
+    review_record: str
     run: tuple[int, int]
     title: str
     message: str
@@ -810,9 +839,9 @@ def validation_admission(number: int, expected_head: str, expected_base: str | N
     confirmed = pull(number, ready=True)
     if pr_binding(confirmed) != pr_binding(pr):
         raise Refused("PR head or base changed during validation admission")
-    if reviewers.mode == "owner-check" and (not is_repo_owner(confirmed.get("user")) or
-                                            confirmed.get("body") != pr.get("body")):
-        raise Refused("owner PR or prerequisite declarations changed during validation admission")
+    if reviewers.mode == "owner-approved" and (confirmed.get("user") != pr.get("user") or
+                                                confirmed.get("body") != pr.get("body")):
+        raise Refused("PR author or prerequisite declarations changed during owner approval verification")
     return pr, reviewers
 
 
@@ -867,7 +896,7 @@ def verify_dispatch_ancestry(number: int, base: str, head: str) -> None:
     if kind != "commit":
         raise Refused("the local reviewed PR head object is not a commit")
     ancestor(base, head, "the reviewed PR head does not include current main; "
-             "update the PR and obtain independent approval on the new head")
+             "update the PR and obtain qualifying approval on the new head")
 
 
 def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, ValidationReview]:
@@ -879,7 +908,7 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tu
     if not dry_run:
         latest, latest_reviewers = validation_admission(number, head, base, operator=True)
         if (pr_binding(pr) != pr_binding(latest) or reviewers != latest_reviewers or remote_tip(MAIN) != base or
-                (reviewers.mode == "owner-check" and latest.get("body") != pr.get("body"))):
+                (reviewers.mode == "owner-approved" and latest.get("body") != pr.get("body"))):
             raise Refused("approval or validation evidence changed before dispatch")
         verify_dispatch_ancestry(number, base, head)
         data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base}}
@@ -911,11 +940,20 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     check_attribution(f"{title}\n{body}", "PR title or description")
     require_delegator_for_metadata(base, head, body)
     check_dependencies(number, body, base)
-    reviewers = checked_review(pr)
-    run = exact_ci(pr)
+    independent = None
+    try:
+        independent = checked_review(pr)
+    except IndependentApprovalMissing:
+        pass
+    run, review = exact_ci(pr, independent)
+    confirmed = pull(number, ready=True)
+    if (pr_binding(confirmed) != pr_binding(pr) or confirmed.get("body") != pr.get("body") or
+            confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head):
+        raise Refused("PR bindings or prerequisite declarations changed while verifying merge evidence")
     links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
     message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
-    return MergePlan(number, branch, base, head, tree, reviewers, run, f"{title} (#{number})", message)
+    return MergePlan(number, branch, base, head, tree, review.reviewers, review.mode, review.record,
+                     run, f"{title} (#{number})", message)
 
 
 def squash(plan: MergePlan) -> str:

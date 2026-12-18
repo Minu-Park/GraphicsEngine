@@ -65,6 +65,13 @@ def job(*, conclusion="success", name=flow.CHECK, head=BASE, run_id=20, attempt=
             "steps": [{"name": proof_name, "status": "completed", "conclusion": "success"}] if proof else []}
 
 
+def owner_job(*, record="owner-node", **kwargs):
+    admission = job(**kwargs, name=flow.OWNER_APPROVAL_CHECK, proof=False)
+    admission["steps"] = [{"name": flow.owner_proof_title(pr_state(), record),
+                           "status": "completed", "conclusion": "success"}]
+    return admission
+
+
 class Fake:
     """Fixture at the subprocess boundary for the real argparse and preflight code."""
 
@@ -120,7 +127,7 @@ class Fake:
             assert method == "POST"
             request = json.loads(input_text)
             assert request["query"].lstrip().startswith("query(")
-            assert request["variables"] == {"id": "owner-node"}
+            assert request["variables"] == {"id": self.review_node["id"]}
             return json.dumps({"data": {"node": self.review_node}})
         path = next(x for x in args if x.startswith(f"repos/{REPO}/"))[len(f"repos/{REPO}/"):]
         return json.dumps(self.api(method, path, args, json.loads(input_text) if input_text else None))
@@ -485,24 +492,121 @@ class ToolTest(unittest.TestCase):
                 "GITHUB_ACTOR": "Minu-Park", "GITHUB_TRIGGERING_ACTOR": "Minu-Park",
                 "GITHUB_RUN_ID": "20", "GITHUB_RUN_ATTEMPT": "1"}
 
-    def test_owner_same_account_manually_checks_exact_head_but_cannot_merge(self):
+    def test_owner_same_account_can_dispatch_and_legacy_check_cannot_merge(self):
         self.owner_setup()
         common = (str(PR), "--expect-head", HEAD)
-        self.assertIn("owner-check", self.cli(validate_pr, *common, "--dry-run"))
+        self.assertIn("owner-approved", self.cli(validate_pr, *common, "--dry-run"))
         self.assertFalse(self.fake.writes)
         with patch.dict(os.environ, self.owner_actions(), clear=True):
             result = self.cli(validate_pr, *common, "--expect-base", BASE, "--admit")
-            self.assertIn("admission=owner-check", result)
+            self.assertIn("admission=owner-approved", result)
         self.assertFalse(self.fake.writes)
-        self.assertIn("owner-check", self.cli(validate_pr, *common, "--dispatch"))
+        self.assertIn("owner-approved", self.cli(validate_pr, *common, "--dispatch"))
         self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
                                              {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD, "base": BASE}})])
         self.assertIn("independent", self.merge_dry(success=False))
         # Even obtaining a real independent approval later cannot upgrade
         # existing owner-check evidence, including a contradictory proof list.
         self.fake.review_rows.append(review(ident=4))
-        self.fake.jobs = [job(name=flow.OWNER_CHECK), job()]
+        self.fake.jobs = [job(name=flow.LEGACY_OWNER_CHECK), job()]
         self.assertIn("not merge CI evidence", self.merge_dry(success=False))
+
+    def owner_merge_setup(self, *, sole_owner_authored=True):
+        row = self.owner_setup()
+        if not sole_owner_authored:
+            self.fake.pr["user"] = {"login": "teammate", "id": 725}
+        self.fake.runs = [dict(self.fake.active_run)]
+        self.fake.jobs = [owner_job()]
+        return row
+
+    def test_new_owner_proof_supports_formal_squash_without_other_account(self):
+        for user_authored in (True, False):
+            with self.subTest(user_authored=user_authored):
+                self.owner_merge_setup(sole_owner_authored=user_authored)
+                args = (str(PR), "--expect-head", HEAD)
+                self.assertIn("owner-approved", self.cli(validate_pr, *args, "--dry-run"))
+                with patch.dict(os.environ, self.owner_actions(), clear=True):
+                    actual = self.cli(validate_pr, *args, "--expect-base", BASE, "--admit")
+                    self.assertIn("admission=owner-approved", actual)
+                    self.assertIn("review_record=owner-node", actual)
+                result = json.loads(self.cli(pr_status, *args, "--json"))
+                self.assertEqual((result["review_mode"], result["review_record"], result["run"]),
+                                 ("owner-approved", "owner-node", [20, 1]))
+        self.assertEqual(self.fake.writes, [])
+        self.assertIn(self.fake.result_commit, self.cli(merge_pr, str(PR), "--expect-head", HEAD))
+        self.assertEqual(self.fake.writes[0][:2], ("PUT", f"pulls/{PR}/merge"))
+        self.assertEqual(self.fake.writes[0][2]["sha"], HEAD)
+
+    def test_owner_proof_cannot_use_another_record_or_newer_review(self):
+        for case in ("wrong-record", "new-review", "after", "same-second", "current-p3", "hidden",
+                     "edited", "dismissed", "latest-reopened", "stale-review", "nonowner-actor",
+                     "nonowner-triggering", "copied-independent", "mixed-jobs", "windows-failure"):
+            with self.subTest(case=case):
+                row = self.owner_merge_setup()
+                self.fake.comments = []
+                if case == "wrong-record":
+                    self.fake.jobs = [owner_job(record="another-node")]
+                elif case == "new-review":
+                    new = "new-owner-node"
+                    self.fake.review_rows.append({**row, "id": row["id"] + 1, "node_id": new})
+                    self.fake.review_node["id"] = new
+                elif case in ("after", "same-second"):
+                    cut = self.fake.runs[0]["created_at"] if case == "same-second" else "2026-12-17T20:01:05Z"
+                    row["submitted_at"] = self.fake.review_node["submittedAt"] = cut
+                elif case == "current-p3":
+                    row["body"] = self.fake.review_node["body"] = "판정: 승인\n지적 사항:\n- [P3·제안] Change this."
+                elif case == "hidden":
+                    self.fake.review_node["isMinimized"] = True
+                elif case == "edited":
+                    self.fake.review_node["lastEditedAt"] = "2026-12-17T20:00:01Z"
+                elif case == "dismissed":
+                    row["state"] = "DISMISSED"
+                elif case == "latest-reopened":
+                    self.fake.review_rows.append({**row, "id": row["id"] + 1, "state": "CHANGES_REQUESTED"})
+                elif case == "stale-review":
+                    row["commit_id"] = OTHER
+                elif case == "nonowner-actor":
+                    self.fake.runs[0]["actor"] = {"login": flow.OWNER_LOGIN, "id": 444}
+                elif case == "nonowner-triggering":
+                    self.fake.runs[0]["triggering_actor"] = {"login": "other", "id": 444}
+                elif case == "copied-independent":
+                    self.fake.jobs = [job()]
+                elif case == "mixed-jobs":
+                    self.fake.jobs = [owner_job(), job()]
+                elif case == "windows-failure":
+                    self.fake.comments = [{"id": 5, "created_at": "2026-12-17T20:00:00Z",
+                                           "user": {"login": "tester"}, "author_association": "OWNER",
+                                           "body": f"Local Windows validation ({HEAD})\nResult: failed"}]
+                self.merge_dry(success=False)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_owner_proof_is_same_run_first_attempt_even_with_independent_approval(self):
+        self.owner_merge_setup()
+        self.fake.review_rows.append(review(ident=4))
+        self.assertIn("owner-approved", self.merge_dry())
+        for choice in ("rerun", "wrong-run", "skipped", "new-pending", "legacy", "wrong-workflow",
+                       "contradictory-proof", "status-only"):
+            with self.subTest(choice=choice):
+                self.owner_merge_setup()
+                if choice == "rerun":
+                    self.fake.runs[0]["run_attempt"] = 2
+                    self.fake.jobs = [owner_job(attempt=2)]
+                elif choice == "wrong-run":
+                    self.fake.jobs = [owner_job(run_id=19)]
+                elif choice == "skipped":
+                    self.fake.jobs = [owner_job(conclusion="skipped")]
+                elif choice == "new-pending":
+                    self.fake.runs.append(run(ident=21, status="queued", conclusion=None))
+                elif choice == "legacy":
+                    self.fake.jobs = [job(name=flow.LEGACY_OWNER_CHECK), owner_job()]
+                elif choice == "wrong-workflow":
+                    self.fake.runs[0]["workflow_id"] = 789
+                elif choice == "contradictory-proof":
+                    self.fake.jobs[0]["steps"] += job()["steps"]
+                elif choice == "status-only":
+                    self.fake.jobs = []
+                self.merge_dry(success=False)
+        self.assertEqual(self.fake.writes, [])
 
     def test_independent_native_approval_remains_the_merge_grade_ci_route(self):
         self.owner_setup()
@@ -517,7 +621,7 @@ class ToolTest(unittest.TestCase):
 
     def test_owner_check_refuses_fake_identity_stale_review_or_unmerged_dependency(self):
         common = (str(PR), "--expect-head", HEAD, "--dry-run")
-        for party in ("operator", "reviewer", "author", "association", "stale", "dependency"):
+        for party in ("operator", "reviewer", "association", "stale", "dependency"):
             with self.subTest(party=party):
                 row = self.owner_setup()
                 self.fake.pr["body"] = ""
@@ -525,8 +629,6 @@ class ToolTest(unittest.TestCase):
                     self.fake.authenticated["id"] = 999
                 elif party == "reviewer":
                     row["user"]["id"] = 999
-                elif party == "author":
-                    self.fake.pr["user"]["id"] = 999
                 elif party == "association":
                     row["author_association"] = "COLLABORATOR"
                 elif party == "stale":
@@ -569,7 +671,7 @@ class ToolTest(unittest.TestCase):
                     self.cli(validate_pr, *args, success=False)
         self.assertFalse(self.fake.writes)
 
-    def test_owner_check_accepts_explicitly_resolved_ref_for_admission_only(self):
+    def test_owner_approval_accepts_explicitly_resolved_ref_but_legacy_proof_is_refused(self):
         row = self.owner_setup()
         copy = (
             "판정: 승인\n\n**Incremental review**\n리뷰: Example reviewer\n\n"
@@ -579,12 +681,12 @@ class ToolTest(unittest.TestCase):
         )
         row["body"] = self.fake.review_node["body"] = copy
         args = (str(PR), "--expect-head", HEAD)
-        self.assertIn("owner-check", self.cli(validate_pr, *args, "--dry-run"))
+        self.assertIn("owner-approved", self.cli(validate_pr, *args, "--dry-run"))
         with patch.dict(os.environ, self.owner_actions(), clear=True):
-            self.assertIn("admission=owner-check",
+            self.assertIn("admission=owner-approved",
                           self.cli(validate_pr, *args, "--expect-base", BASE, "--admit"))
         self.fake.review_rows.append(review(ident=4))
-        self.fake.jobs = [job(name=flow.OWNER_CHECK), job()]
+        self.fake.jobs = [job(name=flow.LEGACY_OWNER_CHECK), job()]
         self.assertIn("not merge CI evidence", self.merge_dry(success=False))
         self.assertFalse(self.fake.writes)
 
@@ -594,6 +696,8 @@ class ToolTest(unittest.TestCase):
         historical = "- 이전 지적 처리: `123abcd`의 `[P3·제안]` 해결됨 — 테스트 추가\n"
         ref = "Ref:\n" + historical
         bodies = {
+            "approval alone omits explicit empty findings": "",
+            "empty heading omits explicit outcome": "지적 사항:",
             "ref without findings": ref,
             "ref without empty declaration": "지적 사항:\n" + ref,
             "current advisory before ref": empty + "- [P3·제안] Fix this now\n" + ref,

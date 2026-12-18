@@ -2,7 +2,7 @@
 
 ## Delegation contract
 
-- The coordinator owns architecture, integration, design, acceptance, publication and authorized merge; the implementation delegate owns its assigned implementation, tests and corrections. Independent review is governed by [review](review.md#4-review-loop); the implementer never issues its own verdict.
+- The coordinator owns architecture, integration, design, acceptance, publication and authorized merge; the implementation delegate owns its assigned implementation, tests and corrections. Owner and independent review are governed by [review](review.md#4-review-loop); the implementer never issues its own verdict.
 - Reuse the current task and standing owner choices from [MEMORY.md](../../MEMORY.md). Use owner-approved provider/model/effort selections; do not silently substitute a different provider or model. If the assigned delegate cannot start or fails, report the blocker and obtain the owner's decision before rerouting that assignment. Independent work may continue.
 - Delegate work when a separate machine, hardware, specialist capability or independent role is required, or when meaningful work can proceed in parallel. Small, well-defined checks may be direct. Do not create delegates simply to repeat selected CI. Serialize overlapping edits to the same source owner; independent non-overlapping work may run in parallel.
 - Keep live task/PR state, merge order, environment details and owner decisions in the existing issue or task thread, not a new status document. If a delegate stops early with usable context, resume that delegate before rerouting.
@@ -11,7 +11,7 @@
 
 Before implementation, record scope, owners, excluded behavior, PR route, design, integration points, affected invariant and owner, lifetime/thread/callback rules when relevant, failure handling, acceptance, required platform and integration evidence, merge order and stop conditions. Use the owning issue for boundary or contract decisions. Leave internal mechanics to the delegate within the approved design. An accepted brief satisfies the development proposal; do not repeat it.
 
-The delegate commits locally, performs assigned validation, and returns exact commits, actual evidence, limitations and proposed PR text. Publication is the coordinator's responsibility. In manual mode the implementer initiates the independent reviewer as specified in the review contract after the coordinator opens the authorized PR. Reviewers post their own verdicts. Delegates do not merge. Pause affected work for an owner decision if approved scope, public API, ownership, threading, acceptance or architecture must change. Report unrelated findings separately.
+The delegate commits locally, performs assigned validation, and returns exact commits, actual evidence, limitations and proposed PR text. Publication is the coordinator's responsibility. In manual mode the implementer requests the selected reviewer or verified repository owner as specified in the review contract after the coordinator opens the authorized PR. Reviewers post their own verdicts. Delegates do not merge. Pause affected work for an owner decision if approved scope, public API, ownership, threading, acceptance or architecture must change. Report unrelated findings separately.
 
 ## Pre-publication check
 

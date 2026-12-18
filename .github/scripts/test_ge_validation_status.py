@@ -91,11 +91,11 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual(self.posts[-1]["target_url"], status.RUN_URL + "121")
         self.assertEqual(len(self.posts), 5)
 
-    def test_owner_check_has_a_separate_advisory_context(self):
-        self.assertTrue(status.publish({**ENV, "GE_STATUS_ADMISSION": "owner-check", "GE_STATUS_RESULT": "success"}))
-        self.assertEqual(self.posts[0]["context"], "GE owner check (not merge evidence) / PR #42")
+    def test_owner_approval_has_a_separate_display_context(self):
+        self.assertTrue(status.publish({**ENV, "GE_STATUS_ADMISSION": "owner-approved", "GE_STATUS_RESULT": "success"}))
+        self.assertEqual(self.posts[0]["context"], "GE owner validation (display only) / PR #42")
         self.assertNotEqual(self.posts[0]["context"], flow.CHECK)
-        self.assertNotEqual(self.posts[0]["context"], flow.OWNER_CHECK)
+        self.assertNotEqual(self.posts[0]["context"], flow.OWNER_APPROVAL_CHECK)
 
     def test_bad_event_first_attempt_ref_and_unadmitted_values_make_no_post(self):
         for key, val in (
@@ -103,7 +103,7 @@ class StatusTests(unittest.TestCase):
             ("GITHUB_REF", "refs/heads/other"), ("GITHUB_SHA", HEAD), ("GITHUB_RUN_ATTEMPT", "2"),
             ("GITHUB_REPOSITORY", "someone/GraphicsEngine"), ("GITHUB_RUN_ID", ".."),
             ("GE_STATUS_PR", "0042"), ("GE_STATUS_HEAD", "not-a-sha"),
-            ("GE_STATUS_BASE", HEAD), ("GE_STATUS_ADMISSION", ""), ("GE_STATUS_RESULT", "neutral"),
+            ("GE_STATUS_BASE", HEAD), ("GE_STATUS_ADMISSION", ""), ("GE_STATUS_ADMISSION", "owner-check"), ("GE_STATUS_RESULT", "neutral"),
         ):
             with self.subTest(key=key, val=val), self.assertRaises(flow.Refused):
                 status.publish({**ENV, key: val})
@@ -159,7 +159,7 @@ class StatusTests(unittest.TestCase):
 
     def test_other_mode_other_base_and_foreign_urls_do_not_replace_latest(self):
         self.history = [
-            {"context": "GE owner check (not merge evidence) / PR #42", "target_url": status.RUN_URL + "122"},
+            {"context": "GE owner validation (display only) / PR #42", "target_url": status.RUN_URL + "122"},
             {"context": "GE validation / PR #42", "target_url": "https://example.invalid/runs/9999"},
             {"context": "GE validation / PR #42", "target_url": status.RUN_URL + "122"},
         ]

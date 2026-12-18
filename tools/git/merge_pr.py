@@ -24,11 +24,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if not args.dry_run and not args.expect_head:
-            raise Refused("actual squash requires --expect-head with the independently reviewed full SHA")
+            raise Refused("actual squash requires --expect-head with the approved full SHA")
         plan = eligibility(args.pr, args.expect_head)
         if args.dry_run:
             print(f"Would squash PR #{plan.number}: {plan.head} onto {plan.base}; "
-                  f"reviewed by {plan.reviewers}; CI run {plan.run[0]} attempt {plan.run[1]}")
+                  f"reviewed by {plan.reviewers} ({plan.review_mode}); CI run {plan.run[0]} attempt {plan.run[1]}")
             return 0
         merged = squash(plan)
         print(f"Squash-merged PR #{plan.number}: {merged}")
