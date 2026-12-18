@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps({"eligible": True, **asdict(plan)}))
     else:
-        print(f"PR #{args.pr} ready at {plan.head}; reviewed by {plan.reviewers}; "
+        print(f"PR #{args.pr} ready at {plan.head}; reviewed by {plan.reviewers} ({plan.review_mode}); "
               f"CI run {plan.run[0]} attempt {plan.run[1]}")
     return 0
 

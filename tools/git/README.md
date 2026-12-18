@@ -18,12 +18,12 @@ refs explicitly and retry. Open/push do not force-update branches or push
 directly to `main`. Opening or updating a PR does not start GE validation;
 these commands do not dispatch CI or switch a draft to ready.
 
-From the trusted, current `main` checkout, first obtain an independent
-GitHub approval on the exact PR head. The same-account owner may instead use
-the [CI-only owner-check](../../docs/workflow/validation.md#ci-and-merge-evidence)
-on an owner-authored PR; it is not independent approval or merge evidence.
-Fetch that commit so preflight can verify it includes current main. Then
-preview the manual validation:
+From the trusted, current `main` checkout, first obtain qualifying
+[exact-head approval](../../docs/workflow/validation.md#ci-and-merge-evidence).
+The authenticated GE owner may approve in a clean native GitHub review,
+including on their own PR, and then dispatch for the owner-approved route.
+Independent native approval remains a separate route. Fetch that commit so
+preflight can verify it includes current main, then preview validation:
 
 ```sh
 git fetch origin refs/pull/42/head
@@ -43,15 +43,14 @@ python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dry-run
 python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA
 ```
 
-The merge policy requires an independent exact-head review, current base in the
-head, and the latest successful `GE Validation` check from the
+The merge policy requires qualifying current exact-head approval, current
+base in the candidate, and the latest successful applicable proof from the
 [official manual workflow](../../.github/workflows/validation.yml).
-Dispatch runs on trusted `main`, rechecks the applicable review, and validates
-the supplied exact PR head rather than the synthetic merge SHA. A successful
-run title alone is not proof: the gate checks the current main revision and
-the successful verdict and admitted-head proof step for the first attempt.
-An owner-check emits a different verdict and cannot satisfy the merge gate,
-even after a native approval is added.
+`GE Owner Validation` binds the exact current owner review record as well
+as the PR, head and base. The same verified record must strictly predate
+the first dispatch and remain current. `GE Validation` supplies independent
+proof. Legacy `GE Owner Check (not merge evidence)` and display-only commit
+statuses never satisfy the merge gate. A new head/base needs fresh evidence.
 Use a fresh authorized dispatch to retry; GitHub reruns cannot reuse prior
 admission evidence. The dispatch-time check reconstructs review decisions from
 the current GitHub review records and submitted timestamps, not an immutable
