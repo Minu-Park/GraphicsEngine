@@ -25,7 +25,10 @@ An owner-authored PR can instead run an **owner-check**, for validation only.
 The authenticated repository owner must dispatch; the latest exact-head review
 from that same authenticated account must be an unedited, visible GitHub
 `COMMENTED` review with an explicit approval verdict and no findings or
-suggestions, including P3. A separately run reviewer can post via the same
+suggestions, including P3. An explicit empty findings section may be followed
+by a terminal `Ref` section that cites resolved historical findings (for
+example, `- Previously resolved: [P3] ...`). New findings, suggestions and
+verdicts are not allowed in `Ref`. A separately run reviewer can post via the same
 account for validation. GitHub does not distinguish that reviewer from the
 owner or attest their independence. Existing review vetoes still apply.
 The resulting `GE Owner Check (not merge evidence)` verdict cannot approve
