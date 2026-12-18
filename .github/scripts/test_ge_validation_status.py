@@ -24,7 +24,7 @@ ENV = {
     "GITHUB_ACTOR": "Reviewer", "GITHUB_TRIGGERING_ACTOR": "reviewer",
 }
 RUN = {
-    "id": 121, "run_attempt": 1, "workflow_id": 8, "run_number": 11,
+    "id": 121, "run_attempt": 1, "workflow_id": 8, "run_number": 11, "status": "in_progress",
     "head_sha": BASE, "head_branch": "main", "path": flow.WORKFLOW,
     "event": "workflow_dispatch", "display_title": flow.dispatch_title(PR),
     "created_at": "2026-12-18T01:03:20Z",
@@ -34,6 +34,12 @@ RUN = {
 
 PLAN_FAILURE = {**ENV, "GE_STATUS_RESULT": "plan-failure"}
 PLAN_CONTEXT = "GE validation plan (display only) / PR #42"
+BUILD_CONTEXT = "GE validation / PR #42"
+PENDING = {
+    "id": 9001, "context": BUILD_CONTEXT, "state": "pending", "target_url": status.RUN_URL + "121",
+    "description": f"Validation is running (base {BASE[:12]})",
+    "creator": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"},
+}
 PLAN = {
     "id": 2001, "name": "Plan GE validation", "status": "completed", "conclusion": "failure",
     "run_id": 121, "run_attempt": 1, "head_sha": BASE,
@@ -324,6 +330,189 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(status.publish(ENV))
         self.assertEqual([(row["context"],row["state"]) for row in self.posts],
                          [("GE validation / PR #42", "pending"), (PLAN_CONTEXT, "success")])
+
+    def previous_main(self, result="success"):
+        self.pr = deepcopy(PR)
+        self.pr["base"]["sha"] = self.main = OTHER
+        self.topic = HEAD
+        self.run = deepcopy(RUN)
+        self.history[:] = [deepcopy(PENDING)]
+        plan = deepcopy(PLAN)
+        plan["conclusion"] = "success"
+        for step in plan["steps"]:
+            step["conclusion"] = "success"
+        verdict = {
+            "id": 2002, "name": "GE Validation", "status": "completed", "conclusion": result,
+            "run_id": 121, "run_attempt": 1, "head_sha": BASE,
+            "steps": [
+                {"name": "Require all planned validation lanes", "status": "completed",
+                 "conclusion": "success" if result == "success" else result},
+                {"name": f"Verified GE validation v2 for GE PR #42 head {HEAD} base {BASE}", "status": "completed",
+                 "conclusion": "success" if result == "success" else "skipped"},
+            ],
+        }
+        self.jobs_metadata = {"total_count": 2, "jobs": [plan, verdict]}
+        return {**ENV, "GE_STATUS_RESULT": result}
+
+    def test_previous_main_retires_own_pending_with_a_non_green_terminal_status(self):
+        for result, state, label in (
+            ("success", "error", "Finished"), ("failure", "failure", "Failed"), ("cancelled", "error", "Cancelled"),
+        ):
+            with self.subTest(result=result):
+                self.assertTrue(status.publish(self.previous_main(result)))
+                self.assertEqual(self.posts[-1], {
+                    "context": BUILD_CONTEXT, "state": state,
+                    "description": f"{label} on previous main; revalidate (base {BASE[:12]})",
+                    "target_url": status.RUN_URL + "121",
+                })
+        self.assertEqual(len(self.posts), 3)
+
+    def test_previous_main_allows_pr_base_metadata_to_catch_up(self):
+        env = self.previous_main()
+        self.pr["base"]["sha"] = BASE
+        self.changes_after_history = lambda: self.pr["base"].update(sha=OTHER)
+        self.assertTrue(status.publish(env))
+        self.assertEqual(self.posts[0]["state"], "error")
+
+    def test_previous_main_detects_base_moving_while_normal_result_is_being_published(self):
+        env = self.previous_main()
+        self.pr["base"]["sha"] = self.main = BASE
+        def move_main():
+            self.pr["base"]["sha"] = self.main = OTHER
+        self.changes_after_history = move_main
+        self.assertTrue(status.publish(env))
+        self.assertEqual(len(self.posts), 1)
+        self.assertIn("previous main", self.posts[0]["description"])
+        self.assertEqual(self.posts[0]["state"], "error")
+
+    def test_previous_main_only_retires_latest_pending_for_its_own_verified_run(self):
+        variants = [
+            {"id": 9002, "target_url": status.RUN_URL + "122", "state": state,
+             "description": f"Newer result (base {OTHER[:12]})"}
+            for state in ("pending", "success", "failure", "error")
+        ]
+        variants += [
+            {"state": "error", "description": "Seen terminal result from this run"},
+            {"description": f"Validation is running (base {OTHER[:12]})"},
+            {"creator": {"login": "reviewer", "id": 1002, "type": "User"}},
+            {"creator": {**PENDING["creator"], "id": 1002}},
+            {"creator": None},
+            {"target_url": status.RUN_URL + "999"},
+        ]
+        for newer in variants:
+            with self.subTest(latest=newer):
+                env = self.previous_main()
+                self.history.insert(0, {**PENDING, **newer})
+                self.assertFalse(status.publish(env))
+        env = self.previous_main()
+        self.history[0]["context"] = PLAN_CONTEXT
+        self.assertFalse(status.publish(env))
+        self.assertFalse(self.posts)
+
+    def test_previous_main_rechecks_latest_row_and_current_refs_after_native_result(self):
+        for change in ("status", "terminal", "closed", "draft", "head", "base", "branch", "branch_tip"):
+            with self.subTest(change=change):
+                env = self.previous_main()
+                reads = 0
+                def change_on_last_read():
+                    nonlocal reads
+                    reads += 1
+                    if reads != 2:
+                        return
+                    if change == "status":
+                        self.history.insert(0, {**PENDING, "id": 9002, "target_url": status.RUN_URL + "122"})
+                    elif change == "terminal":
+                        self.history.insert(0, {**PENDING, "id": 9002, "state": "error"})
+                    elif change == "closed":
+                        self.pr["state"] = "closed"
+                    elif change == "draft":
+                        self.pr["draft"] = True
+                    elif change == "head":
+                        self.pr["head"]["sha"] = OTHER
+                    elif change == "base":
+                        self.main = "d" * 40
+                    elif change == "branch":
+                        self.pr["head"]["ref"] = "different-ref-with-same-sha"
+                    else:
+                        self.topic = OTHER
+                self.changes_after_history = change_on_last_read
+                self.assertFalse(status.publish(env))
+        self.assertFalse(self.posts)
+
+    def test_previous_main_rejects_unrelated_or_unapproved_runs(self):
+        for key, value in (
+            ("id", 122), ("run_attempt", 2), ("run_number", None), ("status", "queued"),
+            ("workflow_id", 3), ("path", "different-workflow.yml"), ("event", "push"), ("head_sha", OTHER),
+            ("head_branch", "topic"), ("display_title", flow.dispatch_title({**PR, "number": 43})),
+            ("repository", {"full_name": "fork/GraphicsEngine"}),
+            ("head_repository", {"full_name": "fork/GraphicsEngine"}),
+            ("triggering_actor", {"login": "Reviewer", "id": 1003}),
+        ):
+            with self.subTest(key=key), self.assertRaises(flow.Refused):
+                env = self.previous_main()
+                self.run[key] = value
+                status.publish(env)
+        env = self.previous_main()
+        with self.assertRaises(flow.Refused):
+            status.publish({**env, "GITHUB_TRIGGERING_ACTOR": "another-dispatcher"})
+        self.allow_write = False
+        with self.assertRaises(flow.Refused):
+            status.publish(env)
+        self.assertFalse(self.posts)
+
+    def test_previous_main_requires_completed_matching_native_plan_and_verdict(self):
+        for change in (
+            ("plan", "conclusion", "failure"), ("plan_step", "conclusion", "skipped"),
+            ("verdict", "conclusion", "failure"), ("gate_step", "conclusion", "failure"),
+            ("proof_step", "name", "A proof for another revision"),
+        ):
+            with self.subTest(change=change):
+                env = self.previous_main()
+                plan, verdict = self.jobs_metadata["jobs"]
+                objects = {"plan": plan, "verdict": verdict, "plan_step": plan["steps"][0],
+                           "gate_step": verdict["steps"][0], "proof_step": verdict["steps"][1]}
+                objects[change[0]][change[1]] = change[2]
+                self.assertFalse(status.publish(env))
+
+        for verdict_edit in (
+            {"run_id": 122}, {"run_attempt": 2}, {"head_sha": OTHER}, {"status": "in_progress"},
+        ):
+            with self.subTest(edit=verdict_edit), self.assertRaises(flow.Refused):
+                env = self.previous_main()
+                self.jobs_metadata["jobs"][1].update(verdict_edit)
+                status.publish(env)
+        for contents in ("duplicate_verdict", "missing_plan", "incomplete_pages", "duplicate_gate_step"):
+            with self.subTest(job_metadata=contents), self.assertRaises(flow.Refused):
+                env = self.previous_main()
+                plan, verdict = self.jobs_metadata["jobs"]
+                self.jobs_metadata = {
+                    "duplicate_verdict": {"total_count": 3, "jobs": [plan, verdict, verdict]},
+                    "missing_plan": {"total_count": 1, "jobs": [verdict]},
+                    "incomplete_pages": {"total_count": 3, "jobs": [plan, verdict]},
+                    "duplicate_gate_step": self.jobs_metadata,
+                }[contents]
+                if contents == "duplicate_gate_step":
+                    verdict["steps"].append(deepcopy(verdict["steps"][0]))
+                status.publish(env)
+        self.assertFalse(self.posts)
+
+    def test_previous_main_cannot_post_on_closed_fork_changed_head_or_no_completed_result(self):
+        for side, key, value in (
+            (None, "state", "closed"), (None, "draft", True), ("head", "sha", OTHER),
+            ("head", "repo", {"full_name": "fork/GraphicsEngine"}),
+            ("base", "ref", "not-main"), ("base", "sha", "d" * 40),
+        ):
+            with self.subTest(side=side, key=key):
+                env = self.previous_main()
+                (self.pr[side] if side else self.pr)[key] = value
+                self.assertFalse(status.publish(env))
+        for result in ("pending", "skipped", "plan-failure"):
+            with self.subTest(result=result):
+                self.assertFalse(status.publish(self.previous_main(result)))
+        env = self.previous_main()
+        self.topic = OTHER
+        self.assertFalse(status.publish(env))
+        self.assertFalse(self.posts)
 
     def test_post_requires_github_to_confirm_state_context_and_target(self):
         self.bad_post_response = True
