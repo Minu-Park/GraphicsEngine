@@ -4,7 +4,7 @@ Consult only applicable standing owner decisions. The current explicit owner ins
 
 ## Standing decisions
 
-- **Review mode.** Automatic review is the default, with the current-head verdict and disposition contract in [review](docs/workflow/review.md#4-review-loop). Manual review requires explicit owner selection and an independent reviewer configuration. Bot installation and exact-head GE integration must be verified; do not assume a consumer's bot is connected.
+- **Review mode.** Automatic review is the default, with the current-head verdict and disposition contract in [review](docs/workflow/review.md#4-review-loop). Manual review requires explicit owner selection. For repository approval, the verified owner may review an exact head, including their own PR, under the linked review and validation contracts; no second account is required. Bot installation and exact-head GE integration must be verified; do not assume a consumer's bot is connected.
 - **Interrupted delegation.** Resume the same delegate when its context remains usable; otherwise follow the [delegation contract](docs/workflow/delegation.md#delegation-contract).
 
 ## Maintaining memory
