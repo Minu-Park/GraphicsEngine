@@ -80,7 +80,10 @@ GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
             any = true;
         }
     }
-    if (!any) return GraphicsFrameError::InvalidInput;
+#ifdef GRAPHICSENGINE_TEST_PROJECTION_CANCEL
+    GraphicsRangeGeometry::detail::testBeforeProjectionSeal(cancelled);
+#endif
+    if (!any || stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
     range.zValues = builder.seal(std::move(raster.zValues));
     range.validMask = builder.seal(std::move(raster.validMask));
     return range;

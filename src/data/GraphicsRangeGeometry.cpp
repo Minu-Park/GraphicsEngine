@@ -703,6 +703,10 @@ GraphicsResult<RangeFrame> GraphicsRangeGeometry::project(
             raster.zValues[index] = z;
         }
     }
+#ifdef GRAPHICSENGINE_TEST_PROJECTION_CANCEL
+    testBeforeProjectionSeal(cancelled);
+#endif
+    if (stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
     range.zValues = builder.seal(std::move(raster.zValues));
     range.validMask = builder.seal(std::move(raster.validMask));
     return range;

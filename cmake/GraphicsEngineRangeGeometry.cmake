@@ -28,7 +28,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     set_target_properties(GraphicsEngineRangeGeometryCancellationTests PROPERTIES
         AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_compile_definitions(GraphicsEngineRangeGeometryCancellationTests PRIVATE
-        GRAPHICSENGINE_TEST_POINT_CLOUD_WRITE_CANCEL)
+        GRAPHICSENGINE_TEST_POINT_CLOUD_WRITE_CANCEL GRAPHICSENGINE_TEST_PROJECTION_CANCEL)
     target_link_libraries(GraphicsEngineRangeGeometryCancellationTests PRIVATE GraphicsEngine::Contracts)
     if(NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
         target_link_libraries(GraphicsEngineRangeGeometryCancellationTests PRIVATE OpenMP::OpenMP_CXX)

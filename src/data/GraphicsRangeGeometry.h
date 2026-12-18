@@ -26,7 +26,8 @@ struct ProjectionOptions
  *  Points round to their nearest grid cell. The selected side keeps the
  *  greatest or least depth; ties retain the first point. Empty cells are NaN
  *  with a zero validity byte. Refuses malformed/nonfinite XYZ, invalid options
- *  or grids larger than maximumSamples. A cancellation returns InvalidInput.
+ *  or grids larger than maximumSamples. A cancellation observed by the final
+ *  pre-seal check returns InvalidInput without transferring the output samples.
  *  Depth and validity are written directly into the caller's two reservations.
  */
 [[nodiscard]] GraphicsResult<RangeFrame> project(
