@@ -124,8 +124,10 @@ class Fake:
         self.cleanup = True
         self.authenticated = {"login": "someone-else", "id": 44}
         self.review_node = {}
+        self.dispatch_receipt = None
+        self.run_reads = []
 
-    def command(self, *args, input_text=None):
+    def command(self, *args, input_text=None, timeout=120):
         self.calls.append(args)
         if args[0] == "git":
             return self.git(*args[1:])
@@ -227,8 +229,14 @@ class Fake:
             return {"total_count": len(self.runs), "workflow_runs": self.runs}
         if path == "actions/workflows/8/dispatches":
             assert method == "POST"
-            return None
+            assert f"X-GitHub-Api-Version: {flow.DISPATCH_API_VERSION}" in args
+            return self.dispatch_receipt
         if path == "actions/runs/20":
+            if self.run_reads:
+                result = self.run_reads.pop(0)
+                if isinstance(result, Exception):
+                    raise result
+                return result
             return self.active_run
         if path.startswith("actions/runs/"):
             assert "/attempts/" in path, path
@@ -363,7 +371,7 @@ class ToolTest(unittest.TestCase):
             with self.subTest(heading=heading):
                 self.fake.review_rows[0]["body"] = f"판정: 승인\n{heading}- [P3] actual finding"
                 self.assertIn("changes requested", self.merge_dry(success=False))
-                self.fake.review_rows[0]["body"] = f"판정: 승인\n{heading}- [P3·제안] optional wording"
+                self.fake.review_rows[0]["body"] = f"판정: 승인\n{heading}- Coverage notes, not a finding"
                 self.assertIn("Would squash", self.merge_dry())
 
     def test_trusted_native_red_comment_blocks_without_granting_approval(self):
@@ -427,20 +435,19 @@ class ToolTest(unittest.TestCase):
                 self.fake.review_rows = [old, b, invalid]
                 self.assertIn("changes requested by a", self.merge_dry(success=False))
 
-    def test_suggestion_tags_are_not_p3_findings(self):
-        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 변경 요청"}
-        b = review(reviewer="b", ident=5)
-        for note in ("[P3·제안]", "[P3/suggestion]"):
-            for state in ("APPROVED", "COMMENTED"):
-                updated = {**review(state, reviewer="a", ident=2), "body": f"판정: 승인\n- {note} Wording"}
-                self.fake.review_rows = [old, updated, b]
-                self.assertIn("Would squash", self.merge_dry())
-        for body in ("판정: 승인\n- [P3] Actual cleanup finding",
-                     "판정: 수정 필요\n- [P3/suggestion] Wording",
-                     "판정: 승인\n- [P3·제안] Wording\n- [P2] Actual finding"):
-            with self.subTest(body=body):
-                self.fake.review_rows = [{**review("COMMENTED", reviewer="a"), "body": body}, b]
-                self.assertIn("changes requested by a", self.merge_dry(success=False))
+    def test_independent_route_blocks_explicit_p3_suggestions_even_with_native_approval(self):
+        clean = review(reviewer="b", ident=5)
+        for state in ("APPROVED", "COMMENTED"):
+            for note in ("[P3·제안]", "[P3/suggestion]", "Note: P3：", "[P3]"):
+                with self.subTest(state=state, note=note):
+                    row = {**review(state, reviewer="a", ident=2), "body": f"판정: 승인\n\n## Audit\n- {note} Wording"}
+                    self.fake.review_rows = [row, clean]
+                    self.assertIn("changes requested by a", self.merge_dry(success=False))
+                    clean_followup = {**review(reviewer="a", ident=3),
+                                      "body": "판정: 승인\n- P3::decode and optional behavior explained"}
+                    self.fake.review_rows.append(clean_followup)
+                    self.assertIn("Would squash", self.merge_dry())
+        self.assertFalse(self.fake.writes)
 
     def test_old_green_or_wrong_event_never_substitute(self):
         self.fake.runs = [run(), run(ident=21, status="in_progress", conclusion=None)]
@@ -486,6 +493,42 @@ class ToolTest(unittest.TestCase):
         self.assertFalse(any(path.endswith(("/reviews", "/comments")) or path == "graphql" for path in endpoints))
         self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
                                                {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD, "base": BASE}})])
+
+    def test_dispatch_receipt_links_only_the_verified_first_exact_run(self):
+        self.fake.checkout_head = BASE
+        self.fake.dispatch_receipt = {"workflow_run_id": 20, "html_url": "not-used"}
+        self.fake.active_run.update(actor=dict(self.fake.authenticated), triggering_actor=dict(self.fake.authenticated))
+        args = (str(PR), "--expect-head", HEAD, "--dispatch")
+        expected_url = f"https://github.com/{REPO}/actions/runs/20"
+        for reads in ([], [flow.Refused("not yet published")]):
+            with self.subTest(reads=reads):
+                self.fake.writes.clear()
+                self.fake.run_reads = reads.copy()
+                with patch.object(flow, "READ_BACKOFF", (0, 0, 0)):
+                    self.assertIn(f"Run: {expected_url}", self.cli(validate_pr, *args))
+                self.assertEqual(len(self.fake.writes), 1)
+
+    def test_dispatch_stays_accepted_if_run_never_appears_or_does_not_match(self):
+        self.fake.checkout_head = BASE
+        self.fake.dispatch_receipt = {"workflow_run_id": 20}
+        args = (str(PR), "--expect-head", HEAD, "--dispatch")
+        lag = [flow.Refused("run unavailable")] * 3
+        wrong_try = {**run(attempt=2), "actor": dict(self.fake.authenticated),
+                     "triggering_actor": dict(self.fake.authenticated)}
+        wrong_head = {**run(head=OTHER), "actor": dict(self.fake.authenticated),
+                      "triggering_actor": dict(self.fake.authenticated)}
+        for reads in (lag, [wrong_try] * 3, [wrong_head] * 3):
+            with self.subTest(reads=reads):
+                self.fake.writes.clear()
+                self.fake.run_reads = reads.copy()
+                with patch.object(flow, "READ_BACKOFF", (0, 0, 0)):
+                    result = self.cli(validate_pr, *args)
+                self.assertIn("Dispatch accepted", result)
+                self.assertIn("exact run is not confirmed yet", result)
+                self.assertIn("do not send another dispatch", result)
+                self.assertNotIn(f"https://github.com/{REPO}/actions/runs/20", result)
+                self.assertEqual(len(self.fake.writes), 1)
+                self.assertEqual(self.fake.run_reads, [])
 
     def owner_setup(self):
         account = {"login": "Minu-Park", "id": flow.OWNER_ID}

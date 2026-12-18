@@ -9,20 +9,23 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from time import sleep
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "Minu-Park/GraphicsEngine"
 MAIN = "main"
 WORKFLOW = ".github/workflows/validation.yml"
+DISPATCH_API_VERSION = "2026-03-10"
+READ_BACKOFF = (0, 0.5, 1, 2)
 CHECK = "GE Validation"
 LEGACY_OWNER_CHECK = "GE Owner Check (not merge evidence)"
 LEGACY_OWNER_APPROVAL_CHECK = "GE Owner Validation"
 REVIEW_NODE_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 OWNER_LOGIN = "minu-park"
 OWNER_ID = 139185865
-OWNER_FINDING = re.compile(r"\[\s*(?:severity[ \t]*[:：][ \t]*)?P[0-3](?=\s|[\]·/:;–-])", re.I)
-OWNER_ADVISORY = re.compile(
+REVIEW_MARKED_FINDING = re.compile(r"\[\s*(?:severity[ \t]*[:：][ \t]*)?P[0-3](?=\s|[\]·/:;–-])", re.I)
+REVIEW_ADVISORY = re.compile(
     # A single colon labels a finding; C++ scope delimiters are not labels.
     r"(?<!\w)(?:P[0-3]`*[ \t]*(?:[:：](?![:：])|[·/–-]|제안\b|suggestions?\b)"
     r"|(?:suggestions?|제안|수정[ \t]*필요|변경[ \t]*요청|changes? requested)[ \t]*[:：])", re.I,
@@ -79,10 +82,10 @@ class IndependentApprovalMissing(Refused):
     """A clean independent approval was absent, not vetoed."""
 
 
-def command(*args: str, input_text: str | None = None) -> str:
+def command(*args: str, input_text: str | None = None, timeout: float = 120) -> str:
     try:
         result = subprocess.run(args, cwd=ROOT, input=input_text, capture_output=True,
-                                text=True, timeout=120, check=False,
+                                text=True, timeout=timeout, check=False,
                                 env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0',
                                      'GIT_NO_REPLACE_OBJECTS': '1'})
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -98,7 +101,7 @@ def git(*args: str) -> str:
 
 
 def api(path: str, *, method: str = "GET", pages: bool = False,
-        fields: dict | None = None, query: tuple[str, ...] = ()):
+        fields: dict | None = None, query: tuple[str, ...] = (), timeout: float = 120):
     args = ["gh", "api", "--hostname", "github.com", "-X", method]
     if pages:
         args += ["--paginate", "--slurp"]
@@ -108,7 +111,7 @@ def api(path: str, *, method: str = "GET", pages: bool = False,
     if fields is not None:
         args += ["--input", "-"]
     try:
-        return json.loads(command(*args, input_text=None if fields is None else json.dumps(fields)))
+        return json.loads(command(*args, input_text=None if fields is None else json.dumps(fields), timeout=timeout))
     except json.JSONDecodeError as exc:
         raise Refused(f"GitHub did not return JSON for {path}") from exc
 
@@ -443,7 +446,8 @@ def review_body_decision(body: str) -> str | None:
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
         verdict = REVIEW_VERDICT.fullmatch(line)
-        if REVIEW_FINDING.match(line) or (verdict and verdict.group(1) != "승인"):
+        if (REVIEW_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_ADVISORY.search(line)
+                or (verdict and verdict.group(1) != "승인")):
             return "CHANGES_REQUESTED"
         verdict_seen |= bool(verdict)
     return "APPROVED" if verdict_seen else None
@@ -565,7 +569,7 @@ def clean_owner_comment(body: str) -> bool:
                 return False
             approved = True
             continue
-        if OWNER_BARE_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.search(line):
+        if OWNER_BARE_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_ADVISORY.search(line):
             return False
         delimiter = code_fence.match(visible)
         if delimiter:
@@ -860,7 +864,29 @@ def verify_dispatch_ancestry(number: int, base: str, head: str) -> None:
     ancestor(base, head, "the PR head does not include current main; update the PR before validation")
 
 
-def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> dict:
+def confirmed_dispatch_run(raw: str, pr: dict, workflow_id: int, actor: dict) -> int | None:
+    # GitHub's versioned dispatch reply identifies our own run; do not infer
+    # ownership from a concurrent run with the same workflow inputs.
+    try:
+        receipt = object_value(json.loads(raw), "dispatch receipt")
+        run_id = positive_id(receipt.get("workflow_run_id"), "dispatched run ID")
+    except (json.JSONDecodeError, Refused):
+        return None
+    for delay in READ_BACKOFF:
+        if delay:
+            sleep(delay)
+        try:
+            run = object_value(api(f"actions/runs/{run_id}", timeout=5), "dispatched run")
+        except Refused:
+            continue
+        if (run.get("id") == run_id and run.get("run_attempt") == 1 and run_is_exact(run, pr, workflow_id)
+                and all(login(run.get(role)) == login(actor) and run[role].get("id") == actor["id"]
+                        for role in ("actor", "triggering_actor"))):
+            return run_id
+    return None
+
+
+def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tuple[dict, int | None]:
     actor = authenticated_actor()
     dispatcher = login(actor)
     if not dispatcher or not can_write(dispatcher):
@@ -877,11 +903,15 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> di
             raise Refused("PR binding changed before dispatch")
         verify_dispatch_ancestry(number, base, head)
         data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base}}
-        # GitHub normally returns HTTP 204, so there is no JSON body to parse.
-        command("gh", "api", "--hostname", "github.com", "-X", "POST",
-                f"repos/{REPO}/actions/workflows/{identity}/dispatches", "--input", "-",
-                input_text=json.dumps(data))
-    return pr
+        try:
+            receipt = command("gh", "api", "--hostname", "github.com", "-X", "POST",
+                              f"repos/{REPO}/actions/workflows/{identity}/dispatches",
+                              "-H", f"X-GitHub-Api-Version: {DISPATCH_API_VERSION}", "--input", "-",
+                              input_text=json.dumps(data))
+        except Refused as exc:
+            raise Refused(f"GitHub did not confirm the dispatch response; check Actions before retrying ({exc})") from exc
+        return pr, confirmed_dispatch_run(receipt, pr, identity, actor)
+    return pr, None
 
 
 def eligibility(number: int, expected: str | None = None) -> MergePlan:

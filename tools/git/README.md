@@ -22,6 +22,9 @@ From the trusted, current `main` checkout, fetch the candidate commit so
 preflight can verify that the ready PR's current head includes current main.
 Preview or explicitly dispatch as an authenticated repository writer.
 The local and Actions dispatch checks do not read review records.
+After dispatch, the tool shows the run link only once GitHub confirms the
+returned run ID and exact revision. If the run has not appeared, check
+Actions; a delayed link is not a reason to dispatch again.
 
 ```sh
 git fetch origin refs/pull/42/head

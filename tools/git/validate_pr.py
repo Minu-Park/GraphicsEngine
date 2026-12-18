@@ -9,7 +9,7 @@ import sys
 # Running preflight, including --dry-run, must not dirty the worktree.
 sys.dont_write_bytecode = True
 
-from _workflow import Refused, dispatch_title, dispatch_validation, validate_in_actions
+from _workflow import REPO, Refused, dispatch_title, dispatch_validation, validate_in_actions
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expect-base", metavar="SHA", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
+        run_id = None
         if args.admit:
             if not args.expect_base:
                 raise Refused("Actions admission needs --expect-base")
@@ -36,9 +37,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if args.expect_base is not None:
                 raise Refused("--expect-base is only for the trusted workflow admission")
-            pr = dispatch_validation(args.pr, args.expect_head, dry_run=args.dry_run)
+            pr, run_id = dispatch_validation(args.pr, args.expect_head, dry_run=args.dry_run)
             prefix = "Would dispatch" if args.dry_run else "Dispatch accepted"
         print(f"{prefix}: {dispatch_title(pr)}")
+        if args.dispatch:
+            if run_id is None:
+                print(f"The exact run is not confirmed yet. Check https://github.com/{REPO}/actions; "
+                      "do not send another dispatch just because the run has not appeared.")
+            else:
+                print(f"Run: https://github.com/{REPO}/actions/runs/{run_id}")
         return 0
     except Refused as exc:
         print(f"validation refused: {exc}", file=sys.stderr)

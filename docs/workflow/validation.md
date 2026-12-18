@@ -35,7 +35,8 @@ otherwise current CI. A changed head or base cannot reuse that CI.
   **owner approval**, not independent review. The owner need not be the CI
   dispatcher.
 - **Independent route:** A separate, authorized non-author may give native
-  GitHub `APPROVED` on the exact head. Applicable review vetoes and reported
+  GitHub `APPROVED` on the exact head. Explicit marked findings and
+  suggestions, including P3, block approval. Review vetoes and reported
   local Windows failures still block merge.
 
 An owner approval body must begin with the standalone `판정: 승인` and
