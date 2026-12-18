@@ -43,8 +43,10 @@ otherwise current CI. A changed head or base cannot reuse that CI.
 
 For a `COMMENTED` approval, place one standalone `판정: 승인` on a visible
 review line. No particular first line or separate empty Findings field is
-required. A visible Findings field containing an unresolved item blocks
-approval even if the item has no severity label. Explicit severity markers,
+required. A declared visible Findings field blocks approval unless it reports
+none. Unsupported formatting elsewhere in the review cannot discard that field.
+An explicitly self-declared review cannot grant approval or clear a veto, even
+when submitted with native approval status. Explicit severity markers,
 suggestions (including P3), or another verdict still block everywhere, including
 under `Ref`, in quoted history, and in audit excerpts. Clarify prior resolutions
 without repeating finding markers. Keep Markdown fences unambiguous and do not

@@ -462,9 +462,11 @@ def review_body_decision(body: str) -> str | None:
         if (REVIEW_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_INLINE_LABEL.search(line)
                 or (verdict and verdict.group(1) != "승인")):
             return "CHANGES_REQUESTED"
-    clean, findings = inspect_review_comment(body)
+    clean, findings, self_review = inspect_review_comment(body)
     if findings:
         return "CHANGES_REQUESTED"
+    if self_review:
+        return "SELF_REVIEW"
     return "APPROVED" if clean else None
 
 
@@ -497,6 +499,12 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         if not authorized[reviewer]:
             continue
         order = review_order(item, "submitted_at")
+        if disposition == "SELF_REVIEW":
+            # An implementer's explicit disclosure is not positive evidence,
+            # even when GitHub records the submission as a native approval.
+            if state == "APPROVED":
+                record(grants, reviewer, order, "NO_APPROVAL", item)
+            continue
         if state == "COMMENTED":
             # A textual decision cannot clear a native change request. Owner
             # account comments additionally need the verified-node route.
@@ -577,16 +585,17 @@ def authenticated_actor() -> dict:
         raise Refused("cannot verify which GitHub account will dispatch") from exc
 
 
-def inspect_review_comment(body: str) -> tuple[bool, bool]:
-    """Return clean visible approval and explicitly unresolved Findings, separately."""
+def inspect_review_comment(body: str) -> tuple[bool, bool, bool]:
+    """Classify visible approval, unresolved declared Findings and self-review separately."""
     # A native COMMENTED review needs one visible standalone verdict, not an
     # owner-specific heading or a redundant empty Findings block. A declared
     # Findings block must be empty; explicit vetoes still count everywhere.
     if not isinstance(body, str):
-        return False, False
+        return False, False, False
     lines = body.lstrip("\ufeff").splitlines()
     approved = malformed = saw_findings = in_findings = empty = False
-    fence: tuple[str, int] | None = None
+    self_review = unresolved_findings = in_html_comment = False
+    fence: tuple[str, int, bool] | None = None
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
     finding_section = re.compile(r"(?:#{1,6}[ \t]+)?(?:(?:current[ \t]+)?findings|(?:현재[ \t]*)?지적[ \t]*사항)(?:[ \t]*[:：][ \t]*(.*))?", re.I)
     other_findings = re.compile(
@@ -599,7 +608,8 @@ def inspect_review_comment(body: str) -> tuple[bool, bool]:
     # prefix, are tracked. Detect broader fence-like prefixes so we can decline
     # ambiguous Markdown containers instead of trusting their field boundaries.
     code_fence = re.compile(r"^((?:[ \t>]|[-+*][ \t]|\d{1,9}[.)][ \t])*)(`{3,}|~{3,})(.*)$")
-    hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
+    html_element = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])[^>]*>")
+    ambiguous_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     for raw in lines:
         visible = raw.rstrip()
         quote = quote_prefix.match(visible)
@@ -607,6 +617,22 @@ def inspect_review_comment(body: str) -> tuple[bool, bool]:
         if fence is not None and depth < fence[1]:
             # A fence cannot outlive its block quote, even across a blank line.
             fence = None
+        # HTML comments are known nonvisible. Other unsupported markup makes
+        # textual approval unsafe, but must not stop later visible Findings.
+        if (fence is None or not fence[2]) and (in_html_comment or "<!--" in visible):
+            malformed = True
+            if in_html_comment:
+                _, closer, visible = visible.partition("-->")
+                if not closer:
+                    continue
+                in_html_comment = False
+            while "<!--" in visible:
+                before, _, raw_comment = visible.partition("<!--")
+                _, closer, after = raw_comment.partition("-->")
+                visible = before + after
+                if not closer:
+                    in_html_comment = True
+                    break
         if not visible.strip():
             if in_findings and empty:
                 in_findings = False
@@ -621,7 +647,7 @@ def inspect_review_comment(body: str) -> tuple[bool, bool]:
                 approved = True
             continue
         if (OWNER_BARE_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or
-                REVIEW_ADVISORY.search(line) or SELF_REVIEW_MARKER.match(line)):
+                REVIEW_ADVISORY.search(line)):
             malformed = True
         delimiter = code_fence.match(visible)
         if delimiter:
@@ -629,46 +655,56 @@ def inspect_review_comment(body: str) -> tuple[bool, bool]:
             aligned = prefix == (quote.group() if quote else "")
         if fence is not None:
             if delimiter and depth == fence[1] and marker.startswith(fence[0]) and not info.strip():
-                # A superficially indented marker could close the rendered
-                # fence. Never carry a possibly closed fence across the review.
-                if not aligned:
-                    return False, False
+                # Do not trust positive fields in an ambiguous container, but
+                # do not discard separately declared fields after its boundary.
+                malformed |= not aligned
                 fence = None
-            continue
-        if hidden_markup.search(raw):
-            return False, False
+                continue
+            # Only a recognized fence can establish that a declaration is
+            # an example. Unsupported containers cannot hide later fields.
+            if fence[2]:
+                continue
+        if ambiguous_markup.search(visible):
+            malformed = True
+            line = html_element.sub("", line).strip()
+            if not line:
+                continue
+        if SELF_REVIEW_MARKER.match(line):
+            self_review = True
         # Backticks in a backtick fence's info string make this an ordinary
         # Markdown line, not a fence opener. A tilde info string can use them.
         if delimiter and (marker.startswith("~") or "`" not in info):
-            if not aligned or (in_findings and not empty):
-                return False, False
+            malformed |= not aligned or (in_findings and not empty)
+            unresolved_findings |= in_findings and not empty
             in_findings = False
-            fence = (marker, depth)
+            fence = (marker, depth, aligned and fence is None)
             continue
         if section := finding_section.fullmatch(line):
             if visible.startswith((" ", "\t")):
                 malformed = True
                 continue
             malformed |= saw_findings
+            unresolved_findings |= saw_findings and not empty
             saw_findings = in_findings = True
             empty = False
             if section.group(1):
                 empty = bool(empty_findings.fullmatch(section.group(1)))
-                if not empty:
-                    return False, True
+                unresolved_findings |= not empty
         elif other_findings.match(line):
             malformed = True
         elif in_findings:
             if heading.fullmatch(visible):
                 malformed |= not empty
+                unresolved_findings |= not empty
                 in_findings = False
             elif visible.startswith(("    ", "\t")):
                 malformed = True
             elif not empty_findings.fullmatch(line):
-                return False, True
+                unresolved_findings = True
             else:
                 empty = True
-    return approved and not malformed and (not saw_findings or empty), False
+    unresolved_findings |= saw_findings and not empty
+    return approved and not malformed, unresolved_findings, self_review
 
 
 def clean_commented_approval(body: str) -> bool:

@@ -491,6 +491,52 @@ class ToolTest(unittest.TestCase):
             self.assertIn("reviewed by another, reviewer (independent)", self.merge_dry())
         self.assertFalse(self.fake.writes)
 
+    def test_explicit_self_review_cannot_grant_or_clear_even_with_a_native_approval(self):
+        older = review("APPROVED", reviewer="implementer")
+        self.fake.review_rows = [older]
+        self.assertIn("reviewed by implementer (independent)", self.merge_dry())
+        alternate = review(reviewer="another", ident=4)
+        prior_veto = {**review("COMMENTED", reviewer="implementer", ident=2), "body": "판정: 수정 필요"}
+        for body in ("## 자체 리뷰: 지적 없음", "Self-review: I implemented this change.",
+                     "<strong>자체 리뷰:</strong> 지적 없음"):
+            with self.subTest(body=body):
+                latest = {**review("APPROVED", reviewer="implementer", ident=3), "body": body}
+                # The latest native submission should not simply fall back to
+                # an older approval from the same self-declared implementer.
+                self.fake.review_rows = [older, latest]
+                self.assertIn("exact-head", self.merge_dry(success=False))
+                self.fake.review_rows.append(alternate)
+                self.assertIn("reviewed by another (independent)", self.merge_dry())
+                self.fake.review_rows.append(prior_veto)
+                self.assertIn("changes requested by implementer", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
+    def test_later_declared_findings_survive_unsupported_coverage_formatting(self):
+        older = review("APPROVED")
+        alternate = review(reviewer="another", ident=4)
+        coverages = ("<p>Coverage notes.</p>\n\n", "<!-- coverage bookkeeping -->\n\n",
+                     "  \x60\x60\x60text\n  Coverage notes.\n  \x60\x60\x60\n\n",
+                     "    \x60\x60\x60text\n    Indented audit note.\n\n")
+        for state in ("APPROVED", "COMMENTED"):
+            for coverage in coverages:
+                with self.subTest(state=state, coverage=coverage):
+                    latest = {**review(state, ident=3),
+                              "body": coverage + "## Findings\n- The documented output is not produced.\n"}
+                    self.fake.review_rows = [older, alternate, latest]
+                    self.assertIn("changes requested by reviewer", self.merge_dry(success=False))
+        # A visible but malformed/uncompleted declaration is not evidence that
+        # findings were resolved, even without a usable approval line.
+        self.fake.review_rows = [older, alternate, {**review("COMMENTED", ident=3), "body": "## Findings"}]
+        self.assertIn("changes requested by reviewer", self.merge_dry(success=False))
+
+        for remark in ("<p>Ordinary coverage conversation.</p>",
+                       "<!--\n## Findings: Example kept in an HTML comment.\n-->",
+                       "\x60\x60\x60text\n## Findings: Example inside a code excerpt.\n\x60\x60\x60"):
+            with self.subTest(remark=remark):
+                self.fake.review_rows = [older, {**review("COMMENTED", ident=3), "body": remark}]
+                self.assertIn("reviewed by reviewer (independent)", self.merge_dry())
+        self.assertFalse(self.fake.writes)
+
     def test_latest_effective_decision_controls(self):
         # Creation id order is not submission order for a review saved as a draft.
         later = review("CHANGES_REQUESTED", ident=1)
