@@ -181,10 +181,10 @@ public:
 private:
     friend class Ipc::IpcChannel;
 #ifdef _WIN32
+    // The existing Qt façade can forward its original UTF-16 path directly.
+    static std::unique_ptr<IpcChannel> connectChildWide(const std::wstring& pipeName, std::string* error);
     void setReadTimeoutHookForTest(std::function<void(void*)> hook);
     void setDuplexCloseCancelHookForTest(std::function<void()> hook);
-    static std::unique_ptr<IpcChannel> createHostWithPipeQuotaForTest(
-        std::uint32_t outBytes, std::uint32_t inBytes, std::string* error);
     /** Creates the host pipe with explicit kernel quotas; createHost() uses 64 KiB each way. */
     static std::unique_ptr<IpcChannel> createHostWithPipeQuota(
         std::uint32_t outBytes, std::uint32_t inBytes, std::string* error);

@@ -1106,38 +1106,18 @@ std::unique_ptr<IpcChannel> IpcChannel::createHost(std::string* error)
 
 std::unique_ptr<IpcChannel> IpcChannel::connectChild(std::string_view endpoint, std::string* error)
 {
-    auto impl = std::make_unique<Impl>();
-    if (!impl->initEvents(error)) return {};
 #ifdef _WIN32
-    // A refused squatter can briefly hold the single Host instance. Wait for
-    // the Host to free it instead of failing the intended child, which closes
-    // the denial-of-service window a name guess alone would otherwise open.
-    const auto pipeName = fromUtf8(endpoint);
-    if (pipeName.empty()) {
+    const auto wide = fromUtf8(endpoint);
+    if (wide.empty()) {
         if (error) *error = "The IPC child endpoint is invalid.";
         return {};
     }
-    Deadline deadline(kPeerConnectTimeoutMs);
-    while (true) {
-        impl->pipe = CreateFileW(pipeName.c_str(),
-            GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-        if (impl->pipe != INVALID_HANDLE_VALUE) break;
-        const DWORD code = GetLastError();
-        const std::int64_t remaining = deadline.remainingTime();
-        if (code != ERROR_PIPE_BUSY || remaining <= 0) {
-            impl->pipe = nullptr;
-            if (error) *error = win32Error("CreateFile", code);
-            return {};
-        }
-        if (!WaitNamedPipeW(pipeName.c_str(),
-                DWORD(std::min<std::int64_t>(remaining, 0x7fffffff)))) {
-            const DWORD waitCode = GetLastError();
-            impl->pipe = nullptr;
-            if (error) *error = win32Error("WaitNamedPipe", waitCode);
-            return {};
-        }
-    }
+    auto channel = connectChildWide(wide, error);
+    if (channel) channel->_impl->endpoint = endpoint;
+    return channel;
 #else
+    auto impl = std::make_unique<Impl>();
+    if (!impl->initEvents(error)) return {};
     const int fd = parseDescriptor(endpoint);
     if (fd < 0) {
         if (error) *error = "The IPC child endpoint is invalid.";
@@ -1175,10 +1155,42 @@ std::unique_ptr<IpcChannel> IpcChannel::connectChild(std::string_view endpoint, 
     }
     impl->fd = fd;
     impl->seqpacket = (type == SOCK_SEQPACKET);
-#endif
     impl->endpoint = endpoint;
     return std::unique_ptr<IpcChannel>(new IpcChannel(std::move(impl)));
+#endif
 }
+
+#ifdef _WIN32
+std::unique_ptr<IpcChannel> IpcChannel::connectChildWide(const std::wstring& pipeName, std::string* error)
+{
+    auto impl = std::make_unique<Impl>();
+    if (!impl->initEvents(error)) return {};
+    // A refused squatter can briefly hold the single Host instance. Wait for
+    // the Host to free it instead of failing the intended child, which closes
+    // the denial-of-service window a name guess alone would otherwise open.
+    Deadline deadline(kPeerConnectTimeoutMs);
+    while (true) {
+        impl->pipe = CreateFileW(pipeName.c_str(),
+            GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (impl->pipe != INVALID_HANDLE_VALUE) break;
+        const DWORD code = GetLastError();
+        const std::int64_t remaining = deadline.remainingTime();
+        if (code != ERROR_PIPE_BUSY || remaining <= 0) {
+            impl->pipe = nullptr;
+            if (error) *error = win32Error("CreateFile", code);
+            return {};
+        }
+        if (!WaitNamedPipeW(pipeName.c_str(),
+                DWORD(std::min<std::int64_t>(remaining, 0x7fffffff)))) {
+            const DWORD waitCode = GetLastError();
+            impl->pipe = nullptr;
+            if (error) *error = win32Error("WaitNamedPipe", waitCode);
+            return {};
+        }
+    }
+    return std::unique_ptr<IpcChannel>(new IpcChannel(std::move(impl)));
+}
+#endif
 
 std::string IpcChannel::childEndpoint() const
 {
@@ -1377,12 +1389,6 @@ bool IpcChannel::waitForPeer(std::int64_t peerProcessId, int timeoutMs, std::str
 }
 
 #ifdef _WIN32
-std::unique_ptr<IpcChannel> IpcChannel::createHostWithPipeQuotaForTest(
-    std::uint32_t outBytes, std::uint32_t inBytes, std::string* error)
-{
-    return createHostWithPipeQuota(outBytes, inBytes, error);
-}
-
 std::unique_ptr<IpcChannel> IpcChannel::createHostWithPipeQuota(
     std::uint32_t outBytes, std::uint32_t inBytes, std::string* error)
 {

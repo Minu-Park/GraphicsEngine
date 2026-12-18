@@ -3,7 +3,7 @@
 #include "GraphicsEngineFramePlaneExport.h"
 #include "backend/GraphicsSharedBroker.h"
 
-#include <QString>
+#include "frameplane/FramePlaneValues.h"
 
 #ifdef Q_OS_MACOS
 struct kevent;
@@ -36,7 +36,7 @@ class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerProcess final
 public:
     [[nodiscard]] static GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> pin(
         std::uint64_t osProcessId,
-        QString* error = nullptr);
+        PlaneText* error = nullptr);
 
     ~GraphicsPeerProcess();
     GraphicsPeerProcess(const GraphicsPeerProcess&) = delete;

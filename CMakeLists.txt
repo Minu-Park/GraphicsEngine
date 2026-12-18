@@ -14,6 +14,7 @@ option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Rel
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
 option(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE "Build the Qt/VTK-free Workbench reference consumer." OFF)
+option(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE "Build the optional Qt-free local process transport in HEADLESS." OFF)
 option(GRAPHICSENGINE_BUILD_MESH_PROJECTION "Build the optional VTK compute-only MeshProjection SDK in HEADLESS." OFF)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -29,6 +30,9 @@ endif()
 
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
 set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
+if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+    message(FATAL_ERROR "The native FramePlane target requires the standalone HEADLESS profile")
+endif()
 if(GRAPHICSENGINE_BUILD_MESH_PROJECTION AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     message(FATAL_ERROR
         "GRAPHICSENGINE_BUILD_MESH_PROJECTION is a HEADLESS-only SDK option; the DEFAULT Viewer already includes mesh projection")
@@ -239,6 +243,70 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 endif()
 
+function(graphicsengine_add_frame_plane ipc_target)
+    if(GRAPHICSENGINE_BUILD_SHARED)
+        set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE SHARED)
+    else()
+        set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE STATIC)
+    endif()
+
+    add_library(GraphicsEngineFramePlane ${GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE}
+        src/frameplane/FramePlaneValues.h
+        src/frameplane/GraphicsFramePlaneHost.cpp
+        src/frameplane/GraphicsFramePlaneHost.h
+        src/frameplane/GraphicsFramePlaneOutbox.h
+        src/frameplane/GraphicsFramePlanePeer.cpp
+        src/frameplane/GraphicsFramePlanePeer.h
+        src/frameplane/GraphicsFramePlaneProtocol.cpp
+        src/frameplane/GraphicsFramePlaneProtocol.h
+        src/frameplane/GraphicsFramePlaneStorage.h
+        src/frameplane/GraphicsFramePlaneTypes.cpp
+        src/frameplane/GraphicsFramePlaneTypes.h
+        src/frameplane/GraphicsPeerProcess.cpp
+        src/frameplane/GraphicsPeerProcess.h
+    )
+    add_library(GraphicsEngine::FramePlane ALIAS GraphicsEngineFramePlane)
+    generate_export_header(GraphicsEngineFramePlane
+        EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/frameplane/GraphicsEngineFramePlaneExport.h")
+    target_sources(GraphicsEngineFramePlane PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/frameplane/GraphicsEngineFramePlaneExport.h")
+    if(NOT GRAPHICSENGINE_BUILD_SHARED)
+        target_compile_definitions(GraphicsEngineFramePlane PUBLIC GRAPHICSENGINEFRAMEPLANE_STATIC_DEFINE)
+    endif()
+    if(WIN32)
+        target_compile_definitions(GraphicsEngineFramePlane PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    set_target_properties(GraphicsEngineFramePlane PROPERTIES
+        EXPORT_NAME FramePlane
+        VERSION ${PROJECT_VERSION}
+        AUTOMOC OFF
+        AUTORCC OFF
+        AUTOUIC OFF
+    )
+    target_compile_features(GraphicsEngineFramePlane PUBLIC cxx_std_17)
+    target_include_directories(GraphicsEngineFramePlane
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/frameplane>
+    )
+    target_link_libraries(GraphicsEngineFramePlane
+        PUBLIC
+            GraphicsEngine::Engine
+            ${ipc_target}
+            GraphicsEngine::FrameWire
+            Threads::Threads
+    )
+    if(WIN32)
+        target_link_libraries(GraphicsEngineFramePlane PRIVATE bcrypt)
+    endif()
+    if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+        target_compile_definitions(GraphicsEngineFramePlane PUBLIC GRAPHICSENGINE_NATIVE_FRAMEPLANE)
+        graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFramePlane)
+    else()
+        graphicsengine_assert_qt_core_only(GraphicsEngineFramePlane)
+    endif()
+endfunction()
+
 if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
     set_target_properties(GraphicsEngineFrameWire PROPERTIES EXPORT_NAME FrameWire)
     install(TARGETS GraphicsEngineFrameWire EXPORT GraphicsEngineFrameWireTargets
@@ -258,6 +326,36 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
     if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
         include(cmake/GraphicsEngineBackend.cmake)
         include(cmake/GraphicsEngineRangeGeometry.cmake)
+        if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+            include(GenerateExportHeader)
+            add_library(GraphicsEngineNativeIpc STATIC
+                src/ipc/IpcEnvelope.h
+                src/ipc/IpcTransportTypes.h
+                src/ipc/NativeIpcChannel.cpp
+                src/ipc/NativeIpcChannel.h
+                src/ipc/NativeMessageFramer.h
+            )
+            set_target_properties(GraphicsEngineNativeIpc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+            target_compile_definitions(GraphicsEngineNativeIpc PUBLIC GRAPHICSENGINE_NATIVE_BACKING)
+            target_link_libraries(GraphicsEngineNativeIpc PUBLIC GraphicsEngine::Engine Threads::Threads)
+            if(WIN32)
+                target_compile_definitions(GraphicsEngineNativeIpc PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+                target_link_libraries(GraphicsEngineNativeIpc PRIVATE advapi32 bcrypt)
+            endif()
+            graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeIpc)
+            graphicsengine_add_frame_plane(GraphicsEngineNativeIpc)
+            if(GRAPHICSENGINE_BUILD_TESTS)
+                add_executable(GraphicsEngineNativeFramePlaneProcessTests
+                    tests/GraphicsNativeFramePlaneProcessTests.cpp)
+                target_link_libraries(GraphicsEngineNativeFramePlaneProcessTests
+                    PRIVATE GraphicsEngine::FramePlane)
+                graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeFramePlaneProcessTests)
+                add_test(NAME GraphicsEngineNativeFramePlaneProcessTests
+                    COMMAND GraphicsEngineNativeFramePlaneProcessTests)
+                set_tests_properties(GraphicsEngineNativeFramePlaneProcessTests PROPERTIES TIMEOUT 35)
+            endif()
+        endif()
+
         if(GRAPHICSENGINE_BUILD_MESH_PROJECTION)
             if(CMAKE_DISABLE_FIND_PACKAGE_VTK)
                 message(FATAL_ERROR "MeshProjectionSDK requires VTK CommonCore and CommonDataModel; enable VTK discovery or disable GRAPHICSENGINE_BUILD_MESH_PROJECTION")
@@ -365,61 +463,7 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfig.cmake"
 
 include(cmake/GraphicsEngineBackend.cmake)
 
-if(GRAPHICSENGINE_BUILD_SHARED)
-    set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE SHARED)
-else()
-    set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE STATIC)
-endif()
-
-add_library(GraphicsEngineFramePlane ${GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE}
-    src/frameplane/GraphicsFramePlaneHost.cpp
-    src/frameplane/GraphicsFramePlaneHost.h
-    src/frameplane/GraphicsFramePlaneOutbox.h
-    src/frameplane/GraphicsFramePlanePeer.cpp
-    src/frameplane/GraphicsFramePlanePeer.h
-    src/frameplane/GraphicsFramePlaneProtocol.cpp
-    src/frameplane/GraphicsFramePlaneProtocol.h
-    src/frameplane/GraphicsFramePlaneStorage.h
-    src/frameplane/GraphicsFramePlaneTypes.cpp
-    src/frameplane/GraphicsFramePlaneTypes.h
-    src/frameplane/GraphicsPeerProcess.cpp
-    src/frameplane/GraphicsPeerProcess.h
-)
-add_library(GraphicsEngine::FramePlane ALIAS GraphicsEngineFramePlane)
-generate_export_header(GraphicsEngineFramePlane
-    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/frameplane/GraphicsEngineFramePlaneExport.h")
-target_sources(GraphicsEngineFramePlane PRIVATE
-    "${CMAKE_CURRENT_BINARY_DIR}/frameplane/GraphicsEngineFramePlaneExport.h")
-if(NOT GRAPHICSENGINE_BUILD_SHARED)
-    target_compile_definitions(GraphicsEngineFramePlane PUBLIC GRAPHICSENGINEFRAMEPLANE_STATIC_DEFINE)
-endif()
-if(WIN32)
-    target_compile_definitions(GraphicsEngineFramePlane PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-endif()
-set_target_properties(GraphicsEngineFramePlane PROPERTIES
-    EXPORT_NAME FramePlane
-    VERSION ${PROJECT_VERSION}
-    AUTOMOC OFF
-    AUTORCC OFF
-    AUTOUIC OFF
-)
-target_compile_features(GraphicsEngineFramePlane PUBLIC cxx_std_17)
-target_include_directories(GraphicsEngineFramePlane
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/frameplane>
-)
-target_link_libraries(GraphicsEngineFramePlane
-    PUBLIC
-        GraphicsEngine::Engine
-        GraphicsEngine::LocalIpc
-        GraphicsEngine::FrameWire
-        Threads::Threads
-)
-if(WIN32)
-    target_link_libraries(GraphicsEngineFramePlane PRIVATE bcrypt)
-endif()
-graphicsengine_assert_qt_core_only(GraphicsEngineFramePlane)
+graphicsengine_add_frame_plane(GraphicsEngine::LocalIpc)
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)

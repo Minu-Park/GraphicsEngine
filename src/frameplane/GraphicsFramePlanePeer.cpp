@@ -5,7 +5,6 @@
 #include "frameplane/GraphicsFramePlaneStorage.h"
 #include "backend/GraphicsFramePlaneTestProbe.h"
 #include "frameplane/GraphicsFrameWire.h"
-#include "ipc/IpcChannel.h"
 
 #include <algorithm>
 #include <array>
@@ -22,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -49,16 +48,16 @@ constexpr std::size_t kProducerContentPoolHeadroom = 2U;
 // Peer-local high-bit namespace so admission domainIds never collide across hosts, sessions, or local GraphicsEngines.
 std::atomic<std::uint64_t> gNextPeerSessionDomainId{1U};
 
-[[nodiscard]] QString failureText(const Ipc::IpcChannel::IpcFailure& failure)
+[[nodiscard]] PlaneText failureText(const PlaneChannel::IpcFailure& failure)
 {
     if (!failure.operation) return {};
-    if (failure.nativeCode == 0U) return QString::fromLatin1(failure.operation);
-    return QStringLiteral("%1 (%2)").arg(QString::fromLatin1(failure.operation)).arg(failure.nativeCode);
+    if (failure.nativeCode == 0U) return detail::textFromUtf8(failure.operation);
+    return detail::formatText("%1 (%2)", detail::textFromUtf8(failure.operation), failure.nativeCode);
 }
 
 std::uint64_t currentOsProcessId() noexcept
 {
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     return static_cast<std::uint64_t>(GetCurrentProcessId());
 #else
     return static_cast<std::uint64_t>(::getpid());
@@ -445,7 +444,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
          const GraphicsConnectionEpoch epochIn,
          const std::uint64_t domain,
          std::vector<GraphicsBackingClass> classesIn,
-         std::unique_ptr<Ipc::IpcChannel> channelIn,
+         std::unique_ptr<PlaneChannel> channelIn,
          GraphicsPeerOptions optionsIn)
         : role(roleIn)
         , canWrite(roleCanWrite(roleIn))
@@ -575,7 +574,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     {
         std::size_t bytes = 0;
         std::size_t alignment = 0;
-        QString reason;
+        PlaneText reason;
     };
 
     struct PeerLeaseRecord final
@@ -683,7 +682,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     const GraphicsConnectionEpoch epoch;
     const std::uint64_t domainId;
     const GraphicsPeerOptions options;
-    std::unique_ptr<Ipc::IpcChannel> channel;
+    std::unique_ptr<PlaneChannel> channel;
     std::unique_ptr<GraphicsSharedCreditWallet> wallet; // producer only
     std::size_t writerPoolSlots = 0; // writable backings the producer pools can hold; I/O thread only
 
@@ -781,7 +780,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::chrono::steady_clock::time_point goodbyeDeadline{};
     GraphicsSessionEndReason endReason = GraphicsSessionEndReason::PeerClosed;
     GraphicsProtocolError protocolError = GraphicsProtocolError::None;
-    QString endDetail;
+    PlaneText endDetail;
 
     std::atomic<std::uint64_t> statInstalls{0};
     std::atomic<std::uint64_t> statInstallFailures{0};
@@ -1241,7 +1240,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return GraphicsClassState::NotPrepared;
     }
 
-    [[nodiscard]] QString classRefusalReason(const std::size_t bytes, const std::size_t alignment) const
+    [[nodiscard]] PlaneText classRefusalReason(const std::size_t bytes, const std::size_t alignment) const
     {
         std::lock_guard<std::mutex> clsLock(classStateMutex);
         for (const auto& ref : refusedClasses) {
@@ -1940,7 +1939,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
 
     // -- I/O loop ----------------------------------------------------------------------------------
 
-    bool fail(const GraphicsSessionEndReason reason, const GraphicsProtocolError error, QString text = {})
+    bool fail(const GraphicsSessionEndReason reason, const GraphicsProtocolError error, PlaneText text = {})
     {
         if (!endSet) {
             endSet = true;
@@ -1954,7 +1953,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return false;
     }
 
-    bool protocolFail(const GraphicsProtocolError error, QString text = {})
+    bool protocolFail(const GraphicsProtocolError error, PlaneText text = {})
     {
         return fail(GraphicsSessionEndReason::ProtocolError, error, std::move(text));
     }
@@ -1966,7 +1965,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return GraphicsSessionEndReason::PeerClosed;
     }
 
-    void armStartedLink(OutboundLink& link, Ipc::IpcChannel::TxCursor& tx) noexcept
+    void armStartedLink(OutboundLink& link, PlaneChannel::TxCursor& tx) noexcept
     {
         tx.reset();
         switch (link.kind) {
@@ -1974,7 +1973,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             const auto* const slot = static_cast<const ClassDemandEntry*>(link.record);
             const std::size_t wireBytes = encodeCreditRequestInline(
                 controlTxBuffer.data(), slot->bytes, slot->alignment);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
         }
@@ -1982,13 +1981,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             const auto* const entry = static_cast<const ClassDemandEntry*>(link.record);
             const std::size_t wireBytes = encodeClassDemandInline(
                 controlTxBuffer.data(), entry->bytes, entry->alignment, entry->pendingSequence);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
         }
         case OutboundKind::PeerPublish: {
             const auto* const rec = static_cast<const PeerLeaseRecord*>(link.record);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{
+            tx.slices[0] = PlaneChannel::TxSlice{
                 reinterpret_cast<const char*>(rec->publishBuffer.data()),
                 rec->publishBuffer.size()};
             tx.sliceCount = 1U;
@@ -1996,7 +1995,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
         case OutboundKind::PeerTransaction: {
             const auto* const rec = static_cast<const TxnRecord*>(link.record);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{
+            tx.slices[0] = PlaneChannel::TxSlice{
                 reinterpret_cast<const char*>(rec->buffer.data()),
                 rec->buffer.size()};
             tx.sliceCount = 1U;
@@ -2006,13 +2005,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             const auto* const rec = static_cast<const PeerLeaseRecord*>(link.record);
             const std::size_t wireBytes = encodeReleaseInline(
                 controlTxBuffer.data(), rec->leaseId, rec->generation);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
         }
         case OutboundKind::PeerGoodbye: {
             const std::size_t wireBytes = encodeGoodbyeInline(controlTxBuffer.data(), grantsReceivedIoThread);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
         }
@@ -2117,7 +2116,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
     }
 
-    void reapOutboxAndRecords(Ipc::IpcChannel::TxCursor* const activeTx) noexcept
+    void reapOutboxAndRecords(PlaneChannel::TxCursor* const activeTx) noexcept
     {
         closed.store(true, std::memory_order_release);
         outbox.closeAllAdmission();
@@ -2151,7 +2150,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
 
     void run()
     {
-        QString duplexError;
+        PlaneText duplexError;
         if (!channel->beginDuplex(&duplexError)) {
             const GraphicsSessionEndReason reason = channel->isClosed()
                 ? closedReason()
@@ -2162,7 +2161,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return;
         }
 
-        Ipc::IpcChannel::TxCursor activeTx;
+        PlaneChannel::TxCursor activeTx;
         OutboundLink* startedLink = nullptr;
         bool running = !outbox.hasStateViolation();
 
@@ -2172,7 +2171,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
 #endif
             if (outbox.hasStateViolation()) {
                 running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
-                    QStringLiteral("Outbound link state violation."));
+                    GE_PLANE_TEXT("Outbound link state violation."));
                 break;
             }
             if (canWrite) serviceClassDemands();
@@ -2183,7 +2182,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 }
             }
 
-            Ipc::IpcChannel::DuplexDeadline deadline{kReceiveSliceMs};
+            PlaneChannel::DuplexDeadline deadline{kReceiveSliceMs};
             if (warmDemandDeadline != std::chrono::steady_clock::time_point::max()) {
                 const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
                     warmDemandDeadline - std::chrono::steady_clock::now()).count();
@@ -2199,30 +2198,30 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 deadline.timeoutMs = std::min(deadline.timeoutMs, static_cast<int>(remainingMs));
             }
 
-            Ipc::IpcChannel::RxFrameView rx{};
-            Ipc::IpcChannel::IpcFailure failure{};
+            PlaneChannel::RxFrameView rx{};
+            PlaneChannel::IpcFailure failure{};
             const auto events = channel->pumpDuplex(
                 startedLink != nullptr ? &activeTx : nullptr, &rx, deadline, &failure);
 
-            if (events.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
+            if (events.testFlag(PlaneChannel::DuplexEvent::WriteComplete)) {
                 if (startedLink != nullptr) {
                     activeTx.reset();
                     completeStartedLink(*startedLink);
                     startedLink = nullptr;
                 }
             }
-            if (events.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
+            if (events.testFlag(PlaneChannel::DuplexEvent::ReadComplete)) {
                 running = handleMessage(rx);
             }
-            if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Closed)) {
+            if (running && events.testFlag(PlaneChannel::DuplexEvent::Closed)) {
                 running = fail(closedReason(), GraphicsProtocolError::None, failureText(failure));
             }
-            if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Error)) {
+            if (running && events.testFlag(PlaneChannel::DuplexEvent::Error)) {
                 running = fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, failureText(failure));
             }
             if (running && outbox.hasStateViolation()) {
                 running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
-                    QStringLiteral("Outbound link state violation."));
+                    GE_PLANE_TEXT("Outbound link state violation."));
             }
         }
 
@@ -2230,24 +2229,24 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         finish();
     }
 
-    bool handleMessage(Ipc::IpcChannel::RxFrameView& rx)
+    bool handleMessage(PlaneChannel::RxFrameView& rx)
     {
-        const QByteArray payload = QByteArray::fromRawData(rx.data, rx.size);
+        const auto payload = detail::borrowBytes(rx.data, rx.size);
         MessageType type{};
         switch (peekMessageHeader(payload, &type)) {
         case MessageHeaderStatus::Ok:
             break;
         case MessageHeaderStatus::UnknownType:
             rx.descriptor.reset();
-            return protocolFail(GraphicsProtocolError::UnknownMessageType, QStringLiteral("Unknown message type."));
+            return protocolFail(GraphicsProtocolError::UnknownMessageType, GE_PLANE_TEXT("Unknown message type."));
         case MessageHeaderStatus::Truncated:
         case MessageHeaderStatus::BadFlags:
             rx.descriptor.reset();
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed message header."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed message header."));
         }
         if (type != MessageType::Install && rx.descriptor.has_value()) {
             rx.descriptor.reset();
-            return protocolFail(GraphicsProtocolError::UnsolicitedDescriptor, QStringLiteral("Unexpected region descriptor."));
+            return protocolFail(GraphicsProtocolError::UnsolicitedDescriptor, GE_PLANE_TEXT("Unexpected region descriptor."));
         }
         switch (type) {
         case MessageType::Install:
@@ -2276,7 +2275,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             break;
         }
         return protocolFail(GraphicsProtocolError::UnexpectedMessage,
-            QStringLiteral("Message type %1 is not valid here.").arg(static_cast<int>(type)));
+            detail::formatText("Message type %1 is not valid here.", static_cast<int>(type)));
     }
 
     /**
@@ -2358,26 +2357,26 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         notifyWaiters();
     }
 
-    bool handleInstall(Ipc::IpcChannel::RxFrameView& rx, const QByteArray& payload)
+    bool handleInstall(PlaneChannel::RxFrameView& rx, PlaneBytesView payload)
     {
         if (!rx.descriptor.has_value()) {
-            return protocolFail(GraphicsProtocolError::MissingDescriptor, QStringLiteral("Install carries no descriptor."));
+            return protocolFail(GraphicsProtocolError::MissingDescriptor, GE_PLANE_TEXT("Install carries no descriptor."));
         }
         InstallMessage install;
         if (!decodeInstall(payload, &install)) {
             rx.descriptor.reset();
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Install."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed Install."));
         }
         GraphicsSharedAllocation::SharedLayout layout;
         if (!toLayout(install.mappedBytes, install.payloadOffset, install.payloadCapacity, install.alignment, &layout)) {
             rx.descriptor.reset();
-            return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("Install layout is out of range."));
+            return protocolFail(GraphicsProtocolError::InstallRejected, GE_PLANE_TEXT("Install layout is out of range."));
         }
         const bool writable = install.access == GraphicsBackingAccess::Writable;
         if (writable ? !canWrite : !canRead) {
             rx.descriptor.reset();
             return protocolFail(GraphicsProtocolError::InstallRejected,
-                QStringLiteral("Install access is outside the capabilities of this session."));
+                GE_PLANE_TEXT("Install access is outside the capabilities of this session."));
         }
         auto& table = writable ? installs : readInstalls;
         {
@@ -2385,7 +2384,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             if (table.count(install.allocationId) != 0U) {
                 rx.descriptor.reset();
                 return protocolFail(GraphicsProtocolError::InstallRejected,
-                    QStringLiteral("Backing %1 is installed twice.").arg(install.allocationId));
+                    detail::formatText("Backing %1 is installed twice.", install.allocationId));
             }
             const bool alreadyFailed = writable
                 ? failedWritableInstalls.count(install.allocationId) != 0U
@@ -2415,7 +2414,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         statInstalls.fetch_add(1U, std::memory_order_relaxed);
         if (writable && !growWriterPools(writableInstalls)) {
             return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
-                QStringLiteral("The producer pools could not grow for an installed backing."));
+                GE_PLANE_TEXT("The producer pools could not grow for an installed backing."));
         }
         return true;
     }
@@ -2444,11 +2443,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return true;
     }
 
-    bool handleRetire(const QByteArray& payload)
+    bool handleRetire(PlaneBytesView payload)
     {
         RetireMessage retire;
         if (!decodeRetire(payload, &retire)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Retire."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed Retire."));
         }
         Installed dropped; // unmapped after the lock is released, once no local holder remains
         bool failedRetired = false;
@@ -2463,7 +2462,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     const auto failedIt = failedWritableInstalls.find(retire.allocationId);
                     if (failedIt == failedWritableInstalls.end()) {
                         return protocolFail(GraphicsProtocolError::UnknownBacking,
-                            QStringLiteral("Retire names backing %1, which is not installed.").arg(retire.allocationId));
+                            detail::formatText("Retire names backing %1, which is not installed.", retire.allocationId));
                     }
                     failedClass = {failedIt->second.bytes, failedIt->second.alignment};
                     failedGeneration = failedIt->second.failureGeneration;
@@ -2472,7 +2471,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     const auto failedIt = failedReadInstalls.find(retire.allocationId);
                     if (failedIt == failedReadInstalls.end()) {
                         return protocolFail(GraphicsProtocolError::UnknownBacking,
-                            QStringLiteral("Retire names backing %1, which is not installed.").arg(retire.allocationId));
+                            detail::formatText("Retire names backing %1, which is not installed.", retire.allocationId));
                     }
                     failedClass = failedIt->second;
                     failedReadInstalls.erase(failedIt);
@@ -2508,12 +2507,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return true;
     }
 
-    bool handleGrant(const QByteArray& payload)
+    bool handleGrant(PlaneBytesView payload)
     {
         FRAMEPLANE_TEST_PROBE(PeerPublish);
         GrantMessage grant;
         if (!decodeGrant(payload, &grant)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Grant."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed Grant."));
         }
         if (goodbyeStarted.load(std::memory_order_acquire)) {
             return true; // late grant after Goodbye is discarded; the host releases unseen grants on Goodbye
@@ -2531,16 +2530,16 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     return true;
                 }
                 return protocolFail(GraphicsProtocolError::UnknownBacking,
-                    QStringLiteral("Grant names backing %1, which is not installed.").arg(grant.allocationId));
+                    detail::formatText("Grant names backing %1, which is not installed.", grant.allocationId));
             }
             installed = it->second;
         }
         if (!sameLayout(installed.layout, grant.mappedBytes, grant.payloadOffset, grant.classBytes, grant.alignment)) {
-            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Grant does not match its installed backing."));
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("Grant does not match its installed backing."));
         }
         PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(grant.leaseId, grant.generation);
         if (leaseRec == nullptr) {
-            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Duplicate grant lease id."));
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("Duplicate grant lease id."));
         }
         {
             std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
@@ -2554,7 +2553,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
                 recycleLeaseRecordLocked(grant.leaseId);
             }
-            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("The grant could not be bound."));
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("The grant could not be bound."));
         }
         GraphicsWriterGrant writerGrant;
         writerGrant.allocationId = grant.allocationId;
@@ -2571,7 +2570,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             const bool duringGoodbye = goodbyeStarted.load(std::memory_order_acquire);
             const bool result = duringGoodbye
                 ? true
-                : protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("The wallet refused the credit."));
+                : protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("The wallet refused the credit."));
             {
                 std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
                 recycleLeaseRecordLocked(grant.leaseId);
@@ -2586,17 +2585,17 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return true;
     }
 
-    bool handleClassUpdate(const QByteArray& payload)
+    bool handleClassUpdate(PlaneBytesView payload)
     {
         ClassUpdateMessage update;
         if (!decodeClassUpdate(payload, &update) || update.classes.empty()) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed ClassUpdate."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed ClassUpdate."));
         }
         if (goodbyeStarted.load(std::memory_order_acquire) || !wallet) {
             return true;
         }
         if (!wallet->prepareClasses(update.classes.data(), update.classes.size())) {
-            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Wallet rejected ClassUpdate."));
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("Wallet rejected ClassUpdate."));
         }
         {
             std::lock_guard<std::mutex> clsLock(classStateMutex);
@@ -2622,11 +2621,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return true;
     }
 
-    bool handleClassDemandResult(const QByteArray& payload)
+    bool handleClassDemandResult(PlaneBytesView payload)
     {
         ClassDemandResultMessage result;
         if (!decodeClassDemandResult(payload, &result) || !fitsSize(result.bytes) || !fitsSize(result.alignment))
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed ClassDemandResult."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed ClassDemandResult."));
         bool matched = false;
         {
             std::lock_guard<std::mutex> lock(classStateMutex);
@@ -2646,22 +2645,22 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 }
             }
         }
-        if (!matched) return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Unexpected demand result sequence."));
+        if (!matched) return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Unexpected demand result sequence."));
         // Host commits Install/Grant before the result; FIFO and sequential I/O mean deposit has already completed.
         notifyWaiters();
         return true;
     }
 
-    bool handleClassRefused(const QByteArray& payload)
+    bool handleClassRefused(PlaneBytesView payload)
     {
         ClassRefusedMessage refused;
         if (!decodeClassRefused(payload, &refused)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed ClassRefused."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed ClassRefused."));
         }
         if (refused.bytes == 0U || refused.alignment == 0U
             || (refused.alignment & (refused.alignment - 1U)) != 0U
             || !fitsSize(refused.bytes) || !fitsSize(refused.alignment)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Invalid ClassRefused shape."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Invalid ClassRefused shape."));
         }
         const auto bytes = static_cast<std::size_t>(refused.bytes);
         const auto alignment = static_cast<std::size_t>(refused.alignment);
@@ -2669,7 +2668,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         {
             std::lock_guard<std::mutex> clsLock(classStateMutex);
             bool found = false;
-            const QString reasonStr = QString::fromStdString(refused.reason);
+            const PlaneText reasonStr = detail::textFromUtf8(refused.reason);
             if (auto* entry = findDemandEntry(bytes, alignment)) {
                 entry->prepared.store(false, std::memory_order_release);
                 entry->admission.fetch_and(~kWarmDemandPending, std::memory_order_acq_rel);
@@ -2687,24 +2686,24 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 else refusedClasses.push_back(ClassRefusalEntry{bytes, alignment, reasonStr});
             }
         }
-        if (overflow) return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Too many refused classes."));
+        if (overflow) return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Too many refused classes."));
         if (wallet) wallet->markClassRefused(bytes, alignment);
         notifyWaiters();
         return true;
     }
 
-    bool handleReclaim(const QByteArray& payload)
+    bool handleReclaim(PlaneBytesView payload)
     {
         ReclaimMessage reclaim;
         if (!decodeReclaim(payload, &reclaim)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Reclaim."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed Reclaim."));
         }
         statReclaims.fetch_add(1U, std::memory_order_relaxed);
         if (goodbyeStarted.load(std::memory_order_acquire) || !wallet) {
             return true;
         }
         if (!fitsSize(reclaim.classBytes) || !fitsSize(reclaim.alignment) || !fitsSize(reclaim.count)) {
-            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Reclaim values are out of range."));
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("Reclaim values are out of range."));
         }
         const auto classBytes = static_cast<std::size_t>(reclaim.classBytes);
         const auto alignment = static_cast<std::size_t>(reclaim.alignment);
@@ -2719,7 +2718,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
         }
         if (!knownClass) {
-            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Reclaim names an unknown class."));
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("Reclaim names an unknown class."));
         }
         (void)wallet->reclaimCredits(classBytes, alignment, static_cast<std::size_t>(reclaim.count));
         return true;
@@ -2815,21 +2814,21 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return GraphicsBorrowCheck::OutsideOfferedExtents;
     }
 
-    bool handleFrame(const QByteArray& payload)
+    bool handleFrame(PlaneBytesView payload)
     {
         const std::uint8_t* routeData = nullptr;
         std::size_t routeSize = 0U;
         const DecodePayloadStatus status = decodeFrameView(
-            payload.constData(), static_cast<std::size_t>(payload.size()),
+            detail::byteData(payload), static_cast<std::size_t>(payload.size()),
             readerLeasesScratch, &routeData, &routeSize, readerFrameSlicesScratch);
         if (status == DecodePayloadStatus::RouteTooLarge) {
-            return protocolFail(GraphicsProtocolError::RouteTooLarge, QStringLiteral("Frame route metadata exceeds maximum."));
+            return protocolFail(GraphicsProtocolError::RouteTooLarge, GE_PLANE_TEXT("Frame route metadata exceeds maximum."));
         }
         if (status == DecodePayloadStatus::InvalidBatch) {
-            return protocolFail(GraphicsProtocolError::InvalidBatch, QStringLiteral("Invalid Frame batch."));
+            return protocolFail(GraphicsProtocolError::InvalidBatch, GE_PLANE_TEXT("Invalid Frame batch."));
         }
         if (status != DecodePayloadStatus::Ok || readerFrameSlicesScratch.empty()) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Frame."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed Frame."));
         }
 
         readerBackingScratch.clear();
@@ -2845,10 +2844,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                         return true;
                     }
                     return protocolFail(GraphicsProtocolError::UnknownBacking,
-                        QStringLiteral("Frame names backing %1, which is not installed read-only.").arg(entry.allocationId));
+                        detail::formatText("Frame names backing %1, which is not installed read-only.", entry.allocationId));
                 }
                 if (!sameLayout(it->second.layout, entry.mappedBytes, entry.payloadOffset, entry.payloadCapacity, entry.alignment)) {
-                    return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("Frame does not match its installed backing."));
+                    return protocolFail(GraphicsProtocolError::InstallRejected, GE_PLANE_TEXT("Frame does not match its installed backing."));
                 }
                 readerBackingScratch.push_back(it->second);
             }
@@ -2859,7 +2858,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             const FrameLeaseEntry& entry = readerLeasesScratch[i];
             PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(entry.leaseId, entry.generation);
             if (leaseRec == nullptr) {
-                const bool failOk = protocolFail(GraphicsProtocolError::DuplicateLease, QStringLiteral("Duplicate reader lease id."));
+                const bool failOk = protocolFail(GraphicsProtocolError::DuplicateLease, GE_PLANE_TEXT("Duplicate reader lease id."));
                 readerViewsScratch.clear();
                 return failOk;
             }
@@ -2880,7 +2879,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 readerBackingScratch[i].mapping, readerBackingScratch[i].layout, entry.generation, releaseHook(*leaseRec),
                 {}, domainId, provenance);
             if (!view) {
-                const bool failOk = protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("A backing is not sealed at the frame's generation."));
+                const bool failOk = protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("A backing is not sealed at the frame's generation."));
                 readerViewsScratch.clear();
                 return failOk;
             }
@@ -2911,15 +2910,15 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return protocolFail(
                 importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
                                               : GraphicsProtocolError::FrameDecodeFailed,
-                QStringLiteral("The frame body was refused."));
+                GE_PLANE_TEXT("The frame body was refused."));
         }
         if (trailingBytes) {
             readerFramesScratch.clear();
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Bytes trail the frame body."));
         }
         if (!recordOfferedExtents()) {
             readerFramesScratch.clear();
-            return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("The offered extents could not be recorded."));
+            return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("The offered extents could not be recorded."));
         }
         statFrames.fetch_add(readerFrameSlicesScratch.size(), std::memory_order_relaxed);
         if (options.onFrame) {
@@ -3037,7 +3036,7 @@ GraphicsClassState GraphicsFramePlanePeerSession::classState(
     return m_core->classState(bytes, alignment);
 }
 
-QString GraphicsFramePlanePeerSession::classRefusalReason(
+PlaneText GraphicsFramePlanePeerSession::classRefusalReason(
     const std::size_t bytes, const std::size_t alignment) const
 {
     return m_core->classRefusalReason(bytes, alignment);
@@ -3194,19 +3193,19 @@ GraphicsFramePlaneStats GraphicsFramePlanePeerSession::stats() const
 // ---------------------------------------------------------------------------
 
 GraphicsPeerConnectResult GraphicsFramePlanePeer::connect(
-    const QString& invitationToken,
+    const PlaneText& invitationToken,
     const GraphicsPeerRole role,
     GraphicsPeerOptions options)
 {
-    QString endpoint;
+    PlaneText endpoint;
     std::array<std::uint8_t, kNonceBytes> nonce{};
-    QString parseError;
+    PlaneText parseError;
     if (!decodeInvitationToken(invitationToken, &endpoint, &nonce, &parseError)) {
         return GraphicsPeerConnectResult{nullptr, GraphicsPeerRejectReason::InvalidMessage, parseError};
     }
 
-    QString connectError;
-    auto channel = Ipc::IpcChannel::connectChild(endpoint, &connectError);
+    PlaneText connectError;
+    auto channel = PlaneChannel::connectChild(endpoint, &connectError);
     if (!channel) {
         return GraphicsPeerConnectResult{nullptr, GraphicsPeerRejectReason::ChannelError, connectError};
     }
@@ -3218,61 +3217,61 @@ GraphicsPeerConnectResult GraphicsFramePlanePeer::connect(
     hello.nonce = nonce;
     hello.osProcessId = currentOsProcessId();
 
-    QString sendError;
+    PlaneText sendError;
     if (!channel->send(encodeHello(hello), &sendError)) {
         channel->close();
         return GraphicsPeerConnectResult{nullptr, GraphicsPeerRejectReason::ChannelError, sendError};
     }
 
-    Ipc::IpcChannel::Message message;
-    QString rxError;
+    PlaneChannel::Message message;
+    PlaneText rxError;
     const auto status = channel->receive(&message, options.handshakeTimeoutMs, &rxError);
-    if (status == Ipc::IpcChannel::ReceiveStatus::Timeout) {
+    if (status == PlaneChannel::ReceiveStatus::Timeout) {
         channel->close();
         return GraphicsPeerConnectResult{
-            nullptr, GraphicsPeerRejectReason::Timeout, QStringLiteral("Timed out waiting for Welcome.")};
+            nullptr, GraphicsPeerRejectReason::Timeout, GE_PLANE_TEXT("Timed out waiting for Welcome.")};
     }
-    if (status != Ipc::IpcChannel::ReceiveStatus::Message || message.descriptor.has_value()) {
+    if (status != PlaneChannel::ReceiveStatus::Message || message.descriptor.has_value()) {
         channel->close();
         return GraphicsPeerConnectResult{
             nullptr,
             GraphicsPeerRejectReason::ChannelError,
-            rxError.isEmpty() ? QStringLiteral("Channel closed during handshake.") : rxError};
+            (rxError.size() == 0) ? GE_PLANE_TEXT("Channel closed during handshake.") : rxError};
     }
 
     MessageType type{};
     if (peekMessageHeader(message.payload, &type) != MessageHeaderStatus::Ok) {
         channel->close();
         return GraphicsPeerConnectResult{
-            nullptr, GraphicsPeerRejectReason::InvalidMessage, QStringLiteral("Invalid handshake response header.")};
+            nullptr, GraphicsPeerRejectReason::InvalidMessage, GE_PLANE_TEXT("Invalid handshake response header.")};
     }
     if (type == MessageType::Reject) {
         RejectMessage reject;
         channel->close();
         if (!decodeReject(message.payload, &reject)) {
             return GraphicsPeerConnectResult{
-                nullptr, GraphicsPeerRejectReason::InvalidMessage, QStringLiteral("Malformed Reject message.")};
+                nullptr, GraphicsPeerRejectReason::InvalidMessage, GE_PLANE_TEXT("Malformed Reject message.")};
         }
-        return GraphicsPeerConnectResult{nullptr, reject.reason, QString::fromStdString(reject.detail)};
+        return GraphicsPeerConnectResult{nullptr, reject.reason, detail::textFromUtf8(reject.detail)};
     }
     if (type != MessageType::Welcome) {
         channel->close();
         return GraphicsPeerConnectResult{
-            nullptr, GraphicsPeerRejectReason::InvalidMessage, QStringLiteral("Unexpected handshake response message.")};
+            nullptr, GraphicsPeerRejectReason::InvalidMessage, GE_PLANE_TEXT("Unexpected handshake response message.")};
     }
 
     WelcomeMessage welcome;
     if (!decodeWelcome(message.payload, &welcome)) {
         channel->close();
         return GraphicsPeerConnectResult{
-            nullptr, GraphicsPeerRejectReason::InvalidMessage, QStringLiteral("Malformed Welcome message.")};
+            nullptr, GraphicsPeerRejectReason::InvalidMessage, GE_PLANE_TEXT("Malformed Welcome message.")};
     }
     if (!roleCanWrite(role) && !welcome.classes.empty()) {
         channel->close();
         return GraphicsPeerConnectResult{
             nullptr,
             GraphicsPeerRejectReason::InvalidMessage,
-            QStringLiteral("Welcome classes do not match the peer role.")};
+            GE_PLANE_TEXT("Welcome classes do not match the peer role.")};
     }
 
     // Assign a peer-process-unique admission domainId so sessions from distinct hosts or local engines never collide.

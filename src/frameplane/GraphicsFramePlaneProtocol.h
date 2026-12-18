@@ -3,8 +3,7 @@
 #include "GraphicsEngineFramePlaneExport.h"
 #include "backend/GraphicsSharedBroker.h"
 
-#include <QByteArray>
-#include <QString>
+#include "frameplane/FramePlaneValues.h"
 
 #include <array>
 #include <cstddef>
@@ -199,8 +198,8 @@ struct PublishStorageRef : GraphicsSubmittedLease
 struct PublishMessage
 {
     std::vector<PublishStorageRef> leases;
-    QByteArray routeBytes;
-    std::vector<QByteArray> frameBodies;
+    PlaneBytes routeBytes;
+    std::vector<PlaneBytes> frameBodies;
 };
 
 struct FrameLeaseEntry
@@ -217,8 +216,8 @@ struct FrameLeaseEntry
 struct FrameMessage
 {
     std::vector<FrameLeaseEntry> readerLeases;
-    QByteArray routeBytes;
-    std::vector<QByteArray> frameBodies;
+    PlaneBytes routeBytes;
+    std::vector<PlaneBytes> frameBodies;
 };
 
 struct ClassUpdateMessage
@@ -279,21 +278,21 @@ struct ReclaimMessage
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool generateNonce128(
     std::array<std::uint8_t, kNonceBytes>& out,
-    QString* error = nullptr);
+    PlaneText* error = nullptr);
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool constantTimeEqual16(
     const std::array<std::uint8_t, kNonceBytes>& a,
     const std::array<std::uint8_t, kNonceBytes>& b) noexcept;
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QString encodeInvitationToken(
-    const QString& endpoint,
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneText encodeInvitationToken(
+    const PlaneText& endpoint,
     const std::array<std::uint8_t, kNonceBytes>& nonce);
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeInvitationToken(
-    const QString& token,
-    QString* endpointOut,
+    const PlaneText& token,
+    PlaneText* endpointOut,
     std::array<std::uint8_t, kNonceBytes>* nonceOut,
-    QString* error = nullptr);
+    PlaneText* error = nullptr);
 
 enum class MessageHeaderStatus : std::uint8_t
 {
@@ -307,36 +306,36 @@ enum class MessageHeaderStatus : std::uint8_t
 };
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT MessageHeaderStatus peekMessageHeader(
-    const QByteArray& payload,
+    PlaneBytesView payload,
     MessageType* typeOut) noexcept;
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool peekMessageType(
-    const QByteArray& payload,
+    PlaneBytesView payload,
     MessageType* typeOut) noexcept;
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeHello(const HelloMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeHello(const QByteArray& payload, HelloMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeHello(const HelloMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeHello(PlaneBytesView payload, HelloMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeWelcome(const WelcomeMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeWelcome(const QByteArray& payload, WelcomeMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeWelcome(const WelcomeMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeWelcome(PlaneBytesView payload, WelcomeMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeReject(const RejectMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeReject(const QByteArray& payload, RejectMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeReject(const RejectMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeReject(PlaneBytesView payload, RejectMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeInstall(const InstallMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeInstall(const QByteArray& payload, InstallMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeInstall(const InstallMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeInstall(PlaneBytesView payload, InstallMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeGrant(const GrantMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeGrant(const QByteArray& payload, GrantMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeGrant(const GrantMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeGrant(PlaneBytesView payload, GrantMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeRetire(const RetireMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeRetire(const QByteArray& payload, RetireMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeRetire(const RetireMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeRetire(PlaneBytesView payload, RetireMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeCreditRequest(const CreditRequestMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeCreditRequest(const QByteArray& payload, CreditRequestMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeCreditRequest(const CreditRequestMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeCreditRequest(PlaneBytesView payload, CreditRequestMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodePublish(const PublishMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodePublish(const QByteArray& payload, PublishMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodePublish(const PublishMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodePublish(PlaneBytesView payload, PublishMessage* out);
 
 /**
  * Writes the Publish v3 header, lease table, route bytes, and frame count into @p out
@@ -379,8 +378,8 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void finishPublishFrame(
     std::size_t* routeSizeOut,
     std::vector<FrameBodySlice>& framesOut) noexcept;
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeFrame(const FrameMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeFrame(const QByteArray& payload, FrameMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeFrame(const FrameMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeFrame(PlaneBytesView payload, FrameMessage* out);
 
 /** Encodes a Frame v3 message reusing @p out's capacity, copying the pre-encoded route+batch tail from Publish. */
 GRAPHICSENGINEFRAMEPLANE_EXPORT void encodeFrameFromTail(
@@ -402,26 +401,26 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void encodeFrameFromTail(
     std::size_t* routeSizeOut,
     std::vector<FrameBodySlice>& framesOut) noexcept;
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeRelease(const ReleaseMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeRelease(const QByteArray& payload, ReleaseMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeRelease(const ReleaseMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeRelease(PlaneBytesView payload, ReleaseMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeGoodbye(const GoodbyeMessage& msg = {});
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeGoodbye(const QByteArray& payload, GoodbyeMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeGoodbye(const GoodbyeMessage& msg = {});
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeGoodbye(PlaneBytesView payload, GoodbyeMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeReclaim(const ReclaimMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeReclaim(const QByteArray& payload, ReclaimMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeReclaim(const ReclaimMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeReclaim(PlaneBytesView payload, ReclaimMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassUpdate(const ClassUpdateMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassUpdate(const QByteArray& payload, ClassUpdateMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeClassUpdate(const ClassUpdateMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassUpdate(PlaneBytesView payload, ClassUpdateMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassDemand(const ClassDemandMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassDemand(const QByteArray& payload, ClassDemandMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeClassDemand(const ClassDemandMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassDemand(PlaneBytesView payload, ClassDemandMessage* out);
 
 /** Encode or decode a terminal demand result. */
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassDemandResult(const ClassDemandResultMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassDemandResult(const QByteArray& payload, ClassDemandResultMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeClassDemandResult(const ClassDemandResultMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassDemandResult(PlaneBytesView payload, ClassDemandResultMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassRefused(const ClassRefusedMessage& msg);
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassRefused(const QByteArray& payload, ClassRefusedMessage* out);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeClassRefused(const ClassRefusedMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassRefused(PlaneBytesView payload, ClassRefusedMessage* out);
 
 } // namespace GraphicsFramePlane

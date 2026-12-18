@@ -28,6 +28,7 @@ struct IpcChannel::Impl
     }
 
     std::unique_ptr<native::IpcChannel> implementation;
+    std::optional<QString> originalChildEndpoint;
 };
 
 IpcChannel::IpcChannel(std::unique_ptr<Impl> impl) : _impl(std::move(impl)) {}
@@ -46,20 +47,22 @@ std::unique_ptr<IpcChannel> IpcChannel::connectChild(const QString& endpoint, QS
 {
     std::string detail;
 #ifdef _WIN32
-    const auto input = endpoint.toUtf8();
+    auto implementation = native::IpcChannel::connectChildWide(endpoint.toStdWString(), error ? &detail : nullptr);
 #else
-    // QString accepted surrounding whitespace in a numeric fd token; preserve
-    // that behavior at the legacy API without allowing the bytes to outlive it.
+    // QString accepted surrounding whitespace in a numeric fd token.
     const auto input = endpoint.trimmed().toUtf8();
-#endif
     auto implementation = native::IpcChannel::connectChild(bytes(input), error ? &detail : nullptr);
+#endif
     describe(error, detail);
     if (!implementation) return {};
-    return std::unique_ptr<IpcChannel>(new IpcChannel(std::make_unique<Impl>(std::move(implementation))));
+    auto impl = std::make_unique<Impl>(std::move(implementation));
+    impl->originalChildEndpoint = endpoint;
+    return std::unique_ptr<IpcChannel>(new IpcChannel(std::move(impl)));
 }
 
 QString IpcChannel::childEndpoint() const
 {
+    if (_impl->originalChildEndpoint) return *_impl->originalChildEndpoint;
     const auto endpoint = _impl->implementation->childEndpoint();
     return QString::fromUtf8(endpoint.data(), static_cast<qsizetype>(endpoint.size()));
 }

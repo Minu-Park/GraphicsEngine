@@ -19,9 +19,8 @@
 #include "frameplane/GraphicsFramePlaneProtocol.h"
 #include "frameplane/GraphicsFramePlaneTypes.h"
 #include "frameplane/GraphicsPeerProcess.h"
-#include "ipc/IpcChannel.h"
 
-#include <QString>
+#include "frameplane/FramePlaneValues.h"
 
 #include <array>
 #include <atomic>
@@ -58,17 +57,17 @@ public:
     [[nodiscard]] bool receivesBroadcast() const noexcept { return m_broadcast; }
 
     /** Opaque text passed to the child process (endpoint + 128-bit nonce). */
-    [[nodiscard]] QString childToken() const;
+    [[nodiscard]] PlaneText childToken() const;
 
     /** Host IPC channel (for childProcessSetup before spawn). Null once accepted or rejected. */
-    [[nodiscard]] Ipc::IpcChannel* channel() noexcept { return m_channel.get(); }
-    [[nodiscard]] const Ipc::IpcChannel* channel() const noexcept { return m_channel.get(); }
+    [[nodiscard]] PlaneChannel* channel() noexcept { return m_channel.get(); }
+    [[nodiscard]] const PlaneChannel* channel() const noexcept { return m_channel.get(); }
 
 private:
     friend class GraphicsFramePlaneHost;
 
     GraphicsPeerInvitation(
-        std::unique_ptr<Ipc::IpcChannel> channel,
+        std::unique_ptr<PlaneChannel> channel,
         GraphicsPeerId peerId,
         GraphicsPeerRole role,
         const GraphicsProducer* producer,
@@ -78,7 +77,7 @@ private:
 
     void consume() noexcept;
 
-    std::unique_ptr<Ipc::IpcChannel> m_channel;
+    std::unique_ptr<PlaneChannel> m_channel;
     GraphicsPeerId m_peerId = 0;
     GraphicsPeerRole m_role = GraphicsPeerRole::Producer;
     const GraphicsProducer* m_producer = nullptr;
@@ -256,7 +255,7 @@ public:
     [[nodiscard]] bool refuseClass(
         std::size_t bytes,
         std::size_t alignment,
-        const QString& reason = {});
+        const PlaneText& reason = {});
 
     /**
      * Offers retained, Published frames to exactly this one session, which must hold Read capability, with opaque
@@ -359,7 +358,7 @@ struct GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerAcceptResult
 {
     std::shared_ptr<GraphicsFramePlaneHostSession> session;
     GraphicsPeerRejectReason rejectReason = GraphicsPeerRejectReason::None;
-    QString errorMessage;
+    PlaneText errorMessage;
 
     [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(session); }
 };
@@ -372,7 +371,7 @@ public:
     [[nodiscard]] static GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> create(
         GraphicsSharedBroker& broker,
         GraphicsFramePlaneHostCallbacks callbacks = {},
-        QString* error = nullptr);
+        PlaneText* error = nullptr);
 
     ~GraphicsFramePlaneHost();
 
@@ -389,7 +388,7 @@ public:
         GraphicsPeerId peerId,
         const GraphicsProducer& producer,
         std::vector<GraphicsBackingClass> classes,
-        QString* error = nullptr);
+        PlaneText* error = nullptr);
 
     /**
      * One authenticated peer that holds Write and Read capability together: it is granted writer credits like a
@@ -399,16 +398,16 @@ public:
         GraphicsPeerId peerId,
         const GraphicsProducer& producer,
         std::vector<GraphicsBackingClass> classes,
-        QString* error = nullptr);
+        PlaneText* error = nullptr);
 
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createReaderInvitation(
         GraphicsPeerId peerId,
-        QString* error = nullptr);
+        PlaneText* error = nullptr);
 
     /** A Reader that is excluded from the automatic broadcast of published batches and receives only targeted offers. */
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createOfferedReaderInvitation(
         GraphicsPeerId peerId,
-        QString* error = nullptr);
+        PlaneText* error = nullptr);
 
     /**
      * Waits for the invited peer, pins its process, and runs the handshake. The pinned pid is taken after the
@@ -446,7 +445,7 @@ private:
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createReaderInvitationImpl(
         GraphicsPeerId peerId,
         bool broadcast,
-        QString* error);
+        PlaneText* error);
 
     [[nodiscard]] GraphicsPeerAcceptResult handshake(
         GraphicsPeerInvitation& invitation,

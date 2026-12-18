@@ -7,9 +7,6 @@
 #include "backend/ManagedArenaBlock.h"
 #include "frameplane/GraphicsFrameWire.h"
 
-#include <QDebug>
-#include <QScopeGuard>
-
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -32,26 +29,26 @@ constexpr std::size_t kNewBackingsPerTurn = 4U;
 // High-bit namespace so host-assigned session domainIds never collide across hosts or with GraphicsEngine's domainIds.
 std::atomic<std::uint64_t> gNextSessionDomainId{1U};
 
-[[nodiscard]] QString leaseErrorText(const GraphicsLeaseError error)
+[[nodiscard]] PlaneText leaseErrorText(const GraphicsLeaseError error)
 {
-    return QStringLiteral("broker error %1").arg(static_cast<int>(error));
+    return detail::formatText("broker error %1", static_cast<int>(error));
 }
 
-[[nodiscard]] QString failureText(const Ipc::IpcChannel::IpcFailure& failure)
+[[nodiscard]] PlaneText failureText(const PlaneChannel::IpcFailure& failure)
 {
     if (!failure.operation) return {};
-    if (failure.nativeCode == 0U) return QString::fromLatin1(failure.operation);
-    return QStringLiteral("%1 (%2)").arg(QString::fromLatin1(failure.operation)).arg(failure.nativeCode);
+    if (failure.nativeCode == 0U) return detail::textFromUtf8(failure.operation);
+    return detail::formatText("%1 (%2)", detail::textFromUtf8(failure.operation), failure.nativeCode);
 }
 
 GraphicsPeerAcceptResult rejectAndClose(
-    Ipc::IpcChannel* channel,
+    PlaneChannel* channel,
     const GraphicsPeerRejectReason reason,
-    const QString& detail)
+    const PlaneText& detail)
 {
     if (channel != nullptr && !channel->isClosed()) {
-        QString ignored;
-        (void)channel->send(encodeReject(RejectMessage{reason, detail.toStdString()}), &ignored);
+        PlaneText ignored;
+        (void)channel->send(encodeReject(RejectMessage{reason, detail::textToUtf8(detail)}), &ignored);
         channel->close();
     }
     return GraphicsPeerAcceptResult{nullptr, reason, detail};
@@ -615,7 +612,7 @@ void GraphicsHostMaterializer::evictAll()
 // ---------------------------------------------------------------------------
 
 GraphicsPeerInvitation::GraphicsPeerInvitation(
-    std::unique_ptr<Ipc::IpcChannel> channel,
+    std::unique_ptr<PlaneChannel> channel,
     const GraphicsPeerId peerId,
     const GraphicsPeerRole role,
     const GraphicsProducer* producer,
@@ -667,7 +664,7 @@ GraphicsPeerInvitation& GraphicsPeerInvitation::operator=(GraphicsPeerInvitation
     return *this;
 }
 
-QString GraphicsPeerInvitation::childToken() const
+PlaneText GraphicsPeerInvitation::childToken() const
 {
     if (!m_channel) return {};
     return encodeInvitationToken(m_channel->childEndpoint(), m_nonce);
@@ -693,7 +690,7 @@ struct GraphicsFramePlaneHostSession::Impl
          const GraphicsConnectionEpoch epochIn,
          const GraphicsPeerRole roleIn,
          std::vector<GraphicsBackingClass> classesIn,
-         std::unique_ptr<Ipc::IpcChannel> channelIn,
+         std::unique_ptr<PlaneChannel> channelIn,
          std::unique_ptr<GraphicsPeerProcess> processIn,
          const bool broadcastIn)
         : shared(std::move(sharedIn))
@@ -765,7 +762,7 @@ struct GraphicsFramePlaneHostSession::Impl
     // Automatic broadcast of published batches reaches only plain Readers that did not ask to be offered frames instead.
     const bool receivesBroadcast;
     const std::vector<GraphicsBackingClass> classes;
-    std::unique_ptr<Ipc::IpcChannel> channel;
+    std::unique_ptr<PlaneChannel> channel;
     std::unique_ptr<GraphicsPeerProcess> process;
 
     std::thread ioThread;
@@ -779,7 +776,7 @@ struct GraphicsFramePlaneHostSession::Impl
     bool endSet = false;
     GraphicsSessionEndReason endReason = GraphicsSessionEndReason::PeerClosed;
     GraphicsProtocolError protocolError = GraphicsProtocolError::None;
-    QString endDetail;
+    PlaneText endDetail;
 
     struct InstalledBacking;
     struct OfferRecord;
@@ -1096,7 +1093,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
     }
 
-    bool fail(const GraphicsSessionEndReason reason, const GraphicsProtocolError error, QString text = {})
+    bool fail(const GraphicsSessionEndReason reason, const GraphicsProtocolError error, PlaneText text = {})
     {
         if (!endSet) {
             endSet = true;
@@ -1107,7 +1104,7 @@ struct GraphicsFramePlaneHostSession::Impl
         return false;
     }
 
-    bool protocolFail(const GraphicsProtocolError error, QString text = {})
+    bool protocolFail(const GraphicsProtocolError error, PlaneText text = {})
     {
         return fail(GraphicsSessionEndReason::ProtocolError, error, std::move(text));
     }
@@ -1138,7 +1135,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
     }
 
-    void armStartedLink(OutboundLink& link, Ipc::IpcChannel::TxCursor& tx)
+    void armStartedLink(OutboundLink& link, PlaneChannel::TxCursor& tx)
     {
         tx.reset();
         switch (link.kind) {
@@ -1168,7 +1165,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             const std::size_t wireBytes = encodeInstallInline(
                 controlTxBuffer.data(), allocId, mapped, offset, capacity, align, accessCode);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             if (desc.valid()) {
                 tx.descriptor = std::move(desc);
@@ -1181,13 +1178,13 @@ struct GraphicsFramePlaneHostSession::Impl
             const std::size_t wireBytes = encodeGrantInline(
                 controlTxBuffer.data(), rec->allocationId, rec->leaseId, rec->generation,
                 rec->classBytes, rec->alignment, rec->mappedBytes, rec->payloadOffset);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
         }
         case OutboundKind::HostFrame: {
             auto* const offer = static_cast<OfferRecord*>(link.record);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{
+            tx.slices[0] = PlaneChannel::TxSlice{
                 reinterpret_cast<const char*>(offer->encodedFrame.data()),
                 offer->encodedFrame.size()};
             tx.sliceCount = 1U;
@@ -1197,7 +1194,7 @@ struct GraphicsFramePlaneHostSession::Impl
             auto* const backing = static_cast<InstalledBacking*>(link.record);
             const std::size_t wireBytes = encodeRetireInline(
                 controlTxBuffer.data(), backing->allocationId, static_cast<std::uint32_t>(backing->access));
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
         }
@@ -1205,7 +1202,7 @@ struct GraphicsFramePlaneHostSession::Impl
             const auto* const cls = static_cast<const ClassGrantState*>(link.record);
             const std::size_t wireBytes = encodeReclaimInline(
                 controlTxBuffer.data(), cls->bytes, cls->alignment, cls->reclaimCount);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
         }
@@ -1213,7 +1210,7 @@ struct GraphicsFramePlaneHostSession::Impl
         case OutboundKind::HostClassRefused:
         case OutboundKind::HostClassDemandResult: {
             const auto* const msg = static_cast<const PendingControlMessage*>(link.record);
-            tx.slices[0] = Ipc::IpcChannel::TxSlice{
+            tx.slices[0] = PlaneChannel::TxSlice{
                 reinterpret_cast<const char*>(msg->payload.data()),
                 msg->payload.size()};
             tx.sliceCount = 1U;
@@ -1322,7 +1319,7 @@ struct GraphicsFramePlaneHostSession::Impl
 
     void run()
     {
-        QString duplexError;
+        PlaneText duplexError;
         if (!channel->beginDuplex(&duplexError)) {
             const GraphicsSessionEndReason reason = channel->isClosed()
                 ? closedReason()
@@ -1333,7 +1330,7 @@ struct GraphicsFramePlaneHostSession::Impl
             return;
         }
 
-        Ipc::IpcChannel::TxCursor activeTx;
+        PlaneChannel::TxCursor activeTx;
         OutboundLink* startedLink = nullptr;
         bool running = !outbox.hasStateViolation() && (!canWrite || preGrant());
 
@@ -1382,7 +1379,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             if (outbox.hasStateViolation()) {
                 running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
-                    QStringLiteral("Outbound link state violation."));
+                    GE_PLANE_TEXT("Outbound link state violation."));
                 break;
             }
             if (startedLink == nullptr) {
@@ -1430,8 +1427,8 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
             if (topUpPending.load(std::memory_order_acquire)) receiveSlice = 0;
-            Ipc::IpcChannel::RxFrameView rx{};
-            Ipc::IpcChannel::IpcFailure failure{};
+            PlaneChannel::RxFrameView rx{};
+            PlaneChannel::IpcFailure failure{};
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
             GraphicsFramePlaneTestProbe::observePumpBoundary();
 #endif
@@ -1446,25 +1443,25 @@ struct GraphicsFramePlaneHostSession::Impl
                 activeTx.prepared, activeTx.bytesSent, activeTx.totalBytes);
 #endif
 
-            if (events.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
+            if (events.testFlag(PlaneChannel::DuplexEvent::WriteComplete)) {
                 if (startedLink != nullptr) {
                     activeTx.reset();
                     completeStartedLink(*startedLink);
                     startedLink = nullptr;
                 }
             }
-            if (events.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
+            if (events.testFlag(PlaneChannel::DuplexEvent::ReadComplete)) {
                 running = handleMessage(rx);
             }
-            if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Closed)) {
+            if (running && events.testFlag(PlaneChannel::DuplexEvent::Closed)) {
                 running = fail(closedReason(), GraphicsProtocolError::None, failureText(failure));
             }
-            if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Error)) {
+            if (running && events.testFlag(PlaneChannel::DuplexEvent::Error)) {
                 running = fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, failureText(failure));
             }
             if (running && outbox.hasStateViolation()) {
                 running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
-                    QStringLiteral("Outbound link state violation."));
+                    GE_PLANE_TEXT("Outbound link state violation."));
             }
         }
 
@@ -1472,7 +1469,7 @@ struct GraphicsFramePlaneHostSession::Impl
         finish();
     }
 
-    void reapOutboxAndRecords(Ipc::IpcChannel::TxCursor* const activeTx) noexcept
+    void reapOutboxAndRecords(PlaneChannel::TxCursor* const activeTx) noexcept
     {
         outbox.closeAllAdmission();
         channel->close();
@@ -1518,28 +1515,28 @@ struct GraphicsFramePlaneHostSession::Impl
         droppedInstalledRead.clear();
     }
 
-    bool handleMessage(Ipc::IpcChannel::RxFrameView& rx)
+    bool handleMessage(PlaneChannel::RxFrameView& rx)
     {
         if (rx.descriptor.has_value()) {
             rx.descriptor.reset();
-            return protocolFail(GraphicsProtocolError::UnsolicitedDescriptor, QStringLiteral("The peer attached a region descriptor."));
+            return protocolFail(GraphicsProtocolError::UnsolicitedDescriptor, GE_PLANE_TEXT("The peer attached a region descriptor."));
         }
-        const QByteArray payload = QByteArray::fromRawData(rx.data, rx.size);
+        const auto payload = detail::borrowBytes(rx.data, rx.size);
         MessageType type{};
         switch (peekMessageHeader(payload, &type)) {
         case MessageHeaderStatus::Ok:
             break;
         case MessageHeaderStatus::UnknownType:
-            return protocolFail(GraphicsProtocolError::UnknownMessageType, QStringLiteral("Unknown message type."));
+            return protocolFail(GraphicsProtocolError::UnknownMessageType, GE_PLANE_TEXT("Unknown message type."));
         case MessageHeaderStatus::Truncated:
         case MessageHeaderStatus::BadFlags:
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed message header."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed message header."));
         }
 
         if (type == MessageType::Goodbye) {
             GoodbyeMessage goodbye;
             if (!decodeGoodbye(payload, &goodbye)) {
-                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Goodbye."));
+                return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed Goodbye."));
             }
             peerGrantsReceived = goodbye.grantsReceived;
             return fail(GraphicsSessionEndReason::CleanGoodbye, GraphicsProtocolError::None);
@@ -1551,7 +1548,7 @@ struct GraphicsFramePlaneHostSession::Impl
             if (type == MessageType::ClassDemand) return handleClassDemand(payload);
         }
         return protocolFail(GraphicsProtocolError::UnexpectedMessage,
-            QStringLiteral("Message type %1 is not valid here.").arg(static_cast<int>(type)));
+            detail::formatText("Message type %1 is not valid here.", static_cast<int>(type)));
     }
 
     [[nodiscard]] std::vector<std::uint8_t> acquireReaderFrameBuffer()
@@ -1845,7 +1842,7 @@ struct GraphicsFramePlaneHostSession::Impl
         outbox.wakeOutsideLock(shouldWake);
         if (status == Outbox::CommitStatus::StateViolation) {
             return protocolFail(GraphicsProtocolError::OutboundStateViolation,
-                QStringLiteral("Outbound link state violation on reclaim."));
+                GE_PLANE_TEXT("Outbound link state violation on reclaim."));
         }
         return true;
     }
@@ -1889,7 +1886,7 @@ struct GraphicsFramePlaneHostSession::Impl
         outbox.wakeOutsideLock(shouldWake);
         if (status == Outbox::CommitStatus::StateViolation) {
             return protocolFail(GraphicsProtocolError::OutboundStateViolation,
-                QStringLiteral("Outbound link state violation on shrink reclaim."));
+                GE_PLANE_TEXT("Outbound link state violation on shrink reclaim."));
         }
         return status == Outbox::CommitStatus::Committed;
     }
@@ -2014,7 +2011,7 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     [[nodiscard]] bool refuseClass(
-        const std::size_t bytes, const std::size_t alignment, const QString& reason)
+        const std::size_t bytes, const std::size_t alignment, const PlaneText& reason)
     {
         if (!canWrite || bytes == 0U || alignment == 0U
             || (alignment & (alignment - 1U)) != 0U || ended.load(std::memory_order_acquire)) {
@@ -2023,16 +2020,16 @@ struct GraphicsFramePlaneHostSession::Impl
         ClassRefusedMessage wireMsg;
         wireMsg.bytes = bytes;
         wireMsg.alignment = alignment;
-        wireMsg.reason = reason.toStdString();
-        QByteArray wireBytes = encodeClassRefused(wireMsg);
-        if (wireBytes.isEmpty()) {
+        wireMsg.reason = detail::textToUtf8(reason);
+        PlaneBytes wireBytes = encodeClassRefused(wireMsg);
+        if ((wireBytes.size() == 0)) {
             return false;
         }
 
         auto msg = std::make_unique<PendingControlMessage>();
         msg->payload.assign(
-            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()),
-            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()) + wireBytes.size());
+            reinterpret_cast<const std::uint8_t*>(detail::byteData(wireBytes)),
+            reinterpret_cast<const std::uint8_t*>(detail::byteData(wireBytes)) + wireBytes.size());
         PendingControlMessage* const msgPtr = msg.get();
 
         bool shouldWake = false;
@@ -2206,7 +2203,7 @@ struct GraphicsFramePlaneHostSession::Impl
             if (feasibility == GraphicsClassFeasibility::Unsupported) {
                 if ((!cls || cls->active) && !isRefusedShape(key)) {
                     (void)refuseClass(op.bytes, op.alignment,
-                        QStringLiteral("The class exceeds the producer cap or the platform mapping bound."));
+                        GE_PLANE_TEXT("The class exceeds the producer cap or the platform mapping bound."));
                 }
                 return resolve(Outcome::Unsupported, Reason::StructuralLimit);
             }
@@ -2250,7 +2247,7 @@ struct GraphicsFramePlaneHostSession::Impl
 
         std::unique_ptr<ClassGrantState> newClass;
         PendingControlMessage* update = nullptr;
-        const auto discardUpdate = qScopeGuard([&] { if (update) discardUncommittedControlMessage(update); });
+        const auto discardUpdate = detail::ScopeExit([&] { if (update) discardUncommittedControlMessage(update); });
         try {
             if (!cls) {
                 // Reserve all records before touching the broker. Their sizes only grow on successful controls.
@@ -2413,7 +2410,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 const auto reason = channel->isClosed() || shared->stopping.load(std::memory_order_acquire)
                     ? closedReason() : GraphicsSessionEndReason::ChannelError;
                 running = fail(reason, GraphicsProtocolError::None,
-                    QStringLiteral("The class control could not commit coherently."));
+                    GE_PLANE_TEXT("The class control could not commit coherently."));
                 requestClose();
             }
             reportClassControl(result);
@@ -2460,7 +2457,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         if (outcome == ClassDemandOutcome::Closed)
             return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
-                QStringLiteral("Class demand lost the writer epoch."));
+                GE_PLANE_TEXT("Class demand lost the writer epoch."));
         return sent;
     }
 
@@ -2502,11 +2499,11 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         ClassUpdateMessage wireMsg;
         wireMsg.classes.push_back(cls);
-        const QByteArray wireBytes = encodeClassUpdate(wireMsg);
-        if (wireBytes.isEmpty()) return nullptr;
+        const PlaneBytes wireBytes = encodeClassUpdate(wireMsg);
+        if ((wireBytes.size() == 0)) return nullptr;
         auto msg = std::make_unique<PendingControlMessage>();
-        msg->payload.assign(reinterpret_cast<const std::uint8_t*>(wireBytes.constData()),
-            reinterpret_cast<const std::uint8_t*>(wireBytes.constData()) + wireBytes.size());
+        msg->payload.assign(reinterpret_cast<const std::uint8_t*>(detail::byteData(wireBytes)),
+            reinterpret_cast<const std::uint8_t*>(detail::byteData(wireBytes)) + wireBytes.size());
         PendingControlMessage* const ptr = msg.get();
         std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
         auto inserted = pendingControlMessages.emplace(ptr, std::move(msg));
@@ -2707,10 +2704,10 @@ struct GraphicsFramePlaneHostSession::Impl
 
     bool sendDemandResult(const ClassDemandResultMessage& result)
     {
-        const QByteArray wire = encodeClassDemandResult(result);
+        const PlaneBytes wire = encodeClassDemandResult(result);
         auto msg = std::make_unique<PendingControlMessage>();
-        msg->payload.assign(reinterpret_cast<const std::uint8_t*>(wire.constData()),
-            reinterpret_cast<const std::uint8_t*>(wire.constData()) + wire.size());
+        msg->payload.assign(reinterpret_cast<const std::uint8_t*>(detail::byteData(wire)),
+            reinterpret_cast<const std::uint8_t*>(detail::byteData(wire)) + wire.size());
         PendingControlMessage* const ptr = msg.get();
         bool wake = false;
         bool committed = false;
@@ -2729,19 +2726,19 @@ struct GraphicsFramePlaneHostSession::Impl
         return committed;
     }
 
-    bool handleClassDemand(const QByteArray& payload)
+    bool handleClassDemand(PlaneBytesView payload)
     {
         ClassDemandMessage demand;
         if (!decodeClassDemand(payload, &demand)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed ClassDemand."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed ClassDemand."));
         }
         if (demand.bytes == 0U || demand.alignment == 0U
             || (demand.alignment & (demand.alignment - 1U)) != 0U
             || !fitsSize(demand.bytes) || !fitsSize(demand.alignment)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Invalid ClassDemand shape."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Invalid ClassDemand shape."));
         }
         if (demand.sequence <= lastDemandSequence)
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Non-increasing demand sequence."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Non-increasing demand sequence."));
         lastDemandSequence = demand.sequence;
         const auto bytes = static_cast<std::size_t>(demand.bytes);
         const auto alignment = static_cast<std::size_t>(demand.alignment);
@@ -2846,7 +2843,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
 
         pendingGrantScratch.clear();
-        const auto rollbackPending = qScopeGuard([&] {
+        const auto rollbackPending = detail::ScopeExit([&] {
             for (PendingGrant& pg : pendingGrantScratch) {
                 if (pg.grantRec != nullptr) {
                     releaseGrantRecord(pg.grantRec);
@@ -2895,7 +2892,7 @@ struct GraphicsFramePlaneHostSession::Impl
                         == GraphicsClassFeasibility::Unsupported) {
                     setClassStarved(cls, false);
                     (void)refuseClass(cls.bytes, cls.alignment,
-                        QStringLiteral("The class exceeds the producer cap or the platform mapping bound."));
+                        GE_PLANE_TEXT("The class exceeds the producer cap or the platform mapping bound."));
                 }
                 break; // Capacity: stop granting this class for now
             }
@@ -2936,7 +2933,7 @@ struct GraphicsFramePlaneHostSession::Impl
             GrantRecord* const grantRec = acquireGrantRecord();
             if (grantRec == nullptr) {
                 fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
-                    QStringLiteral("Grant pool exhausted."));
+                    GE_PLANE_TEXT("Grant pool exhausted."));
                 return false;
             }
             grantRec->allocationId = grant.allocationId;
@@ -3021,17 +3018,17 @@ struct GraphicsFramePlaneHostSession::Impl
         pendingGrantScratch.clear();
         outbox.wakeOutsideLock(shouldWake);
         if (!committed) {
-            fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, QStringLiteral("Outbox closed."));
+            fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, GE_PLANE_TEXT("Outbox closed."));
             return false;
         }
         return true;
     }
 
-    bool handleCreditRequest(const QByteArray& payload)
+    bool handleCreditRequest(PlaneBytesView payload)
     {
         CreditRequestMessage request;
         if (!decodeCreditRequest(payload, &request)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed CreditRequest."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed CreditRequest."));
         }
         statCreditRequests.fetch_add(1U, std::memory_order_relaxed);
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
@@ -3051,26 +3048,26 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // -- Producer: publish -----------------------------------------------------
 
-    bool handlePublish(const QByteArray& payload)
+    bool handlePublish(PlaneBytesView payload)
     {
         const std::uint8_t* routeData = nullptr;
         std::size_t routeSize = 0U;
         {
             FRAMEPLANE_TEST_PROBE(HostPublishDecode);
             if (FRAMEPLANE_TEST_FAULT(HostReceive)) {
-                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Injected receive fault."));
+                return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Injected receive fault."));
             }
             const DecodePayloadStatus status = decodePublishView(
-                payload.constData(), static_cast<std::size_t>(payload.size()),
+                detail::byteData(payload), static_cast<std::size_t>(payload.size()),
                 publishLeasesScratch, &routeData, &routeSize, publishFrameSlicesScratch);
             if (status == DecodePayloadStatus::RouteTooLarge) {
-                return protocolFail(GraphicsProtocolError::RouteTooLarge, QStringLiteral("Publish route metadata exceeds maximum."));
+                return protocolFail(GraphicsProtocolError::RouteTooLarge, GE_PLANE_TEXT("Publish route metadata exceeds maximum."));
             }
             if (status == DecodePayloadStatus::InvalidBatch) {
-                return protocolFail(GraphicsProtocolError::InvalidBatch, QStringLiteral("Invalid Publish batch."));
+                return protocolFail(GraphicsProtocolError::InvalidBatch, GE_PLANE_TEXT("Invalid Publish batch."));
             }
             if (status != DecodePayloadStatus::Ok || publishFrameSlicesScratch.empty()) {
-                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Publish."));
+                return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed Publish."));
             }
         }
         statFrames.fetch_add(publishFrameSlicesScratch.size(), std::memory_order_relaxed);
@@ -3080,7 +3077,7 @@ struct GraphicsFramePlaneHostSession::Impl
         // a Reader is a live Reader lease of this session. Nothing is sealed until the whole batch checks out.
         publishMatchedGrantsScratch.clear();
         publishReaderExtentsScratch.clear();
-        const auto clearMatched = qScopeGuard([&] {
+        const auto clearMatched = detail::ScopeExit([&] {
             publishMatchedGrantsScratch.clear();
             publishReaderExtentsScratch.clear();
         });
@@ -3111,7 +3108,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 publishSeenKeys[slot] = lease.leaseId;
             }
             if (duplicate) {
-                return protocolFail(GraphicsProtocolError::DuplicateLease, QStringLiteral("Lease %1 appears twice.").arg(lease.leaseId));
+                return protocolFail(GraphicsProtocolError::DuplicateLease, detail::formatText("Lease %1 appears twice.", lease.leaseId));
             }
             if (lease.role == StorageRole::Reader) {
                 transaction = true;
@@ -3129,7 +3126,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
                 if (!live) {
                     return protocolFail(GraphicsProtocolError::ReaderReferenceRejected,
-                        QStringLiteral("Reader lease %1 is not a live offer of this session.").arg(lease.leaseId));
+                        detail::formatText("Reader lease %1 is not a live offer of this session.", lease.leaseId));
                 }
                 publishMatchedGrantsScratch.push_back(nullptr);
                 publishReaderExtentsScratch.push_back(extent);
@@ -3141,11 +3138,11 @@ struct GraphicsFramePlaneHostSession::Impl
                 ++publishedRefs;
                 if (rec == nullptr || rec->allocationId != lease.allocationId || rec->generation != lease.generation) {
                     return protocolFail(GraphicsProtocolError::PublishedReferenceRejected,
-                        QStringLiteral("Lease %1 is not a writer lease this session holds.").arg(lease.leaseId));
+                        detail::formatText("Lease %1 is not a writer lease this session holds.", lease.leaseId));
                 }
                 if (!rec->published) {
                     return protocolFail(GraphicsProtocolError::StorageRoleMismatch,
-                        QStringLiteral("Lease %1 is not published yet.").arg(lease.leaseId));
+                        detail::formatText("Lease %1 is not published yet.", lease.leaseId));
                 }
                 publishMatchedGrantsScratch.push_back(rec);
                 publishReaderExtentsScratch.push_back(OfferExtent{});
@@ -3153,12 +3150,12 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             if (rec == nullptr) {
                 return protocolFail(GraphicsProtocolError::UnknownLease,
-                    QStringLiteral("Lease %1 was not granted to this session.").arg(lease.leaseId));
+                    detail::formatText("Lease %1 was not granted to this session.", lease.leaseId));
             }
             if (rec->published || rec->allocationId != lease.allocationId
                 || rec->generation != lease.generation) {
                 return protocolFail(GraphicsProtocolError::LeaseMismatch,
-                    QStringLiteral("Lease %1 does not match its grant.").arg(lease.leaseId));
+                    detail::formatText("Lease %1 does not match its grant.", lease.leaseId));
             }
             publishMatchedGrantsScratch.push_back(rec);
             publishReaderExtentsScratch.push_back(OfferExtent{});
@@ -3197,24 +3194,24 @@ struct GraphicsFramePlaneHostSession::Impl
 
         const char* const framesTailData = publishFrameSlicesScratch[0].data - 4U;
         const std::size_t framesTailBytes = static_cast<std::size_t>(
-            (payload.constData() + payload.size()) - framesTailData);
+            (detail::byteData(payload) + payload.size()) - framesTailData);
         const std::size_t frameCount = publishFrameSlicesScratch.size();
 
         {
             FRAMEPLANE_TEST_PROBE(LocalReaderView);
             auto& views = publishViewsScratch;
-            const auto clearViews = qScopeGuard([&views] { views.clear(); });
+            const auto clearViews = detail::ScopeExit([&views] { views.clear(); });
             // Phase 3: secure the host's own reference to every backing the batch names. These views, not the peer's
             // leases, keep the storage alive for the product after the peer releases its leases.
             for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
                 const PublishStorageRef& lease = publishLeasesScratch[i];
                 if (i + 1U == publishLeasesScratch.size() && FRAMEPLANE_TEST_FAULT(HostRetain)) {
-                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Injected retain fault."));
+                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("Injected retain fault."));
                 }
                 auto view = shared->broker.createLocalReaderView(lease.allocationId, lease.generation);
                 if (!view) {
                     return protocolFail(GraphicsProtocolError::FrameDecodeFailed,
-                        QStringLiteral("No local view for lease %1: %2").arg(lease.leaseId).arg(leaseErrorText(view.error())));
+                        detail::formatText("No local view for lease %1: %2", lease.leaseId, leaseErrorText(view.error())));
                 }
                 {
                     FRAMEPLANE_TEST_PROBE(Views);
@@ -3223,7 +3220,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             LeaseViewImporter importer(views.data(), views.size());
             publishFramesScratch.clear();
-            const auto clearFrames = qScopeGuard([&] { publishFramesScratch.clear(); });
+            const auto clearFrames = detail::ScopeExit([&] { publishFramesScratch.clear(); });
             for (const FrameBodySlice& slice : publishFrameSlicesScratch) {
                 GraphicsFrameWire::WireReader reader(slice.data, slice.size);
                 auto decoded = [&] {
@@ -3234,17 +3231,17 @@ struct GraphicsFramePlaneHostSession::Impl
                     return protocolFail(
                         importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
                                                       : GraphicsProtocolError::FrameDecodeFailed,
-                        QStringLiteral("The frame body was refused."));
+                        GE_PLANE_TEXT("The frame body was refused."));
                 }
                 if (reader.remaining() != 0U) {
-                    return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
+                    return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Bytes trail the frame body."));
                 }
                 publishFramesScratch.push_back(std::move(decoded).value());
             }
 
             // The commit point: everything is validated and retained. Only now can the product see the batch.
             if (FRAMEPLANE_TEST_FAULT(HostCommit)) {
-                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Injected commit fault."));
+                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("Injected commit fault."));
             }
             if (transaction) {
                 statTransactions.fetch_add(1U, std::memory_order_relaxed);
@@ -3294,7 +3291,7 @@ struct GraphicsFramePlaneHostSession::Impl
                     const auto it = readerLeases.find(ref.leaseId);
                     if (it == readerLeases.end() || it->second.backing == nullptr) {
                         return protocolFail(GraphicsProtocolError::ReaderReferenceRejected,
-                            QStringLiteral("Reader lease %1 is not a live offer of this session.").arg(ref.leaseId));
+                            detail::formatText("Reader lease %1 is not a live offer of this session.", ref.leaseId));
                     }
                     capacity = it->second.backing->payloadCapacity;
                     alignment = it->second.backing->alignment;
@@ -3307,18 +3304,18 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
                 if (capacity == 0U || alignment == 0U || (alignment & (alignment - 1U)) != 0U
                     || capacity > static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)() / 2U)) {
-                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("A storage entry has no usable layout."));
+                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("A storage entry has no usable layout."));
                 }
                 entry.capacity = static_cast<std::size_t>(capacity);
                 entry.base = kProbeBase + static_cast<std::uintptr_t>(alignment);
                 entry.probe = ProbeAllocation::create(entry.base, entry.capacity);
                 if (!entry.probe) {
-                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Validation storage is unavailable."));
+                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("Validation storage is unavailable."));
                 }
                 entries.push_back(std::move(entry));
             }
         } catch (const std::bad_alloc&) {
-            return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Validation storage is unavailable."));
+            return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("Validation storage is unavailable."));
         }
 
         PrevalidationImporter importer(entries.data(), entries.size());
@@ -3326,19 +3323,19 @@ struct GraphicsFramePlaneHostSession::Impl
             GraphicsFrameWire::WireReader reader(slice.data, slice.size);
             auto decoded = decodeGraphicsFrameBody(reader, importer, decodeContext);
             if (FRAMEPLANE_TEST_FAULT(HostDecode)) {
-                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("Injected decode fault."));
+                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("Injected decode fault."));
             }
             if (!decoded) {
                 if (importer.sawIndexOutOfRange()) {
-                    return protocolFail(GraphicsProtocolError::StorageIndexOutOfRange, QStringLiteral("The frame body names a storage entry outside the table."));
+                    return protocolFail(GraphicsProtocolError::StorageIndexOutOfRange, GE_PLANE_TEXT("The frame body names a storage entry outside the table."));
                 }
                 if (importer.sawOutsideOffer()) {
-                    return protocolFail(GraphicsProtocolError::ReferenceOutsideOffer, QStringLiteral("A frame body reaches bytes the host did not offer."));
+                    return protocolFail(GraphicsProtocolError::ReferenceOutsideOffer, GE_PLANE_TEXT("A frame body reaches bytes the host did not offer."));
                 }
-                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("The frame body was refused."));
+                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("The frame body was refused."));
             }
             if (reader.remaining() != 0U) {
-                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
+                return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Bytes trail the frame body."));
             }
         }
         return true;
@@ -3445,7 +3442,7 @@ struct GraphicsFramePlaneHostSession::Impl
         readerPinnedScratch.clear();
         readerInsertedLeaseScratch.clear();
         readerInsertedInstallScratch.clear();
-        const auto clearReaderScratch = qScopeGuard([&] {
+        const auto clearReaderScratch = detail::ScopeExit([&] {
             readerShareLeasesScratch.clear();
             readerColdInstallsScratch.clear();
             readerEntriesScratch.clear();
@@ -3649,7 +3646,7 @@ struct GraphicsFramePlaneHostSession::Impl
         }
 
         std::optional<GraphicsFrameResourceObservation> resourceFailure;
-        const auto reportFailure = qScopeGuard([&] {
+        const auto reportFailure = detail::ScopeExit([&] {
             if (resourceFailure) queueMaterializationObservation(*resourceFailure);
         });
 
@@ -3698,7 +3695,7 @@ struct GraphicsFramePlaneHostSession::Impl
         std::array<GraphicsAllocationId, kGraphicsImportMaxBackings> createdIds{};
         std::size_t createdCount = 0;
         // Provisional representations created during this call roll back on any failure while materializeLock is held.
-        auto rollbackCreated = qScopeGuard([&] {
+        auto rollbackCreated = detail::ScopeExit([&] {
             if (materializer == nullptr || createdCount == 0U) return;
             GraphicsHostMaterializer::Impl& materialized = *materializer->m_impl;
             for (std::size_t k = 0; k < createdCount; ++k) {
@@ -3764,11 +3761,11 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // -- Release -------------------------------------------------------------------
 
-    bool handleRelease(const QByteArray& payload)
+    bool handleRelease(PlaneBytesView payload)
     {
         ReleaseMessage release;
         if (!decodeRelease(payload, &release)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Release."));
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed Release."));
         }
         statReleases.fetch_add(1U, std::memory_order_relaxed);
 
@@ -3782,20 +3779,20 @@ struct GraphicsFramePlaneHostSession::Impl
         if (writerLease) {
             FRAMEPLANE_TEST_PROBE(HostRelease);
             GraphicsProtocolError err = GraphicsProtocolError::None;
-            QString errDetail;
+            PlaneText errDetail;
             {
                 std::lock_guard<std::mutex> instLock(installedMutex);
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
                 GrantRecord* const rec = findActiveGrant(release.leaseId);
                 if (rec == nullptr) {
                     err = GraphicsProtocolError::UnknownLease;
-                    errDetail = QStringLiteral("Lease %1 is not held.").arg(release.leaseId);
+                    errDetail = detail::formatText("Lease %1 is not held.", release.leaseId);
                 } else if (rec->generation != release.generation) {
                     err = GraphicsProtocolError::LeaseMismatch;
-                    errDetail = QStringLiteral("Lease %1 has another generation.").arg(release.leaseId);
+                    errDetail = detail::formatText("Lease %1 has another generation.", release.leaseId);
                 } else if (!rec->grantLink.isIdle()) {
                     err = GraphicsProtocolError::ReleaseRejected;
-                    errDetail = QStringLiteral("Lease %1 was released before its Grant completed.").arg(release.leaseId);
+                    errDetail = detail::formatText("Lease %1 was released before its Grant completed.", release.leaseId);
                 } else {
                     const auto bIt = installed.find(rec->allocationId);
                     if (bIt != installed.end() && bIt->second->activeDependents > 0U) {
@@ -3824,7 +3821,7 @@ struct GraphicsFramePlaneHostSession::Impl
             return true;
         } else {
             GraphicsProtocolError err = GraphicsProtocolError::None;
-            QString errDetail;
+            PlaneText errDetail;
             GraphicsOfferId finishedOffer = 0;
             {
                 std::lock_guard<std::mutex> instLock(installedMutex);
@@ -3833,19 +3830,19 @@ struct GraphicsFramePlaneHostSession::Impl
                 const auto it = readerLeases.find(release.leaseId);
                 if (it == readerLeases.end()) {
                     err = GraphicsProtocolError::UnknownLease;
-                    errDetail = QStringLiteral("Lease %1 is not held.").arg(release.leaseId);
+                    errDetail = detail::formatText("Lease %1 is not held.", release.leaseId);
                 } else if (it->second.generation != release.generation) {
                     err = GraphicsProtocolError::LeaseMismatch;
-                    errDetail = QStringLiteral("Lease %1 has another generation.").arg(release.leaseId);
+                    errDetail = detail::formatText("Lease %1 has another generation.", release.leaseId);
                 } else if (!it->second.offer->frameLink.isIdle()) {
                     err = GraphicsProtocolError::ReleaseRejected;
-                    errDetail = QStringLiteral("Lease %1 was released before its Frame completed.").arg(release.leaseId);
+                    errDetail = detail::formatText("Lease %1 was released before its Frame completed.", release.leaseId);
                 } else {
                     const auto bIt = installedRead.find(it->second.allocationId);
                     if (bIt == installedRead.end() || bIt->second.get() != it->second.backing
                         || bIt->second->activeDependents == 0U) {
                         err = GraphicsProtocolError::ReleaseRejected;
-                        errDetail = QStringLiteral("Reader lease is inconsistent.");
+                        errDetail = GE_PLANE_TEXT("Reader lease is inconsistent.");
                     } else {
                         --bIt->second->activeDependents;
                         OfferRecord* const offer = it->second.offer;
@@ -4074,7 +4071,7 @@ bool GraphicsFramePlaneHostSession::setClassTargets(const Span<const GraphicsBac
 }
 
 bool GraphicsFramePlaneHostSession::refuseClass(
-    const std::size_t bytes, const std::size_t alignment, const QString& reason)
+    const std::size_t bytes, const std::size_t alignment, const PlaneText& reason)
 {
     return m_impl->refuseClass(bytes, alignment, reason);
 }
@@ -4291,7 +4288,7 @@ void HostShared::onReclaimNeeded(const GraphicsReclaimRequest& request) const no
 GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlaneHost::create(
     GraphicsSharedBroker& broker,
     GraphicsFramePlaneHostCallbacks callbacks,
-    QString* error)
+    PlaneText* error)
 {
     auto shared = std::make_shared<HostShared>(broker, std::move(callbacks));
     auto registered = broker.setBackingFreedCallback(GraphicsSharedBroker::BackingFreedCallback{
@@ -4300,9 +4297,8 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
     if (!registered) {
         if (error) {
             *error = (registered.error() == GraphicsLeaseError::CallbackAlreadySet)
-                ? QStringLiteral("Broker already has a backing-freed callback registered.")
-                : QStringLiteral("Broker rejected backing-freed callback registration (%1).")
-                      .arg(static_cast<int>(registered.error()));
+                ? GE_PLANE_TEXT("Broker already has a backing-freed callback registered.")
+                : detail::formatText("Broker rejected backing-freed callback registration (%1).", static_cast<int>(registered.error()));
         }
         return registered.error();
     }
@@ -4311,8 +4307,7 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
         &HostShared::onCapacityAvailableThunk});
     if (!capRegistered) {
         if (error) {
-            *error = QStringLiteral("Broker rejected capacity-available callback registration (%1).")
-                .arg(static_cast<int>(capRegistered.error()));
+            *error = detail::formatText("Broker rejected capacity-available callback registration (%1).", static_cast<int>(capRegistered.error()));
         }
         return capRegistered.error();
     }
@@ -4321,16 +4316,14 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
         &HostShared::onReclaimNeededThunk});
     if (!reclaimRegistered) {
         if (error) {
-            *error = QStringLiteral("Broker rejected reclaim-needed callback registration (%1).")
-                .arg(static_cast<int>(reclaimRegistered.error()));
+            *error = detail::formatText("Broker rejected reclaim-needed callback registration (%1).", static_cast<int>(reclaimRegistered.error()));
         }
         return reclaimRegistered.error();
     }
     auto budgetRegistered = broker.setBudgetReclaimCallback(GraphicsSharedBroker::BudgetReclaimCallback{
         shared, &HostShared::onBudgetEventThunk});
     if (!budgetRegistered) {
-        if (error) *error = QStringLiteral("Broker rejected budget callback registration (%1).")
-            .arg(static_cast<int>(budgetRegistered.error()));
+        if (error) *error = detail::formatText("Broker rejected budget callback registration (%1).", static_cast<int>(budgetRegistered.error()));
         return budgetRegistered.error();
     }
     return std::unique_ptr<GraphicsFramePlaneHost>(new GraphicsFramePlaneHost(
@@ -4409,21 +4402,21 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createProducerIn
     const GraphicsPeerId peerId,
     const GraphicsProducer& producer,
     std::vector<GraphicsBackingClass> classes,
-    QString* error)
+    PlaneText* error)
 {
     if (peerId == 0U || !producer.isActive()) {
-        if (error) *error = QStringLiteral("Invalid producer invitation parameters.");
+        if (error) *error = GE_PLANE_TEXT("Invalid producer invitation parameters.");
         return nullptr;
     }
     if (!invitationClassesWithinBounds(classes)) {
-        if (error) *error = QStringLiteral("Invitation classes exceed the per-epoch metadata bounds.");
+        if (error) *error = GE_PLANE_TEXT("Invitation classes exceed the per-epoch metadata bounds.");
         return nullptr;
     }
     std::array<std::uint8_t, kNonceBytes> nonce{};
     if (!generateNonce128(nonce, error)) {
         return nullptr;
     }
-    auto channel = Ipc::IpcChannel::createHost(error);
+    auto channel = PlaneChannel::createHost(error);
     if (!channel) {
         return nullptr;
     }
@@ -4435,21 +4428,21 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReadWriteI
     const GraphicsPeerId peerId,
     const GraphicsProducer& producer,
     std::vector<GraphicsBackingClass> classes,
-    QString* error)
+    PlaneText* error)
 {
     if (peerId == 0U || !producer.isActive()) {
-        if (error) *error = QStringLiteral("Invalid read-write invitation parameters.");
+        if (error) *error = GE_PLANE_TEXT("Invalid read-write invitation parameters.");
         return nullptr;
     }
     if (!invitationClassesWithinBounds(classes)) {
-        if (error) *error = QStringLiteral("Invitation classes exceed the per-epoch metadata bounds.");
+        if (error) *error = GE_PLANE_TEXT("Invitation classes exceed the per-epoch metadata bounds.");
         return nullptr;
     }
     std::array<std::uint8_t, kNonceBytes> nonce{};
     if (!generateNonce128(nonce, error)) {
         return nullptr;
     }
-    auto channel = Ipc::IpcChannel::createHost(error);
+    auto channel = PlaneChannel::createHost(error);
     if (!channel) {
         return nullptr;
     }
@@ -4459,14 +4452,14 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReadWriteI
 
 std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReaderInvitation(
     const GraphicsPeerId peerId,
-    QString* error)
+    PlaneText* error)
 {
     return createReaderInvitationImpl(peerId, true, error);
 }
 
 std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createOfferedReaderInvitation(
     const GraphicsPeerId peerId,
-    QString* error)
+    PlaneText* error)
 {
     return createReaderInvitationImpl(peerId, false, error);
 }
@@ -4474,17 +4467,17 @@ std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createOfferedRea
 std::unique_ptr<GraphicsPeerInvitation> GraphicsFramePlaneHost::createReaderInvitationImpl(
     const GraphicsPeerId peerId,
     const bool broadcast,
-    QString* error)
+    PlaneText* error)
 {
     if (peerId == 0U) {
-        if (error) *error = QStringLiteral("Invalid reader peer id.");
+        if (error) *error = GE_PLANE_TEXT("Invalid reader peer id.");
         return nullptr;
     }
     std::array<std::uint8_t, kNonceBytes> nonce{};
     if (!generateNonce128(nonce, error)) {
         return nullptr;
     }
-    auto channel = Ipc::IpcChannel::createHost(error);
+    auto channel = PlaneChannel::createHost(error);
     if (!channel) {
         return nullptr;
     }
@@ -4501,7 +4494,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::accept(
         return GraphicsPeerAcceptResult{
             nullptr,
             GraphicsPeerRejectReason::InvitationConsumed,
-            QStringLiteral("Invitation has already been consumed.")};
+            GE_PLANE_TEXT("Invitation has already been consumed.")};
     }
     if (expectedPid == 0U) {
         invitation.consume();
@@ -4509,21 +4502,21 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::accept(
         return rejectAndClose(
             channel.get(),
             GraphicsPeerRejectReason::ProcessIdMismatch,
-            QStringLiteral("Expected peer process id cannot be zero."));
+            GE_PLANE_TEXT("Expected peer process id cannot be zero."));
     }
 
-    QString waitError;
-    if (!invitation.m_channel->waitForPeer(static_cast<qint64>(expectedPid), timeoutMs, &waitError)) {
+    PlaneText waitError;
+    if (!invitation.m_channel->waitForPeer(static_cast<Ipc::ChannelSize>(expectedPid), timeoutMs, &waitError)) {
         invitation.consume();
         invitation.m_channel->close();
         invitation.m_channel.reset();
         return GraphicsPeerAcceptResult{
             nullptr,
             GraphicsPeerRejectReason::ChannelError,
-            waitError.isEmpty() ? QStringLiteral("Peer failed to connect.") : waitError};
+            (waitError.size() == 0) ? GE_PLANE_TEXT("Peer failed to connect.") : waitError};
     }
 
-    QString pinError;
+    PlaneText pinError;
     auto pinned = GraphicsPeerProcess::pin(expectedPid, &pinError);
     if (!pinned) {
         invitation.consume();
@@ -4532,7 +4525,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::accept(
         return GraphicsPeerAcceptResult{
             nullptr,
             GraphicsPeerRejectReason::ChannelError,
-            pinError.isEmpty() ? QStringLiteral("Failed to pin peer process.") : pinError};
+            (pinError.size() == 0) ? GE_PLANE_TEXT("Failed to pin peer process.") : pinError};
     }
     return handshake(invitation, std::move(pinned).value(), timeoutMs);
 }
@@ -4546,7 +4539,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::accept(
         return GraphicsPeerAcceptResult{
             nullptr,
             GraphicsPeerRejectReason::InvitationConsumed,
-            QStringLiteral("Invitation has already been consumed.")};
+            GE_PLANE_TEXT("Invitation has already been consumed.")};
     }
     if (!pinnedProcess || pinnedProcess->osProcessId() == 0U) {
         invitation.consume();
@@ -4554,18 +4547,18 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::accept(
         return rejectAndClose(
             channel.get(),
             GraphicsPeerRejectReason::ProcessIdMismatch,
-            QStringLiteral("Pinned peer process is invalid."));
+            GE_PLANE_TEXT("Pinned peer process is invalid."));
     }
 
-    QString waitError;
-    if (!invitation.m_channel->waitForPeer(static_cast<qint64>(pinnedProcess->osProcessId()), timeoutMs, &waitError)) {
+    PlaneText waitError;
+    if (!invitation.m_channel->waitForPeer(static_cast<Ipc::ChannelSize>(pinnedProcess->osProcessId()), timeoutMs, &waitError)) {
         invitation.consume();
         invitation.m_channel->close();
         invitation.m_channel.reset();
         return GraphicsPeerAcceptResult{
             nullptr,
             GraphicsPeerRejectReason::ChannelError,
-            waitError.isEmpty() ? QStringLiteral("Peer failed to connect.") : waitError};
+            (waitError.size() == 0) ? GE_PLANE_TEXT("Peer failed to connect.") : waitError};
     }
     return handshake(invitation, std::move(pinnedProcess), timeoutMs);
 }
@@ -4597,54 +4590,54 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
         }
     }
 
-    std::unique_ptr<Ipc::IpcChannel> channel = std::move(invitation.m_channel);
+    std::unique_ptr<PlaneChannel> channel = std::move(invitation.m_channel);
 
-    Ipc::IpcChannel::Message message;
-    QString rxError;
+    PlaneChannel::Message message;
+    PlaneText rxError;
     const auto rxStatus = channel->receive(&message, timeoutMs, &rxError);
-    if (rxStatus == Ipc::IpcChannel::ReceiveStatus::Timeout) {
+    if (rxStatus == PlaneChannel::ReceiveStatus::Timeout) {
         invitation.consume();
-        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::Timeout, QStringLiteral("Timed out waiting for Hello."));
+        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::Timeout, GE_PLANE_TEXT("Timed out waiting for Hello."));
     }
-    if (rxStatus != Ipc::IpcChannel::ReceiveStatus::Message) {
+    if (rxStatus != PlaneChannel::ReceiveStatus::Message) {
         invitation.consume();
         channel->close();
         return GraphicsPeerAcceptResult{
             nullptr,
             GraphicsPeerRejectReason::ChannelError,
-            rxError.isEmpty() ? QStringLiteral("Channel closed before Hello.") : rxError};
+            (rxError.size() == 0) ? GE_PLANE_TEXT("Channel closed before Hello.") : rxError};
     }
     if (message.descriptor.has_value()) {
         invitation.consume();
         return rejectAndClose(channel.get(), GraphicsPeerRejectReason::InvalidMessage,
-            QStringLiteral("Hello cannot attach a region descriptor."));
+            GE_PLANE_TEXT("Hello cannot attach a region descriptor."));
     }
 
     HelloMessage hello;
     if (!decodeHello(message.payload, &hello)) {
         invitation.consume();
-        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::InvalidMessage, QStringLiteral("Invalid Hello message."));
+        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::InvalidMessage, GE_PLANE_TEXT("Invalid Hello message."));
     }
     if (hello.magic != kProtocolMagic) {
         invitation.consume();
-        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BadMagic, QStringLiteral("Hello magic does not match."));
+        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BadMagic, GE_PLANE_TEXT("Hello magic does not match."));
     }
     if (hello.protocolVersion != kProtocolVersion) {
         invitation.consume();
-        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::VersionMismatch, QStringLiteral("Unsupported protocol version."));
+        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::VersionMismatch, GE_PLANE_TEXT("Unsupported protocol version."));
     }
     if (!constantTimeEqual16(hello.nonce, invitation.m_nonce)) {
         invitation.consume();
-        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BadNonce, QStringLiteral("Nonce verification failed."));
+        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BadNonce, GE_PLANE_TEXT("Nonce verification failed."));
     }
     if (hello.role != invitation.m_role) {
         invitation.consume();
-        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::RoleMismatch, QStringLiteral("Peer role does not match invitation."));
+        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::RoleMismatch, GE_PLANE_TEXT("Peer role does not match invitation."));
     }
     if (hello.osProcessId != pinnedProcess->osProcessId()) {
         invitation.consume();
         return rejectAndClose(channel.get(), GraphicsPeerRejectReason::ProcessIdMismatch,
-            QStringLiteral("Hello process id does not match pinned peer process."));
+            GE_PLANE_TEXT("Hello process id does not match pinned peer process."));
     }
 
     // Single-use nonce consumed before epoch allocation and broker registration.
@@ -4653,13 +4646,13 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
     const auto epochRes = m_broker.allocateEpoch();
     if (!epochRes) {
         return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BrokerRejected,
-            QStringLiteral("Broker rejected epoch allocation (%1).").arg(static_cast<int>(epochRes.error())));
+            detail::formatText("Broker rejected epoch allocation (%1).", static_cast<int>(epochRes.error())));
     }
     const GraphicsConnectionEpoch epoch = epochRes.value();
     GraphicsBrokerResult<void> registered(GraphicsLeaseError::InvalidInput);
     if (roleCanWrite(invitation.m_role)) {
         if (!invitation.m_producer) {
-            return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BrokerRejected, QStringLiteral("Producer handle is null."));
+            return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BrokerRejected, GE_PLANE_TEXT("Producer handle is null."));
         }
         registered = m_broker.registerPeer(invitation.m_peerId, epoch, *invitation.m_producer, invitation.m_classes);
     } else {
@@ -4667,7 +4660,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
     }
     if (!registered) {
         return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BrokerRejected,
-            QStringLiteral("Broker rejected peer registration (%1).").arg(static_cast<int>(registered.error())));
+            detail::formatText("Broker rejected peer registration (%1).", static_cast<int>(registered.error())));
     }
 
     WelcomeMessage welcome;
@@ -4678,7 +4671,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
         welcome.classes = invitation.m_classes;
     }
 
-    QString sendError;
+    PlaneText sendError;
     if (!channel->send(encodeWelcome(welcome), &sendError)) {
         (void)m_broker.markEpochDisconnectedUncertain(invitation.m_peerId, epoch);
         if (const auto proof = pinnedProcess->buildDeadEpochProof()) {
@@ -4688,7 +4681,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
         return GraphicsPeerAcceptResult{
             nullptr,
             GraphicsPeerRejectReason::ChannelError,
-            sendError.isEmpty() ? QStringLiteral("Failed to send Welcome.") : sendError};
+            (sendError.size() == 0) ? GE_PLANE_TEXT("Failed to send Welcome.") : sendError};
     }
 
     auto impl = std::make_unique<GraphicsFramePlaneHostSession::Impl>(
@@ -4699,7 +4692,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
         std::lock_guard<std::mutex> lock(m_shared->mutex);
         if (m_shared->stopping.load(std::memory_order_acquire)) {
             return GraphicsPeerAcceptResult{nullptr, GraphicsPeerRejectReason::ChannelError,
-                QStringLiteral("Host is shutting down.")};
+                GE_PLANE_TEXT("Host is shutting down.")};
         }
         auto sessions = std::make_shared<HostShared::SessionList>(*m_shared->roster());
         sessions->push_back(session);
