@@ -671,13 +671,13 @@ class ToolTest(unittest.TestCase):
                     self.cli(validate_pr, *args, success=False)
         self.assertFalse(self.fake.writes)
 
-    def test_owner_approval_accepts_explicitly_resolved_ref_but_legacy_proof_is_refused(self):
+    def test_owner_approval_with_free_ref_but_legacy_proof_is_refused(self):
         row = self.owner_setup()
         copy = (
             "판정: 승인\n\n**Incremental review**\n리뷰: Example reviewer\n\n"
             "지적 사항:\n- 없음\n\nRef:\n"
-            "- 이전 지적 처리: `1a2b3c4`의 `[P3·제안]` 해결됨 — 회귀 테스트 추가\n"
-            "- 검토 범위: `tests/example.cpp`"
+            "- 깊이 (A) 전체 리뷰: `tests/example.cpp`와 호출부를 확인했습니다.\n"
+            "- 별도 probe·직접 빌드/테스트 미실행(기재된 근거를 확인했습니다)."
         )
         row["body"] = self.fake.review_node["body"] = copy
         args = (str(PR), "--expect-head", HEAD)
@@ -690,51 +690,59 @@ class ToolTest(unittest.TestCase):
         self.assertIn("not merge CI evidence", self.merge_dry(success=False))
         self.assertFalse(self.fake.writes)
 
-    def test_owner_check_ref_cannot_conceal_current_findings(self):
+    def test_owner_ref_is_optional_free_prose_after_explicit_empty_findings(self):
         verdict = "판정: 승인\n"
         empty = "지적 사항:\n- 없음\n"
-        historical = "- 이전 지적 처리: `123abcd`의 `[P3·제안]` 해결됨 — 테스트 추가\n"
-        ref = "Ref:\n" + historical
+        for ref in (
+            "",
+            "Ref:\n- 깊이 (A) 전체 리뷰: `src/example.cpp` 확인.\n"
+            "- 별도 probe·직접 빌드/테스트 미실행(검증 근거 기록).",
+            "Ref ：\n이 문단은 별도 라벨 없이 검토 맥락을 설명합니다.\n"
+            "- Evidence from the tested revision remains applicable.\n  See the test report.",
+            "Ref:\n```text\nctest command output excerpt\n```",
+            "## Ref\n- 이전 검토 항목을 해결했고 회귀 테스트를 추가했습니다.\n"
+            "- 이전 지적 처리: `123abcd` 승인 상태 유지; 파일 차이가 동일함을 확인.",
+        ):
+            with self.subTest(ref=ref):
+                self.assertTrue(flow.clean_owner_comment(verdict + empty + ref))
+
+    def test_owner_ref_cannot_conceal_explicit_markers_or_malformed_findings(self):
+        verdict = "판정: 승인\n"
+        empty = "지적 사항:\n- 없음\n"
+        prose = "검토한 파일과 테스트 결과를 보관했습니다.\n"
+        ref = "Ref:\n" + prose
         bodies = {
             "approval alone omits explicit empty findings": "",
             "empty heading omits explicit outcome": "지적 사항:",
             "ref without findings": ref,
             "ref without empty declaration": "지적 사항:\n" + ref,
-            "current advisory before ref": empty + "- [P3·제안] Fix this now\n" + ref,
+            "current finding before ref": empty + "- [P3·제안] Fix this now\n" + ref,
             "current finding inside findings": "지적 사항:\n- Fix invalid output\n" + ref,
-            "current advisory after ref": empty + ref + "- [P3·제안] Fix this now",
-            "current tagged prose after ref": empty + ref + "- New [P1] crash",
-            "unresolved historical tag": empty + ref.replace("해결됨", "미해결"),
-            "extra advisory same line": empty + ref.rstrip() + " [P3] Not fixed",
-            "untagged actionable bullet": empty + ref + "- The cache drops the last item. Fix it.",
-            "untagged indented continuation": empty + ref + "  This is still broken; add a fix.",
-            "untagged standalone continuation": empty + ref + "Current data loss requires a fix.",
-            "untagged after valid metadata": empty + ref + "- 검토 범위: `tests/example.cpp`\n"
-            "Please fix the unreleased lock.",
-            "unlabelled HTML context": "<div>\n" + empty + ref + "</div>",
+            "bare priority after ref": empty + ref + "> - P1: current data loss",
+            "marked prose after ref": empty + ref + "- Note: [P2] wrong mapping",
+            "explicit severity label after ref": empty + ref + "- Note: [Severity: P0] loss",
+            "explicit change request after ref": empty + ref + "- 수정 필요 ： 문서 수정",
+            "marked old suggestion": empty + ref + "- 이전 `[P3·제안]` 해결됨",
+            "marked old actionable": empty + ref + "- Previously resolved: [P1] bad import",
+            "quoted finding in a fenced ref": empty + ref + "```text\n[P3·제안] quoted\n```",
+            "marked old spaced advisory": empty + ref + "- Prior P3 · 제안 resolved",
+            "extra current advisory": empty + ref + "- Notes, **Suggestion** ： tighten this.",
+            "no label hides an explicit verdict": empty + ref + "- 결론 포함: 판정 : 수정 필요",
             "hidden HTML context": '<span style="display:none">\n' + empty + ref + "</span>",
             "second verdict": empty + ref + "판정: 승인",
-            "second ref": empty + ref + "Ref:\n" + historical,
+            "second ref": empty + ref + "Ref:\n" + prose,
             "second findings section": empty + ref + "## Findings:\n- New broken output",
-            "list findings section": empty + ref + "- Findings: new issue",
+            "list findings section": empty + ref + "- Current findings: new issue",
             "fenced section": empty + "```text\n" + ref + "```",
             "hidden reference": empty + "<!--\n" + ref + "-->",
             "hidden empty finding": "지적 사항:\n<!--\n- 없음\n-->\n" + ref,
-            "quoted reference": empty + "> Ref:\n" + historical,
-            "indented reference": empty + "    Ref:\n" + historical,
-            "malformed reference": empty + "Ref: still needs work\n" + historical,
+            "quoted reference": empty + "> Ref:\n" + prose,
+            "indented reference": empty + "    Ref:\n" + prose,
+            "malformed reference": empty + "Ref: still needs work\n" + prose,
         }
         for case, body in bodies.items():
             with self.subTest(case=case):
                 self.assertFalse(flow.clean_owner_comment(verdict + body))
-        self.assertTrue(flow.clean_owner_comment(
-            verdict + "Findings: none\n## Ref\n- Previously resolved: [P2] add test coverage"))
-        self.assertTrue(flow.clean_owner_comment(
-            verdict + empty + "Ref\n- 이전 [P3·제안] 해결 확인: 테스트 추가.\n"
-            "- 깊이 등급 (B) 후속 리뷰: `1234abc..5678def` 확인.\n"
-            "- 별도 스킬·probe·직접 빌드/테스트 미실행(수동 CI 미트리거)."))
-        self.assertTrue(flow.clean_owner_comment(
-            verdict + "지적 사항: 없음\nRef:\n- 검토 범위: `tests/example.cpp`"))
 
     def test_owner_check_rejects_advisories_and_other_trusted_vetoes(self):
         args = (str(PR), "--expect-head", HEAD, "--dry-run")

@@ -21,11 +21,12 @@ OWNER_APPROVAL_CHECK = "GE Owner Validation"
 REVIEW_NODE_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 OWNER_LOGIN = "minu-park"
 OWNER_ID = 139185865
-OWNER_FINDING = re.compile(r"\[\s*P[0-3](?=\s|[\]·/:;–-])", re.I)
+OWNER_FINDING = re.compile(r"\[\s*(?:severity[ \t]*[:：][ \t]*)?P[0-3](?=\s|[\]·/:;–-])", re.I)
 OWNER_ADVISORY = re.compile(
-    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?"
-    r"(?:P[0-3][·/–-]|suggestions?\s*[:：]|제안\s*[:：])", re.I,
+    r"(?<!\w)(?:P[0-3][ \t]*(?:[·/–-]|제안\b|suggestions?\b)"
+    r"|(?:suggestions?|제안|수정[ \t]*필요|변경[ \t]*요청|changes? requested)[ \t]*[:：])", re.I,
 )
+OWNER_VERDICT_MARKER = re.compile(r"(?<!\w)(?:판정|verdict)[ \t]*[:：]", re.I)
 SHA = re.compile(r"[0-9a-f]{40}")
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITE_ACCESS = {"admin", "maintain", "write"}
@@ -539,30 +540,21 @@ def authenticated_actor() -> dict:
 
 
 def clean_owner_comment(body: str) -> bool:
-    # Only an explicit empty current findings section can open a terminal Ref.
-    # Historical disposition is not a license to put a new finding after Ref.
+    # Only an explicit empty Findings section can open a terminal Ref. Ref is
+    # optional prose, not another authority or an exception for marked findings.
     if not isinstance(body, str):
         return False
     lines = body.splitlines()
-    nonempty = [line.strip() for line in lines if line.strip()]
-    if not nonempty or nonempty[0] != "판정: 승인":
+    first = next((line.strip() for line in lines if line.strip()), "")
+    if first != "판정: 승인":
         return False
-    verdicts = 0
-    in_findings = in_reference = empty = False
+    approved = in_findings = in_reference = empty = False
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
-    reference = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
-    severity = r"`?\[\s*P[0-3][^\]]*\]`?"
-    historical_finding = re.compile(
-        rf"^[-+*] +(?:이전 지적 처리:.*?{severity} +해결됨(?=\s|[.!。]|$)"
-        rf"|이전 +{severity} +해결 확인: +\S"
-        rf"|Previously resolved:.*?{severity}(?=\s|[.!。]|$))",
-        re.I,
-    )
-    reference_metadata = re.compile(
-        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|스킬/probe|"
-        r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
-        r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
-        re.I,
+    reference = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*[:：]?", re.I)
+    finding_section = re.compile(r"(?:#+\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", re.I)
+    reopened_findings = re.compile(
+        r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*"
+        r"(?:(?:current\s+)?findings|(?:현재\s*)?지적\s*사항)\s*(?:[:：]|$)", re.I,
     )
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     for raw in lines:
@@ -570,28 +562,29 @@ def clean_owner_comment(body: str) -> bool:
         if not visible.strip():
             continue
         line = visible.replace("*", "").replace("_", "").strip()
-        if hidden_markup.search(raw) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
+        # Opening a fence cannot disguise the verdict/Findings/Ref boundary.
+        # Code in an already delimited Ref is visible evidence and is scanned
+        # for the same explicit markers as every other line.
+        if hidden_markup.search(raw) or (
+                not in_reference and re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line)):
+            return False
+        if OWNER_VERDICT_MARKER.search(line):
+            if approved or line != "판정: 승인":
+                return False
+            approved = True
+            continue
+        if REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.search(line):
             return False
         if reference.fullmatch(visible):
-            if in_reference or verdicts != 1 or not (in_findings and empty):
+            if in_reference or not (approved and in_findings and empty):
                 return False
             in_reference = True
             continue
-        if verdict := REVIEW_VERDICT.fullmatch(line):
-            if in_reference or verdict.group(1) != "승인":
-                return False
-            verdicts += 1
-        section = re.fullmatch(r"(?:#+\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", line, re.I)
         if in_reference:
-            tags = OWNER_FINDING.findall(line)
-            if tags:
-                if len(tags) != 1 or not historical_finding.match(visible):
-                    return False
-            elif not reference_metadata.fullmatch(visible):
+            if reopened_findings.match(line):
                 return False
-        elif REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
-            return False
-        elif section:
+            continue
+        if section := finding_section.fullmatch(line):
             if in_findings or visible.startswith((" ", "\t")):
                 return False
             in_findings = True
@@ -603,7 +596,7 @@ def clean_owner_comment(body: str) -> bool:
             if not empty_findings.fullmatch(line):
                 return False
             empty = True
-    return verdicts == 1 and in_findings and empty
+    return approved and in_findings and empty
 
 
 OWNER_REVIEW_QUERY = """query($id: ID!) {
