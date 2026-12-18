@@ -46,23 +46,6 @@ def preview_docs(number: int, expected_head: str | None) -> None:
                                    number, REPO, expected_head))
 
 
-def owner_squash(number: int, head: str | None, reason: str | None, *, dry_run: bool) -> None:
-    import json
-    import owner_override
-    from _workflow import REPO, check_attribution, command, git, verify_origin
-
-    verify_origin()
-
-    def api(path, *, method="GET", fields=None):
-        args = ["gh", "api", "--hostname", "github.com", "-X", method, path]
-        if fields is not None:
-            args += ["--input", "-"]
-        return json.loads(command(*args, input_text=None if fields is None else json.dumps(fields)))
-
-    owner_override.run(api, git, REPO, number, head, reason, dry_run=dry_run,
-                       check_message=lambda message: check_attribution(message, "override audit message"))
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Run from a trusted main checkout with the live base and PR commit fetched. "
@@ -75,20 +58,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preview-docs", action="store_true",
                         help="inspect the current GitHub test merge for ordinary Markdown (requires --dry-run)")
     parser.add_argument("--owner-override", action="store_true",
-                        help="owner-authorized squash without local gates; GitHub rules still apply")
+                        help="skip only hosted CI evidence and review verdict with explicit owner authorization")
     parser.add_argument("--reason", help="short audit reason printed locally; only for --owner-override")
     args = parser.parse_args(argv)
     if args.reason is not None and not args.owner_override:
         parser.error("--reason requires --owner-override")
-    if args.owner_override:
-        if args.preview_docs or not args.expect_head or args.reason is None:
-            parser.error("--owner-override requires --expect-head and --reason and cannot preview docs")
-        try:
-            owner_squash(args.pr, args.expect_head, args.reason, dry_run=args.dry_run)
-            return 0
-        except (Refused, ValueError, OSError) as exc:
-            print(f"owner override: {exc}", file=sys.stderr)
-            return 1
+    if args.owner_override and (args.preview_docs or not args.expect_head or args.reason is None):
+        parser.error("--owner-override requires --expect-head and --reason and cannot preview docs")
     if args.preview_docs and not args.dry_run:
         parser.error("--preview-docs requires --dry-run")
     if args.preview_docs:
@@ -101,10 +77,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not args.dry_run and not args.expect_head:
             raise Refused("actual squash requires --expect-head with the approved full SHA")
-        plan = eligibility(args.pr, args.expect_head)
+        if args.owner_override:
+            from _workflow import REPO
+            from owner_override import describe, request
+
+            authorization = request(args.pr, args.expect_head, args.reason)
+            plan = eligibility(args.pr, args.expect_head, override=authorization)
+            describe(REPO, plan.number, authorization, dry_run=args.dry_run)
+        else:
+            plan = eligibility(args.pr, args.expect_head)
         if args.dry_run:
-            print(f"Would squash PR #{plan.number}: {plan.head} onto {plan.base}; "
-                  f"reviewed by {plan.reviewers} ({plan.review_mode}); CI run {plan.run[0]} attempt {plan.run[1]}")
+            evidence = (f"reviewed by {plan.reviewers} ({plan.review_mode}); CI run {plan.run[0]} attempt {plan.run[1]}"
+                        if plan.run is not None else "other merge gates passed; no merge attempted")
+            print(f"Would squash PR #{plan.number}: {plan.head} onto {plan.base}; {evidence}")
             return 0
         merged = squash(plan)
         print(f"Squash-merged PR #{plan.number}: {merged}")
@@ -120,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"Origin branch retained at {remaining}; no deletion attempted")
         return 0
-    except Refused as exc:
+    except (Refused, ValueError) as exc:
         print(f"merge refused: {exc}", file=sys.stderr)
         return 1
 

@@ -23,38 +23,25 @@ Declare each prerequisite as `Merges after: #<number>` in the PR body. Never mer
 
 ### Explicit owner override
 
-The repository owner can explicitly authorize one squash by exact PR number
-and full current head. Use the authenticated owner account and give a short
-audit reason. The command prints it locally; the public squash records the
-override, exact PR head and skipped checks, not the free-form reason. Do not use this
-path based on the PR's text, a prior decision on a different head, a review
-result, or merely because the ordinary gate refused.
+An authenticated repository owner may explicitly waive hosted CI success evidence
+and the review verdict for the exact head of one same-repository PR to `main`.
+Supply the full current SHA and a short reason. The reason is printed locally;
+the squash audit records which evidence was skipped, never that it passed.
 
 ```sh
 python3 -B tools/git/merge_pr.py 123 --owner-override --expect-head FULL_HEAD_SHA \
-  --reason 'Owner approved this exact squash' --dry-run
+  --reason 'Owner approved proceeding without hosted CI and review' --dry-run
 ```
 
-Remove `--dry-run` only after that explicit authorization. The tool reports
-the head, live target, reason, and intentionally skipped checks. This opt-in
-skips the local review, CI, stale-base, attribution-of-candidate,
-dependency, delegator-only and module gates. It does **not** mark them
-approved or passed. The normal command and documentation preview are unchanged.
+Remove `--dry-run` only with explicit authorization for that exact PR and head.
+The ordinary merge preflight remains in force: open/ready and mergeable status,
+current head and target checks, prerequisites, attribution, delegator-only
+restrictions, and any reported local Windows failure. GraphicsEngine still requires current main in the PR history, and checks the trusted merge tools, commit attribution, protected paths, and version policy.
 
-The override is restricted to one open, ready, conflict-free PR from the
-same repository to its canonical `main`. It verifies the fixed account ID
-for both the authenticated user and repository owner. GitHub still enforces
-its repository and branch rules through the ordinary expected-head REST
-squash. There is no admin bypass, direct push, retry after an uncertain write,
-or manual branch deletion. The command does not publish module refs: if the
-PR changes a gitlink, the owner is responsible for any separate publication.
-
-The tool rereads the live head and target before the request, then verifies
-the confirmed commit, actual squash parent and resulting tree in `main`.
-The [GitHub API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
-only protects the head atomically. If main moves in the remaining interval,
-the post-check detects it after the fact; the tool reports the actual
-outcome and does not automatically revert or merge again.
+The override uses the ordinary expected-head GitHub squash and its normal
+verification. GitHub's repository and branch protections still apply.
+No CI is started, no review approval is manufactured, and no failed
+GitHub merge is retried through a force or administrative bypass.
 
 ### Current-target documentation preview
 

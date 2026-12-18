@@ -12,6 +12,11 @@ import subprocess
 from time import sleep
 from urllib.parse import quote
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from owner_override import Request as OwnerOverrideRequest
+
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "Minu-Park/GraphicsEngine"
 MAIN = "main"
@@ -111,7 +116,7 @@ def api(path: str, *, method: str = "GET", pages: bool = False,
     args = ["gh", "api", "--hostname", "github.com", "-X", method]
     if pages:
         args += ["--paginate", "--slurp"]
-    args += [f"repos/{REPO}/{path}"]
+    args += [f"repos/{REPO}/{path}" if path else f"repos/{REPO}"]
     for param in query:
         args += ["-f", param]
     if fields is not None:
@@ -773,9 +778,10 @@ class MergePlan:
     reviewers: str
     review_mode: str
     review_record: str
-    run: tuple[int, int]
+    run: tuple[int, int] | None
     title: str
     message: str
+    override: OwnerOverrideRequest | None = None
 
 
 ISSUE_REF = re.compile(r"^(?:Closes|Fixes|Resolves|Refs)\s+#\d+(?:\s*,\s*#\d+)*\s*$", re.I)
@@ -920,16 +926,27 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool) -> tu
     return pr, None
 
 
-def eligibility(number: int, expected: str | None = None) -> MergePlan:
+def eligibility(number: int, expected: str | None = None, *, override: OwnerOverrideRequest | None = None) -> MergePlan:
     verify_origin()
     pr = pull(number, ready=True)
     head, base, branch = pr["head"]["sha"], pr["base"]["sha"], pr["head"]["ref"]
+    if override is not None:
+        from owner_override import OverrideRefused, verify
+
+        try:
+            repository = object_value(api(""), "canonical repository")
+            verify(authenticated_actor(), repository, REPO, pr, override)
+        except OverrideRefused as exc:
+            raise Refused(str(exc)) from exc
     if expected is not None and sha(expected, "expected head") != head:
         raise Refused("PR HEAD does not match --expect-head")
     if remote_tip(MAIN) != base or remote_tip(branch) != head:
         raise Refused("PR and origin disagree about the current base or head")
     ancestor(base, head, "PR has not integrated current main")
-    verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/merge_pr.py"))
+    tools = ("tools/git/_workflow.py", "tools/git/merge_pr.py")
+    if override is not None:
+        tools += ("tools/git/owner_override.py",)
+    verify_tools_at_base(base, tools)
     check_commit_policy(base, head)
     tree = sha(git("rev-parse", f"{head}^{{tree}}").strip(), "reviewed tree")
     title = pr.get("title")
@@ -941,22 +958,34 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     check_attribution(f"{title}\n{body}", "PR title or description")
     require_delegator_for_metadata(base, head, body)
     check_dependencies(number, body, base)
-    run = exact_ci(pr)
-    review = merge_review(pr)
+    if override is None:
+        run = exact_ci(pr)
+        review = merge_review(pr)
+    else:
+        # A reported local failure is a separate repository veto, not missing
+        # hosted evidence or a review verdict.
+        check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
+        run, review = None, MergeReview("skipped", "review verdict skipped by repository owner")
     confirmed = pull(number, ready=True)
     if (pr_binding(confirmed) != pr_binding(pr) or confirmed.get("body") != pr.get("body") or
             confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head):
         raise Refused("PR bindings or prerequisite declarations changed while verifying merge evidence")
     links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
     message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
+    if override is not None:
+        from owner_override import audit
+
+        message += f"\n\n{audit(head)}"
     return MergePlan(number, branch, base, head, tree, review.reviewers, review.mode, review.record,
-                     run, f"{title} (#{number})", message)
+                     run, f"{title} (#{number})", message, override)
 
 
 def squash(plan: MergePlan) -> str:
     # Recheck actionable bindings, including review and latest run, before issuing
     # the GitHub atomic expected-head request. GitHub owns branch protection.
-    if eligibility(plan.number, plan.head) != plan or remote_tip(MAIN) != plan.base:
+    current = (eligibility(plan.number, plan.head) if plan.override is None
+               else eligibility(plan.number, plan.head, override=plan.override))
+    if current != plan or remote_tip(MAIN) != plan.base:
         raise Refused("merge evidence changed during preflight")
     result = object_value(api(f"pulls/{plan.number}/merge", method="PUT", fields={
         "sha": plan.head, "merge_method": "squash",
