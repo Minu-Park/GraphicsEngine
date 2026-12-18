@@ -29,10 +29,12 @@ def prose(text: str) -> Iterator[tuple[int, str]]:
     for number, line in enumerate(text.splitlines(), 1):
         marker = FENCE.match(line)
         if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
+            if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
                 fence = ""
             yield number, ""
-        elif marker:
+        # CommonMark §4.5: a backtick opener's info string cannot itself
+        # contain a backtick, so a leading inline code span stays prose.
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
             fence = marker[1]
             yield number, ""
         elif line.startswith(("    ", "\t")):

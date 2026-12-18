@@ -91,7 +91,7 @@ class ScopeTests(unittest.TestCase):
             run_planner("docs", head, next_head)
             run_planner("full", BASE.encode(), next_head)
 
-            (repo / "docs" / "doc.md").write_text("[untracked link](target.md)\n")
+            (repo / "docs" / "doc.md").write_text("```inline```\n[untracked link](target.md)\n")
             (repo / "docs" / "target.md").write_text("Not in tested commit.\n")
             run("add", "docs/doc.md")
             run("commit", "--quiet", "-m", "broken docs")
@@ -232,6 +232,43 @@ Simple setext
             with self.subTest(link=link):
                 with self.assertRaisesRegex(ValueError, "missing Markdown anchor"):
                     check_markdown("docs/Guide.md", source + link, tracked, anchors.__getitem__)
+
+
+    def test_leading_backtick_span_does_not_hide_document_content(self):
+        opening = b"  ```inline```\n"
+        path = "docs/Guide.md"
+        heading = b"## Visible section\n"
+        self.assertEqual(markdown_anchors(opening + heading), {"visible-section"})
+        for bad, message in (
+            (b"[broken](#missing-section)\n", "missing Markdown anchor"),
+            (b"[broken](missing.md)\n", "missing tracked link target"),
+            (b"<<<<<<< HEAD\n", "unresolved merge conflict"),
+        ):
+            with self.subTest(bad=bad):
+                data = opening + heading + bad
+                with self.assertRaisesRegex(ValueError, message):
+                    check_markdown(path, data, lambda item: item == path, lambda _: markdown_anchors(data))
+
+    def test_real_fences_keep_invalid_closers_as_literal_content(self):
+        path = "docs/Guide.md"
+        data = (
+            "   ````python\n"
+            "```\n"               # Shorter than opening fence.
+            "~~~\n"               # Wrong fence marker.
+            "````text\n"           # Non-whitespace after closing marker.
+            "````\u00a0\n"         # Non-ASCII whitespace is not a closing suffix.
+            "[ignored](missing.md)\n"
+            "## Ignored backtick heading\n"
+            "   ````` \t\n"       # Longer same marker, ASCII trailing whitespace.
+            "~~~ info`with`ticks\n"  # Tilde opener info may contain backticks.
+            "[ignored](missing.md)\n"
+            "## Ignored tilde heading\n"
+            "~~~\t\n"
+            "## Visible heading\n"
+            "[visible](#visible-heading)\n"
+        ).encode("utf-8")
+        self.assertEqual(markdown_anchors(data), {"visible-heading"})
+        check_markdown(path, data, lambda item: item == path, lambda _: markdown_anchors(data))
 
 
 def step_shell(name):
