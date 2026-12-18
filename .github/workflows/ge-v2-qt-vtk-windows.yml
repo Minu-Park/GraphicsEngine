@@ -1,4 +1,4 @@
-name: GE v2 Windows Qt and VTK framebuffer
+name: GE v2 Windows Qt and VTK checks
 
 on:
   workflow_call:
@@ -16,6 +16,8 @@ jobs:
     if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
     runs-on: windows-2022
     timeout-minutes: 30
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,17 +28,16 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/check-windows-qt-vtk.ps1 -Stage install
 
-      - name: Build standalone Workbench using Release x64 MSVC
+      - name: Build and test full GE Qt and VTK composition and build Workbench
         shell: cmd
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
-          set "PATH=%GE_WIN_QT_PREFIX%\Library\bin;%PATH%"
+          if not defined GE_WIN_QT_PREFIX exit /b 1
           dumpbin /dependents "%GE_WIN_QT_PREFIX%\Library\bin\vtkRenderingOpenGL2-9.7.dll" | findstr /i /c:"OPENGL32.dll"
           if errorlevel 1 exit /b 1
-          cmake --preset ge-workbench -B build/windows-qt-vtk "-DCMAKE_PREFIX_PATH=%GE_WIN_QT_PREFIX%/Library" "-DQt6_DIR=%GE_WIN_QT_PREFIX%/Library/lib/cmake/Qt6" "-DVTK_DIR=%GE_WIN_QT_PREFIX%/Library/lib/cmake/vtk-9.7" -DCMAKE_DISABLE_FIND_PACKAGE_Qt5=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
+          python -B .github/scripts/check-qt-vtk.py --windows-sdk-prefix "%GE_WIN_QT_PREFIX%"
           if errorlevel 1 exit /b 1
-          cmake --build build/windows-qt-vtk --target GeWorkbench --parallel 2
 
       - name: Verify two real 2D and software 3D framebuffer revisions
         shell: pwsh

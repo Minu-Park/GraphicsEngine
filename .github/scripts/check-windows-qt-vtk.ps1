@@ -30,7 +30,8 @@ if ($Stage -eq 'install') {
     if ($LASTEXITCODE -ne 0) { throw "Binary SDK provisioning failed: $LASTEXITCODE" }
     foreach ($entry in @(
         'lib/cmake/Qt6/Qt6Config.cmake', 'lib/cmake/Qt6OpenGLWidgets/Qt6OpenGLWidgetsConfig.cmake',
-        'lib/qt6/plugins/platforms/qwindows.dll',
+        'lib/cmake/Qt6Test/Qt6TestConfig.cmake',
+        'lib/qt6/plugins/platforms/qwindows.dll', 'lib/qt6/plugins/platforms/qoffscreen.dll',
         'lib/cmake/vtk-9.7/vtk-config.cmake', 'include/vtk-9.7/QVTKOpenGLNativeWidget.h',
         'lib/vtkGUISupportQt-9.7.lib', 'bin/vtkGUISupportQt-9.7.dll',
         'lib/vtkIOFFMPEG-9.7.lib', 'bin/vtkIOFFMPEG-9.7.dll',
