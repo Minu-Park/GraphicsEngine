@@ -42,23 +42,43 @@ def older_than_displayed(run: dict, pr: dict, workflow_id: int, context: str) ->
     # Only a newer verifiable earlier publication for this exact binding wins,
     # not an unadmitted newer dispatch that never published a status.
     head = pr["head"]["sha"]
+    displayed = set()
     for status in flow.pages(f"commits/{head}/statuses", query=("per_page=100",)):
-        if status.get("context") != context:
+        target = status.get("target_url")
+        if status.get("context") != context or not isinstance(target, str):
             continue
-        previous = re.fullmatch(re.escape(RUN_URL) + r"([1-9][0-9]*)", status.get("target_url") or "")
-        if not previous:
-            continue
-        older_id = int(previous[1])
-        if older_id == run["id"]:
-            return False
-        # A later rerun attempt cannot change what its first attempt published.
-        earlier = flow.api(f"actions/runs/{older_id}/attempts/1")
-        if (earlier.get("id") == older_id and earlier.get("run_attempt") == 1 and
-                flow.run_is_exact(earlier, pr, workflow_id) and
-                flow.positive_id(earlier.get("run_number"), "previous run number") > run["run_number"]):
-            return True
-        # Keep looking if this context's status points to a different binding.
-    return False
+        marker = re.fullmatch(re.escape(RUN_URL) + r"([1-9][0-9]{0,18})", target)
+        if marker:
+            displayed.add(int(marker[1]))
+    displayed.discard(run["id"])
+    if not displayed:
+        return False
+
+    # Find corroboration in the official workflow list, never dereferencing a
+    # URL supplied by a status. A deleted/nonexistent run cannot block a fresh
+    # status, while a transient or incomplete official lookup still fails closed.
+    created = flow.checked_timestamp(run.get("created_at"), "status source run creation")
+    pages = flow.api(f"actions/workflows/{workflow_id}/runs", pages=True, query=(
+        "event=workflow_dispatch", f"branch={flow.MAIN}", f"head_sha={pr['base']['sha']}",
+        f"created=>={created.isoformat()}", "per_page=100",
+    ))
+    if not isinstance(pages, list) or not pages:
+        raise flow.Refused("GitHub did not return the official status ordering pages")
+    rows = {}
+    expected_count = 0
+    for page in pages:
+        page = flow.object_value(page, "status ordering page")
+        count = page.get("total_count")
+        if type(count) is not int or count < 0:
+            raise flow.Refused("GitHub did not confirm the official status ordering count")
+        expected_count = max(expected_count, count)
+        for earlier in flow.list_value(page.get("workflow_runs"), "status ordering runs"):
+            rows[flow.positive_id(earlier.get("id"), "status ordering run ID")] = earlier
+    if len(rows) < expected_count:
+        raise flow.Refused("GitHub returned incomplete official status ordering")
+    return any(run_id in displayed and flow.run_is_exact(earlier, pr, workflow_id) and
+               flow.positive_id(earlier.get("run_number"), "previous run number") > run["run_number"]
+               for run_id, earlier in rows.items())
 
 
 def publish(env) -> bool:
@@ -94,6 +114,7 @@ def publish(env) -> bool:
         return False
 
     state, description = STATES[result]
+    description += f" (base {base[:12]})"
     recorded = flow.object_value(flow.api(f"statuses/{head}", method="POST", fields={
         "context": context, "state": state, "description": description,
         "target_url": RUN_URL + str(run_id),

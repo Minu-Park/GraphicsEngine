@@ -26,6 +26,7 @@ RUN = {
     "id": 121, "run_attempt": 1, "workflow_id": 8, "run_number": 11,
     "head_sha": BASE, "head_branch": "main", "path": flow.WORKFLOW,
     "event": "workflow_dispatch", "display_title": flow.dispatch_title(PR),
+    "created_at": "2026-12-18T01:03:20Z",
     "repository": {"full_name": flow.REPO}, "head_repository": {"full_name": flow.REPO},
 }
 
@@ -41,6 +42,8 @@ class StatusTests(unittest.TestCase):
         self.pull_calls = 0
         self.changes_after_history = None
         self.bad_post_response = False
+        self.ordering_error = None
+        self.ordering_pages = None
         flow_patch = patch.multiple(
             flow, api=self.api, pages=self.pages, remote_tip=lambda branch: self.main,
             official_workflow=lambda: 8,
@@ -48,14 +51,24 @@ class StatusTests(unittest.TestCase):
         flow_patch.start()
         self.addCleanup(flow_patch.stop)
 
-    def api(self, path, *, method="GET", fields=None):
+    def api(self, path, *, method="GET", fields=None, pages=False, query=()):
         if path == "pulls/42":
             self.pull_calls += 1
             return deepcopy(self.pr)
         if path == "actions/runs/121":
             return self.run
-        if path == "actions/runs/122/attempts/1":
-            return self.old_run
+        if path == "actions/workflows/8/runs":
+            self.assertTrue(pages)
+            self.assertIn(f"head_sha={BASE}", query)
+            self.assertIn("created=>=2026-12-18T01:03:20+00:00", query)
+            if self.ordering_error:
+                raise flow.Refused(self.ordering_error)
+            if self.ordering_pages is not None:
+                return self.ordering_pages
+            rows = [self.run]
+            if self.old_run:
+                rows.append(self.old_run)
+            return [{"workflow_runs": rows, "total_count": len(rows)}]
         if path == f"statuses/{HEAD}" and method == "POST":
             self.posts.append(fields)
             return {} if self.bad_post_response else fields
@@ -73,6 +86,7 @@ class StatusTests(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertTrue(status.publish({**ENV, "GE_STATUS_RESULT": result}))
                 self.assertEqual(self.posts[-1]["state"], state)
+                self.assertTrue(self.posts[-1]["description"].endswith(f"(base {BASE[:12]})"))
                 self.assertEqual(self.posts[-1]["context"], "GE validation / PR #42")
                 self.assertEqual(self.posts[-1]["target_url"], status.RUN_URL + "121")
         self.assertEqual(len(self.posts), 5)
@@ -152,6 +166,25 @@ class StatusTests(unittest.TestCase):
         self.old_run["head_sha"] = OTHER
         self.assertTrue(status.publish(ENV))
         self.assertEqual(len(self.posts), 1)
+
+    def test_deleted_or_unverified_old_status_does_not_block_new_publication(self):
+        self.history = [{"context": "GE validation / PR #42", "target_url": status.RUN_URL + "122"}]
+        self.old_run = None
+        self.assertTrue(status.publish(ENV))
+        self.old_run = {**RUN, "id": 122, "run_number": 12, "path": "other-workflow.yml"}
+        self.assertTrue(status.publish(ENV))
+        self.assertEqual(len(self.posts), 2)
+
+    def test_transient_or_incomplete_authoritative_ordering_fails_closed(self):
+        self.history = [{"context": "GE validation / PR #42", "target_url": status.RUN_URL + "122"}]
+        self.ordering_error = "temporary API HTTP 503"
+        with self.assertRaisesRegex(flow.Refused, "HTTP 503"):
+            status.publish(ENV)
+        self.ordering_error = None
+        self.ordering_pages = [{"workflow_runs": [self.run], "total_count": 2}]
+        with self.assertRaisesRegex(flow.Refused, "incomplete"):
+            status.publish(ENV)
+        self.assertEqual(self.posts, [])
 
     def test_post_requires_github_to_confirm_state_context_and_target(self):
         self.bad_post_response = True
