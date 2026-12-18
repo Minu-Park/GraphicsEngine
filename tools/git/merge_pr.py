@@ -12,6 +12,30 @@ sys.dont_write_bytecode = True
 from _workflow import Refused, eligibility, remote_tip, squash
 
 
+def preview_docs(number: int, expected_head: str | None) -> None:
+    import docs_merge_preview as preview
+    from _workflow import REPO, ROOT, git, pull, verify_origin, verify_tools_at_base
+
+    verify_origin()
+
+    def policy(base, merge, entries):
+        scripts = ".github/scripts"
+        verify_tools_at_base(base, (f"{scripts}/ge_validation_plan.py",
+                                    f"{scripts}/ge_documentation_policy.py"))
+        sys.path.insert(0, str(ROOT / scripts))
+        from ge_validation_plan import validate_changed_markdown
+
+        rows = [(entry.path.encode("ascii"), b":" + entry.old_mode.encode("ascii"),
+                 entry.new_mode.encode("ascii"), entry.kind.encode("ascii")) for entry in entries]
+        changed, inbound = validate_changed_markdown(rows, merge)
+        if changed != len(entries):
+            raise preview.PreviewRefused("trusted policy did not check every changed document")
+        return f"trusted main Markdown policy passed ({changed} edited, {inbound} inbound sources)"
+
+    preview.report(preview.inspect(git, lambda: pull(number, ready=True), policy,
+                                   number, REPO, expected_head))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Run from a trusted main checkout with the live base and PR commit fetched. "
@@ -21,7 +45,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("pr", type=int, metavar="PR")
     parser.add_argument("--expect-head", metavar="SHA")
     parser.add_argument("--dry-run", action="store_true", help="perform only read-only checks")
+    parser.add_argument("--preview-docs", action="store_true",
+                        help="inspect the current GitHub test merge for ordinary Markdown (requires --dry-run)")
     args = parser.parse_args(argv)
+    if args.preview_docs and not args.dry_run:
+        parser.error("--preview-docs requires --dry-run")
+    if args.preview_docs:
+        try:
+            preview_docs(args.pr, args.expect_head)
+            return 0
+        except (Refused, ValueError, OSError) as exc:
+            print(f"documentation preview refused: {exc}", file=sys.stderr)
+            return 1
     try:
         if not args.dry_run and not args.expect_head:
             raise Refused("actual squash requires --expect-head with the approved full SHA")
