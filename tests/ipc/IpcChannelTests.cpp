@@ -77,6 +77,7 @@ class IpcChannelTests final : public QObject
 {
     Q_OBJECT
 private slots:
+    void legacyErrorOutputsClearOnlyWhereSpecified();
     void messageFramerAcceptsPartialAndRejectsOversized();
     void messageFramerAcceptsAdjacentFrames();
     void messageFramerTransfersBufferedBytes();
@@ -117,6 +118,35 @@ private:
     void runDualSaturationTest(Ipc::IpcChannel* host, Ipc::IpcChannel* peer,
                                qsizetype chunkPayloadBytes, quint32 maxPrefillChunks);
 };
+
+void IpcChannelTests::legacyErrorOutputsClearOnlyWhereSpecified()
+{
+    const auto stale = QStringLiteral("previous operation");
+    QString error = stale;
+    auto host = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(host, qPrintable(error));
+    QCOMPARE(error, stale); // Opening a channel did not modify a success-side error.
+    std::function<void()> setup;
+    QVERIFY2(host->childProcessSetup(&setup, &error), qPrintable(error));
+    QVERIFY(error.isEmpty());
+    error = stale;
+    auto peer = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, qPrintable(error));
+    QCOMPARE(error, stale);
+    QVERIFY2(host->waitForPeer(QCoreApplication::applicationPid(), 2000, &error), qPrintable(error));
+    QVERIFY(error.isEmpty());
+    error = stale;
+    QVERIFY2(host->send(QByteArray("legacy-success"), &error), qPrintable(error));
+    QVERIFY(error.isEmpty());
+    Ipc::IpcChannel::Message message;
+    error = stale;
+    QCOMPARE(peer->receive(&message, 2000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(message.payload, QByteArray("legacy-success"));
+    QVERIFY(error.isEmpty());
+    error = stale;
+    QVERIFY2(host->beginDuplex(&error), qPrintable(error));
+    QVERIFY(error.isEmpty());
+}
 
 void IpcChannelTests::messageFramerAcceptsPartialAndRejectsOversized()
 {

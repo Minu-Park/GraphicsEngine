@@ -3,9 +3,9 @@
 #include "GraphicsEngineFramePlaneExport.h"
 #include "backend/GraphicsSharedBroker.h"
 
-#include <QString>
+#include "frameplane/FramePlaneValues.h"
 
-#ifdef Q_OS_MACOS
+#ifdef __APPLE__
 struct kevent;
 #endif
 
@@ -36,7 +36,7 @@ class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerProcess final
 public:
     [[nodiscard]] static GraphicsResult<std::unique_ptr<GraphicsPeerProcess>> pin(
         std::uint64_t osProcessId,
-        QString* error = nullptr);
+        PlaneText* error = nullptr);
 
     ~GraphicsPeerProcess();
     GraphicsPeerProcess(const GraphicsPeerProcess&) = delete;
@@ -59,7 +59,7 @@ private:
     struct Impl;
     explicit GraphicsPeerProcess(std::uint64_t osProcessId, std::unique_ptr<Impl> impl) noexcept;
     bool pollExitLocked() const;
-#ifdef Q_OS_MACOS
+#ifdef __APPLE__
     bool applyExitEventLocked(const struct kevent& event) const;
 #endif
 

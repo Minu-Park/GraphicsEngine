@@ -5,7 +5,7 @@
 #include "engine/GraphicsFrame.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
 
-#include <QString>
+#include "frameplane/FramePlaneValues.h"
 
 #include <array>
 #include <cstddef>
@@ -362,7 +362,7 @@ struct GraphicsSessionEvent
     /** EpochDead only; false when the platform does not report the exit code. */
     bool exitCodeKnown = false;
     std::int64_t exitCode = 0;
-    QString detail;
+    PlaneText detail;
 };
 
 /** Monotonic counters of one session, for diagnostics and tests. */

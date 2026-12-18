@@ -4,7 +4,7 @@
 #include <cstring>
 #include <type_traits>
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -13,7 +13,7 @@
 #else
 #include <cerrno>
 #include <cstdlib>
-#if defined(Q_OS_LINUX)
+#if defined(__linux__)
 #include <sys/random.h>
 #endif
 #endif
@@ -22,9 +22,22 @@ namespace GraphicsFramePlane {
 
 namespace {
 
-QByteArray toQByteArray(const std::vector<std::uint8_t>& buf)
+#ifdef _WIN32
+PlaneText nonceError(std::uint32_t status)
 {
-    return QByteArray(reinterpret_cast<const char*>(buf.data()), static_cast<qsizetype>(buf.size()));
+    static constexpr char alphabet[] = "0123456789abcdef";
+    char hex[9]{};
+    for (int i = 7; i >= 0; --i) {
+        hex[i] = alphabet[status & 0xfu];
+        status >>= 4u;
+    }
+    return detail::formatText("BCryptGenRandom failed (0x%1).", detail::textFromUtf8(hex));
+}
+#endif
+
+PlaneBytes toPlaneBytes(const std::vector<std::uint8_t>& buf)
+{
+    return detail::copyBytes(reinterpret_cast<const char*>(buf.data()), buf.size());
 }
 
 void writeHeader(GraphicsFrameWire::WireWriter& w, MessageType type)
@@ -77,40 +90,40 @@ const char* rejectReasonName(const GraphicsPeerRejectReason reason) noexcept
     return "Unknown";
 }
 
-bool generateNonce128(std::array<std::uint8_t, kNonceBytes>& out, QString* error)
+bool generateNonce128(std::array<std::uint8_t, kNonceBytes>& out, PlaneText* error)
 {
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     const NTSTATUS st = BCryptGenRandom(
         nullptr,
         out.data(),
         static_cast<ULONG>(out.size()),
         BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     if (st != 0) {
-        if (error) *error = QStringLiteral("BCryptGenRandom failed (0x%1).").arg(quint32(st), 8, 16, QLatin1Char('0'));
+        if (error) *error = nonceError(static_cast<std::uint32_t>(st));
         return false;
     }
     return true;
-#elif defined(Q_OS_LINUX)
+#elif defined(__linux__)
     std::size_t filled = 0;
     while (filled < out.size()) {
         const ssize_t n = ::getrandom(out.data() + filled, out.size() - filled, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
-            if (error) *error = QStringLiteral("getrandom failed: %1.").arg(QString::fromLocal8Bit(std::strerror(errno)));
+            if (error) *error = detail::formatText("getrandom failed: %1.", detail::textFromLocal(std::strerror(errno)));
             return false;
         }
         if (n == 0) {
-            if (error) *error = QStringLiteral("getrandom returned zero bytes.");
+            if (error) *error = GE_PLANE_TEXT("getrandom returned zero bytes.");
             return false;
         }
         filled += static_cast<std::size_t>(n);
     }
     return true;
-#elif defined(Q_OS_MACOS)
+#elif defined(__APPLE__)
     ::arc4random_buf(out.data(), out.size());
     return true;
 #else
-    if (error) *error = QStringLiteral("CSPRNG unsupported on this platform.");
+    if (error) *error = GE_PLANE_TEXT("CSPRNG unsupported on this platform.");
     return false;
 #endif
 }
@@ -126,63 +139,81 @@ bool constantTimeEqual16(
     return diff == 0U;
 }
 
-QString encodeInvitationToken(
-    const QString& endpoint,
+PlaneText encodeInvitationToken(
+    const PlaneText& endpoint,
     const std::array<std::uint8_t, kNonceBytes>& nonce)
 {
-    const QByteArray hex = QByteArray(reinterpret_cast<const char*>(nonce.data()), int(nonce.size())).toHex();
-    return QStringLiteral("gefp1:%1:%2").arg(QString::fromLatin1(hex), endpoint);
+    constexpr char alphabet[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(nonce.size() * 2);
+    for (const auto byte : nonce) {
+        hex.push_back(alphabet[byte >> 4u]);
+        hex.push_back(alphabet[byte & 0xfu]);
+    }
+    return GE_PLANE_TEXT("gefp1:") + detail::textFromUtf8(hex) + GE_PLANE_TEXT(":") + endpoint;
 }
 
 bool decodeInvitationToken(
-    const QString& token,
-    QString* endpointOut,
+    const PlaneText& token,
+    PlaneText* endpointOut,
     std::array<std::uint8_t, kNonceBytes>* nonceOut,
-    QString* error)
+    PlaneText* error)
 {
     if (!endpointOut || !nonceOut) {
-        if (error) *error = QStringLiteral("Invalid decode token output target.");
+        if (error) *error = GE_PLANE_TEXT("Invalid decode token output target.");
         return false;
     }
-    const QString prefix = QStringLiteral("gefp1:");
-    if (!token.startsWith(prefix)) {
-        if (error) *error = QStringLiteral("Invalid invitation token prefix.");
+    const auto prefix = GE_PLANE_TEXT("gefp1:");
+#ifdef GRAPHICSENGINE_NATIVE_FRAMEPLANE
+    const auto text = std::string_view(token);
+    const auto prefixView = std::string_view(prefix);
+#else
+    auto const asView = [](const QString& value) {
+        return std::u16string_view(reinterpret_cast<const char16_t*>(value.utf16()),
+            static_cast<std::size_t>(value.size()));
+    };
+    const auto text = asView(token);
+    const auto prefixView = asView(prefix);
+#endif
+    if (text.substr(0, prefixView.size()) != prefixView) {
+        if (error) *error = GE_PLANE_TEXT("Invalid invitation token prefix.");
         return false;
     }
-    const qsizetype hexStart = prefix.size();
-    const qsizetype hexLen = qsizetype(kNonceBytes * 2U);
-    if (token.size() <= hexStart + hexLen + 1 || token.at(hexStart + hexLen) != QLatin1Char(':')) {
-        if (error) *error = QStringLiteral("Malformed invitation token format.");
+    constexpr auto hexLen = kNonceBytes * 2;
+    const auto hexStart = prefixView.size();
+    if (text.size() <= hexStart + hexLen + 1 || text[hexStart + hexLen] != ':') {
+        if (error) *error = GE_PLANE_TEXT("Malformed invitation token format.");
         return false;
     }
-    const QString hexPart = token.mid(hexStart, hexLen);
-    for (const QChar ch : hexPart) {
-        const ushort u = ch.unicode();
-        const bool isHex = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || (u >= 'A' && u <= 'F');
-        if (!isHex) {
-            if (error) *error = QStringLiteral("Invalid nonce hex in invitation token.");
+    const auto nibble = [](unsigned ch) -> int {
+        if (ch >= '0' && ch <= '9') return static_cast<int>(ch) - '0';
+        if (ch >= 'a' && ch <= 'f') return static_cast<int>(ch) - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return static_cast<int>(ch) - 'A' + 10;
+        return -1;
+    };
+    std::array<std::uint8_t, kNonceBytes> nonce{};
+    for (std::size_t i = 0; i < nonce.size(); ++i) {
+        const int hi = nibble(static_cast<unsigned>(text[hexStart + i * 2]));
+        const int lo = nibble(static_cast<unsigned>(text[hexStart + i * 2 + 1]));
+        if (hi < 0 || lo < 0) {
+            if (error) *error = GE_PLANE_TEXT("Invalid nonce hex in invitation token.");
             return false;
         }
+        nonce[i] = static_cast<std::uint8_t>((hi << 4) | lo);
     }
-    const QByteArray rawNonce = QByteArray::fromHex(hexPart.toLatin1());
-    if (rawNonce.size() != qsizetype(kNonceBytes)) {
-        if (error) *error = QStringLiteral("Decoded nonce length mismatch.");
-        return false;
-    }
-    const QString endpoint = token.mid(hexStart + hexLen + 1);
-    if (endpoint.isEmpty()) {
-        if (error) *error = QStringLiteral("Invitation token endpoint is empty.");
-        return false;
-    }
-    std::memcpy(nonceOut->data(), rawNonce.constData(), kNonceBytes);
-    *endpointOut = endpoint;
+#ifdef GRAPHICSENGINE_NATIVE_FRAMEPLANE
+    *endpointOut = token.substr(hexStart + hexLen + 1);
+#else
+    *endpointOut = token.mid(static_cast<qsizetype>(hexStart + hexLen + 1));
+#endif
+    *nonceOut = nonce;
     return true;
 }
 
-MessageHeaderStatus peekMessageHeader(const QByteArray& payload, MessageType* typeOut) noexcept
+MessageHeaderStatus peekMessageHeader(PlaneBytesView payload, MessageType* typeOut) noexcept
 {
     if (!typeOut || payload.size() < 4) return MessageHeaderStatus::Truncated;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     std::uint16_t typeCode = 0;
     std::uint16_t flags = 0;
     if (r.u16(typeCode) != GraphicsFrameWire::WireError::None) return MessageHeaderStatus::Truncated;
@@ -196,12 +227,12 @@ MessageHeaderStatus peekMessageHeader(const QByteArray& payload, MessageType* ty
     return MessageHeaderStatus::Ok;
 }
 
-bool peekMessageType(const QByteArray& payload, MessageType* typeOut) noexcept
+bool peekMessageType(PlaneBytesView payload, MessageType* typeOut) noexcept
 {
     return peekMessageHeader(payload, typeOut) == MessageHeaderStatus::Ok;
 }
 
-QByteArray encodeHello(const HelloMessage& msg)
+PlaneBytes encodeHello(const HelloMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -215,13 +246,13 @@ QByteArray encodeHello(const HelloMessage& msg)
     w.u8(0U);
     w.bytes(msg.nonce.data(), msg.nonce.size());
     w.u64(msg.osProcessId);
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeHello(const QByteArray& payload, HelloMessage* out)
+bool decodeHello(PlaneBytesView payload, HelloMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Hello)) return false;
     std::uint8_t roleByte = 0, r0 = 0, r1 = 0, r2 = 0;
     if (r.u32(out->magic) != GraphicsFrameWire::WireError::None) return false;
@@ -242,7 +273,7 @@ bool decodeHello(const QByteArray& payload, HelloMessage* out)
     return true;
 }
 
-QByteArray encodeWelcome(const WelcomeMessage& msg)
+PlaneBytes encodeWelcome(const WelcomeMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -257,13 +288,13 @@ QByteArray encodeWelcome(const WelcomeMessage& msg)
         w.u64(static_cast<std::uint64_t>(cls.alignment));
         w.u64(static_cast<std::uint64_t>(cls.slotCount));
     }
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeWelcome(const QByteArray& payload, WelcomeMessage* out)
+bool decodeWelcome(PlaneBytesView payload, WelcomeMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Welcome)) return false;
     std::uint32_t count = 0;
     if (r.u64(out->peerId) != GraphicsFrameWire::WireError::None) return false;
@@ -294,7 +325,7 @@ bool decodeWelcome(const QByteArray& payload, WelcomeMessage* out)
     return r.remaining() == 0U;
 }
 
-QByteArray encodeReject(const RejectMessage& msg)
+PlaneBytes encodeReject(const RejectMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -309,15 +340,15 @@ QByteArray encodeReject(const RejectMessage& msg)
         wf.u16(static_cast<std::uint16_t>(msg.reason));
         wf.u16(0U);
         (void)wf.string(rejectReasonName(msg.reason));
-        return toQByteArray(fallback);
+        return toPlaneBytes(fallback);
     }
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeReject(const QByteArray& payload, RejectMessage* out)
+bool decodeReject(PlaneBytesView payload, RejectMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Reject)) return false;
     std::uint16_t reasonCode = 0;
     std::uint16_t reserved = 0;
@@ -333,7 +364,7 @@ bool decodeReject(const QByteArray& payload, RejectMessage* out)
     return true;
 }
 
-QByteArray encodeInstall(const InstallMessage& msg)
+PlaneBytes encodeInstall(const InstallMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -345,13 +376,13 @@ QByteArray encodeInstall(const InstallMessage& msg)
     w.u64(msg.payloadCapacity);
     w.u64(msg.alignment);
     w.u32(static_cast<std::uint32_t>(msg.access));
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeInstall(const QByteArray& payload, InstallMessage* out)
+bool decodeInstall(PlaneBytesView payload, InstallMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Install)) return false;
     if (r.u64(out->allocationId) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->mappedBytes) != GraphicsFrameWire::WireError::None) return false;
@@ -371,7 +402,7 @@ bool decodeInstall(const QByteArray& payload, InstallMessage* out)
     return true;
 }
 
-QByteArray encodeGrant(const GrantMessage& msg)
+PlaneBytes encodeGrant(const GrantMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -385,13 +416,13 @@ QByteArray encodeGrant(const GrantMessage& msg)
     w.u64(msg.alignment);
     w.u64(msg.mappedBytes);
     w.u64(msg.payloadOffset);
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeGrant(const QByteArray& payload, GrantMessage* out)
+bool decodeGrant(PlaneBytesView payload, GrantMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Grant)) return false;
     std::uint32_t reserved = 0;
     if (r.u64(out->allocationId) != GraphicsFrameWire::WireError::None) return false;
@@ -412,7 +443,7 @@ bool decodeGrant(const QByteArray& payload, GrantMessage* out)
     return true;
 }
 
-QByteArray encodeRetire(const RetireMessage& msg)
+PlaneBytes encodeRetire(const RetireMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -420,13 +451,13 @@ QByteArray encodeRetire(const RetireMessage& msg)
     writeHeader(w, MessageType::Retire);
     w.u64(msg.allocationId);
     w.u32(static_cast<std::uint32_t>(msg.access));
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeRetire(const QByteArray& payload, RetireMessage* out)
+bool decodeRetire(PlaneBytesView payload, RetireMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Retire)) return false;
     if (r.u64(out->allocationId) != GraphicsFrameWire::WireError::None) return false;
     std::uint32_t accessCode = 0;
@@ -435,7 +466,7 @@ bool decodeRetire(const QByteArray& payload, RetireMessage* out)
     return r.remaining() == 0U && out->allocationId != 0U;
 }
 
-QByteArray encodeCreditRequest(const CreditRequestMessage& msg)
+PlaneBytes encodeCreditRequest(const CreditRequestMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -443,13 +474,13 @@ QByteArray encodeCreditRequest(const CreditRequestMessage& msg)
     writeHeader(w, MessageType::CreditRequest);
     w.u64(msg.requestedBytes);
     w.u64(msg.alignment);
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeCreditRequest(const QByteArray& payload, CreditRequestMessage* out)
+bool decodeCreditRequest(PlaneBytesView payload, CreditRequestMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::CreditRequest)) return false;
     if (r.u64(out->requestedBytes) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
@@ -615,7 +646,7 @@ DecodePayloadStatus decodePublishView(
     return DecodePayloadStatus::Ok;
 }
 
-QByteArray encodePublish(const PublishMessage& msg)
+PlaneBytes encodePublish(const PublishMessage& msg)
 {
     if (msg.leases.empty() || msg.frameBodies.empty()
         || msg.frameBodies.size() > GraphicsFrameWire::kMaxFrames
@@ -624,7 +655,7 @@ QByteArray encodePublish(const PublishMessage& msg)
     }
     std::size_t totalBodies = 0U;
     for (const auto& body : msg.frameBodies) {
-        if (body.isEmpty()) return {};
+        if ((body.size() == 0)) return {};
         totalBodies += 4U + static_cast<std::size_t>(body.size());
     }
     std::vector<std::uint8_t> buf;
@@ -634,35 +665,35 @@ QByteArray encodePublish(const PublishMessage& msg)
         buf,
         msg.leases.data(),
         msg.leases.size(),
-        reinterpret_cast<const std::uint8_t*>(msg.routeBytes.constData()),
+        reinterpret_cast<const std::uint8_t*>(detail::byteData(msg.routeBytes)),
         static_cast<std::size_t>(msg.routeBytes.size()),
         msg.frameBodies.size());
     for (const auto& body : msg.frameBodies) {
         const std::size_t sizeOffset = beginPublishFrame(buf);
-        w.bytes(body.constData(), static_cast<std::size_t>(body.size()));
+        w.bytes(detail::byteData(body), static_cast<std::size_t>(body.size()));
         finishPublishFrame(buf, sizeOffset, static_cast<std::size_t>(body.size()));
     }
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodePublish(const QByteArray& payload, PublishMessage* out)
+bool decodePublish(PlaneBytesView payload, PublishMessage* out)
 {
     if (!out) return false;
     const std::uint8_t* routeData = nullptr;
     std::size_t routeSize = 0U;
     std::vector<FrameBodySlice> frames;
     if (decodePublishView(
-            payload.constData(), static_cast<std::size_t>(payload.size()),
+            detail::byteData(payload), static_cast<std::size_t>(payload.size()),
             out->leases, &routeData, &routeSize, frames) != DecodePayloadStatus::Ok) {
         return false;
     }
     out->routeBytes = (routeSize == 0U)
-        ? QByteArray()
-        : QByteArray(reinterpret_cast<const char*>(routeData), static_cast<qsizetype>(routeSize));
+        ? PlaneBytes()
+        : detail::copyBytes(reinterpret_cast<const char*>(routeData), routeSize);
     out->frameBodies.clear();
     out->frameBodies.reserve(frames.size());
     for (const FrameBodySlice& s : frames) {
-        out->frameBodies.emplace_back(s.data, static_cast<qsizetype>(s.size));
+        out->frameBodies.emplace_back(detail::copyBytes(s.data, s.size));
     }
     return true;
 }
@@ -788,7 +819,7 @@ DecodePayloadStatus decodeFrameView(
     return DecodePayloadStatus::Ok;
 }
 
-QByteArray encodeFrame(const FrameMessage& msg)
+PlaneBytes encodeFrame(const FrameMessage& msg)
 {
     if (msg.readerLeases.empty() || msg.frameBodies.empty()
         || msg.frameBodies.size() > GraphicsFrameWire::kMaxFrames
@@ -797,7 +828,7 @@ QByteArray encodeFrame(const FrameMessage& msg)
     }
     std::size_t totalBodies = 0U;
     for (const auto& body : msg.frameBodies) {
-        if (body.isEmpty()) return {};
+        if ((body.size() == 0)) return {};
         totalBodies += 4U + static_cast<std::size_t>(body.size());
     }
     std::vector<std::uint8_t> buf;
@@ -817,39 +848,39 @@ QByteArray encodeFrame(const FrameMessage& msg)
         w.u64(entry.payloadCapacity);
         w.u64(entry.alignment);
     }
-    if (!msg.routeBytes.isEmpty()) {
-        w.bytes(msg.routeBytes.constData(), static_cast<std::size_t>(msg.routeBytes.size()));
+    if (msg.routeBytes.size() != 0) {
+        w.bytes(detail::byteData(msg.routeBytes), static_cast<std::size_t>(msg.routeBytes.size()));
     }
     for (const auto& body : msg.frameBodies) {
         w.u32(static_cast<std::uint32_t>(body.size()));
-        w.bytes(body.constData(), static_cast<std::size_t>(body.size()));
+        w.bytes(detail::byteData(body), static_cast<std::size_t>(body.size()));
     }
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeFrame(const QByteArray& payload, FrameMessage* out)
+bool decodeFrame(PlaneBytesView payload, FrameMessage* out)
 {
     if (!out) return false;
     const std::uint8_t* routeData = nullptr;
     std::size_t routeSize = 0U;
     std::vector<FrameBodySlice> frames;
     if (decodeFrameView(
-            payload.constData(), static_cast<std::size_t>(payload.size()),
+            detail::byteData(payload), static_cast<std::size_t>(payload.size()),
             out->readerLeases, &routeData, &routeSize, frames) != DecodePayloadStatus::Ok) {
         return false;
     }
     out->routeBytes = (routeSize == 0U)
-        ? QByteArray()
-        : QByteArray(reinterpret_cast<const char*>(routeData), static_cast<qsizetype>(routeSize));
+        ? PlaneBytes()
+        : detail::copyBytes(reinterpret_cast<const char*>(routeData), routeSize);
     out->frameBodies.clear();
     out->frameBodies.reserve(frames.size());
     for (const FrameBodySlice& s : frames) {
-        out->frameBodies.emplace_back(s.data, static_cast<qsizetype>(s.size));
+        out->frameBodies.emplace_back(detail::copyBytes(s.data, s.size));
     }
     return true;
 }
 
-QByteArray encodeRelease(const ReleaseMessage& msg)
+PlaneBytes encodeRelease(const ReleaseMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -858,13 +889,13 @@ QByteArray encodeRelease(const ReleaseMessage& msg)
     w.u64(msg.leaseId);
     w.u32(msg.generation);
     w.u32(0U);
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeRelease(const QByteArray& payload, ReleaseMessage* out)
+bool decodeRelease(PlaneBytesView payload, ReleaseMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Release)) return false;
     std::uint32_t reserved = 0;
     if (r.u64(out->leaseId) != GraphicsFrameWire::WireError::None) return false;
@@ -873,26 +904,26 @@ bool decodeRelease(const QByteArray& payload, ReleaseMessage* out)
     return r.remaining() == 0U && reserved == 0U && out->leaseId != 0U && out->generation != 0U;
 }
 
-QByteArray encodeGoodbye(const GoodbyeMessage& msg)
+PlaneBytes encodeGoodbye(const GoodbyeMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
     w.reserve(12U);
     writeHeader(w, MessageType::Goodbye);
     w.u64(msg.grantsReceived);
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeGoodbye(const QByteArray& payload, GoodbyeMessage* out)
+bool decodeGoodbye(PlaneBytesView payload, GoodbyeMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Goodbye)) return false;
     if (r.u64(out->grantsReceived) != GraphicsFrameWire::WireError::None) return false;
     return r.remaining() == 0U;
 }
 
-QByteArray encodeReclaim(const ReclaimMessage& msg)
+PlaneBytes encodeReclaim(const ReclaimMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -901,13 +932,13 @@ QByteArray encodeReclaim(const ReclaimMessage& msg)
     w.u64(msg.classBytes);
     w.u64(msg.alignment);
     w.u64(msg.count);
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeReclaim(const QByteArray& payload, ReclaimMessage* out)
+bool decodeReclaim(PlaneBytesView payload, ReclaimMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Reclaim)) return false;
     if (r.u64(out->classBytes) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
@@ -915,7 +946,7 @@ bool decodeReclaim(const QByteArray& payload, ReclaimMessage* out)
     return r.remaining() == 0U && out->classBytes != 0U && isPowerOfTwo64(out->alignment) && out->count != 0U;
 }
 
-QByteArray encodeClassUpdate(const ClassUpdateMessage& msg)
+PlaneBytes encodeClassUpdate(const ClassUpdateMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -927,13 +958,13 @@ QByteArray encodeClassUpdate(const ClassUpdateMessage& msg)
         w.u64(static_cast<std::uint64_t>(cls.alignment));
         w.u64(static_cast<std::uint64_t>(cls.slotCount));
     }
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeClassUpdate(const QByteArray& payload, ClassUpdateMessage* out)
+bool decodeClassUpdate(PlaneBytesView payload, ClassUpdateMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::ClassUpdate)) return false;
     std::uint32_t count = 0;
     if (r.u32(count) != GraphicsFrameWire::WireError::None) return false;
@@ -960,7 +991,7 @@ bool decodeClassUpdate(const QByteArray& payload, ClassUpdateMessage* out)
     return r.remaining() == 0U;
 }
 
-QByteArray encodeClassDemand(const ClassDemandMessage& msg)
+PlaneBytes encodeClassDemand(const ClassDemandMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -969,13 +1000,13 @@ QByteArray encodeClassDemand(const ClassDemandMessage& msg)
     w.u64(msg.bytes);
     w.u64(msg.alignment);
     w.u64(msg.sequence);
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeClassDemand(const QByteArray& payload, ClassDemandMessage* out)
+bool decodeClassDemand(PlaneBytesView payload, ClassDemandMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::ClassDemand)) return false;
     if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
@@ -996,7 +1027,7 @@ const char* classDemandOutcomeName(const ClassDemandOutcome outcome) noexcept
     return "Unknown";
 }
 
-QByteArray encodeClassDemandResult(const ClassDemandResultMessage& msg)
+PlaneBytes encodeClassDemandResult(const ClassDemandResultMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -1004,13 +1035,13 @@ QByteArray encodeClassDemandResult(const ClassDemandResultMessage& msg)
     writeHeader(w, MessageType::ClassDemandResult);
     w.u64(msg.bytes); w.u64(msg.alignment); w.u64(msg.sequence);
     w.u8(static_cast<std::uint8_t>(msg.outcome));
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeClassDemandResult(const QByteArray& payload, ClassDemandResultMessage* out)
+bool decodeClassDemandResult(PlaneBytesView payload, ClassDemandResultMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     std::uint8_t outcome = 0;
     if (!readHeader(r, MessageType::ClassDemandResult)
         || r.u64(out->bytes) != GraphicsFrameWire::WireError::None
@@ -1023,7 +1054,7 @@ bool decodeClassDemandResult(const QByteArray& payload, ClassDemandResultMessage
     return true;
 }
 
-QByteArray encodeClassRefused(const ClassRefusedMessage& msg)
+PlaneBytes encodeClassRefused(const ClassRefusedMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
@@ -1038,15 +1069,15 @@ QByteArray encodeClassRefused(const ClassRefusedMessage& msg)
         wf.u64(msg.bytes);
         wf.u64(msg.alignment);
         (void)wf.string("Class preparation refused.");
-        return toQByteArray(fallback);
+        return toPlaneBytes(fallback);
     }
-    return toQByteArray(buf);
+    return toPlaneBytes(buf);
 }
 
-bool decodeClassRefused(const QByteArray& payload, ClassRefusedMessage* out)
+bool decodeClassRefused(PlaneBytesView payload, ClassRefusedMessage* out)
 {
     if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::ClassRefused)) return false;
     if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;

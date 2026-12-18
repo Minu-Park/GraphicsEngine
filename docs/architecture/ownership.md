@@ -8,11 +8,13 @@
 | `GraphicsEngine::FrameWire` | Encode and validate frame payload metadata | Contracts; does not schedule frames or own backing |
 | `GraphicsEngine::Engine` | Producer admission, managed storage reuse, budgets and backing lifetime | Contracts, threads and platform backing; in the default composition the existing Qt LocalIpc adapter supplies backing |
 | Native shared region operations | Create/map/duplicate/close using OS rights, with no resource policy | OS primitives; shared by the two compositions |
-| `GraphicsEngine::FramePlane` and LocalIpc | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameWire and Qt Core local transport |
+| `GraphicsEngine::FramePlane` and LocalIpc | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameWire and native local transport; the DEFAULT source-facing adapter exposes Qt Core types |
 | `GraphicsEngine::Viewer` | GUI-affine source bindings, accepted-root transactions, topology, projection and rendering | Presentation adapters and Qt/VTK |
 
-`HEADLESS` exposes the same neutral Engine API without Qt or VTK. It does not
-export peer/process APIs or migrate Viewer scene ownership. A wire decode does
+`HEADLESS` exposes the same neutral Engine API without Qt or VTK. With
+`GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON` it also builds a source-only native
+peer/process target; the installed SDK still does not export FramePlane or
+migrate Viewer scene ownership. A wire decode does
 not grant storage rights. A native mapping does not own frame budgets or session
 lifecycle. The default Qt composition uses the same platform mapping operations
 while retaining its existing error and ownership contracts.
