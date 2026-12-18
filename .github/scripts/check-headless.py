@@ -10,7 +10,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build" / "portable"
-NATIVE_FRAMEPLANE_TEST = "GraphicsEngineNativeFramePlaneProcessTests"
+NATIVE_FRAMEPLANE_TARGET = "GraphicsEngineNativeFramePlaneProcessTests"
+NATIVE_FRAMEPLANE_TESTS = {NATIVE_FRAMEPLANE_TARGET, "GraphicsEngineNativeFramePlaneReadWriteTest"}
 EXPECTED_TESTS = {
     f"GraphicsEngine{name}Tests"
     for name in (
@@ -35,12 +36,12 @@ def run(*command):
     subprocess.run(command, cwd=ROOT, check=True)
 
 
-def check_configuration(*, windows):
+def check_configuration():
     required = {
         "GRAPHICSENGINE_PROFILE": "HEADLESS",
         "GRAPHICSENGINE_BUILD_RENDERER": "OFF",
         "GRAPHICSENGINE_BUILD_SHARED": "OFF",
-        "GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE": "ON" if windows else "OFF",
+        "GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE": "ON",
         "GRAPHICSENGINE_BUILD_TESTS": "ON",
         **{f"CMAKE_DISABLE_FIND_PACKAGE_{package}": "ON" for package in ("Qt5", "Qt6", "VTK")},
     }
@@ -78,29 +79,29 @@ def windows_imports(output):
     return sorted(set(libraries))
 
 
-def check_windows_native_frameplane(proof):
-    run("cmake", "--build", "--preset", "ge-portable", "--target", NATIVE_FRAMEPLANE_TEST)
-    # In the static composition the test executable links all GE code in the
-    # transport. That same executable is both the parent and the real child.
-    executable = BUILD / f"{NATIVE_FRAMEPLANE_TEST}.exe"
-    imports = subprocess.check_output(
-        ["dumpbin", "/NOLOGO", "/IMPORTS", str(executable)], cwd=ROOT, text=True,
-    )
-    print(f"Native FramePlane process test DLL imports (no Qt/VTK): {windows_imports(imports)}", flush=True)
+def check_native_frameplane(proof, *, windows):
+    run("cmake", "--build", "--preset", "ge-portable", "--target", NATIVE_FRAMEPLANE_TARGET)
+    if windows:
+        # The static transport is linked into the one executable for parent and child.
+        executable = BUILD / f"{NATIVE_FRAMEPLANE_TARGET}.exe"
+        imports = subprocess.check_output(
+            ["dumpbin", "/NOLOGO", "/IMPORTS", str(executable)], cwd=ROOT, text=True,
+        )
+        print(f"Native FramePlane process test DLL imports (no Qt/VTK): {windows_imports(imports)}", flush=True)
     report = proof / "native-frameplane.xml"
+    names = "|".join(sorted(NATIVE_FRAMEPLANE_TESTS))
     run(
-        "ctest", "--test-dir", str(BUILD), "-R", f"^{NATIVE_FRAMEPLANE_TEST}$",
+        "ctest", "--test-dir", str(BUILD), "-R", f"^({names})$",
         "--no-tests=error", "--verbose", "--output-junit", str(report),
     )
-    check_results(report, {NATIVE_FRAMEPLANE_TEST})
-    print(f"Passed required Win32 process test: {NATIVE_FRAMEPLANE_TEST}", flush=True)
+    check_results(report, NATIVE_FRAMEPLANE_TESTS)
+    print(f"Passed {len(NATIVE_FRAMEPLANE_TESTS)} required native FramePlane process tests", flush=True)
 
 
 def main():
     windows = os.name == "nt"
-    native_flag = "ON" if windows else "OFF"
-    run("cmake", "--preset", "ge-portable", f"-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE={native_flag}")
-    check_configuration(windows=windows)
+    run("cmake", "--preset", "ge-portable", "-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON")
+    check_configuration()
     run("cmake", "--build", "--preset", "ge-portable")
     with tempfile.TemporaryDirectory(prefix="ge-headless-") as temp:
         # Windows TEMP can use an 8.3 alias while CMake reports the long path
@@ -109,8 +110,7 @@ def main():
         report = proof / "ctest.xml"
         run("ctest", "--preset", "ge-portable", "--no-tests=error", "--output-junit", str(report))
         check_results(report)
-        if windows:
-            check_windows_native_frameplane(proof)
+        check_native_frameplane(proof, windows=windows)
         run(
             "cmake",
             f"-Dproducer={BUILD.as_posix()}",
