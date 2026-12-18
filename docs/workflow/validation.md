@@ -36,12 +36,15 @@ otherwise current CI. A changed head or base cannot reuse that CI.
   authority to merge. The account need not be the CI dispatcher.
 - **Independent route:** A currently authorized repository writer who is
   not the PR author may give native GitHub `APPROVED` or a clean native
-  `COMMENTED` verdict on the exact head. Existing trusted-review vetoes
-  and reported local Windows failures still block merge.
+  `COMMENTED` verdict on the exact head. Its exact native review node must be
+  visible and unedited. A review that clears a prior veto must meet the same
+  provenance checks. Results with unresolved vetoes or a reported local
+  Windows failure still block merge.
 
 For a `COMMENTED` approval, place one standalone `판정: 승인` on a visible
 review line. No particular first line or separate empty Findings field is
-required. If an explicit Findings field is used, it must report none. Findings,
+required. A visible Findings field containing an unresolved item blocks
+approval even if the item has no severity label. Explicit severity markers,
 suggestions (including P3), or another verdict still block everywhere, including
 under `Ref`, in quoted history, and in audit excerpts. Clarify prior resolutions
 without repeating finding markers. Keep Markdown fences unambiguous and do not

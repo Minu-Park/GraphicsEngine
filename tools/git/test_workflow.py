@@ -41,8 +41,18 @@ def pr_state(*, head=HEAD, base=BASE, draft=False, state="open", repo=REPO):
 
 
 def review(state="APPROVED", *, reviewer="reviewer", head=HEAD, ident=1, association="COLLABORATOR"):
+    actor_id = int.from_bytes(reviewer.encode("utf-8"), byteorder="big") % 100_000 + 200
     return {"state": state, "commit_id": head, "id": ident, "submitted_at": "2026-12-17T20:00:00Z",
-            "user": {"login": reviewer}, "author_association": association}
+            "node_id": f"review-node-{reviewer}-{ident}",
+            "user": {"login": reviewer, "id": actor_id}, "author_association": association}
+
+
+def review_node(row):
+    return {"id": row["node_id"], "state": row["state"], "authorAssociation": row["author_association"],
+            "author": {"login": row["user"]["login"], "databaseId": row["user"]["id"]},
+            "commit": {"oid": row["commit_id"]}, "pullRequest": {"number": PR, "repository": {"nameWithOwner": REPO}},
+            "body": row.get("body") or "", "submittedAt": row["submitted_at"], "lastEditedAt": None,
+            "includesCreatedEdit": False, "isMinimized": False}
 
 
 def run(*, ident=20, attempt=1, status="completed", conclusion="success",
@@ -124,6 +134,7 @@ class Fake:
         self.cleanup = True
         self.authenticated = {"login": "someone-else", "id": 44}
         self.review_node = {}
+        self.review_nodes = {}
         self.dispatch_receipt = None
         self.run_reads = []
 
@@ -141,8 +152,15 @@ class Fake:
             assert method == "POST"
             request = json.loads(input_text)
             assert request["query"].lstrip().startswith("query(")
-            assert request["variables"] == {"id": self.review_node["id"]}
-            return json.dumps({"data": {"node": self.review_node}})
+            identifier = request["variables"]["id"]
+            if identifier == self.review_node.get("id"):
+                node = self.review_node
+            elif identifier in self.review_nodes:
+                node = self.review_nodes[identifier]
+            else:
+                row = next((row for row in self.review_rows if row.get("node_id") == identifier), None)
+                node = review_node(row) if row else None
+            return json.dumps({"data": {"node": node}})
         if args[6] == f"repos/{REPO}":
             return json.dumps({"full_name": REPO, "default_branch": "main",
                                "owner": {"login": "Minu-Park", "id": flow.OWNER_ID, "type": "User"}})
@@ -400,6 +418,79 @@ class ToolTest(unittest.TestCase):
         self.assertIn("exact-head", self.merge_dry(success=False))
         self.assertFalse(self.fake.writes)
 
+    def test_independent_approval_requires_a_visible_exact_native_node(self):
+        for state in ("COMMENTED", "APPROVED"):
+            row = {**review(state), "body": "판정: 승인"}
+            node_id = row["node_id"]
+            for case in ("minimized", "edited", "absent-node", "missing-visibility", "different-actor",
+                         "wrong-head", "wrong-pr", "foreign-repository", "different-body", "different-state"):
+                with self.subTest(state=state, case=case):
+                    node = review_node(row)
+                    if case == "minimized":
+                        node["isMinimized"] = True
+                    elif case == "edited":
+                        node["lastEditedAt"] = "2026-12-17T20:02:00Z"
+                    elif case == "absent-node":
+                        node = None
+                    elif case == "missing-visibility":
+                        del node["isMinimized"]
+                    elif case == "different-actor":
+                        node["author"]["databaseId"] += 1
+                    elif case == "wrong-head":
+                        node["commit"]["oid"] = OTHER
+                    elif case == "wrong-pr":
+                        node["pullRequest"]["number"] += 1
+                    elif case == "foreign-repository":
+                        node["pullRequest"]["repository"]["nameWithOwner"] = "another/GraphicsEngine"
+                    elif case == "different-state":
+                        node["state"] = "DISMISSED"
+                    else:
+                        node["body"] = "different body"
+                    self.fake.review_rows = [row]
+                    self.fake.review_nodes = {node_id: node}
+                    self.merge_dry(success=False)
+            self.fake.review_nodes = {}
+            self.assertIn("reviewed by reviewer (independent)", self.merge_dry())
+        self.assertFalse(self.fake.writes)
+
+    def test_unverifiable_latest_approval_cannot_fall_back_to_same_writer_or_clear_a_veto(self):
+        older = review("APPROVED")
+        recent = {**review("COMMENTED", ident=3), "body": "판정: 승인"}
+        self.fake.review_nodes = {recent["node_id"]: {**review_node(recent), "isMinimized": True}}
+        self.fake.review_rows = [older, recent]
+        self.assertIn("visible", self.merge_dry(success=False))
+
+        different_writer = review(reviewer="another", ident=4)
+        self.fake.review_rows.append(different_writer)
+        self.assertIn("reviewed by another (independent)", self.merge_dry())
+        prior_veto = {**review("COMMENTED", ident=2), "body": "판정: 수정 필요"}
+        self.fake.review_rows.append(prior_veto)
+        self.assertIn("visible", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
+    def test_latest_declared_unrated_findings_block_older_exact_approval(self):
+        for prior_state in ("COMMENTED", "APPROVED"):
+            older = {**review(prior_state), "body": "판정: 승인"}
+            other = review(reviewer="another", ident=4)
+            for body in ("## Findings\n\n- Output is lost when the worker exits.",
+                         "Findings: The exported result is the wrong type.",
+                         "판정: 승인\n\nRef\n## Findings\n- Missing SDK coverage.",
+                         "판정: 승인\n## 지적 사항\n- 실패 결과가 반영되지 않습니다."):
+                with self.subTest(prior=prior_state, body=body):
+                    self.fake.review_rows = [older, other, {**review("COMMENTED", ident=3), "body": body}]
+                    self.assertIn("changes requested by reviewer", self.merge_dry(success=False))
+            # Discussion by this writer or another (not a declared findings
+            # section) is not consulted as a positive node or as a veto.
+            self.fake.review_rows = [older, other,
+                                     {**review("COMMENTED", ident=3), "body": "Could we discuss a follow-up?"},
+                                     {**review("COMMENTED", reviewer="unrelated", ident=5),
+                                      "body": "The findings from the previous version were archived."},
+                                     {**review("COMMENTED", head=OTHER, ident=6),
+                                      "body": "## Findings\n- Old head only."}]
+            self.fake.review_nodes = {row["node_id"]: None for row in self.fake.review_rows[2:]}
+            self.assertIn("reviewed by another, reviewer (independent)", self.merge_dry())
+        self.assertFalse(self.fake.writes)
+
     def test_latest_effective_decision_controls(self):
         # Creation id order is not submission order for a review saved as a draft.
         later = review("CHANGES_REQUESTED", ident=1)
@@ -585,13 +676,7 @@ class ToolTest(unittest.TestCase):
                "node_id": "owner-node"}
         self.fake.review_rows = [row]
         self.fake.active_run.update(actor=dict(account), triggering_actor=dict(account))
-        self.fake.review_node = {
-            "id": "owner-node", "state": "COMMENTED", "authorAssociation": "OWNER",
-            "author": {"login": "Minu-Park", "databaseId": flow.OWNER_ID},
-            "commit": {"oid": HEAD}, "pullRequest": {"number": PR, "repository": {"nameWithOwner": REPO}},
-            "body": row["body"], "submittedAt": row["submitted_at"], "lastEditedAt": None,
-            "includesCreatedEdit": False, "isMinimized": False,
-        }
+        self.fake.review_node = review_node(row)
         return row
 
     def owner_merge_setup(self, *, sole_owner_authored=True):
@@ -754,9 +839,9 @@ class ToolTest(unittest.TestCase):
         self.fake.review_rows.append({**review(ident=4), "submitted_at": "2026-12-17T20:02:00Z"})
         result = json.loads(self.cli(pr_status, str(PR), "--expect-head", HEAD, "--json"))
         self.assertEqual((result["review_mode"], result["review_record"], result["run"]),
-                         ("independent", "", [20, 1]))
+                         ("independent", "review-node-reviewer-4", [20, 1]))
         self.assertFalse(self.fake.writes)
-        self.assertFalse(any(call[6:7] == ("graphql",) for call in self.fake.calls))
+        self.assertEqual(sum(call[6:7] == ("graphql",) for call in self.fake.calls), 1)
 
     def test_owner_audit_prose_does_not_require_any_heading(self):
         verdict = "판정: 승인\n"
