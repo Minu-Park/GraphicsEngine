@@ -42,6 +42,10 @@ unset(_ge_native_frameplane_default)
 if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     message(FATAL_ERROR "The native FramePlane target requires the HEADLESS profile")
 endif()
+option(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK "Install the native FrameBridge SDK in HEADLESS." OFF)
+if(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK AND NOT GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+    message(FATAL_ERROR "The FrameBridge SDK requires HEADLESS with native FramePlane enabled")
+endif()
 if(GRAPHICSENGINE_BUILD_MESH_PROJECTION AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     message(FATAL_ERROR
         "GRAPHICSENGINE_BUILD_MESH_PROJECTION is a HEADLESS-only SDK option; the DEFAULT Viewer already includes mesh projection")
@@ -386,14 +390,14 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
             graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeIpc)
             include(cmake/GraphicsEngineInstallNativeIpc.cmake)
             graphicsengine_add_frame_plane(GraphicsEngineNativeIpc)
+            if(GRAPHICSENGINE_BUILD_TESTS OR GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK)
+                include(cmake/GraphicsEngineFrameBridge.cmake)
+            endif()
             if(GRAPHICSENGINE_BUILD_TESTS)
                 add_executable(GraphicsEngineNativeFramePlaneProcessTests
-                    tests/GraphicsNativeFramePlaneProcessTests.cpp
-                    src/framebridge/FrameBridge.cpp
-                    src/framebridge/FrameBridge_p.h
-                    src/framebridge/FrameBridgeComposition_p.h)
+                    tests/GraphicsNativeFramePlaneProcessTests.cpp)
                 target_link_libraries(GraphicsEngineNativeFramePlaneProcessTests
-                    PRIVATE GraphicsEngine::FramePlane)
+                    PRIVATE GraphicsEngine::FrameBridge GraphicsEngine::FramePlane)
                 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeFramePlaneProcessTests)
                 add_test(NAME GraphicsEngineNativeFramePlaneProcessTests
                     COMMAND GraphicsEngineNativeFramePlaneProcessTests)

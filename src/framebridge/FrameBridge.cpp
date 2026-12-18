@@ -1,5 +1,6 @@
 #include "framebridge/FrameBridgeComposition_p.h"
 
+#include "backend/GraphicsEngine.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 
@@ -14,6 +15,23 @@ namespace GraphicsFrameBridge
 {
 using namespace GraphicsFramePlane;
 
+namespace
+{
+FrameView frameView(GraphicsFrameBatchView batch) noexcept
+{
+    const auto route = batch.routeBytes();
+    return {batch.begin(), batch.size(), {route.data(), route.size()}};
+}
+
+struct Standalone
+{
+    explicit Standalone(std::size_t budgetBytes) : engine(GraphicsEngine::Config{budgetBytes}), broker(engine) {}
+    GraphicsEngine engine;
+    GraphicsSharedBroker broker;
+    std::unique_ptr<GraphicsFramePlaneHost> host;
+};
+} // namespace
+
 struct Invitation::Impl
 {
     // The lower-level invitation borrows the producer until acceptance.
@@ -26,12 +44,20 @@ struct Invitation::Impl
 struct Host::Impl
 {
     std::shared_ptr<GraphicsFramePlaneHost> host;
+    GraphicsEngine* ownedEngine = nullptr; // Lives in the aliasing host's control block.
+};
+
+struct ProducerHandle::Impl
+{
+    std::shared_ptr<GraphicsFramePlaneHost> host;
+    std::shared_ptr<const GraphicsProducer> producer;
 };
 
 struct HostSession::Impl
 {
-    // The accepting composition stays alive until after the native session reference is destroyed.
+    // Destroy the native session reference before releasing its writer registration and composition.
     std::shared_ptr<GraphicsFramePlaneHost> host;
+    std::shared_ptr<const GraphicsProducer> producer;
     std::shared_ptr<GraphicsFramePlaneHostSession> session;
 };
 
@@ -63,7 +89,64 @@ std::optional<Launch> Invitation::prepareChild(std::string* error)
 }
 
 Host::Host(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
-Host::~Host() = default;
+Host::~Host() { shutdown(); }
+
+std::unique_ptr<Host> Host::createStandalone(std::size_t budgetBytes, HostCallbacks callbacks, std::string* error)
+{
+    if (budgetBytes == 0U) {
+        if (error) *error = "Standalone FrameBridge requires a positive fixed budget.";
+        return {};
+    }
+    auto owned = std::make_shared<Standalone>(budgetBytes);
+    GraphicsFramePlaneHostCallbacks native;
+    if (callbacks.onPublication) {
+        native.onFrame = [notify = std::move(callbacks.onPublication)](auto peer, auto epoch, auto batch) {
+            notify(peer, epoch, frameView(batch));
+        };
+    }
+    native.onOfferReleased = std::move(callbacks.onOfferReleased);
+    if (callbacks.onSessionEvent) {
+        native.onSessionEvent = [notify = std::move(callbacks.onSessionEvent)](const GraphicsSessionEvent& event) {
+            if (event.kind == GraphicsSessionEvent::Kind::Ended) {
+                notify({event.peerId, event.epoch, SessionEvent::Kind::Ended,
+                        event.reason == GraphicsSessionEndReason::CleanGoodbye});
+            } else if (event.kind == GraphicsSessionEvent::Kind::EpochDead) {
+                notify({event.peerId, event.epoch, SessionEvent::Kind::EpochDead, false});
+            }
+        };
+    }
+    auto created = GraphicsFramePlaneHost::create(owned->broker, std::move(native), error);
+    if (!created) return {};
+    owned->host = std::move(created).value();
+    auto alias = std::shared_ptr<GraphicsFramePlaneHost>(owned, owned->host.get());
+    return std::unique_ptr<Host>(new Host(std::make_unique<Impl>(Impl{std::move(alias), &owned->engine})));
+}
+
+void Host::shutdown() noexcept
+{
+    if (!m_impl->ownedEngine) return; // The existing private composition still owns shutdown.
+    m_impl->ownedEngine->beginShutdown();
+    m_impl->host->shutdown();
+}
+
+ProducerHandle::ProducerHandle(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
+ProducerHandle::~ProducerHandle() = default;
+ProducerHandle::ProducerHandle(ProducerHandle&&) noexcept = default;
+ProducerHandle& ProducerHandle::operator=(ProducerHandle&&) noexcept = default;
+
+std::unique_ptr<ProducerHandle> Host::registerProducer(std::string name, std::size_t budgetBytes, std::string* error)
+{
+    if (!m_impl->ownedEngine || name.empty() || budgetBytes == 0U) {
+        if (error) *error = "A named producer with a positive budget requires an owned FrameBridge host.";
+        return {};
+    }
+    auto registered = m_impl->ownedEngine->registerProducer({std::move(name), 0U, budgetBytes});
+    if (!registered) {
+        if (error) *error = "FrameBridge could not register the producer.";
+        return {};
+    }
+    return detail::Composition::bindProducer(*this, std::make_shared<GraphicsProducer>(std::move(registered).value()));
+}
 
 std::unique_ptr<Host> detail::Composition::useExistingHost(std::shared_ptr<GraphicsFramePlaneHost> existing)
 {
@@ -71,16 +154,24 @@ std::unique_ptr<Host> detail::Composition::useExistingHost(std::shared_ptr<Graph
     return std::unique_ptr<Host>(new Host(std::make_unique<Host::Impl>(Host::Impl{std::move(existing)})));
 }
 
-std::optional<Invitation> Host::inviteProducer(std::uint64_t peerId, std::shared_ptr<const GraphicsProducer> producer,
-                                               WriterClass writerClass, std::string* error) const
+std::unique_ptr<ProducerHandle> detail::Composition::bindProducer(
+    const Host& host, std::shared_ptr<const GraphicsProducer> producer)
 {
-    return inviteWriter(Role::Producer, peerId, std::move(producer), writerClass, error);
+    if (!producer || !producer->isActive()) return {};
+    return std::unique_ptr<ProducerHandle>(new ProducerHandle(std::make_unique<ProducerHandle::Impl>(
+        ProducerHandle::Impl{host.m_impl->host, std::move(producer)})));
 }
 
-std::optional<Invitation> Host::inviteReadWrite(std::uint64_t peerId, std::shared_ptr<const GraphicsProducer> producer,
+std::optional<Invitation> Host::inviteProducer(std::uint64_t peerId, const ProducerHandle& producer,
+                                               WriterClass writerClass, std::string* error) const
+{
+    return inviteWriter(Role::Producer, peerId, producer, writerClass, error);
+}
+
+std::optional<Invitation> Host::inviteReadWrite(std::uint64_t peerId, const ProducerHandle& producer,
                                                 WriterClass writerClass, std::string* error) const
 {
-    return inviteWriter(Role::ReadWrite, peerId, std::move(producer), writerClass, error);
+    return inviteWriter(Role::ReadWrite, peerId, producer, writerClass, error);
 }
 
 std::optional<Invitation> Host::inviteOfferedReader(std::uint64_t peerId, std::string* error) const
@@ -92,19 +183,20 @@ std::optional<Invitation> Host::inviteOfferedReader(std::uint64_t peerId, std::s
 }
 
 std::optional<Invitation> Host::inviteWriter(Role role, std::uint64_t peerId,
-    std::shared_ptr<const GraphicsProducer> producer, WriterClass writerClass, std::string* error) const
+    const ProducerHandle& producer, WriterClass writerClass, std::string* error) const
 {
-    if (!producer) {
-        if (error) *error = "FrameBridge producer is missing.";
+    if (!producer.m_impl || producer.m_impl->host != m_impl->host) {
+        if (error) *error = "The FrameBridge producer belongs to a different host.";
         return std::nullopt;
     }
+    const auto& registered = producer.m_impl->producer;
     std::vector<GraphicsBackingClass> classes{{writerClass.bytes, writerClass.alignment, writerClass.slots}};
     auto invitation = role == Role::ReadWrite
-        ? m_impl->host->createReadWriteInvitation(peerId, *producer, std::move(classes), error)
-        : m_impl->host->createProducerInvitation(peerId, *producer, std::move(classes), error);
+        ? m_impl->host->createReadWriteInvitation(peerId, *registered, std::move(classes), error)
+        : m_impl->host->createProducerInvitation(peerId, *registered, std::move(classes), error);
     if (!invitation) return std::nullopt;
     return Invitation(std::make_unique<Invitation::Impl>(
-        Invitation::Impl{m_impl->host, std::move(producer), std::move(invitation)}));
+        Invitation::Impl{m_impl->host, registered, std::move(invitation)}));
 }
 
 std::unique_ptr<HostSession> Host::accept(Invitation invitation, std::uint64_t spawnedPid,
@@ -122,7 +214,7 @@ std::unique_ptr<HostSession> Host::accept(Invitation invitation, std::uint64_t s
         return {};
     }
     return std::unique_ptr<HostSession>(new HostSession(std::make_unique<HostSession::Impl>(
-        HostSession::Impl{m_impl->host, std::move(accepted.session)})));
+        HostSession::Impl{m_impl->host, std::move(invitation.m_impl->producer), std::move(accepted.session)})));
 }
 
 HostSession::HostSession(std::unique_ptr<Impl> impl) noexcept : m_impl(std::move(impl)) {}
@@ -163,8 +255,7 @@ std::unique_ptr<Peer> Peer::connect(
     GraphicsPeerOptions options;
     if (callbacks.onOffer) {
         options.onFrame = [onOffer = std::move(callbacks.onOffer)](GraphicsFrameBatchView batch) {
-            const auto route = batch.routeBytes();
-            onOffer({batch.begin(), batch.size(), {route.data(), route.size()}});
+            onOffer(frameView(batch));
         };
     }
     if (callbacks.onEnded) {
