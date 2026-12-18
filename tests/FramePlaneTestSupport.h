@@ -12,6 +12,36 @@
 
 namespace FramePlaneTest {
 
+inline constexpr int kLargeBayerWidth = 13376;
+inline constexpr int kLargeBayerHeight = 9528;
+inline constexpr std::size_t kLargeBayerBytes = std::size_t{kLargeBayerWidth} * kLargeBayerHeight;
+inline constexpr std::size_t kLargeBayerCredit = 128U * 1024U * 1024U;
+static_assert(kLargeBayerBytes == 127'446'528U);
+
+/** Write only three markers, so this real-size lease test does not depend on memcpy or memory-pressure timing. */
+inline GraphicsFrame makeSparseLargeBayerFrame(GraphicsFrameContext& context)
+{
+    GraphicsFrameBuilder builder(context);
+    auto region = builder.reserve<std::uint8_t>(kLargeBayerBytes, 64U);
+    if (!region) return {};
+    auto* const original = region.value().data();
+    original[0] = 0x3dU;
+    original[kLargeBayerBytes / 2U] = 0x67U;
+    original[kLargeBayerBytes - 1U] = 0x98U;
+    GraphicsImage image;
+    image.width = kLargeBayerWidth;
+    image.height = kLargeBayerHeight;
+    image.stride = kLargeBayerWidth;
+    image.bitsPerPixel = 8;
+    image.pixelFormat = GraphicsImagePixelFormat::BayerRG8;
+    image.pixels = builder.seal(std::move(region).value());
+    builder.addImage("img", image);
+    auto frame = std::move(builder).publish();
+    // Publication must carry the exact writable grant, not a copy into another allocation.
+    if (!frame || frame.value().images()[0].payload.pixels.data() != original) return {};
+    return std::move(frame).value();
+}
+
 /** Builds one-row Mono8 image frames of @p bytes samples each, all @p fill, in @p context. Invalid when reserve() fails. */
 inline GraphicsFrame makeFilledImageFrame(
     GraphicsFrameContext& context,
