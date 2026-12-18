@@ -21,13 +21,28 @@ ENV = {
     "GITHUB_REPOSITORY": flow.REPO, "GITHUB_RUN_ID": "121",
     "GE_STATUS_PR": "42", "GE_STATUS_HEAD": HEAD, "GE_STATUS_BASE": BASE,
     "GE_STATUS_RESULT": "pending",
+    "GITHUB_ACTOR": "Reviewer", "GITHUB_TRIGGERING_ACTOR": "reviewer",
 }
 RUN = {
     "id": 121, "run_attempt": 1, "workflow_id": 8, "run_number": 11,
     "head_sha": BASE, "head_branch": "main", "path": flow.WORKFLOW,
     "event": "workflow_dispatch", "display_title": flow.dispatch_title(PR),
     "created_at": "2026-12-18T01:03:20Z",
+    "actor": {"login": "Reviewer", "id": 1002}, "triggering_actor": {"login": "Reviewer", "id": 1002},
     "repository": {"full_name": flow.REPO}, "head_repository": {"full_name": flow.REPO},
+}
+
+PLAN_FAILURE = {**ENV, "GE_STATUS_RESULT": "plan-failure"}
+PLAN_CONTEXT = "GE validation plan (display only) / PR #42"
+PLAN = {
+    "id": 2001, "name": "Plan GE validation", "status": "completed", "conclusion": "failure",
+    "run_id": 121, "run_attempt": 1, "head_sha": BASE,
+    "steps": [
+        {"name": "Verify trusted dispatch and exact PR revision", "status": "completed", "conclusion": "success"},
+        {"name": "Check trusted planner and verdict contracts", "status": "completed", "conclusion": "failure"},
+        {"name": "Check out candidate as data", "status": "completed", "conclusion": "skipped"},
+        {"name": "Check changed Markdown and select validation lanes", "status": "completed", "conclusion": "skipped"},
+    ],
 }
 
 
@@ -38,6 +53,10 @@ class StatusTests(unittest.TestCase):
         self.history = []
         self.old_run = {**self.run, "id": 122, "run_number": 12}
         self.main = BASE
+        self.topic = HEAD
+        self.allow_write = True
+        self.plan = deepcopy(PLAN)
+        self.jobs_metadata = None
         self.posts = []
         self.pull_calls = 0
         self.changes_after_history = None
@@ -45,11 +64,20 @@ class StatusTests(unittest.TestCase):
         self.ordering_error = None
         self.ordering_pages = None
         flow_patch = patch.multiple(
-            flow, api=self.api, pages=self.pages, remote_tip=lambda branch: self.main,
+            flow, api=self.api, pages=self.pages, remote_tip=self.remote_tip,
+            can_write=self.can_write,
             official_workflow=lambda: 8,
         )
         flow_patch.start()
         self.addCleanup(flow_patch.stop)
+
+    def remote_tip(self, branch):
+        self.assertIn(branch, ("main", "topic", "different-ref-with-same-sha"))
+        return self.main if branch == "main" else self.topic
+
+    def can_write(self, login):
+        self.assertEqual(login, "reviewer")
+        return self.allow_write
 
     def api(self, path, *, method="GET", fields=None, pages=False, query=()):
         if path == "pulls/42":
@@ -57,6 +85,9 @@ class StatusTests(unittest.TestCase):
             return deepcopy(self.pr)
         if path == "actions/runs/121":
             return self.run
+        if path == "actions/runs/121/attempts/1/jobs":
+            self.assertEqual(query, ("per_page=100",))
+            return self.jobs_metadata if self.jobs_metadata is not None else {"total_count": 1, "jobs": [self.plan]}
         if path == "actions/workflows/8/runs":
             self.assertTrue(pages)
             self.assertIn(f"head_sha={BASE}", query)
@@ -97,7 +128,7 @@ class StatusTests(unittest.TestCase):
         self.assertNotEqual(self.posts[0]["context"], flow.CHECK)
         self.assertNotEqual(self.posts[0]["context"], flow.LEGACY_OWNER_APPROVAL_CHECK)
 
-    def test_bad_event_first_attempt_ref_and_unadmitted_values_make_no_post(self):
+    def test_bad_event_first_attempt_ref_and_invalid_values_make_no_post(self):
         for key, val in (
             ("GITHUB_ACTIONS", "false"), ("GITHUB_EVENT_NAME", "pull_request"),
             ("GITHUB_REF", "refs/heads/other"), ("GITHUB_SHA", HEAD), ("GITHUB_RUN_ATTEMPT", "2"),
@@ -185,6 +216,114 @@ class StatusTests(unittest.TestCase):
         with self.assertRaisesRegex(flow.Refused, "incomplete"):
             status.publish(ENV)
         self.assertEqual(self.posts, [])
+
+    def test_only_trusted_authorized_post_binding_plan_failure_posts_separate_failure(self):
+        self.assertTrue(status.publish(PLAN_FAILURE))
+        self.assertEqual(self.posts, [{
+            "context": PLAN_CONTEXT, "state": "failure",
+            "description": f"Validation plan failed before builds (base {BASE[:12]})",
+            "target_url": status.RUN_URL + "121",
+        }])
+        self.assertNotIn(self.posts[0]["context"], (flow.CHECK, flow.LEGACY_OWNER_APPROVAL_CHECK))
+
+    def test_plan_failure_never_trusts_wrong_event_head_base_or_actor(self):
+        for key, value in (("GITHUB_ACTOR", "someone"), ("GITHUB_TRIGGERING_ACTOR", ""),
+                           ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_EVENT_NAME", "pull_request"),
+                           ("GITHUB_REF", "refs/heads/topic")):
+            with self.subTest(key=key), self.assertRaises(flow.Refused):
+                status.publish({**PLAN_FAILURE, key: value})
+        self.allow_write = False
+        with self.assertRaisesRegex(flow.Refused, "authorized"):
+            status.publish(PLAN_FAILURE)
+        self.allow_write = True
+        for actor in (None, {"login": "Reviewer"}, {"login": "Reviewer", "id": 1003}):
+            with self.subTest(actor=actor), self.assertRaises(flow.Refused):
+                self.run["triggering_actor"] = actor
+                status.publish(PLAN_FAILURE)
+        self.run = deepcopy(RUN)
+        for key, value in (("id", 122), ("display_title", "GE PR #43"), ("head_sha", OTHER), ("run_attempt", 2)):
+            with self.subTest(run_field=key), self.assertRaises(flow.Refused):
+                self.run = {**RUN, key: value}
+                status.publish(PLAN_FAILURE)
+        self.assertFalse(self.posts)
+
+    def test_no_false_plan_failure_without_successful_binding_and_failed_setup(self):
+        for conclusion in ("success", "skipped", "cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                self.plan["steps"][1]["conclusion"] = conclusion
+                self.assertFalse(status.publish(PLAN_FAILURE))
+        self.plan = deepcopy(PLAN)
+        self.plan["steps"][0]["conclusion"] = "failure"
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        self.plan = deepcopy(PLAN)
+        self.plan["steps"] = [self.plan["steps"][1]]
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        self.plan = deepcopy(PLAN)
+        self.plan["conclusion"] = "success"
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        self.assertFalse(self.posts)
+
+    def test_each_known_post_binding_setup_failure_is_visible(self):
+        for failure_index in (1, 2, 3):
+            with self.subTest(failure_index=failure_index):
+                self.plan = deepcopy(PLAN)
+                for index, step in enumerate(self.plan["steps"]):
+                    step["conclusion"] = ("success" if index < failure_index else
+                                          "failure" if index == failure_index else "skipped")
+                self.assertTrue(status.publish(PLAN_FAILURE))
+        self.assertEqual(len(self.posts), 3)
+        self.assertTrue(all(post["context"] == PLAN_CONTEXT for post in self.posts))
+
+    def test_plan_failure_native_evidence_must_be_complete_unique_and_current(self):
+        for changes in ({"id": None}, {"run_id": 122}, {"run_attempt": 2}, {"head_sha": OTHER}, {"status": "in_progress"},
+                        {"steps": PLAN["steps"]+[PLAN["steps"][1]]}):
+            with self.subTest(changes=changes), self.assertRaises(flow.Refused):
+                self.plan = {**PLAN, **changes}
+                status.publish(PLAN_FAILURE)
+        for jobs in ({"total_count": 2, "jobs": [PLAN]}, {"total_count": 2, "jobs": [PLAN, PLAN]}):
+            with self.subTest(jobs=jobs), self.assertRaises(flow.Refused):
+                self.jobs_metadata = jobs
+                status.publish(PLAN_FAILURE)
+        self.assertFalse(self.posts)
+
+    def test_failed_plan_stale_binding_or_remote_head_does_not_post(self):
+        self.topic = OTHER
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        self.topic = HEAD
+        self.changes_after_history = lambda: setattr(self, "topic", OTHER)
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        self.changes_after_history = None
+        self.topic = HEAD
+        self.pr["head"]["repo"]["full_name"] = "fork/GraphicsEngine"
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        self.pr = deepcopy(PR)
+        self.pr["head"]["ref"] = None
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        self.pr = deepcopy(PR)
+        self.main = OTHER
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        self.assertFalse(self.posts)
+
+    def test_duplicate_or_newer_exact_display_prevents_plan_failure_status(self):
+        self.history = [{"context": PLAN_CONTEXT, "state": "failure", "target_url": status.RUN_URL + "121"}]
+        self.assertFalse(status.publish(PLAN_FAILURE))
+        for context in (PLAN_CONTEXT, "GE validation / PR #42"):
+            with self.subTest(context=context):
+                self.history = [{"context": context, "state": "success", "target_url": status.RUN_URL + "122"}]
+                self.assertFalse(status.publish(PLAN_FAILURE))
+        self.assertFalse(self.posts)
+        self.old_run["head_sha"] = OTHER
+        self.assertTrue(status.publish(PLAN_FAILURE))
+
+    def test_fresh_admitted_plan_recovers_earlier_failure_but_not_newer_history(self):
+        self.history = [{"context": PLAN_CONTEXT, "state": "failure", "target_url": status.RUN_URL + "122"}]
+        self.assertTrue(status.publish(ENV))  # newer approval remains untouched
+        self.assertEqual([row["context"] for row in self.posts], ["GE validation / PR #42"])
+        self.posts.clear()
+        self.old_run["run_number"] = 10
+        self.assertTrue(status.publish(ENV))
+        self.assertEqual([(row["context"],row["state"]) for row in self.posts],
+                         [("GE validation / PR #42", "pending"), (PLAN_CONTEXT, "success")])
 
     def test_post_requires_github_to_confirm_state_context_and_target(self):
         self.bad_post_response = True

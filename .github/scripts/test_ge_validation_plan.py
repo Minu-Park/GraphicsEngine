@@ -370,9 +370,9 @@ class AdmissionTests(unittest.TestCase):
         for lane in ("headless", "linux-qt-vtk", "windows-qt-vtk", "validation"):
             self.assertNotIn("actions: read", jobs[lane])
             self.assertNotIn("GH_TOKEN", jobs[lane])
-        publishers = {"status-pending", "status-result"}
+        publishers = {"status-plan-failure", "status-pending", "status-result"}
         self.assertEqual({name for name, job in jobs.items() if "statuses: write" in job}, publishers)
-        self.assertEqual(re.findall(r"(?m)^\s+([a-z-]+):\s*write\s*$", text), ["statuses", "statuses"])
+        self.assertEqual(re.findall(r"(?m)^\s+([a-z-]+):\s*write\s*$", text), ["statuses", "statuses", "statuses"])
         # Protect each caller and callee even if a partial rerun reuses the
         # previous attempt's successful planner outputs.
         self.assertEqual(text.count("github.run_attempt == 1"), 4)
@@ -382,7 +382,7 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8").count("github.run_attempt == 1"), 1)
 
 
-    def test_status_publisher_only_uses_trusted_plan_outputs_and_no_candidate_checkout(self):
+    def test_status_publishers_use_expected_inputs_and_no_candidate_checkout(self):
         caller = WORKFLOW.read_text(encoding="utf-8")
         publish = WORKFLOW.with_name("ge-validation-status.yml").read_text(encoding="utf-8")
         self.assertIn("\n  status-pending:\n    needs: plan\n    if: needs.plan.result == 'success'\n", caller)
@@ -392,6 +392,19 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(caller.count(f"      {name}: ${{{{ needs.plan.outputs.{value} }}}}"), 2)
         self.assertIn("      result: ${{ needs.validation.result }}", caller)
         self.assertIn("      result: pending", caller)
+        from ge_validation_status import BINDING_STEP, PLAN_JOB, PLAN_STEPS
+        failed = caller.split("\n  status-plan-failure:\n", 1)[1].split("\n  status-pending:\n", 1)[0]
+        self.assertIn("needs: plan", failed)
+        self.assertIn("if: ${{ !cancelled() && needs.plan.result == 'failure' }}", failed)
+        self.assertIn("uses: ./.github/workflows/ge-validation-status.yml", failed)
+        self.assertNotIn("needs.plan.outputs", failed)
+        for name in ("pr", "head", "base"):
+            self.assertIn(f"      {name}: ${{{{ inputs.{name} }}}}", failed)
+        self.assertIn("      result: plan-failure", failed)
+        plan = caller.split("\n  plan:\n", 1)[1].split("\n  status-plan-failure:\n", 1)[0]
+        self.assertIn(f"    name: {PLAN_JOB}\n", plan)
+        for name in (BINDING_STEP, *PLAN_STEPS):
+            self.assertEqual(plan.count(f"- name: {name}\n"), 1)
         self.assertNotIn("GE_STATUS_ADMISSION", publish)
         self.assertNotIn("review_record", caller)
         self.assertIn("\non:\n  workflow_call:\n", publish)
