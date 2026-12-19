@@ -15,9 +15,9 @@ Declare each prerequisite as `Merges after: #<number>` in the PR body. Never mer
 
 ## Merge
 
-- Merge requires explicit authorization. The coordinator (not an implementation delegate) verifies qualifying exact-head owner or independent approval under [review](review.md#4-review-loop), required exact-head [CI evidence](validation.md#ci-and-merge-evidence), resolved dependencies, no conflicts or unintegrated overlapping target changes, and repository policy. A reported local Windows validation failure on the current head blocks merge.
+- Merge requires explicit authorization. The coordinator (not an implementation delegate) verifies qualifying exact-head owner or independent approval under [review](review.md#4-review-loop), required [CI evidence for the exact prospective squash tree](validation.md#ci-and-merge-evidence), resolved dependencies, no conflicts, and repository policy. A reported local Windows validation failure on the current head blocks merge.
 - Check the actual remote PR head and target immediately before merging. Refuse stale approvals, missing required checks, skipped required jobs, unresolved P0–P3 findings, failed local Windows evidence or a moved/unverified head. Never accept the candidate's own weakened policy as authorization.
-- Use squash merge with a deterministic message identifying the GE PR and its head (or its issue references); never construct the message from AI-attributed branch commits. Submit the expected head SHA, and verify the resulting merge commit and PR state before reporting success.
+- Use squash merge with a deterministic message identifying the GE PR and its head (or its issue references); never construct the message from AI-attributed branch commits. Verify GitHub’s current test-merge ref, its exact main/head parents and its tree. Submit the expected head SHA and verify the returned squash has the expected single parent and tree before reporting success.
 - Changes to the trusted CI or merge policy, ownership changes, version/tag/release metadata and release branch cutover are coordinator-only and require explicit owner approval. Mark them `Merge: delegator-only`; do not use unattended merging for them.
 - Use the trusted GE squash tool for ordinary eligible changes. Its gate does not configure or replace GitHub branch protection. For trusted tooling cutover, use the separately approved coordinator procedure described in [validation](validation.md#ci-and-merge-evidence). Do not treat GitHub's mergeable flag as evidence of review, CI or policy acceptance. A missing required check blocks merge; an owner-approved change to the required acceptance contract must be recorded explicitly, never silently waived.
 
@@ -36,7 +36,7 @@ python3 -B tools/git/merge_pr.py 123 --owner-override --expect-head FULL_HEAD_SH
 Remove `--dry-run` only with explicit authorization for that exact PR and head.
 The ordinary merge preflight remains in force: open/ready and mergeable status,
 current head and target checks, prerequisites, attribution, delegator-only
-restrictions, and any reported local Windows failure. GraphicsEngine still requires current main in the PR history, and checks the trusted merge tools, commit attribution, protected paths, and version policy.
+restrictions, any reported local Windows failure and the exact prospective squash tree, including committed changes and trusted merge tools, attribution, protected paths and version policy. This does not require current main to be a PR ancestor.
 
 The override uses the ordinary expected-head GitHub squash and its normal
 verification. GitHub's repository and branch protections still apply.
@@ -64,26 +64,25 @@ reporting. It may fetch Git objects locally; it never updates a branch or
 creates a review, validation run, or merge. Missing or moved GitHub preview
 refs are not a positive result.
 
-This is a diagnosis, not permission to merge or reuse older CI. GitHub's
-[direct merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+This is a narrower diagnosis, not merge approval or reusable CI evidence. The
+normal validation/merge path checks the actual combined tree and tests changes
+from current main without rewriting an already-reviewed PR branch. An overlap
+that GitHub can merge cleanly still needs qualifying evidence for the exact
+result; a conflict, unavailable or moved test merge, and protected policy or
+release changes do not become ordinary merges.
+
+### Merge race boundary
+
+GitHub's [direct merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
 atomically matches the PR head, not the base SHA or the verified test-merge
-tree. Checking immediately before the request narrows the race; checking
-afterward cannot prevent it. Do not use a lock in a client or CI job as a
-substitute for server enforcement.
-
-A future head-preserving route would validate the exact combined tree with a
-server-enforced [merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
-where eligible, or an equivalent required check bound to the server's current
-test merge. The current personal repository is not eligible for GitHub's
-organization-only queue. A proposed required-check alternative is not enabled:
-it must first demonstrate that target movement invalidates the old check,
-that [no head-only check can substitute](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#conflicts-between-head-commit-and-test-merge-commit),
-and that no normal merge path bypasses the check. For code, select validation with the complete change from current
-main to that exact result; validate the union when impact is uncertain.
-Keep protected or unclassified changes on the normal path.
-
-GE ordinary merges still require current main in the PR branch and the latest canonical
-exact PR/head/base validation. This preview does not change either condition.
+tree. The coordinator reads the bindings and evidence again immediately before
+the request, then verifies the result's sole parent and tree. If either differs,
+the command reports that GitHub already merged an unexpected revision; stop
+and inspect main before publishing anything. It does not retry or revert it.
+The post-check detects, but cannot prevent, a concurrent base change after the
+last client check. GitHub branch protections still apply. A client lock or
+display status is not server enforcement; this change installs no ruleset or
+[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
 
 ## Post-merge branch cleanup
 

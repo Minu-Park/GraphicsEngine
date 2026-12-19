@@ -32,7 +32,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"eligible": True, **asdict(plan)}))
     else:
         print(f"PR #{args.pr} ready at {plan.head}; reviewed by {plan.reviewers} ({plan.review_mode}); "
-              f"CI run {plan.run[0]} attempt {plan.run[1]}")
+              f"CI run {plan.run[0]} attempt {plan.run[1]} on {plan.tested_base}; "
+              f"current squash tree {plan.tree}")
     return 0
 
 

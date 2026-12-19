@@ -13,31 +13,28 @@ python3 tools/git/push.py 42 --dry-run
 python3 tools/git/push.py 42 --expect-head FULL_LOCAL_HEAD_SHA
 ```
 
-Dry runs only read state. If commit objects are missing, fetch the relevant
-refs explicitly and retry. Open/push do not force-update branches or push
+Dry runs do not change remote state or local refs. Validation and merge may
+fetch objects needed to verify GitHub’s current test merge. Open/push do not force-update branches or push
 directly to `main`. Opening or updating a PR does not start GE validation;
 these commands do not dispatch CI or switch a draft to ready.
 
-From the trusted, current `main` checkout, fetch the candidate commit so
-preflight can verify that the ready PR's current head includes current main.
-Preview or explicitly dispatch as an authenticated repository writer.
+From the trusted, current `main` checkout, preview or explicitly dispatch as
+an authenticated repository writer. The tool verifies GitHub's current test
+merge and shows the exact squash tree; the PR need not integrate main.
 The local and Actions dispatch checks do not read review records.
 After dispatch, the tool shows the run link only once GitHub confirms the
 returned run ID and exact revision. If the run has not appeared, check
 Actions; a delayed link is not a reason to dispatch again.
 
 ```sh
-git fetch origin refs/pull/42/head
 python3 tools/git/validate_pr.py 42 --expect-head FULL_PR_HEAD_SHA --dry-run
 # Only after explicit CI authorization:
 python3 tools/git/validate_pr.py 42 --expect-head FULL_PR_HEAD_SHA --dispatch
 ```
 
-Review or merge from that trusted checkout after fetching the PR head:
+Review or merge from that trusted checkout:
 
 ```sh
-git fetch origin main
-git fetch origin refs/pull/42/head
 python3 tools/git/pr_status.py 42 --json
 python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dry-run
 # Only after explicit merge authorization:
@@ -48,10 +45,12 @@ The merge policy requires both a qualifying current exact-head
 [approval](../../docs/workflow/validation.md#ci-and-merge-evidence) and the
 latest successful proof from the
 [official manual workflow](../../.github/workflows/validation.yml) for the
-same PR, head and current trusted base. Only the versioned v2 proof from
-the canonical `GE Validation` job counts. Review and validation may
-finish independently in either order. A new head/base needs fresh validation;
-a new review on the same head does not invalidate that CI. Legacy evidence
+exact current squash tree. Only the canonical `GE Validation` job's v3
+proof counts. A moved base does not force a branch update: a previous-base
+v3 result is accepted only when the tested tree and trusted policy are
+identical, its tested base is in current history, and the prior lanes cover
+the current plan with its Markdown policy rechecked. Otherwise dispatch for
+the new squash tree; exact-head review remains independent. Legacy evidence
 and display-only commit statuses never satisfy the merge gate. Retry with a
 new authorized dispatch; GitHub reruns cannot replace first-attempt evidence.
 A trusted `COMMENTED` review may supply the single visible verdict

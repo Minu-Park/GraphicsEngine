@@ -10,6 +10,7 @@ from ge_validation_status import flow
 HEAD = "a" * 40
 BASE = "b" * 40
 OTHER = "c" * 40
+TREE = "d" * 40
 PR = {
     "number": 42, "state": "open", "draft": False,
     "head": {"sha": HEAD, "ref": "topic", "repo": {"full_name": flow.REPO}},
@@ -19,7 +20,7 @@ ENV = {
     "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
     "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_RUN_ATTEMPT": "1",
     "GITHUB_REPOSITORY": flow.REPO, "GITHUB_RUN_ID": "121",
-    "GE_STATUS_PR": "42", "GE_STATUS_HEAD": HEAD, "GE_STATUS_BASE": BASE,
+    "GE_STATUS_PR": "42", "GE_STATUS_HEAD": HEAD, "GE_STATUS_BASE": BASE, "GE_STATUS_TREE": TREE,
     "GE_STATUS_RESULT": "pending",
     "GITHUB_ACTOR": "Reviewer", "GITHUB_TRIGGERING_ACTOR": "reviewer",
 }
@@ -347,7 +348,7 @@ class StatusTests(unittest.TestCase):
             "steps": [
                 {"name": "Require all planned validation lanes", "status": "completed",
                  "conclusion": "success" if result == "success" else result},
-                {"name": f"Verified GE validation v2 for GE PR #42 head {HEAD} base {BASE}", "status": "completed",
+                {"name": flow.validation_proof_title(PR, TREE), "status": "completed",
                  "conclusion": "success" if result == "success" else "skipped"},
             ],
         }
@@ -362,7 +363,7 @@ class StatusTests(unittest.TestCase):
                 self.assertTrue(status.publish(self.previous_main(result)))
                 self.assertEqual(self.posts[-1], {
                     "context": BUILD_CONTEXT, "state": state,
-                    "description": f"{label} on previous main; revalidate (base {BASE[:12]})",
+                    "description": f"{label} on previous main; {'recheck' if result == 'success' else 'revalidate'} (base {BASE[:12]})",
                     "target_url": status.RUN_URL + "121",
                 })
         self.assertEqual(len(self.posts), 3)
