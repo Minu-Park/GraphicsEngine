@@ -47,8 +47,9 @@ It uses the same installation's native Engine for region descriptor
 ownership; mixing prefixes or static and shared Engine/IPC packages is
 rejected even if both report the same version.
 If installing components separately, include the sibling `WireSDK`,
-`CpuSDK`, `EngineSDK` and `NativeIpcSDK` in the same prefix. The v2.0.0
-tag predates this package. `GraphicsEngine::FramePlane` remains source-only:
+`CpuSDK`, `EngineSDK` and `NativeIpcSDK` in the same prefix. See the
+[GE v2.0.0 source revisions](#standalone-native-framebridge-sdk) below.
+`GraphicsEngine::FramePlane` remains source-only:
 it uses the private Broker and owns authenticated sessions, epochs, credits
 and leases. The installed transport does not expose the Broker or add new
 frame or session APIs.
@@ -129,5 +130,13 @@ cmake -Dproducer=/absolute/path/to/build -Dwork=/absolute/path/to/fresh-probe -P
 
 The probe stages the components, relocates them to a path with a space, builds
 an external application from its own source, and exchanges actual frames with
-a child using only the installed target. The public package is not in the
-`v2.0.0` tag. Platform results must be reported separately.
+a child using only the installed target. Platform results must be reported
+separately.
+
+The current annotated `v2.0.0` tag points to
+`fdaea0ea0bb964a53e35234e709ca4339999c2b7`, which includes NativeIpc and the
+opt-in FrameBridge SDK. The original revision tagged as `v2.0.0`,
+`4a767c0b0d4710301cd1d4b19f2644932d771ac0`, includes neither package. Both
+revisions report CMake version `2.0.0`: use the exact source commit rather
+than a cached tag, and install all FrameBridge components from the same build
+into a fresh prefix.

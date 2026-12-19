@@ -1,5 +1,8 @@
 # GraphicsEngine Release Note
 
+The current `v2.0.0` tag includes the Qt-free NativeIpc transport and optional
+FrameBridge SDK. See [source revisions and installation](docs/operations/build.md#standalone-native-framebridge-sdk).
+
 ## Unreleased
 
 - Fresh HEADLESS builds on Windows, Linux and desktop macOS enable Qt-free native IPC and the source-built FramePlane unless explicitly disabled. HEADLESS can also be added to a CMake parent. The new `GraphicsEngineNativeIpc` package installs the native channel and region descriptor API, not FramePlane. The legacy Qt LocalIpc SDK and DEFAULT FramePlane retain their API and behavior.
