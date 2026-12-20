@@ -471,6 +471,17 @@ EMPTY_FINDINGS_BEFORE_REF = re.compile(
 RESOLVED_REF_ITEM = re.compile(
     r"^- 이전 지적\(`([0-9a-f]{7,40})` (?P<marker>\[P[0-3]\])\):[ \t]*(.+)$"
 )
+# A compact follow-up can cite one resolved finding and a separate range.
+# Do not admit free-form prose on the line whose severity token is masked.
+COMPACT_RESOLVED_REF_ITEM = re.compile(
+    r"^- 이전 지적 해소:[ \t]*`(?P<marker>\[P[0-3]\])` "
+    r"`(?P<symbol>[A-Za-z_][A-Za-z0-9_:.-]*)`(?:이|가) `(?P<path>[A-Za-z0-9_./-]+)`에 "
+    r"(?:알파벳 정렬 위치로 )?(?:추가됨|수정됨|반영됨) 확인[.。]?$"
+)
+FOLLOWUP_REF_RANGE = re.compile(
+    r"^- 깊이 등급:[ \t]*\([A-Z]\) 후속 push 리뷰 "
+    r"\(`([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})`\)$"
+)
 RESOLVED_CLAUSE = re.compile(r"(?:^|[ \t])(?:수정됨|해결됨|반영됨)[.。]$")
 UNRESOLVED_CLAUSE = re.compile(
     r"미해결|미수정|재수정|보류|아직|(?:추가[ \t]*)?수정[ \t]*필요|수정[ \t]*요청|"
@@ -479,9 +490,24 @@ UNRESOLVED_CLAUSE = re.compile(
 )
 
 
-def mask_resolved_ref_markers(body: str, head: str, history: set[str]) -> str:
+def prior_finding_matches(reviews: list[dict], commit: str, item: re.Match[str]) -> bool:
+    marker = item["marker"]
+    token, path = f"`{item['symbol']}`", f"`{item['path']}`"
+    return any(
+        line.lstrip().startswith(f"- {marker} ") and token in line and path in line
+        for row in reviews
+        if row.get("commit_id") == commit and row.get("author_association") in TRUSTED_ASSOCIATIONS
+        and row.get("state") in {"COMMENTED", "APPROVED", "CHANGES_REQUESTED"}
+        and isinstance(old_body := row.get("body"), str)
+        and not re.search(r"(?:`{3,}|~{3,}|<!--|-->)", old_body)
+        for line in old_body.splitlines()
+    )
+
+
+def mask_resolved_ref_markers(body: str, head: str, history: set[str],
+                              prior_reviews: list[dict]) -> str:
     """Remove only the historical severity token, never its surrounding finding prose."""
-    if not head or not history or "이전 지적(" not in body:
+    if not head or not history or "이전 지적" not in body:
         return body
     lines = body.lstrip("\ufeff").splitlines()
     refs = [index for index, line in enumerate(lines) if HISTORY_REF.fullmatch(line)]
@@ -496,6 +522,21 @@ def mask_resolved_ref_markers(body: str, head: str, history: set[str]) -> str:
     clean, findings, self_review = inspect_review_comment(prior)
     if not clean or findings or self_review:
         return body
+    bullets = lines[ref + 1:]
+    ranges = [match.groups() for line in bullets if (match := FOLLOWUP_REF_RANGE.fullmatch(line))]
+    compact = [(index, match) for index, line in enumerate(bullets, ref + 1)
+               if (match := COMPACT_RESOLVED_REF_ITEM.fullmatch(line))]
+    if (len(compact) == len(ranges) == 1 and
+            sum(line.startswith("- 이전 지적 해소:") for line in bullets) == 1 and
+            sum(line.startswith("- 깊이 등급:") for line in bullets) == 1):
+        old, current = ranges[0]
+        previous = [oid for oid in history if oid.startswith(old)]
+        index, item = compact[0]
+        if (head.startswith(current) and not head.startswith(old) and len(previous) == 1 and
+                not any(oid != head and oid.startswith(current) for oid in history) and
+                prior_finding_matches(prior_reviews, previous[0], item)):
+            start, end = item.span("marker")
+            lines[index] = lines[index][:start] + lines[index][end:]
     for index in range(ref + 1, len(lines)):
         if item := RESOLVED_REF_ITEM.fullmatch(lines[index]):
             prefix, _, detail = item.groups()
@@ -508,10 +549,11 @@ def mask_resolved_ref_markers(body: str, head: str, history: set[str]) -> str:
     return "\n".join(lines)
 
 
-def review_body_decision(body: str, *, head: str = "", history: set[str] | None = None) -> str | None:
+def review_body_decision(body: str, *, head: str = "", history: set[str] | None = None,
+                         prior_reviews: list[dict] | None = None) -> str | None:
     if not isinstance(body, str):
         raise Refused("invalid review body")
-    body = mask_resolved_ref_markers(body, head, history or set())
+    body = mask_resolved_ref_markers(body, head, history or set(), prior_reviews or [])
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
         verdict = REVIEW_VERDICT.fullmatch(line)
@@ -548,7 +590,7 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         if state not in {"CHANGES_REQUESTED", "APPROVED", "DISMISSED", "COMMENTED"}:
             continue
         body = item.get("body") or ""
-        disposition = (review_body_decision(body, head=head, history=history)
+        disposition = (review_body_decision(body, head=head, history=history, prior_reviews=reviews)
                        if state in {"APPROVED", "COMMENTED"} else None)
         if state == "COMMENTED" and disposition is None:
             continue  # Discussion is not a verdict.
@@ -765,8 +807,9 @@ def inspect_review_comment(body: str) -> tuple[bool, bool, bool]:
     return approved and not malformed, unresolved_findings, self_review
 
 
-def clean_commented_approval(body: str, *, head: str = "", history: set[str] | None = None) -> bool:
-    return review_body_decision(body or "", head=head, history=history) == "APPROVED"
+def clean_commented_approval(body: str, *, head: str = "", history: set[str] | None = None,
+                             prior_reviews: list[dict] | None = None) -> bool:
+    return review_body_decision(body or "", head=head, history=history, prior_reviews=prior_reviews) == "APPROVED"
 
 
 NATIVE_REVIEW_QUERY = """query($id: ID!) {
@@ -827,7 +870,7 @@ def owner_merge_review(rows: list[dict], pr: dict) -> MergeReview:
     latest = max(own, key=lambda row: review_order(row, "submitted_at"))
     if (latest.get("state") != "COMMENTED" or latest.get("author_association") != "OWNER" or
             not is_repo_owner(latest.get("user")) or not clean_commented_approval(
-                latest.get("body"), head=head, history=known_review_heads(rows))):
+                latest.get("body"), head=head, history=known_review_heads(rows), prior_reviews=rows)):
         raise Refused("merge requires the latest exact-head owner-account COMMENTED verdict with no findings or suggestions")
     return MergeReview("trusted-owner-account", OWNER_LOGIN, verify_native_review_node(latest, pr))
 
