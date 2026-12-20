@@ -152,6 +152,27 @@ class RealSquashTreeTests(unittest.TestCase):
                 flow.check_landed_policy(base, flow.local_squash(base, broken))
             self.assertEqual(flow.check_landed_policy(base, flow.local_squash(base, valid)), "docs")
 
+    def test_push_landed_policy_reads_trusted_base_not_candidate_modules(self):
+        folder = self.source / ".github/scripts"
+        folder.mkdir(parents=True)
+        for name in ("ge_validation_plan.py", "ge_documentation_policy.py"):
+            shutil.copyfile(flow.ROOT / ".github/scripts" / name, folder / name)
+        readme = self.source / "README.md"
+        readme.write_text("# Example\n", encoding="utf-8")
+        base = self.commit("Install trusted fixture policy")
+        self.git(self.source, "switch", "-c", "docs")
+        for name in ("ge_validation_plan.py", "ge_documentation_policy.py"):
+            (folder / name).write_text("raise RuntimeError('candidate must not run')\n", encoding="utf-8")
+        readme.write_text("# Example\n\n[Missing](not-tracked.md)\n", encoding="utf-8")
+        broken = self.commit("Propose policy edits and a broken link")
+        readme.write_text("# Example\n\n[Tracked](shared.txt)\n", encoding="utf-8")
+        valid = self.commit("Repair the documentation link")
+        with patch.object(flow, "ROOT", self.source):
+            with self.assertRaisesRegex(flow.Refused, "not-tracked.md"):
+                flow.check_landed_policy(base, flow.local_squash(base, broken), use_base_copy=True)
+            self.assertEqual(flow.check_landed_policy(base, flow.local_squash(base, valid),
+                                                      use_base_copy=True), "full")
+
     def test_actual_landing_scope_can_widen_when_main_reverts_a_convergent_edit(self):
         scripts = self.source / ".github/scripts"
         scripts.mkdir(parents=True)

@@ -4,7 +4,9 @@ Run from this repository with Python 3.10+, Git 2.38+ and an authenticated GitHu
 (`gh auth status`). The commands expect `origin` to be this repository and do
 not configure accounts or change Git identity.
 
-On a clean work branch based on current `origin/main`:
+Open a new PR from a clean work branch based on current `origin/main`. An
+existing same-repository PR may use an older branch base if it has a clean,
+nonempty prospective squash against live main and passes normal push checks:
 
 ```sh
 python3 tools/git/open_pr.py --title "Short title" --body-file /path/to/pr.md --dry-run
