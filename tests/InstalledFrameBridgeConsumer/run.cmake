@@ -43,5 +43,5 @@ execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/consumer-build" --co
     COMMAND_ERROR_IS_FATAL ANY)
 get_filename_component(cmake_bin "${CMAKE_COMMAND}" DIRECTORY)
 execute_process(COMMAND "${cmake_bin}/ctest" --test-dir "${work}/consumer-build" -C "${config}"
-    --no-tests=error --output-on-failure -V
+    --no-tests=error --output-on-failure --output-junit "${work}/consumer.xml" -V
     COMMAND_ERROR_IS_FATAL ANY)
