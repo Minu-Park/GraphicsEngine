@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Squash a reviewed GraphicsEngine PR whose prospective tree has qualifying evidence."""
+"""Squash an authorized GraphicsEngine PR after checking its current local tree and GitHub bindings."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preview-docs", action="store_true",
                         help="inspect the current GitHub test merge for ordinary Markdown (requires --dry-run)")
     parser.add_argument("--owner-override", action="store_true",
-                        help="skip only hosted CI evidence and review verdict with explicit owner authorization")
+                        help="skip hosted CI evidence and review verdict with explicit owner authorization")
     parser.add_argument("--reason", help="short audit reason printed locally; only for --owner-override")
     args = parser.parse_args(argv)
     if args.reason is not None and not args.owner_override:
@@ -87,13 +87,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             plan = eligibility(args.pr, args.expect_head)
         if args.dry_run:
-            evidence = (f"reviewed by {plan.reviewers} ({plan.review_mode}); CI run {plan.run[0]} attempt "
-                        f"{plan.run[1]} on {plan.tested_base}" if plan.run is not None else
-                        "other merge gates passed; no merge attempted")
-            if plan.tested_base is not None and plan.tested_base != plan.base:
-                evidence += " (verified same squash tree; previous-base CI)"
-            print(f"Would squash PR #{plan.number}: {plan.head} onto {plan.base}; "
-                  f"tree {plan.tree}; {evidence}")
+            review = (f"reviewed by {plan.reviewers} ({plan.review_mode})" if plan.override is None
+                      else plan.reviewers)
+            ci = (f"CI run {plan.run[0]} attempt {plan.run[1]} tested base {plan.tested_base} "
+                  f"and tree {plan.tested_tree}" if plan.run is not None else
+                  "hosted CI success evidence skipped by repository owner")
+            print(f"Would squash PR #{plan.number}: {plan.head} onto {plan.base}; tree {plan.tree}; "
+                  f"{review}; {ci}; local policy passed. GitHub protections still apply.")
             return 0
         merged = squash(plan)
         print(f"Squash-merged PR #{plan.number}: {merged}")

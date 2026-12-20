@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -107,6 +108,73 @@ class RealSquashTreeTests(unittest.TestCase):
         pr = self.build_current(conflict=True)
         with patch.object(flow, "ROOT", self.client), self.assertRaisesRegex(flow.Refused, "test merge"):
             flow.prospective_squash(pr)
+
+    def test_local_squash_still_checks_actual_result_when_server_preview_is_stale(self):
+        pr = self.build_current(overlap=True)
+        self.git(self.source, "switch", "--detach", pr["base"]["sha"])
+        (self.source / "later.cpp").write_text("int later_main;\n", encoding="utf-8")
+        later = self.commit("Main after test preview")
+        self.git(self.source, "push", str(self.server), f"{later}:refs/heads/main")
+        self.git(self.client, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=",
+                 "origin", "refs/heads/main", "refs/heads/topic")
+        before = self.git(self.client, "show-ref")
+        with patch.object(flow, "ROOT", self.client):
+            tree = flow.local_squash(later, self.head)
+        self.assertEqual(self.git(self.client, "show-ref"), before)
+        self.assertFalse((self.client / ".git/FETCH_HEAD").exists())
+        self.git(self.source, "merge", "--squash", "topic")
+        self.assertEqual(tree, self.git(self.source, "write-tree"))
+        self.assertNotEqual(tree, self.git(self.source, "rev-parse", f"{pr['merge_commit_sha']}^{{tree}}"))
+        self.assertIn("int later_main;", self.git(self.client, "show", f"{tree}:later.cpp"))
+
+    def test_local_squash_checks_real_conflict_without_a_server_merge_ref(self):
+        pr = self.build_current(conflict=True)
+        self.git(self.client, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=",
+                 "origin", "refs/heads/topic")
+        with patch.object(flow, "ROOT", self.client), self.assertRaisesRegex(flow.Refused, "clean prospective squash"):
+            flow.local_squash(pr["base"]["sha"], self.head)
+
+    def test_exact_landed_tree_runs_trusted_markdown_checker(self):
+        folder = self.source / ".github/scripts"
+        folder.mkdir(parents=True)
+        for name in ("ge_validation_plan.py", "ge_documentation_policy.py"):
+            shutil.copyfile(flow.ROOT / ".github/scripts" / name, folder / name)
+        readme = self.source / "README.md"
+        readme.write_text("# Example\n", encoding="utf-8")
+        base = self.commit("Install trusted fixture policy")
+        self.git(self.source, "switch", "-c", "docs")
+        readme.write_text("# Example\n\n[Missing](not-tracked.md)\n", encoding="utf-8")
+        broken = self.commit("Ordinary edit with broken documentation link")
+        readme.write_text("# Example\n\n[Tracked](shared.txt)\n", encoding="utf-8")
+        valid = self.commit("Repair ordinary documentation link")
+        with patch.object(flow, "ROOT", self.source):
+            with self.assertRaisesRegex(flow.Refused, "not-tracked.md"):
+                flow.check_landed_policy(base, flow.local_squash(base, broken))
+            self.assertEqual(flow.check_landed_policy(base, flow.local_squash(base, valid)), "docs")
+
+    def test_actual_landing_scope_can_widen_when_main_reverts_a_convergent_edit(self):
+        scripts = self.source / ".github/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("ge_validation_plan.py", "ge_documentation_policy.py"):
+            shutil.copyfile(flow.ROOT / ".github/scripts" / name, scripts / name)
+        source = self.source / "example.cpp"
+        source.write_text("int kept = 0;\n", encoding="utf-8")
+        base = self.commit("Install known fixture policy and source")
+        self.git(self.source, "switch", "-c", "mixed-topic")
+        source.write_text("int kept = 1;\n", encoding="utf-8")
+        (self.source / "README.md").write_text("# Example\n", encoding="utf-8")
+        head = self.commit("Update source and docs")
+        self.git(self.source, "switch", "--detach", base)
+        source.write_text("int kept = 1;\n", encoding="utf-8")
+        tested_base = self.commit("Main independently includes the matching source change")
+        source.write_text("int kept = 0;\n", encoding="utf-8")
+        live_base = self.commit("Main later reverts its source change")
+        with patch.object(flow, "ROOT", self.source):
+            flow.ancestor(tested_base, live_base, "fixture historical base must be in live history")
+            tested_tree = flow.local_squash(tested_base, head)
+            current_tree = flow.local_squash(live_base, head)
+            self.assertEqual(flow.check_landed_policy(tested_base, tested_tree), "docs")
+            self.assertEqual(flow.check_landed_policy(live_base, current_tree), "full")
 
     def test_stale_server_test_merge_with_old_parent_is_refused(self):
         pr = self.build_current()

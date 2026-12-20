@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report whether the trusted GraphicsEngine merge gate sees a PR as eligible."""
+"""Report GE merge readiness and distinguish tested CI from the current squash."""
 
 from __future__ import annotations
 
@@ -31,9 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps({"eligible": True, **asdict(plan)}))
     else:
-        print(f"PR #{args.pr} ready at {plan.head}; reviewed by {plan.reviewers} ({plan.review_mode}); "
-              f"CI run {plan.run[0]} attempt {plan.run[1]} on {plan.tested_base}; "
-              f"current squash tree {plan.tree}")
+        print(f"PR #{args.pr} passed local preflight at {plan.head}; current squash tree {plan.tree}. "
+              "GitHub protections still apply.")
+        print(f"Review: {plan.reviewers} ({plan.review_mode})")
+        print(f"Exact-head CI: run {plan.run[0]} attempt {plan.run[1]}, tested base {plan.tested_base}, "
+              f"tested tree {plan.tested_tree}")
     return 0
 
 

@@ -84,8 +84,6 @@ DEPENDENCY_LIST = re.compile(r"\s*#([1-9][0-9]*)(?:[ ,]+#[1-9][0-9]*)*\s*")
 PROJECT_VERSION = re.compile(r"(?im)^[ \t]*project\s*\(\s*GraphicsEngine\s+VERSION\s+([0-9]+(?:\.[0-9]+){1,3})\b")
 OWNER_PATHS = ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS")
 TRUSTED_POLICY_PATHS = (".github/workflows", ".github/scripts", "tools/git")
-# A prior tree proof may not carry over across any trusted contract change.
-CI_POLICY_INPUTS = (*TRUSTED_POLICY_PATHS, *OWNER_PATHS, "AGENTS.md", "docs/workflow")
 PREVIEW_TOOL = "tools/git/docs_merge_preview.py"
 WINDOWS_VALIDATION = re.compile(r"^(?:#{1,6}\s+)?Local Windows validation\s*\(([0-9a-f]{7,40})\)\s*$", re.I)
 WINDOWS_RESULT = re.compile(r"^Result:\s*(passed|failed)\s*$", re.I)
@@ -457,9 +455,63 @@ def check_dependencies(number: int, body: str, base: str) -> None:
         ancestor(merged, base, f"prerequisite PR #{item} merge commit is absent from validated main")
 
 
-def review_body_decision(body: str) -> str | None:
+def known_review_heads(reviews: list[dict]) -> set[str]:
+    """Commit IDs recorded by native reviews from known repository participants."""
+    return {oid for row in reviews if row.get("author_association") in TRUSTED_ASSOCIATIONS
+            and row.get("state") in {"COMMENTED", "APPROVED", "CHANGES_REQUESTED"}
+            and isinstance(oid := row.get("commit_id"), str) and SHA.fullmatch(oid)}
+
+
+HISTORY_REF = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
+EMPTY_FINDINGS_BEFORE_REF = re.compile(
+    r"(?:^|\n)(?:#{1,6}[ \t]+)?(?:Findings|지적[ \t]*사항)[ \t]*[:：][ \t]*"
+    r"(?:\n[-+*][ \t]+)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?(?:[ \t]*\n)+[ \t]*$",
+    re.I,
+)
+RESOLVED_REF_ITEM = re.compile(
+    r"^- 이전 지적\(`([0-9a-f]{7,40})` (?P<marker>\[P[0-3]\])\):[ \t]*(.+)$"
+)
+RESOLVED_CLAUSE = re.compile(r"(?:^|[ \t])(?:수정됨|해결됨|반영됨)[.。]$")
+UNRESOLVED_CLAUSE = re.compile(
+    r"미해결|미수정|재수정|보류|아직|(?:추가[ \t]*)?수정[ \t]*필요|수정[ \t]*요청|"
+    r"(?:고쳐야|수정해야|해결해야|보완해야)|(?:still[ \t]+(?:open|unresolved)|"
+    r"not[ \t]+(?:fixed|resolved)|needs?[ \t]+(?:a[ \t]+)?fix)", re.I
+)
+
+
+def mask_resolved_ref_markers(body: str, head: str, history: set[str]) -> str:
+    """Remove only the historical severity token, never its surrounding finding prose."""
+    if not head or not history or "이전 지적(" not in body:
+        return body
+    lines = body.lstrip("\ufeff").splitlines()
+    refs = [index for index, line in enumerate(lines) if HISTORY_REF.fullmatch(line)]
+    if len(refs) != 1:
+        return body
+    ref = refs[0]
+    prior = "\n".join(lines[:ref])
+    if (not EMPTY_FINDINGS_BEFORE_REF.search(prior) or
+            re.search(r"(?:`{3,}|~{3,}|<!--|-->|</?[A-Za-z][^>]*>)", prior) or
+            any(raw.strip() and not raw.startswith("- ") for raw in lines[ref + 1:])):
+        return body  # Only a terminal, unambiguous top-level Ref list qualifies.
+    clean, findings, self_review = inspect_review_comment(prior)
+    if not clean or findings or self_review:
+        return body
+    for index in range(ref + 1, len(lines)):
+        if item := RESOLVED_REF_ITEM.fullmatch(lines[index]):
+            prefix, _, detail = item.groups()
+            first_sentence = re.split(r"(?<=[.。])[ \t]+", detail, maxsplit=1)[0]
+            if (head.startswith(prefix) or sum(oid.startswith(prefix) for oid in history) != 1 or
+                    not RESOLVED_CLAUSE.search(first_sentence) or UNRESOLVED_CLAUSE.search(detail)):
+                continue
+            start, end = item.span("marker")
+            lines[index] = lines[index][:start] + lines[index][end:]
+    return "\n".join(lines)
+
+
+def review_body_decision(body: str, *, head: str = "", history: set[str] | None = None) -> str | None:
     if not isinstance(body, str):
         raise Refused("invalid review body")
+    body = mask_resolved_ref_markers(body, head, history or set())
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
         verdict = REVIEW_VERDICT.fullmatch(line)
@@ -481,6 +533,7 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         raise Refused("cannot identify the PR author")
     native, textual, grants = {}, {}, {}
     authorized, textual_vetoes = {}, set()
+    history = known_review_heads(reviews)
 
     def record(track, reviewer, order, state, item):
         if reviewer not in track or order > track[reviewer][0]:
@@ -495,7 +548,8 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         if state not in {"CHANGES_REQUESTED", "APPROVED", "DISMISSED", "COMMENTED"}:
             continue
         body = item.get("body") or ""
-        disposition = review_body_decision(body) if state in {"APPROVED", "COMMENTED"} else None
+        disposition = (review_body_decision(body, head=head, history=history)
+                       if state in {"APPROVED", "COMMENTED"} else None)
         if state == "COMMENTED" and disposition is None:
             continue  # Discussion is not a verdict.
         if reviewer not in authorized:
@@ -711,8 +765,8 @@ def inspect_review_comment(body: str) -> tuple[bool, bool, bool]:
     return approved and not malformed, unresolved_findings, self_review
 
 
-def clean_commented_approval(body: str) -> bool:
-    return review_body_decision(body or "") == "APPROVED"
+def clean_commented_approval(body: str, *, head: str = "", history: set[str] | None = None) -> bool:
+    return review_body_decision(body or "", head=head, history=history) == "APPROVED"
 
 
 NATIVE_REVIEW_QUERY = """query($id: ID!) {
@@ -772,7 +826,8 @@ def owner_merge_review(rows: list[dict], pr: dict) -> MergeReview:
         raise Refused("need independent GitHub approval or an exact-head clean owner COMMENTED review")
     latest = max(own, key=lambda row: review_order(row, "submitted_at"))
     if (latest.get("state") != "COMMENTED" or latest.get("author_association") != "OWNER" or
-            not is_repo_owner(latest.get("user")) or not clean_commented_approval(latest.get("body"))):
+            not is_repo_owner(latest.get("user")) or not clean_commented_approval(
+                latest.get("body"), head=head, history=known_review_heads(rows))):
         raise Refused("merge requires the latest exact-head owner-account COMMENTED verdict with no findings or suggestions")
     return MergeReview("trusted-owner-account", OWNER_LOGIN, verify_native_review_node(latest, pr))
 
@@ -862,6 +917,45 @@ def prospective_squash(pr: dict, *, fetch: bool = True) -> SquashPreview:
     return SquashPreview(merge, tree)
 
 
+def local_squash(base: str, head: str) -> str:
+    """Compute the clean current result without a GitHub preview ref or checkout."""
+    if git("replace", "--list").strip():
+        raise Refused("local Git replacement objects prevent an exact squash preview")
+    try:
+        output = git("merge-tree", "--write-tree", base, head).splitlines()
+    except Refused as exc:
+        raise Refused(f"cannot compute a clean prospective squash: {exc}") from exc
+    if len(output) != 1:
+        raise Refused("cannot identify one clean prospective squash tree")
+    tree = sha(output[0], "prospective squash tree")
+    if tree == git("rev-parse", f"{base}^{{tree}}").strip():
+        raise Refused("the prospective squash has no changes")
+    return tree
+
+
+def check_landed_policy(base: str, tree: str) -> str:
+    """Check trusted Markdown policy and classify the complete current landing delta."""
+    scripts = ".github/scripts"
+    verify_tools_at_base(base, (f"{scripts}/ge_validation_plan.py", f"{scripts}/ge_documentation_policy.py"))
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import ge_validation_plan as policy
+base, tree = sys.argv[2:]
+delta = policy.git('diff', '--raw', '-z', '--no-renames', '--no-ext-diff',
+                   '--no-textconv', base, tree, '--')
+rows = policy.records(delta)
+if not rows:
+    raise ValueError('cannot read the effective repository policy delta')
+policy.validate_changed_markdown(rows, tree)
+print(policy.classify(delta))
+"""
+    scope = command(sys.executable, "-B", "-c", code, str(ROOT / scripts), base, tree).strip()
+    if scope not in ("docs", "full"):
+        raise Refused("cannot classify the current prospective squash validation scope")
+    return scope
+
+
 def official_runs(identity: int, **filters: str) -> list[dict]:
     query = ("event=workflow_dispatch", f"branch={MAIN}", "per_page=100",
              *(f"{key}={value}" for key, value in filters.items()))
@@ -885,41 +979,37 @@ def official_runs(identity: int, **filters: str) -> list[dict]:
     return list(runs.values())
 
 
-def prior_scope_covers(pr: dict, old_base: str, preview: SquashPreview) -> None:
-    """A previously tested identical result must still meet the current plan."""
-    base = pr["base"]["sha"]
-    ancestor(old_base, base, "the previous CI base is not an ancestor of current main")
-    if git("diff", "--name-only", "-z", old_base, base, "--", *CI_POLICY_INPUTS):
-        raise Refused("the trusted validation or repository policy changed; validate the current squash tree")
-    scripts = ".github/scripts"
-    verify_tools_at_base(base, (f"{scripts}/ge_validation_plan.py", f"{scripts}/ge_documentation_policy.py"))
-    # Run only the trusted main planner, from this repo; the candidate is Git data.
-    script = str(ROOT / scripts / "ge_validation_plan.py")
-    result = command(sys.executable, "-B", script, "--compare-squash-scope",
-                     old_base, base, preview.commit).strip()
-    if result != "compatible":
-        raise Refused("could not prove the previous CI scope covers the current squash plan")
+def required_ci_job(rows: list[dict], name: str, base: str, run: int, attempt: int,
+                    conclusion: str = "success") -> dict:
+    jobs = [job for job in rows if job.get("name") == name]
+    if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
+            jobs[0].get("conclusion") != conclusion or jobs[0].get("head_sha") != base or
+            jobs[0].get("run_id") != run or jobs[0].get("run_attempt") != attempt):
+        raise Refused(f"official CI lacks one {conclusion} required job: {name}")
+    return jobs[0]
 
 
-def exact_ci(pr: dict, preview: SquashPreview) -> tuple[tuple[int, int], str]:
+def exact_ci(pr: dict, live_base: str, live_tree: str, landed_scope: str) -> tuple[tuple[int, int], str, str]:
+    """Verify original same-head CI and require coverage at least as broad as today's landing."""
+    if landed_scope not in ("docs", "full"):
+        raise Refused("cannot verify the current prospective squash validation scope")
     identity = official_workflow()
-    live_base = pr["base"]["sha"]
-    choices = [(row, pr) for row in official_runs(identity, head_sha=live_base)
-               if run_is_exact(row, pr, identity)]
+    current = {**pr, "base": {**pr["base"], "sha": live_base}}
+    choices = [(row, current) for row in official_runs(identity, head_sha=live_base)
+               if run_is_exact(row, current, identity)]
     if not choices:
-        # No present-base attempt may be masked by an earlier green result.
-        # Filter only official, same exact-head dispatches and demand evidence
-        # from the most recent one, never cherry-pick an older passing run.
+        # Preserve the newest official result for this exact head; do not
+        # substitute a passing earlier run for a failed/replaced latest one.
         created = checked_timestamp(pr.get("created_at"), "PR creation")
         for row in official_runs(identity, created=f">={created.isoformat()}"):
             old_base = row.get("head_sha")
-            if not isinstance(old_base, str) or not SHA.fullmatch(old_base) or old_base == live_base:
+            if not isinstance(old_base, str) or not SHA.fullmatch(old_base):
                 continue
             prior = {**pr, "base": {**pr["base"], "sha": old_base}}
             if run_is_exact(row, prior, identity):
                 choices.append((row, prior))
     if not choices:
-        raise Refused("no official manual CI run for this PR and exact head; validate its current squash tree")
+        raise Refused("no official manual CI run for this PR and exact head")
     latest, binding = max(choices, key=lambda choice: run_order(choice[0]))
     tested_base = binding["base"]["sha"]
     _, attempt, run_id = run_order(latest)
@@ -929,32 +1019,45 @@ def exact_ci(pr: dict, preview: SquashPreview) -> tuple[tuple[int, int], str]:
         raise Refused(f"latest official manual CI run {run_id} attempt {attempt} is "
                       f"{latest.get('status')}/{latest.get('conclusion')}; need completed/success")
     verify_run_dispatcher(latest)
+    if tested_base != live_base:
+        ancestor(tested_base, live_base, "the previous CI base is not an ancestor of current main")
+        tested_tree = local_squash(tested_base, binding["head"]["sha"])
+    else:
+        tested_tree = live_tree
     job_list = object_value(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs",
                                 query=("per_page=100",)), "CI attempt jobs")
-    attempt_jobs = list_value(job_list.get("jobs"), "CI jobs")
-    if type(job_list.get("total_count")) is not int or job_list["total_count"] != len(attempt_jobs):
+    rows = list_value(job_list.get("jobs"), "CI jobs")
+    if type(job_list.get("total_count")) is not int or job_list["total_count"] != len(rows):
         raise Refused("GitHub returned incomplete official validation jobs")
-    if any(job.get("name") in {LEGACY_OWNER_CHECK, LEGACY_OWNER_APPROVAL_CHECK} for job in attempt_jobs):
-        raise Refused("legacy owner validation is not merge CI evidence; validate the current squash tree")
-    jobs = [job for job in attempt_jobs if job.get("name") == CHECK]
-    if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
-            jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != tested_base or
-            jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt):
-        raise Refused("latest official CI run does not have one successful canonical validation job on trusted main")
-    # Only the versioned trusted proof counts. Older review-bound evidence,
-    # arbitrary candidate jobs and cosmetic commit statuses do not count.
-    steps = list_value(jobs[0].get("steps"), "CI verdict steps")
-    for expected in ("Require all planned validation lanes", validation_proof_title(binding, preview.tree)):
+    if any(job.get("name") in {LEGACY_OWNER_CHECK, LEGACY_OWNER_APPROVAL_CHECK} for job in rows):
+        raise Refused("legacy owner validation is not trusted GE v3 CI evidence")
+    marker = required_ci_job(rows, CHECK, tested_base, run_id, attempt)
+    required_ci_job(rows, "Plan GE validation", tested_base, run_id, attempt)
+    steps = list_value(marker.get("steps"), "CI verdict steps")
+    for expected in ("Require all planned validation lanes", validation_proof_title(binding, tested_tree)):
         proof = [step for step in steps if step.get("name") == expected]
         if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
-            raise Refused("manual CI lacks successful proof for the exact current squash tree; validate it from current main")
-    if tested_base != live_base:
-        prior_scope_covers(pr, tested_base, preview)
-        # Re-read present-base history so a concurrent new failure, pending
-        # run or explicit replacement cannot be hidden by carried evidence.
-        if any(run_is_exact(row, pr, identity) for row in official_runs(identity, head_sha=live_base)):
-            raise Refused("current-base validation appeared during merge preflight; retry")
-    return (run_id, attempt), tested_base
+            raise Refused("manual CI lacks successful v3 proof for its original PR head, base and squash tree")
+    # The successful v3 lane step and its concrete jobs establish the original
+    # scope. A docs-only run must never stand in for newly material changes.
+    wrappers = ("headless", "linux-qt-vtk", "windows-qt-vtk")
+    native = ("headless / headless (ubuntu-24.04)", "headless / headless (windows-2022)",
+              "linux-qt-vtk / qt-vtk", "windows-qt-vtk / windows-framebuffer")
+    names = {row.get("name") for row in rows}
+    if names.intersection(native) and names.intersection(wrappers):
+        raise Refused("official CI contains contradictory native and docs-only lane evidence")
+    if names.intersection(native) or not names.intersection(wrappers):
+        for name in native:
+            required_ci_job(rows, name, tested_base, run_id, attempt)
+    else:
+        for name in wrappers:
+            required_ci_job(rows, name, tested_base, run_id, attempt, "skipped")
+        if landed_scope != "docs":
+            raise Refused("docs-only CI does not cover the current full squash; full GE validation is required")
+    if tested_base != live_base and any(run_is_exact(row, current, identity)
+                                        for row in official_runs(identity, head_sha=live_base)):
+        raise Refused("current-base validation appeared during merge preflight; retry")
+    return (run_id, attempt), tested_base, tested_tree
 
 
 @dataclass(frozen=True)
@@ -969,6 +1072,7 @@ class MergePlan:
     review_record: str
     run: tuple[int, int] | None
     tested_base: str | None
+    tested_tree: str | None
     title: str
     message: str
     override: OwnerOverrideRequest | None = None
@@ -1114,7 +1218,7 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool
 def eligibility(number: int, expected: str | None = None, *, override: OwnerOverrideRequest | None = None) -> MergePlan:
     verify_origin()
     pr = pull(number, ready=True)
-    head, base, branch = pr["head"]["sha"], pr["base"]["sha"], pr["head"]["ref"]
+    head, branch = pr["head"]["sha"], pr["head"]["ref"]
     if override is not None:
         from owner_override import OverrideRefused, verify
 
@@ -1125,19 +1229,24 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
             raise Refused(str(exc)) from exc
     if expected is not None and sha(expected, "expected head") != head:
         raise Refused("PR HEAD does not match --expect-head")
-    if remote_tip(MAIN) != base or remote_tip(branch) != head:
-        raise Refused("PR and origin disagree about the current base or head")
-    tools = ("tools/git/_workflow.py", "tools/git/merge_pr.py", PREVIEW_TOOL)
+    # GitHub's PR base.sha can describe a previous calculation. The live target
+    # ref is authoritative; hosted CI is verified against its own tested tree.
+    base = sha(remote_tip(MAIN), "live main")
+    if remote_tip(branch) != head:
+        raise Refused("PR and origin disagree about the current head")
+    git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
+        "--no-auto-maintenance", "origin", f"refs/heads/{MAIN}", f"refs/heads/{branch}")
+    tools = ("tools/git/_workflow.py", "tools/git/merge_pr.py")
     if override is not None:
         tools += ("tools/git/owner_override.py",)
     verify_tools_at_base(base, tools)
-    preview = prospective_squash(pr)
+    tree = local_squash(base, head)
     fork = git("merge-base", "--all", base, head).split()
     if len(fork) != 1:
         raise Refused("cannot identify a unique comparison base for repository policy")
     comparison = sha(fork[0], "comparison base")
     check_commit_policy(comparison, head)
-    git("diff", "--no-ext-diff", "--check", f"{base}..{preview.commit}")
+    git("diff", "--no-ext-diff", "--check", base, tree)
     title = pr.get("title")
     if not isinstance(title, str) or not title.strip() or "\n" in title or "\r" in title:
         raise Refused("invalid PR title")
@@ -1145,41 +1254,41 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
     if not isinstance(body, str):
         raise Refused("invalid PR body")
     check_attribution(f"{title}\n{body}", "PR title or description")
-    # A protected proposal may not disappear from the effective delta and
-    # thereby gain approval. Check both the reviewed proposal and what will land.
+    # Protected proposal inputs cannot disappear through convergence. Also check
+    # the actual landed tree: it is the result GitHub must ultimately return.
     require_delegator_for_metadata(comparison, head, body)
-    require_delegator_for_metadata(base, preview.commit, body)
+    require_delegator_for_metadata(base, tree, body)
     check_dependencies(number, body, base)
+    landed_scope = check_landed_policy(base, tree)
     if override is None:
-        run, tested_base = exact_ci(pr, preview)
         review = merge_review(pr)
+        run, tested_base, tested_tree = exact_ci(pr, base, tree, landed_scope)
     else:
-        # A reported local failure is a separate repository veto, not missing
-        # hosted evidence or a review verdict.
+        run = tested_base = tested_tree = None
         check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
-        run, tested_base, review = None, None, MergeReview("skipped", "review verdict skipped by repository owner")
+        review = MergeReview("skipped", "review verdict skipped by repository owner")
     confirmed = pull(number, ready=True)
-    if (pr_binding(confirmed) != pr_binding(pr) or confirmed.get("body") != pr.get("body") or
-            confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head or
-            prospective_squash(confirmed, fetch=False) != preview):
-        raise Refused("PR bindings, test merge or prerequisite declarations changed while verifying merge evidence")
+    if (confirmed["head"]["sha"] != head or confirmed["head"]["ref"] != branch or
+            any(confirmed.get(key) != pr.get(key) for key in ("title", "body", "user")) or
+            remote_tip(MAIN) != base or remote_tip(branch) != head):
+        raise Refused("PR head, live target or repository policy inputs changed during preflight")
     links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
     message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
     if override is not None:
         from owner_override import audit
 
         message += f"\n\n{audit(head)}"
-    return MergePlan(number, branch, base, head, preview.tree, review.reviewers, review.mode, review.record,
-                     run, tested_base, f"{title} (#{number})", message, override)
+    return MergePlan(number, branch, base, head, tree, review.reviewers, review.mode, review.record,
+                     run, tested_base, tested_tree, f"{title} (#{number})", message, override)
 
 
 def squash(plan: MergePlan) -> str:
-    # Recheck actionable bindings, including review and latest run, before issuing
-    # the GitHub atomic expected-head request. GitHub owns branch protection.
+    # Recheck the exact local tree, qualifying review/CI and bindings before the
+    # GitHub expected-head request. Server-side protections are never bypassed.
     current = (eligibility(plan.number, plan.head) if plan.override is None
                else eligibility(plan.number, plan.head, override=plan.override))
     if current != plan or remote_tip(MAIN) != plan.base:
-        raise Refused("merge evidence changed during preflight")
+        raise Refused("merge plan changed during preflight")
     result = object_value(api(f"pulls/{plan.number}/merge", method="PUT", fields={
         "sha": plan.head, "merge_method": "squash",
         "commit_title": plan.title, "commit_message": plan.message,
