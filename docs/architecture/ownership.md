@@ -9,7 +9,7 @@
 | `GraphicsEngine::Engine` | Producer admission, managed storage reuse, budgets and backing lifetime | Contracts, threads and platform backing; in the default composition the existing Qt LocalIpc adapter supplies backing |
 | Native shared region operations | Create/map/duplicate/close using OS rights, with no resource policy | OS primitives; shared by the two compositions |
 | `GraphicsEngine::NativeIpc` | Bounded messages and local OS descriptor transfer | Native Engine owns descriptor handles; no Qt, VTK or renderer |
-| `GraphicsEngine::FramePlane` | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameWire and the profile’s IPC ABI; only the DEFAULT source variant exposes Qt Core types |
+| `GraphicsEngine::FramePlane` | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameWire and one selected IPC ABI; only the DEFAULT Qt compatibility variant exposes Qt Core types |
 | `GraphicsEngine::Viewer` | GUI-affine source bindings, accepted-root transactions, topology, projection and rendering | Presentation adapters and Qt/VTK |
 
 `HEADLESS` exposes the same neutral Engine API without Qt or VTK. Its
@@ -19,7 +19,10 @@ because it owns registrations against the private Broker. A wire decode does
 not grant storage rights. A native mapping does not own frame budgets or
 session lifecycle. The Qt compatibility composition uses the same native
 platform operations while retaining its existing error and ownership
-contracts. Viewer scene ownership is unchanged.
+contracts. A DEFAULT source build may opt into that same native transport
+while retaining Qt/VTK for its Viewer. It replaces the Qt transport in
+the graph, not the Viewer or the application's existing Engine/Broker owner.
+Viewer scene ownership is unchanged.
 
 
 ## Purpose

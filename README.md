@@ -35,7 +35,7 @@ add_subdirectory(path/to/GraphicsEngine GraphicsEngine-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 ```
 
-`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker (authenticated handshake, epochs, credits, publish, share and release) without a renderer. New IPC consumers use the native `HEADLESS` composition. The Qt Core `GraphicsEngine::LocalIpc` API in `DEFAULT` remains for existing consumers.
+`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker (authenticated handshake, epochs, credits, publish, share and release) without a renderer. New IPC consumers use the native `HEADLESS` composition, or [opt into native frame transport](docs/operations/build.md#select-native-frameplane-in-a-renderer-source-build) in a renderer source build. Fresh `DEFAULT` builds retain the Qt Core `GraphicsEngine::LocalIpc` compatibility API.
 
 Consumers that only convert SDK payloads into neutral frame values can link `GraphicsEngine::Contracts` instead. It has no Qt, VTK, OpenGL, or OpenMP dependency. The full visualization target consumes the contracts target and retains the presentation dependencies.
 
@@ -86,7 +86,7 @@ Use different build directories and install prefixes for each composition.
 
 ### Optional mesh projection without Qt
 
-- `DEFAULT` supplies the Qt process/session adapters and, when enabled, the
+- `DEFAULT` normally supplies the Qt process/session adapters and, when enabled, the
   Qt/VTK Viewer. The Viewer already delegates indexed mesh-to-range projection
   to the VTK static cell locator; no additional flag is needed.
 - `WIRE` supplies only Contracts and FrameWire. It does not support the mesh
