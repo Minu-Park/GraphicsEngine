@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report local merge preflight and separate GraphicsEngine hosted CI evidence."""
+"""Report GE merge readiness and distinguish tested CI from the current squash."""
 
 from __future__ import annotations
 
@@ -11,23 +11,7 @@ import sys
 # Running preflight, including --dry-run, must not dirty the worktree.
 sys.dont_write_bytecode = True
 
-from _workflow import Refused, eligibility, exact_ci, prospective_squash, pull
-
-
-def observed_ci(plan) -> dict:
-    """Never present failed, unbound or old CI as a current passing result."""
-    try:
-        pr = pull(plan.number, ready=True)
-        if pr["head"]["sha"] != plan.head or pr["head"]["ref"] != plan.branch:
-            raise Refused("PR head changed after local preflight")
-        current = {**pr, "base": {**pr["base"], "sha": plan.base}}
-        preview = prospective_squash(current)
-        if preview.tree != plan.tree:
-            raise Refused("GitHub test merge differs from the current local squash tree")
-        run, base = exact_ci(current, preview)
-        return dict(run=run, tested_base=base, ci_note=None)
-    except (Refused, ValueError) as exc:
-        return dict(run=None, tested_base=None, ci_note=str(exc))
+from _workflow import Refused, eligibility
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,14 +28,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"PR #{args.pr} blocked: {exc}", file=sys.stderr)
         return 1
-    info = observed_ci(plan)
     if args.json:
-        print(json.dumps({"eligible": True, **asdict(plan), **info}))
+        print(json.dumps({"eligible": True, **asdict(plan)}))
     else:
         print(f"PR #{args.pr} passed local preflight at {plan.head}; current squash tree {plan.tree}. "
               "GitHub protections still apply.")
         print(f"Review: {plan.reviewers} ({plan.review_mode})")
-        print(f"CI evidence (informational): {info['ci_note'] or info['run']}")
+        print(f"Exact-head CI: run {plan.run[0]} attempt {plan.run[1]}, tested base {plan.tested_base}, "
+              f"tested tree {plan.tested_tree}")
     return 0
 
 

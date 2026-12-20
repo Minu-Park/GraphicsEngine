@@ -25,12 +25,11 @@ current GitHub test-merge commit and tree, not review text or review status.
 It classifies the effective change from current main to that result; the
 native lanes build the verified test-merge commit, not the PR tip alone.
 
-The trusted merge tool checks GitHub bindings, the clean local combined tree,
-repository policy, qualifying exact-head review and trusted local Windows evidence.
-Hosted CI is informational in local merge decisions; GitHub-enforced protections
-still apply. `pr_status.py` reports official CI evidence separately and never
-presents unqualified results as current. Review and CI bind independently: a
-different head cannot reuse either result.
+The trusted merge tool checks GitHub bindings, a clean current local squash and
+repository policy, qualifying exact-head review and successful official CI.
+Trusted local Windows failures and GitHub protections still apply. A successful
+GE run keeps its own tested base and tree; it need not cover a later main for
+ordinary merge. A different PR head cannot reuse the run.
 
 - **Authenticated owner-account route:** The latest native GitHub
   `COMMENTED` review from the verified repository owner's account on the
@@ -57,36 +56,33 @@ without repeating finding markers. Keep Markdown fences unambiguous and do not
 hide review fields in code, quotes, indent or HTML. Ordinary issue comments or
 display labels cannot grant approval. These checks determine qualifying review for ordinary merge.
 
-To report successful current CI, the latest official current-base validation
-for the same PR and exact head must have succeeded on its first attempt. The canonical `GE Validation` job
-verifies all required lanes and emits `Verified GE validation v3` for the PR,
-head, tested base and tested squash tree. An older v2 run proved a PR-tip
-checkout, not this combined result; do not promote v1/v2, skipped or failed
-required lanes, reruns, or a display-only status to v3.
+Require completed, successful evidence from the first official attempt for the
+same PR and exact head. The canonical `GE Validation` job must attest `Verified
+GE validation v3` for the PR, head, tested base and tested squash tree, and its
+required lane step and original Plan/platform jobs must have the expected outcomes.
+A native run needs all of its required platform jobs; a genuine docs-only run
+has the platform wrappers skipped as confirmed by the trusted verdict. An older
+v2 run proved PR-tip checkout, not this v3 combined result. Do not substitute
+v1/v2 evidence, a missing job, a rerun, or a display-only status for v3.
 
-If there is no current-base run, the latest eligible previous-base dispatch
-for that same PR/head may be reused only when its v3 tree equals the actual
-current squash tree, its base is an ancestor of current main, trusted
-workflow/policy inputs have not changed, and its required scope covers the
-current result. The trusted current planner rechecks the current Markdown
-policy. A new current-base run, missing proof or any unverified difference
-blocks reuse. Changed bytes are not accepted simply because files are disjoint
-or the merge is conflict-free: dispatch against the new tree without altering
-the PR branch. A recognized documentation-only effective change still runs the
-policy check without platform builds.
-
-Record the PR, head, current base, prospective tree and the actual CI tested
-base, approval mode and run link. Approval alone does not authorize a CI
-dispatch or merge. Use a fresh authorized dispatch to replace old evidence;
-do not rerun an Actions attempt.
+A run on an earlier base is accepted when that base is an ancestor of current
+main and the attested tree agrees with reconstructing the **original** squash
+from that base and the exact PR head. Do not compare it to today's tree or ask
+for new CI solely because main advanced. A new current-base run, if present,
+must still pass rather than masking it with prior success. Current squash and
+repository policy are checked separately. `pr_status.py` reports tested base
+and tree alongside the current prospective tree; never imply that an older run
+tested new main changes. Approval alone is not authorization to dispatch or
+merge. Use an explicitly authorized fresh dispatch rather than an Actions rerun
+when required.
 
 After admission and a successful plan, the PR's commit status links to the
 official run and shows pending, then its validation result and tested base.
 It appears in the PR's Conversation merge-status box, not as a native run in
 its Checks tab. The status is attached to the admitted PR head even though the
 run itself belongs to trusted `main`.
-The build status is not review approval or an independent proof; the
-evidence report verifies the official v3 run and separately checks review.
+The build status is not review approval or an independent proof; the merge
+tool verifies authenticated official v3 and separately checks review.
 A separate **GE validation plan (display only)** status links to a genuine
 trusted Plan/setup failure after successful binding to the current PR head
 and base. It does not represent a build failure or replace the build status.
@@ -97,7 +93,8 @@ while validation is running, the final publisher can replace only that run's
 latest pending status on the unchanged open PR head. A previous-base pass is
 shown as **Finished on previous main; recheck**, never as a current pass. A failure
 or cancellation is labeled as such. The status still links to the original run
-and tested base, and never replaces a newer status or changes the local merge decision. The evidence report separately decides whether the proof is reusable.
+and tested base, and never replaces a newer status or supplies evidence on its
+own. The merge tool independently verifies the prior v3 run.
 An already published result is not automatically refreshed after `main` moves.
 A fully cancelled run may never reach the final publisher, leaving pending until
 a fresh approved run publishes. Follow the pending status's run link for the

@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preview-docs", action="store_true",
                         help="inspect the current GitHub test merge for ordinary Markdown (requires --dry-run)")
     parser.add_argument("--owner-override", action="store_true",
-                        help="record authenticated owner authorization to waive the review verdict")
+                        help="skip hosted CI evidence and review verdict with explicit owner authorization")
     parser.add_argument("--reason", help="short audit reason printed locally; only for --owner-override")
     args = parser.parse_args(argv)
     if args.reason is not None and not args.owner_override:
@@ -89,9 +89,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             review = (f"reviewed by {plan.reviewers} ({plan.review_mode})" if plan.override is None
                       else plan.reviewers)
+            ci = (f"CI run {plan.run[0]} attempt {plan.run[1]} tested base {plan.tested_base} "
+                  f"and tree {plan.tested_tree}" if plan.run is not None else
+                  "hosted CI success evidence skipped by repository owner")
             print(f"Would squash PR #{plan.number}: {plan.head} onto {plan.base}; tree {plan.tree}; "
-                  f"{review}; local policy passed; "
-                  "GitHub protections still apply. Hosted CI is informational (see pr_status.py).")
+                  f"{review}; {ci}; local policy passed. GitHub protections still apply.")
             return 0
         merged = squash(plan)
         print(f"Squash-merged PR #{plan.number}: {merged}")

@@ -15,15 +15,15 @@ Declare each prerequisite as `Merges after: #<number>` in the PR body. Never mer
 
 ## Merge
 
-- Merge requires explicit authorization for the exact PR head. The coordinator (not an implementation delegate) checks an open, ready, mergeable same-repository PR to `main`, its actual live target and head, a qualifying exact-head review, no trusted current-head local Windows failure, resolved dependencies and trusted repository policy. Compute the full prospective squash with local `git merge-tree --write-tree` (Git 2.38+); conflicts, empty results and unverifiable inputs stop. Verify both the proposal and what will land for protected paths and release/version policy. Check attribution, whitespace and the current trusted Markdown policy on the local result.
-- Hosted CI remains visible in GitHub and in `tools/git/pr_status.py`. It is not an extra client-enforced merge gate; qualified review and the local Windows failure veto are unchanged. A missing, stale, pending or failed result is not successful evidence. When GitHub itself requires a check, review or other protection, a server refusal stops the merge. Do not pass administrative or bypass options or use another endpoint to evade it.
+- Merge requires explicit authorization for the exact PR head. The coordinator (not an implementation delegate) checks an open, ready, mergeable same-repository PR to `main`, its actual live target and head, qualifying exact-head review and official CI, no trusted current-head local Windows failure, resolved dependencies and trusted repository policy. Compute the full prospective squash with local `git merge-tree --write-tree` (Git 2.38+); conflicts, empty results and unverifiable inputs stop. Verify both the proposal and what will land for protected paths and release/version policy. Check attribution, whitespace and the current trusted Markdown policy on the local result.
+- Trusted successful GE CI is required for this exact head. An earlier base is valid when official v3 attests the original tested tree and its required jobs passed. Advancing main alone does not invalidate that run or require a new CI dispatch; it also does not mean current main was tested. A missing, wrong-head, pending or failed run does not count. When GitHub itself requires a check, review or other protection, a server refusal stops the merge. Do not pass administrative or bypass options or use another endpoint to evade it.
 - The auxiliary GitHub test-merge ref can be stale or absent. It is required for official CI and its diagnostic preview, not for the ordinary merge's local calculation. The tool rechecks actual GitHub refs and local policy immediately before the normal expected-head squash, with a deterministic message identifying the PR/head or its issue references. Verify GitHub returns the expected sole parent and whole tree before reporting success.
 - Changes to trusted CI or merge policy, ownership, version/tag/release metadata and release branch cutover remain coordinator-only and need explicit owner approval. Mark them `Merge: delegator-only`; neither the ordinary tool nor its compatibility flag accepts them. Use the separate prior-trusted coordinator cutover in [validation](validation.md#ci-and-merge-evidence). GitHub mergeability is not evidence that CI or review passed.
 
 ### Explicit owner override
 
-An authenticated repository owner may explicitly waive the review verdict for
-one exact head on canonical `main`. Hosted CI is informational in either mode.
+An authenticated repository owner may explicitly waive the hosted CI success
+evidence and review verdict for one exact head on canonical `main`.
 Supply the full SHA and a short locally displayed reason. The override does not
 waive a trusted local Windows failure or any other ordinary merge safeguard.
 
@@ -67,7 +67,7 @@ change still requires separate coordinator handling.
 
 GitHub's [direct merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
 atomically matches the PR head, not the base SHA or local squash tree.
-The coordinator reads the bindings, qualifying review and trusted policy again immediately before
+The coordinator reads the bindings, qualifying review/CI and trusted policy again immediately before
 the request, then verifies the result's sole parent and tree. If either differs,
 the command reports that GitHub already merged an unexpected revision; stop
 and inspect main before publishing anything. It does not retry or revert it.
