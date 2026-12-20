@@ -27,24 +27,36 @@ struct RangeProjectionAxes
     const auto rounded = [](double value, int extent) {
         return static_cast<int>(std::clamp(std::round(value), 0.0, static_cast<double>(extent - 1)));
     };
-    const auto at = [&](double x, double y) {
-        return detail::rangePhysicalXYAt(frame, rounded(x, frame.width), rounded(y, frame.height), outputUnit);
+    const int cx = rounded(centerX, frame.width);
+    const int cy = rounded(centerY, frame.height);
+    const auto at = [&](int x, int y) {
+        if (x < 0 || x >= frame.width || y < 0 || y >= frame.height)
+            return std::optional<detail::RangePhysicalPoint>{};
+        return detail::rangePhysicalXYAt(frame, x, y, outputUnit);
     };
-    const auto center = at(centerX, centerY);
+    const auto center = at(cx, cy);
     if (!center) return std::nullopt;
 
+    const auto displacement = [&](int dx, int dy) -> std::optional<detail::RangePhysicalPoint> {
+        if (const auto next = at(cx + dx, cy + dy))
+            return detail::RangePhysicalPoint{next->x - center->x, next->y - center->y};
+        if (const auto previous = at(cx - dx, cy - dy))
+            return detail::RangePhysicalPoint{center->x - previous->x, center->y - previous->y};
+        return std::nullopt;
+    };
     const auto direction = [&](detail::RangePhysicalPoint pixel) {
-        const double forwardX = centerX + pixel.x;
-        const double forwardY = centerY + pixel.y;
-        // At a grid boundary a forward step can clamp to the center. Use
-        // the opposite neighbor then reverse its delta to keep the ROI direction.
-        const bool clampedToCenter = rounded(forwardX, frame.width) == rounded(centerX, frame.width)
-            && rounded(forwardY, frame.height) == rounded(centerY, frame.height);
-        const auto neighbor = clampedToCenter ? at(centerX - pixel.x, centerY - pixel.y) : at(forwardX, forwardY);
-        const double sign = clampedToCenter ? -1.0 : 1.0;
-        const auto axis = neighbor
-            ? detail::RangePhysicalPoint{sign * (neighbor->x - center->x), sign * (neighbor->y - center->y)}
-            : pixel;
+        const int dx = static_cast<int>(std::round(pixel.x));
+        const int dy = static_cast<int>(std::round(pixel.y));
+        auto directed = displacement(dx, dy);
+        // At a corner neither full diagonal may exist. Compose the same
+        // directed grid step from its independently supported components.
+        if (!directed && dx != 0 && dy != 0) {
+            const auto du = displacement(dx, 0);
+            const auto dv = displacement(0, dy);
+            if (du && dv)
+                directed = detail::RangePhysicalPoint{du->x + dv->x, du->y + dv->y};
+        }
+        const auto axis = directed.value_or(pixel);
         const double length = std::hypot(axis.x, axis.y);
         if (!std::isfinite(length) || length <= 1.0e-12) return pixel;
         return detail::RangePhysicalPoint{axis.x / length, axis.y / length};

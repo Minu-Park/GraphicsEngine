@@ -3,6 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuProjection.h"
+#include "data/detail/GraphicsProjectionSampling.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <algorithm>
@@ -154,6 +155,34 @@ void calibratedBoundaryPreservesPhysicalDirections()
     for (unsigned i = 0; i < 3; ++i) {
         assert(std::abs(x[i].position - (2.5 + i * 5.0)) < 1e-9);
         assert(std::abs(y[i].position - (5.0 + i * 10.0)) < 1e-9);
+    }
+
+    // The analytic affine basis is u=(3,4), v=(-8,6). Check the
+    // physically directed coordinate of every populated bin independently
+    // of which grid neighbor the production path selected.
+    for (const auto roi : {GraphicsCpu::RectangleRoi{2.5, 2, 5, 5, 0},
+                          GraphicsCpu::RectangleRoi{-0.5, 0, 5, 5, 0},
+                          GraphicsCpu::RectangleRoi{2, 1, 5, 5, 45},
+                          GraphicsCpu::RectangleRoi{2, 0, 5, 5, 45},
+                          GraphicsCpu::RectangleRoi{1, 1, 5, 5, 45}}) {
+        const auto actual = projectRectangle(frame, RangeFrameChannel::Range, um, roi);
+        const bool rotated = roi.angleDegrees != 0;
+        const auto expected = GraphicsCpu::detail::projectRectangleSamples(roi, 3, 3,
+            [](int, int) { return 1.0; }, um, [rotated](int x, int y) {
+                if (!rotated) return std::pair{5.0 * x, 10.0 * y};
+                return std::pair{(25.0 * x + 100.0 * y) / std::sqrt(125.0),
+                                 (-25.0 * x + 100.0 * y) / std::sqrt(125.0)};
+            });
+        assert(actual && actual->coordinateUnit == um && actual->total == expected.total);
+        for (const auto& [got, want] : {std::pair{&actual->horizontal, &expected.horizontal},
+                                       std::pair{&actual->vertical, &expected.vertical}}) {
+            assert(got->bins.size() == want->bins.size());
+            for (size_t i = 0; i < got->bins.size(); ++i) {
+                const double position = want->bins[i].position;
+                if (std::isnan(position)) assert(std::isnan(got->bins[i].position));
+                else assert(std::abs(got->bins[i].position - position) < 1e-9);
+            }
+        }
     }
 }
 
