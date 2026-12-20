@@ -15,8 +15,9 @@ target_link_libraries(InstalledFrameBridgeConsumer PRIVATE GraphicsEngine::Frame
 
 enable_testing()
 add_test(NAME InstalledFrameBridgeConsumer COMMAND InstalledFrameBridgeConsumer)
-set_tests_properties(InstalledFrameBridgeConsumer PROPERTIES TIMEOUT 35)
+add_test(NAME InstalledFrameBridgeTransaction COMMAND InstalledFrameBridgeConsumer --transaction)
+set_tests_properties(InstalledFrameBridgeConsumer InstalledFrameBridgeTransaction PROPERTIES TIMEOUT 35)
 if(WIN32)
-    set_property(TEST InstalledFrameBridgeConsumer PROPERTY ENVIRONMENT_MODIFICATION
+    set_property(TEST InstalledFrameBridgeConsumer InstalledFrameBridgeTransaction PROPERTY ENVIRONMENT_MODIFICATION
         "PATH=path_list_prepend:${framebridgePrefix}/bin")
 endif()

@@ -2,6 +2,7 @@
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -36,6 +37,21 @@ constexpr std::uint64_t kPeer = 9U;
 constexpr std::uint8_t kRoute = 0x67U;
 constexpr std::uint8_t kFirst = 0x39U;
 constexpr std::uint8_t kSecond = 0xa4U;
+constexpr bridge::WriterClass kTransactionClass{kClass.bytes, kClass.alignment, 2U};
+constexpr std::array<std::uint8_t, 4> kWriterCorrelation{0x21U, 0x00U, 0xfaU, 0x42U};
+constexpr std::array<std::uint8_t, 5> kTransactionCorrelation{0x7eU, 0x88U, 0x00U, 0x04U, 0xacU};
+
+template<std::size_t Size>
+bridge::ByteView viewOf(const std::array<std::uint8_t, Size>& bytes) noexcept
+{
+    return {bytes.data(), bytes.size()};
+}
+
+template<std::size_t Size>
+bool matches(bridge::ByteView view, const std::array<std::uint8_t, Size>& bytes) noexcept
+{
+    return view.data && view.size == bytes.size() && std::equal(bytes.begin(), bytes.end(), view.data);
+}
 
 void check(bool ok, const std::string& error)
 {
@@ -338,6 +354,145 @@ int runParent(const std::filesystem::path& executable)
                  "and reconnected the same peer with retained pixels\n";
     return 0;
 }
+int runTransactionChild(const char* token)
+{
+    std::mutex mutex;
+    GraphicsFrame offered;
+    bool badOffer = false;
+    std::atomic<bool> ended{false};
+    bridge::PeerCallbacks callbacks;
+    callbacks.onOffer = [&](bridge::FrameView view) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (view.count != 1U || !matches(view.correlation, kWriterCorrelation) || offered.isValid())
+            badOffer = true;
+        else
+            offered = view.frames[0];
+    };
+    callbacks.onEnded = [&] { ended.store(true, std::memory_order_release); };
+    std::string error;
+    auto peer = bridge::Peer::connect(token, bridge::Role::ReadWrite, std::move(callbacks), &error);
+    check(bool(peer), "transaction child connect failed: " + error);
+    const auto reserve = [&](std::uint8_t pixel) {
+        check(peer->waitForCredit(kTransactionClass, std::chrono::steady_clock::now() + 5s),
+              "transaction child could not reserve credit");
+        return makeFrame(*peer, pixel);
+    };
+    auto sent = reserve(kFirst);
+    check(peer->publishRouted(sent, viewOf(kWriterCorrelation)) == bridge::PublishStatus::Enqueued,
+          "routed writer publication was not enqueued");
+    auto next = reserve(kSecond);
+    check(await([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return offered.isValid() || badOffer;
+    }), "transaction child did not receive a read-only frame");
+    GraphicsFrame borrowed;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(!badOffer, "transaction child received the wrong offer");
+        borrowed = std::exchange(offered, {});
+    }
+    pixelsEqual(borrowed, kFirst);
+    const auto& input = borrowed.images()[0].payload.pixels;
+    check(peer->mayBorrow(input.allocation(), input.data(), input.size()), "transaction lost its authorized input");
+
+    // Each refusal precedes a valid submission of the very same writer frame.
+    const GraphicsFrame* invalid[]{&next, nullptr};
+    check(peer->publishTransaction(invalid, 2U, viewOf(kTransactionCorrelation)) == bridge::PublishStatus::InvalidBatch,
+          "partial batch was not refused");
+    const GraphicsFrame* batch[]{&borrowed, &next};
+    check(peer->publishTransaction(batch, 2U, {nullptr, 1U}) == bridge::PublishStatus::InvalidCorrelation,
+          "missing correlation storage was not refused");
+    std::array<std::uint8_t, 4097> oversized{};
+    check(peer->publishTransaction(batch, 2U, viewOf(oversized)) == bridge::PublishStatus::CorrelationTooLarge,
+          "oversized correlation was not refused");
+    check(peer->publishTransaction(batch, 2U, viewOf(kTransactionCorrelation)) == bridge::PublishStatus::Enqueued,
+          "mixed transaction was not enqueued after the refusals");
+    borrowed = {};
+    sent = {};
+    next = {};
+    peer->goodbye();
+    check(await([&] { return ended.load(std::memory_order_acquire); }), "transaction child did not complete Goodbye");
+    return 0;
+}
+
+int runTransactionParent(const std::filesystem::path& executable)
+{
+    std::mutex mutex;
+    GraphicsFrame first;
+    std::array<GraphicsFrame, 2> batch;
+    std::uint64_t observedEpoch = 0U;
+    std::size_t publications = 0U;
+    std::optional<bridge::SessionEvent> ended;
+    bool malformed = false;
+    bridge::HostCallbacks callbacks;
+    callbacks.onPublication = [&](auto id, auto epoch, bridge::FrameView view) {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++publications;
+        if (id != kPeer || !view.frames || (observedEpoch != 0U && observedEpoch != epoch)) {
+            malformed = true;
+        } else if (publications == 1U && view.count == 1U && matches(view.correlation, kWriterCorrelation)) {
+            first = view.frames[0];
+        } else if (publications == 2U && view.count == 2U && matches(view.correlation, kTransactionCorrelation)) {
+            batch = {view.frames[0], view.frames[1]};
+        } else {
+            malformed = true;
+        }
+        observedEpoch = epoch;
+    };
+    callbacks.onSessionEvent = [&](bridge::SessionEvent event) {
+        if (event.kind != bridge::SessionEvent::Kind::Ended) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        ended = event;
+    };
+    const auto budget = kTransactionClass.bytes * kTransactionClass.slots;
+    std::string error;
+    auto host = bridge::Host::createStandalone(budget, std::move(callbacks), &error);
+    check(bool(host), "transaction host start failed: " + error);
+    auto producer = host->registerProducer("installed-framebridge-transaction", budget, &error);
+    check(bool(producer), "transaction host registration failed: " + error);
+    auto invite = host->inviteReadWrite(kPeer, *producer, kTransactionClass, &error);
+    check(bool(invite), "transaction invite failed: " + error);
+    auto launch = invite->prepareChild(&error);
+    check(bool(launch), "transaction prepare-child failed: " + error);
+    Child child;
+    auto session = host->accept(std::move(*invite), child.start(executable, *launch, "transaction"), 5000, &error);
+    check(bool(session), "transaction accept failed: " + error);
+    check(await([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return malformed || first.isValid();
+    }), "host did not receive the routed writer publication");
+    GraphicsFrame retainedInput;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(!malformed && observedEpoch == session->epoch(), "unexpected routed publication or epoch");
+        retainedInput = first;
+    }
+    const auto offer = session->offer(retainedInput, viewOf(kWriterCorrelation));
+    check(offer.status == bridge::OfferStatus::Enqueued && offer.id != 0U, "host could not enqueue the targeted offer");
+    check(child.waitForSuccess(), "transaction child failed or did not exit");
+    check(await([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return ended.has_value();
+    }), "host did not observe the transaction child end");
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(!malformed && publications == 2U && observedEpoch == session->epoch(),
+              "host did not receive one ordered mixed batch with its exact opaque correlation");
+        check(ended->cleanGoodbye && ended->peerId == kPeer && ended->epoch == session->epoch()
+                  && session->liveOffers() == 0U, "transaction child did not release its offer and close cleanly");
+    }
+    session.reset();
+    producer.reset();
+    host.reset(); // Joins callbacks. Only captured frame roots may now retain either backing.
+    pixelsEqual(retainedInput, kFirst);
+    pixelsEqual(batch[0], kFirst);
+    pixelsEqual(batch[1], kSecond);
+    check(batch[0].images()[0].payload.pixels.data() == retainedInput.images()[0].payload.pixels.data(),
+          "transaction input was copied instead of retaining the original backing");
+    std::cout << "Relocated Qt-free FrameBridge received one routed writer and one atomic mixed batch; "
+                 "both backings survived child and host exit\n";
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -345,7 +500,10 @@ int main(int argc, char** argv)
     try {
         if (argc == 3 && std::string(argv[2]) == "first") return runChild(argv[1], kFirst);
         if (argc == 3 && std::string(argv[2]) == "second") return runChild(argv[1], kSecond);
-        check(argc == 1, "usage: InstalledFrameBridgeConsumer");
+        if (argc == 3 && std::string(argv[2]) == "transaction") return runTransactionChild(argv[1]);
+        if (argc == 2 && std::string(argv[1]) == "--transaction")
+            return runTransactionParent(ownExecutable(argv[0]));
+        check(argc == 1, "usage: InstalledFrameBridgeConsumer [--transaction]");
         return runParent(ownExecutable(argv[0]));
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
