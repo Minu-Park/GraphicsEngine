@@ -67,8 +67,11 @@ v1/v2 evidence, a missing job, a rerun, or a display-only status for v3.
 
 A run on an earlier base is accepted when that base is an ancestor of current
 main and the attested tree agrees with reconstructing the **original** squash
-from that base and the exact PR head. Do not compare it to today's tree or ask
-for new CI solely because main advanced. A new current-base run, if present,
+from that base and the exact PR head. The tested tree need not equal today's
+tree, but the original scope must cover the current landing scope. Reclassify
+the live base-to-squash delta with the trusted planner: an old docs-only run
+may cover a docs-only landing, never a full one. Do not ask for new CI solely
+because main advanced. A new current-base run, if present,
 must still pass rather than masking it with prior success. Current squash and
 repository policy are checked separately. `pr_status.py` reports tested base
 and tree alongside the current prospective tree; never imply that an older run

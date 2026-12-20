@@ -134,6 +134,7 @@ class Fake:
         self.preview_refs_available = True
         self.historical_tree = TREE
         self.ci_scope = "full"
+        self.landed_scope = "full"
         self.missing_ci_jobs = set()
         self.failed_ci_jobs = set()
         self.result_commit = "e" * 40
@@ -164,7 +165,7 @@ class Fake:
                 assert args[-2:] == (self.remote["main"], self.local_tree), args
                 if self.landed_policy_error:
                     raise flow.Refused(self.landed_policy_error)
-                return ""
+                return self.landed_scope + "\n"
             raise AssertionError(args)
         assert args[:4] == ("gh", "api", "--hostname", "github.com"), args
         assert args[4] == "-X", args
@@ -1300,12 +1301,25 @@ class ToolTest(unittest.TestCase):
 
     def test_original_docs_and_full_lane_manifests_require_complete_successful_evidence(self):
         for scope, lane in (("full", "windows-qt-vtk / windows-framebuffer"), ("docs", "windows-qt-vtk")):
-            self.fake.ci_scope = scope
+            self.fake.ci_scope = self.fake.landed_scope = scope
             self.assertIn("CI run 20 attempt 1", self.merge_dry())
             with patch.object(self.fake, "missing_ci_jobs", {lane}):
                 self.assertIn(lane, self.merge_dry(success=False))
             with patch.object(self.fake, "failed_ci_jobs", {lane}):
                 self.assertIn(lane, self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_older_ci_cannot_substitute_docs_only_for_current_full_landing(self):
+        self.fake.runs = [run(base=OTHER)]
+        self.fake.jobs = [job(head=OTHER)]
+        self.fake.local_tree = "2" * 40
+        self.fake.ci_scope = "docs"
+        self.fake.landed_scope = "docs"
+        self.assertIn("CI run 20 attempt 1", self.merge_dry())
+        self.fake.landed_scope = "full"
+        self.assertIn("docs-only CI does not cover the current full squash", self.merge_dry(success=False))
+        self.fake.ci_scope = "full"
+        self.assertIn("CI run 20 attempt 1", self.merge_dry())
         self.assertEqual(self.fake.writes, [])
 
     def test_standard_merge_never_retries_or_bypasses_a_real_github_protection_refusal(self):

@@ -149,8 +149,32 @@ class RealSquashTreeTests(unittest.TestCase):
         valid = self.commit("Repair ordinary documentation link")
         with patch.object(flow, "ROOT", self.source):
             with self.assertRaisesRegex(flow.Refused, "not-tracked.md"):
-                flow.check_landed_markdown(base, flow.local_squash(base, broken))
-            flow.check_landed_markdown(base, flow.local_squash(base, valid))
+                flow.check_landed_policy(base, flow.local_squash(base, broken))
+            self.assertEqual(flow.check_landed_policy(base, flow.local_squash(base, valid)), "docs")
+
+    def test_actual_landing_scope_can_widen_when_main_reverts_a_convergent_edit(self):
+        scripts = self.source / ".github/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("ge_validation_plan.py", "ge_documentation_policy.py"):
+            shutil.copyfile(flow.ROOT / ".github/scripts" / name, scripts / name)
+        source = self.source / "example.cpp"
+        source.write_text("int kept = 0;\n", encoding="utf-8")
+        base = self.commit("Install known fixture policy and source")
+        self.git(self.source, "switch", "-c", "mixed-topic")
+        source.write_text("int kept = 1;\n", encoding="utf-8")
+        (self.source / "README.md").write_text("# Example\n", encoding="utf-8")
+        head = self.commit("Update source and docs")
+        self.git(self.source, "switch", "--detach", base)
+        source.write_text("int kept = 1;\n", encoding="utf-8")
+        tested_base = self.commit("Main independently includes the matching source change")
+        source.write_text("int kept = 0;\n", encoding="utf-8")
+        live_base = self.commit("Main later reverts its source change")
+        with patch.object(flow, "ROOT", self.source):
+            flow.ancestor(tested_base, live_base, "fixture historical base must be in live history")
+            tested_tree = flow.local_squash(tested_base, head)
+            current_tree = flow.local_squash(live_base, head)
+            self.assertEqual(flow.check_landed_policy(tested_base, tested_tree), "docs")
+            self.assertEqual(flow.check_landed_policy(live_base, current_tree), "full")
 
     def test_stale_server_test_merge_with_old_parent_is_refused(self):
         pr = self.build_current()

@@ -45,8 +45,9 @@ python3 tools/git/merge_pr.py 42 --expect-head FULL_APPROVED_HEAD_SHA
 The merge tool verifies live refs, a conflict-free full local squash, trusted
 repository policy, qualifying exact-head review and successful official v3 CI for
 that same head. The trusted local Windows failure veto remains. An older CI base
-is valid if its own tested tree and required plan jobs are authenticated; a new
-main does not itself require new CI. `pr_status.py` reports the original tested
+is valid if its own tested tree and required plan jobs are authenticated and
+the original scope covers the current landing. An old docs-only pass cannot
+cover a full landing; advancing main alone does not require new CI. `pr_status.py` reports the original tested
 base/tree and the actual current prospective tree separately. A missing or
 stale GitHub test-merge ref does not gate local merge. GitHub's branch protections
 remain authoritative and are never bypassed.

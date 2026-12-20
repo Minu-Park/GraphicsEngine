@@ -876,7 +876,8 @@ def local_squash(base: str, head: str) -> str:
     return tree
 
 
-def check_landed_markdown(base: str, tree: str) -> None:
+def check_landed_policy(base: str, tree: str) -> str:
+    """Check trusted Markdown policy and classify the complete current landing delta."""
     scripts = ".github/scripts"
     verify_tools_at_base(base, (f"{scripts}/ge_validation_plan.py", f"{scripts}/ge_documentation_policy.py"))
     code = """
@@ -884,13 +885,18 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import ge_validation_plan as policy
 base, tree = sys.argv[2:]
-rows = policy.records(policy.git('diff', '--raw', '-z', '--no-renames', '--no-ext-diff',
-                                '--no-textconv', base, tree, '--'))
+delta = policy.git('diff', '--raw', '-z', '--no-renames', '--no-ext-diff',
+                   '--no-textconv', base, tree, '--')
+rows = policy.records(delta)
 if not rows:
-    raise ValueError('cannot read the effective Markdown policy delta')
+    raise ValueError('cannot read the effective repository policy delta')
 policy.validate_changed_markdown(rows, tree)
+print(policy.classify(delta))
 """
-    command(sys.executable, "-B", "-c", code, str(ROOT / scripts), base, tree)
+    scope = command(sys.executable, "-B", "-c", code, str(ROOT / scripts), base, tree).strip()
+    if scope not in ("docs", "full"):
+        raise Refused("cannot classify the current prospective squash validation scope")
+    return scope
 
 
 def official_runs(identity: int, **filters: str) -> list[dict]:
@@ -926,8 +932,10 @@ def required_ci_job(rows: list[dict], name: str, base: str, run: int, attempt: i
     return jobs[0]
 
 
-def exact_ci(pr: dict, live_base: str, live_tree: str) -> tuple[tuple[int, int], str, str]:
-    """Verify the same-head run against its original v3 plan, not today's squash."""
+def exact_ci(pr: dict, live_base: str, live_tree: str, landed_scope: str) -> tuple[tuple[int, int], str, str]:
+    """Verify original same-head CI and require coverage at least as broad as today's landing."""
+    if landed_scope not in ("docs", "full"):
+        raise Refused("cannot verify the current prospective squash validation scope")
     identity = official_workflow()
     current = {**pr, "base": {**pr["base"], "sha": live_base}}
     choices = [(row, current) for row in official_runs(identity, head_sha=live_base)
@@ -973,8 +981,8 @@ def exact_ci(pr: dict, live_base: str, live_tree: str) -> tuple[tuple[int, int],
         proof = [step for step in steps if step.get("name") == expected]
         if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
             raise Refused("manual CI lacks successful v3 proof for its original PR head, base and squash tree")
-    # The v3 workflow's successful lane step confirms the originally classified
-    # scope. Require its concrete jobs too, without comparing today's plan.
+    # The successful v3 lane step and its concrete jobs establish the original
+    # scope. A docs-only run must never stand in for newly material changes.
     wrappers = ("headless", "linux-qt-vtk", "windows-qt-vtk")
     native = ("headless / headless (ubuntu-24.04)", "headless / headless (windows-2022)",
               "linux-qt-vtk / qt-vtk", "windows-qt-vtk / windows-framebuffer")
@@ -987,6 +995,8 @@ def exact_ci(pr: dict, live_base: str, live_tree: str) -> tuple[tuple[int, int],
     else:
         for name in wrappers:
             required_ci_job(rows, name, tested_base, run_id, attempt, "skipped")
+        if landed_scope != "docs":
+            raise Refused("docs-only CI does not cover the current full squash; full GE validation is required")
     if tested_base != live_base and any(run_is_exact(row, current, identity)
                                         for row in official_runs(identity, head_sha=live_base)):
         raise Refused("current-base validation appeared during merge preflight; retry")
@@ -1192,10 +1202,10 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
     require_delegator_for_metadata(comparison, head, body)
     require_delegator_for_metadata(base, tree, body)
     check_dependencies(number, body, base)
-    check_landed_markdown(base, tree)
+    landed_scope = check_landed_policy(base, tree)
     if override is None:
         review = merge_review(pr)
-        run, tested_base, tested_tree = exact_ci(pr, base, tree)
+        run, tested_base, tested_tree = exact_ci(pr, base, tree, landed_scope)
     else:
         run = tested_base = tested_tree = None
         check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
