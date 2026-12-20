@@ -156,6 +156,28 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
     DESTINATION lib/cmake/GraphicsEngineEngine ${_ge_engine_install})
 
+# Keep the standalone packet beside Contracts where already supported. An
+# embedded DEFAULT PluginSDK exports Contracts only, but its explicit
+# EngineSDK must still install the RenderInput dependency of EngineConfig.
+if(GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" AND NOT PROJECT_IS_TOP_LEVEL)
+    set(_ge_render_input_install ${_ge_engine_install})
+else()
+    set(_ge_render_input_install ${_ge_contract_install})
+endif()
+install(FILES src/data/GraphicsRenderSource.h
+    DESTINATION include/GraphicsEngine/data ${_ge_render_input_install})
+install(TARGETS GraphicsEngineRenderInput EXPORT GraphicsEngineRenderInputTargets ${_ge_render_input_install})
+install(EXPORT GraphicsEngineRenderInputTargets NAMESPACE GraphicsEngine::
+    DESTINATION lib/cmake/GraphicsEngineRenderInput ${_ge_render_input_install})
+configure_package_config_file(cmake/GraphicsEngineRenderInputConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfig.cmake"
+    INSTALL_DESTINATION lib/cmake/GraphicsEngineRenderInput)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfigVersion.cmake"
+    DESTINATION lib/cmake/GraphicsEngineRenderInput ${_ge_render_input_install})
+
 if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineCpuProcessingTests tests/GraphicsCpuProcessingTests.cpp)
     target_sources(GraphicsEngineCpuProcessingTests PRIVATE tests/GraphicsCpuUnpackTests.cpp)

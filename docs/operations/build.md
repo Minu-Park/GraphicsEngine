@@ -82,8 +82,11 @@ cmake -Dstatic_prefix=/path/to/static-probe/relocated -Dshared_prefix=/path/to/s
 Viewer. Keep the existing host Engine/Broker; enabling a target does not require
 a second owner. The NativeIpc and optional FrameBridge SDK installations still
 require `HEADLESS`; ordinary `DEFAULT` installs do not acquire those components.
-For an explicit `DEFAULT` Engine SDK install, install `PluginSDK` (Contracts
-and RenderInput), `CpuSDK` and `EngineSDK` into the same prefix.
+For an explicit `DEFAULT` Engine SDK install, install `PluginSDK`,
+`CpuSDK` and `EngineSDK` into the same prefix. In standalone builds
+`PluginSDK` provides Contracts and RenderInput. With `add_subdirectory`,
+`PluginSDK` provides only Contracts; the explicit `EngineSDK` provides
+RenderInput without changing the in-tree target.
 The full renderer test registry keeps the IPC, broker, FramePlane, allocation
 and real peer-process checks. Its separate
 `GraphicsEngineNativeRendererCompositionTest` starts one host and exercises
