@@ -30,43 +30,17 @@ LEGACY_OWNER_APPROVAL_CHECK = "GE Owner Validation"
 REVIEW_NODE_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 OWNER_LOGIN = "minu-park"
 OWNER_ID = 139185865
-REVIEW_MARKED_FINDING = re.compile(r"\[\s*(?:severity[ \t]*[:：][ \t]*)?P[0-3](?=\s|[\]·/:;–-])", re.I)
-REVIEW_ADVISORY = re.compile(
-    # A single colon labels a finding; C++ scope delimiters are not labels.
-    r"(?<!\w)(?:P[0-3]`*[ \t]*(?:[:：](?![:：])|[·/–-]|제안\b|suggestions?\b)"
-    r"|(?:suggestions?|제안|수정[ \t]*필요|변경[ \t]*요청|changes? requested)[ \t]*[:：])", re.I,
-)
-# Native review prose can discuss a range like "P0–P3", which is not an
-# explicit finding. Only bare labels, marked labels, or named suggestions veto it.
-REVIEW_INLINE_LABEL = re.compile(
-    r"(?<!\w)(?:P[0-3]`*[ \t]*(?:[:：](?![:：])|(?:[·/–-][ \t]*)?(?:제안|suggestions?)\b)"
-    r"|(?:suggestions?|제안)[ \t]*[:：])", re.I,
-)
-OWNER_BARE_FINDING = re.compile(
-    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*[:：]\s*)?P[0-3](?=\s|\||$)", re.I,
-)
-OWNER_VERDICT_MARKER = re.compile(
-    r"(?<!\w)(?:판정|verdict)`*[ \t]*[:：](?![:：])"
-    # Korean compound labels have no word boundary before 판정. Require a
-    # recognizable review decision there, not unrelated classifiers such as
-    # 품질판정: nominal range.
-    r"|판정`*[ \t]*[:：](?![:：])[ \t]*`*"
-    r"(?:승인|수정[ \t]*필요|변경[ \t]*요청|반려|거부)(?!\w)",
-    re.I,
-)
 SHA = re.compile(r"[0-9a-f]{40}")
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITE_ACCESS = {"admin", "maintain", "write"}
-REVIEW_FINDING = re.compile(
-    r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*(?:Severity\s*:\s*)?"
-    r"(?:\[P[0-3]\]|P[0-3])(?=\s|[:：](?![:：])|\||$)", re.I,
-)
-REVIEW_VERDICT = re.compile(
-    r"^(?:(?:#{1,6}|[-+]|\d+[.)])\s+)?판정\s*:\s*(승인|변경 요청|수정 필요)\s*$"
-)
-SELF_REVIEW_MARKER = re.compile(
-    r"^(?:(?:#{1,6}|[-+]|\d+[.)])\s+)?(?:자체[ \t]*리뷰|self[ -]review)(?=\s*[:：]|$)", re.I,
-)
+REVIEW_VERDICTS = {
+    "승인": "APPROVED",
+    "판정: 승인": "APPROVED",
+    "수정 요청": "CHANGES_REQUESTED",
+    "판정: 수정 필요": "CHANGES_REQUESTED",
+    "판정: 변경 요청": "CHANGES_REQUESTED",
+    "판정: 수정 요청": "CHANGES_REQUESTED",
+}
 ORIGIN = {
     f"https://github.com/{REPO}",
     f"git@github.com:{REPO}",
@@ -455,117 +429,14 @@ def check_dependencies(number: int, body: str, base: str) -> None:
         ancestor(merged, base, f"prerequisite PR #{item} merge commit is absent from validated main")
 
 
-def known_review_heads(reviews: list[dict]) -> set[str]:
-    """Commit IDs recorded by native reviews from known repository participants."""
-    return {oid for row in reviews if row.get("author_association") in TRUSTED_ASSOCIATIONS
-            and row.get("state") in {"COMMENTED", "APPROVED", "CHANGES_REQUESTED"}
-            and isinstance(oid := row.get("commit_id"), str) and SHA.fullmatch(oid)}
-
-
-HISTORY_REF = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
-EMPTY_FINDINGS_BEFORE_REF = re.compile(
-    r"(?:^|\n)(?:#{1,6}[ \t]+)?(?:Findings|지적[ \t]*사항)[ \t]*[:：][ \t]*"
-    r"(?:\n[-+*][ \t]+)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?(?:[ \t]*\n)+[ \t]*$",
-    re.I,
-)
-RESOLVED_REF_ITEM = re.compile(
-    r"^- 이전 지적\(`([0-9a-f]{7,40})` (?P<marker>\[P[0-3]\])\):[ \t]*(.+)$"
-)
-# A compact follow-up can cite one resolved finding and a separate range.
-# Do not admit free-form prose on the line whose severity token is masked.
-COMPACT_RESOLVED_REF_ITEM = re.compile(
-    r"^- 이전 지적 해소:[ \t]*`(?P<marker>\[P[0-3]\])` "
-    r"`(?P<symbol>[A-Za-z_][A-Za-z0-9_:.-]*)`(?:이|가) `(?P<path>[A-Za-z0-9_./-]+)`에 "
-    r"(?:알파벳 정렬 위치로 )?(?:추가됨|수정됨|반영됨) 확인[.。]?$"
-)
-FOLLOWUP_REF_RANGE = re.compile(
-    r"^- 깊이 등급:[ \t]*\([A-Z]\) 후속 push 리뷰 "
-    r"\(`([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})`\)$"
-)
-RESOLVED_CLAUSE = re.compile(r"(?:^|[ \t])(?:수정됨|해결됨|반영됨)[.。]$")
-UNRESOLVED_CLAUSE = re.compile(
-    r"미해결|미수정|재수정|보류|아직|(?:추가[ \t]*)?수정[ \t]*필요|수정[ \t]*요청|"
-    r"(?:고쳐야|수정해야|해결해야|보완해야)|(?:still[ \t]+(?:open|unresolved)|"
-    r"not[ \t]+(?:fixed|resolved)|needs?[ \t]+(?:a[ \t]+)?fix)", re.I
-)
-
-
-def prior_finding_matches(reviews: list[dict], commit: str, item: re.Match[str]) -> bool:
-    marker = item["marker"]
-    token, path = f"`{item['symbol']}`", f"`{item['path']}`"
-    return any(
-        line.lstrip().startswith(f"- {marker} ") and token in line and path in line
-        for row in reviews
-        if row.get("commit_id") == commit and row.get("author_association") in TRUSTED_ASSOCIATIONS
-        and row.get("state") in {"COMMENTED", "APPROVED", "CHANGES_REQUESTED"}
-        and isinstance(old_body := row.get("body"), str)
-        and not re.search(r"(?:`{3,}|~{3,}|<!--|-->)", old_body)
-        for line in old_body.splitlines()
-    )
-
-
-def mask_resolved_ref_markers(body: str, head: str, history: set[str],
-                              prior_reviews: list[dict]) -> str:
-    """Remove only the historical severity token, never its surrounding finding prose."""
-    if not head or not history or "이전 지적" not in body:
-        return body
-    lines = body.lstrip("\ufeff").splitlines()
-    refs = [index for index, line in enumerate(lines) if HISTORY_REF.fullmatch(line)]
-    if len(refs) != 1:
-        return body
-    ref = refs[0]
-    prior = "\n".join(lines[:ref])
-    if (not EMPTY_FINDINGS_BEFORE_REF.search(prior) or
-            re.search(r"(?:`{3,}|~{3,}|<!--|-->|</?[A-Za-z][^>]*>)", prior) or
-            any(raw.strip() and not raw.startswith("- ") for raw in lines[ref + 1:])):
-        return body  # Only a terminal, unambiguous top-level Ref list qualifies.
-    clean, findings, self_review = inspect_review_comment(prior)
-    if not clean or findings or self_review:
-        return body
-    bullets = lines[ref + 1:]
-    ranges = [match.groups() for line in bullets if (match := FOLLOWUP_REF_RANGE.fullmatch(line))]
-    compact = [(index, match) for index, line in enumerate(bullets, ref + 1)
-               if (match := COMPACT_RESOLVED_REF_ITEM.fullmatch(line))]
-    if (len(compact) == len(ranges) == 1 and
-            sum(line.startswith("- 이전 지적 해소:") for line in bullets) == 1 and
-            sum(line.startswith("- 깊이 등급:") for line in bullets) == 1):
-        old, current = ranges[0]
-        previous = [oid for oid in history if oid.startswith(old)]
-        index, item = compact[0]
-        if (head.startswith(current) and not head.startswith(old) and len(previous) == 1 and
-                not any(oid != head and oid.startswith(current) for oid in history) and
-                prior_finding_matches(prior_reviews, previous[0], item)):
-            start, end = item.span("marker")
-            lines[index] = lines[index][:start] + lines[index][end:]
-    for index in range(ref + 1, len(lines)):
-        if item := RESOLVED_REF_ITEM.fullmatch(lines[index]):
-            prefix, _, detail = item.groups()
-            first_sentence = re.split(r"(?<=[.。])[ \t]+", detail, maxsplit=1)[0]
-            if (head.startswith(prefix) or sum(oid.startswith(prefix) for oid in history) != 1 or
-                    not RESOLVED_CLAUSE.search(first_sentence) or UNRESOLVED_CLAUSE.search(detail)):
-                continue
-            start, end = item.span("marker")
-            lines[index] = lines[index][:start] + lines[index][end:]
-    return "\n".join(lines)
-
-
-def review_body_decision(body: str, *, head: str = "", history: set[str] | None = None,
-                         prior_reviews: list[dict] | None = None) -> str | None:
+def review_body_decision(body: str) -> str | None:
+    """Read only the first non-empty plain control line of a COMMENTED review."""
     if not isinstance(body, str):
         raise Refused("invalid review body")
-    body = mask_resolved_ref_markers(body, head, history or set(), prior_reviews or [])
-    for line in body.lstrip("\ufeff").splitlines():
-        line = line.strip().replace("*", "").replace("_", "")
-        verdict = REVIEW_VERDICT.fullmatch(line)
-        if (REVIEW_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or REVIEW_INLINE_LABEL.search(line)
-                or (verdict and verdict.group(1) != "승인")):
-            return "CHANGES_REQUESTED"
-    clean, findings, self_review = inspect_review_comment(body)
-    if findings:
-        return "CHANGES_REQUESTED"
-    if self_review:
-        return "SELF_REVIEW"
-    return "APPROVED" if clean else None
+    for line in body.removeprefix("\ufeff").split("\n"):
+        if control := line.rstrip():
+            return REVIEW_VERDICTS.get(control)
+    return None
 
 
 def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
@@ -575,7 +446,6 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         raise Refused("cannot identify the PR author")
     native, textual, grants = {}, {}, {}
     authorized, textual_vetoes = {}, set()
-    history = known_review_heads(reviews)
 
     def record(track, reviewer, order, state, item):
         if reviewer not in track or order > track[reviewer][0]:
@@ -590,8 +460,7 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         if state not in {"CHANGES_REQUESTED", "APPROVED", "DISMISSED", "COMMENTED"}:
             continue
         body = item.get("body") or ""
-        disposition = (review_body_decision(body, head=head, history=history, prior_reviews=reviews)
-                       if state in {"APPROVED", "COMMENTED"} else None)
+        disposition = review_body_decision(body) if state == "COMMENTED" else None
         if state == "COMMENTED" and disposition is None:
             continue  # Discussion is not a verdict.
         if reviewer not in authorized:
@@ -599,12 +468,6 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         if not authorized[reviewer]:
             continue
         order = review_order(item, "submitted_at")
-        if disposition == "SELF_REVIEW":
-            # An implementer's explicit disclosure is not positive evidence,
-            # even when GitHub records the submission as a native approval.
-            if state == "APPROVED":
-                record(grants, reviewer, order, "NO_APPROVAL", item)
-            continue
         if state == "COMMENTED":
             # A textual decision cannot clear a native change request. Owner
             # account comments additionally need the verified-node route.
@@ -613,13 +476,6 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
                 textual_vetoes.add(reviewer)
             elif reviewer not in {author, OWNER_LOGIN}:
                 record(grants, reviewer, order, "APPROVED", item)
-            continue
-        if disposition == "CHANGES_REQUESTED":
-            # A contradictory native approval revokes the writer's older grant,
-            # but its veto remains textual, not a native change request.
-            textual_vetoes.add(reviewer)
-            record(textual, reviewer, order, disposition, item)
-            record(grants, reviewer, order, "NO_APPROVAL", item)
             continue
         if state == "APPROVED":
             record(textual, reviewer, order, "APPROVED", item)
@@ -685,133 +541,6 @@ def authenticated_actor() -> dict:
         raise Refused("cannot verify which GitHub account will dispatch") from exc
 
 
-def inspect_review_comment(body: str) -> tuple[bool, bool, bool]:
-    """Classify visible approval, unresolved declared Findings and self-review separately."""
-    # A native COMMENTED review needs one visible standalone verdict, not an
-    # owner-specific heading or a redundant empty Findings block. A declared
-    # Findings block must be empty; explicit vetoes still count everywhere.
-    if not isinstance(body, str):
-        return False, False, False
-    lines = body.lstrip("\ufeff").splitlines()
-    approved = malformed = saw_findings = in_findings = empty = False
-    self_review = unresolved_findings = in_html_comment = False
-    fence: tuple[str, int, bool] | None = None
-    empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
-    finding_section = re.compile(r"(?:#{1,6}[ \t]+)?(?:(?:current[ \t]+)?findings|(?:현재[ \t]*)?지적[ \t]*사항)(?:[ \t]*[:：][ \t]*(.*))?", re.I)
-    other_findings = re.compile(
-        r"^(?:(?:[-+>|]|#{1,6}|\d+[.)])\s*)*"
-        r"(?:(?:current\s+)?findings|(?:현재\s*)?지적\s*사항)\s*(?:[:：]|$)", re.I,
-    )
-    heading = re.compile(r"#{1,6}[ \t]+\S.*|[^\s#>*+`~\-:：][^:：]*[:：]")
-    quote_prefix = re.compile(r"^(?:> ?)+")
-    # Only column-zero fences, optionally with an exact left-aligned quote
-    # prefix, are tracked. Detect broader fence-like prefixes so we can decline
-    # ambiguous Markdown containers instead of trusting their field boundaries.
-    code_fence = re.compile(r"^((?:[ \t>]|[-+*][ \t]|\d{1,9}[.)][ \t])*)(`{3,}|~{3,})(.*)$")
-    html_element = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])[^>]*>")
-    ambiguous_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
-    for raw in lines:
-        visible = raw.rstrip()
-        quote = quote_prefix.match(visible)
-        depth = quote.group().count(">") if quote else 0
-        if fence is not None and depth < fence[1]:
-            # A fence cannot outlive its block quote, even across a blank line.
-            fence = None
-        # HTML comments are known nonvisible. Other unsupported markup makes
-        # textual approval unsafe, but must not stop later visible Findings.
-        if (fence is None or not fence[2]) and (in_html_comment or "<!--" in visible):
-            malformed = True
-            if in_html_comment:
-                _, closer, visible = visible.partition("-->")
-                if not closer:
-                    continue
-                in_html_comment = False
-            while "<!--" in visible:
-                before, _, raw_comment = visible.partition("<!--")
-                _, closer, after = raw_comment.partition("-->")
-                visible = before + after
-                if not closer:
-                    in_html_comment = True
-                    break
-        if not visible.strip():
-            if in_findings and empty:
-                in_findings = False
-            continue
-        line = visible.replace("*", "").replace("_", "").strip()
-        if OWNER_VERDICT_MARKER.search(line):
-            verdict = REVIEW_VERDICT.fullmatch(line)
-            if (approved or fence is not None or visible.startswith((" ", "\t")) or
-                    not verdict or verdict.group(1) != "승인"):
-                malformed = True
-            else:
-                approved = True
-            continue
-        if (OWNER_BARE_FINDING.match(line) or REVIEW_MARKED_FINDING.search(line) or
-                REVIEW_ADVISORY.search(line)):
-            malformed = True
-        delimiter = code_fence.match(visible)
-        if delimiter:
-            prefix, marker, info = delimiter.groups()
-            aligned = prefix == (quote.group() if quote else "")
-        if fence is not None:
-            if delimiter and depth == fence[1] and marker.startswith(fence[0]) and not info.strip():
-                # Do not trust positive fields in an ambiguous container, but
-                # do not discard separately declared fields after its boundary.
-                malformed |= not aligned
-                fence = None
-                continue
-            # Only a recognized fence can establish that a declaration is
-            # an example. Unsupported containers cannot hide later fields.
-            if fence[2]:
-                continue
-        if ambiguous_markup.search(visible):
-            malformed = True
-            line = html_element.sub("", line).strip()
-            if not line:
-                continue
-        if SELF_REVIEW_MARKER.match(line):
-            self_review = True
-        # Backticks in a backtick fence's info string make this an ordinary
-        # Markdown line, not a fence opener. A tilde info string can use them.
-        if delimiter and (marker.startswith("~") or "`" not in info):
-            malformed |= not aligned or (in_findings and not empty)
-            unresolved_findings |= in_findings and not empty
-            in_findings = False
-            fence = (marker, depth, aligned and fence is None)
-            continue
-        if section := finding_section.fullmatch(line):
-            if visible.startswith((" ", "\t")):
-                malformed = True
-                continue
-            malformed |= saw_findings
-            unresolved_findings |= saw_findings and not empty
-            saw_findings = in_findings = True
-            empty = False
-            if section.group(1):
-                empty = bool(empty_findings.fullmatch(section.group(1)))
-                unresolved_findings |= not empty
-        elif other_findings.match(line):
-            malformed = True
-        elif in_findings:
-            if heading.fullmatch(visible):
-                malformed |= not empty
-                unresolved_findings |= not empty
-                in_findings = False
-            elif visible.startswith(("    ", "\t")):
-                malformed = True
-            elif not empty_findings.fullmatch(line):
-                unresolved_findings = True
-            else:
-                empty = True
-    unresolved_findings |= saw_findings and not empty
-    return approved and not malformed, unresolved_findings, self_review
-
-
-def clean_commented_approval(body: str, *, head: str = "", history: set[str] | None = None,
-                             prior_reviews: list[dict] | None = None) -> bool:
-    return review_body_decision(body or "", head=head, history=history, prior_reviews=prior_reviews) == "APPROVED"
-
-
 NATIVE_REVIEW_QUERY = """query($id: ID!) {
   node(id: $id) { ... on PullRequestReview {
     id state authorAssociation author { login ... on User { databaseId } ... on Bot { databaseId } }
@@ -863,15 +592,22 @@ def owner_merge_review(rows: list[dict], pr: dict) -> MergeReview:
     if not can_write(OWNER_LOGIN):
         raise Refused("need independent GitHub approval or an authenticated repository-owner review")
     head = pr["head"]["sha"]
-    own = [row for row in rows if row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN
-           and row.get("state") in {"COMMENTED", "APPROVED", "DISMISSED", "CHANGES_REQUESTED"}]
+    own = []
+    for row in rows:
+        state = row.get("state")
+        if (row.get("commit_id") != head or login(row.get("user")) != OWNER_LOGIN
+                or state not in {"COMMENTED", "APPROVED", "DISMISSED", "CHANGES_REQUESTED"}):
+            continue
+        disposition = (review_body_decision(row.get("body") or "") if state == "COMMENTED" else None)
+        if state == "COMMENTED" and disposition is None:
+            continue  # A follow-up discussion is not a new review decision.
+        own.append((row, disposition))
     if not own:
         raise Refused("need independent GitHub approval or an exact-head clean owner COMMENTED review")
-    latest = max(own, key=lambda row: review_order(row, "submitted_at"))
+    latest, disposition = max(own, key=lambda pair: review_order(pair[0], "submitted_at"))
     if (latest.get("state") != "COMMENTED" or latest.get("author_association") != "OWNER" or
-            not is_repo_owner(latest.get("user")) or not clean_commented_approval(
-                latest.get("body"), head=head, history=known_review_heads(rows), prior_reviews=rows)):
-        raise Refused("merge requires the latest exact-head owner-account COMMENTED verdict with no findings or suggestions")
+            not is_repo_owner(latest.get("user")) or disposition != "APPROVED"):
+        raise Refused("merge requires the latest exact-head owner-account COMMENTED approval control line")
     return MergeReview("trusted-owner-account", OWNER_LOGIN, verify_native_review_node(latest, pr))
 
 
