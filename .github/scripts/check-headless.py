@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build" / "portable"
 NATIVE_FRAMEPLANE_TARGET = "GraphicsEngineNativeFramePlaneProcessTests"
+FRAMEBRIDGE_TARGET = "GraphicsEngineFrameBridge"
+FRAMEBRIDGE_TESTS = {"InstalledFrameBridgeConsumer", "InstalledFrameBridgeTransaction"}
 NATIVE_FRAMEPLANE_TESTS = {NATIVE_FRAMEPLANE_TARGET, "GraphicsEngineNativeFramePlaneReadWriteTest"}
 EXPECTED_TESTS = {
     f"GraphicsEngine{name}Tests"
@@ -42,6 +44,7 @@ def check_configuration():
         "GRAPHICSENGINE_BUILD_RENDERER": "OFF",
         "GRAPHICSENGINE_BUILD_SHARED": "OFF",
         "GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE": "ON",
+        "GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK": "ON",
         "GRAPHICSENGINE_BUILD_TESTS": "ON",
         **{f"CMAKE_DISABLE_FIND_PACKAGE_{package}": "ON" for package in ("Qt5", "Qt6", "VTK")},
     }
@@ -80,7 +83,6 @@ def windows_imports(output):
 
 
 def check_native_frameplane(proof, *, windows):
-    run("cmake", "--build", "--preset", "ge-portable", "--target", NATIVE_FRAMEPLANE_TARGET)
     if windows:
         # The static transport is linked into the one executable for parent and child.
         executable = BUILD / f"{NATIVE_FRAMEPLANE_TARGET}.exe"
@@ -100,9 +102,13 @@ def check_native_frameplane(proof, *, windows):
 
 def main():
     windows = os.name == "nt"
-    run("cmake", "--preset", "ge-portable", "-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON")
+    run(
+        "cmake", "--preset", "ge-portable", "-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON",
+        "-DGRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK=ON",
+    )
     check_configuration()
     run("cmake", "--build", "--preset", "ge-portable")
+    run("cmake", "--build", "--preset", "ge-portable", "--target", NATIVE_FRAMEPLANE_TARGET, FRAMEBRIDGE_TARGET)
     with tempfile.TemporaryDirectory(prefix="ge-headless-") as temp:
         # Windows TEMP can use an 8.3 alias while CMake reports the long path
         # of the same installed library. Start with its physical spelling.
@@ -126,6 +132,16 @@ def main():
             "-P",
             "tests/InstalledRangeGeometryConsumer/run.cmake",
         )
+        framebridge_proof = proof / "framebridge"
+        run(
+            "cmake",
+            f"-Dproducer={BUILD.as_posix()}",
+            f"-Dwork={framebridge_proof.as_posix()}",
+            "-Dgenerator=Ninja",
+            "-P",
+            "tests/InstalledFrameBridgeConsumer/run.cmake",
+        )
+        check_results(framebridge_proof / "consumer.xml", FRAMEBRIDGE_TESTS)
 
 
 if __name__ == "__main__":

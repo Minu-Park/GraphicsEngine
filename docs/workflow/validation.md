@@ -104,7 +104,7 @@ The validation workflow calls these platform lanes when required:
 
 | Workflow | Required coverage when affected |
 | --- | --- |
-| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDK and native FramePlane process tests |
+| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDK and native FramePlane and FrameBridge process tests |
 | [GE v2 Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk.yml) | Linux full Qt/VTK and software OpenGL framebuffer |
 | [GE v2 Windows Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows full Qt/VTK, Workbench 2D/3D framebuffer and relocated MeshProjection SDK |
 
@@ -113,8 +113,10 @@ discovery disabled. The two required parent/worker tests cover retained pixels
 after forced exit and a single ReadWrite peer that releases its targeted
 read-only offer, recovers its sole writer credit and publishes again before
 clean shutdown. On Windows the job also checks the test executable's ordinary
-and delay-load imports for Qt/VTK. The regular portable preset and SDK checks
-remain in place.
+and delay-load imports for Qt/VTK. The same build also opts into the static
+FrameBridge SDK and runs its existing relocated consumer checks with real
+parent/peer processes, including named routing and an atomic transaction.
+The regular portable preset and other SDK checks remain in place.
 
 Both Qt/VTK lanes build the full DEFAULT renderer composition with tests enabled.
 They require the same [CTest registry](../../.github/scripts/qt-vtk-tests.txt),
