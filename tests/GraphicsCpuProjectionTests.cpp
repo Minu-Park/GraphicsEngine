@@ -137,6 +137,26 @@ void calibratedAxesRetainIndependentFieldMasks()
     }
 }
 
+void calibratedBoundaryPreservesPhysicalDirections()
+{
+    RangeFrame frame;
+    frame.width = frame.height = 3;
+    frame.lengthUnit = um;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    frame.xValues = store<float>({100, 103, 106, 92, 95, 98, 84, 87, 90});
+    frame.yValues = store<float>({50, 54, 58, 56, 60, 64, 62, 66, 70});
+    frame.zValues = store<float>({1, 2, 3, 4, 5, 6, 7, 8, 9});
+    const auto result = projectRectangle(frame, RangeFrameChannel::Range, um, {2, 2, 5, 5, 0});
+    assert(result && result->coordinateUnit == um && result->count == 9);
+    const auto& x = result->horizontal.bins;
+    const auto& y = result->vertical.bins;
+    assert(x.size() == 5 && y.size() == 5);
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(std::abs(x[i].position - (2.5 + i * 5.0)) < 1e-9);
+        assert(std::abs(y[i].position - (5.0 + i * 10.0)) < 1e-9);
+    }
+}
+
 void handlesUnevenSpacingAndPhysicallyUnsupportedBins()
 {
     RangeFrame frame;
@@ -162,5 +182,6 @@ int main()
     preservesNativeIntegersAndCounts();
     separatesBinStatisticsAndInvalidSamples();
     calibratedAxesRetainIndependentFieldMasks();
+    calibratedBoundaryPreservesPhysicalDirections();
     handlesUnevenSpacingAndPhysicallyUnsupportedBins();
 }

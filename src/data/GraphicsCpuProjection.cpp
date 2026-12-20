@@ -34,8 +34,17 @@ struct RangeProjectionAxes
     if (!center) return std::nullopt;
 
     const auto direction = [&](detail::RangePhysicalPoint pixel) {
-        const auto origin = at(centerX + pixel.x, centerY + pixel.y);
-        const auto axis = origin ? detail::RangePhysicalPoint{origin->x - center->x, origin->y - center->y} : pixel;
+        const double forwardX = centerX + pixel.x;
+        const double forwardY = centerY + pixel.y;
+        // At a grid boundary a forward step can clamp to the center. Use
+        // the opposite neighbor then reverse its delta to keep the ROI direction.
+        const bool clampedToCenter = rounded(forwardX, frame.width) == rounded(centerX, frame.width)
+            && rounded(forwardY, frame.height) == rounded(centerY, frame.height);
+        const auto neighbor = clampedToCenter ? at(centerX - pixel.x, centerY - pixel.y) : at(forwardX, forwardY);
+        const double sign = clampedToCenter ? -1.0 : 1.0;
+        const auto axis = neighbor
+            ? detail::RangePhysicalPoint{sign * (neighbor->x - center->x), sign * (neighbor->y - center->y)}
+            : pixel;
         const double length = std::hypot(axis.x, axis.y);
         if (!std::isfinite(length) || length <= 1.0e-12) return pixel;
         return detail::RangePhysicalPoint{axis.x / length, axis.y / length};
