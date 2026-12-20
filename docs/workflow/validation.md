@@ -31,27 +31,25 @@ Trusted local Windows failures and GitHub protections still apply. A successful
 GE run keeps its own tested base and tree; it need not cover a later main for
 ordinary merge. A different PR head cannot reuse the run.
 
-- **Authenticated owner-account route:** The latest native GitHub
+- **Authenticated owner-account route:** The latest substantive native GitHub
   `COMMENTED` review from the verified repository owner's account on the
   exact head may record a clean standalone `판정: 승인`, including when
-  that account owns the PR. GitHub must confirm the same visible, unedited
+  that account owns the PR. A neutral discussion does not change the verdict. GitHub must confirm the same visible, unedited
   review. This verifies the account, not independent reviewer identities or
   authority to merge. The account need not be the CI dispatcher.
 - **Independent route:** A currently authorized repository writer who is
-  not the PR author may give native GitHub `APPROVED` or a clean native
-  `COMMENTED` verdict on the exact head. Its exact native review node must be
+  not the PR author may give native GitHub `APPROVED` on the exact head.
+  An affirmative `COMMENTED` review cannot grant or clear a veto on this route. Its exact native review node must be
   visible and unedited. A review that clears a prior veto must meet the same
-  provenance checks. Unresolved findings or a reported local Windows failure still block ordinary
-  merge. A local Windows failure also blocks the explicit owner override.
+  provenance checks. An effective negative verdict or a reported local Windows
+  failure blocks ordinary merge. A local Windows failure also blocks the explicit owner override.
 
-For a `COMMENTED` approval, place one standalone `판정: 승인` on a visible
-review line. No particular first line or separate empty Findings field is
-required. A declared visible Findings field blocks approval unless it reports
-none. Unsupported formatting elsewhere in the review cannot discard that field.
-An explicitly self-declared review cannot grant approval or clear a veto, even
-when submitted with native approval status. Current or ambiguous severity markers, suggestions (including P3), and conflicting verdicts still block everywhere. The only exception is one severity token identifying an explicitly resolved historical finding in the [delimited `Ref` form](review.md#4-review-loop). It does not waive an active finding, a suggestion, or native review provenance. Keep Markdown fences unambiguous and do not
-hide review fields in code, quotes, indent or HTML. Ordinary issue comments or
-display labels cannot grant approval. These checks determine qualifying review for ordinary merge.
+A `COMMENTED` review uses only the first non-empty plain control line, as
+specified in [the review contract](review.md#4-review-loop). Everything below
+is for people; it cannot override the control line. The reviewer must choose
+a negative verdict when findings remain. Native `APPROVED` and
+`CHANGES_REQUESTED` use GitHub's structured states, not their text. Review
+authority, current-head provenance and native vetoes remain required.
 
 Require completed, successful evidence from the first official attempt for the
 same PR and exact head. The canonical `GE Validation` job must attest `Verified
