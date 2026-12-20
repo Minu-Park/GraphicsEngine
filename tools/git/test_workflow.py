@@ -401,6 +401,45 @@ class ToolTest(unittest.TestCase):
             self.assertIn("overwrite", self.cli(push, str(PR), success=False))
         self.assertEqual(self.fake.writes, [])
 
+    def test_push_allows_stale_pr_base_on_current_main_history(self):
+        self.fake.remote["main"] = OTHER
+        self.assertIn("Would push", self.cli(push, str(PR), "--dry-run"))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_refuses_stale_pr_base_outside_current_main_history(self):
+        self.fake.remote["main"] = OTHER
+        self.fake.absent_ancestor_pairs.add((BASE, OTHER))
+        self.assertIn("not on the current main history", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_pr_base_metadata_can_refresh_but_head_cannot_change(self):
+        self.fake.remote["main"] = OTHER
+        with patch.object(push, "pull", side_effect=[pr_state(), pr_state(base=OTHER)]):
+            self.assertIn("Would push", self.cli(push, str(PR), "--dry-run"))
+        with patch.object(push, "pull", side_effect=[pr_state(), pr_state(base=OTHER, head=OTHER)]):
+            self.assertIn("PR head or target changed", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_refuses_retarget_or_main_movement(self):
+        retargeted = pr_state()
+        retargeted["base"]["ref"] = "not-main"
+        original_api = self.fake.api
+        def changed_api(*args, **kwargs):
+            row = original_api(*args, **kwargs)
+            if isinstance(row, dict) and row.get("number") == PR and self.fake.pr_get_count == 2:
+                return retargeted
+            return row
+        with patch.object(self.fake, "api", side_effect=changed_api):
+            self.assertIn("must target main", self.cli(push, str(PR), success=False))
+        with patch.object(push, "pull", side_effect=lambda _: pr_state()) as pull_pr:
+            def moving_main(_):
+                if pull_pr.call_count == 2:
+                    self.fake.remote["main"] = OTHER
+                return pr_state()
+            pull_pr.side_effect = moving_main
+            self.assertIn("main advanced during preflight", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
     def test_push_verified_commit_only(self):
         self.fake.remote[BRANCH] = OTHER
         self.fake.pr = pr_state(head=OTHER)
