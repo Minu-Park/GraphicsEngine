@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from time import sleep
 from urllib.parse import quote
 
@@ -114,6 +115,21 @@ def command(*args: str, input_text: str | None = None, timeout: float = 120) -> 
 
 def git(*args: str) -> str:
     return command("git", *args)
+
+
+def git_blob(revision_path: str) -> bytes:
+    """Read an exact blob without locale decoding or newline conversion."""
+    try:
+        result = subprocess.run(
+            ("git", "cat-file", "blob", revision_path), cwd=ROOT,
+            capture_output=True, timeout=120, check=False,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1"},
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refused(f"cannot read trusted policy blob {revision_path}: {exc}") from exc
+    if result.returncode:
+        raise Refused(f"cannot read trusted policy blob {revision_path}")
+    return result.stdout
 
 
 def api(path: str, *, method: str = "GET", pages: bool = False,
@@ -258,7 +274,7 @@ class Candidate:
     head: str
 
 
-def prepare(expected: str | None = None) -> Candidate:
+def snapshot_candidate(expected: str | None = None) -> Candidate:
     verify_origin()
     branch = current_branch()
     if git("status", "--porcelain", "--untracked-files=normal").strip():
@@ -269,9 +285,18 @@ def prepare(expected: str | None = None) -> Candidate:
     base = sha(remote_tip(MAIN), "main")
     if head == base:
         raise Refused("there are no commits to publish")
-    ancestor(base, head, "the work branch does not include current main")
-    check_commit_policy(base, head)
     return Candidate(branch, base, head)
+
+
+def check_new_publication(candidate: Candidate) -> None:
+    ancestor(candidate.base, candidate.head, "the work branch does not include current main")
+    check_commit_policy(candidate.base, candidate.head)
+
+
+def prepare(expected: str | None = None) -> Candidate:
+    candidate = snapshot_candidate(expected)
+    check_new_publication(candidate)
+    return candidate
 
 
 def push_candidate(candidate: Candidate, expected_remote: str | None, *, dry_run: bool) -> None:
@@ -976,10 +1001,10 @@ def local_squash(base: str, head: str) -> str:
     return tree
 
 
-def check_landed_policy(base: str, tree: str) -> str:
+def check_landed_policy(base: str, tree: str, *, use_base_copy: bool = False) -> str:
     """Check trusted Markdown policy and classify the complete current landing delta."""
     scripts = ".github/scripts"
-    verify_tools_at_base(base, (f"{scripts}/ge_validation_plan.py", f"{scripts}/ge_documentation_policy.py"))
+    paths = (f"{scripts}/ge_validation_plan.py", f"{scripts}/ge_documentation_policy.py")
     code = """
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -993,7 +1018,16 @@ if not rows:
 policy.validate_changed_markdown(rows, tree)
 print(policy.classify(delta))
 """
-    scope = command(sys.executable, "-B", "-c", code, str(ROOT / scripts), base, tree).strip()
+    if use_base_copy:
+        # Push runs on the work branch. Run only these two policy modules
+        # from the verified live target, never the candidate's Python files.
+        with TemporaryDirectory(prefix="ge-landed-policy-") as folder:
+            for path in paths:
+                (Path(folder) / Path(path).name).write_bytes(git_blob(f"{base}:{path}"))
+            scope = command(sys.executable, "-I", "-B", "-c", code, folder, base, tree).strip()
+    else:
+        verify_tools_at_base(base, paths)
+        scope = command(sys.executable, "-B", "-c", code, str(ROOT / scripts), base, tree).strip()
     if scope not in ("docs", "full"):
         raise Refused("cannot classify the current prospective squash validation scope")
     return scope

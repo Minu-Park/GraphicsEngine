@@ -161,7 +161,7 @@ class Fake:
         if args[0] == "git":
             return self.git(*args[1:])
         if args[0] == sys.executable:
-            if args[1:3] == ("-B", "-c"):
+            if args[1:3] == ("-B", "-c") or args[1:4] == ("-I", "-B", "-c"):
                 assert args[-2:] == (self.remote["main"], self.local_tree), args
                 if self.landed_policy_error:
                     raise flow.Refused(self.landed_policy_error)
@@ -231,7 +231,7 @@ class Fake:
             assert args == ("--parents", "-n", "1", self.preview_commit)
             return " ".join([self.preview_commit, *self.preview_parents]) + "\n"
         if operation == "merge-tree":
-            assert args[:1] == ("--write-tree",) and args[2] == self.remote[BRANCH], args
+            assert args[:1] == ("--write-tree",) and args[2] in (self.remote[BRANCH], self.checkout_head), args
             if self.local_conflict:
                 raise flow.Refused("Git reports a content conflict")
             return (self.local_tree if args[1] == self.remote["main"] else self.historical_tree) + "\n"
@@ -339,6 +339,9 @@ class ToolTest(unittest.TestCase):
         stub = patch.object(flow, "command", self.fake.command)
         stub.start()
         self.addCleanup(stub.stop)
+        blobs = patch.object(flow, "git_blob", side_effect=lambda spec: self.fake.git("show", spec).encode("utf-8"))
+        blobs.start()
+        self.addCleanup(blobs.stop)
 
     def cli(self, module, *args, success=True):
         with contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
@@ -396,14 +399,50 @@ class ToolTest(unittest.TestCase):
         self.assertTrue(all(row[0] == "git" for row in self.fake.calls))
 
     def test_update_non_fast_forward_refused(self):
-        self.fake.ancestor_error = True
-        with patch.object(flow, "ancestor", side_effect=[None, flow.Refused("would overwrite remote work")]):
-            self.assertIn("overwrite", self.cli(push, str(PR), success=False))
+        self.fake.remote[BRANCH] = OTHER
+        self.fake.pr = pr_state(head=OTHER)
+        self.fake.absent_ancestor_pairs.add((OTHER, HEAD))
+        self.assertIn("overwrite", self.cli(push, str(PR), success=False))
         self.assertEqual(self.fake.writes, [])
 
     def test_push_allows_stale_pr_base_on_current_main_history(self):
         self.fake.remote["main"] = OTHER
+        self.fake.absent_ancestor_pairs.add((OTHER, HEAD))
+        for args in ((str(PR),), ()):
+            self.assertIn("Would push", self.cli(push, *args, "--dry-run"))
+        self.assertIn(("git", "diff", "--no-ext-diff", "--check", OTHER, self.fake.local_tree),
+                      self.fake.calls)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_current_base_keeps_existing_preflight(self):
+        self.fake.landed_policy_error = "this should not run on a current branch"
         self.assertIn("Would push", self.cli(push, str(PR), "--dry-run"))
+        self.assertFalse(any(row[:2] == ("git", "merge-tree") for row in self.fake.calls))
+
+    def test_push_new_branch_still_requires_current_main(self):
+        self.fake.pr_exists = False
+        del self.fake.remote[BRANCH]
+        self.fake.remote["main"] = OTHER
+        self.fake.absent_ancestor_pairs.add((OTHER, HEAD))
+        self.assertIn("does not include current main", self.cli(push, success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_refuses_conflict_empty_tree_or_failed_landed_policy(self):
+        self.fake.absent_ancestor_pairs.add((BASE, HEAD))
+        self.fake.local_conflict = True
+        self.assertIn("clean prospective squash", self.cli(push, str(PR), success=False))
+        self.fake.local_conflict = False
+        tree = self.fake.local_tree
+        self.fake.local_tree = BASE_TREE
+        self.assertIn("has no changes", self.cli(push, str(PR), success=False))
+        self.fake.local_tree = tree
+        self.fake.landed_policy_error = "docs policy failed on prospective tree"
+        self.assertIn("docs policy failed", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_refuses_pr_and_origin_head_disagreement(self):
+        self.fake.remote[BRANCH] = OTHER
+        self.assertIn("origin and GitHub disagree", self.cli(push, str(PR), success=False))
         self.assertEqual(self.fake.writes, [])
 
     def test_push_refuses_stale_pr_base_outside_current_main_history(self):
