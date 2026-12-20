@@ -115,6 +115,13 @@ native HEADLESS profile. Use the same installation for its `WireSDK`, `CpuSDK`,
 package checks physical prefix and matching linkage for its native
 dependencies. It does not install the private FramePlane or Broker headers.
 
+When proposing changes to SDK install targets or components, follow the
+[ordinary merge route](../workflow/publication.md#merge) if the change does not
+also touch a coordinator-only boundary. Default-off packaging alone does not
+require a `Merge: delegator-only` marker. Keep exact-head review and the
+applicable official build and package validation; release metadata, ownership
+and trusted policy changes still need separate approval.
+
 ```cmake
 find_package(GraphicsEngineFrameBridge 2.0.0 EXACT CONFIG REQUIRED)
 target_link_libraries(your_app PRIVATE GraphicsEngine::FrameBridge)
