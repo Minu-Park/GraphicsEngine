@@ -455,9 +455,63 @@ def check_dependencies(number: int, body: str, base: str) -> None:
         ancestor(merged, base, f"prerequisite PR #{item} merge commit is absent from validated main")
 
 
-def review_body_decision(body: str) -> str | None:
+def known_review_heads(reviews: list[dict]) -> set[str]:
+    """Commit IDs recorded by native reviews from known repository participants."""
+    return {oid for row in reviews if row.get("author_association") in TRUSTED_ASSOCIATIONS
+            and row.get("state") in {"COMMENTED", "APPROVED", "CHANGES_REQUESTED"}
+            and isinstance(oid := row.get("commit_id"), str) and SHA.fullmatch(oid)}
+
+
+HISTORY_REF = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
+EMPTY_FINDINGS_BEFORE_REF = re.compile(
+    r"(?:^|\n)(?:#{1,6}[ \t]+)?(?:Findings|지적[ \t]*사항)[ \t]*[:：][ \t]*"
+    r"(?:\n[-+*][ \t]+)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?(?:[ \t]*\n)+[ \t]*$",
+    re.I,
+)
+RESOLVED_REF_ITEM = re.compile(
+    r"^- 이전 지적\(`([0-9a-f]{7,40})` (?P<marker>\[P[0-3]\])\):[ \t]*(.+)$"
+)
+RESOLVED_CLAUSE = re.compile(r"(?:^|[ \t])(?:수정됨|해결됨|반영됨)[.。]$")
+UNRESOLVED_CLAUSE = re.compile(
+    r"미해결|미수정|재수정|보류|아직|(?:추가[ \t]*)?수정[ \t]*필요|수정[ \t]*요청|"
+    r"(?:고쳐야|수정해야|해결해야|보완해야)|(?:still[ \t]+(?:open|unresolved)|"
+    r"not[ \t]+(?:fixed|resolved)|needs?[ \t]+(?:a[ \t]+)?fix)", re.I
+)
+
+
+def mask_resolved_ref_markers(body: str, head: str, history: set[str]) -> str:
+    """Remove only the historical severity token, never its surrounding finding prose."""
+    if not head or not history or "이전 지적(" not in body:
+        return body
+    lines = body.lstrip("\ufeff").splitlines()
+    refs = [index for index, line in enumerate(lines) if HISTORY_REF.fullmatch(line)]
+    if len(refs) != 1:
+        return body
+    ref = refs[0]
+    prior = "\n".join(lines[:ref])
+    if (not EMPTY_FINDINGS_BEFORE_REF.search(prior) or
+            re.search(r"(?:`{3,}|~{3,}|<!--|-->|</?[A-Za-z][^>]*>)", prior) or
+            any(raw.strip() and not raw.startswith("- ") for raw in lines[ref + 1:])):
+        return body  # Only a terminal, unambiguous top-level Ref list qualifies.
+    clean, findings, self_review = inspect_review_comment(prior)
+    if not clean or findings or self_review:
+        return body
+    for index in range(ref + 1, len(lines)):
+        if item := RESOLVED_REF_ITEM.fullmatch(lines[index]):
+            prefix, _, detail = item.groups()
+            first_sentence = re.split(r"(?<=[.。])[ \t]+", detail, maxsplit=1)[0]
+            if (head.startswith(prefix) or sum(oid.startswith(prefix) for oid in history) != 1 or
+                    not RESOLVED_CLAUSE.search(first_sentence) or UNRESOLVED_CLAUSE.search(detail)):
+                continue
+            start, end = item.span("marker")
+            lines[index] = lines[index][:start] + lines[index][end:]
+    return "\n".join(lines)
+
+
+def review_body_decision(body: str, *, head: str = "", history: set[str] | None = None) -> str | None:
     if not isinstance(body, str):
         raise Refused("invalid review body")
+    body = mask_resolved_ref_markers(body, head, history or set())
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
         verdict = REVIEW_VERDICT.fullmatch(line)
@@ -479,6 +533,7 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         raise Refused("cannot identify the PR author")
     native, textual, grants = {}, {}, {}
     authorized, textual_vetoes = {}, set()
+    history = known_review_heads(reviews)
 
     def record(track, reviewer, order, state, item):
         if reviewer not in track or order > track[reviewer][0]:
@@ -493,7 +548,8 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         if state not in {"CHANGES_REQUESTED", "APPROVED", "DISMISSED", "COMMENTED"}:
             continue
         body = item.get("body") or ""
-        disposition = review_body_decision(body) if state in {"APPROVED", "COMMENTED"} else None
+        disposition = (review_body_decision(body, head=head, history=history)
+                       if state in {"APPROVED", "COMMENTED"} else None)
         if state == "COMMENTED" and disposition is None:
             continue  # Discussion is not a verdict.
         if reviewer not in authorized:
@@ -709,8 +765,8 @@ def inspect_review_comment(body: str) -> tuple[bool, bool, bool]:
     return approved and not malformed, unresolved_findings, self_review
 
 
-def clean_commented_approval(body: str) -> bool:
-    return review_body_decision(body or "") == "APPROVED"
+def clean_commented_approval(body: str, *, head: str = "", history: set[str] | None = None) -> bool:
+    return review_body_decision(body or "", head=head, history=history) == "APPROVED"
 
 
 NATIVE_REVIEW_QUERY = """query($id: ID!) {
@@ -770,7 +826,8 @@ def owner_merge_review(rows: list[dict], pr: dict) -> MergeReview:
         raise Refused("need independent GitHub approval or an exact-head clean owner COMMENTED review")
     latest = max(own, key=lambda row: review_order(row, "submitted_at"))
     if (latest.get("state") != "COMMENTED" or latest.get("author_association") != "OWNER" or
-            not is_repo_owner(latest.get("user")) or not clean_commented_approval(latest.get("body"))):
+            not is_repo_owner(latest.get("user")) or not clean_commented_approval(
+                latest.get("body"), head=head, history=known_review_heads(rows))):
         raise Refused("merge requires the latest exact-head owner-account COMMENTED verdict with no findings or suggestions")
     return MergeReview("trusted-owner-account", OWNER_LOGIN, verify_native_review_node(latest, pr))
 

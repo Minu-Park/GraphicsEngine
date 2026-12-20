@@ -49,10 +49,7 @@ review line. No particular first line or separate empty Findings field is
 required. A declared visible Findings field blocks approval unless it reports
 none. Unsupported formatting elsewhere in the review cannot discard that field.
 An explicitly self-declared review cannot grant approval or clear a veto, even
-when submitted with native approval status. Explicit severity markers,
-suggestions (including P3), or another verdict still block everywhere, including
-under `Ref`, in quoted history, and in audit excerpts. Clarify prior resolutions
-without repeating finding markers. Keep Markdown fences unambiguous and do not
+when submitted with native approval status. Current or ambiguous severity markers, suggestions (including P3), and conflicting verdicts still block everywhere. The only exception is one severity token identifying an explicitly resolved historical finding in the [delimited `Ref` form](review.md#4-review-loop). It does not waive an active finding, a suggestion, or native review provenance. Keep Markdown fences unambiguous and do not
 hide review fields in code, quotes, indent or HTML. Ordinary issue comments or
 display labels cannot grant approval. These checks determine qualifying review for ordinary merge.
 

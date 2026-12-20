@@ -844,6 +844,62 @@ class ToolTest(unittest.TestCase):
                                "created_at": row["submitted_at"], "body": f"head {HEAD}\n\n판정: 승인"}]
         self.assertIn("latest exact-head owner-account", self.merge_dry(success=False))
 
+    @staticmethod
+    def historical_approval() -> str:
+        return ("판정: 승인\n\n리뷰: Dot\n\n지적 사항:\n- 없음\n\nRef\n"
+                f"- 이전 지적(`{OTHER[:7]}` [P2]): 이전 검증 범위를 구분해 수정됨. 회귀 테스트 확인.\n"
+                "- 깊이 등급: 후속 변경 검토.\n")
+
+    def test_resolved_historical_ref_is_allowed_only_in_authentic_current_native_approval(self):
+        old = {**review("COMMENTED", head=OTHER, ident=8), "body": "판정: 수정 필요\n- [P2] 이전 문제"}
+        body = self.historical_approval()
+        for route in ("owner", "independent"):
+            with self.subTest(route=route):
+                current = self.owner_merge_setup() if route == "owner" else review("COMMENTED", ident=9)
+                current["body"] = body
+                self.fake.review_rows = [old, current]
+                self.fake.review_node = review_node(current)
+                self.assertIn("trusted-owner-account" if route == "owner" else "independent", self.merge_dry())
+        stale = {**current, "commit_id": OTHER}
+        for negative in (stale, {**current, "state": "CHANGES_REQUESTED"}, {**current, "state": "DISMISSED"}):
+            self.fake.review_rows = [old, negative]
+            self.merge_dry(success=False)
+        self.fake.review_rows = [old, current]
+        self.fake.review_node["lastEditedAt"] = "2026-12-17T20:02:00Z"
+        self.assertIn("unedited", self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_historical_ref_refuses_active_unknown_ambiguous_or_undelimited_findings(self):
+        body = self.historical_approval()
+        kwargs = {"head": HEAD, "history": {OTHER}}
+        self.assertTrue(flow.clean_commented_approval(body, **kwargs))
+        ambiguous = OTHER[:7] + "2" * 33
+        for context in ({"head": HEAD, "history": set()},
+                        {"head": HEAD, "history": {OTHER, ambiguous}},
+                        {"head": OTHER, "history": {OTHER}}):
+            self.assertFalse(flow.clean_commented_approval(body, **context))
+        for invalid in (
+            body.replace("판정: 승인", "판정: 수정 필요"),
+            body.replace("판정: 승인", "Coverage only"),
+            body.replace("- 없음", "- [P2] 현재 실패"),
+            body.replace("Ref\n", "논의\n"),
+            body.replace("Ref\n", "> Ref\n"),
+            body.replace("Ref\n", "    Ref\n"),
+            body.replace("Ref\n", "```text\nRef\n") + "```\n",
+            body.replace("Ref\n", "Ref\n```text\n") + "```\n",
+            body.replace("수정됨.", "미수정됨."),
+            body.replace("수정됨.", "수정됨. 아직 재수정 필요."),
+            body.replace("구분해 수정됨.", "구분해야 한다. 이전 문서는 수정됨."),
+            body.replace("[P2]", "[P2·제안]"),
+            body.replace("수정됨.", "수정됨. [P3] 추가 제안."),
+            body + "- [P0] Current error.\n",
+            body + "- Suggestions: address this first.\n",
+            body + "Ref\n- Other audit.\n",
+            body + "\n## Current Findings\n- Bad behavior.\n",
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(flow.clean_commented_approval(invalid, **kwargs))
+
     def test_commented_approval_needs_one_visible_standalone_verdict(self):
         self.assertTrue(flow.clean_commented_approval("판정: 승인"))
         self.assertTrue(flow.clean_commented_approval("Files checked.\n\n## **판정: 승인**"))
