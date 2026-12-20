@@ -36,14 +36,16 @@ if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS" AND
    CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$")
     set(_ge_native_frameplane_default ON)
 endif()
-option(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE "Build the Qt-free local process transport in HEADLESS."
+option(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE "Build the Qt-free local process transport."
     ${_ge_native_frameplane_default})
 unset(_ge_native_frameplane_default)
-if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-    message(FATAL_ERROR "The native FramePlane target requires the HEADLESS profile")
+if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE AND
+   (GRAPHICSENGINE_PROFILE STREQUAL "WIRE" OR GRAPHICSENGINE_BUILD_WORKBENCH OR GRAPHICSENGINE_BUILD_PERF_TESTS))
+    message(FATAL_ERROR "Native FramePlane is not available in WIRE, Workbench or the Qt performance harness")
 endif()
 option(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK "Install the native FrameBridge SDK in HEADLESS." OFF)
-if(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK AND NOT GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+if(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK AND
+   (NOT GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE OR NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS"))
     message(FATAL_ERROR "The FrameBridge SDK requires HEADLESS with native FramePlane enabled")
 endif()
 if(GRAPHICSENGINE_BUILD_MESH_PROJECTION AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
@@ -60,10 +62,11 @@ if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE AND
     message(FATAL_ERROR "The portable Workbench consumer requires a standalone HEADLESS build")
 endif()
 
-# HEADLESS consumers and the standalone Workbench use the native Engine.
-# The standard DEFAULT composition keeps its Qt IPC, including when embedded.
+# Native transport, HEADLESS and Workbench select the native backing owner.
+# DEFAULT retains the Qt transport unless the embedding owner selects native.
 set(_ge_native_engine OFF)
-if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS" OR GRAPHICSENGINE_BUILD_WORKBENCH)
+if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS" OR GRAPHICSENGINE_BUILD_WORKBENCH
+   OR GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
     set(_ge_native_engine ON)
 endif()
 if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" OR GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
@@ -323,6 +326,8 @@ function(graphicsengine_add_frame_plane ipc_target)
     endif()
 endfunction()
 
+include(cmake/GraphicsEngineNativeTransport.cmake)
+
 if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
     set_target_properties(GraphicsEngineFrameWire PROPERTIES EXPORT_NAME FrameWire)
     install(TARGETS GraphicsEngineFrameWire EXPORT GraphicsEngineFrameWireTargets
@@ -343,69 +348,7 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
         include(cmake/GraphicsEngineBackend.cmake)
         include(cmake/GraphicsEngineRangeGeometry.cmake)
         if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
-            include(GenerateExportHeader)
-            if(GRAPHICSENGINE_BUILD_SHARED)
-                set(_ge_native_ipc_library_type SHARED)
-            else()
-                set(_ge_native_ipc_library_type STATIC)
-            endif()
-            add_library(GraphicsEngineNativeIpc ${_ge_native_ipc_library_type}
-                src/ipc/IpcEnvelope.h
-                src/ipc/IpcTransportTypes.h
-                src/ipc/NativeIpcChannel.cpp
-                src/ipc/NativeIpcChannel.h
-                src/ipc/NativeMessageFramer.h
-            )
-            add_library(GraphicsEngine::NativeIpc ALIAS GraphicsEngineNativeIpc)
-            # Keep the channel implementation and its process registry in one
-            # library when FramePlane and its caller are separate DLLs.
-            generate_export_header(GraphicsEngineNativeIpc
-                EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/native-ipc/GraphicsEngineNativeIpcExport.h")
-            target_include_directories(GraphicsEngineNativeIpc PUBLIC
-                $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-                $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/native-ipc>
-                $<INSTALL_INTERFACE:include/GraphicsEngine>)
-            set_target_properties(GraphicsEngineNativeIpc PROPERTIES
-                EXPORT_NAME NativeIpc VERSION ${PROJECT_VERSION}
-                POSITION_INDEPENDENT_CODE ON
-                INTERFACE_GRAPHICSENGINE_IPC_ABI native)
-            set_property(TARGET GraphicsEngineNativeIpc APPEND PROPERTY
-                COMPATIBLE_INTERFACE_STRING GRAPHICSENGINE_IPC_ABI)
-            target_compile_features(GraphicsEngineNativeIpc PUBLIC cxx_std_17)
-            if(APPLE)
-                set_property(TARGET GraphicsEngineNativeIpc PROPERTY INSTALL_RPATH "@loader_path")
-            elseif(UNIX)
-                set_property(TARGET GraphicsEngineNativeIpc PROPERTY INSTALL_RPATH "$ORIGIN")
-            endif()
-            target_compile_definitions(GraphicsEngineNativeIpc PUBLIC
-                GRAPHICSENGINE_NATIVE_BACKING GRAPHICSENGINE_NATIVE_IPC_TARGET)
-            if(NOT GRAPHICSENGINE_BUILD_SHARED)
-                target_compile_definitions(GraphicsEngineNativeIpc PUBLIC GRAPHICSENGINENATIVEIPC_STATIC_DEFINE)
-            endif()
-            target_link_libraries(GraphicsEngineNativeIpc PUBLIC GraphicsEngine::Engine Threads::Threads)
-            if(WIN32)
-                target_compile_definitions(GraphicsEngineNativeIpc PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-                target_link_libraries(GraphicsEngineNativeIpc PRIVATE advapi32 bcrypt)
-            endif()
-            graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeIpc)
-            include(cmake/GraphicsEngineInstallNativeIpc.cmake)
-            graphicsengine_add_frame_plane(GraphicsEngineNativeIpc)
-            if(GRAPHICSENGINE_BUILD_TESTS OR GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK)
-                include(cmake/GraphicsEngineFrameBridge.cmake)
-            endif()
-            if(GRAPHICSENGINE_BUILD_TESTS)
-                add_executable(GraphicsEngineNativeFramePlaneProcessTests
-                    tests/GraphicsNativeFramePlaneProcessTests.cpp)
-                target_link_libraries(GraphicsEngineNativeFramePlaneProcessTests
-                    PRIVATE GraphicsEngine::FrameBridge GraphicsEngine::FramePlane)
-                graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeFramePlaneProcessTests)
-                add_test(NAME GraphicsEngineNativeFramePlaneProcessTests
-                    COMMAND GraphicsEngineNativeFramePlaneProcessTests)
-                add_test(NAME GraphicsEngineNativeFramePlaneReadWriteTest
-                    COMMAND GraphicsEngineNativeFramePlaneProcessTests --read-write)
-                set_tests_properties(GraphicsEngineNativeFramePlaneProcessTests
-                    GraphicsEngineNativeFramePlaneReadWriteTest PROPERTIES TIMEOUT 35)
-            endif()
+            graphicsengine_add_native_transport()
         endif()
 
         if(GRAPHICSENGINE_BUILD_MESH_PROJECTION)
@@ -425,7 +368,13 @@ endif()
 
 include(GenerateExportHeader)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
-if(GRAPHICSENGINE_BUILD_WORKBENCH)
+if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+    include(cmake/GraphicsEngineBackend.cmake)
+    graphicsengine_add_native_transport()
+    if(GRAPHICSENGINE_BUILD_TESTS)
+        find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+    endif()
+elseif(GRAPHICSENGINE_BUILD_WORKBENCH)
     include(cmake/GraphicsEngineBackend.cmake)
     if(GRAPHICSENGINE_BUILD_TESTS)
         find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
@@ -706,7 +655,7 @@ endif() # Qt transport is not a Workbench dependency.
 include(tests/bench/BenchTargets.cmake)
 
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)
-    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts, GraphicsEngine::Engine, and GraphicsEngine::LocalIpc only.")
+    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring the selected Engine and IPC composition only.")
     return()
 endif()
 
@@ -1113,6 +1062,14 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         add_test(NAME "${name}" COMMAND "${name}"
             -v1 -o "${report_dir}/${name}.txt,txt" -o -,txt)
     endfunction()
+
+    if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+        add_executable(GraphicsEngineNativeRendererCompositionTest tests/GraphicsNativeRendererCompositionTest.cpp)
+        target_link_libraries(GraphicsEngineNativeRendererCompositionTest
+            PRIVATE GraphicsEngine::Viewer GraphicsEngine::FramePlane)
+        add_test(NAME GraphicsEngineNativeRendererCompositionTest COMMAND GraphicsEngineNativeRendererCompositionTest)
+        graphicsengine_set_test_runtime(GraphicsEngineNativeRendererCompositionTest)
+    endif()
 
     qt_add_executable(GraphicsEngineImageValidationTests
         tests/GraphicsImageValidationTests.cpp

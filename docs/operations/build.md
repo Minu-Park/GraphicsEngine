@@ -76,14 +76,34 @@ cmake -Dstatic_prefix=/path/to/static-probe/relocated -Dshared_prefix=/path/to/s
 ```
 
 The existing Qt Core `GraphicsEngineLocalIpc` package (target
-`GraphicsEngine::LocalIpc`) and DEFAULT source
-FramePlane remain compatibility paths with the existing targets and C++ ABI.
+`GraphicsEngine::LocalIpc`) and DEFAULT source FramePlane with native
+transport disabled retain their existing targets and C++ ABI.
 Migrate direct users of the Qt `IpcChannel`, `MessageFramer` and
 `SharedRegion` headers separately from higher-level FramePlane
 `GraphicsFramePlaneHost` and `GraphicsFramePlanePeer` consumers. Use one
 variant per process: migrate host and worker together unless mixed-process
 wire compatibility has been specifically validated. This does not change the
 Qt renderer or select a new ABI for existing applications.
+
+### Select native FramePlane in a renderer source build
+
+A fresh DEFAULT build still uses the Qt LocalIpc and FramePlane composition.
+To switch a renderer application to native frame transport, configure
+`GRAPHICSENGINE_PROFILE=DEFAULT` and `GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON`
+in a separate build directory. This selects the native Engine backing,
+NativeIpc and FramePlane without configuring LocalIpc. The Viewer still uses
+Qt and VTK. Link the existing FramePlane target; do not also link a separately
+installed Qt LocalIpc or construct a second Engine/Broker for that application.
+
+This is a source-build choice. The NativeIpc and optional FrameBridge SDK
+installation still require HEADLESS; the normal DEFAULT installation does not
+gain new components from this option. The legacy Qt process tests continue to
+run in DEFAULT with native transport off. With native transport on, run
+`GraphicsEngineNativeFramePlaneProcessTests`,
+`GraphicsEngineNativeFramePlaneReadWriteTest` and, with the renderer enabled,
+`GraphicsEngineNativeRendererCompositionTest`. The composition test links
+both targets, exercises Viewer surface configuration and starts the single
+Native Host without opening a window. It is not a render or display test.
 
 ### Embed a HEADLESS source build
 
