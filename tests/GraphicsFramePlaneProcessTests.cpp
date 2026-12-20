@@ -27,11 +27,11 @@ using namespace GraphicsFramePlane;
 namespace {
 
 /** Starts the frame-plane test peer in @p mode. On POSIX @p childSetup hands the child end of its channel to the spawned process. */
-bool startPeerProcess(QProcess& process, const QString& token, const QString& mode, const QStringList& extraArguments,
-    const std::function<bool(std::function<void()>*, QString*)>& childSetup, QString* error)
+bool startPeerProcess(QProcess& process, const std::string& token, const QString& mode, const QStringList& extraArguments,
+    const std::function<bool(std::function<void()>*, std::string*)>& childSetup, std::string* error)
 {
     process.setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
-    process.setArguments(QStringList{token, mode} + extraArguments);
+    process.setArguments(QStringList{QString::fromStdString(token), mode} + extraArguments);
 #ifndef Q_OS_WIN
     std::function<void()> setup;
     if (childSetup && !childSetup(&setup, error)) return false;
@@ -41,7 +41,7 @@ bool startPeerProcess(QProcess& process, const QString& token, const QString& mo
 #endif
     process.start();
     if (!process.waitForStarted(10000)) {
-        if (error) *error = process.errorString();
+        if (error) *error = process.errorString().toStdString();
         return false;
     }
     return true;
@@ -89,7 +89,7 @@ struct InProcessPeer
 /** Connects a peer that lives in the test process itself, on the host side of a real channel. */
 InProcessPeer connectInProcess(GraphicsFramePlaneHost& host, GraphicsPeerInvitation& invitation, const GraphicsPeerRole role)
 {
-    const QString token = invitation.childToken();
+    const std::string token = invitation.childToken();
     auto future = std::async(std::launch::async, [token, role] { return GraphicsFramePlanePeer::connect(token, role); });
     auto accepted = host.accept(invitation, static_cast<std::uint64_t>(QCoreApplication::applicationPid()), 10000);
     return InProcessPeer{std::move(accepted), future.get()};
@@ -161,24 +161,24 @@ void GraphicsFramePlaneProcessTests::killedProducerRetainedFrameSurvives()
     auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
     auto& host = *hostHolder.value();
-    QString error;
+    std::string error;
     auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 2U}}, &error);
-    QVERIFY2(invitation, qPrintable(error));
+    QVERIFY2(invitation, error.c_str());
     QProcess process;
     process.setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
-    process.setArguments({invitation->childToken(), QStringLiteral("hold")});
+    process.setArguments({QString::fromStdString(invitation->childToken()), QStringLiteral("hold")});
 #ifndef Q_OS_WIN
     std::function<void()> setup;
-    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), qPrintable(error));
+    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), error.c_str());
     process.setChildProcessModifier(setup);
 #endif
     auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
     process.start();
     QVERIFY2(process.waitForStarted(10000), qPrintable(process.errorString()));
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
-    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
-    QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+    QVERIFY2(accepted, accepted.errorMessage.c_str());
     QVERIFY2(process.waitForReadyRead(10000), "producer did not report publication");
     QCOMPARE(process.readLine().trimmed(), QByteArray("PUBLISHED"));
     QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return retained.isValid(); })(), 10000);
@@ -224,9 +224,9 @@ void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit
     auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
     auto& host = *hostHolder.value();
-    QString error;
+    std::string error;
     auto invitation = host.createProducerInvitation(100U, producer.value(), {{credit, 64U, 1U}}, &error);
-    QVERIFY2(invitation, qPrintable(error));
+    QVERIFY2(invitation, error.c_str());
 
     QProcess process;
     auto cleanup = qScopeGuard([&] {
@@ -235,12 +235,12 @@ void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit
         process.waitForFinished(5000);
     });
     QVERIFY2(startPeerProcess(process, invitation->childToken(), QStringLiteral("goodbye-bayer127mp"), {},
-        [&](std::function<void()>* setup, QString* err) { return invitation->channel()->childProcessSetup(setup, err); },
-        &error), qPrintable(error));
+        [&](std::function<void()>* setup, std::string* err) { return invitation->channel()->childProcessSetup(setup, err); },
+        &error), error.c_str());
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
-    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 15000);
-    QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+    QVERIFY2(accepted, accepted.errorMessage.c_str());
     QVERIFY2(process.waitForFinished(25000) || process.state() == QProcess::NotRunning, qPrintable(process.errorString()));
     QCOMPARE(process.exitStatus(), QProcess::NormalExit);
     QCOMPARE(process.exitCode(), 0);
@@ -301,19 +301,19 @@ void GraphicsFramePlaneProcessTests::bidirectionalPeerWriteThroughTheReaderMappi
     auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     QVERIFY(hostHolder.hasValue());
     auto& host = *hostHolder.value();
-    QString error;
+    std::string error;
     auto invitation = host.createReadWriteInvitation(100U, producer, {{256U, 64U, 1U}}, &error);
-    QVERIFY2(invitation, qPrintable(error));
+    QVERIFY2(invitation, error.c_str());
     QProcess process;
     QVERIFY2(startPeerProcess(process, invitation->childToken(), QStringLiteral("dual-fault"), {},
-                 [&](std::function<void()>* setup, QString* setupError) { return invitation->channel()->childProcessSetup(setup, setupError); },
+                 [&](std::function<void()>* setup, std::string* setupError) { return invitation->channel()->childProcessSetup(setup, setupError); },
                  &error),
-        qPrintable(error));
+        error.c_str());
     auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
-    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
-    QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+    QVERIFY2(accepted, accepted.errorMessage.c_str());
     QCOMPARE(accepted.session->role(), GraphicsPeerRole::ReadWrite);
 
     QList<QByteArray> lines;
@@ -366,7 +366,7 @@ struct OfferProbeRig
     }
 
     /** Starts the worker, accepts it and waits for READY. */
-    bool start(QString* error, const QString& mode = QStringLiteral("offer-probe"))
+    bool start(std::string* error, const QString& mode = QStringLiteral("offer-probe"))
     {
         GraphicsFramePlaneHostCallbacks callbacks;
         callbacks.onOfferReleased = [this](GraphicsPeerId, GraphicsConnectionEpoch, const GraphicsOfferId id) {
@@ -403,7 +403,7 @@ struct OfferProbeRig
         invitation = host->createReadWriteInvitation(100U, workerProducer, {{256U, 64U, creditSlots}}, error);
         if (!invitation) return false;
         if (!startPeerProcess(process, invitation->childToken(), mode, {},
-                [&](std::function<void()>* setup, QString* setupError) { return invitation->channel()->childProcessSetup(setup, setupError); },
+                [&](std::function<void()>* setup, std::string* setupError) { return invitation->channel()->childProcessSetup(setup, setupError); },
                 error)) {
             return false;
         }
@@ -518,8 +518,8 @@ QString fieldOf(const QByteArray& line, const char* const key)
 void GraphicsFramePlaneProcessTests::offeredFramesReachARealProcessWithProvenanceOverlapAndInterleavedReleases()
 {
     OfferProbeRig rig;
-    QString error;
-    QVERIFY2(rig.start(&error), qPrintable(error));
+    std::string error;
+    QVERIFY2(rig.start(&error), error.c_str());
     GraphicsFramePlaneHostSession& session = *rig.accepted.session;
     QCOMPARE(session.role(), GraphicsPeerRole::ReadWrite);
 
@@ -613,8 +613,8 @@ void GraphicsFramePlaneProcessTests::offeredFramesReachARealProcessWithProvenanc
 void GraphicsFramePlaneProcessTests::workerKilledDuringOffersLeavesTheHostAccountingClean()
 {
     OfferProbeRig rig;
-    QString error;
-    QVERIFY2(rig.start(&error), qPrintable(error));
+    std::string error;
+    QVERIFY2(rig.start(&error), error.c_str());
     GraphicsFramePlaneHostSession& session = *rig.accepted.session;
 
     GraphicsFrame frame = FramePlaneTest::makeAliasedImageFrame(rig.hostProducer.context());
@@ -659,8 +659,8 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
 {
     OfferProbeRig rig;
     rig.creditSlots = 4U; // the host keeps every result, so each plain or mixed result holds one of the worker's credits
-    QString error;
-    QVERIFY2(rig.start(&error, QStringLiteral("txn-worker")), qPrintable(error));
+    std::string error;
+    QVERIFY2(rig.start(&error, QStringLiteral("txn-worker")), error.c_str());
     GraphicsFramePlaneHostSession& session = *rig.accepted.session;
     QCOMPARE(session.role(), GraphicsPeerRole::ReadWrite);
 
@@ -753,8 +753,8 @@ void GraphicsFramePlaneProcessTests::workerKilledDuringATransactionStormLeavesNo
     OfferProbeRig rig;
     rig.creditSlots = 4U;
     rig.retainResults = false; // each result is validated on arrival and dropped, so the stream keeps recycling credits
-    QString error;
-    QVERIFY2(rig.start(&error, QStringLiteral("txn-worker")), qPrintable(error));
+    std::string error;
+    QVERIFY2(rig.start(&error, QStringLiteral("txn-worker")), error.c_str());
     GraphicsFramePlaneHostSession& session = *rig.accepted.session;
 
     GraphicsFrame frame = FramePlaneTest::makeAliasedImageFrame(rig.hostProducer.context());
@@ -851,20 +851,20 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
     auto& host = *hostHolder.value();
 
     result->hostBefore = FramePlaneTest::processResources();
-    QString error;
+    std::string error;
     // The worker's reader-capable and writer-capable sessions: one ReadWrite session, or a Reader and a Producer session.
     auto readInvitation = paired ? host.createOfferedReaderInvitation(kWorkerId, &error)
                                  : host.createReadWriteInvitation(kWorkerId, producer, {{256U, 64U, 3U}}, &error);
-    QVERIFY2(readInvitation, qPrintable(error));
+    QVERIFY2(readInvitation, error.c_str());
     std::unique_ptr<GraphicsPeerInvitation> writeInvitation;
     if (paired) {
         writeInvitation = host.createProducerInvitation(kWorkerProducerId, producer, {{256U, 64U, 3U}}, &error);
-        QVERIFY2(writeInvitation, qPrintable(error));
+        QVERIFY2(writeInvitation, error.c_str());
     }
     QProcess worker;
     QStringList extra;
-    if (paired) extra << writeInvitation->childToken();
-    const auto childSetup = [&](std::function<void()>* setup, QString* setupError) {
+    if (paired) extra << QString::fromStdString(writeInvitation->childToken());
+    const auto childSetup = [&](std::function<void()>* setup, std::string* setupError) {
 #ifndef Q_OS_WIN
         std::function<void()> first;
         if (!readInvitation->channel()->childProcessSetup(&first, setupError)) return false;
@@ -883,27 +883,27 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
     };
     QVERIFY2(startPeerProcess(worker, readInvitation->childToken(),
                  paired ? QStringLiteral("worker-paired") : QStringLiteral("worker-single"), extra, childSetup, &error),
-        qPrintable(error));
+        error.c_str());
     auto cleanup = qScopeGuard([&] {
         if (worker.state() != QProcess::NotRunning) { worker.write("QUIT\n"); worker.closeWriteChannel(); }
         if (!worker.waitForFinished(5000)) { worker.kill(); worker.waitForFinished(5000); }
     });
     auto pinnedRead = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(worker.processId()), &error);
-    QVERIFY2(pinnedRead.hasValue(), qPrintable(error));
+    QVERIFY2(pinnedRead.hasValue(), error.c_str());
     auto acceptedRead = host.accept(*readInvitation, std::move(pinnedRead).value(), 20000);
-    QVERIFY2(acceptedRead, qPrintable(acceptedRead.errorMessage));
+    QVERIFY2(acceptedRead, acceptedRead.errorMessage.c_str());
     GraphicsPeerAcceptResult acceptedWrite;
     if (paired) {
         auto pinnedWrite = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(worker.processId()), &error);
-        QVERIFY2(pinnedWrite.hasValue(), qPrintable(error));
+        QVERIFY2(pinnedWrite.hasValue(), error.c_str());
         acceptedWrite = host.accept(*writeInvitation, std::move(pinnedWrite).value(), 20000);
-        QVERIFY2(acceptedWrite, qPrintable(acceptedWrite.errorMessage));
+        QVERIFY2(acceptedWrite, acceptedWrite.errorMessage.c_str());
     }
     QByteArray line;
     QVERIFY2(readLineWithin(worker, &line, 30000) && line == "READY", "the worker did not become ready");
 
     auto deviceInvitation = host.createProducerInvitation(kDeviceId, producer, {{256U, 64U, 1U}}, &error);
-    QVERIFY2(deviceInvitation, qPrintable(error));
+    QVERIFY2(deviceInvitation, error.c_str());
     auto device = connectInProcess(host, *deviceInvitation, GraphicsPeerRole::Producer);
     QVERIFY(device.accepted && device.connected);
     GraphicsFramePlanePeerSession& deviceSession = *device.connected.session;
@@ -983,17 +983,17 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
             child->kill(); child->waitForFinished(5000);
         }
     });
-    QString error;
+    std::string error;
     const int count = fault ? 1 : 3;
     for (int i = 0; i < count; ++i) {
         auto invitation = host.createReaderInvitation(200U + i, &error);
-        QVERIFY2(invitation, qPrintable(error));
+        QVERIFY2(invitation, error.c_str());
         auto child = std::make_unique<QProcess>();
         child->setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
-        child->setArguments({invitation->childToken(), fault ? QStringLiteral("reader-fault") : QStringLiteral("reader-hold")});
+        child->setArguments({QString::fromStdString(invitation->childToken()), fault ? QStringLiteral("reader-fault") : QStringLiteral("reader-hold")});
 #ifndef Q_OS_WIN
         std::function<void()> setup;
-        QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), qPrintable(error));
+        QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), error.c_str());
         child->setChildProcessModifier(setup);
 #endif
         children.push_back(std::move(child));
@@ -1001,21 +1001,21 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
         process.start();
         QVERIFY2(process.waitForStarted(10000), qPrintable(process.errorString()));
         auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
-        QVERIFY2(pinned.hasValue(), qPrintable(error));
+        QVERIFY2(pinned.hasValue(), error.c_str());
         auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
-        QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+        QVERIFY2(accepted, accepted.errorMessage.c_str());
         sessions.push_back(accepted.session);
         QVERIFY2(process.waitForReadyRead(10000), "reader did not become ready");
         QCOMPARE(process.readLine().trimmed(), QByteArray("READY"));
     }
     auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 2U}}, &error);
-    QVERIFY2(invitation, qPrintable(error));
+    QVERIFY2(invitation, error.c_str());
     auto child = std::make_unique<QProcess>();
     child->setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
-    child->setArguments({invitation->childToken(), QStringLiteral("hold")});
+    child->setArguments({QString::fromStdString(invitation->childToken()), QStringLiteral("hold")});
 #ifndef Q_OS_WIN
     std::function<void()> setup;
-    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), qPrintable(error));
+    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), error.c_str());
     child->setChildProcessModifier(setup);
 #endif
     children.push_back(std::move(child));
@@ -1023,9 +1023,9 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
     writer.start();
     QVERIFY2(writer.waitForStarted(10000), qPrintable(writer.errorString()));
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(writer.processId()), &error);
-    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
-    QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+    QVERIFY2(accepted, accepted.errorMessage.c_str());
     QVERIFY2(writer.waitForReadyRead(10000), "writer did not publish");
     QCOMPARE(writer.readLine().trimmed(), QByteArray("PUBLISHED"));
     QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return retained.isValid(); })(), 10000);
@@ -1046,13 +1046,13 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
         QVERIFY(!sessions[0]->isEpochDead());
         QTRY_VERIFY_WITH_TIMEOUT(broker.quarantinedBackingCount() >= 1U, 10000);
         auto reconnectInvitation = host.createReaderInvitation(200U, &error);
-        QVERIFY2(reconnectInvitation, qPrintable(error));
+        QVERIFY2(reconnectInvitation, error.c_str());
         auto reconnect = std::make_unique<QProcess>();
         reconnect->setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
-        reconnect->setArguments({reconnectInvitation->childToken(), QStringLiteral("reader-hold")});
+        reconnect->setArguments({QString::fromStdString(reconnectInvitation->childToken()), QStringLiteral("reader-hold")});
 #ifndef Q_OS_WIN
         std::function<void()> reconnectSetup;
-        QVERIFY2(reconnectInvitation->channel()->childProcessSetup(&reconnectSetup, &error), qPrintable(error));
+        QVERIFY2(reconnectInvitation->channel()->childProcessSetup(&reconnectSetup, &error), error.c_str());
         reconnect->setChildProcessModifier(reconnectSetup);
 #endif
         children.push_back(std::move(reconnect));
@@ -1060,9 +1060,9 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
         newReader.start();
         QVERIFY2(newReader.waitForStarted(10000), qPrintable(newReader.errorString()));
         auto newPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(newReader.processId()), &error);
-        QVERIFY2(newPin.hasValue(), qPrintable(error));
+        QVERIFY2(newPin.hasValue(), error.c_str());
         auto newSession = host.accept(*reconnectInvitation, std::move(newPin).value(), 20000);
-        QVERIFY2(newSession, qPrintable(newSession.errorMessage));
+        QVERIFY2(newSession, newSession.errorMessage.c_str());
         QVERIFY(newSession.session->epoch() > sessions[0]->epoch());
         QVERIFY(broker.quarantinedBackingCount() >= 1U);
         QVERIFY2(newReader.waitForReadyRead(10000), "reconnected reader did not become ready");
@@ -1087,25 +1087,25 @@ void GraphicsFramePlaneProcessTests::wrongNonceIsRefused()
     auto holder = GraphicsFramePlaneHost::create(broker);
     QVERIFY(holder.hasValue());
     auto& host = *holder.value();
-    QString error, endpoint;
+    std::string error, endpoint;
     auto invitation = host.createProducerInvitation(101U, producer, {{256U, 64U, 1U}}, &error);
-    QVERIFY2(invitation, qPrintable(error));
+    QVERIFY2(invitation, error.c_str());
     std::array<std::uint8_t, kNonceBytes> nonce{};
     QVERIFY(decodeInvitationToken(invitation->childToken(), &endpoint, &nonce, &error));
     nonce[0] ^= 0xffU;
     QProcess process;
     process.setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
-    process.setArguments({encodeInvitationToken(endpoint, nonce), QStringLiteral("hold")});
+    process.setArguments({QString::fromStdString(encodeInvitationToken(endpoint, nonce)), QStringLiteral("hold")});
 #ifndef Q_OS_WIN
     std::function<void()> setup;
-    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), qPrintable(error));
+    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), error.c_str());
     process.setChildProcessModifier(setup);
 #endif
     auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
     process.start();
     QVERIFY2(process.waitForStarted(10000), qPrintable(process.errorString()));
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
-    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 10000);
     QVERIFY(!accepted);
     QCOMPARE(accepted.rejectReason, GraphicsPeerRejectReason::BadNonce);
@@ -1128,22 +1128,22 @@ void GraphicsFramePlaneProcessTests::foreignPidIsRefused()
     auto holder = GraphicsFramePlaneHost::create(broker);
     QVERIFY(holder.hasValue());
     auto& host = *holder.value();
-    QString error;
+    std::string error;
     auto invitation = host.createProducerInvitation(101U, producer, {{256U, 64U, 1U}}, &error);
-    QVERIFY2(invitation, qPrintable(error));
+    QVERIFY2(invitation, error.c_str());
     QProcess process;
     process.setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
-    process.setArguments({invitation->childToken(), QStringLiteral("foreign-pid")});
+    process.setArguments({QString::fromStdString(invitation->childToken()), QStringLiteral("foreign-pid")});
 #ifndef Q_OS_WIN
     std::function<void()> setup;
-    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), qPrintable(error));
+    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), error.c_str());
     process.setChildProcessModifier(setup);
 #endif
     auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
     process.start();
     QVERIFY(process.waitForStarted(10000));
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
-    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 10000);
     QVERIFY(!accepted);
     QCOMPARE(accepted.rejectReason, GraphicsPeerRejectReason::ProcessIdMismatch);
@@ -1156,27 +1156,27 @@ void GraphicsFramePlaneProcessTests::foreignPidIsRefused()
 void GraphicsFramePlaneProcessTests::readerRefusesFrameWithMismatchedGenerationWord()
 {
     FramePlaneTest::HostRoleDriver driver;
-    QString error;
-    QVERIFY2(driver.open(&error), qPrintable(error));
+    std::string error;
+    QVERIFY2(driver.open(&error), error.c_str());
     QProcess reader;
     auto cleanup = qScopeGuard([&] { if (reader.state() != QProcess::NotRunning) { reader.kill(); reader.waitForFinished(5000); } });
     QVERIFY2(startPeerProcess(reader, driver.childToken(), QStringLiteral("reader-report"), {},
-                 [&](std::function<void()>* setup, QString* childError) { return driver.childProcessSetup(setup, childError); }, &error),
-        qPrintable(error));
-    QVERIFY2(driver.acceptReader(reader.processId(), 7U, 1U, &error), qPrintable(error));
+                 [&](std::function<void()>* setup, std::string* childError) { return driver.childProcessSetup(setup, childError); }, &error),
+        error.c_str());
+    QVERIFY2(driver.acceptReader(reader.processId(), 7U, 1U, &error), error.c_str());
     QByteArray line;
     QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
     QCOMPARE(line, QByteArray("READY"));
 
     // The driver is proven by a correct Frame: backing sealed at generation 1, lease generation 1, fill 0x5a (90).
     constexpr GraphicsAllocationId kAllocation = 500U;
-    QVERIFY2(driver.installBacking(kAllocation, 0x5AU, 1U, &error), qPrintable(error));
-    QVERIFY2(driver.sendFrame(1U, 1U, 0x5AU, &error), qPrintable(error));
+    QVERIFY2(driver.installBacking(kAllocation, 0x5AU, 1U, &error), error.c_str());
+    QVERIFY2(driver.sendFrame(1U, 1U, 0x5AU, &error), error.c_str());
     QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not accept the correct Frame");
     QCOMPARE(line, QByteArray("FRAME 90 90 1"));
 
     // A Frame whose lease generation (2) disagrees with the backing's generation word (1): refused with its named error.
-    QVERIFY2(driver.sendFrame(2U, 2U, 0x5AU, &error), qPrintable(error));
+    QVERIFY2(driver.sendFrame(2U, 2U, 0x5AU, &error), error.c_str());
     QList<QByteArray> lines;
     QVERIFY2(readUntilLine(reader, "ENDED ", &lines, 10000), "reader did not end its session after the mismatched Frame");
     QCOMPARE(lines.back(), QByteArray("ENDED ProtocolError FrameDecodeFailed"));
@@ -1189,10 +1189,10 @@ void GraphicsFramePlaneProcessTests::readerRefusesFrameWithMismatchedGenerationW
     QElapsedTimer timer;
     timer.start();
     while (!closed && timer.elapsed() < 10000) {
-        Ipc::IpcChannel::Message message;
-        QString receiveError;
+        Ipc::native::IpcChannel::Message message;
+        std::string receiveError;
         switch (driver.channel().receive(&message, 1000, &receiveError)) {
-        case Ipc::IpcChannel::ReceiveStatus::Message: {
+        case Ipc::native::IpcChannel::ReceiveStatus::Message: {
             MessageType type{};
             QVERIFY(peekMessageHeader(message.payload, &type) == MessageHeaderStatus::Ok);
             if (type == MessageType::Release) {
@@ -1203,10 +1203,10 @@ void GraphicsFramePlaneProcessTests::readerRefusesFrameWithMismatchedGenerationW
             }
             break;
         }
-        case Ipc::IpcChannel::ReceiveStatus::Timeout:
+        case Ipc::native::IpcChannel::ReceiveStatus::Timeout:
             break;
-        case Ipc::IpcChannel::ReceiveStatus::Closed:
-        case Ipc::IpcChannel::ReceiveStatus::Error:
+        case Ipc::native::IpcChannel::ReceiveStatus::Closed:
+        case Ipc::native::IpcChannel::ReceiveStatus::Error:
             closed = true;
             break;
         }
@@ -1239,35 +1239,35 @@ void GraphicsFramePlaneProcessTests::readerDescriptorRefusesWritableMapping()
         }
     });
 
-    QString error;
+    std::string error;
     auto readerInvitation = host.createReaderInvitation(200U, &error);
-    QVERIFY2(readerInvitation, qPrintable(error));
+    QVERIFY2(readerInvitation, error.c_str());
     QVERIFY2(startPeerProcess(reader, readerInvitation->childToken(), QStringLiteral("reader-write-map"), {},
-                 [&](std::function<void()>* setup, QString* childError) {
+                 [&](std::function<void()>* setup, std::string* childError) {
                      return readerInvitation->channel()->childProcessSetup(setup, childError);
                  },
                  &error),
-        qPrintable(error));
+        error.c_str());
     auto readerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(reader.processId()), &error);
-    QVERIFY2(readerPin.hasValue(), qPrintable(error));
+    QVERIFY2(readerPin.hasValue(), error.c_str());
     auto readerAccepted = host.accept(*readerInvitation, std::move(readerPin).value(), 20000);
-    QVERIFY2(readerAccepted, qPrintable(readerAccepted.errorMessage));
+    QVERIFY2(readerAccepted, readerAccepted.errorMessage.c_str());
     QByteArray line;
     QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
     QCOMPARE(line, QByteArray("READY"));
 
     auto writerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 1U}}, &error);
-    QVERIFY2(writerInvitation, qPrintable(error));
+    QVERIFY2(writerInvitation, error.c_str());
     QVERIFY2(startPeerProcess(writer, writerInvitation->childToken(), QStringLiteral("hold"), {},
-                 [&](std::function<void()>* setup, QString* childError) {
+                 [&](std::function<void()>* setup, std::string* childError) {
                      return writerInvitation->channel()->childProcessSetup(setup, childError);
                  },
                  &error),
-        qPrintable(error));
+        error.c_str());
     auto writerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(writer.processId()), &error);
-    QVERIFY2(writerPin.hasValue(), qPrintable(error));
+    QVERIFY2(writerPin.hasValue(), error.c_str());
     auto writerAccepted = host.accept(*writerInvitation, std::move(writerPin).value(), 20000);
-    QVERIFY2(writerAccepted, qPrintable(writerAccepted.errorMessage));
+    QVERIFY2(writerAccepted, writerAccepted.errorMessage.c_str());
     QVERIFY2(readLineWithin(writer, &line, 10000), "writer did not report PUBLISHED");
     QCOMPARE(line, QByteArray("PUBLISHED"));
 
@@ -1328,35 +1328,35 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
         }
     });
 
-    QString error;
+    std::string error;
     auto readerInvitation = host.createReaderInvitation(200U, &error);
-    QVERIFY2(readerInvitation, qPrintable(error));
+    QVERIFY2(readerInvitation, error.c_str());
     QVERIFY2(startPeerProcess(reader, readerInvitation->childToken(), QStringLiteral("reader-hold"), {},
-                 [&](std::function<void()>* setup, QString* childError) {
+                 [&](std::function<void()>* setup, std::string* childError) {
                      return readerInvitation->channel()->childProcessSetup(setup, childError);
                  },
                  &error),
-        qPrintable(error));
+        error.c_str());
     auto readerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(reader.processId()), &error);
-    QVERIFY2(readerPin.hasValue(), qPrintable(error));
+    QVERIFY2(readerPin.hasValue(), error.c_str());
     auto readerAccepted = host.accept(*readerInvitation, std::move(readerPin).value(), 20000);
-    QVERIFY2(readerAccepted, qPrintable(readerAccepted.errorMessage));
+    QVERIFY2(readerAccepted, readerAccepted.errorMessage.c_str());
     QByteArray line;
     QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
     QCOMPARE(line, QByteArray("READY"));
 
     auto writerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 3U}}, &error);
-    QVERIFY2(writerInvitation, qPrintable(error));
+    QVERIFY2(writerInvitation, error.c_str());
     QVERIFY2(startPeerProcess(writer, writerInvitation->childToken(), QStringLiteral("producer-step"), {},
-                 [&](std::function<void()>* setup, QString* childError) {
+                 [&](std::function<void()>* setup, std::string* childError) {
                      return writerInvitation->channel()->childProcessSetup(setup, childError);
                  },
                  &error),
-        qPrintable(error));
+        error.c_str());
     auto writerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(writer.processId()), &error);
-    QVERIFY2(writerPin.hasValue(), qPrintable(error));
+    QVERIFY2(writerPin.hasValue(), error.c_str());
     auto writerAccepted = host.accept(*writerInvitation, std::move(writerPin).value(), 20000);
-    QVERIFY2(writerAccepted, qPrintable(writerAccepted.errorMessage));
+    QVERIFY2(writerAccepted, writerAccepted.errorMessage.c_str());
     QVERIFY2(readLineWithin(writer, &line, 10000), "writer did not report READY");
     QCOMPARE(line, QByteArray("READY"));
     QTRY_COMPARE_WITH_TIMEOUT(writerAccepted.session->stats().grants, std::uint64_t{3}, 10000);
@@ -1529,21 +1529,21 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
         }
     });
 
-    QString error;
+    std::string error;
     const auto launchReader = [&](QProcess& proc, const GraphicsPeerId peerId, const QString& mode,
                                 std::shared_ptr<GraphicsFramePlaneHostSession>* outSession) {
         auto invitation = host.createReaderInvitation(peerId, &error);
-        QVERIFY2(invitation, qPrintable(error));
+        QVERIFY2(invitation, error.c_str());
         QVERIFY2(startPeerProcess(proc, invitation->childToken(), mode, {},
-                     [&](std::function<void()>* setup, QString* childError) {
+                     [&](std::function<void()>* setup, std::string* childError) {
                          return invitation->channel()->childProcessSetup(setup, childError);
                      },
                      &error),
-            qPrintable(error));
+            error.c_str());
         auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(proc.processId()), &error);
-        QVERIFY2(pinned.hasValue(), qPrintable(error));
+        QVERIFY2(pinned.hasValue(), error.c_str());
         auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
-        QVERIFY2(accepted, qPrintable(accepted.errorMessage));
+        QVERIFY2(accepted, accepted.errorMessage.c_str());
         QByteArray readyLine;
         QVERIFY2(readLineWithin(proc, &readyLine, 10000), "reader did not report READY");
         QCOMPARE(readyLine, QByteArray("READY"));
@@ -1560,18 +1560,18 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
     if (QTest::currentTestFailed()) return;
 
     auto writerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 24U}}, &error);
-    QVERIFY2(writerInvitation, qPrintable(error));
+    QVERIFY2(writerInvitation, error.c_str());
     QVERIFY2(startPeerProcess(writer, writerInvitation->childToken(), QStringLiteral("producer-stream"),
                  {QString::number(kFrameCount)},
-                 [&](std::function<void()>* setup, QString* childError) {
+                 [&](std::function<void()>* setup, std::string* childError) {
                      return writerInvitation->channel()->childProcessSetup(setup, childError);
                  },
                  &error),
-        qPrintable(error));
+        error.c_str());
     auto writerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(writer.processId()), &error);
-    QVERIFY2(writerPin.hasValue(), qPrintable(error));
+    QVERIFY2(writerPin.hasValue(), error.c_str());
     auto writerAccepted = host.accept(*writerInvitation, std::move(writerPin).value(), 20000);
-    QVERIFY2(writerAccepted, qPrintable(writerAccepted.errorMessage));
+    QVERIFY2(writerAccepted, writerAccepted.errorMessage.c_str());
 
     QList<QByteArray> writerLines;
     QVERIFY2(readUntilLine(writer, "DONE", &writerLines, 20000), "streaming producer did not finish within watchdog");

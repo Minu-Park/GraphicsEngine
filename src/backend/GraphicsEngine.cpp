@@ -196,7 +196,7 @@ public:
     void startSampler();
     void stopSampler() noexcept;
     void observeBudget(std::weak_ptr<BrokerArenaObserver> observer);
-#if !defined(GRAPHICSENGINE_NATIVE_BACKING) || defined(GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
     [[nodiscard]] std::optional<std::size_t> nativeBudgetForTesting() const noexcept;
 #endif
     /** Adaptive reclaim target T (never below the floor); no value in Fixed mode, which has no sampled target. */
@@ -1014,7 +1014,7 @@ void ManagedArena::releaseCommitment(
     // Only a new OS reading can restore room.
 }
 
-#if !defined(GRAPHICSENGINE_NATIVE_BACKING) || defined(GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 std::optional<std::size_t> ManagedArena::nativeBudgetForTesting() const noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -3036,7 +3036,7 @@ void ManagedArena::brokerAdjustGrantedCredits(const std::uint64_t producerId, co
     }
 }
 
-#if !defined(GRAPHICSENGINE_NATIVE_BACKING) || defined(GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 std::unique_ptr<GraphicsEngine> SharedArenaAccess::createSampledTestEngine(const std::size_t floorBytes)
 {
     return std::unique_ptr<GraphicsEngine>(new GraphicsEngine(GraphicsEngine::Config::adaptive(floorBytes), false));

@@ -1,4 +1,4 @@
-# Both profiles share one Engine and test definition. Only the platform storage binding differs.
+# All renderer and headless profiles share the native Engine and storage binding.
 include(GenerateExportHeader)
 
 if(GRAPHICSENGINE_BUILD_SHARED)
@@ -28,7 +28,7 @@ target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuBayer.cpp src/data/
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuColorDecode.cpp src/data/GraphicsCpuColorDecode.h)
 if(NOT GRAPHICSENGINE_BUILD_SHARED)
     target_compile_definitions(GraphicsEngineCpu PUBLIC GRAPHICSENGINECPU_STATIC_DEFINE)
-    # Static CPU can be linked by the native or Qt shared composition.
+    # Static CPU can be linked by a shared consumer.
     set_target_properties(GraphicsEngineCpu PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 set_target_properties(GraphicsEngineCpu PROPERTIES
@@ -44,18 +44,14 @@ target_include_directories(GraphicsEngineCpu PUBLIC
 target_link_libraries(GraphicsEngineCpu PUBLIC GraphicsEngine::Contracts)
 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineCpu)
 
-# DEFAULT may select native source targets without expanding its ordinary install.
-if(GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" AND GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+# Preserve the ordinary renderer install footprint. Explicit Engine SDK
+# consumers install the existing sibling CpuSDK as well.
+if(GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" AND NOT GRAPHICSENGINE_BUILD_WORKBENCH)
     set(_ge_native_install_scope EXCLUDE_FROM_ALL)
 else()
     unset(_ge_native_install_scope)
 endif()
-if(_ge_native_engine)
-    set(_ge_cpu_install COMPONENT CpuSDK ${_ge_native_install_scope})
-else()
-    # Preserve the explicit legacy EngineSDK bundle; default installation stays unchanged.
-    set(_ge_cpu_install COMPONENT EngineSDK EXCLUDE_FROM_ALL)
-endif()
+set(_ge_cpu_install COMPONENT CpuSDK ${_ge_native_install_scope})
 install(FILES src/data/GraphicsCpuProcessing.h src/data/GraphicsCpuRangeProfile.h
     src/data/GraphicsCpuImageProfile.h src/data/GraphicsCpuProjection.h
     "${CMAKE_CURRENT_BINARY_DIR}/cpu/GraphicsEngineCpuExport.h"
@@ -93,10 +89,9 @@ set(_ge_backend_sources
     src/backend/GraphicsSharedBroker.cpp
     src/backend/GraphicsSharedBroker.h
     src/backend/ManagedArenaBlock.h
+    src/ipc/NativeSharedRegion.cpp
+    src/ipc/RegionDescriptor.cpp
 )
-if(_ge_native_engine)
-    list(APPEND _ge_backend_sources src/ipc/NativeSharedRegion.cpp src/ipc/RegionDescriptor.cpp)
-endif()
 add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE} ${_ge_backend_sources})
 add_library(GraphicsEngine::Engine ALIAS GraphicsEngineBackend)
 generate_export_header(GraphicsEngineBackend
@@ -133,24 +128,15 @@ target_link_libraries(GraphicsEngineBackend
         GraphicsEngine::Contracts
         Threads::Threads
 )
-# An installed NativeIpc consumer must bind the Engine variant that owns its
-# native RegionDescriptor symbols, not a Qt Engine from another prefix.
+# A same-version NativeIpc SDK must not bind an old Qt Engine.
 set_property(TARGET GraphicsEngineBackend APPEND PROPERTY
     COMPATIBLE_INTERFACE_STRING GRAPHICSENGINE_ENGINE_BACKING)
-if(_ge_native_engine)
-    set_property(TARGET GraphicsEngineBackend PROPERTY INTERFACE_GRAPHICSENGINE_ENGINE_BACKING native)
-    target_compile_definitions(GraphicsEngineBackend PRIVATE GRAPHICSENGINE_NATIVE_BACKING)
-    if(UNIX AND NOT APPLE)
-        target_link_libraries(GraphicsEngineBackend PRIVATE rt)
-    endif()
-    graphicsengine_assert_no_qt_or_vtk(GraphicsEngineBackend)
-    set(_ge_engine_install COMPONENT EngineSDK ${_ge_native_install_scope})
-else()
-    set_property(TARGET GraphicsEngineBackend PROPERTY INTERFACE_GRAPHICSENGINE_ENGINE_BACKING qt)
-    target_link_libraries(GraphicsEngineBackend PRIVATE GraphicsEngine::LocalIpc)
-    graphicsengine_assert_qt_core_only(GraphicsEngineBackend)
-    set(_ge_engine_install COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+set_property(TARGET GraphicsEngineBackend PROPERTY INTERFACE_GRAPHICSENGINE_ENGINE_BACKING native)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(GraphicsEngineBackend PRIVATE rt)
 endif()
+graphicsengine_assert_no_qt_or_vtk(GraphicsEngineBackend)
+set(_ge_engine_install COMPONENT EngineSDK ${_ge_native_install_scope})
 install(FILES
     src/backend/GraphicsEngine.h
     "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
@@ -215,17 +201,13 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         AUTORCC OFF
         AUTOUIC OFF
     )
-    if(_ge_native_engine)
-        target_link_libraries(GraphicsEngineBackendTests PRIVATE GraphicsEngine::Engine Threads::Threads)
-        target_compile_definitions(GraphicsEngineBackendTests PRIVATE
-            GRAPHICSENGINE_NATIVE_BACKING GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
-        add_executable(GraphicsEngineNativeSharedRegionTests tests/GraphicsNativeSharedRegionTests.cpp)
-        target_compile_definitions(GraphicsEngineNativeSharedRegionTests PRIVATE GRAPHICSENGINE_NATIVE_BACKING)
-        target_link_libraries(GraphicsEngineNativeSharedRegionTests PRIVATE GraphicsEngine::Engine)
-        add_test(NAME GraphicsEngineNativeSharedRegionTests COMMAND GraphicsEngineNativeSharedRegionTests)
-    else()
-        target_link_libraries(GraphicsEngineBackendTests PRIVATE GraphicsEngine::Engine GraphicsEngine::LocalIpc Threads::Threads)
-    endif()
+    target_link_libraries(GraphicsEngineBackendTests PRIVATE GraphicsEngine::Engine Threads::Threads)
+    target_compile_definitions(GraphicsEngineBackendTests PRIVATE GRAPHICSENGINE_NATIVE_BACKING
+        GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
+    add_executable(GraphicsEngineNativeSharedRegionTests tests/GraphicsNativeSharedRegionTests.cpp)
+    target_compile_definitions(GraphicsEngineNativeSharedRegionTests PRIVATE GRAPHICSENGINE_NATIVE_BACKING)
+    target_link_libraries(GraphicsEngineNativeSharedRegionTests PRIVATE GraphicsEngine::Engine)
+    add_test(NAME GraphicsEngineNativeSharedRegionTests COMMAND GraphicsEngineNativeSharedRegionTests)
     target_compile_features(GraphicsEngineBackendTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineBackendTests
         COMMAND GraphicsEngineBackendTests)
@@ -249,14 +231,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_BINARY_DIR}/backend
     )
-    if(_ge_native_engine)
-        target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
-        target_compile_definitions(GraphicsEngineBackendZeroAllocTests PRIVATE GRAPHICSENGINE_NATIVE_BACKING)
-        if(UNIX AND NOT APPLE)
-            target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE rt)
-        endif()
-    else()
-        target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE GraphicsEngine::Contracts GraphicsEngine::LocalIpc Threads::Threads)
+    target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
+    target_compile_definitions(GraphicsEngineBackendZeroAllocTests PRIVATE GRAPHICSENGINE_NATIVE_BACKING)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE rt)
     endif()
     target_compile_features(GraphicsEngineBackendZeroAllocTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineBackendZeroAllocTests

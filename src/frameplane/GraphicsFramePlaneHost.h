@@ -2,7 +2,7 @@
 
 /**
  * @file GraphicsFramePlaneHost.h
- * @brief Host side of the frame-plane session protocol over GraphicsSharedBroker and LocalIpc.
+ * @brief Host side of the frame-plane session protocol over GraphicsSharedBroker and NativeIpc.
  *
  * The host authenticates each peer process, binds it to a never-reused connection epoch and the broker, grants a
  * producer its credits ahead of time, publishes and shares frames over checked messages, and ends an epoch either

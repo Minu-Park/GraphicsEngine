@@ -29,19 +29,20 @@ endif()
 
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
 set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
-# Default to native for new HEADLESS builds on the supported process transports.
-# Keep the existing DEFAULT profile and any explicit ON/OFF cache or parent value.
+# Frame IPC has one implementation. Engine-only consumers may omit it.
 set(_ge_native_frameplane_default OFF)
-if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS" AND
+if(NOT GRAPHICSENGINE_PROFILE STREQUAL "WIRE" AND
    CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$")
     set(_ge_native_frameplane_default ON)
 endif()
 option(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE "Build the Qt-free local process transport."
     ${_ge_native_frameplane_default})
 unset(_ge_native_frameplane_default)
-if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE AND
-   (GRAPHICSENGINE_PROFILE STREQUAL "WIRE" OR GRAPHICSENGINE_BUILD_WORKBENCH OR GRAPHICSENGINE_BUILD_PERF_TESTS))
-    message(FATAL_ERROR "Native FramePlane is not available in WIRE, Workbench or the Qt performance harness")
+if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE AND GRAPHICSENGINE_PROFILE STREQUAL "WIRE")
+    message(FATAL_ERROR "FramePlane is not available in WIRE")
+endif()
+if(GRAPHICSENGINE_BUILD_PERF_TESTS AND NOT GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+    message(FATAL_ERROR "FramePlane performance tests require native FramePlane")
 endif()
 option(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK "Install the native FrameBridge SDK in HEADLESS." OFF)
 if(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK AND
@@ -62,13 +63,6 @@ if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE AND
     message(FATAL_ERROR "The portable Workbench consumer requires a standalone HEADLESS build")
 endif()
 
-# Native transport, HEADLESS and Workbench select the native backing owner.
-# DEFAULT retains the Qt transport unless the embedding owner selects native.
-set(_ge_native_engine OFF)
-if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS" OR GRAPHICSENGINE_BUILD_WORKBENCH
-   OR GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
-    set(_ge_native_engine ON)
-endif()
 if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" OR GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" AND NOT PROJECT_IS_TOP_LEVEL)
         message(FATAL_ERROR "WIRE requires a standalone build")
@@ -218,7 +212,7 @@ target_sources(GraphicsEngineRenderInput INTERFACE
 
 # The standalone packet and Contracts may be consumed without the Engine/Cpu
 # packages. Keep them in the same already-required install component.
-if(_ge_native_engine)
+if(NOT GRAPHICSENGINE_PROFILE STREQUAL "WIRE")
     install(FILES src/data/GraphicsRenderSource.h
         DESTINATION include/GraphicsEngine/data ${_ge_contract_install})
     install(TARGETS GraphicsEngineRenderInput EXPORT GraphicsEngineRenderInputTargets ${_ge_contract_install})
@@ -262,28 +256,30 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 endif()
 
-function(graphicsengine_add_frame_plane ipc_target)
+set(_ge_frame_plane_sources
+    src/frameplane/FramePlaneValues.h
+    src/frameplane/GraphicsFramePlaneHost.cpp
+    src/frameplane/GraphicsFramePlaneHost.h
+    src/frameplane/GraphicsFramePlaneOutbox.h
+    src/frameplane/GraphicsFramePlanePeer.cpp
+    src/frameplane/GraphicsFramePlanePeer.h
+    src/frameplane/GraphicsFramePlaneProtocol.cpp
+    src/frameplane/GraphicsFramePlaneProtocol.h
+    src/frameplane/GraphicsFramePlaneStorage.h
+    src/frameplane/GraphicsFramePlaneTypes.cpp
+    src/frameplane/GraphicsFramePlaneTypes.h
+    src/frameplane/GraphicsPeerProcess.cpp
+    src/frameplane/GraphicsPeerProcess.h
+)
+
+function(graphicsengine_add_frame_plane)
     if(GRAPHICSENGINE_BUILD_SHARED)
         set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE SHARED)
     else()
         set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE STATIC)
     endif()
 
-    add_library(GraphicsEngineFramePlane ${GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE}
-        src/frameplane/FramePlaneValues.h
-        src/frameplane/GraphicsFramePlaneHost.cpp
-        src/frameplane/GraphicsFramePlaneHost.h
-        src/frameplane/GraphicsFramePlaneOutbox.h
-        src/frameplane/GraphicsFramePlanePeer.cpp
-        src/frameplane/GraphicsFramePlanePeer.h
-        src/frameplane/GraphicsFramePlaneProtocol.cpp
-        src/frameplane/GraphicsFramePlaneProtocol.h
-        src/frameplane/GraphicsFramePlaneStorage.h
-        src/frameplane/GraphicsFramePlaneTypes.cpp
-        src/frameplane/GraphicsFramePlaneTypes.h
-        src/frameplane/GraphicsPeerProcess.cpp
-        src/frameplane/GraphicsPeerProcess.h
-    )
+    add_library(GraphicsEngineFramePlane ${GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE} ${_ge_frame_plane_sources})
     add_library(GraphicsEngine::FramePlane ALIAS GraphicsEngineFramePlane)
     generate_export_header(GraphicsEngineFramePlane
         EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/frameplane/GraphicsEngineFramePlaneExport.h")
@@ -311,19 +307,15 @@ function(graphicsengine_add_frame_plane ipc_target)
     target_link_libraries(GraphicsEngineFramePlane
         PUBLIC
             GraphicsEngine::Engine
-            ${ipc_target}
+            GraphicsEngine::NativeIpc
             GraphicsEngine::FrameWire
             Threads::Threads
     )
     if(WIN32)
         target_link_libraries(GraphicsEngineFramePlane PRIVATE bcrypt)
     endif()
-    if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
-        target_compile_definitions(GraphicsEngineFramePlane PUBLIC GRAPHICSENGINE_NATIVE_FRAMEPLANE)
-        graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFramePlane)
-    else()
-        graphicsengine_assert_qt_core_only(GraphicsEngineFramePlane)
-    endif()
+    target_compile_definitions(GraphicsEngineFramePlane PUBLIC GRAPHICSENGINE_NATIVE_FRAMEPLANE)
+    graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFramePlane)
 endfunction()
 
 include(cmake/GraphicsEngineNativeTransport.cmake)
@@ -366,111 +358,18 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
     return()
 endif()
 
-include(GenerateExportHeader)
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
-if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
-    include(cmake/GraphicsEngineBackend.cmake)
-    graphicsengine_add_native_transport()
-    if(GRAPHICSENGINE_BUILD_TESTS)
-        find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
-    endif()
-elseif(GRAPHICSENGINE_BUILD_WORKBENCH)
-    include(cmake/GraphicsEngineBackend.cmake)
-    if(GRAPHICSENGINE_BUILD_TESTS)
-        find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
-    endif()
-else()
-
-if(GRAPHICSENGINE_BUILD_SHARED)
-    set(GRAPHICSENGINE_LOCALIPC_LIBRARY_TYPE SHARED)
-else()
-    set(GRAPHICSENGINE_LOCALIPC_LIBRARY_TYPE STATIC)
-endif()
-
-add_library(GraphicsEngineLocalIpc ${GRAPHICSENGINE_LOCALIPC_LIBRARY_TYPE}
-    src/ipc/IpcChannel.cpp
-    src/ipc/IpcChannel.h
-    src/ipc/IpcEnvelope.h
-    src/ipc/IpcTransportTypes.h
-    src/ipc/NativeIpcChannel.cpp
-    src/ipc/NativeIpcChannel.h
-    src/ipc/NativeMessageFramer.h
-    src/ipc/MessageFramer.cpp
-    src/ipc/MessageFramer.h
-    src/ipc/RegionDescriptor.cpp
-    src/ipc/RegionDescriptor.h
-    src/ipc/NativeSharedRegion.cpp
-    src/ipc/SharedRegion.cpp
-    src/ipc/SharedRegion.h
-)
-add_library(GraphicsEngine::LocalIpc ALIAS GraphicsEngineLocalIpc)
-generate_export_header(GraphicsEngineLocalIpc
-    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/ipc/GraphicsEngineLocalIpcExport.h")
-target_sources(GraphicsEngineLocalIpc PRIVATE
-    "${CMAKE_CURRENT_BINARY_DIR}/ipc/GraphicsEngineLocalIpcExport.h")
-if(NOT GRAPHICSENGINE_BUILD_SHARED)
-    target_compile_definitions(GraphicsEngineLocalIpc PUBLIC GRAPHICSENGINELOCALIPC_STATIC_DEFINE)
-endif()
-if(WIN32)
-    target_compile_definitions(GraphicsEngineLocalIpc PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-endif()
-set_target_properties(GraphicsEngineLocalIpc PROPERTIES
-    EXPORT_NAME LocalIpc
-    VERSION ${PROJECT_VERSION}
-    INTERFACE_GRAPHICSENGINE_IPC_ABI qt
-    AUTOMOC OFF
-    AUTORCC OFF
-    AUTOUIC OFF
-)
-set_property(TARGET GraphicsEngineLocalIpc APPEND PROPERTY
-    COMPATIBLE_INTERFACE_STRING GRAPHICSENGINE_IPC_ABI)
-target_compile_features(GraphicsEngineLocalIpc PUBLIC cxx_std_17)
-target_include_directories(GraphicsEngineLocalIpc
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/ipc>
-        $<INSTALL_INTERFACE:include/GraphicsEngine>
-        $<INSTALL_INTERFACE:include/GraphicsEngine/ipc>
-)
-target_link_libraries(GraphicsEngineLocalIpc
-    PUBLIC
-        Qt6::Core
-)
-if(WIN32)
-    target_link_libraries(GraphicsEngineLocalIpc PRIVATE advapi32 bcrypt)
-elseif(UNIX AND NOT APPLE)
-    target_link_libraries(GraphicsEngineLocalIpc PRIVATE rt)
-endif()
-graphicsengine_assert_qt_core_only(GraphicsEngineLocalIpc)
-install(FILES
-    src/ipc/IpcChannel.h
-    src/ipc/IpcTransportTypes.h
-    src/ipc/MessageFramer.h
-    src/ipc/RegionDescriptor.h
-    src/ipc/SharedRegion.h
-    "${CMAKE_CURRENT_BINARY_DIR}/ipc/GraphicsEngineLocalIpcExport.h"
-    DESTINATION "include/GraphicsEngine/ipc" COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
-install(TARGETS GraphicsEngineLocalIpc EXPORT GraphicsEngineLocalIpcTargets
-    ARCHIVE DESTINATION lib COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL
-    LIBRARY DESTINATION lib COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL
-    RUNTIME DESTINATION bin COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
-install(EXPORT GraphicsEngineLocalIpcTargets NAMESPACE GraphicsEngine::
-    DESTINATION lib/cmake/GraphicsEngineLocalIpc COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
-configure_package_config_file(cmake/GraphicsEngineLocalIpcConfig.cmake.in
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfig.cmake"
-    INSTALL_DESTINATION lib/cmake/GraphicsEngineLocalIpc)
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfigVersion.cmake"
-    DESTINATION lib/cmake/GraphicsEngineLocalIpc COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
-
 include(cmake/GraphicsEngineBackend.cmake)
-
-graphicsengine_add_frame_plane(GraphicsEngine::LocalIpc)
-
+if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+    graphicsengine_add_native_transport()
+endif()
+if(GRAPHICSENGINE_BUILD_RENDERER OR GRAPHICSENGINE_BUILD_TESTS OR GRAPHICSENGINE_BUILD_PERF_TESTS)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
+endif()
 if(GRAPHICSENGINE_BUILD_TESTS)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+endif()
+
+if(GRAPHICSENGINE_BUILD_TESTS AND GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
     qt_add_executable(IpcChannelTestChild
         tests/ipc/IpcChannelTestChild.cpp
         tests/ipc/IpcTestSupport.h
@@ -484,7 +383,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
-    target_link_libraries(IpcChannelTestChild PRIVATE GraphicsEngine::LocalIpc)
+    target_link_libraries(IpcChannelTestChild PRIVATE GraphicsEngine::NativeIpc Qt6::Core)
     target_compile_features(IpcChannelTestChild PRIVATE cxx_std_17)
     graphicsengine_assert_qt_core_only(IpcChannelTestChild)
 
@@ -500,7 +399,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
-    target_link_libraries(IpcChannelTests PRIVATE GraphicsEngine::LocalIpc Qt6::Test)
+    target_link_libraries(IpcChannelTests PRIVATE GraphicsEngine::NativeIpc Qt6::Test)
     target_compile_features(IpcChannelTests PRIVATE cxx_std_17)
     set(_graphicsengine_ipc_qtest_report_dir "${CMAKE_BINARY_DIR}/Testing/QtTest")
     file(MAKE_DIRECTORY "${_graphicsengine_ipc_qtest_report_dir}")
@@ -519,8 +418,9 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_include_directories(GraphicsEngineSharedBrokerTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_compile_definitions(GraphicsEngineSharedBrokerTests PRIVATE GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
     target_link_libraries(GraphicsEngineSharedBrokerTests
-        PRIVATE GraphicsEngine::Engine GraphicsEngine::LocalIpc Qt6::Test Threads::Threads
+        PRIVATE GraphicsEngine::Engine Qt6::Test Threads::Threads
     )
     target_compile_features(GraphicsEngineSharedBrokerTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineSharedBrokerTests
@@ -553,6 +453,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     target_link_libraries(GraphicsFramePlaneTestPeer PRIVATE GraphicsEngine::FramePlane Threads::Threads)
     target_compile_features(GraphicsFramePlaneTestPeer PRIVATE cxx_std_17)
+    graphicsengine_assert_no_qt_or_vtk(GraphicsFramePlaneTestPeer)
 
     qt_add_executable(GraphicsEngineFramePlaneTests
         tests/GraphicsFramePlaneTests.cpp
@@ -581,37 +482,18 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineFramePlaneTests
             -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneTests.txt,txt" -o -,txt)
 
-    # Compile frame-plane and backend implementations into the test executable so
-    # operator new interposition sees their allocations on Windows and macOS.
-    # LocalIpc remains linked: its duplex pump has a separate no-allocation contract.
+    # The real native implementation is compiled directly into this harness
+    # so operator new interposition covers its allocations on every platform.
     qt_add_executable(GraphicsEngineFramePlaneZeroAllocTests
-        tests/GraphicsFramePlaneTests.cpp
-        tests/FramePlaneTestSupport.h
-        src/frameplane/GraphicsFramePlaneHost.cpp
-        src/frameplane/GraphicsFramePlanePeer.cpp
-        src/frameplane/GraphicsFramePlaneProtocol.cpp
-        src/frameplane/GraphicsFramePlaneTypes.cpp
-        src/frameplane/GraphicsPeerProcess.cpp
-        src/backend/GraphicsEngine.cpp
-        src/backend/GraphicsMemoryBudget.cpp
-        src/backend/GraphicsSharedAllocation.cpp
-        src/backend/GraphicsSharedBroker.cpp
-    )
+        tests/GraphicsFramePlaneTests.cpp tests/FramePlaneTestSupport.h)
+    graphicsengine_embed_native_transport_for_allocation_probe(GraphicsEngineFramePlaneZeroAllocTests)
     target_compile_definitions(GraphicsEngineFramePlaneZeroAllocTests PRIVATE
-        GRAPHICSENGINEFRAMEPLANE_STATIC_DEFINE GRAPHICSENGINEBACKEND_STATIC_DEFINE
         GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
         GRAPHICS_PEER_PROCESS_TEST_HELPER_PATH="$<TARGET_FILE:GraphicsPeerProcessTestHelper>"
         GRAPHICS_FRAMEPLANE_TEST_PEER_PATH="$<TARGET_FILE:GraphicsFramePlaneTestPeer>"
     )
-    target_include_directories(GraphicsEngineFramePlaneZeroAllocTests PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests
-        ${CMAKE_CURRENT_BINARY_DIR}/backend ${CMAKE_CURRENT_BINARY_DIR}/frameplane)
-    target_link_libraries(GraphicsEngineFramePlaneZeroAllocTests PRIVATE
-        GraphicsEngine::Contracts GraphicsEngine::LocalIpc GraphicsEngine::FrameWire Qt6::Test Threads::Threads)
-    if(WIN32)
-        target_compile_definitions(GraphicsEngineFramePlaneZeroAllocTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-        target_link_libraries(GraphicsEngineFramePlaneZeroAllocTests PRIVATE bcrypt)
-    endif()
+    target_include_directories(GraphicsEngineFramePlaneZeroAllocTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(GraphicsEngineFramePlaneZeroAllocTests PRIVATE Qt6::Test)
     target_compile_features(GraphicsEngineFramePlaneZeroAllocTests PRIVATE cxx_std_17)
     add_dependencies(GraphicsEngineFramePlaneZeroAllocTests GraphicsPeerProcessTestHelper GraphicsFramePlaneTestPeer)
     add_test(NAME GraphicsEngineFramePlaneZeroAllocTests
@@ -639,18 +521,16 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineFramePlaneProcessTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFramePlaneProcessTests COMMAND GraphicsEngineFramePlaneProcessTests -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneProcessTests.txt,txt" -o -,txt)
 
-    # The backend, IPC, and FramePlane tests load Qt Core through GraphicsEngine::LocalIpc; resolve the configured Qt and
-    # GraphicsEngine runtimes before any other copy on PATH.
+    # Qt is the test/process harness only. Resolve its library and the
+    # native libraries before any other installed copy on PATH.
     set_tests_properties(
         GraphicsFrameSliceTests GraphicsEngineBackendTests GraphicsEngineBackendZeroAllocTests IpcChannelTests
         GraphicsEngineSharedBrokerTests GraphicsEngineFramePlaneTests GraphicsEngineFramePlaneZeroAllocTests GraphicsEngineFramePlaneProcessTests
         PROPERTIES
             ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::FramePlane>"
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::NativeIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::FramePlane>"
     )
 endif()
-
-endif() # Qt transport is not a Workbench dependency.
 
 include(tests/bench/BenchTargets.cmake)
 

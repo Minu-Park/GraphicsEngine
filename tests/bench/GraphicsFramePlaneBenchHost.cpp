@@ -117,12 +117,12 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     auto holder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
     if (!holder) return false;
     auto& host = *holder.value();
-    QString error;
+    std::string error;
     auto invitation = host.createProducerInvitation(100, producer, {{bytes, 64, std::size_t(credits)}}, &error);
-    if (!invitation) { std::fprintf(stderr, "invitation: %s\n", qPrintable(error)); return false; }
+    if (!invitation) { std::fprintf(stderr, "invitation: %s\n", error.c_str()); return false; }
     QProcess child;
     child.setProgram(QCoreApplication::applicationDirPath() + "/GraphicsEngineFramePlaneBenchProducer");
-    child.setArguments({invitation->childToken(), QString::number(width), QString::number(height), QString::number(fps), QString::number(seconds), QString::number(warmup), traceAllocations ? "1" : "0"});
+    child.setArguments({QString::fromStdString(invitation->childToken()), QString::number(width), QString::number(height), QString::number(fps), QString::number(seconds), QString::number(warmup), traceAllocations ? "1" : "0"});
 #ifndef Q_OS_WIN
     std::function<void()> setup;
     if (!invitation->channel()->childProcessSetup(&setup, &error)) return false;
@@ -133,7 +133,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     auto pinned = GraphicsPeerProcess::pin(std::uint64_t(child.processId()), &error);
     if (!pinned) { child.kill(); child.waitForFinished(); return false; }
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
-    if (!accepted) { std::fprintf(stderr, "accept: %s\n", qPrintable(accepted.errorMessage)); child.kill(); child.waitForFinished(); return false; }
+    if (!accepted) { std::fprintf(stderr, "accept: %s\n", accepted.errorMessage.c_str()); child.kill(); child.waitForFinished(); return false; }
     if (!child.waitForReadyRead(30000) || child.readLine().trimmed() != "READY") { child.kill(); child.waitForFinished(); return false; }
     child.write("\n"); child.waitForBytesWritten(5000);
     GraphicsFramePlaneStats hostStart{}, hostEnd{};

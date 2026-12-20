@@ -164,17 +164,8 @@ bool decodeInvitationToken(
         return false;
     }
     const auto prefix = GE_PLANE_TEXT("gefp1:");
-#ifdef GRAPHICSENGINE_NATIVE_FRAMEPLANE
     const auto text = std::string_view(token);
     const auto prefixView = std::string_view(prefix);
-#else
-    auto const asView = [](const QString& value) {
-        return std::u16string_view(reinterpret_cast<const char16_t*>(value.utf16()),
-            static_cast<std::size_t>(value.size()));
-    };
-    const auto text = asView(token);
-    const auto prefixView = asView(prefix);
-#endif
     if (text.substr(0, prefixView.size()) != prefixView) {
         if (error) *error = GE_PLANE_TEXT("Invalid invitation token prefix.");
         return false;
@@ -201,11 +192,7 @@ bool decodeInvitationToken(
         }
         nonce[i] = static_cast<std::uint8_t>((hi << 4) | lo);
     }
-#ifdef GRAPHICSENGINE_NATIVE_FRAMEPLANE
     *endpointOut = token.substr(hexStart + hexLen + 1);
-#else
-    *endpointOut = token.mid(static_cast<qsizetype>(hexStart + hexLen + 1));
-#endif
     *nonceOut = nonce;
     return true;
 }
