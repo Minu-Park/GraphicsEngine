@@ -608,22 +608,37 @@ class ToolTest(unittest.TestCase):
         self.assertIn("changes requested by a", self.merge_dry(success=False))
         self.assertFalse(self.fake.writes)
 
-    def test_stale_implicit_or_forged_comment_cannot_clear_textual_veto(self):
-        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
-        b = review(reviewer="b", ident=5)
-        clean = {**review("COMMENTED", reviewer="a", ident=4), "body": "판정: 승인"}
-        variants = [
-            {**clean, "commit_id": OTHER},
-            {**clean, "body": "LGTM"},
-            {**clean, "body": "Ref\nThe reviewer wrote `판정: 승인`"},
-            {**clean, "author_association": "CONTRIBUTOR"},
-            {**clean, "user": {"login": "stranger"}, "body": "리뷰: a\n판정: 승인"},
-            {**clean, "id": 6, "submitted_at": "2026-12-17T19:00:00Z"},
-        ]
-        for invalid in variants:
-            with self.subTest(invalid=invalid):
-                self.fake.review_rows = [old, b, invalid]
-                self.assertIn("changes requested by a", self.merge_dry(success=False))
+    def test_only_current_authentic_owner_comment_can_clear_own_textual_veto(self):
+        clean = self.owner_merge_setup()
+        clean["id"] = 4
+        clean["body"] = "판정: 승인"
+        old = {**clean, "id": 2, "node_id": "owner-veto", "body": "판정: 수정 필요"}
+        independent = review(reviewer="b", ident=5)
+        self.fake.review_node = review_node(clean)
+        self.fake.review_rows = [old, independent, clean]
+        self.assertIn("reviewed by b (independent)", self.merge_dry())
+
+        variants = {
+            "stale head": {**clean, "commit_id": OTHER},
+            "neutral": {**clean, "body": "LGTM"},
+            "quoted verdict": {**clean, "body": "Ref\nThe reviewer wrote `판정: 승인`"},
+            "untrusted association": {**clean, "author_association": "CONTRIBUTOR"},
+            "different account": {**clean, "user": {**clean["user"], "login": "stranger"}},
+            "wrong owner ID": {**clean, "user": {**clean["user"], "id": clean["user"]["id"] + 1}},
+            "older submitted decision": {**clean, "id": 6, "submitted_at": "2026-12-17T19:00:00Z"},
+        }
+        for case, invalid in variants.items():
+            with self.subTest(case=case):
+                self.fake.review_node = review_node(invalid)
+                self.fake.review_rows = [old, independent, invalid]
+                self.assertIn(f"changes requested by {flow.OWNER_LOGIN}", self.merge_dry(success=False))
+
+        self.fake.review_rows = [old, independent, clean]
+        for field, value in (("isMinimized", True), ("lastEditedAt", "2026-12-17T20:02:00Z")):
+            with self.subTest(field=field):
+                self.fake.review_node = {**review_node(clean), field: value}
+                self.assertIn("visible", self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
 
     def test_old_green_or_wrong_event_never_substitute(self):
         self.fake.runs = [run(), run(ident=21, status="in_progress", conclusion=None)]
@@ -765,12 +780,6 @@ class ToolTest(unittest.TestCase):
         self.fake.comments = [{"id": 14, "user": row["user"], "author_association": "OWNER",
                                "created_at": row["submitted_at"], "body": f"head {HEAD}\n\n판정: 승인"}]
         self.assertIn("exact-head clean owner COMMENTED review", self.merge_dry(success=False))
-
-    @staticmethod
-    def historical_approval() -> str:
-        return ("판정: 승인\n\n리뷰: Dot\n\n지적 사항:\n- 없음\n\nRef\n"
-                f"- 이전 지적(`{OTHER[:7]}` [P2]): 이전 검증 범위를 구분해 수정됨. 회귀 테스트 확인.\n"
-                "- 깊이 등급: 후속 변경 검토.\n")
 
     def test_commented_control_line_literal_and_later_prose_has_no_authority(self):
         for header in ("승인", "판정: 승인"):
