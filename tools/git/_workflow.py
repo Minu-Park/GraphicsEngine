@@ -568,14 +568,20 @@ def review_body_decision(body: str, *, head: str = "", history: set[str] | None 
     return "APPROVED" if clean else None
 
 
-def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
+# Change this only in a separately reviewed cutover after a real independent
+# writer can submit a native approval on this repository. Not a CLI/env option.
+NATIVE_REVIEW_VERDICTS_ONLY = False
+
+
+def review_decision(reviews: list[dict], pr: dict, *, native_only: bool = False) -> MergeReview:
     """Resolve exact submitted decisions, then authenticate the positive records used."""
     head, author = pr["head"]["sha"], login(pr.get("user"))
     if not author:
         raise Refused("cannot identify the PR author")
     native, textual, grants = {}, {}, {}
     authorized, textual_vetoes = {}, set()
-    history = known_review_heads(reviews)
+    history = set() if native_only else known_review_heads(reviews)
+    author_id = positive_id(pr["user"].get("id"), "PR author ID") if native_only else None
 
     def record(track, reviewer, order, state, item):
         if reviewer not in track or order > track[reviewer][0]:
@@ -589,9 +595,11 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         state = item.get("state")
         if state not in {"CHANGES_REQUESTED", "APPROVED", "DISMISSED", "COMMENTED"}:
             continue
+        if native_only and state == "COMMENTED":
+            continue
         body = item.get("body") or ""
         disposition = (review_body_decision(body, head=head, history=history, prior_reviews=reviews)
-                       if state in {"APPROVED", "COMMENTED"} else None)
+                       if not native_only and state in {"APPROVED", "COMMENTED"} else None)
         if state == "COMMENTED" and disposition is None:
             continue  # Discussion is not a verdict.
         if reviewer not in authorized:
@@ -623,7 +631,7 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
             continue
         if state == "APPROVED":
             record(textual, reviewer, order, "APPROVED", item)
-            if reviewer == author:
+            if reviewer == author or (native_only and item["user"].get("id") == author_id):
                 continue
         record(native, reviewer, order, state, item)
         record(grants, reviewer, order, state, item)
@@ -662,6 +670,8 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         if unverifiable:
             raise unverifiable[0]
         raise IndependentApprovalMissing(
+            "need an independent authorized native GitHub APPROVED review on the exact current head"
+            if native_only else
             "need an independent trusted GitHub approval or conclusive review on the exact current head")
     return MergeReview("independent", ", ".join(approved), ", ".join(approved.values()))
 
@@ -880,13 +890,20 @@ def merge_review(pr: dict) -> MergeReview:
     path, query = f"pulls/{number}/reviews", ("per_page=100",)
     rows = pages(path, query=query)
     try:
-        result = review_decision(rows, pr)
+        result = review_decision(rows, pr, native_only=NATIVE_REVIEW_VERDICTS_ONLY)
     except IndependentApprovalMissing:
+        if NATIVE_REVIEW_VERDICTS_ONLY:
+            raise
         # Only an absent approval can fall back. Never bypass a real veto.
         result = owner_merge_review(rows, pr)
     confirmed = pages(path, query=query)
-    if ([row for row in confirmed if row.get("commit_id") == head] !=
-            [row for row in rows if row.get("commit_id") == head]):
+
+    def relevant(records):
+        return [row for row in records if row.get("commit_id") == head
+                and (not NATIVE_REVIEW_VERDICTS_ONLY
+                     or row.get("state") in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})]
+
+    if relevant(confirmed) != relevant(rows):
         raise Refused("GitHub review records changed during merge review verification")
     check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
     return result

@@ -525,6 +525,69 @@ class ToolTest(unittest.TestCase):
             self.assertIn("reviewed by reviewer (independent)", self.merge_dry())
         self.assertFalse(self.fake.writes)
 
+    def test_staged_native_policy_uses_the_same_merge_and_status_verdict(self):
+        self.fake.pr["user"]["id"] = 42
+        approved = {**review(), "body": "판정: 수정 필요"}
+        commented = {**review("COMMENTED", ident=2), "body": "판정: 수정 필요"}
+        self.fake.review_rows = [approved, commented]
+        args = (str(PR), "--expect-head", HEAD)
+        with patch.object(flow, "NATIVE_REVIEW_VERDICTS_ONLY", True),                 patch.object(flow, "review_body_decision", side_effect=AssertionError("do not parse prose")):
+            self.assertIn("reviewed by reviewer (independent)", self.merge_dry())
+            evidence = json.loads(self.cli(pr_status, *args, "--json"))
+            self.assertEqual(evidence["review_record"], approved["node_id"])
+            self.assertFalse(self.fake.writes)
+
+    def test_staged_native_policy_ignores_comment_arrival_but_rechecks_native_records(self):
+        self.fake.pr["user"]["id"] = 42
+        approved = review()
+        comment = {**review("COMMENTED", ident=2), "body": "판정: 수정 필요"}
+        veto = review("CHANGES_REQUESTED", reviewer="checker", ident=3)
+        for arriving, succeeds in ((comment, True), (veto, False)):
+            with self.subTest(state=arriving["state"]):
+                snapshots = iter(([approved], [approved, arriving]))
+                def pages(path, **kwargs):
+                    return next(snapshots) if path == f"pulls/{PR}/reviews" else []
+                with patch.object(flow, "pages", side_effect=pages),                         patch.object(flow, "NATIVE_REVIEW_VERDICTS_ONLY", True):
+                    if succeeds:
+                        self.assertEqual(flow.merge_review(self.fake.pr).reviewers, "reviewer")
+                    else:
+                        with self.assertRaisesRegex(flow.Refused, "review records changed"):
+                            flow.merge_review(self.fake.pr)
+
+    def test_staged_native_policy_keeps_a_change_request_until_native_resolution(self):
+        self.fake.pr["user"]["id"] = 42
+        change = review("CHANGES_REQUESTED", reviewer="checker", ident=2)
+        comment = {**review("COMMENTED", reviewer="checker", ident=3), "body": "판정: 승인"}
+        self.fake.review_rows = [review(), change, comment]
+        with patch.object(flow, "NATIVE_REVIEW_VERDICTS_ONLY", True):
+            self.assertIn("changes requested by checker", self.merge_dry(success=False))
+            self.fake.review_rows.append(review("APPROVED", reviewer="checker", ident=4))
+            self.assertIn("checker, reviewer (independent)", self.merge_dry())
+
+    def test_staged_native_policy_refuses_legacy_stale_or_unproven_approvals(self):
+        self.fake.pr["user"]["id"] = 42
+        cases = (
+            ({**review("COMMENTED"), "body": "판정: 승인"}, None),
+            (review(head=OTHER), None),
+            (review(reviewer="pr-author"), None),
+            (review("DISMISSED"), None),
+            (review(reviewer="outsider", association="NONE"), None),
+            (review(), "edited"),
+        )
+        with patch.object(flow, "NATIVE_REVIEW_VERDICTS_ONLY", True),                 patch.object(flow, "owner_merge_review", side_effect=AssertionError("no owner-comment fallback")):
+            for row, changed in cases:
+                with self.subTest(row=row, changed=changed):
+                    self.fake.review_rows = [row]
+                    if changed:
+                        self.fake.review_nodes[row["node_id"]] = {**review_node(row), "includesCreatedEdit": True}
+                    self.merge_dry(success=False)
+                    self.fake.review_nodes = {}
+            alias = review()
+            alias["user"]["id"] = self.fake.pr["user"]["id"]
+            self.fake.review_rows = [alias]
+            self.assertIn("independent authorized native", self.merge_dry(success=False))
+            self.assertFalse(self.fake.writes)
+
     def test_unverifiable_latest_approval_cannot_fall_back_to_same_writer_or_clear_a_veto(self):
         older = review("APPROVED")
         recent = {**review("COMMENTED", ident=3), "body": "판정: 승인"}
