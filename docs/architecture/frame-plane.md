@@ -83,3 +83,16 @@ capacity. Publication and offer success mean enqueue, not receipt. Peer/Host
 callbacks run on the IPC thread, with frame/correlation views borrowed for the
 callback; retaining a frame value retains its backing. Stop and reap children
 before Host shutdown. Each reconnect gets a new epoch.
+
+`Peer::publishRouted()` forwards one writer frame and opaque correlation
+bytes on the existing writer path. `Peer::publishTransaction()` forwards
+one ordered batch to the existing transactional outbox; it can mix new
+writer frames with authorized offered frames and still-held prior
+publications. It does not copy frame payloads, reserve extra credit for
+references, or split a batch into individual sends. The host sees one
+publication callback with the batch and its exact correlation bytes.
+The typed enqueue result preserves FramePlane refusals, including an
+outbox refusal before sealing and `SealedNotSent`, which requires dropping
+sealed writer frames rather than resubmitting them. The original Boolean
+`publish()` and existing wire are unchanged. An application-level
+acknowledgment and a consumer's host/admission policy are separate contracts.

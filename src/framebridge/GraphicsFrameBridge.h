@@ -175,6 +175,25 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
+/** Enqueue outcomes from the existing FramePlane publication path, not consumer acknowledgment. */
+enum class PublishStatus : std::uint8_t
+{
+    Enqueued,
+    NotProducer,
+    Closed,
+    NoGrantedStorage,
+    EncodeFailed,
+    SendFailed,
+    InvalidCorrelation,
+    CorrelationTooLarge,
+    InvalidBatch,
+    NotShareable,
+    ReferenceNotAuthorized,
+    OutboxFull,
+    Aborted,
+    SealedNotSent,
+};
+
 struct PeerCallbacks
 {
     // Both callbacks run on the IPC thread and must not throw. Copy a frame to retain it; do not keep the view or route pointer.
@@ -198,6 +217,16 @@ public:
     [[nodiscard]] GraphicsResult<GraphicsFrameContext> tryBeginFrame(std::size_t bytes) noexcept;
     /** Enqueues publication; a true return is not a host receipt. */
     [[nodiscard]] bool publish(const GraphicsFrame& frame);
+    /** Uses the writer-only publication path with optional opaque correlation bytes. */
+    [[nodiscard]] PublishStatus publishRouted(const GraphicsFrame& frame, ByteView correlation);
+    /**
+     * Enqueues one atomic batch in input order: new writer frames, live authorized offered frames, and/or
+     * writer frames this peer already published and still holds. Borrowed arguments are read during this call.
+     * A reference-only batch consumes no writer credit. Pre-seal refusal leaves the batch untouched;
+     * SealedNotSent means sealed writer frames must be dropped for normal release, not re-submitted.
+     */
+    [[nodiscard]] PublishStatus publishTransaction(
+        const GraphicsFrame* const* frames, std::size_t count, ByteView correlation = {});
     [[nodiscard]] std::size_t availableCredits() const;
     /** Checks an existing offered span without mapping, copying or extending its lifetime. */
     [[nodiscard]] bool mayBorrow(const GraphicsAllocationRef& allocation, const void* data, std::size_t bytes) const noexcept;

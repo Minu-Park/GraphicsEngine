@@ -23,6 +23,26 @@ FrameView frameView(GraphicsFrameBatchView batch) noexcept
     return {batch.begin(), batch.size(), {route.data(), route.size()}};
 }
 
+PublishStatus publicationStatus(GraphicsPublishResult result) noexcept
+{
+    switch (result) {
+    case GraphicsPublishResult::Sent: return PublishStatus::Enqueued;
+    case GraphicsPublishResult::NotProducer: return PublishStatus::NotProducer;
+    case GraphicsPublishResult::Closed: return PublishStatus::Closed;
+    case GraphicsPublishResult::NoGrantedStorage: return PublishStatus::NoGrantedStorage;
+    case GraphicsPublishResult::EncodeFailed: return PublishStatus::EncodeFailed;
+    case GraphicsPublishResult::SendFailed: return PublishStatus::SendFailed;
+    case GraphicsPublishResult::RouteTooLarge: return PublishStatus::CorrelationTooLarge;
+    case GraphicsPublishResult::InvalidBatch: return PublishStatus::InvalidBatch;
+    case GraphicsPublishResult::NotShareable: return PublishStatus::NotShareable;
+    case GraphicsPublishResult::ReferenceNotAuthorized: return PublishStatus::ReferenceNotAuthorized;
+    case GraphicsPublishResult::OutboxFull: return PublishStatus::OutboxFull;
+    case GraphicsPublishResult::Aborted: return PublishStatus::Aborted;
+    case GraphicsPublishResult::SealedNotSent: return PublishStatus::SealedNotSent;
+    }
+    return PublishStatus::SendFailed;
+}
+
 struct Standalone
 {
     explicit Standalone(std::size_t budgetBytes) : engine(GraphicsEngine::Config{budgetBytes}), broker(engine) {}
@@ -291,6 +311,21 @@ bool Peer::publish(const GraphicsFrame& frame)
 {
     return m_impl->session->publish(frame) == GraphicsPublishResult::Sent;
 }
+PublishStatus Peer::publishRouted(const GraphicsFrame& frame, ByteView correlation)
+{
+    if (!correlation.data && correlation.size != 0U) return PublishStatus::InvalidCorrelation;
+    return publicationStatus(m_impl->session->publish(frame, {correlation.data, correlation.size}));
+}
+
+PublishStatus Peer::publishTransaction(
+    const GraphicsFrame* const* frames, std::size_t count, ByteView correlation)
+{
+    if (!correlation.data && correlation.size != 0U) return PublishStatus::InvalidCorrelation;
+    if (!frames && count != 0U) return PublishStatus::InvalidBatch;
+    return publicationStatus(m_impl->session->publishTransaction({frames, count},
+                                                                {correlation.data, correlation.size}));
+}
+
 std::size_t Peer::availableCredits() const { return m_impl->session->availableCredits(); }
 
 bool Peer::mayBorrow(const GraphicsAllocationRef& allocation, const void* data, std::size_t bytes) const noexcept
