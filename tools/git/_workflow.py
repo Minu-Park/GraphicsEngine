@@ -461,8 +461,14 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
             continue
         body = item.get("body") or ""
         disposition = review_body_decision(body) if state == "COMMENTED" else None
-        if state == "COMMENTED" and disposition is None:
-            continue  # Discussion is not a verdict.
+        if state == "COMMENTED":
+            if disposition is None:
+                continue  # Discussion is not a verdict.
+            if disposition == "APPROVED" and not (
+                    item.get("author_association") == "OWNER" and is_repo_owner(item.get("user"))):
+                continue  # Only the verified owner account can approve textually.
+        if state == "APPROVED" and reviewer == author:
+            continue  # Native self-approval neither grants nor clears a veto.
         if reviewer not in authorized:
             authorized[reviewer] = can_write(reviewer)
         if not authorized[reviewer]:
@@ -474,13 +480,9 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
             record(textual, reviewer, order, disposition, item)
             if disposition == "CHANGES_REQUESTED":
                 textual_vetoes.add(reviewer)
-            elif reviewer not in {author, OWNER_LOGIN}:
-                record(grants, reviewer, order, "APPROVED", item)
             continue
         if state == "APPROVED":
             record(textual, reviewer, order, "APPROVED", item)
-            if reviewer == author:
-                continue
         record(native, reviewer, order, state, item)
         record(grants, reviewer, order, state, item)
 
@@ -498,7 +500,7 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         return confirmed[identifier]
 
     # A positive that clears a prior veto matters even when it is not itself
-    # granting approval (for instance, a response from the PR author).
+    # granting approval (for instance, the verified owner-account route).
     for reviewer in sorted(textual_vetoes):
         _, state, item = textual[reviewer]
         if state == "APPROVED":
@@ -518,7 +520,7 @@ def review_decision(reviews: list[dict], pr: dict) -> MergeReview:
         if unverifiable:
             raise unverifiable[0]
         raise IndependentApprovalMissing(
-            "need an independent trusted GitHub approval or conclusive review on the exact current head")
+            "need independent native GitHub approval or the verified owner verdict on the exact current head")
     return MergeReview("independent", ", ".join(approved), ", ".join(approved.values()))
 
 

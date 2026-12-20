@@ -38,8 +38,8 @@ ordinary merge. A different PR head cannot reuse the run.
   review. This verifies the account, not independent reviewer identities or
   authority to merge. The account need not be the CI dispatcher.
 - **Independent route:** A currently authorized repository writer who is
-  not the PR author may give native GitHub `APPROVED` or a clean native
-  `COMMENTED` verdict on the exact head. Its exact native review node must be
+  not the PR author may give native GitHub `APPROVED` on the exact head.
+  An affirmative `COMMENTED` review cannot grant or clear a veto on this route. Its exact native review node must be
   visible and unedited. A review that clears a prior veto must meet the same
   provenance checks. An effective negative verdict or a reported local Windows
   failure blocks ordinary merge. A local Windows failure also blocks the explicit owner override.
