@@ -6,8 +6,7 @@
 #include <cstddef>
 #include <memory>
 
-// Private native operations. Neither the Qt adapter nor the standalone engine
-// transfers ownership to a second region object or keeps a second descriptor set.
+// Private native operations with one owning region object and descriptor set.
 namespace Ipc::native
 {
 enum class CreateFailure { Platform, Capacity, BackingStoreCapacity };
@@ -44,8 +43,8 @@ struct Error final
     unsigned long code = 0;
 };
 
-// Reject malformed requests before allocating the owning shared_ptr. Both
-// bindings must validate first; create/open below accept validated inputs.
+// Reject malformed requests before allocating the owning shared_ptr;
+// create/open below accept validated inputs.
 [[nodiscard]] bool validateCreate(std::ptrdiff_t sizeBytes, bool committed, Error* error);
 [[nodiscard]] bool validateOpen(const RegionDescriptor& descriptor, std::ptrdiff_t sizeBytes, Error* error);
 
@@ -60,11 +59,9 @@ void unmap(void* data, std::ptrdiff_t sizeBytes) noexcept;
                                          bool writable, Error* error);
 }
 
-#ifdef GRAPHICSENGINE_NATIVE_BACKING
 namespace Ipc
 {
-// Backend-private binding for standalone builds. Never installed or linked
-// alongside the Qt LocalIpc adapter.
+// Backend-private owner. Not part of the installed SDK headers.
 class GRAPHICSENGINEBACKEND_EXPORT NativeSharedRegion final
 {
 public:
@@ -106,4 +103,3 @@ private:
     bool _writable = false;
 };
 }
-#endif

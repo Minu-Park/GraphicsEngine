@@ -36,10 +36,11 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 
 ## Native Frame Plane
 
-Fresh `HEADLESS` builds on Windows, Linux and desktop macOS default to the
-native local-process transport and FramePlane. For an Engine-only build use
-`GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=OFF`; nothing selects a Qt fallback
-inside `HEADLESS`. Keep separate build directories for separate profiles.
+Fresh `DEFAULT` and `HEADLESS` builds on Windows, Linux and desktop macOS
+enable the same native local-process transport and FramePlane. Set
+`GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=OFF` to omit IPC targets when only the
+Engine or Viewer is needed. This no longer selects a Qt fallback. Use separate
+build directories for separate profiles.
 
 The regular `HEADLESS` install provides the transport-only
 `GraphicsEngineNativeIpc` package and `GraphicsEngine::NativeIpc` target.
@@ -75,35 +76,40 @@ two installations:
 cmake -Dstatic_prefix=/path/to/static-probe/relocated -Dshared_prefix=/path/to/shared-probe/relocated -Dwork=/path/to/fresh-binding-probe -P tests/InstalledNativeIpcConsumer/check-binding.cmake
 ```
 
-The existing Qt Core `GraphicsEngineLocalIpc` package (target
-`GraphicsEngine::LocalIpc`) and DEFAULT source FramePlane with native
-transport disabled retain their existing targets and C++ ABI.
-Migrate direct users of the Qt `IpcChannel`, `MessageFramer` and
-`SharedRegion` headers separately from higher-level FramePlane
-`GraphicsFramePlaneHost` and `GraphicsFramePlanePeer` consumers. Use one
-variant per process: migrate host and worker together unless mixed-process
-wire compatibility has been specifically validated. This does not change the
-Qt renderer or select a new ABI for existing applications.
-
 ### Select native FramePlane in a renderer source build
 
-A fresh DEFAULT build still uses the Qt LocalIpc and FramePlane composition.
-To switch a renderer application to native frame transport, configure
-`GRAPHICSENGINE_PROFILE=DEFAULT` and `GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON`
-in a separate build directory. This selects the native Engine backing,
-NativeIpc and FramePlane without configuring LocalIpc. The Viewer still uses
-Qt and VTK. Link the existing FramePlane target; do not also link a separately
-installed Qt LocalIpc or construct a second Engine/Broker for that application.
+`DEFAULT` uses native Engine, NativeIpc and FramePlane with the existing Qt/VTK
+Viewer. Keep the existing host Engine/Broker; enabling a target does not require
+a second owner. The NativeIpc and optional FrameBridge SDK installations still
+require `HEADLESS`; ordinary `DEFAULT` installs do not acquire those components.
+For an explicit `DEFAULT` Engine SDK install, install `PluginSDK` (Contracts
+and RenderInput), `CpuSDK` and `EngineSDK` into the same prefix.
+The full renderer test registry keeps the IPC, broker, FramePlane, allocation
+and real peer-process checks. Its separate
+`GraphicsEngineNativeRendererCompositionTest` starts one host and exercises
+Viewer surface configuration without opening a window. It is not a display test.
 
-This is a source-build choice. The NativeIpc and optional FrameBridge SDK
-installation still require HEADLESS; the normal DEFAULT installation does not
-gain new components from this option. The legacy Qt process tests continue to
-run in DEFAULT with native transport off. With native transport on, run
-`GraphicsEngineNativeFramePlaneProcessTests`,
-`GraphicsEngineNativeFramePlaneReadWriteTest` and, with the renderer enabled,
-`GraphicsEngineNativeRendererCompositionTest`. The composition test links
-both targets, exercises Viewer surface configuration and starts the single
-Native Host without opening a window. It is not a render or display test.
+#### Migrate from Qt LocalIpc
+
+The `GraphicsEngineLocalIpc` package, `LocalIpcSDK` component and
+`GraphicsEngine::LocalIpc` target are removed. Applications using those C++
+symbols must rebuild; this is an API and ABI break for the former Qt transport,
+not a wire-format change or a removal of Qt UI. Reconfigure in a fresh build
+directory (or remove an old cached `GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=OFF`)
+and install into a fresh prefix. Do not combine a stale Qt transport binary or
+Engine SDK with a native build in the same process.
+
+- Use `GraphicsEngine::NativeIpc` and `Ipc::native::IpcChannel` for messages and
+  descriptors. Convert endpoint text to UTF-8 and keep payload lengths at the
+  caller boundary; diagnostics now use `std::string`. Region allocation
+  stays private to Engine; use `GraphicsEngine::FrameBridge` for the installed
+  host/peer frame and ownership API instead of importing private storage types.
+- Source FramePlane callers keep the same host/peer and single Broker,
+  with `std::string`/`std::string_view` at the frame IPC boundary.
+  Rebuild both peers together. The existing transport protocol stays unchanged,
+  but no general interoperability guarantee is made for old binary packages.
+- Keep the consumer's own GUI, worker control and acknowledgment channels.
+  Those channels are not part of GraphicsEngine frame IPC.
 
 ### Embed a HEADLESS source build
 
@@ -148,8 +154,7 @@ target_link_libraries(your_app PRIVATE GraphicsEngine::FrameBridge)
 ```
 
 Include `framebridge/GraphicsFrameBridge.h`. A Qt UI can coexist with a native
-FrameBridge application, but do not link both GE IPC ABI variants into one
-process. For a relocated package test with no source include paths:
+FrameBridge application. Do not put old Qt-backed GE binaries in the same process. For a relocated package test with no source include paths:
 
 ```text
 cmake -Dproducer=/absolute/path/to/build -Dwork=/absolute/path/to/fresh-probe -P tests/InstalledFrameBridgeConsumer/run.cmake

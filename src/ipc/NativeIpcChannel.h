@@ -2,19 +2,15 @@
 
 #include "ipc/IpcTransportTypes.h"
 
-#ifdef GRAPHICSENGINE_NATIVE_IPC_TARGET
 #include "GraphicsEngineNativeIpcExport.h"
 #define GE_NATIVE_CHANNEL_EXPORT GRAPHICSENGINENATIVEIPC_EXPORT
-#else
-#define GE_NATIVE_CHANNEL_EXPORT
-#endif
 
 #include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
 
-namespace Ipc { class IpcChannel; }
+class IpcChannelTests;
 
 namespace Ipc::native
 {
@@ -186,9 +182,9 @@ public:
     void close();
 
 private:
-    friend class Ipc::IpcChannel;
+    friend class ::IpcChannelTests;
 #ifdef _WIN32
-    // The existing Qt façade can forward its original UTF-16 path directly.
+    // Native Windows boundary: convert endpoint text to UTF-16 once.
     static std::unique_ptr<IpcChannel> connectChildWide(const std::wstring& pipeName, std::string* error);
     void setReadTimeoutHookForTest(std::function<void(void*)> hook);
     void setDuplexCloseCancelHookForTest(std::function<void()> hook);

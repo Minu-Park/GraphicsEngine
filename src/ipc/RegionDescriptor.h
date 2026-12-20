@@ -1,13 +1,7 @@
 #pragma once
 
-#ifdef GRAPHICSENGINE_NATIVE_BACKING
 #include "GraphicsEngineBackendExport.h"
 #define GE_REGION_EXPORT GRAPHICSENGINEBACKEND_EXPORT
-#else
-#include "GraphicsEngineLocalIpcExport.h"
-#include <QtGlobal>
-#define GE_REGION_EXPORT GRAPHICSENGINELOCALIPC_EXPORT
-#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX

@@ -85,8 +85,8 @@ struct BrokerPinResult final
 /** Backend-private seam for broker and internal tests; not part of the installed Engine SDK. */
 struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
 {
-    // Keep the legacy Qt internal ABI; standalone production does not expose these controls.
-#if !defined(GRAPHICSENGINE_NATIVE_BACKING) || defined(GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
+    // These private controls are built only for tests.
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
     /** Drives the same sample/reconciliation path without a native sampler thread. */
     [[nodiscard]] static std::unique_ptr<GraphicsEngine> createSampledTestEngine(std::size_t floorBytes = 4096U);
     static void sampleForTesting(

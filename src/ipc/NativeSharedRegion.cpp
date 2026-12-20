@@ -288,7 +288,6 @@ void unmap(void* data, std::ptrdiff_t sizeBytes) noexcept
 }
 } // namespace Ipc::native
 
-#ifdef GRAPHICSENGINE_NATIVE_BACKING
 namespace Ipc
 {
 std::shared_ptr<NativeSharedRegion> NativeSharedRegion::create(std::ptrdiff_t sizeBytes, native::Error* error)
@@ -361,4 +360,3 @@ NativeSharedRegion::~NativeSharedRegion()
     native::unmap(_data, _size);
 }
 }
-#endif

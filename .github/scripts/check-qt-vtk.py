@@ -110,7 +110,7 @@ def main():
     for skip in skips:
         print(skip, flush=True)
 
-    # Workbench uses the native Engine, unlike the legacy Qt IPC build above.
+    # Workbench uses the same native transport and separately exercises the renderer.
     # Do not replace the full registry with this separate rendering probe.
     workbench = ROOT / "build" / ("windows-qt-vtk" if windows else "qt-vtk-workbench")
     configure(workbench, workbench=True, tests=not windows, sdk_options=sdk_options)

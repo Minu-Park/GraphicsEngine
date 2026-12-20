@@ -39,7 +39,7 @@ int main(int argc, char** argv)
     if (bytes < 32 || bytes > 1024ULL * 1024 * 1024) return 2;
     std::vector<std::vector<std::uint8_t>> sources;
     for (int i = 1; i <= 4; ++i) sources.emplace_back(bytes, std::uint8_t(0x11 * i));
-    auto connected = GraphicsFramePlanePeer::connect(QString::fromLocal8Bit(argv[1]), GraphicsPeerRole::Producer);
+    auto connected = GraphicsFramePlanePeer::connect(argv[1], GraphicsPeerRole::Producer);
     if (!connected) return 3;
     auto& session = *connected.session;
     const auto deadline = Clock::now() + std::chrono::seconds(30);

@@ -50,7 +50,7 @@ function(graphicsengine_add_native_transport)
     if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
         include(cmake/GraphicsEngineInstallNativeIpc.cmake)
     endif()
-    graphicsengine_add_frame_plane(GraphicsEngineNativeIpc)
+    graphicsengine_add_frame_plane()
     if(GRAPHICSENGINE_BUILD_TESTS OR GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK)
         include(cmake/GraphicsEngineFrameBridge.cmake)
     endif()
@@ -66,5 +66,26 @@ function(graphicsengine_add_native_transport)
             COMMAND GraphicsEngineNativeFramePlaneProcessTests --read-write)
         set_tests_properties(GraphicsEngineNativeFramePlaneProcessTests
             GraphicsEngineNativeFramePlaneReadWriteTest PROPERTIES TIMEOUT 35)
+    endif()
+endfunction()
+
+
+# These executable-only probes interpose operator new across the actual
+# implementation. Production consumers link the one native library graph.
+function(graphicsengine_embed_native_transport_for_allocation_probe target)
+    target_sources(${target} PRIVATE ${_ge_frame_plane_sources} ${_ge_backend_sources}
+        src/ipc/NativeIpcChannel.cpp)
+    target_compile_definitions(${target} PRIVATE GRAPHICSENGINE_NATIVE_BACKING GRAPHICSENGINE_NATIVE_FRAMEPLANE
+        GRAPHICSENGINE_NATIVE_IPC_TARGET GRAPHICSENGINENATIVEIPC_STATIC_DEFINE
+        GRAPHICSENGINEFRAMEPLANE_STATIC_DEFINE GRAPHICSENGINEBACKEND_STATIC_DEFINE)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_BINARY_DIR}/backend ${CMAKE_CURRENT_BINARY_DIR}/frameplane
+        ${CMAKE_CURRENT_BINARY_DIR}/native-ipc)
+    target_link_libraries(${target} PRIVATE GraphicsEngine::Contracts GraphicsEngine::FrameWire Threads::Threads)
+    if(WIN32)
+        target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(${target} PRIVATE advapi32 bcrypt)
+    elseif(UNIX AND NOT APPLE)
+        target_link_libraries(${target} PRIVATE rt)
     endif()
 endfunction()

@@ -1,7 +1,8 @@
 #pragma once
 
-#include "ipc/IpcChannel.h"
+#include "ipc/NativeIpcChannel.h"
 #include "ipc/RegionDescriptor.h"
+#include "ipc/NativeMessageFramer.h"
 
 #include <QByteArray>
 #include <QDeadlineTimer>
@@ -31,14 +32,29 @@
 
 namespace IpcTestSupport
 {
+inline std::string_view bytes(const QByteArray& payload)
+{
+    return {payload.constData(), static_cast<std::size_t>(payload.size())};
+}
+
+inline QByteArray qtBytes(std::string_view payload)
+{
+    return QByteArray(payload.data(), static_cast<qsizetype>(payload.size()));
+}
+
+inline QByteArray encodeForQt(std::string_view payload)
+{
+    return qtBytes(Ipc::native::encodeMessageFrame(payload));
+}
+
 inline constexpr int cleanupTimeoutMs = 30000;
 
 /** @brief Configures QProcess child inheritance using IpcChannel::childProcessSetup. */
-inline bool configureChildProcess(Ipc::IpcChannel& channel, QProcess& process, QString* error)
+inline bool configureChildProcess(Ipc::native::IpcChannel& channel, QProcess& process, std::string* error)
 {
 #ifndef Q_OS_WIN
     if (process.state() != QProcess::NotRunning) {
-        if (error) *error = QStringLiteral("Child inheritance must be configured before start.");
+        if (error) *error = QStringLiteral("Child inheritance must be configured before start.").toStdString();
         return false;
     }
 #endif

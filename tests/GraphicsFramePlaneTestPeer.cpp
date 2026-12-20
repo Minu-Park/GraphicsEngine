@@ -66,10 +66,8 @@
 #include "backend/GraphicsSharedAllocation.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 
-#include <QString>
-#include <QCoreApplication>
-#include "ipc/IpcChannel.h"
-#include "ipc/SharedRegion.h"
+#include "ipc/NativeIpcChannel.h"
+#include "ipc/NativeSharedRegion.h"
 
 #include <array>
 #include <atomic>
@@ -86,7 +84,7 @@
 #include <thread>
 #include <vector>
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -104,7 +102,11 @@ namespace {
 
 std::uint64_t selfProcessId() noexcept
 {
-    return static_cast<std::uint64_t>(QCoreApplication::applicationPid());
+#ifdef _WIN32
+    return static_cast<std::uint64_t>(GetCurrentProcessId());
+#else
+    return static_cast<std::uint64_t>(::getpid());
+#endif
 }
 
 /** Prints this process's open handles, mapped views and threads, so a test can compare topologies by their OS cost. */
@@ -122,7 +124,7 @@ void printResources(const char* const stage)
 /** The page protection the OS reports for the view that contains @p address (Windows), or 0. */
 unsigned long viewProtection(const void* const address)
 {
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     MEMORY_BASIC_INFORMATION info{};
     return VirtualQuery(address, &info, sizeof(info)) == 0U ? 0UL : static_cast<unsigned long>(info.Protect);
 #else
@@ -141,7 +143,7 @@ bool waitFor(const std::function<bool()>& predicate, const int timeoutMs)
     return true;
 }
 
-int runDualFault(const QString& token)
+int runDualFault(const std::string& token)
 {
     std::mutex mutex;
     GraphicsFrame offered;
@@ -194,7 +196,7 @@ int runDualFault(const QString& token)
 }
 
 /** Answers every offered frame with one output frame, over one ReadWrite session or a Reader plus a Producer session. */
-int runWorker(const QString& readToken, const QString* const produceToken)
+int runWorker(const std::string& readToken, const std::string* const produceToken)
 {
     const bool paired = produceToken != nullptr;
     std::atomic<std::uint64_t> answered{0};
@@ -245,27 +247,27 @@ int runWorker(const QString& readToken, const QString* const produceToken)
 }
 
 /** Connects as a raw reader (no GraphicsFramePlanePeer) and returns the channel after the Welcome, or an exit code. */
-int connectRawReader(const QString& token, std::unique_ptr<Ipc::IpcChannel>* channelOut)
+int connectRawReader(const std::string& token, std::unique_ptr<Ipc::native::IpcChannel>* channelOut)
 {
-    QString endpoint, error;
+    std::string endpoint, error;
     std::array<std::uint8_t, kNonceBytes> nonce{};
     if (!decodeInvitationToken(token, &endpoint, &nonce, &error)) return 10;
-    auto channel = Ipc::IpcChannel::connectChild(endpoint, &error);
+    auto channel = Ipc::native::IpcChannel::connectChild(endpoint, &error);
     if (!channel) return 11;
     HelloMessage hello;
     hello.role = GraphicsPeerRole::Reader;
     hello.nonce = nonce;
     hello.osProcessId = selfProcessId();
     if (!channel->send(encodeHello(hello), &error)) return 12;
-    Ipc::IpcChannel::Message reply;
-    if (channel->receive(&reply, 10000, &error) != Ipc::IpcChannel::ReceiveStatus::Message) return 13;
+    Ipc::native::IpcChannel::Message reply;
+    if (channel->receive(&reply, 10000, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message) return 13;
     WelcomeMessage welcome;
     if (!decodeWelcome(reply.payload, &welcome) || !welcome.classes.empty()) return 14;
     *channelOut = std::move(channel);
     return 0;
 }
 
-int runOfferProbe(const QString& token)
+int runOfferProbe(const std::string& token)
 {
     std::mutex mutex;
     std::vector<GraphicsFrame> held;
@@ -341,7 +343,7 @@ int runOfferProbe(const QString& token)
     return 0;
 }
 
-int runTxnWorker(const QString& token)
+int runTxnWorker(const std::string& token)
 {
     std::mutex mutex;
     std::vector<GraphicsFrame> held;
@@ -453,9 +455,9 @@ int runTxnWorker(const QString& token)
     return 0;
 }
 
-int runRawReaderWriteMap(const QString& token)
+int runRawReaderWriteMap(const std::string& token)
 {
-    std::unique_ptr<Ipc::IpcChannel> channel;
+    std::unique_ptr<Ipc::native::IpcChannel> channel;
     if (const int code = connectRawReader(token, &channel)) return code;
     std::puts("READY");
     std::fflush(stdout);
@@ -465,11 +467,11 @@ int runRawReaderWriteMap(const QString& token)
     Ipc::RegionDescriptor descriptor;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while ((!install || !frame) && std::chrono::steady_clock::now() < deadline) {
-        Ipc::IpcChannel::Message message;
-        QString error;
+        Ipc::native::IpcChannel::Message message;
+        std::string error;
         const auto status = channel->receive(&message, 1000, &error);
-        if (status == Ipc::IpcChannel::ReceiveStatus::Timeout) continue;
-        if (status != Ipc::IpcChannel::ReceiveStatus::Message) return 15;
+        if (status == Ipc::native::IpcChannel::ReceiveStatus::Timeout) continue;
+        if (status != Ipc::native::IpcChannel::ReceiveStatus::Message) return 15;
         MessageType type{};
         if (peekMessageHeader(message.payload, &type) != MessageHeaderStatus::Ok) return 16;
         if (type == MessageType::Install) {
@@ -490,7 +492,7 @@ int runRawReaderWriteMap(const QString& token)
     std::printf("DESCRIPTOR bytes=%llu payloadOffset=%llu leaseGeneration=%u\n",
         static_cast<unsigned long long>(mappedBytes), static_cast<unsigned long long>(install->payloadOffset), unsigned(leaseGeneration));
 
-#ifdef Q_OS_WIN
+#ifdef _WIN32
     // The host duplicated the section handle with FILE_MAP_READ only; FILE_MAP_WRITE on it must be refused.
     void* const view = MapViewOfFile(descriptor.native(), FILE_MAP_READ, 0, 0, static_cast<SIZE_T>(mappedBytes));
     if (view == nullptr) {
@@ -531,9 +533,9 @@ int runRawReaderWriteMap(const QString& token)
     }
 #endif
     // The same request through the library, on a borrowed copy so the descriptor stays ours.
-    QString apiError;
-    auto apiRegion = Ipc::SharedRegion::open(
-        Ipc::RegionDescriptor::borrow(descriptor.native(), descriptor.sizeBytes()), static_cast<qsizetype>(mappedBytes), true, &apiError);
+    Ipc::native::Error apiError;
+    auto apiRegion = Ipc::NativeSharedRegion::open(
+        Ipc::RegionDescriptor::borrow(descriptor.native(), descriptor.sizeBytes()), static_cast<std::ptrdiff_t>(mappedBytes), true, &apiError);
     std::printf("WRITEMAP api=%s\n", apiRegion ? "granted" : "refused");
     std::puts("DONE");
     std::fflush(stdout);
@@ -546,22 +548,22 @@ int runRawReaderWriteMap(const QString& token)
 int main(int argc, char** argv)
 {
     if (argc < 3) return 2;
-    const QString token = QString::fromLocal8Bit(argv[1]);
+    const std::string token = argv[1];
     const char* mode = argv[2];
 
     if (std::strcmp(mode, "foreign-pid") == 0) {
-        QString endpoint, error;
+        std::string endpoint, error;
         std::array<std::uint8_t, kNonceBytes> nonce{};
         if (!decodeInvitationToken(token, &endpoint, &nonce, &error)) return 10;
-        auto channel = Ipc::IpcChannel::connectChild(endpoint, &error);
+        auto channel = Ipc::native::IpcChannel::connectChild(endpoint, &error);
         if (!channel) return 11;
         HelloMessage hello;
         hello.role = GraphicsPeerRole::Producer;
         hello.nonce = nonce;
-        hello.osProcessId = static_cast<std::uint64_t>(QCoreApplication::applicationPid()) + 1U;
+        hello.osProcessId = selfProcessId() + 1U;
         if (!channel->send(encodeHello(hello), &error)) return 12;
-        Ipc::IpcChannel::Message reply;
-        if (channel->receive(&reply, 10000, &error) != Ipc::IpcChannel::ReceiveStatus::Message) return 13;
+        Ipc::native::IpcChannel::Message reply;
+        if (channel->receive(&reply, 10000, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message) return 13;
         RejectMessage rejected;
         if (!decodeReject(reply.payload, &rejected) || rejected.reason != GraphicsPeerRejectReason::ProcessIdMismatch) return 14;
         return 0;
@@ -573,7 +575,7 @@ int main(int argc, char** argv)
     if (std::strcmp(mode, "worker-single") == 0) return runWorker(token, nullptr);
     if (std::strcmp(mode, "worker-paired") == 0) {
         if (argc < 4) return 2;
-        const QString produceToken = QString::fromLocal8Bit(argv[3]);
+        const std::string produceToken = argv[3];
         return runWorker(token, &produceToken);
     }
     const bool readerStall = std::strcmp(mode, "reader-stall") == 0;
