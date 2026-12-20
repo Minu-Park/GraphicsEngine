@@ -211,8 +211,9 @@ target_sources(GraphicsEngineRenderInput INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/data/GraphicsRenderSource.h>)
 
 # The standalone packet and Contracts may be consumed without the Engine/Cpu
-# packages. Keep them in the same already-required install component.
-if(NOT GRAPHICSENGINE_PROFILE STREQUAL "WIRE")
+# packages. In an embedding project's PluginSDK, install only Contracts; the
+# in-tree RenderInput target remains available to that project.
+if(PROJECT_IS_TOP_LEVEL AND NOT GRAPHICSENGINE_PROFILE STREQUAL "WIRE")
     install(FILES src/data/GraphicsRenderSource.h
         DESTINATION include/GraphicsEngine/data ${_ge_contract_install})
     install(TARGETS GraphicsEngineRenderInput EXPORT GraphicsEngineRenderInputTargets ${_ge_contract_install})
@@ -230,6 +231,16 @@ endif()
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
+    if(PROJECT_IS_TOP_LEVEL)
+        add_test(NAME GraphicsEngineEmbeddedPluginSdkTest
+            COMMAND "${CMAKE_COMMAND}"
+                "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/tests/EmbeddedPluginSdk"
+                "-Dgenerator=${CMAKE_GENERATOR}"
+                "-Dgenerator_platform=${CMAKE_GENERATOR_PLATFORM}"
+                "-Dgenerator_toolset=${CMAKE_GENERATOR_TOOLSET}"
+                "-Dconfig=$<CONFIG>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/EmbeddedPluginSdk/run.cmake")
+    endif()
     add_executable(GraphicsEngineFrameWireTests tests/GraphicsFrameWireTests.cpp)
     set_target_properties(GraphicsEngineFrameWireTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_link_libraries(GraphicsEngineFrameWireTests PRIVATE GraphicsEngine::FrameWire)
