@@ -1,6 +1,6 @@
 # GraphicsEngine PR tools
 
-Run from this repository with Python 3.10+, Git and an authenticated GitHub CLI
+Run from this repository with Python 3.10+, Git 2.38+ and an authenticated GitHub CLI
 (`gh auth status`). The commands expect `origin` to be this repository and do
 not configure accounts or change Git identity.
 
@@ -13,8 +13,9 @@ python3 tools/git/push.py 42 --dry-run
 python3 tools/git/push.py 42 --expect-head FULL_LOCAL_HEAD_SHA
 ```
 
-Dry runs do not change remote state or local refs. Validation and merge may
-fetch objects needed to verify GitHub’s current test merge. Open/push do not force-update branches or push
+Dry runs do not change remote state or local refs. Validation may fetch
+GitHub test-merge objects; merge fetches only the live branch refs for its
+local squash calculation. Open/push do not force-update branches or push
 directly to `main`. Opening or updating a PR does not start GE validation;
 these commands do not dispatch CI or switch a draft to ready.
 
@@ -36,27 +37,24 @@ Review or merge from that trusted checkout:
 
 ```sh
 python3 tools/git/pr_status.py 42 --json
-python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA --dry-run
+python3 tools/git/merge_pr.py 42 --expect-head FULL_APPROVED_HEAD_SHA --dry-run
 # Only after explicit merge authorization:
-python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA
+python3 tools/git/merge_pr.py 42 --expect-head FULL_APPROVED_HEAD_SHA
 ```
 
-The merge policy requires both a qualifying current exact-head
-[approval](../../docs/workflow/validation.md#ci-and-merge-evidence) and the
-latest successful proof from the
-[official manual workflow](../../.github/workflows/validation.yml) for the
-exact current squash tree. Only the canonical `GE Validation` job's v3
-proof counts. A moved base does not force a branch update: a previous-base
-v3 result is accepted only when the tested tree and trusted policy are
-identical, its tested base is in current history, and the prior lanes cover
-the current plan with its Markdown policy rechecked. Otherwise dispatch for
-the new squash tree; exact-head review remains independent. Legacy evidence
-and display-only commit statuses never satisfy the merge gate. Retry with a
-new authorized dispatch; GitHub reruns cannot replace first-attempt evidence.
-A trusted `COMMENTED` review may supply the single visible verdict
-`판정: 승인` without a separate owner-only template. A shared owner
-account is reported as `trusted-owner-account`, never as proof of
-independent identities. A reviewer label or ordinary comment is not evidence.
+The merge tool verifies the actual live refs, the conflict-free full local squash
+and trusted repository policy. Qualifying exact-head review and the trusted
+local Windows failure veto are retained. Hosted CI is reported separately by
+`pr_status.py`, not required by this local command.
+GitHub branch protections remain authoritative. Old, absent, failed or skipped
+CI is not current proof, and missing or stale GitHub test-merge data does not
+block local merge when recalculation and the other safeguards pass.
+
+The [official manual workflow](../../.github/workflows/validation.yml) and
+[review evidence rules](../../docs/workflow/validation.md#ci-and-merge-evidence)
+are unchanged. Only exact qualifying official v3 results count as evidence for
+the tested tree. A trusted `COMMENTED` review can report a clean exact-head
+verdict; a shared owner account is not independent identity evidence.
 Recognized Markdown-only changes
 may skip platform builds after the offline docs policy passes; other changes
 take all GE hosted lanes. The docs policy checks ordinary relative file links

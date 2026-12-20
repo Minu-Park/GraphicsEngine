@@ -126,6 +126,10 @@ class Fake:
         self.merged_parent = BASE
         self.preview_commit = MERGE
         self.preview_tree = TREE
+        self.local_tree = TREE
+        self.local_conflict = False
+        self.landed_policy_error = None
+        self.merge_rejected = False
         self.preview_parents = [BASE, HEAD]
         self.preview_refs_available = True
         self.previous_policy_changed = False
@@ -154,6 +158,11 @@ class Fake:
         if args[0] == "git":
             return self.git(*args[1:])
         if args[0] == sys.executable:
+            if args[1:3] == ("-B", "-c"):
+                assert args[-2:] == (self.remote["main"], self.local_tree), args
+                if self.landed_policy_error:
+                    raise flow.Refused(self.landed_policy_error)
+                return ""
             assert args[1:4] == ("-B", str(flow.ROOT / ".github/scripts/ge_validation_plan.py"),
                                  "--compare-squash-scope"), args
             return "compatible\n" if self.previous_scope_compatible else "incompatible\n"
@@ -220,6 +229,11 @@ class Fake:
         if operation == "rev-list":
             assert args == ("--parents", "-n", "1", self.preview_commit)
             return " ".join([self.preview_commit, *self.preview_parents]) + "\n"
+        if operation == "merge-tree":
+            assert args == ("--write-tree", self.remote["main"], self.remote[BRANCH]), args
+            if self.local_conflict:
+                raise flow.Refused("Git reports a content conflict")
+            return self.local_tree + "\n"
         if operation == "merge-base":
             if args[0] == "--all":
                 return BASE + "\n"
@@ -229,7 +243,7 @@ class Fake:
         if operation == "show":
             oid, name = args[0].split(":", 1)
             if name == "CMakeLists.txt":
-                return f"project(GraphicsEngine VERSION {self.version if oid in (HEAD, self.preview_commit) else '2.0.0'})\n"
+                return f"project(GraphicsEngine VERSION {self.version if oid in (HEAD, self.preview_commit, self.local_tree) else '2.0.0'})\n"
             if name == flow.WORKFLOW and not self.workflow_installed:
                 raise flow.Refused("missing workflow on main")
             return (flow.ROOT / name).read_text(encoding="utf-8") if self.trusted_tools else "old tool\n"
@@ -299,6 +313,8 @@ class Fake:
             assert "/attempts/" in path, path
             return {"total_count": len(self.jobs), "jobs": self.jobs}
         if path == f"pulls/{PR}/merge":
+            if self.merge_rejected:
+                raise flow.Refused("GitHub HTTP 405: required branch protection checks not met")
             if self.cleanup:
                 self.remote.pop(BRANCH, None)
             return {"merged": True, "sha": self.result_commit}
@@ -323,6 +339,16 @@ class ToolTest(unittest.TestCase):
 
     def merge_dry(self, *, success=True):
         return self.cli(merge_pr, str(PR), "--dry-run", success=success)
+
+    def ci_observation(self, *, success=True):
+        result = json.loads(self.cli(pr_status, str(PR), "--expect-head", HEAD, "--json"))
+        self.assertTrue(result["eligible"])
+        if success:
+            self.assertIsNone(result["ci_note"], result)
+            return f"CI run {result['run'][0]} attempt {result['run'][1]}"
+        self.assertIsNone(result["run"], result)
+        self.assertTrue(result["ci_note"], result)
+        return result["ci_note"]
 
     def test_plain_cli_imports_do_not_dirty_a_clean_tree(self):
         filenames = ("open_pr.py", "push.py", "merge_pr.py", "pr_status.py", "validate_pr.py")
@@ -394,14 +420,15 @@ class ToolTest(unittest.TestCase):
             "title": "Test", "body": "Review this change", "head": BRANCH, "base": "main", "draft": True,
         }))
 
-    def test_merge_refuses_fork_draft_or_wrong_base_preview(self):
+    def test_merge_refuses_fork_draft_and_unknown_or_conflicting_github_mergeability(self):
         self.fake.pr = pr_state(repo="fork/GraphicsEngine")
         self.assertIn("no fork", self.merge_dry(success=False))
         self.fake.pr = pr_state(draft=True)
         self.assertIn("draft", self.merge_dry(success=False))
         self.fake.pr = pr_state()
-        self.fake.preview_parents = [OTHER, HEAD]
-        self.assertIn("exact live main", self.merge_dry(success=False))
+        for mergeable in (None, False):
+            self.fake.pr["mergeable"] = mergeable
+            self.assertIn("not confirmed the PR is mergeable", self.merge_dry(success=False))
 
     def test_stale_self_comment_and_outsider_cannot_approve(self):
         self.fake.review_rows = [review(head=OTHER), review(reviewer="pr-author", ident=2),
@@ -417,7 +444,7 @@ class ToolTest(unittest.TestCase):
         self.fake.review_rows = [row]
         self.assertIn("reviewed by reviewer (independent)", self.merge_dry())
         self.fake.runs = []
-        self.assertIn("no official manual CI run", self.merge_dry(success=False))
+        self.assertIn("no official manual CI run", self.ci_observation(success=False))
         self.assertFalse(self.fake.writes)
 
     def test_ordinary_comments_or_untrusted_self_or_stale_reviews_cannot_grant(self):
@@ -669,22 +696,22 @@ class ToolTest(unittest.TestCase):
 
     def test_old_green_or_wrong_event_never_substitute(self):
         self.fake.runs = [run(), run(ident=21, status="in_progress", conclusion=None)]
-        self.assertIn("21 attempt 1", self.merge_dry(success=False))
+        self.assertIn("21 attempt 1", self.ci_observation(success=False))
         self.fake.runs = [run(event="push"), run(ident=22, event="pull_request"),
                           run(ident=21, path=".github/workflows/other.yml")]
-        self.assertIn("no official manual", self.merge_dry(success=False))
+        self.assertIn("no official manual", self.ci_observation(success=False))
         for wrong in (run(linked=78), run(head=OTHER),
                       run(trusted_head=HEAD), run(branch=BRANCH)):
             with self.subTest(wrong=wrong):
                 self.fake.runs = [wrong]
-                self.assertIn("no official manual", self.merge_dry(success=False))
+                self.assertIn("no official manual", self.ci_observation(success=False))
 
     def test_manual_title_alone_does_not_prove_successful_validation(self):
         exact = run()
         self.fake.runs = [exact]
-        self.assertIn("Would squash", self.merge_dry())
+        self.assertIn("CI run", self.ci_observation())
         self.fake.jobs = [job(proof=False)]
-        self.assertIn("lacks successful proof", self.merge_dry(success=False))
+        self.assertIn("lacks successful proof", self.ci_observation(success=False))
         self.fake.jobs = [job()]
         for bad in ("wrong-input", "skipped", "duplicate-proof"):
             with self.subTest(bad=bad):
@@ -697,7 +724,7 @@ class ToolTest(unittest.TestCase):
                 if bad == "duplicate-proof":
                     steps.append(dict(step))
                 self.fake.jobs = [{**job(), "steps": steps}]
-                self.assertIn("lacks successful proof", self.merge_dry(success=False))
+                self.assertIn("lacks successful proof", self.ci_observation(success=False))
 
     def test_operator_dispatch_does_not_read_reviews_or_local_validation_comments(self):
         self.fake.checkout_head = BASE
@@ -819,13 +846,13 @@ class ToolTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertFalse(flow.clean_commented_approval(body))
 
-    def test_exact_ci_and_current_approval_are_each_required_to_merge(self):
+    def test_current_approval_remains_mandatory_but_absent_ci_is_informational(self):
         self.owner_merge_setup()
         self.fake.review_rows = []
         self.assertIn("exact-head", self.merge_dry(success=False))
         self.owner_merge_setup()
         self.fake.runs = []
-        self.assertIn("no official manual CI run", self.merge_dry(success=False))
+        self.assertIn("no official manual CI run", self.ci_observation(success=False))
         self.owner_merge_setup()
         self.fake.review_rows.append(review("CHANGES_REQUESTED", ident=4))
         self.assertIn("changes requested", self.merge_dry(success=False))
@@ -887,7 +914,7 @@ class ToolTest(unittest.TestCase):
                     if route == "independent":
                         self.fake.review_rows.append(review(ident=4))
                     self.fake.jobs = old_jobs
-                    self.merge_dry(success=False)
+                    self.ci_observation(success=False)
         self.assertFalse(self.fake.writes)
 
     def test_merge_fails_closed_if_the_review_changes_while_reading_evidence(self):
@@ -913,7 +940,7 @@ class ToolTest(unittest.TestCase):
                     self.fake.jobs[0]["steps"].pop(0)
                 else:
                     self.fake.jobs[0]["steps"][0]["conclusion"] = "failure"
-                self.merge_dry(success=False)
+                self.ci_observation(success=False)
         self.assertFalse(self.fake.writes)
 
     def test_independent_current_native_review_retains_its_own_route(self):
@@ -1139,7 +1166,7 @@ class ToolTest(unittest.TestCase):
         report = json.loads(self.cli(pr_status, str(PR), "--expect-head", HEAD, "--json"))
         self.assertEqual((report["tested_base"], report["tree"], report["run"]), (OTHER, TREE, [20, 1]))
         for attr, value, message in (
-                ("preview_tree", "2" * 40, "exact current squash tree"),
+                ("preview_tree", "2" * 40, "current local squash tree"),
                 ("previous_policy_changed", True, "repository policy changed"),
                 ("previous_scope_compatible", False, "scope covers"),
                 ("absent_ancestor_pairs", {(OTHER, BASE)}, "not an ancestor"),
@@ -1148,12 +1175,12 @@ class ToolTest(unittest.TestCase):
                 ("runs", [run(base=OTHER), run(ident=23, base=OTHER, status="in_progress", conclusion=None)],
                  "in_progress/None")):
             with self.subTest(attr=attr), patch.object(self.fake, attr, value):
-                self.assertIn(message, self.merge_dry(success=False))
+                self.assertIn(message, self.ci_observation(success=False))
         self.assertEqual(self.fake.writes, [])
 
     def test_v2_exact_head_proof_is_not_a_validated_squash_tree(self):
         self.fake.jobs[0]["steps"][1] = verdict_step(f"Verified GE validation v2 for {flow.dispatch_title(pr_state())}")
-        self.assertIn("exact current squash tree", self.merge_dry(success=False))
+        self.assertIn("exact current squash tree", self.ci_observation(success=False))
 
     def test_actions_admission_checks_dispatch_authority_and_exact_remote_binding(self):
         self.fake.checkout_head = BASE
@@ -1207,7 +1234,7 @@ class ToolTest(unittest.TestCase):
     def test_rerun_cannot_use_cached_clean_admission_even_with_green_proof(self):
         self.fake.runs = [run(ident=19), run(attempt=2)]
         self.fake.jobs = [job(attempt=2)]
-        self.assertIn("fresh manual dispatch", self.merge_dry(success=False))
+        self.assertIn("fresh manual dispatch", self.ci_observation(success=False))
         env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
                "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": BASE, "GITHUB_REPOSITORY": REPO,
                "GITHUB_ACTOR": "dispatcher", "GITHUB_TRIGGERING_ACTOR": "rerunner",
@@ -1219,7 +1246,7 @@ class ToolTest(unittest.TestCase):
                                                             "--expect-base", BASE, "--expect-tree", TREE, "--admit", success=False))
         self.fake.runs.append(run(ident=21))
         self.fake.jobs = [job(run_id=21)]
-        self.assertIn("CI run 21 attempt 1", self.merge_dry())
+        self.assertIn("CI run 21 attempt 1", self.ci_observation())
         self.assertEqual(self.fake.writes, [])
 
     def test_merge_gate_must_match_current_trusted_main(self):
@@ -1228,17 +1255,59 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(self.fake.writes, [])
 
     def test_job_filtered_on_exact_first_attempt_and_run(self):
-        self.assertIn("attempt 1", self.merge_dry())
+        self.assertIn("attempt 1", self.ci_observation())
         self.assertTrue(any("repos/" + REPO + "/actions/runs/20/attempts/1/jobs" in call for call in self.fake.calls))
         for invalid_jobs in ([job(conclusion="skipped")], [job(head=HEAD)],
                              [job(run_id=19)], [job(), job()], [job(attempt=2)], []):
             with self.subTest(invalid_jobs=invalid_jobs):
                 self.fake.jobs = invalid_jobs
-                self.assertIn("one successful", self.merge_dry(success=False))
+                self.assertIn("one successful", self.ci_observation(success=False))
 
     def test_handled_api_failure_is_not_a_pass(self):
         with patch.object(flow, "api", side_effect=flow.Refused("GitHub request denied")):
             self.assertIn("denied", self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_standard_merge_keeps_review_but_does_not_read_ci_or_stale_preview(self):
+        self.fake.pr["base"]["sha"] = OTHER
+        self.fake.pr["merge_commit_sha"] = None
+        self.fake.preview_refs_available = False
+        self.fake.runs = []
+        self.assertIn("local policy passed", self.merge_dry())
+        self.fake.runs = [run(status="completed", conclusion="failure")]
+        self.assertIn("local policy passed", self.merge_dry())
+        self.assertTrue(any(a.endswith("/reviews") for call in self.fake.calls for a in call))
+        self.assertFalse(any("/actions/" in a or a.endswith("/merge")
+                             for call in self.fake.calls for a in call))
+        for reviews in ([], [review(head=OTHER)], [review("CHANGES_REQUESTED")]):
+            with patch.object(self.fake, "review_rows", reviews):
+                self.merge_dry(success=False)
+        self.assertEqual(self.fake.writes, [])
+        self.assertIn(self.fake.result_commit, self.cli(merge_pr, str(PR), "--expect-head", HEAD))
+
+    def test_standard_merge_never_retries_or_bypasses_a_real_github_protection_refusal(self):
+        self.fake.merge_rejected = True
+        self.assertIn("required branch protection", self.cli(merge_pr, str(PR), "--expect-head", HEAD, success=False))
+        [(method, endpoint, fields)] = self.fake.writes
+        self.assertEqual((method, endpoint, fields["sha"]), ("PUT", f"pulls/{PR}/merge", HEAD))
+        self.assertEqual(set(fields), {"sha", "merge_method", "commit_title", "commit_message"})
+
+    def test_local_squash_conflict_and_landed_markdown_policy_failure_refuse(self):
+        self.fake.local_conflict = True
+        self.assertIn("content conflict", self.merge_dry(success=False))
+        self.fake.local_conflict = False
+        self.fake.landed_policy_error = "broken tracked Markdown link in local combined tree"
+        self.assertIn("broken tracked Markdown link", self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_moved_live_base_or_head_refuses_before_github_write(self):
+        plan = flow.eligibility(PR)
+        with patch.dict(self.fake.remote, {"main": OTHER}):
+            with self.assertRaisesRegex(flow.Refused, "merge plan changed"):
+                flow.squash(plan)
+        with patch.dict(self.fake.remote, {BRANCH: OTHER}):
+            with self.assertRaisesRegex(flow.Refused, "disagree about the current head"):
+                flow.squash(plan)
         self.assertEqual(self.fake.writes, [])
 
     def test_merge_uses_atomic_head_squash_and_clean_message(self):
@@ -1268,7 +1337,7 @@ class ToolTest(unittest.TestCase):
         flags = self.owner_flags()
         self.fake.review_rows = [review("CHANGES_REQUESTED")]
         self.fake.runs = [run(status="in_progress", conclusion=None)]
-        self.assertIn("other merge gates passed", self.cli(merge_pr, str(PR), *flags, "--dry-run"))
+        self.assertIn("local policy passed", self.cli(merge_pr, str(PR), *flags, "--dry-run"))
         self.assertEqual(self.fake.writes, [])
         self.assertIn(self.fake.result_commit, self.cli(merge_pr, str(PR), *flags))
         [(method, endpoint, fields)] = self.fake.writes
@@ -1281,8 +1350,8 @@ class ToolTest(unittest.TestCase):
 
     def test_owner_override_cannot_bypass_existing_repository_policy(self):
         for expected, name, value in (
-            ("exact live main and PR head", "preview_parents", [OTHER, HEAD]),
-            ("disagree about the current", "remote", {"main": OTHER, BRANCH: HEAD}),
+            ("clean prospective squash", "local_conflict", True),
+            ("disagree about the current head", "remote", {"main": BASE, BRANCH: OTHER}),
             ("delegator", "pr", {**pr_state(), "body": "Merge: delegator-only"}),
             ("CI or merge-policy", "changed_paths", [".github/workflows/validation.yml"]),
             ("not merged", "pr", {**pr_state(), "body": "Merges after: #4"}),
@@ -1318,8 +1387,8 @@ class ToolTest(unittest.TestCase):
 
     def test_merge_rechecks_changed_prospective_tree_before_github_write(self):
         plan = flow.eligibility(PR)
-        self.fake.preview_tree = OTHER
-        with self.assertRaisesRegex(flow.Refused, "exact current squash tree"):
+        self.fake.local_tree = OTHER
+        with self.assertRaisesRegex(flow.Refused, "merge plan changed"):
             flow.squash(plan)
         self.assertEqual(self.fake.writes, [])
 

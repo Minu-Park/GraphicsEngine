@@ -862,6 +862,39 @@ def prospective_squash(pr: dict, *, fetch: bool = True) -> SquashPreview:
     return SquashPreview(merge, tree)
 
 
+def local_squash(base: str, head: str) -> str:
+    """Compute the clean current result without a GitHub preview ref or checkout."""
+    if git("replace", "--list").strip():
+        raise Refused("local Git replacement objects prevent an exact squash preview")
+    try:
+        output = git("merge-tree", "--write-tree", base, head).splitlines()
+    except Refused as exc:
+        raise Refused(f"cannot compute a clean prospective squash: {exc}") from exc
+    if len(output) != 1:
+        raise Refused("cannot identify one clean prospective squash tree")
+    tree = sha(output[0], "prospective squash tree")
+    if tree == git("rev-parse", f"{base}^{{tree}}").strip():
+        raise Refused("the prospective squash has no changes")
+    return tree
+
+
+def check_landed_markdown(base: str, tree: str) -> None:
+    scripts = ".github/scripts"
+    verify_tools_at_base(base, (f"{scripts}/ge_validation_plan.py", f"{scripts}/ge_documentation_policy.py"))
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import ge_validation_plan as policy
+base, tree = sys.argv[2:]
+rows = policy.records(policy.git('diff', '--raw', '-z', '--no-renames', '--no-ext-diff',
+                                '--no-textconv', base, tree, '--'))
+if not rows:
+    raise ValueError('cannot read the effective Markdown policy delta')
+policy.validate_changed_markdown(rows, tree)
+"""
+    command(sys.executable, "-B", "-c", code, str(ROOT / scripts), base, tree)
+
+
 def official_runs(identity: int, **filters: str) -> list[dict]:
     query = ("event=workflow_dispatch", f"branch={MAIN}", "per_page=100",
              *(f"{key}={value}" for key, value in filters.items()))
@@ -967,8 +1000,6 @@ class MergePlan:
     reviewers: str
     review_mode: str
     review_record: str
-    run: tuple[int, int] | None
-    tested_base: str | None
     title: str
     message: str
     override: OwnerOverrideRequest | None = None
@@ -1114,7 +1145,7 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool
 def eligibility(number: int, expected: str | None = None, *, override: OwnerOverrideRequest | None = None) -> MergePlan:
     verify_origin()
     pr = pull(number, ready=True)
-    head, base, branch = pr["head"]["sha"], pr["base"]["sha"], pr["head"]["ref"]
+    head, branch = pr["head"]["sha"], pr["head"]["ref"]
     if override is not None:
         from owner_override import OverrideRefused, verify
 
@@ -1125,19 +1156,24 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
             raise Refused(str(exc)) from exc
     if expected is not None and sha(expected, "expected head") != head:
         raise Refused("PR HEAD does not match --expect-head")
-    if remote_tip(MAIN) != base or remote_tip(branch) != head:
-        raise Refused("PR and origin disagree about the current base or head")
-    tools = ("tools/git/_workflow.py", "tools/git/merge_pr.py", PREVIEW_TOOL)
+    # GitHub's PR base.sha can describe a previous calculation. The live target
+    # ref is authoritative; stale auxiliary test-merge and hosted CI records do not enter this gate.
+    base = sha(remote_tip(MAIN), "live main")
+    if remote_tip(branch) != head:
+        raise Refused("PR and origin disagree about the current head")
+    git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
+        "--no-auto-maintenance", "origin", f"refs/heads/{MAIN}", f"refs/heads/{branch}")
+    tools = ("tools/git/_workflow.py", "tools/git/merge_pr.py")
     if override is not None:
         tools += ("tools/git/owner_override.py",)
     verify_tools_at_base(base, tools)
-    preview = prospective_squash(pr)
+    tree = local_squash(base, head)
     fork = git("merge-base", "--all", base, head).split()
     if len(fork) != 1:
         raise Refused("cannot identify a unique comparison base for repository policy")
     comparison = sha(fork[0], "comparison base")
     check_commit_policy(comparison, head)
-    git("diff", "--no-ext-diff", "--check", f"{base}..{preview.commit}")
+    git("diff", "--no-ext-diff", "--check", base, tree)
     title = pr.get("title")
     if not isinstance(title, str) or not title.strip() or "\n" in title or "\r" in title:
         raise Refused("invalid PR title")
@@ -1145,41 +1181,39 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
     if not isinstance(body, str):
         raise Refused("invalid PR body")
     check_attribution(f"{title}\n{body}", "PR title or description")
-    # A protected proposal may not disappear from the effective delta and
-    # thereby gain approval. Check both the reviewed proposal and what will land.
+    # Protected proposal inputs cannot disappear through convergence. Also check
+    # the actual landed tree: it is the result GitHub must ultimately return.
     require_delegator_for_metadata(comparison, head, body)
-    require_delegator_for_metadata(base, preview.commit, body)
+    require_delegator_for_metadata(base, tree, body)
     check_dependencies(number, body, base)
+    check_landed_markdown(base, tree)
     if override is None:
-        run, tested_base = exact_ci(pr, preview)
         review = merge_review(pr)
     else:
-        # A reported local failure is a separate repository veto, not missing
-        # hosted evidence or a review verdict.
         check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
-        run, tested_base, review = None, None, MergeReview("skipped", "review verdict skipped by repository owner")
+        review = MergeReview("skipped", "review verdict skipped by repository owner")
     confirmed = pull(number, ready=True)
-    if (pr_binding(confirmed) != pr_binding(pr) or confirmed.get("body") != pr.get("body") or
-            confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head or
-            prospective_squash(confirmed, fetch=False) != preview):
-        raise Refused("PR bindings, test merge or prerequisite declarations changed while verifying merge evidence")
+    if (confirmed["head"]["sha"] != head or confirmed["head"]["ref"] != branch or
+            any(confirmed.get(key) != pr.get(key) for key in ("title", "body", "user")) or
+            remote_tip(MAIN) != base or remote_tip(branch) != head):
+        raise Refused("PR head, live target or repository policy inputs changed during preflight")
     links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
     message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
     if override is not None:
         from owner_override import audit
 
         message += f"\n\n{audit(head)}"
-    return MergePlan(number, branch, base, head, preview.tree, review.reviewers, review.mode, review.record,
-                     run, tested_base, f"{title} (#{number})", message, override)
+    return MergePlan(number, branch, base, head, tree, review.reviewers, review.mode, review.record,
+                     f"{title} (#{number})", message, override)
 
 
 def squash(plan: MergePlan) -> str:
-    # Recheck actionable bindings, including review and latest run, before issuing
-    # the GitHub atomic expected-head request. GitHub owns branch protection.
+    # Recheck the exact local tree, qualifying review and bindings before the
+    # GitHub expected-head request. Server-side protections are never bypassed.
     current = (eligibility(plan.number, plan.head) if plan.override is None
                else eligibility(plan.number, plan.head, override=plan.override))
     if current != plan or remote_tip(MAIN) != plan.base:
-        raise Refused("merge evidence changed during preflight")
+        raise Refused("merge plan changed during preflight")
     result = object_value(api(f"pulls/{plan.number}/merge", method="PUT", fields={
         "sha": plan.head, "merge_method": "squash",
         "commit_title": plan.title, "commit_message": plan.message,
