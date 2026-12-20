@@ -869,6 +869,59 @@ class ToolTest(unittest.TestCase):
         self.assertIn("unedited", self.merge_dry(success=False))
         self.assertEqual(self.fake.writes, [])
 
+    @staticmethod
+    def compact_followup():
+        path, symbol = ".github/scripts/qt-vtk-tests.txt", "GraphicsEngineEmbeddedPluginSdkTest"
+        previous = {**review("COMMENTED", head=OTHER, ident=8),
+                    "body": f"판정: 수정 필요\n\n지적 사항:\n- [P1] `{path}`: `{symbol}` 누락."}
+        current = (f"판정: 승인\n\n**리뷰 결과 ({HEAD[:7]}, 후속 리뷰)**\n리뷰: Reviewer\n\n"
+                   f"지적 사항:\n- 없음\n\nRef:\n"
+                   f"- 이전 지적 해소: `[P1]` `{symbol}`가 `{path}`에 알파벳 정렬 위치로 추가됨 확인\n"
+                   f"- 깊이 등급: (B) 후속 push 리뷰 (`{OTHER[:7]}..{HEAD[:7]}`)\n"
+                   f"- 검토 범위: `{path}` (50개 항목 정렬·중복 없음·CTest 등록명 일치 확인)\n"
+                   "- 직접 빌드·테스트 미실행\n")
+        return previous, current
+
+    def test_compact_followup_qualifies_in_authenticated_owner_merge_preflight(self):
+        old, body = self.compact_followup()
+        current = self.owner_merge_setup()
+        current["body"] = body
+        self.fake.review_rows = [old, current]
+        self.fake.review_node = review_node(current)
+        self.assertIn("trusted-owner-account", self.merge_dry())
+        self.assertEqual(self.fake.writes, [])
+
+    def test_compact_followup_does_not_hide_current_or_unbound_findings(self):
+        old, body = self.compact_followup()
+        kwargs = {"head": HEAD, "history": {OTHER, HEAD}, "prior_reviews": [old]}
+        self.assertTrue(flow.clean_commented_approval(body, **kwargs))
+        for change in (
+            {"history": {HEAD}},
+            {"history": {HEAD, OTHER, OTHER[:7] + "1" * 33}},
+            {"history": {HEAD, OTHER, HEAD[:7] + "1" * 33}},
+            {"prior_reviews": []},
+            {"prior_reviews": [{**old, "author_association": "NONE"}]},
+            {"prior_reviews": [{**old, "body": old["body"].replace("[P1]", "[P2]")}]},
+            {"prior_reviews": [{**old, "body": old["body"].replace("GraphicsEngineEmbeddedPluginSdkTest", "OtherTest")}]},
+            {"prior_reviews": [{**old, "body": old["body"].replace("qt-vtk-tests", "another-file")}]},
+            {"prior_reviews": [{**old, "body": "```text\n" + old["body"] + "\n```"}]},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(flow.clean_commented_approval(body, **(kwargs | change)))
+        for malformed in (
+            body.replace(f"..{HEAD[:7]}", f"..{BASE[:7]}"),
+            body.replace(f"`{OTHER[:7]}..", f"`{HEAD[:7]}.."),
+            body + f"- 깊이 등급: (B) 후속 push 리뷰 (`{OTHER[:7]}..{HEAD[:7]}`)\n",
+            body.replace("- 없음", "- [P2] 새 테스트 실패"),
+            body.replace("Ref:", "> Ref:"),
+            body.replace("추가됨 확인", "미추가됨"),
+            body.replace("추가됨 확인", "추가됨 확인. 아직 재수정 필요"),
+            body + "- [P1] Same failure is still open.\n",
+            body + "- Suggestions: a new check is necessary.\n",
+        ):
+            with self.subTest(malformed=malformed):
+                self.assertFalse(flow.clean_commented_approval(malformed, **kwargs))
+
     def test_historical_ref_refuses_active_unknown_ambiguous_or_undelimited_findings(self):
         body = self.historical_approval()
         kwargs = {"head": HEAD, "history": {OTHER}}
