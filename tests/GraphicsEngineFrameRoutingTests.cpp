@@ -2946,9 +2946,11 @@ private slots:
         QVERIFY(destructionExited->tryAcquire(1, 5000));
     }
 
-#ifdef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
     void organizedStlStartsInSurfaceAndRespectsExplicitRangePreference()
     {
+#ifndef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
+        QSKIP("Requires the VTK file I/O add-on.");
+#else
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = directory.filePath("grid.stl");
@@ -2977,9 +2979,8 @@ private slots:
         QTRY_VERIFY(activeRoot(engine).hasSurfaceMesh());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
         QVERIFY(modes.isEmpty());
-    }
-
 #endif
+    }
 
     void ignoresFileProvenanceWhenOriginalComponentWasReplaced()
     {
