@@ -529,7 +529,7 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     const auto size = target.pixelSize();
     if (size.isEmpty() || logicalSize.isEmpty()) return false;
     if (!m_payload || m_payload->vertices.empty()
-        || (m_payload->indices.empty() && m_pointCloudOpacity == 0.f)) {
+        || (m_payload->indices.empty() ? m_pointCloudOpacity == 0.f : m_surfaceHidden)) {
         commands.beginPass(&target,clearColor,{1.f,0});
         commands.endPass();
         m_encoded.reset();

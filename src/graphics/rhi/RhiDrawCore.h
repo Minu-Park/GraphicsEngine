@@ -143,6 +143,7 @@ public:
     bool setCamera(const GraphicsCameraState&);
     void setScreenProjection(GraphicsScreenProjection::Transform);
     void setBackfaceCulling(bool enabled);
+    void setSurfaceHidden(bool hidden) { m_surfaceHidden = hidden; }
     void setPayload(DrawPayload);
     // The host calls resetGraphics before its QRhi dies or changes. CPU data
     // remains available for the next context. No QWidget/QQuick state is owned.
@@ -182,6 +183,7 @@ private:
     bool m_pointSprites = false;
     bool m_needsUpload = true;
     bool m_cullBackfaces = false;
+    bool m_surfaceHidden = false;
     std::size_t m_geometryUploads = 0;
     float m_pointCloudOpacity = 1.f;
     std::unique_ptr<QRhiBuffer> m_vertices;

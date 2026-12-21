@@ -1359,6 +1359,112 @@ private slots:
         viewer.clearData();
     }
 
+
+    void zeroSurfaceOpacityHidesPixelsAndSubmittedPick()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        QWidget* canvas = native;
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+        auto* vtk = viewer.findChild<QOpenGLWidget*>();
+        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") {
+            QVERIFY(!native && vtk);
+            canvas = vtk;
+        }
+#endif
+        auto* sidebar = viewer.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsSurfaceOpacity"));
+        auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        auto* backend = viewer3DBackend(viewer);
+        QVERIFY(canvas && sidebar && readout && backend);
+        QCOMPARE(sidebar->value(),1.);
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        auto xyz = builder.adopt(std::vector<float>{0,0,2,1,0,2,0,1,2});
+        auto indices = builder.adopt(std::vector<std::uint32_t>{0,1,2});
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{235,35,35,235,35,35,235,35,35});
+        QVERIFY(xyz && indices && rgb);
+        mesh.xyz = std::move(xyz).value();
+        mesh.triangles = std::move(indices).value();
+        mesh.rgb = std::move(rgb).value();
+        builder.addSurface("primary",std::move(mesh));
+        auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && viewer.viewState().camera3D.has_value(),5000);
+        if (native) QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+
+        GraphicsCameraState camera;
+        camera.parallelProjection = true;
+        camera.parallelScale = 1.5;
+        camera.position = {0,0,12};
+        camera.focalPoint = {0,0,2};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {.1,100};
+        QSignalSpy rendered(backend,SIGNAL(renderFinished()));
+        QVERIFY(rendered.isValid());
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),2500);
+        const auto capture = [&]() {
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+            if (!native) return vtk->grabFramebuffer();
+#endif
+            return native->grabFramebuffer();
+        };
+        const auto redPixels = [&]() {
+            const auto image = capture();
+            if (image.isNull()) return -1;
+            int count=0;
+            for (int y=2; y+2<image.height(); y+=2)
+                for (int x=2; x+2<image.width(); x+=2) {
+                    const auto p=image.pixel(x,y);
+                    if (qRed(p)>qGreen(p)+35 && qRed(p)>qBlue(p)+35) ++count;
+                }
+            return count;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(redPixels()>100,2000);
+        if (!native) {
+            // Reference the legacy visibility contract. Its different
+            // point-proximity picker is not the native face-hit oracle.
+            sidebar->setValue(0.);
+            QTRY_COMPARE_WITH_TIMEOUT(redPixels(),0,2000);
+            sidebar->setValue(1.);
+            QTRY_VERIFY_WITH_TIMEOUT(redPixels()>100,2000);
+            qInfo() << "VTK Surface opacity 1/0/1: pixels restored";
+            return;
+        }
+        const QPoint hit = canvas->rect().center() + QPoint(4,-4);
+        QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,hit);
+        const auto picked = readout->text();
+        QVERIFY2(picked.contains(QStringLiteral("Z 2.000")),qPrintable(picked));
+
+        const auto revision = native->property("submittedInspectionRevision");
+        native->setUpdatesEnabled(false);
+        sidebar->setValue(0.);
+        QCOMPARE(native->property("submittedInspectionRevision"),revision);
+        QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,hit);
+        QCOMPARE(readout->text(),picked);
+        native->setUpdatesEnabled(true);
+
+        QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),0ULL,2500);
+        QTRY_COMPARE_WITH_TIMEOUT(redPixels(),0,2000);
+        QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,hit);
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),2000);
+
+        sidebar->setValue(1.);
+        QTRY_VERIFY_WITH_TIMEOUT(redPixels()>100,2000);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),2500);
+        QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,hit);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),picked,2000);
+        qInfo() << "RHI Surface opacity 1/0/1: pixels and pick restored" << picked;
+    }
+
+
     void directGeometryPicksFrontOriginalVertex_data()
     {
         QTest::addColumn<bool>("mesh");
