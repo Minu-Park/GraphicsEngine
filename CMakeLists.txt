@@ -596,6 +596,27 @@ endif()
 find_package(OpenMP REQUIRED COMPONENTS CXX)
 include(cmake/GraphicsEngineRangeGeometry.cmake)
 
+# The real 2D image raster and source-value sampling can link without the 3D
+# backend. Keep these objects in the existing Viewer runtime, not a new SDK.
+add_library(GraphicsEngineImageRaster OBJECT
+    src/engine/backends/ImageDisplayPlan.cpp
+    src/engine/backends/ImageDisplayPlan.h
+    src/engine/backends/ImageDisplayTransform.cpp
+    src/engine/backends/ImageDisplayTransform.h
+    src/engine/backends/NativeImageConversion.cpp
+    src/engine/backends/NativeImageConversion.h
+    src/engine/backends/ImageHoverSampler.cpp
+    src/engine/backends/ImageHoverSampler.h
+)
+set_target_properties(GraphicsEngineImageRaster PROPERTIES
+    POSITION_INDEPENDENT_CODE ON AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+target_compile_features(GraphicsEngineImageRaster PRIVATE cxx_std_17)
+target_link_libraries(GraphicsEngineImageRaster
+    PRIVATE GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Gui OpenMP::OpenMP_CXX)
+if(WIN32)
+    target_compile_definitions(GraphicsEngineImageRaster PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
 find_package(VTK REQUIRED COMPONENTS
     CommonCore
     CommonDataModel
@@ -666,11 +687,7 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsSaveProfiler.h
     src/engine/backends/ImageViewBackend.cpp
     src/engine/backends/ImageViewBackend.h
-    src/engine/backends/ImageHoverSampler.cpp
-    src/engine/backends/ImageHoverSampler.h
-    src/engine/backends/NativeImageConversion.cpp
     src/engine/GraphicsImagePreview.cpp
-    src/engine/backends/NativeImageConversion.h
     src/engine/backends/NativePixelDecoding.h
     src/engine/backends/NativeTileScheduler.cpp
     src/engine/backends/NativeTileScheduler.h
@@ -680,10 +697,6 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/data/GraphicsFiniteRange.h
     src/graphics/vtk/VtkScalarColorMapping.h
     src/graphics/vtk/VtkCellStorage.h
-    src/engine/backends/ImageDisplayPlan.cpp
-    src/engine/backends/ImageDisplayPlan.h
-    src/engine/backends/ImageDisplayTransform.cpp
-    src/engine/backends/ImageDisplayTransform.h
     src/engine/range/RangeFrameImageConverter.cpp
     src/engine/range/RangeFrameImageConverter.h
     src/engine/range/RangeFrameGeometryBuilder.cpp
@@ -856,6 +869,7 @@ target_link_libraries(GraphicsViewer
         GraphicsEngine::Presentation
         Qt6::Widgets
     PRIVATE
+        GraphicsEngineImageRaster
         GraphicsEngine::Cpu # AnalysisCalculator.cpp consumes the native histogram API.
         GraphicsEngine::RangeGeometry
         GraphicsEngine::MeshProjection
@@ -916,7 +930,12 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
 
     function(graphicsengine_set_test_runtime test_name)
+        cmake_parse_arguments(test_runtime "NO_VTK" "" "" ${ARGN})
         set(test_environment "QT_QPA_PLATFORM=offscreen")
+        set(test_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        if(NOT test_runtime_NO_VTK)
+            list(APPEND test_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:VTK::CommonCore>")
+        endif()
         # Qt's Windows offscreen plugin does not discover system fonts itself.
         # Preserve an explicit font directory present at configure time.
         if(WIN32 AND NOT DEFINED ENV{QT_QPA_FONTDIR} AND IS_DIRECTORY "$ENV{WINDIR}/Fonts")
@@ -926,8 +945,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         set_tests_properties(${test_name}
             PROPERTIES
                 ENVIRONMENT "${test_environment}"
-                ENVIRONMENT_MODIFICATION
-                    "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:VTK::CommonCore>"
+                ENVIRONMENT_MODIFICATION "${test_paths}"
         )
     endfunction()
 
@@ -1157,9 +1175,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     qt_add_executable(GraphicsEngineImageDisplayPlanTests tests/ImageDisplayPlanTests.cpp)
     set_target_properties(GraphicsEngineImageDisplayPlanTests PROPERTIES WIN32_EXECUTABLE FALSE)
     target_include_directories(GraphicsEngineImageDisplayPlanTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(GraphicsEngineImageDisplayPlanTests PRIVATE GraphicsEngine::Viewer Qt6::Test)
+    target_link_libraries(GraphicsEngineImageDisplayPlanTests
+        PRIVATE GraphicsEngineImageRaster GraphicsEngine::Presentation Qt6::Gui Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineImageDisplayPlanTests)
-    graphicsengine_set_test_runtime(GraphicsEngineImageDisplayPlanTests)
+    graphicsengine_set_test_runtime(GraphicsEngineImageDisplayPlanTests NO_VTK)
 
     qt_add_executable(GraphicsEngineRenderOptionsTests
         tests/GraphicsRenderOptionsTests.cpp
