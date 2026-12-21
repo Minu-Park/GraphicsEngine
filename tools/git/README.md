@@ -22,8 +22,9 @@ directly to `main`. Opening or updating a PR does not start GE validation;
 these commands do not dispatch CI or switch a draft to ready.
 
 From the trusted, current `main` checkout, preview or explicitly dispatch as
-an authenticated repository writer. The tool verifies GitHub's current test
-merge and shows the exact squash tree; the PR need not integrate main.
+an authenticated repository writer. The tool computes the exact squash tree
+from the live canonical main and exact PR head, without requiring GitHub's
+test-merge ref or requiring the PR to integrate main.
 The local and Actions dispatch checks do not read review records.
 After dispatch, the tool shows the run link only once GitHub confirms the
 returned run ID and exact revision. If the run has not appeared, check
@@ -45,7 +46,7 @@ python3 tools/git/merge_pr.py 42 --expect-head FULL_APPROVED_HEAD_SHA
 ```
 
 The merge tool verifies live refs, a conflict-free full local squash, trusted
-repository policy, qualifying exact-head review and successful official v3 CI for
+repository policy, qualifying exact-head review and successful official v3/v4 CI for
 that same head. The trusted local Windows failure veto remains. An older CI base
 is valid if its own tested tree and required plan jobs are authenticated and
 the original scope covers the current landing. An old docs-only pass cannot
@@ -56,7 +57,7 @@ remain authoritative and are never bypassed.
 
 The [official manual workflow](../../.github/workflows/validation.yml) and
 [review evidence rules](../../docs/workflow/validation.md#ci-and-merge-evidence)
-are unchanged. A trusted `COMMENTED` review can report a clean exact-head
+separate CI from review. A trusted `COMMENTED` review can report a clean exact-head
 verdict; a shared owner account is not independent identity evidence.
 Recognized Markdown-only changes
 may skip platform builds after the offline docs policy passes; other changes

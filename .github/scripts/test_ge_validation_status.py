@@ -161,7 +161,7 @@ class StatusTests(unittest.TestCase):
 
     def test_stale_head_base_closed_draft_and_fork_are_ignored(self):
         for side, key, value in (
-            ("head", "sha", OTHER), ("base", "sha", OTHER), ("base", "ref", "not-main"),
+            ("head", "sha", OTHER), ("base", "sha", "malformed"), ("base", "ref", "not-main"),
             ("head", "repo", {"full_name": "someone/GraphicsEngine"}),
             (None, "state", "closed"), (None, "draft", True), (None, "number", 43),
         ):
@@ -173,6 +173,12 @@ class StatusTests(unittest.TestCase):
         self.main = OTHER
         self.assertFalse(status.publish(ENV))
         self.assertEqual(self.posts, [])
+
+    def test_stale_rest_base_does_not_hide_a_current_main_run(self):
+        self.pr["base"]["sha"] = OTHER
+        self.assertTrue(status.publish(ENV))
+        self.assertIn(f"base {BASE[:12]}", self.posts[0]["description"])
+        self.assertEqual(self.posts[0]["state"], "pending")
 
     def test_pr_head_base_and_branch_are_rechecked_after_ordering(self):
         for binding in ("head", "main", "branch"):
@@ -348,7 +354,7 @@ class StatusTests(unittest.TestCase):
             "steps": [
                 {"name": "Require all planned validation lanes", "status": "completed",
                  "conclusion": "success" if result == "success" else result},
-                {"name": flow.validation_proof_title(PR, TREE), "status": "completed",
+                {"name": flow.validation_proof_title(PR, TREE, 4), "status": "completed",
                  "conclusion": "success" if result == "success" else "skipped"},
             ],
         }
@@ -501,7 +507,7 @@ class StatusTests(unittest.TestCase):
         for side, key, value in (
             (None, "state", "closed"), (None, "draft", True), ("head", "sha", OTHER),
             ("head", "repo", {"full_name": "fork/GraphicsEngine"}),
-            ("base", "ref", "not-main"), ("base", "sha", "d" * 40),
+            ("base", "ref", "not-main"), ("base", "sha", "malformed"),
         ):
             with self.subTest(side=side, key=key):
                 env = self.previous_main()

@@ -3,8 +3,16 @@ name: GE v2 Qt and VTK checks
 on:
   workflow_call:
     inputs:
-      revision:
-        description: Exact source head selected by GE PR Validation
+      tested-base:
+        description: Admitted canonical main commit
+        type: string
+        required: true
+      tested-head:
+        description: Admitted pull request commit
+        type: string
+        required: true
+      tested-tree:
+        description: Verified prospective squash tree
         type: string
         required: true
 
@@ -18,11 +26,28 @@ jobs:
     timeout-minutes: 30
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
+    defaults:
+      run:
+        working-directory: candidate
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.revision }}
+          ref: ${{ github.sha }}
+          path: trusted
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify and check out the planned squash tree
+        shell: bash
+        working-directory: trusted
+        env:
+          GE_VALIDATION_BASE: ${{ inputs.tested-base }}
+          GE_PR_HEAD: ${{ inputs.tested-head }}
+          GE_EXPECTED_TREE: ${{ inputs.tested-tree }}
+        run: |
+          python3 -B tools/git/validate_pr.py --materialize ../candidate \
+            --expect-base "$GE_VALIDATION_BASE" --expect-head "$GE_PR_HEAD" --expect-tree "$GE_EXPECTED_TREE"
 
       - name: Install Ubuntu Qt 6 and VTK development packages
         run: |

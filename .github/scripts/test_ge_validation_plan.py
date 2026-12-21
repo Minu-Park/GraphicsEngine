@@ -391,7 +391,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn("\n  status-result:\n    needs: [plan, status-pending, validation]\n"
                       "    if: always() && needs.plan.result == 'success'\n", caller)
         for name, value in (("pr", "pr"), ("head", "head_sha"), ("base", "base_sha"), ("tree", "tree")):
-            self.assertEqual(caller.count(f"      {name}: ${{{{ needs.plan.outputs.{value} }}}}"), 2)
+            self.assertEqual(caller.splitlines().count(f"      {name}: ${{{{ needs.plan.outputs.{value} }}}}"), 2)
         self.assertIn("      result: ${{ needs.validation.result }}", caller)
         self.assertIn("      result: pending", caller)
         from ge_validation_status import BINDING_STEP, PLAN_JOB, PLAN_STEPS
@@ -451,23 +451,31 @@ class VerdictTests(unittest.TestCase):
             "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
             "EXPECTED_BASE": BASE, "TESTED_BASE": BASE, "EXPECTED_TREE": TREE, "TESTED_TREE": TREE,
-            "TESTED_RESULT": RESULT,
             "HEADLESS": "success", "LINUX_QT_VTK": "success", "WINDOWS_QT_VTK": "success",
             **overrides,
         }
         return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
                               env=env, capture_output=True, text=True)
 
-    def test_run_name_and_v3_proof_bind_exact_squash_without_review(self):
+    def test_run_name_and_v4_proof_bind_exact_squash_without_review(self):
         binding = "run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ inputs.base }}'"
-        proof = ("      - name: 'Verified GE validation v3 for GE PR #${{ needs.plan.outputs.pr }} head "
+        proof = ("      - name: 'Verified GE validation v4 for GE PR #${{ needs.plan.outputs.pr }} head "
                  "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }} "
                  "tree ${{ needs.plan.outputs.tree }}'")
         lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
         self.assertIn(binding, lines)
         self.assertIn(proof, lines)
-        self.assertEqual(lines.count("      revision: ${{ needs.plan.outputs.result_sha }}"), 3)
-        self.assertIn("          ref: ${{ steps.admit.outputs.merge }}", lines)
+        for field, source in (("base", "base_sha"), ("head", "head_sha"), ("tree", "tree")):
+            self.assertEqual(lines.count(f"      tested-{field}: ${{{{ needs.plan.outputs.{source} }}}}"), 3)
+        self.assertNotIn("          ref: ${{ steps.admit.outputs.merge }}", lines)
+        for path in WORKFLOW.parent.glob("ge-v2-*.yml"):
+            lane = path.read_text(encoding="utf-8")
+            self.assertIn("ref: ${{ github.sha }}", lane)
+            self.assertIn("persist-credentials: false", lane)
+            self.assertIn("working-directory: candidate", lane)
+            self.assertIn("working-directory: trusted", lane)
+            self.assertIn('validate_pr.py --materialize ../candidate', lane)
+            self.assertNotIn("continue-on-error", lane)
         self.assertGreater(lines.index(proof), lines.index("      - name: Require all planned validation lanes"))
         self.assertEqual(lines[lines.index(proof) + 1].strip(), "run: 'true'")
         for obsolete in ("Verified owner approval", "GE Owner Validation", "review_record", "ADMISSION"):
@@ -486,7 +494,7 @@ class VerdictTests(unittest.TestCase):
             {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
             {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
-            {"TESTED_RESULT": ""}, {"TESTED_TREE": ""}, {"TESTED_TREE": BASE}, {"EXPECTED_TREE": HEAD},
+            {"TESTED_TREE": ""}, {"TESTED_TREE": BASE}, {"EXPECTED_TREE": HEAD},
             {"PLAN_SCOPE": "docs"}, {"HEADLESS": "skipped"}, {"LINUX_QT_VTK": "cancelled"},
             {"WINDOWS_QT_VTK": "failure"}, {"WINDOWS_QT_VTK": ""}, {"WINDOWS_QT_VTK": "neutral"},
         ):

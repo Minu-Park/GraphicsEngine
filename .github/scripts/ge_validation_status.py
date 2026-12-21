@@ -52,7 +52,10 @@ def open_head(number: int, head: str) -> dict | None:
 
 def same_revision(number: int, head: str, base: str) -> dict | None:
     pr = open_head(number, head)
-    return pr if pr and pr["base"]["sha"] == base and flow.remote_tip(flow.MAIN) == base else None
+    if (pr is None or flow.remote_tip(flow.MAIN) != base or
+            flow.remote_tip(pr["head"]["ref"]) != head):
+        return None
+    return {**pr, "base": {**pr["base"], "sha": base}}
 
 
 def older_than_displayed(run: dict, pr: dict, workflow_id: int,
@@ -190,8 +193,7 @@ def publish_previous_main(env, number: int, head: str, base: str, run_id: int,
         return False
     branch = pr["head"]["ref"]
     current_main = flow.remote_tip(flow.MAIN)
-    if (current_main == base or pr["base"]["sha"] not in {base, current_main} or
-            flow.remote_tip(branch) != head):
+    if current_main == base or flow.remote_tip(branch) != head:
         return False
 
     context = f"{BUILD_LABEL} / PR #{number}"
@@ -216,7 +218,7 @@ def publish_previous_main(env, number: int, head: str, base: str, run_id: int,
     if (plan.get("conclusion") != "success" or verdict.get("conclusion") != result or
             not all(concluded_step(plan, name, "success") for name in (BINDING_STEP, *PLAN_STEPS)) or
             (result == "success" and not all(concluded_step(verdict, name, "success")
-                for name in (LANES_STEP, flow.validation_proof_title(binding, tree))))):
+                for name in (LANES_STEP, flow.validation_proof_title(binding, tree, 4))))):
         return False
 
     # The parent workflow serializes publishers for this PR/head across bases.
@@ -226,7 +228,6 @@ def publish_previous_main(env, number: int, head: str, base: str, run_id: int,
         return False
     current = open_head(number, head)
     if (current is None or current["head"]["ref"] != branch or
-            current["base"]["sha"] not in {base, current_main} or
             flow.remote_tip(flow.MAIN) != current_main or flow.remote_tip(branch) != head):
         return False
     state, description = PREVIOUS_MAIN[result]
