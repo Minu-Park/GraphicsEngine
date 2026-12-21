@@ -3,8 +3,8 @@
 #endif
 
 #include "data/GraphicsRangeGeometry.h"
-#include "data/detail/GraphicsRangePointIdentity.h"
 #ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
+#include "data/detail/GraphicsRangePointIdentity.h"
 #include "data/detail/GraphicsObservedCancellation.h"
 #endif
 #include "engine/GraphicsFrameBuilder.h"
@@ -185,6 +185,7 @@ void preservesSignedCalibrationAndMaskedRowOrder()
         -1.75F, -1.5F, -2.0F, 0.25F, -0.75F, -3.0F}));
     assert((values(cloud.rgb) == std::vector<std::uint8_t>{11, 12, 13, 21, 22, 23, 51, 52, 53, 61, 62, 63}));
 
+#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
     // The concrete published points and original grid agree in both directions
     // even when an entire row contributes no points.
     namespace Identity = GraphicsRangeGeometry::detail;
@@ -205,6 +206,7 @@ void preservesSignedCalibrationAndMaskedRowOrder()
     assert(!Identity::hasPointRowStarts(grid, rows, 5));
     assert(!Identity::hasPointRowStarts(grid, {0, 2, 1, 4}, 4));
     assert(!Identity::hasPointRowStarts(grid, {0, 3, 3, 4}, 4));
+#endif
 }
 
 class TrackingAllocator final : public GraphicsFrameAllocator
