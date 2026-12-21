@@ -124,7 +124,7 @@ std::array<std::optional<DrawPayload>,3> makeInputs()
     depth.triangles = own<std::uint32_t>(builder, {0,1,2,0,2,3,4,5,6,4,6,7});
     depth.rgb = own<std::uint8_t>(builder, {240,44,34,240,44,34,240,44,34,240,44,34,
                                           32,70,245,32,70,245,32,70,245,32,70,245});
-    return {ge::rhi::makeDrawPayload(*surface,std::move(range),1,{}),ge::rhi::makeDrawPayload(points.value()),
+    return {ge::rhi::makeDrawPayload(*surface,std::move(range),1),ge::rhi::makeDrawPayload(points.value()),
             ge::rhi::makeDrawPayload(depth)};
 }
 
@@ -186,8 +186,7 @@ std::optional<DrawPayload> pointPickFrame(std::uint64_t revision)
     std::vector<std::size_t> rows;
     auto cloud = GraphicsRangeGeometry::buildPointCloud(builder, *frame, true, &rows);
     if (!cloud) return std::nullopt;
-    return ge::rhi::makeDrawPayload(cloud.value(), {std::move(frame), std::move(rows), revision,
-        {pointPickOriginX, pointPickOriginY, 0}});
+    return ge::rhi::makeDrawPayload(cloud.value(), {std::move(frame), std::move(rows), revision});
 }
 
 std::optional<DrawPayload> surfacePickFrame(std::uint64_t revision, bool pixelGrid)
@@ -233,9 +232,7 @@ std::optional<DrawPayload> surfacePickFrame(std::uint64_t revision, bool pixelGr
     frame->rgb = own<std::uint8_t>(builder, std::move(colors));
     const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*frame);
     if (!prepared) return std::nullopt;
-    const auto origin = pixelGrid ? std::array<double,3>{} :
-                                    std::array<double,3>{surfacePickOriginX, surfacePickOriginY, 0};
-    return ge::rhi::makeDrawPayload(*prepared, std::move(frame), revision, origin);
+    return ge::rhi::makeDrawPayload(*prepared, std::move(frame), revision);
 }
 
 std::optional<ge::rhi::InspectionSample> inspectClick(View& view, QPointF position)
@@ -267,12 +264,12 @@ int verifyRangePick(QApplication& app, bool surface, bool pixelGrid = false)
     auto matches = [=](const auto& inspection, std::uint64_t revision) {
         const auto* result = inspection ? std::get_if<ge::rhi::PickedRangeSample>(&*inspection) : nullptr;
         const bool initial = revision == 1;
-        const float x = pixelGrid ? 2.f : (surface ? surfacePickOriginX + 4 : pointPickOriginX);
-        const float y = pixelGrid ? 0.f : (surface ? surfacePickOriginY + 4 : pointPickOriginY);
+        const double x = pixelGrid ? 2.0 : (surface ? surfacePickOriginX + 4 : pointPickOriginX);
+        const double y = pixelGrid ? 0.0 : (surface ? surfacePickOriginY + 4 : pointPickOriginY);
         const auto sensor = surface ? std::optional<std::uint16_t>(initial ? 155 : 255) : std::nullopt;
         return result && result->pixelGridXY == pixelGrid && result->revision == revision
             && result->sample == (surface ? 2U : 3U)
-            && result->position == std::array<float,3>{x,y,initial ? 2.f : 6.f}
+            && result->position == std::array<double,3>{x,y,initial ? 2.0 : 6.0}
             && result->depthSample == (initial ? 5000 : 3000)
             && result->rawSensorDepth == sensor
             && result->intensity == (initial ? 55 : 91)

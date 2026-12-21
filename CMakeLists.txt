@@ -10,6 +10,8 @@ include(CheckCXXSourceCompiles)
 
 option(GRAPHICSENGINE_BUILD_SHARED "Build GraphicsEngine as a shared runtime library." ON)
 option(GRAPHICSENGINE_BUILD_TESTS "Build GraphicsEngine contract tests." OFF)
+option(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY
+    "Register the RHI Viewer contract test (requires a working native desktop and GPU API)." OFF)
 option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Release recommended; includes a CTest smoke when tests are enabled)." OFF)
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 option(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER "Use the local experimental RHI 3D backend in GraphicsViewer." OFF)
@@ -44,6 +46,12 @@ endif()
 
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
 set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
+if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY AND
+   (NOT GRAPHICSENGINE_BUILD_TESTS OR NOT GRAPHICSENGINE_BUILD_RENDERER
+        OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT"
+        OR NOT (GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)))
+    message(FATAL_ERROR "The native Viewer display test needs tests and an RHI Viewer in the DEFAULT profile")
+endif()
 # Frame IPC has one implementation. Engine-only consumers may omit it.
 set(_ge_native_frameplane_default OFF)
 if(NOT GRAPHICSENGINE_PROFILE STREQUAL "WIRE" AND
@@ -996,6 +1004,18 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         endif()
         if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
             target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_FILE_PROVIDER)
+        endif()
+        if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY)
+            graphicsengine_add_qtest(GeNativeViewerValueProbe)
+            graphicsengine_set_test_runtime(GeNativeViewerValueProbe)
+            set(native_test_environment "GRAPHICSENGINE_VIEWER_BACKEND=rhi" "GE_TEST_EXPECT_BACKEND=rhi")
+            if(APPLE)
+                list(APPEND native_test_environment "QT_QPA_PLATFORM=cocoa")
+            elseif(WIN32)
+                list(APPEND native_test_environment "QT_QPA_PLATFORM=windows")
+            endif()
+            set_tests_properties(GeNativeViewerValueProbe PROPERTIES
+                ENVIRONMENT "${native_test_environment}" LABELS "native-display" RUN_SERIAL TRUE TIMEOUT 90)
         endif()
     endif()
 

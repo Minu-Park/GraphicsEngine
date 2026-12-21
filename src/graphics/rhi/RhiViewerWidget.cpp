@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace ge::rhi
@@ -50,7 +51,7 @@ bool RhiViewerWidget::setPreparedRange(const NativeRangeSurface& geometry,
                                      std::shared_ptr<const RangeFrame> source,
                                      const std::uint64_t revision)
 {
-    auto payload = makeDrawPayload(geometry, std::move(source), ++m_internalRevision, {});
+    auto payload = makeDrawPayload(geometry, std::move(source), ++m_internalRevision);
     const bool visible = payload.has_value();
     present(std::move(payload), revision);
     return visible;
@@ -73,7 +74,7 @@ void RhiViewerWidget::setPointCloud(PointCloudData&& points, std::shared_ptr<con
                                    std::vector<std::size_t> rows, const std::uint64_t revision)
 {
     present(makeDrawPayload(points, {std::move(source),std::move(rows),
-            ++m_internalRevision,{}}), revision);
+            ++m_internalRevision}), revision);
 }
 
 void RhiViewerWidget::setSurfaceMesh(SurfaceMeshData&& mesh, const std::uint64_t revision)
@@ -94,20 +95,29 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
     m_staged = payload->source ? std::visit([](const auto& source) { return source.revision; }, *payload->source) : 0U;
     const auto origin = payload->source ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload->source)
                                         : std::array<double,3>{};
-    std::array<double,3> lo{}, hi{};
+    std::array<double,3> lo{}, hi{}, center{}, halfExtent{};
     for (std::size_t axis = 0; axis < 3; ++axis) {
         lo[axis] = hi[axis] = payload->vertices.front().position[axis];
         for (const auto& vertex : payload->vertices) {
             lo[axis] = std::min(lo[axis], double(vertex.position[axis]));
             hi[axis] = std::max(hi[axis], double(vertex.position[axis]));
         }
-        m_center[axis] = origin[axis] + (lo[axis] + hi[axis]) * .5;
-        m_halfExtent[axis] = (hi[axis] - lo[axis]) * .5;
+        center[axis] = origin[axis] + (lo[axis] + hi[axis]) * .5;
+        halfExtent[axis] = (hi[axis] - lo[axis]) * .5;
     }
+    const bool boundsChanged = center != m_center || halfExtent != m_halfExtent;
+    m_center = center;
+    m_halfExtent = halfExtent;
     m_core.setPayload(std::move(*payload));
     m_contributions.installRevision(revision, m_counters.get());
     m_installedRevision = revision;
     if (first || !m_camera) resetCamera();
+    else if (boundsChanged) {
+        // An explicit clip still applies to the geometry it was set on.
+        // For new bounds refit depth only, without resetting the user's view.
+        const auto camera = withContentClipping(*m_camera);
+        if (camera.clippingRange != m_camera->clippingRange) setCameraState(camera);
+    }
     update();
 }
 
@@ -140,6 +150,36 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
     const double distance = std::max(hint.distanceScale, 1.0) * span * 4.0;
     for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * hint.lookDirection[n];
     camera.clippingRange = {.01, (distance + span * 3.0)};
+    return withContentClipping(camera);
+}
+
+GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState camera) const
+{
+    std::array<double,3> direction{};
+    for (int axis = 0; axis < 3; ++axis)
+        direction[axis] = camera.focalPoint[axis] - camera.position[axis];
+    const double distance = std::hypot(direction[0],direction[1],direction[2]);
+    if (!std::isfinite(distance) || distance <= 0) return camera;
+
+    // Project the world AABB onto the unchanged sightline, in double.
+    double depth = 0, radius = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto forward = direction[axis] / distance;
+        depth += (m_center[axis] - camera.position[axis]) * forward;
+        radius += m_halfExtent[axis] * std::abs(forward);
+    }
+
+    constexpr double minimumNear = 1.e-6, maximumFar = 1.e15;
+    const double nearest = depth - radius, farthest = depth + radius;
+    // Entirely behind the eye: leave a valid projection that clips it out.
+    if (!std::isfinite(nearest) || !std::isfinite(farthest) || farthest <= minimumNear)
+        return camera;
+    const double padding = std::max({1.e-5, radius * .02,
+        std::abs(farthest) * (8.0 * std::numeric_limits<float>::epsilon())});
+    const double nearPlane = std::max(minimumNear, nearest - padding);
+    const double farPlane = std::min(maximumFar, farthest + padding);
+    if (farPlane > nearPlane && static_cast<float>(farPlane) > static_cast<float>(nearPlane))
+        camera.clippingRange = {nearPlane, farPlane};
     return camera;
 }
 

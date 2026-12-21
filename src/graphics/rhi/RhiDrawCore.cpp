@@ -18,6 +18,22 @@
 #include <type_traits>
 #include <utility>
 
+namespace GraphicsRangeGeometry::detail
+{
+struct RangeCoordinateAccess
+{
+    static std::array<double,3> at(const RangeFrame& frame, std::size_t sample)
+    {
+        constexpr auto unit = GraphicsLengthUnit::Millimeter;
+        const auto columns = static_cast<std::size_t>(frame.width);
+        const auto x = static_cast<int>(sample % columns), y = static_cast<int>(sample / columns);
+        return {frame.usesPixelGridXY() ? double(x) : frame.precisePhysicalXAt(sample,x,unit),
+                frame.usesPixelGridXY() ? double(y) : frame.precisePhysicalYAt(sample,y,unit),
+                frame.precisePhysicalZAt(sample,unit)};
+    }
+};
+}
+
 namespace ge::rhi {
 namespace {
 
@@ -30,12 +46,11 @@ struct Uniforms
 static_assert(sizeof(Uniforms) == 144);
 static_assert(std::is_standard_layout_v<Vertex> && sizeof(Vertex) == 40);
 
-template<class Coordinates, class Colors>
-std::optional<DrawPayload> packVertices(const Coordinates& xyz, const Colors& colors,
-    GraphicsLengthUnit coordinateUnit, const std::array<double, 3>& origin = {})
+template<class PositionAt, class Colors>
+std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, const Colors& colors,
+    const std::array<double, 3>& origin)
 {
-    const auto count = xyz.size() / 3;
-    if (!count || xyz.size() % 3 || (!colors.empty() && colors.size() != xyz.size())
+    if (!count || (!colors.empty() && colors.size() != count * 3U)
         || count > (std::numeric_limits<quint32>::max)() / sizeof(Vertex))
         return std::nullopt;
 
@@ -45,9 +60,9 @@ std::optional<DrawPayload> packVertices(const Coordinates& xyz, const Colors& co
     double high = -low;
     for (std::size_t i = 0; i < count; ++i) {
         auto& vertex = out.vertices[i];
+        const auto position = positionAt(i);
         for (std::size_t axis = 0; axis < 3; ++axis) {
-            const double value = convertGraphicsLength(xyz[i * 3 + axis],
-                coordinateUnit, GraphicsLengthUnit::Millimeter) - origin[axis];
+            const double value = position[axis] - origin[axis];
             if (!std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
                 return std::nullopt;
             vertex.position[axis] = static_cast<float>(value);
@@ -64,6 +79,19 @@ std::optional<DrawPayload> packVertices(const Coordinates& xyz, const Colors& co
         vertex.color[3] = 1.f;
     }
     return out;
+}
+
+template<class Coordinates, class Colors>
+std::optional<DrawPayload> packVertexSpan(const Coordinates& xyz, const Colors& colors,
+    GraphicsLengthUnit coordinateUnit, const std::array<double, 3>& origin)
+{
+    return packVertices(xyz.size() / 3U, [&](std::size_t point) {
+        const auto base = point * 3U;
+        const auto mm = [&](auto axis) {
+            return convertGraphicsLength(xyz[base + axis],coordinateUnit,GraphicsLengthUnit::Millimeter);
+        };
+        return std::array<double,3>{mm(0),mm(1),mm(2)};
+    },colors,origin);
 }
 
 QVector3D vector(const float* x) { return {x[0], x[1], x[2]}; }
@@ -228,7 +256,7 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::ui
     if (!points.isValid()) return std::nullopt;
     const auto origin = revision ? geometryOrigin(points.xyz, points.coordinateUnit) : std::array<double, 3>{};
     if (!validOrigin(origin)) return std::nullopt;
-    auto out = packVertices(points.xyz, points.rgb, points.coordinateUnit, origin);
+    auto out = packVertexSpan(points.xyz, points.rgb, points.coordinateUnit, origin);
     if (out && revision) out->source = GeometryVertexSource{
         points.xyz, points.rgb, {}, points.coordinateUnit, revision, origin};
     return out;
@@ -236,13 +264,26 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::ui
 
 std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, OrganizedSource source)
 {
+    using namespace GraphicsRangeGeometry::detail;
     const auto* rows = std::get_if<OrganizedSource::RowStarts>(&source.identity);
+    const auto count = points.xyz.size() / 3U;
     if (!points.isValid() || !source.range || source.revision == 0 || !rows
-        || !validOrigin(source.renderOrigin)
-        || !GraphicsRangeGeometry::detail::hasPointRowStarts(*source.range, *rows, points.xyz.size() / 3U))
+        || !hasPointRowStarts(*source.range, *rows, count))
         return std::nullopt;
+    const auto& range = *source.range;
+    const auto first = sourceSampleForPoint(range, *rows, 0);
+    if (!first) return std::nullopt;
+    source.renderOrigin = RangeCoordinateAccess::at(range, *first);
+    if (!validOrigin(source.renderOrigin)) return std::nullopt;
 
-    auto result = packVertices(points.xyz, points.rgb, points.coordinateUnit, source.renderOrigin);
+    // Walk renderable samples once in the existing compact cloud's order.
+    // Do not round calibrated absolute coordinates or store a second ID map.
+    auto sample = *first;
+    auto result = packVertices(count, [&](std::size_t) {
+        while (sample < range.zValues.size() && !range.physicalPointIsRenderable(sample)) ++sample;
+        if (sample < range.zValues.size()) return RangeCoordinateAccess::at(range, sample++);
+        return std::array<double,3>{std::numeric_limits<double>::quiet_NaN(),0,0};
+    }, points.rgb, source.renderOrigin);
     if (!result) return std::nullopt;
     result->source = std::move(source);
     return result;
@@ -254,7 +295,7 @@ std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uin
         return std::nullopt;
     const auto origin = revision ? geometryOrigin(mesh.xyz, mesh.coordinateUnit) : std::array<double, 3>{};
     if (!validOrigin(origin)) return std::nullopt;
-    auto out = packVertices(mesh.xyz, mesh.rgb, mesh.coordinateUnit, origin);
+    auto out = packVertexSpan(mesh.xyz, mesh.rgb, mesh.coordinateUnit, origin);
     if (!out) return std::nullopt;
     out->indices.assign(mesh.triangles.data(), mesh.triangles.data() + mesh.triangles.size());
     if (revision) out->source = GeometryVertexSource{
@@ -264,22 +305,27 @@ std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uin
 }
 
 std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
-    std::shared_ptr<const RangeFrame> range, std::uint64_t revision, std::array<double, 3> origin)
+    std::shared_ptr<const RangeFrame> range, std::uint64_t revision)
 {
+    using GraphicsRangeGeometry::detail::RangeCoordinateAccess;
     const auto& topology = prepared.topology;
-    if (!range || !range->canDeriveSurface() || !topology || !revision || !validOrigin(origin)
+    if (!range || !range->canDeriveSurface() || !topology || !revision
         || range->width != topology->width || range->height != topology->height
-        || topology->validIndices.size() != prepared.xyz.size() / 3U)
+        || topology->validIndices.empty() || topology->validIndices.size() != prepared.xyz.size() / 3U)
         return std::nullopt;
-    auto out = packVertices(prepared.xyz, prepared.rgb, GraphicsLengthUnit::Millimeter, origin);
-    if (!out) return std::nullopt;
-    const auto count = out->vertices.size();
+    const auto count = topology->validIndices.size();
     for (std::size_t i = 0; i < count; ++i) {
         const auto sample = topology->validIndices[i];
         if (sample >= range->zValues.size() || sample >= topology->pointIds.size()
             || topology->pointIds[sample] < 0 || static_cast<std::size_t>(topology->pointIds[sample]) != i)
             return std::nullopt;
     }
+    const auto origin = RangeCoordinateAccess::at(*range, topology->validIndices.front());
+    if (!validOrigin(origin)) return std::nullopt;
+    auto out = packVertices(count, [&](std::size_t point) {
+        return RangeCoordinateAccess::at(*range, topology->validIndices[point]);
+    },prepared.rgb,origin);
+    if (!out) return std::nullopt;
     const bool haveTriangles = std::visit([&](const auto& cells) {
         const auto& indices = cells.connectivity;
         if (indices.empty() || indices.size() % 3U
@@ -592,11 +638,8 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
     }
     if (!sample) return std::nullopt;
 
-    const auto columns = static_cast<std::size_t>(range.width);
-    const auto xSample = static_cast<int>(*sample % columns);
-    const auto ySample = static_cast<int>(*sample / columns);
     PickedRangeSample result{source.revision, *sample,
-        {range.heightMapXAt(*sample, xSample), range.heightMapYAt(*sample, ySample), range.physicalZAt(*sample)},
+        GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(range,*sample),
         range.usesPixelGridXY(), range.zValues[*sample], std::nullopt, std::nullopt, std::nullopt};
     if (!range.rangeRaw.empty()) result.rawSensorDepth = range.rangeRaw[*sample];
     if (range.intensitySampleIsValid(*sample)) result.intensity = range.intensity[*sample];

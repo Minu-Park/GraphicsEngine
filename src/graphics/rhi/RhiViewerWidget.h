@@ -89,6 +89,7 @@ private:
     void reportInspection(const QString&);
     void panCamera(double dx, double dy);
     [[nodiscard]] GraphicsCameraState fittedCamera() const;
+    [[nodiscard]] GraphicsCameraState withContentClipping(GraphicsCameraState) const;
 
     struct Drag
     {

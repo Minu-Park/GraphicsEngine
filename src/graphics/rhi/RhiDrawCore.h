@@ -80,7 +80,7 @@ struct PickedRangeSample
 {
     std::uint64_t revision;
     std::size_t sample;
-    std::array<float, 3> position; // Physical mm, except PixelGrid X/Y are columns/rows.
+    std::array<double, 3> position; // Physical mm, except PixelGrid X/Y are columns/rows.
     bool pixelGridXY;
     float depthSample;
     std::optional<std::uint16_t> rawSensorDepth;
@@ -112,7 +112,7 @@ using InspectionSample = std::variant<PickedRangeSample, PickedScalarImagePixel,
     const PointCloudData&, OrganizedSource);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData&, std::uint64_t revision = 0);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface&,
-    std::shared_ptr<const RangeFrame>, std::uint64_t revision, std::array<double, 3> renderOrigin);
+    std::shared_ptr<const RangeFrame>, std::uint64_t revision);
 [[nodiscard]] std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage, std::uint64_t revision);
 
 inline const QColor clearColor{22, 26, 33};
