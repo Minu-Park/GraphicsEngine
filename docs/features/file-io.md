@@ -21,6 +21,23 @@
 
 ### File I/O
 
+**GFD is the native GE format and the default 3D scene save.** The Viewer can open
+and save GFD without VTK. Other VTK-independent inputs are XYZ point clouds,
+recognized range CSV, PGM/PNM depth, native TIFF, and PNG/JPEG/BMP/WebP images
+for the Qt readers present in the runtime. The existing image writers remain
+available. An image's supported suffix does not guarantee that its payload can
+be decoded. Ordinary PNG image input does not require the depth PNG decoder.
+
+The optional VTK file I/O add-on is selected at build time with
+`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`. It extends Open with STL, PLY, OBJ
+and VTP geometry plus VTI/VTS organized range, and enables explicit PNG depth
+import. It extends Save with the existing PLY, VTP, VTI and VTS choices when
+the active resource supports them. PLY writing uses a native ASCII serializer,
+but it is offered with the VTK PLY reader so the two are available together.
+Neither enabling the add-on nor removing it selects a renderer or hides the
+standard Open/Save operations. Formats absent from the build are not listed
+by the relevant chooser and a manually entered unavailable format is not written.
+
 Image and scene writers return `GraphicsFileSaveResult`, including the actual
 destination when a default extension was added. `GraphicsFileIOUtilities` owns
 default-extension handling and atomic publication of completed staging files
@@ -33,7 +50,8 @@ surface PLY exports validate their own inputs before one shared serializer.
 
 `GraphicsLoadFormatPlan` owns extension-to-decoder policy and dialog patterns for
 two explicit contexts. General file input reads PNG as images and PGM/PNM as
-depth; explicit scene import also reads PNG as depth. TIFF uses the native image
+depth; explicit scene import reads PNG as depth when the VTK add-on is enabled.
+TIFF uses the native image
 decoder in both contexts. General-file dialog image and scene/range groups are
 derived from that context's routes, so choosing a filter does not imply a change
 in raster meaning. Format recognition is suffix-based and does not guarantee

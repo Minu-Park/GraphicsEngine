@@ -28,6 +28,12 @@ enum class Group { All, Images, Scene };
 /** @brief Resolves a path's case-insensitive suffix without probing file contents or runtime plugins. */
 [[nodiscard]] Route routeForPath(const QString& path, Context context);
 
-/** @brief Returns unique wildcard patterns for decoders in the requested context and group. */
+/** @brief Tests whether the configured file service can dispatch this route. */
+[[nodiscard]] bool available(Route route, const QString& extension = {});
+
+/** @brief Tests an extension in the requested context against the active readers. */
+[[nodiscard]] bool supportsPath(const QString& path, Context context);
+
+/** @brief Returns wildcard patterns for available decoders in the requested context and group. */
 [[nodiscard]] QStringList patterns(Context context, Group group = Group::All);
 }

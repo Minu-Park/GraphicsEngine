@@ -20,11 +20,7 @@ if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER AND
    (GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR NOT GRAPHICSENGINE_BUILD_RENDERER))
     message(FATAL_ERROR "The dual Viewer requires the renderer and is separate from the native-only build")
 endif()
-option(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS "Enable the built-in Viewer file provider." ON)
-if(GRAPHICSENGINE_BUILD_RENDERER AND NOT GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS
-   AND NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    message(FATAL_ERROR "Disabling the Viewer file provider requires the experimental native Viewer")
-endif()
+option(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS "Enable the VTK file I/O add-on for GraphicsViewer." ON)
 option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
 option(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE "Build the Qt/VTK-free Workbench reference consumer." OFF)
 if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER AND
@@ -647,11 +643,14 @@ endif()
 set(_ge_vtk_file_components CommonCore CommonDataModel FiltersCore IOGeometry IOImage IOPLY IOXML)
 set(_ge_vtk_renderer_components CommonCore CommonDataModel InteractionStyle RenderingCore RenderingOpenGL2
     RenderingAnnotation RenderingContextOpenGL2 GUISupportQt)
+set(_ge_vtk_components)
 if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
-    set(_ge_vtk_components ${_ge_vtk_file_components})
-    if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-        list(APPEND _ge_vtk_components ${_ge_vtk_renderer_components})
-    endif()
+    list(APPEND _ge_vtk_components ${_ge_vtk_file_components})
+endif()
+if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+    list(APPEND _ge_vtk_components ${_ge_vtk_renderer_components})
+endif()
+if(_ge_vtk_components)
     list(REMOVE_DUPLICATES _ge_vtk_components)
     find_package(VTK REQUIRED COMPONENTS ${_ge_vtk_components})
     list(TRANSFORM _ge_vtk_file_components PREPEND "VTK::")
@@ -693,6 +692,10 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsSceneTypes.h
     src/engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.cpp
     src/engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h
+    src/engine/io/GraphicsSceneFileIO.cpp
+    src/engine/io/GraphicsSceneFileLoader.cpp
+    src/engine/io/GraphicsSceneFileLoaderDetail.h
+    src/engine/io/GraphicsSaveFormatPlan.cpp
     src/engine/io/GraphicsSaveFormatPlan.h
     src/engine/io/GraphicsSaveCoordinator.cpp
     src/engine/io/GraphicsSaveCoordinator.h
@@ -772,15 +775,15 @@ endfunction()
 if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
     target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
     graphicsengine_viewer_object(GraphicsEngineVtkFileCodecs
-        src/engine/io/GraphicsSceneFileLoader.cpp src/engine/io/GraphicsSceneFileLoader.h
-        src/engine/io/GraphicsSceneFileIO.cpp src/engine/io/GraphicsSceneFileIO.h
-        src/engine/io/VtkPolyDataGeometry.cpp src/engine/io/VtkPolyDataGeometry.h
-        src/engine/io/GraphicsSaveFormatPlan.cpp src/engine/io/GraphicsViewerVtkFileService.cpp)
+        src/engine/io/GraphicsSceneVtkLoader.cpp src/engine/io/GraphicsSceneVtkFileIO.cpp
+        src/engine/io/VtkPolyDataGeometry.cpp src/engine/io/VtkPolyDataGeometry.h)
     set_target_properties(GraphicsEngineVtkFileCodecs PROPERTIES AUTOMOC OFF)
     target_link_libraries(GraphicsEngineVtkFileCodecs PRIVATE
         GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Gui ${_ge_vtk_file_components})
     vtk_module_autoinit(TARGETS GraphicsEngineVtkFileCodecs MODULES ${_ge_vtk_file_components})
+endif()
 
+if(_ge_vtk_components)
     # File readers and the transitional VTK renderer share one diagnostic
     # output router. Do not make either backend compile the other's sources.
     graphicsengine_viewer_object(GraphicsEngineVtkDiagnostics
@@ -981,7 +984,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         cmake_parse_arguments(test_runtime "NO_VTK" "" "" ${ARGN})
         set(test_environment "QT_QPA_PLATFORM=offscreen")
         set(test_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-        if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS AND NOT test_runtime_NO_VTK)
+        if(_ge_vtk_components AND NOT test_runtime_NO_VTK)
             list(APPEND test_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:VTK::CommonCore>")
         endif()
         # Qt's Windows offscreen plugin does not discover system fonts itself.
@@ -1012,7 +1015,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             target_link_libraries(GeNativeViewerValueProbe PRIVATE Qt6::OpenGLWidgets)
         endif()
         if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
-            target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_FILE_PROVIDER)
+            target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_VTK_FILE_ADDON)
         endif()
         if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY)
             graphicsengine_add_qtest(GeNativeViewerValueProbe)
@@ -1065,9 +1068,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     target_compile_definitions(GraphicsEngineRangeFrameWriterTests PRIVATE GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/writer-frames.gfd")
     target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::Viewer Qt6::Test)
-    if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
-        target_compile_definitions(GraphicsEngineRangeFrameWriterTests PRIVATE GRAPHICSENGINE_TEST_FILE_PROVIDER)
-    endif()
     graphicsengine_add_qtest(GraphicsEngineRangeFrameWriterTests)
 
     qt_add_executable(GraphicsEngineImageQtAdapterTests

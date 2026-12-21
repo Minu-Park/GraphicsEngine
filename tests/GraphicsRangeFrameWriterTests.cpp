@@ -1,7 +1,5 @@
 #include "graphics/data/GraphicsRangeFrameWriter.h"
-#ifdef GRAPHICSENGINE_TEST_FILE_PROVIDER
 #include "engine/io/GraphicsSceneFileIO.h"
-#endif
 #include "engine/GraphicsImageWriter.h"
 
 #include <QBuffer>
@@ -153,10 +151,8 @@ class GraphicsRangeFrameWriterTests final : public QObject
     Q_OBJECT
 
 private slots:
-#ifdef GRAPHICSENGINE_TEST_FILE_PROVIDER
     void writerSerializationGolden();
     void layoutMatchesEncodedRangeArrayOffsets();
-#endif
     void providedStorageHoldsEveryChannelExactlyOnce();
     void ordinaryMemoryFallbackStaysAligned();
     void refusedStorageDropsTheFrame();
@@ -164,7 +160,6 @@ private slots:
     void plannedChannelsFollowEncodedOrder();
 };
 
-#ifdef GRAPHICSENGINE_TEST_FILE_PROVIDER
 void GraphicsRangeFrameWriterTests::writerSerializationGolden()
 {
     GraphicsFrameBuilder builder;
@@ -206,7 +201,6 @@ void GraphicsRangeFrameWriterTests::writerSerializationGolden()
     QCOMPARE(encoded, golden.readAll());
 }
 
-#endif
 
 void GraphicsRangeFrameWriterTests::providedStorageHoldsEveryChannelExactlyOnce()
 {
@@ -441,7 +435,6 @@ void GraphicsRangeFrameWriterTests::plannedChannelsFollowEncodedOrder()
     invalid.height = (std::numeric_limits<int>::max)();
     QCOMPARE(planGraphicsRangeWrite(invalid).error(), GraphicsFrameError::Capacity);
 }
-#ifdef GRAPHICSENGINE_TEST_FILE_PROVIDER
 void GraphicsRangeFrameWriterTests::layoutMatchesEncodedRangeArrayOffsets()
 {
     // The worker publishes a frame in place by matching the stored spans against
@@ -518,7 +511,6 @@ void GraphicsRangeFrameWriterTests::layoutMatchesEncodedRangeArrayOffsets()
     QVERIFY(inPlace(confidenceRawPtr));
     QVERIFY(inPlace(rgbPtr));
 }
-#endif
 QTEST_MAIN(GraphicsRangeFrameWriterTests)
 
 #include "GraphicsRangeFrameWriterTests.moc"

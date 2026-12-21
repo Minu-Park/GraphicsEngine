@@ -21,5 +21,5 @@ struct GraphicsViewerFileService
     GraphicsFileSaveResult (*executeSave)(const GraphicsSaveFormatPlan::Request&);
 };
 
-/** The render-only build has no file provider; its callers do not advertise or dispatch file operations. */
+/** Standard I/O is always available; the build controls which additional formats it offers. */
 [[nodiscard]] const GraphicsViewerFileService* configuredGraphicsViewerFileService() noexcept;

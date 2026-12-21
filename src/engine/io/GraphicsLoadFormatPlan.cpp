@@ -1,6 +1,7 @@
 #include "GraphicsLoadFormatPlan.h"
 
 #include <QFileInfo>
+#include <QImageReader>
 
 namespace
 {
@@ -49,13 +50,38 @@ Route routeForPath(const QString& path, const Context context)
     return Route::Unsupported;
 }
 
+bool available(const Route route, const QString& extension)
+{
+    switch (route)
+    {
+    case Route::Unsupported:
+        return false;
+    case Route::Image:
+        return QImageReader::supportedImageFormats().contains(extension.toLatin1());
+    case Route::Ply: case Route::Stl: case Route::Obj:
+    case Route::Vtp: case Route::Vti: case Route::Vts: case Route::DepthPng:
+#if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
+        return true;
+#else
+        return false;
+#endif
+    default:
+        return true;
+    }
+}
+
+bool supportsPath(const QString& path, const Context context)
+{
+    return available(routeForPath(path, context), QFileInfo(path).suffix().toLower());
+}
+
 QStringList patterns(const Context context, const Group group)
 {
     QStringList result;
     for (const auto& format : formats)
     {
         const Route route = context == Context::File ? format.fileRoute : format.sceneRoute;
-        if (route == Route::Unsupported) continue;
+        if (!available(route, QString::fromLatin1(format.extension))) continue;
         if (group == Group::Images && !isImageRoute(route)) continue;
         if (group == Group::Scene && isImageRoute(route)) continue;
         result << QStringLiteral("*.") + QLatin1String(format.extension);
