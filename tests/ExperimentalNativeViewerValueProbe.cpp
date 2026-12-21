@@ -177,6 +177,113 @@ private slots:
         QVERIFY2(native, qPrintable(QStringLiteral("The native display probe cannot use QPA %1").arg(platform)));
     }
 
+    void resourceInitialProjectionControlsDepthAndWheel_data()
+    {
+        QTest::addColumn<bool>("parallel");
+        QTest::addColumn<bool>("narrow");
+        QTest::newRow("perspective hint") << false << false;
+        QTest::newRow("perspective hint, narrow viewport") << false << true;
+        QTest::newRow("parallel hint") << true << false;
+    }
+
+    void resourceInitialProjectionControlsDepthAndWheel()
+    {
+        QFETCH(bool,parallel);
+        QFETCH(bool,narrow);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(narrow ? QSize(350,660) : QSize(740,520));
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        QWidget* canvas = native;
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+        auto* vtk = viewer.findChild<QOpenGLWidget*>();
+        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") {
+            QVERIFY(!native && vtk);
+            canvas = vtk;
+        }
+#endif
+        QVERIFY(canvas);
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        auto xyz = builder.adopt(std::vector<float>{
+            -1.2f,-.4f,2, -.4f,-.4f,2, -1.2f,.4f,2, -.4f,.4f,2,
+             .4f,-.4f,0, 1.2f,-.4f,0, .4f,.4f,0, 1.2f,.4f,0});
+        auto faces = builder.adopt(std::vector<std::uint32_t>{0,1,2,1,3,2,4,5,6,5,7,6});
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{
+            244,20,35,244,20,35,244,20,35,244,20,35,25,40,230,25,40,230,25,40,230,25,40,230});
+        QVERIFY(xyz && faces && rgb);
+        mesh.xyz = std::move(xyz).value();
+        mesh.triangles = std::move(faces).value();
+        mesh.rgb = std::move(rgb).value();
+        builder.addSurface("primary",std::move(mesh));
+        builder.content().surfaces.back().initialView = InitialView3D{{0,0,-1},{0,1,0},1.0,parallel};
+        auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && viewer.viewState().camera3D.has_value(),5000);
+        if (native) QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+        const auto capture = [&]() {
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+            if (!native) return vtk->grabFramebuffer();
+#endif
+            return native->grabFramebuffer();
+        };
+        const auto squares = [&](bool* touchesEdge = nullptr) {
+            const auto image = capture();
+            std::array<int,2> area{};
+            for (int y=0; y<image.height(); y+=2)
+                for (int x=0; x<image.width(); x+=2) {
+                    const auto p=image.pixel(x,y);
+                    const bool nearRed = qRed(p)>qBlue(p)+30 && qRed(p)>qGreen(p)+30;
+                    const bool farBlue = qBlue(p)>qRed(p)+30 && qBlue(p)>qGreen(p)+30;
+                    if (nearRed) ++area[0];
+                    if (farBlue) ++area[1];
+                    if (touchesEdge && (nearRed || farBlue) &&
+                        (x<4 || x>=image.width()-4 || y<4 || y>=image.height()-4))
+                        *touchesEdge = true;
+                }
+            return area;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT((squares()[0] > 100 && squares()[1] > 100),2000);
+        const auto before = *viewer.viewState().camera3D;
+        bool touchesEdge = false;
+        const auto area = squares(&touchesEdge);
+        if (native && narrow) QVERIFY2(!touchesEdge,"The perspective fit must keep both squares inside a narrow canvas.");
+        const auto ratio = double(area[0]) / area[1];
+        qInfo() << "Initial resource projection:" << (native ? "RHI" : "VTK")
+                << "parallel requested/actual" << parallel << before.parallelProjection
+                << "near/far square pixel ratio" << ratio;
+        QVERIFY2(parallel ? std::abs(ratio-1.) < .10 : ratio > 1.20,
+                 "The same-size projected squares must show depth magnification only in perspective.");
+        QCOMPARE(before.parallelProjection,parallel);
+
+        const QPointF center = canvas->rect().center();
+        QWheelEvent wheel(center,canvas->mapToGlobal(center),{},QPoint(0,120),Qt::NoButton,
+                          Qt::NoModifier,Qt::NoScrollPhase,false);
+        QCoreApplication::sendEvent(canvas,&wheel);
+        const auto after = viewer.viewState().camera3D;
+        QVERIFY(after);
+        if (parallel) {
+            QCOMPARE(after->position,before.position);
+            QVERIFY(after->parallelScale < before.parallelScale);
+        } else {
+            QVERIFY(after->position[2] < before.position[2]);
+            QCOMPARE(after->parallelScale,before.parallelScale);
+        }
+        QCOMPARE(after->focalPoint,before.focalPoint);
+        auto explicitCamera = *after;
+        explicitCamera.parallelProjection = !parallel;
+        QVERIFY(viewer.set3DCamera(explicitCamera));
+        QCOMPARE(viewer.viewState().camera3D->parallelProjection,!parallel);
+        viewer.resetView();
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D &&
+                                 viewer.viewState().camera3D->parallelProjection==parallel,2000);
+    }
+
     void startupSelectorPinsOneProductBackend()
     {
         const auto expected = qgetenv("GE_TEST_EXPECT_BACKEND");
