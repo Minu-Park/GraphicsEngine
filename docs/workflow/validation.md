@@ -117,7 +117,17 @@ The validation workflow calls these platform lanes when required:
 | --- | --- |
 | [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDKs including VTK-free MeshProjection, and native FramePlane and FrameBridge process tests |
 | [GE v2 Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk.yml) | Linux full Qt/VTK and software OpenGL framebuffer |
-| [GE v2 Windows Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows full Qt/VTK, Workbench 2D/3D framebuffer and relocated MeshProjection SDK |
+| [GE v2 Windows Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows full Qt/VTK, Workbench 2D/3D framebuffer, relocated MeshProjection SDK, and native RHI with bundled VTK file I/O |
+
+The Windows full lane retains the locked legacy Qt/VTK and WGL tests. Its separate native
+RHI step uses a checksum-locked Qt 6.12 MSVC kit (including GuiPrivate and ShaderTools),
+the same admitted squash tree, and the existing locked VTK/TIFF file I/O dependencies.
+The actual product Viewer must pass its display probe on explicitly selected D3D11 WARP,
+with no skipped or missing rendering, picking, or file-provider witnesses. The rechecked
+base, head, and tree are recorded in the step result. Hosted WARP is software rasterization
+using D3D11, not a hardware GPU result or a replacement for native-device qualification.
+Earlier successful v4 runs can still verify their original scope, but only a run that
+executes this new step attests the RHI configuration.
 
 Both existing headless jobs also opt into static native FramePlane with Qt/VTK
 discovery disabled. The two required parent/worker tests cover retained pixels

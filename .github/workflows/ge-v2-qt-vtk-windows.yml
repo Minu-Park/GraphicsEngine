@@ -93,3 +93,20 @@ jobs:
             "-Dvtk_runtime_directory=%GE_WIN_QT_PREFIX%/Library/bin" -DCMAKE_GET_RUNTIME_DEPENDENCIES_TOOL=dumpbin ^
             -P tests/InstalledMeshProjectionConsumer/run.cmake
           if errorlevel 1 exit /b 1
+
+      - name: Verify the native RHI Viewer and bundled codecs on explicit D3D11 WARP
+        shell: cmd
+        working-directory: trusted
+        timeout-minutes: 14
+        env:
+          GE_VALIDATION_BASE: ${{ inputs.tested-base }}
+          GE_PR_HEAD: ${{ inputs.tested-head }}
+          GE_EXPECTED_TREE: ${{ inputs.tested-tree }}
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          if not defined GE_WIN_QT_PREFIX exit /b 1
+          python -B .github/scripts/check-windows-rhi.py --source "%GITHUB_WORKSPACE%\candidate" ^
+            --legacy-sdk-prefix "%GE_WIN_QT_PREFIX%" --base "%GE_VALIDATION_BASE%" ^
+            --head "%GE_PR_HEAD%" --tree "%GE_EXPECTED_TREE%"
+          if errorlevel 1 exit /b 1
