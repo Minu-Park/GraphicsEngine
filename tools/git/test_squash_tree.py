@@ -37,6 +37,8 @@ class RealSquashTreeTests(unittest.TestCase):
         self.git(self.source, "config", "user.name", "Test fixture")
         self.git(self.source, "config", "user.email", "fixture@example.test")
         self.git(self.source, "config", "commit.gpgsign", "false")
+        # Trusted fixture blobs stay LF even when copied from a Windows checkout.
+        self.git(self.source, "config", "core.autocrlf", "input")
         empty = folder / "empty-hooks"
         empty.mkdir()
         self.git(self.source, "config", "core.hooksPath", str(empty))
