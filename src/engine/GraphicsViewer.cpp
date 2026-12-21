@@ -1584,11 +1584,13 @@ void GraphicsViewer::handleDerivedBuildFinished()
     }
     if (current)
     {
+        const QString inspectionResource = activeRangePageId();
         if (result.kind == DerivedGeometryKind::Surface && result.surface)
         {
             m_displayedDerivedSource = result.source;
             m_vtkBackend->setInitialViewHint(m_activeView.surfaceInitialView);
             beginVtkRenderTask(tr("Displaying surface..."));
+            m_vtkBackend->setNextRangeInspectionResource(inspectionResource);
             m_vtkBackend->setPreparedRange(
                 std::move(*result.surface), std::move(result.source), result.conversionRevision);
         }
@@ -1599,6 +1601,7 @@ void GraphicsViewer::handleDerivedBuildFinished()
             m_vtkBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
             beginVtkRenderTask(tr("Displaying point cloud..."));
             // The source grid lets a 3D pick follow its row/column across frames.
+            m_vtkBackend->setNextRangeInspectionResource(inspectionResource);
             m_vtkBackend->setPointCloud(
                 std::move(result.cloud),
                 std::move(result.source),

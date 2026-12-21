@@ -162,6 +162,21 @@ void VtkViewBackend::setScalarImage(
         : tr("No 3D frame");
 }
 
+void VtkViewBackend::setNextRangeInspectionResource(QString resource)
+{
+    withRenderer(m_widget, [&resource](auto& view) {
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+        if constexpr (std::is_same_v<std::remove_reference_t<decltype(view)>,ge::rhi::RhiViewerWidget>)
+            view.setNextRangeInspectionResource(std::move(resource));
+        else
+#endif
+        {
+            Q_UNUSED(resource);
+            Q_UNUSED(view);
+        }
+    });
+}
+
 void VtkViewBackend::setPreparedRange(
     GraphicsViewerPreparedRange&& geometry, std::shared_ptr<const RangeFrame> source,
     const std::uint64_t conversionRevision)

@@ -51,6 +51,7 @@ public:
     void rotateCamera(double azimuth, double elevation);
     void zoomCamera(double factor);
     void resetCamera();
+    void setNextRangeInspectionResource(QString resource) { m_nextRangeInspectionResource = std::move(resource); }
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept { return m_inspection; }
 
@@ -87,6 +88,7 @@ private:
     void present(std::optional<DrawPayload>, std::uint64_t revision);
     void finishSubmission();
     void reportInspection(const QString&);
+    [[nodiscard]] QString rangeInspectionText(const PickedRangeSample&) const;
     void panCamera(double dx, double dy);
     void setCameraAfterDepthMotion(GraphicsCameraState);
     [[nodiscard]] GraphicsCameraState fittedCamera() const;
@@ -121,6 +123,8 @@ private:
     bool m_diagnostics = false;
     bool m_preserveHint = false;
     QString m_lastInspection;
+    QString m_nextRangeInspectionResource;
+    std::optional<RangePickAnchor> m_rangePick;
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_cloudOptions;
     std::shared_ptr<graphics::PresentationPaintCounters> m_counters;
