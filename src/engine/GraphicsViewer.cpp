@@ -290,10 +290,15 @@ struct GraphicsViewer::LivePresentationWork
     std::shared_ptr<LiveBarrierState> barrier;
 };
 
+bool GraphicsViewer::requiresOpenGLWidgetComposition()
+{
+    return configuredGraphicsViewerBackend() == GraphicsViewerBackend::Vtk;
+}
+
 void GraphicsViewer::configureDefaultSurfaceFormat()
 {
 #if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    if (configuredGraphicsViewerBackend() != GraphicsViewerBackend::Vtk) return;
+    if (!requiresOpenGLWidgetComposition()) return;
     QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
     surfaceFormat.setSamples(0);
     surfaceFormat.setSwapInterval(0);
@@ -309,7 +314,7 @@ void GraphicsViewer::configureDefaultSurfaceFormat()
 void GraphicsViewer::installDefaultSurfaceFormat()
 {
 #if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    if (configuredGraphicsViewerBackend() != GraphicsViewerBackend::Vtk) return;
+    if (!requiresOpenGLWidgetComposition()) return;
     static std::once_flag installOnce;
     std::call_once(installOnce, []()
     {

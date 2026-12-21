@@ -156,6 +156,7 @@ private slots:
 #else
         const bool rhi = true;
 #endif
+        QCOMPARE(GraphicsViewer::requiresOpenGLWidgetComposition(), !rhi);
         auto context = GraphicsFrameContext::local();
         GraphicsViewer viewer(context);
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
@@ -191,6 +192,7 @@ private slots:
             else qputenv("GRAPHICSENGINE_VIEWER_BACKEND",original);
         });
         qputenv("GRAPHICSENGINE_VIEWER_BACKEND", rhi ? "vtk" : "rhi");
+        QCOMPARE(GraphicsViewer::requiresOpenGLWidgetComposition(), !rhi);
         GraphicsViewer second(context);
         QCOMPARE(vtkWidgets(second),rhi ? 0 : 1);
         QCOMPARE(second.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView")) != nullptr,rhi);
