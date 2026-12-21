@@ -1,7 +1,6 @@
 #include "engine/GraphicsDiagnosticBuffers.h"
 #include "SurfaceRenderPath.h"
-#include "data/detail/GraphicsOrganizedQuad.h"
-#include "engine/GraphicsImageScalar.h"
+#include "data/detail/GraphicsScalarImageSurface.h"
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
 #include "graphics/vtk/VtkHeightScalars.h"
@@ -237,55 +236,32 @@ try
     // Release the previous grid's retained capacities before allocating its replacement.
     std::vector<vtkIdType>().swap(m_pointIds);
     std::vector<std::size_t>().swap(m_validIndices);
-    if (!graphicsImageCanFormSurface(image)) return;
+    auto source = GraphicsGeometryDetail::prepareScalarImageSurface<vtkIdType>(image);
+    if (!source) return;
     m_hasPinnedScalarRange = pinned;
 
-    const auto count = static_cast<std::size_t>(image.width) * image.height;
-    std::vector<vtkIdType> pointIds(count, -1);
-    std::vector<std::size_t> sampleIndices;
-    sampleIndices.reserve(count);
-    for (int y = 0; y < image.height; ++y) {
-        for (int x = 0; x < image.width; ++x) {
-            const auto sample = static_cast<std::size_t>(y) * image.width + x;
-            if (std::isfinite(graphicsImageScalarAt(image, x, y))) {
-                pointIds[sample] = static_cast<vtkIdType>(sampleIndices.size());
-                sampleIndices.push_back(sample);
-            }
-        }
-    }
     auto points = vtkSmartPointer<vtkPoints>::New();
     points->SetDataTypeToDouble();
-    if (!points->GetData()->SetNumberOfValues(static_cast<vtkIdType>(sampleIndices.size()) * 3))
+    const auto pointCount = static_cast<vtkIdType>(source->samples.size());
+    if (!points->GetData()->SetNumberOfValues(pointCount * 3))
         throw std::bad_alloc();
     auto values = vtkSmartPointer<vtkDoubleArray>::New();
     values->SetName("Value");
-    if (!values->SetNumberOfValues(static_cast<vtkIdType>(sampleIndices.size())))
+    if (!values->SetNumberOfValues(pointCount))
         throw std::bad_alloc();
-    for (std::size_t i = 0; i < sampleIndices.size(); ++i) {
-        const int x = static_cast<int>(sampleIndices[i] % image.width);
-        const int y = static_cast<int>(sampleIndices[i] / image.width);
-        const double value = graphicsImageScalarAt(image, x, y);
-        points->SetPoint(static_cast<vtkIdType>(i), x, y, value);
-        values->SetValue(static_cast<vtkIdType>(i), value);
+    for (std::size_t i = 0; i < source->samples.size(); ++i) {
+        const auto pixel = source->pixel(image, i);
+        if (!pixel) return;
+        points->SetPoint(static_cast<vtkIdType>(i), pixel->x, pixel->y, pixel->value);
+        values->SetValue(static_cast<vtkIdType>(i), pixel->value);
     }
     // Allocate exact connectivity once; triangles never cross a missing sample.
-    const auto visitTriangles = [&](auto&& emitTriangle) {
-        for (int y = 0; y < image.height - 1; ++y) {
-            for (int x = 0; x < image.width - 1; ++x) {
-                const auto sample = static_cast<std::size_t>(y) * image.width + x;
-                const vtkIdType a = pointIds[sample], b = pointIds[sample + 1];
-                const vtkIdType c = pointIds[sample + image.width], d = pointIds[sample + image.width + 1];
-                GraphicsGeometryDetail::visitOrganizedQuadTriangles(a, b, c, d, emitTriangle);
-            }
-        }
-    };
     vtkIdType triangleCount = 0;
-    visitTriangles([&](vtkIdType, vtkIdType, vtkIdType) { ++triangleCount; });
-    auto cells = buildVtkCellStorage(static_cast<vtkIdType>(sampleIndices.size()),
-        triangleCount, triangleCount * 3, [&](auto* offsets, auto* connectivity)
+    source->visitTriangles([&](vtkIdType, vtkIdType, vtkIdType) { ++triangleCount; });
+    auto cells = buildVtkCellStorage(pointCount, triangleCount, triangleCount * 3, [&](auto* offsets, auto* connectivity)
     {
         vtkIdType triangle = 0;
-        visitTriangles([&](vtkIdType a, vtkIdType b, vtkIdType c) {
+        source->visitTriangles([&](vtkIdType a, vtkIdType b, vtkIdType c) {
             offsets[triangle] = triangle * 3;
             connectivity[triangle * 3] = a;
             connectivity[triangle * 3 + 1] = b;
@@ -299,8 +275,8 @@ try
     data->SetPolys(cells);
     data->GetPointData()->SetScalars(values);
     installScalarImageData(data);
-    m_pointIds = std::move(pointIds);
-    m_validIndices = std::move(sampleIndices);
+    m_pointIds = std::move(source->pointIds);
+    m_validIndices = std::move(source->samples);
     m_cacheWidth = image.width;
     m_cacheHeight = image.height;
 }

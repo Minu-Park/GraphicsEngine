@@ -6,6 +6,7 @@
 #include "data/GraphicsCpuProcessing.h"
 #include "data/detail/Bayer8RowDemosaic.h"
 #include "data/detail/GraphicsAnalysisPixelReader.h"
+#include "data/detail/GraphicsScalarImageSurface.h"
 #include "engine/GraphicsImageWriter.h"
 
 #include <algorithm>
@@ -46,6 +47,44 @@ GraphicsImage image(GraphicsImagePixelFormat format, int width, int height, int 
     const auto published = std::move(builder).publish();
     assert(published);
     return published.value().images().front().payload;
+}
+
+void prepareExactScalarSurfaceCoordinatesAndSamples()
+{
+    using GraphicsGeometryDetail::prepareScalarImageSurface;
+    const auto padded = image<std::uint32_t>(GraphicsImagePixelFormat::Mono32, 2, 2, 12,
+        {4294967295U, 4294967294U, 7U, 13U});
+    const auto surface = prepareScalarImageSurface(padded);
+    assert(surface && surface->samples.size() == 4);
+    const auto first = surface->pixel(padded, 0);
+    const auto second = surface->pixel(padded, 1);
+    const auto row2 = surface->pixel(padded, 2);
+    assert(first && first->x == 0 && first->y == 0 && first->value == 4294967295.0);
+    assert(second && second->x == 1 && second->y == 0 && second->value == 4294967294.0);
+    assert(row2 && row2->x == 0 && row2->y == 1 && row2->value == 7);
+    assert(!surface->pixel(padded, 4));
+
+    const auto signed32 = image<std::int32_t>(GraphicsImagePixelFormat::Mono32Signed, 2, 2, 8,
+        {-2147483647, -2147483646, 0, 1});
+    const auto signedSurface = prepareScalarImageSurface(signed32);
+    assert(signedSurface && signedSurface->pixel(signed32, 0)->value == -2147483647.0);
+
+    const auto missing = image<float>(GraphicsImagePixelFormat::Mono32Float, 2, 2, 12,
+        {-3.25F, std::numeric_limits<float>::quiet_NaN(), 1.5F, 2.75F});
+    const auto holeSurface = prepareScalarImageSurface(missing);
+    assert(holeSurface);
+    assert((holeSurface->samples == std::vector<std::size_t>{0,2,3}));
+    assert((holeSurface->pointIds == std::vector<std::int64_t>{0,-1,1,2}));
+    std::vector<std::int64_t> triangles;
+    holeSurface->visitTriangles([&](auto a, auto b, auto c) {
+        triangles.insert(triangles.end(), {a,b,c});
+    });
+    assert((triangles == std::vector<std::int64_t>{0,2,1}));
+    const auto picked = holeSurface->pixel(missing, 1);
+    assert(picked && picked->x == 0 && picked->y == 1 && picked->value == 1.5);
+
+    const auto line = image<std::uint8_t>(GraphicsImagePixelFormat::Mono8, 2, 1, 2, {5,6});
+    assert(!prepareScalarImageSurface(line) && !holeSurface->pixel(line,1));
 }
 
 void interpolatePrivateBayerRowsWithOddBorders()
@@ -380,6 +419,7 @@ void testUnpackImageCodes();
 
 int main()
 {
+    prepareExactScalarSurfaceCoordinatesAndSamples();
     interpolatePrivateBayerRowsWithOddBorders();
     readsNativeAnalysisCodesWithoutDisplayScaling();
     analyzePaddedAndExact();
