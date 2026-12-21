@@ -35,6 +35,17 @@ QObject* viewer3DBackend(const GraphicsViewer& viewer)
     return nullptr;
 }
 
+int paintedSamples(const QImage& image)
+{
+    if (image.isNull()) return 0;
+    const auto background = image.pixel(1,1);
+    int count = 0;
+    for (int y = 3; y + 3 < image.height(); y += 4)
+        for (int x = 3; x + 3 < image.width(); x += 4)
+            count += image.pixel(x,y) != background;
+    return count;
+}
+
 GraphicsFrame scalarFrame(std::uint32_t first)
 {
     // Keep real padding at the end of each row. Two adjacent source values
@@ -591,6 +602,98 @@ private slots:
                 .arg(second ? 202 : 101);
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expected,2000);
         }
+    }
+
+    void orbitRefitsClipDepthForAFlatRange_data()
+    {
+        QTest::addColumn<bool>("liveBoundsChange");
+        QTest::newRow("first-frame") << false;
+        QTest::newRow("after-live-bounds-change") << true;
+    }
+
+    void orbitRefitsClipDepthForAFlatRange()
+    {
+        QFETCH(bool, liveBoundsChange);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        QVERIFY(native);
+        QCOMPARE(viewer.setFrame(rangeFrame(350,101,11)).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+        if (liveBoundsChange) {
+            const auto previous = native->property("submittedInspectionRevision").toULongLong();
+            QCOMPARE(viewer.setFrame(rangeFrame(450,202,11)).status, GraphicsSubmitStatus::Accepted);
+            QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > previous,5000);
+        }
+        const auto baseline = paintedSamples(native->grabFramebuffer());
+        QVERIFY(baseline > 100);
+        const auto before = viewer.viewState().camera3D;
+        QVERIFY(before);
+
+        QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
+        const QPoint first{native->width()/2, native->height()/2};
+        const QPoint last = first + QPoint{native->width()/7,-native->height()/12};
+        QTest::mousePress(native,Qt::LeftButton,Qt::NoModifier,first);
+        QMouseEvent motion(QEvent::MouseMove,last,native->mapToGlobal(last),Qt::NoButton,
+                           Qt::LeftButton,Qt::NoModifier,QPointingDevice::primaryPointingDevice());
+        QCoreApplication::sendEvent(native,&motion);
+        QTest::mouseRelease(native,Qt::LeftButton,Qt::NoModifier,last);
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto after = viewer.viewState().camera3D;
+        QVERIFY(after);
+        QVERIFY(after->position != before->position);
+        QCOMPARE(after->focalPoint, before->focalPoint);
+        QCOMPARE(after->parallelProjection, before->parallelProjection);
+        QCOMPARE(after->parallelScale, before->parallelScale);
+        const auto coverage = paintedSamples(native->grabFramebuffer());
+        QVERIFY2(coverage > baseline / 3, qPrintable(QStringLiteral("Flat range coverage after orbit: %1 vs %2").arg(coverage).arg(baseline)));
+    }
+
+    void perspectiveDollyRefitsClipDepthAfterAnExplicitCamera()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        QVERIFY(native);
+        QCOMPARE(viewer.setFrame(rangeFrame(350,101,11)).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+        GraphicsCameraState camera;
+        camera.parallelProjection = false;
+        camera.viewAngle = 30;
+        camera.position = {0,0,8};
+        camera.focalPoint = {0,0,0};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {8.295,8.305};
+        QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto before = viewer.viewState().camera3D;
+        QVERIFY(before);
+        QCOMPARE(before->clippingRange, camera.clippingRange);
+        const auto baseline = paintedSamples(native->grabFramebuffer());
+        QVERIFY(baseline > 100);
+
+        submitted.clear();
+        const QPoint center{native->width()/2,native->height()/2};
+        QWheelEvent wheel(center,native->mapToGlobal(center),{},QPoint(0,120),Qt::NoButton,
+                          Qt::NoModifier,Qt::NoScrollPhase,false);
+        QCoreApplication::sendEvent(native,&wheel);
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto after = viewer.viewState().camera3D;
+        QVERIFY(after && !after->parallelProjection);
+        QVERIFY(after->position[2] < before->position[2]);
+        QCOMPARE(after->focalPoint, before->focalPoint);
+        QCOMPARE(after->viewAngle, before->viewAngle);
+        const auto coverage = paintedSamples(native->grabFramebuffer());
+        QVERIFY2(coverage > baseline, qPrintable(QStringLiteral("Perspective dolly coverage: %1 vs %2").arg(coverage).arg(baseline)));
     }
 
     void directGeometryPicksFrontOriginalVertex_data()

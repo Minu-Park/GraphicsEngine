@@ -207,6 +207,15 @@ bool RhiViewerWidget::setCameraState(const GraphicsCameraState& camera)
     return true;
 }
 
+void RhiViewerWidget::setCameraAfterDepthMotion(GraphicsCameraState camera)
+{
+    // Orbit and perspective dolly move the eye relative to the content.
+    // Parallel zoom changes only scale, so a caller's depth range still applies.
+    if (m_camera && m_points && camera.position != m_camera->position)
+        camera = withContentClipping(camera);
+    setCameraState(camera);
+}
+
 void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
 {
     if (!m_camera || !graphicsCameraRotationIsValid(azimuth, elevation)) return;
@@ -223,7 +232,7 @@ void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
     const auto rotatedUp = rotation.rotatedVector(up);
     camera.position = {camera.focalPoint[0]+moved.x(),camera.focalPoint[1]+moved.y(),camera.focalPoint[2]+moved.z()};
     camera.viewUp = {rotatedUp.x(),rotatedUp.y(),rotatedUp.z()};
-    setCameraState(camera);
+    setCameraAfterDepthMotion(camera);
 }
 
 void RhiViewerWidget::zoomCamera(double factor)
@@ -234,7 +243,7 @@ void RhiViewerWidget::zoomCamera(double factor)
     else for (int axis = 0; axis < 3; ++axis)
         camera.position[axis] = camera.focalPoint[axis]
             + (camera.position[axis] - camera.focalPoint[axis]) / factor;
-    setCameraState(camera);
+    setCameraAfterDepthMotion(camera);
 }
 
 void RhiViewerWidget::setScreenProjection(const GraphicsScreenProjection::Transform& transform)

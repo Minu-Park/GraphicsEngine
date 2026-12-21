@@ -88,6 +88,7 @@ private:
     void finishSubmission();
     void reportInspection(const QString&);
     void panCamera(double dx, double dy);
+    void setCameraAfterDepthMotion(GraphicsCameraState);
     [[nodiscard]] GraphicsCameraState fittedCamera() const;
     [[nodiscard]] GraphicsCameraState withContentClipping(GraphicsCameraState) const;
 
