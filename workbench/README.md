@@ -4,7 +4,8 @@ A standalone development application for real GraphicsEngine inputs and renderer
 validation. Qt/VTK render the visible app; they are not dependencies of its native
 frame engine, CPU statistics/composition, or retained render input. A second,
 CPU-only executable renders the same kinds of data to PPM without Qt or VTK.
-Neither executable requires a host application, editor, device, or plugin.
+A separate opt-in RHI target exercises native GPU rendering without VTK. These
+tools do not require a host application, editor, device, or plugin.
 
 ## Native Qt/VTK application
 
@@ -42,6 +43,54 @@ a substitute for the native VTK test.
 - **Reprocess:** submit the last accepted immutable frame again.
 - **Next frame / Composite:** advance actual synthetic data or place two native
   images side by side. Statistics come from the resulting bytes, not the window.
+
+## Opt-in native RHI workbench
+
+Use a separate build directory and one matching Qt 6.12 kit with Widgets,
+GuiPrivate and ShaderTools. This development-only target packages shaders at
+build time with that kit's `qsb`; there are no checked-in shader binaries.
+It builds against VTK-free HEADLESS geometry without changing the DEFAULT
+Viewer or enabling Qt in any HEADLESS library.
+
+```sh
+cmake -S workbench/rhi -B build/rhi -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=<Qt-kit-prefix>
+cmake --build build/rhi --parallel 2 --target GeRhiWorkbench
+./build/rhi/GeRhiWorkbench
+ctest --test-dir build/rhi -L native --output-on-failure
+```
+
+On Windows, use the x64 developer prompt and add the same Qt kit's `bin`
+directory to that process's `PATH`. Use a native desktop session. The tool asks
+for Metal on macOS, D3D11 on Windows or Vulkan on Linux, not an OpenGL or
+software fallback. The verification command fails if that API cannot produce
+the expected frames. It checks the existing calibrated range fixture through
+the GE surface and point-cloud builders, a separate front/back mesh depth
+witness, and camera-only redraw using the same uploaded geometry. Both
+regular launch and verification use the same draw core and shaders.
+
+The draw core accepts GE point/mesh data and a validated centered camera; the
+thin `QRhiWidget` owns its window and render target. A future Qt Quick host can
+supply its own target to the same core. The workbench adds no Viewer selection,
+public rendering ABI, file or picking changes, or process-wide Qt Quick
+setting. Qt's private QRhi/QShader interfaces are kit-sensitive, and a
+native RHI widget and other accelerated surfaces in one top-level window
+need compatible APIs. This proof is not a decision to use this widget in the
+product.
+
+Before exposing a product opt-in:
+
+- Match existing import/export formats, calibrated colors, units, mask holes
+  and depth ordering; retain previous errors, picking values and source IDs.
+- Verify orbit/pan/zoom, detach/attach, mixed-DPI and resize behavior, and
+  deliberate handling of Qt Quick software mode without altering unrelated
+  windows. Require actual Metal, D3D11 and Vulkan evidence on supported
+  desktops separately.
+- Compare interaction cadence for the same mesh, window size, DPR, monitor
+  refresh and scripted orbit. Record p50/p95 presentation intervals and the
+  submitted, swapped and skipped fractions after warm-up. A content-change
+  callback is not a presented-frame counter. Compare the same workload
+  against the existing renderer before adding any throttling or claiming
+  a performance win.
 
 ## Independent CPU-only executable and tests
 
