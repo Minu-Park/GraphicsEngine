@@ -14,7 +14,7 @@ option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Rel
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
 option(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE "Build the Qt/VTK-free Workbench reference consumer." OFF)
-option(GRAPHICSENGINE_BUILD_MESH_PROJECTION "Build the optional VTK compute-only MeshProjection SDK in HEADLESS." OFF)
+# Defined after GRAPHICSENGINE_PROFILE so HEADLESS builds include VTK-free MeshProjection by default.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,6 +49,13 @@ if(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK AND
    (NOT GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE OR NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS"))
     message(FATAL_ERROR "The FrameBridge SDK requires HEADLESS with native FramePlane enabled")
 endif()
+set(_ge_mesh_projection_default OFF)
+if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+    set(_ge_mesh_projection_default ON)
+endif()
+option(GRAPHICSENGINE_BUILD_MESH_PROJECTION "Build the VTK-free MeshProjection SDK in HEADLESS."
+    ${_ge_mesh_projection_default})
+unset(_ge_mesh_projection_default)
 if(GRAPHICSENGINE_BUILD_MESH_PROJECTION AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     message(FATAL_ERROR
         "GRAPHICSENGINE_BUILD_MESH_PROJECTION is a HEADLESS-only SDK option; the DEFAULT Viewer already includes mesh projection")
@@ -336,10 +343,6 @@ if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
         endif()
 
         if(GRAPHICSENGINE_BUILD_MESH_PROJECTION)
-            if(CMAKE_DISABLE_FIND_PACKAGE_VTK)
-                message(FATAL_ERROR "MeshProjectionSDK requires VTK CommonCore and CommonDataModel; enable VTK discovery or disable GRAPHICSENGINE_BUILD_MESH_PROJECTION")
-            endif()
-            find_package(VTK CONFIG REQUIRED COMPONENTS CommonCore CommonDataModel)
             include(cmake/GraphicsEngineMeshProjection.cmake)
         endif()
     endif()
