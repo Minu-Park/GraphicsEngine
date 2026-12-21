@@ -1132,6 +1132,9 @@ if(GRAPHICSENGINE_BUILD_TESTS)
                 ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
         target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_TESTING)
+        if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
+            target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
+        endif()
         target_link_libraries(
             GraphicsEngineFrameRoutingTests
             PRIVATE
@@ -1471,9 +1474,11 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     if(TARGET Playground::UI)
         target_compile_definitions(GraphicsEngineLiveHarness PRIVATE GRAPHICSENGINE_LIVE_HARNESS_HAS_DESIGNSYSTEM=1)
         target_link_libraries(GraphicsEngineLiveHarness PRIVATE Playground::UI)
-        # The #844 tab-button tests assert the shared DesignSystem icon pixmaps.
-        target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_FRAME_ROUTING_HAS_DESIGNSYSTEM=1)
-        target_link_libraries(GraphicsEngineFrameRoutingTests PRIVATE Playground::UI)
+        if(TARGET GraphicsEngineFrameRoutingTests)
+            # The #844 tab-button tests assert the shared DesignSystem icon pixmaps.
+            target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_FRAME_ROUTING_HAS_DESIGNSYSTEM=1)
+            target_link_libraries(GraphicsEngineFrameRoutingTests PRIVATE Playground::UI)
+        endif()
     endif()
 endif()
 

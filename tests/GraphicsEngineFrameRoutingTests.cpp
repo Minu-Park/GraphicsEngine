@@ -1989,11 +1989,9 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const QString vti = directory.filePath(QStringLiteral("range.vti"));
-        const QString vts = directory.filePath(QStringLiteral("range.vts"));
         const QString gfd = directory.filePath(QStringLiteral("range.gfd"));
         const QString png = directory.filePath(QStringLiteral("image.png"));
-        const QString obj = directory.filePath(QStringLiteral("mesh.obj"));
+        QStringList paths{gfd, png};
 
         GraphicsFrameBuilder rangeBuilder;
         RangeFrame range;
@@ -2002,8 +2000,16 @@ private slots:
         range.zValues = copySpan(rangeBuilder, {1.0F, 2.0F, 3.0F, 4.0F});
         rangeBuilder.addRange("range", range);
         const GraphicsFrame frame = std::move(rangeBuilder).publish().value();
-        QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
+        QImage image(2, 2, QImage::Format_Grayscale8);
+        image.fill(QColor(1, 1, 1));
+        QVERIFY(image.save(png));
+
+#ifdef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
+        const QString vti = directory.filePath(QStringLiteral("range.vti"));
+        const QString vts = directory.filePath(QStringLiteral("range.vts"));
+        const QString obj = directory.filePath(QStringLiteral("mesh.obj"));
+        QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
 
         // In world coordinates, columns go toward +Y and rows toward -X.
         GraphicsFrameBuilder rotatedBuilder;
@@ -2014,18 +2020,18 @@ private slots:
         const GraphicsFrame rotated = std::move(rotatedBuilder).publish().value();
         QVERIFY(GraphicsSceneFileIO::saveVts(rotated, vts).success);
 
-        QImage image(2, 2, QImage::Format_Grayscale8);
-        image.fill(QColor(1, 1, 1));
-        QVERIFY(image.save(png));
-
         QFile mesh(obj);
         QVERIFY(mesh.open(QIODevice::WriteOnly));
         const QByteArray meshBytes("v 0 0 1\nv 1 0 2\nv 0 1 3\nv 1 1 4\nf 1 2 4\nf 1 4 3\n");
         QCOMPARE(mesh.write(meshBytes), qint64(meshBytes.size()));
         mesh.close();
 
-        for (const QString& path : {vti, vts, gfd, png, obj})
+        paths << vti << vts << obj;
+#endif
+
+        for (const QString& path : paths)
         {
+            const bool rotatedGrid = path.endsWith(QStringLiteral(".vts"));
             GraphicsViewer engine(GraphicsFrameContext::local());
             // A hidden viewer defers its 3D build; show it so the surface is rendered.
             engine.resize(640, 480);
@@ -2060,8 +2066,8 @@ private slots:
                 auto* camera = renderer->GetActiveCamera();
                 QVERIFY(camera->GetPosition()[2] > camera->GetFocalPoint()[2]);
                 const auto corner = project(0.0, 0.0, 1.0);
-                const auto column = path == vts ? project(0.0, 1.0, 2.0) : project(1.0, 0.0, 2.0);
-                const auto row = path == vts ? project(-1.0, 0.0, 3.0) : project(0.0, 1.0, 3.0);
+                const auto column = rotatedGrid ? project(0.0, 1.0, 2.0) : project(1.0, 0.0, 2.0);
+                const auto row = rotatedGrid ? project(-1.0, 0.0, 3.0) : project(0.0, 1.0, 3.0);
                 QVERIFY2(corner[0] < column[0] && corner[1] > row[1], qPrintable(path));
             };
             verifyOrientation();
@@ -2091,8 +2097,8 @@ private slots:
                 QCOMPARE(view->screenProjection().rotationDegrees, expectedProjection.rotationDegrees);
                 QCOMPARE(view->screenProjection().reflected, expectedProjection.reflected);
                 const auto corner = project(0.0, 0.0, 1.0);
-                const auto column = path == vts ? project(0.0, 1.0, 2.0) : project(1.0, 0.0, 2.0);
-                const auto row = path == vts ? project(-1.0, 0.0, 3.0) : project(0.0, 1.0, 3.0);
+                const auto column = rotatedGrid ? project(0.0, 1.0, 2.0) : project(1.0, 0.0, 2.0);
+                const auto row = rotatedGrid ? project(-1.0, 0.0, 3.0) : project(0.0, 1.0, 3.0);
                 QVERIFY2(corner[0] < column[0] && corner[1] > row[1], stage);
             };
 
@@ -2158,8 +2164,9 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const QString vti = directory.filePath(QStringLiteral("range.vti"));
-        const QString vts = directory.filePath(QStringLiteral("range.vts"));
+        const QString gfd = directory.filePath(QStringLiteral("range.gfd"));
+        const QString rotatedGfd = directory.filePath(QStringLiteral("rotated.gfd"));
+        QStringList paths{gfd, rotatedGfd};
 
         GraphicsFrameBuilder builder;
         RangeFrame range;
@@ -2168,7 +2175,7 @@ private slots:
         range.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
         builder.addRange("range", range);
         const GraphicsFrame frame = std::move(builder).publish().value();
-        QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
 
         GraphicsFrameBuilder rotatedBuilder;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
@@ -2176,9 +2183,17 @@ private slots:
         range.yValues = copySpan(rotatedBuilder, {0.0F, 1.0F, 0.0F, 1.0F});
         rotatedBuilder.addRange("range", range);
         const GraphicsFrame rotated = std::move(rotatedBuilder).publish().value();
-        QVERIFY(GraphicsSceneFileIO::saveVts(rotated, vts).success);
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(rotated, rotatedGfd).success);
 
-        for (const QString& path : {vti, vts})
+#ifdef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
+        const QString vti = directory.filePath(QStringLiteral("range.vti"));
+        const QString vts = directory.filePath(QStringLiteral("range.vts"));
+        QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
+        QVERIFY(GraphicsSceneFileIO::saveVts(rotated, vts).success);
+        paths << vti << vts;
+#endif
+
+        for (const QString& path : paths)
         {
             GraphicsViewer engine(GraphicsFrameContext::local());
             engine.resize(640, 480);
@@ -2205,6 +2220,15 @@ private slots:
         }
     }
 
+    void liveFrameDoesNotInheritFileGridProjection_data()
+    {
+        QTest::addColumn<QString>("suffix");
+        QTest::newRow("gfd") << QStringLiteral("gfd");
+#ifdef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
+        QTest::newRow("vti") << QStringLiteral("vti");
+#endif
+    }
+
     /**
      * The grid-derived projection is a file-input policy. A live device frame owns
      * its own presentation, so it must not inherit the projection of a previously
@@ -2214,7 +2238,8 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const QString vti = directory.filePath(QStringLiteral("range.vti"));
+        QFETCH(QString, suffix);
+        const QString path = directory.filePath(QStringLiteral("range.") + suffix);
         GraphicsFrameBuilder builder;
         RangeFrame range;
         range.width = 2;
@@ -2222,13 +2247,18 @@ private slots:
         range.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
         builder.addRange("range", range);
         const GraphicsFrame frame = std::move(builder).publish().value();
-        QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
+#ifdef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
+        if (suffix == QStringLiteral("vti"))
+            QVERIFY(GraphicsSceneFileIO::saveVti(frame, path).success);
+        else
+#endif
+            QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, path).success);
 
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
         QVERIFY(QTest::qWaitForWindowExposed(&engine));
-        engine.loadFile(vti);
+        engine.loadFile(path);
         QTRY_VERIFY(activeRoot(engine).isValid());
         QVERIFY(activeRoot(engine).metadata().loadedFromFile);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
@@ -2916,6 +2946,7 @@ private slots:
         QVERIFY(destructionExited->tryAcquire(1, 5000));
     }
 
+#ifdef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
     void organizedStlStartsInSurfaceAndRespectsExplicitRangePreference()
     {
         QTemporaryDir directory;
@@ -2947,6 +2978,8 @@ private slots:
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
         QVERIFY(modes.isEmpty());
     }
+
+#endif
 
     void ignoresFileProvenanceWhenOriginalComponentWasReplaced()
     {
@@ -3173,6 +3206,7 @@ private slots:
     void publicLiveBindingsRejectSourceRoiAndFieldInvalidation();
     void destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks();
     void first3DTransitionsReusePreinitializedRenderChild();
+    void viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange_data();
     void viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange();
     void viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown();
     void sourcePaintedOncePerRevision();
@@ -8536,20 +8570,42 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
 }
 
+void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange_data()
+{
+    QTest::addColumn<QString>("suffix");
+    QTest::newRow("gfd") << QStringLiteral("gfd");
+#ifdef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
+    QTest::newRow("ply") << QStringLiteral("ply");
+#endif
+}
+
 // Run 2 retains the explicit context and routes file and projection results through setFrame.
 void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    const QString plyPath = directory.filePath(QStringLiteral("unorganized.ply"));
+    QFETCH(QString, suffix);
+    const QString path = directory.filePath(QStringLiteral("unorganized.") + suffix);
+    if (suffix == QStringLiteral("ply"))
     {
-        QFile file(plyPath);
+        QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
         file.write("ply\nformat ascii 1.0\nelement vertex 4\n"
                    "property float x\nproperty float y\nproperty float z\n"
                    "element face 2\nproperty list uchar int vertex_indices\nend_header\n"
                    "0 0 0\n2 0 1\n0 2 3\n3 2 4\n"
                    "3 0 1 2\n3 1 3 2\n");
+    }
+    else
+    {
+        const auto frame = buildFrame([](GraphicsFrameBuilder& builder) {
+            SurfaceMeshData mesh;
+            mesh.xyz = copySpan(builder, {0.0F, 0.0F, 0.0F, 2.0F, 0.0F, 1.0F,
+                0.0F, 2.0F, 3.0F, 3.0F, 2.0F, 4.0F});
+            mesh.triangles = copySpan(builder, {0U, 1U, 2U, 1U, 3U, 2U});
+            builder.addSurface("surface", std::move(mesh), "Surface");
+        });
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, path).success);
     }
 
     // 1. Managed context owns file opens, projectRange, and derived PointCloud3D builds,
@@ -8565,7 +8621,7 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         GraphicsViewer viewer(producer.context());
         viewer.resize(640, 480);
         viewer.show();
-        viewer.loadFile(plyPath);
+        viewer.loadFile(path);
         QTRY_VERIFY(activeRoot(viewer).hasSurfaceMesh());
         QCOMPARE(activeRoot(viewer).surfaces().front().payload.xyz.allocation()->domainId(), domainId);
         QVERIFY(backend.stats().publishedBytes > 0U);
@@ -8615,7 +8671,7 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         GraphicsViewer tightViewer(producer.context());
         tightViewer.resize(640, 480);
         tightViewer.show();
-        tightViewer.loadFile(plyPath);
+        tightViewer.loadFile(path);
         QTest::qWait(200);
         QVERIFY(!activeRoot(tightViewer).hasSurfaceMesh());
         QCOMPARE(tightBackend.stats().managedBytes, std::size_t(0));
