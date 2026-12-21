@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 
+#include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "data/GraphicsRangeGeometry.h"
 #ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
 #include "data/detail/GraphicsObservedCancellation.h"
@@ -203,6 +204,67 @@ public:
     std::atomic<bool>* stop = nullptr;
     GraphicsAllocationLifeRef first;
 };
+
+void preparesNativeSurfaceWithOriginalSamplesAndUnits()
+{
+    using GraphicsRangeGeometry::detail::prepareRangeSurface;
+    GraphicsFrameBuilder source;
+    RangeFrame frame;
+    frame.width = 3;
+    frame.height = 2;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+    frame.lengthUnit = GraphicsLengthUnit::Micrometer;
+    frame.xScale = 9000;
+    frame.yScale = 5000;
+    frame.xOffset = 2000;
+    frame.zScale = 2;
+    frame.zOffset = -1000;
+    frame.zValues = samples<float>(source, {500, 9999, 1000, 1500, 2000, 2500});
+    frame.rangeRaw = samples<std::uint16_t>(source, {50, 99, 100, 150, 200, 250});
+    frame.validMask = samples<std::uint8_t>(source, {1, 0, 1, 1, 1, 1});
+    frame.intensity = samples<float>(source, {20, 999, 22, 70, 24, 25});
+    frame.intensityValidMask = samples<std::uint8_t>(source, {1, 1, 1, 0, 1, 1});
+    frame.confidence = samples<float>(source, {10, 999, 30, 40, 50, 60});
+    frame.rgb = samples<std::uint8_t>(source, {1,2,3, 4,5,6, 7,8,9, 10,11,12, 13,14,15, 16,17,18});
+
+    const auto pixels = prepareRangeSurface(frame);
+    assert(pixels && pixels->topology->width == 3 && pixels->topology->height == 2);
+    assert((pixels->xyz == std::vector<float>{0,0,0, 2,0,1, 0,1,2, 1,1,3, 2,1,4}));
+    assert((pixels->topology->validIndices == std::vector<std::size_t>{0,2,3,4,5}));
+    assert((pixels->topology->pointIds == std::vector<std::int64_t>{0,-1,1,2,3,4}));
+    assert((pixels->heights == std::vector<float>{0,1,2,3,4}));
+    assert(pixels->heightRange.minimum == 0 && pixels->heightRange.maximum == 4);
+    assert(std::isnan(pixels->intensity[2]) && pixels->intensityRange.maximum == 25);
+    assert(pixels->confidence[2] == 40 && pixels->confidenceRange.maximum == 60);
+    assert((pixels->rgb == std::vector<std::uint8_t>{1,2,3, 7,8,9, 10,11,12, 13,14,15, 16,17,18}));
+    const auto& cells = std::get<0>(pixels->topology->cells);
+    assert((cells.offsets == std::vector<std::int32_t>{0,3}));
+    assert((cells.connectivity == std::vector<std::int32_t>{0,3,2}));
+
+    // Convert the same row/column and measurements to explicit calibrated XY.
+    // The copied arrays are render coordinates; the original sample is still
+    // addressable through both topology directions without measuring the mesh.
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    frame.xValues = samples<float>(source, {-1000, 1000, 2000, -4000, 5000, 6000});
+    frame.yValues = samples<float>(source, {-2000, 0, 0, 3000, 4000, 5000});
+    const auto physical = prepareRangeSurface(frame, pixels->topology);
+    assert(physical && physical->topology != pixels->topology && physical->topology->explicitCoordinates);
+    assert((physical->xyz == std::vector<float>{-1,-2,0, 2,0,1, -4,3,2, 5,4,3, 6,5,4}));
+    const auto sample = physical->topology->validIndices[2];
+    assert(sample == 3 && physical->topology->pointIds[sample] == 2);
+    assert(frame.zValues[sample] == 1500 && frame.rangeRaw[sample] == 150);
+
+    // Reuse does not substitute stale measurement values. When a hole closes,
+    // this source sample changes point ID, but not its row-major identity.
+    frame.zValues = samples<float>(source, {500, 9999, 1000, 3500, 2000, 2500});
+    const auto updated = prepareRangeSurface(frame, physical->topology);
+    assert(updated && updated->topology == physical->topology);
+    assert(updated->heights[2] == 6 && physical->heights[2] == 2);
+    frame.validMask = samples<std::uint8_t>(source, {1, 1, 1, 1, 1, 1});
+    const auto filled = prepareRangeSurface(frame, updated->topology);
+    assert(filled && filled->topology != updated->topology);
+    assert(filled->topology->validIndices[3] == sample && filled->topology->pointIds[sample] == 3);
+}
 
 #ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
 void observedCancellationDoesNotResumeAfterReset()
@@ -454,6 +516,7 @@ int main()
     cellPerimeterTriangulatesEveryValidityMask();
     centerHoleKeepsCompactSurfaceTriangles();
     preservesSignedCalibrationAndMaskedRowOrder();
+    preparesNativeSurfaceWithOriginalSamplesAndUnits();
 #ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
     observedCancellationDoesNotResumeAfterReset();
 #endif
