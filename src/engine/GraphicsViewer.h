@@ -169,6 +169,14 @@ public:
     using Image = GraphicsImage;
 
     /**
+     * @brief True when the selected 3D renderer requires QOpenGLWidget composition.
+     * @details Hosts may query before their first window is shown or a Viewer exists.
+     * The answer includes the startup selector's fallback, stays fixed for the
+     * process, and only describes this Viewer, not other OpenGL users in the host.
+     */
+    [[nodiscard]] static bool requiresOpenGLWidgetComposition();
+
+    /**
      * @brief Installs the default QVTK OpenGL surface format once per process.
      *
      * @details A host may call this before it creates its first visible
