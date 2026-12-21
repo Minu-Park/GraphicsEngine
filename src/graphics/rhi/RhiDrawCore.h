@@ -123,6 +123,7 @@ public:
     DrawCore();
     ~DrawCore();
 
+    void setPointCloudOpacity(float opacity);
     bool setCamera(const GraphicsCameraState&);
     void setScreenProjection(GraphicsScreenProjection::Transform);
     void setBackfaceCulling(bool enabled);
@@ -162,6 +163,7 @@ private:
     bool m_needsUpload = true;
     bool m_cullBackfaces = false;
     std::size_t m_geometryUploads = 0;
+    float m_pointCloudOpacity = 1.f;
     std::unique_ptr<QRhiBuffer> m_vertices;
     std::unique_ptr<QRhiBuffer> m_indices;
     std::unique_ptr<QRhiBuffer> m_uniforms;

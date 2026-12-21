@@ -6,6 +6,7 @@
 #include "engine/GraphicsViewer.h"
 
 #include <QAction>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
@@ -1062,6 +1063,113 @@ private slots:
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text(true),2000);
         qInfo() << (mesh ? "Native direct mesh" : "Native direct cloud") << text(false) << text(true);
+    }
+
+    void pointCloudOpacityControlsPixelsAndSubmittedPick()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* backend = viewer3DBackend(viewer);
+        auto* opacity = viewer.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsPointCloudOpacity"));
+        QVERIFY(native && backend && opacity);
+        QCOMPARE(opacity->value(),1.);
+        QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(values.isValid());
+        QCOMPARE(viewer.setFrame(overlappingGeometry(false,false)).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+
+        const auto framebuffer = native->grabFramebuffer().size();
+        QVERIFY(!framebuffer.isEmpty());
+        const QPoint hit{native->width()/2,native->height()/2};
+        const int px = hit.x() * framebuffer.width() / native->width();
+        const int py = hit.y() * framebuffer.height() / native->height();
+        const double x = 2. * (px + .5) / framebuffer.width() - 1.;
+        const double y = 1. - 2. * (py + .5) / framebuffer.height();
+        GraphicsCameraState camera;
+        camera.parallelProjection = true;
+        camera.parallelScale = 2.;
+        const double aspect = double(framebuffer.width()) / framebuffer.height();
+        const double cx = 1000. - x * camera.parallelScale * aspect;
+        const double cy = -2000. - y * camera.parallelScale;
+        camera.position = {cx,cy,25};
+        camera.focalPoint = {cx,cy,0};
+        camera.viewUp = {0,1,0};
+        // Leave only the front point in the clip interval; expect a single
+        // contribution, not a particular order of coincident translucent points.
+        camera.clippingRange = {.1,23.};
+        QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto original = QStringLiteral("Point 1  X 1000.000  Y -2000.000  Z 4.000 mm  RGB [201, 30, 10]");
+        const auto click = [&](QPoint at) {
+            QMouseEvent down(QEvent::MouseButtonPress,at,native->mapToGlobal(at),
+                             Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QMouseEvent up(QEvent::MouseButtonRelease,at,native->mapToGlobal(at),
+                           Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QCoreApplication::sendEvent(native,&down);
+            QCoreApplication::sendEvent(native,&up);
+        };
+        const auto opaque = native->grabFramebuffer();
+        QVERIFY(!opaque.isNull());
+        const auto front = opaque.pixelColor(px,py);
+        const auto background = opaque.pixelColor(1,1);
+        QVERIFY(front.red() > 180 && front != background);
+        click(hit);
+        QVERIFY(!values.isEmpty());
+        QCOMPARE(values.last().at(0).toString(),original);
+
+        auto count = submitted.size();
+        opacity->setValue(.5);
+        QCOMPARE(viewer.pointCloudRenderOptions().opacity,.5);
+        const auto half = native->grabFramebuffer();
+        QVERIFY(!half.isNull());
+        const auto blended = half.pixelColor(px,py);
+        const auto isHalf = [](int src, int dst, int result) {
+            return std::abs(result - (src + dst)/2.) <= 2.;
+        };
+        QVERIFY2(isHalf(front.red(),background.red(),blended.red())
+              && isHalf(front.green(),background.green(),blended.green())
+              && isHalf(front.blue(),background.blue(),blended.blue()),
+            qPrintable(QStringLiteral("half opacity %1, expected halfway between %2 and %3")
+                .arg(blended.name(),front.name(),background.name())));
+        QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+
+        count = submitted.size();
+        native->setUpdatesEnabled(false);
+        opacity->setValue(0.);
+        QCOMPARE(viewer.pointCloudRenderOptions().opacity,0.);
+        // The submitted frame was still translucent and inspecting it must not
+        // use the newly requested zero opacity before composition.
+        QCOMPARE(submitted.size(),count);
+        click({8,8});
+        QVERIFY(values.last().at(0).toString().isEmpty());
+        const auto beforeRetry = values.size();
+        click(hit);
+        QCOMPARE(values.size(),beforeRetry + 1);
+        QCOMPARE(values.last().at(0).toString(),original);
+        native->setUpdatesEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+        const auto hidden = native->grabFramebuffer();
+        QVERIFY(!hidden.isNull());
+        QCOMPARE(hidden.pixelColor(px,py),background);
+        const auto beforeHidden = values.size();
+        click(hit);
+        QCOMPARE(values.size(),beforeHidden + 1);
+        QVERIFY(values.last().at(0).toString().isEmpty());
+
+        count = submitted.size();
+        opacity->setValue(1.);
+        QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+        QCOMPARE(native->grabFramebuffer().pixelColor(px,py),front);
+        click(hit);
+        QCOMPARE(values.last().at(0).toString(),original);
+        qInfo() << "Native point opacity (1 / 0.5 / 0):"
+                << front.name() << blended.name() << hidden.pixelColor(px,py).name();
     }
 
 };

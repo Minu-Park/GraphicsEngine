@@ -465,7 +465,13 @@ void RhiViewerWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& option
 }
 void RhiViewerWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
-    if (graphicsPointCloudAppearanceIsValid(options)) m_cloudOptions = options;
+    if (!graphicsPointCloudAppearanceIsValid(options)) return;
+    const bool opacityChanged = options.opacity != m_cloudOptions.opacity;
+    m_cloudOptions = options;
+    if (opacityChanged) {
+        m_core.setPointCloudOpacity(static_cast<float>(options.opacity));
+        if (!m_hasTriangles) update();
+    }
 }
 QJsonObject RhiViewerWidget::diagnosticRenderTiming() const { return {}; }
 void RhiViewerWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers&) const {}

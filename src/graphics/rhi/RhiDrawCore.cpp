@@ -434,6 +434,13 @@ void DrawCore::setPayload(DrawPayload data)
     m_needsUpload = true;
 }
 
+void DrawCore::setPointCloudOpacity(float opacity)
+{
+    const bool blendChanged = (m_pointCloudOpacity < 1.f) != (opacity < 1.f);
+    m_pointCloudOpacity = opacity;
+    if (blendChanged && m_payload && m_payload->indices.empty()) m_pipeline.reset();
+}
+
 void DrawCore::resetGraphics()
 {
     m_pipeline.reset();
@@ -490,6 +497,15 @@ bool DrawCore::ensurePipeline(QRhiRenderTarget& target)
     pipeline->setDepthWrite(true);
     pipeline->setRenderPassDescriptor(target.renderPassDescriptor());
     pipeline->setSampleCount(target.sampleCount());
+    if (m_payload->indices.empty() && m_pointCloudOpacity < 1.f) {
+        // The fragment shader writes straight alpha. Like the ordinary
+        // translucent pass, do not use one translucent point to mask others.
+        QRhiGraphicsPipeline::TargetBlend blend;
+        blend.enable = true;
+        blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+        pipeline->setTargetBlends({blend});
+        pipeline->setDepthWrite(false);
+    }
     if (!pipeline->create()) return false;
     m_renderPass = target.renderPassDescriptor();
     m_samples = target.sampleCount();
@@ -505,7 +521,8 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     }
     const auto size = target.pixelSize();
     if (size.isEmpty()) return false;
-    if (!m_payload || m_payload->vertices.empty()) {
+    if (!m_payload || m_payload->vertices.empty()
+        || (m_payload->indices.empty() && m_pointCloudOpacity == 0.f)) {
         commands.beginPass(&target,clearColor,{1.f,0});
         commands.endPass();
         m_encoded.reset();
@@ -567,7 +584,7 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     std::memcpy(uniforms.view,view.constData(),sizeof(uniforms.view));
     uniforms.params[0] = pointSize;
     uniforms.params[1] = indexed ? 1.f : 0.f;
-    uniforms.params[2] = 1.f;
+    uniforms.params[2] = indexed ? 1.f : m_pointCloudOpacity;
     uniforms.params[3] = indexed ? 1.f : 0.f;
     updates->updateDynamicBuffer(m_uniforms.get(),0,sizeof(uniforms),&uniforms);
 
