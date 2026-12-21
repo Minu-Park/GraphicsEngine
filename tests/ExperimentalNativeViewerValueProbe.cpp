@@ -568,6 +568,9 @@ private slots:
 
         native->setUpdatesEnabled(true);
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
+        // Existing organized-view contract: the current pick follows the same
+        // original sample on the submitted frame without a second mouse click.
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,1500);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,2000);
         qInfo() << "Real derived Range click, only after submit:" << valueA << valueB;
@@ -1146,6 +1149,107 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > last,2500);
         QTRY_COMPARE_WITH_TIMEOUT(pixel(capture(),hit),first,3000);
         pick(front);
+    }
+
+
+    void organizedReadoutFollowsSubmittedRowAndColumn_data()
+    {
+        QTest::addColumn<bool>("cloud");
+        QTest::newRow("surface") << false;
+        QTest::newRow("point cloud") << true;
+    }
+
+    void organizedReadoutFollowsSubmittedRowAndColumn()
+    {
+        QFETCH(bool,cloud);
+        const auto frameFor = [](int width,float depth,std::uint16_t raw,bool masked,const char* id="primary") {
+            GraphicsFrameBuilder builder;
+            RangeFrame range;
+            range.width=width;
+            range.height=3;
+            range.xyCoordinateMode=RangeFrameXYCoordinateMode::UniformPhysical;
+            range.lengthUnit=GraphicsLengthUnit::Millimeter;
+            range.xOffset=range.yOffset=-1;
+            range.xScale=range.yScale=1;
+            range.zScale=.002;
+            range.zOffset=-1;
+            const auto index=static_cast<std::size_t>(width+1); // Original column 1, row 1.
+            std::vector<std::uint16_t> codes(static_cast<std::size_t>(width*3),9);
+            std::vector<std::uint8_t> valid(codes.size(),1);
+            codes[index]=raw;
+            valid[index]=masked ? 0 : 1;
+            auto z=builder.adopt(std::vector<float>(codes.size(),depth));
+            auto samples=builder.adopt(std::move(codes));
+            auto mask=builder.adopt(std::move(valid));
+            if (!z || !samples || !mask) return GraphicsFrame{};
+            range.zValues=std::move(z).value();
+            range.rangeRaw=std::move(samples).value();
+            range.validMask=std::move(mask).value();
+            builder.addRange(id,std::move(range));
+            auto frame=std::move(builder).publish();
+            return frame ? std::move(frame).value() : GraphicsFrame{};
+        };
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native=viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* readout=viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        QVERIFY(native && readout);
+        QCOMPARE(viewer.setFrame(frameFor(3,350,101,false)).status,GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(cloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+        GraphicsCameraState camera;
+        camera.parallelProjection=true;
+        camera.parallelScale=2;
+        camera.position={0,0,20};
+        camera.focalPoint={0,0,0};
+        camera.viewUp={0,1,0};
+        camera.clippingRange={.1,200};
+        QSignalSpy rendered(native,&QRhiWidget::frameSubmitted);
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),2500);
+        const auto image=native->grabFramebuffer();
+        QVERIFY(!image.isNull());
+        QPointF position{native->width()*.5+1.5,native->height()*.5+1.5};
+        if (cloud) {
+            // Select the single painted point at the centre by its physical
+            // pixel centre so the one-pixel footprint works at either DPR.
+            const auto background=image.pixel(1,1);
+            const int x=image.width()/2, y=image.height()/2;
+            QPoint pixel{-1,-1};
+            for (int j=y-2;j<=y+2 && pixel.x()<0;++j)
+                for (int i=x-2;i<=x+2;++i)
+                    if (image.pixel(i,j)!=background) { pixel={i,j}; break; }
+            QVERIFY(pixel.x()>=0);
+            position={(pixel.x()+.5)*native->width()/image.width(),
+                      (pixel.y()+.5)*native->height()/image.height()};
+        }
+        QMouseEvent click(QEvent::MouseButtonRelease,position,native->mapToGlobal(position),
+            Qt::LeftButton,Qt::NoButton,Qt::NoModifier,QPointingDevice::primaryPointingDevice());
+        QCoreApplication::sendEvent(native,&click);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
+            QStringLiteral("Sample 4  X 0.000  Y 0.000 (mm)  Z -0.300 mm  Raw 101"),2000);
+
+        for (const auto& frame : std::array{
+            std::tuple{450.f,std::uint16_t{202},false,"Sample 5  X 0.000  Y 0.000 (mm)  Z -0.100 mm  Raw 202"},
+            std::tuple{500.f,std::uint16_t{303},true,"Picked sample has no valid point"},
+            std::tuple{550.f,std::uint16_t{404},false,"Sample 5  X 0.000  Y 0.000 (mm)  Z 0.100 mm  Raw 404"}}) {
+            const auto [z,raw,masked,expected] = frame;
+            const auto before=native->property("submittedInspectionRevision").toULongLong();
+            QCOMPARE(viewer.setFrame(frameFor(4,z,raw,masked)).status,GraphicsSubmitStatus::Accepted);
+            QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>before,5000);
+            QTRY_COMPARE_WITH_TIMEOUT(readout->text(),QString::fromLatin1(expected),2000);
+        }
+        // A new Range page is not the captured source row/column, even if its
+        // geometry and the pixel under the cursor are identical.
+        const auto before=native->property("submittedInspectionRevision").toULongLong();
+        QCOMPARE(viewer.setFrame(frameFor(4,600,505,false,"replacement")).status,GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(cloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>before,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),2000);
+        viewer.clearData();
     }
 
     void directGeometryPicksFrontOriginalVertex_data()

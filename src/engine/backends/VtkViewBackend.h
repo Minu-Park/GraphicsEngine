@@ -121,6 +121,8 @@ signals:
     void renderFinished();
 
 private:
+    friend class GraphicsViewer;
+    void setNextRangeInspectionResource(QString);
     std::uint64_t m_targetSerial = 0;
     QWidget* m_widget = nullptr;
     QAction* m_actionZoomIn = nullptr;

@@ -52,7 +52,9 @@ bool RhiViewerWidget::setPreparedRange(const NativeRangeSurface& geometry,
                                      const std::uint64_t revision)
 {
     auto payload = makeDrawPayload(geometry, std::move(source), ++m_internalRevision);
+    auto scope = std::exchange(m_nextRangeInspectionResource, {});
     const bool visible = payload.has_value();
+    if (visible) std::get<OrganizedSource>(*payload->source).inspectionResource = std::move(scope);
     present(std::move(payload), revision);
     return visible;
 }
@@ -74,7 +76,7 @@ void RhiViewerWidget::setPointCloud(PointCloudData&& points, std::shared_ptr<con
                                    std::vector<std::size_t> rows, const std::uint64_t revision)
 {
     present(makeDrawPayload(points, {std::move(source),std::move(rows),
-            ++m_internalRevision}), revision);
+            ++m_internalRevision, {}, std::exchange(m_nextRangeInspectionResource, {})}), revision);
 }
 
 void RhiViewerWidget::setSurfaceMesh(SurfaceMeshData&& mesh, const std::uint64_t revision)
@@ -127,6 +129,8 @@ void RhiViewerWidget::clearData()
     m_points = m_staged = m_installedRevision = 0;
     m_hasTriangles = false;
     m_drag.reset();
+    m_rangePick.reset();
+    m_nextRangeInspectionResource.clear();
     m_camera.reset();
     m_established.reset();
     m_hint.reset();
@@ -258,7 +262,10 @@ void RhiViewerWidget::setScreenProjection(const GraphicsScreenProjection::Transf
 void RhiViewerWidget::setPointInspectionEnabled(bool enabled)
 {
     m_inspection = enabled;
-    if (!enabled) reportInspection({});
+    if (!enabled) {
+        m_rangePick.reset();
+        reportInspection({});
+    }
 }
 
 void RhiViewerWidget::reportInspection(const QString& text)
@@ -266,6 +273,16 @@ void RhiViewerWidget::reportInspection(const QString& text)
     if (text == m_lastInspection) return;
     m_lastInspection = text;
     emit hoverInfoChanged(text);
+}
+
+QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) const
+{
+    auto detail = tr("Sample %1  X %2  Y %3 (%4)  Z %5 mm").arg(point.sample)
+        .arg(point.position[0], 0, 'f', 3).arg(point.position[1], 0, 'f', 3)
+        .arg(point.pixelGridXY ? tr("px") : tr("mm")).arg(point.position[2], 0, 'f', 3);
+    if (point.rawSensorDepth) detail += tr("  Raw %1").arg(*point.rawSensorDepth);
+    if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
+    return detail;
 }
 
 void RhiViewerWidget::panCamera(double dx, double dy)
@@ -343,6 +360,7 @@ void RhiViewerWidget::mouseReleaseEvent(QMouseEvent* event)
     }
     if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier && m_inspection) {
         const auto current = m_submittedSize == size() ? m_core.inspect(event->position(), size()) : std::nullopt;
+        m_rangePick.reset();
         if (current) {
             if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&*current)) {
                 reportInspection(tr("Pixel [%1, %2]  Value %3")
@@ -358,12 +376,8 @@ void RhiViewerWidget::mouseReleaseEvent(QMouseEvent* event)
                 reportInspection(detail);
             } else {
                 const auto& point = std::get<PickedRangeSample>(*current);
-                auto detail = tr("Sample %1  X %2  Y %3 (%4)  Z %5 mm").arg(point.sample)
-                    .arg(point.position[0], 0, 'f', 3).arg(point.position[1], 0, 'f', 3)
-                    .arg(point.pixelGridXY ? tr("px") : tr("mm")).arg(point.position[2], 0, 'f', 3);
-                if (point.rawSensorDepth) detail += tr("  Raw %1").arg(*point.rawSensorDepth);
-                if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
-                reportInspection(detail);
+                if (!point.anchor.resource.isEmpty()) m_rangePick = point.anchor;
+                reportInspection(rangeInspectionText(point));
             }
         } else reportInspection({});
         event->accept();
@@ -399,6 +413,17 @@ void RhiViewerWidget::finishSubmission()
     }
     flushTargetObservations();
     QPointer<RhiViewerWidget> self(this);
+    if (newContent && m_rangePick) {
+        const auto current = m_core.followRangePick(*m_rangePick);
+        if (!current.sameResource) {
+            m_rangePick.reset();
+            reportInspection({});
+        } else {
+            reportInspection(current.sample ? rangeInspectionText(*current.sample)
+                                            : tr("Picked sample has no valid point"));
+        }
+        if (!self) return;
+    }
     emit renderFinished();
     if (self) drainPresentationCompletions(m_waiters);
 }

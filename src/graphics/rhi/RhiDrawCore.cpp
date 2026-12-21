@@ -643,6 +643,43 @@ std::uint64_t DrawCore::submittedInspectionRevision() const
                                     *m_submitted->payload->source) : 0U;
 }
 
+namespace {
+PickedRangeSample readRangePick(const OrganizedSource& source, std::size_t sample)
+{
+    const auto& range = *source.range;
+    const auto width = static_cast<std::size_t>(range.width);
+    PickedRangeSample result{source.revision, sample,
+        GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(range,sample),
+        range.usesPixelGridXY(), range.zValues[sample], std::nullopt, std::nullopt, std::nullopt,
+        {source.inspectionResource, int(sample % width), int(sample / width)}};
+    if (!range.rangeRaw.empty()) result.rawSensorDepth = range.rangeRaw[sample];
+    if (range.intensitySampleIsValid(sample)) result.intensity = range.intensity[sample];
+    if (!range.rgb.empty()) {
+        const auto base = sample * 3U;
+        result.rgb = std::array<std::uint8_t, 3>{range.rgb[base], range.rgb[base + 1U], range.rgb[base + 2U]};
+    }
+    return result;
+}
+}
+
+RangePickUpdate DrawCore::followRangePick(const RangePickAnchor& anchor) const
+{
+    if (!m_submitted || anchor.resource.isEmpty()) return {};
+    const auto* source = std::get_if<OrganizedSource>(&*m_submitted->payload->source);
+    if (!source || source->inspectionResource != anchor.resource) return {};
+    const auto& range = *source->range;
+    if (anchor.column < 0 || anchor.row < 0 || anchor.column >= range.width || anchor.row >= range.height)
+        return {true, std::nullopt};
+    const auto sample = static_cast<std::size_t>(anchor.row) * range.width + anchor.column;
+    // This is a source identity lookup, not a second screen-space hit test.
+    // Surface sample IDs are sorted; the cloud uses its geometry predicate.
+    const auto* surface = std::get_if<OrganizedSource::SurfaceTopology>(&source->identity);
+    const bool rendered = surface
+        ? std::binary_search((*surface)->validIndices.begin(), (*surface)->validIndices.end(), sample)
+        : range.physicalPointIsRenderable(sample, anchor.column, anchor.row);
+    return {true, rendered ? std::optional<PickedRangeSample>{readRangePick(*source,sample)} : std::nullopt};
+}
+
 std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const QSize logicalSize) const
 {
     if (!m_submitted || logicalSize.isEmpty()
@@ -695,17 +732,7 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
     }
     if (!sample) return std::nullopt;
 
-    PickedRangeSample result{source.revision, *sample,
-        GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(range,*sample),
-        range.usesPixelGridXY(), range.zValues[*sample], std::nullopt, std::nullopt, std::nullopt};
-    if (!range.rangeRaw.empty()) result.rawSensorDepth = range.rangeRaw[*sample];
-    if (range.intensitySampleIsValid(*sample)) result.intensity = range.intensity[*sample];
-    if (!range.rgb.empty()) {
-        const auto base = *sample * 3U;
-        if (base + 2U < range.rgb.size())
-            result.rgb = std::array<std::uint8_t, 3>{range.rgb[base], range.rgb[base + 1U], range.rgb[base + 2U]};
-    }
-    return result;
+    return readRangePick(source,*sample);
 }
 
 } // namespace ge::rhi

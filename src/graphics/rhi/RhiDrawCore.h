@@ -9,6 +9,7 @@
 #include <QMatrix4x4>
 #include <QPoint>
 #include <QSize>
+#include <QString>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,7 @@ struct OrganizedSource
     std::variant<RowStarts, SurfaceTopology> identity;
     std::uint64_t revision = 0;
     std::array<double, 3> renderOrigin{}; // Draw coordinates; does not change source values.
+    QString inspectionResource; // Empty for a draw without an active Viewer Range page.
 };
 
 struct ScalarImageSource
@@ -76,6 +78,13 @@ struct DrawPayload
     std::optional<InspectionSource> source;
 };
 
+struct RangePickAnchor
+{
+    QString resource;
+    int column;
+    int row;
+};
+
 struct PickedRangeSample
 {
     std::uint64_t revision;
@@ -86,6 +95,13 @@ struct PickedRangeSample
     std::optional<std::uint16_t> rawSensorDepth;
     std::optional<float> intensity;
     std::optional<std::array<std::uint8_t, 3>> rgb;
+    RangePickAnchor anchor;
+};
+
+struct RangePickUpdate
+{
+    bool sameResource = false;
+    std::optional<PickedRangeSample> sample;
 };
 
 struct PickedScalarImagePixel
@@ -138,6 +154,7 @@ public:
     // Top-left logical widget coordinates. A staged camera or frame is not
     // pickable; the last submitted viewport matrix and source are one pair.
     [[nodiscard]] std::optional<InspectionSample> inspect(QPointF, QSize logicalSize) const;
+    [[nodiscard]] RangePickUpdate followRangePick(const RangePickAnchor&) const;
     [[nodiscard]] std::uint64_t submittedInspectionRevision() const;
     [[nodiscard]] std::size_t geometryUploads() const { return m_geometryUploads; }
 
