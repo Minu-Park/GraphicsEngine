@@ -1,3 +1,4 @@
+#include "data/detail/GraphicsRangePointIdentity.h"
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsDiagnosticBuffers.h"
 #include "ScreenProjectedInteractorStyle.h"
@@ -436,10 +437,7 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud,
     // Keep the grid identity only when the row table describes this exact cloud.
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     const bool consistent = source != nullptr
-        && source->width > 0
-        && rowPointStarts.size() == static_cast<std::size_t>(source->height) + 1U
-        && rowPointStarts.front() == 0U
-        && rowPointStarts.back() == pointCount;
+        && GraphicsRangeGeometry::detail::hasPointRowStarts(*source, rowPointStarts, pointCount);
     m_pointCloudSource = consistent ? std::move(source) : nullptr;
     m_pointCloudRowStarts = consistent ? std::move(rowPointStarts) : std::vector<std::size_t>{};
     applyPointCloudData(std::move(cloud), conversionRevision);
@@ -1247,20 +1245,6 @@ void VtkViewWidget::markPickSampleUnavailable()
     }
 }
 
-std::size_t VtkViewWidget::organizedSampleCount() const noexcept
-{
-    if (m_activeActorKind == ActiveActorKind::Surface)
-    {
-        return m_surfacePath.rangeSampleCount();
-    }
-    if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudSource != nullptr)
-    {
-        return static_cast<std::size_t>(m_pointCloudSource->width)
-            * static_cast<std::size_t>(m_pointCloudSource->height);
-    }
-    return 0U;
-}
-
 QSize VtkViewWidget::organizedGridSize() const noexcept
 {
     if (m_activeActorKind == ActiveActorKind::Surface)
@@ -1303,31 +1287,8 @@ std::optional<std::size_t> VtkViewWidget::organizedSampleIndex(const vtkIdType p
         return std::nullopt;
     }
 
-    // Find the row whose point range holds pointId, then walk that row only.
-    const auto point = static_cast<std::size_t>(pointId);
-    if (point >= m_pointCloudRowStarts.back())
-    {
-        return std::nullopt;
-    }
-    const auto next = std::upper_bound(m_pointCloudRowStarts.begin(), m_pointCloudRowStarts.end(), point);
-    const auto y = static_cast<int>(std::distance(m_pointCloudRowStarts.begin(), next) - 1);
-    const RangeFrame& frame = *m_pointCloudSource;
-    const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-    std::size_t seen = m_pointCloudRowStarts[static_cast<std::size_t>(y)];
-    for (int x = 0; x < frame.width; ++x)
-    {
-        const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-        if (!frame.physicalPointIsRenderable(index, x, y))
-        {
-            continue;
-        }
-        if (seen == point)
-        {
-            return index;
-        }
-        ++seen;
-    }
-    return std::nullopt;
+    return GraphicsRangeGeometry::detail::sourceSampleForPoint(
+        *m_pointCloudSource, m_pointCloudRowStarts, static_cast<std::size_t>(pointId));
 }
 
 vtkIdType VtkViewWidget::organizedPointId(const std::size_t sampleIndex) const
@@ -1336,29 +1297,14 @@ vtkIdType VtkViewWidget::organizedPointId(const std::size_t sampleIndex) const
     {
         return m_surfacePath.rangePointId(sampleIndex);
     }
-    if (m_activeActorKind != ActiveActorKind::PointCloud
-        || m_pointCloudSource == nullptr
-        || sampleIndex >= organizedSampleCount())
+    if (m_activeActorKind != ActiveActorKind::PointCloud || m_pointCloudSource == nullptr)
     {
         return -1;
     }
 
-    // Row start plus the renderable samples before sampleIndex in its row.
-    const RangeFrame& frame = *m_pointCloudSource;
-    const auto width = static_cast<std::size_t>(frame.width);
-    const auto y = static_cast<int>(sampleIndex / width);
-    const auto column = static_cast<int>(sampleIndex % width);
-    if (!frame.physicalPointIsRenderable(sampleIndex, column, y))
-    {
-        return -1;
-    }
-    const std::size_t rowOffset = static_cast<std::size_t>(y) * width;
-    std::size_t pointId = m_pointCloudRowStarts[static_cast<std::size_t>(y)];
-    for (int x = 0; x < column; ++x)
-    {
-        pointId += frame.physicalPointIsRenderable(rowOffset + static_cast<std::size_t>(x), x, y) ? 1U : 0U;
-    }
-    return static_cast<vtkIdType>(pointId);
+    const auto pointId = GraphicsRangeGeometry::detail::pointForSourceSample(
+        *m_pointCloudSource, m_pointCloudRowStarts, sampleIndex);
+    return pointId.has_value() ? static_cast<vtkIdType>(*pointId) : -1;
 }
 
 QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType pointId, const double point[3]) const

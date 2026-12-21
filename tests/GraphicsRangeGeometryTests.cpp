@@ -3,6 +3,7 @@
 #endif
 
 #include "data/GraphicsRangeGeometry.h"
+#include "data/detail/GraphicsRangePointIdentity.h"
 #ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
 #include "data/detail/GraphicsObservedCancellation.h"
 #endif
@@ -183,6 +184,27 @@ void preservesSignedCalibrationAndMaskedRowOrder()
     assert((values(cloud.xyz) == std::vector<float>{-0.5F, 0.5F, 2.0F, -1.25F, -0.25F, 1.0F,
         -1.75F, -1.5F, -2.0F, 0.25F, -0.75F, -3.0F}));
     assert((values(cloud.rgb) == std::vector<std::uint8_t>{11, 12, 13, 21, 22, 23, 51, 52, 53, 61, 62, 63}));
+
+    // The concrete published points and original grid agree in both directions
+    // even when an entire row contributes no points.
+    namespace Identity = GraphicsRangeGeometry::detail;
+    assert(Identity::hasPointRowStarts(grid, rows, cloud.xyz.size() / 3U));
+    constexpr std::size_t originalSamples[] = {0, 1, 4, 5};
+    for (std::size_t point = 0; point < 4; ++point)
+    {
+        const auto sample = originalSamples[point];
+        assert(Identity::sourceSampleForPoint(grid, rows, point) == sample);
+        assert(Identity::pointForSourceSample(grid, rows, sample) == point);
+    }
+    assert(!Identity::sourceSampleForPoint(grid, rows, 4));
+    assert(!Identity::pointForSourceSample(grid, rows, 2));
+    assert(!Identity::pointForSourceSample(grid, rows, 3));
+    assert(!Identity::pointForSourceSample(grid, rows, 6));
+
+    // Prefix data from the wrong geometry must not enter point lookup.
+    assert(!Identity::hasPointRowStarts(grid, rows, 5));
+    assert(!Identity::hasPointRowStarts(grid, {0, 2, 1, 4}, 4));
+    assert(!Identity::hasPointRowStarts(grid, {0, 3, 3, 4}, 4));
 }
 
 class TrackingAllocator final : public GraphicsFrameAllocator
