@@ -282,7 +282,6 @@ private:
     /** Keeps the pick while its grid sample has no point, hiding the marker. */
     void markPickSampleUnavailable();
     /** Returns the grid sample count of the active organized data, or zero. */
-    [[nodiscard]] std::size_t organizedSampleCount() const noexcept;
     /** @brief Returns the active organized grid dimensions, or an empty size. */
     [[nodiscard]] QSize organizedGridSize() const noexcept;
     /** @brief Records a picked sample's row and column independently of the current stride. */
