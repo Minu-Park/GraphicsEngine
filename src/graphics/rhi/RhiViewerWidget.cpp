@@ -496,11 +496,12 @@ void RhiViewerWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& option
 {
     if (!graphicsSurfaceAppearanceIsValid(options)) return;
     const bool cullingChanged = options.backfaceCulling != m_surfaceOptions.backfaceCulling;
+    const bool hidden = options.opacity == 0.;
+    const bool visibilityChanged = hidden != (m_surfaceOptions.opacity == 0.);
     m_surfaceOptions = options;
-    if (cullingChanged) {
-        m_core.setBackfaceCulling(options.backfaceCulling);
-        update();
-    }
+    if (cullingChanged) m_core.setBackfaceCulling(options.backfaceCulling);
+    if (visibilityChanged) m_core.setSurfaceHidden(hidden);
+    if (cullingChanged || (visibilityChanged && m_hasTriangles)) update();
 }
 void RhiViewerWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
