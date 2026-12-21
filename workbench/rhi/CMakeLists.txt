@@ -37,11 +37,13 @@ qt_add_shaders(GeRhiWorkbench ge_rhi_shaders
 enable_testing()
 add_test(NAME GeRhiWorkbenchNative COMMAND GeRhiWorkbench --verify-native)
 add_test(NAME GeRhiWorkbenchPointPick COMMAND GeRhiWorkbench --verify-point-pick)
+add_test(NAME GeRhiWorkbenchPointSizeUploadReuse COMMAND GeRhiWorkbench --verify-point-size-uploads)
 add_test(NAME GeRhiWorkbenchSurfacePick COMMAND GeRhiWorkbench --verify-surface-pick)
 add_test(NAME GeRhiWorkbenchPixelGridPick COMMAND GeRhiWorkbench --verify-pixelgrid-pick)
 add_test(NAME GeRhiWorkbenchUnsignedScalarPick COMMAND GeRhiWorkbench --verify-scalar-image-pick unsigned)
 add_test(NAME GeRhiWorkbenchSignedScalarPick COMMAND GeRhiWorkbench --verify-scalar-image-pick signed)
-set(native_cases GeRhiWorkbenchNative GeRhiWorkbenchPointPick GeRhiWorkbenchSurfacePick
+set(native_cases GeRhiWorkbenchNative GeRhiWorkbenchPointPick GeRhiWorkbenchPointSizeUploadReuse
+    GeRhiWorkbenchSurfacePick
     GeRhiWorkbenchPixelGridPick GeRhiWorkbenchUnsignedScalarPick GeRhiWorkbenchSignedScalarPick)
 set_tests_properties(${native_cases} PROPERTIES LABELS native RUN_SERIAL TRUE TIMEOUT 16)
 if(APPLE)

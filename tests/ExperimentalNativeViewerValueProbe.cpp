@@ -913,6 +913,112 @@ private slots:
         QVERIFY2(coverage > baseline / 3, qPrintable(QStringLiteral("Flat range coverage after orbit: %1 vs %2").arg(coverage).arg(baseline)));
     }
 
+    void pointCloudPointSizeUsesLogicalPixelsAndSubmittedFootprint()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* backend = viewer3DBackend(viewer);
+        auto* width = viewer.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsPointCloudPointSize"));
+        QVERIFY(native && backend && width);
+        QCOMPARE(width->value(),1.);
+        QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(values.isValid());
+        QCOMPARE(viewer.setFrame(overlappingGeometry(false,false)).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+
+        const auto framebuffer = native->grabFramebuffer().size();
+        QVERIFY(!framebuffer.isEmpty());
+        const QPoint hit{native->width()/2,native->height()/2};
+        const QPoint pixel{hit.x() * framebuffer.width() / native->width(),
+                           hit.y() * framebuffer.height() / native->height()};
+        const double rx = double(framebuffer.width()) / native->width();
+        const double ry = double(framebuffer.height()) / native->height();
+        const double x = 2. * (pixel.x() + .5) / framebuffer.width() - 1.;
+        const double y = 1. - 2. * (pixel.y() + .5) / framebuffer.height();
+        GraphicsCameraState camera;
+        camera.parallelProjection = true;
+        camera.parallelScale = 2.;
+        const double cx = 1000. - x * camera.parallelScale * double(framebuffer.width()) / framebuffer.height();
+        const double cy = -2000. - y * camera.parallelScale;
+        camera.position = {cx,cy,25};
+        camera.focalPoint = {cx,cy,0};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {.1,23.}; // Only the red original point is visible.
+        QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+
+        const QColor source(201,30,10);
+        const auto footprint = [&](const QImage& image) {
+            QRect covered;
+            if (!image.isNull()) {
+                const auto area = image.rect().intersected(QRect(pixel - QPoint(60,60),QSize(121,121)));
+                for (int row = area.top(); row <= area.bottom(); ++row)
+                    for (int col = area.left(); col <= area.right(); ++col)
+                        if (image.pixelColor(col,row) == source)
+                            covered = covered.united(QRect(col,row,1,1));
+            }
+            return covered.size();
+        };
+        const auto pixelsFor = [&](int width) {
+            return QSize(std::max(1,qRound(width * rx)),std::max(1,qRound(width * ry)));
+        };
+        const auto before = footprint(native->grabFramebuffer());
+        auto count = submitted.size();
+        width->setValue(13.);
+        QCOMPARE(viewer.pointCloudRenderOptions().pointSize,13.);
+        const auto enlarged = footprint(native->grabFramebuffer());
+        qInfo() << "Native point extent at scale" << rx << ry << ": 1 / 13 logical pixels =" << before << enlarged;
+        QCOMPARE(enlarged,pixelsFor(13));
+        QCOMPARE(before,pixelsFor(1));
+        QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+
+        const auto click = [&](QPoint at) {
+            QMouseEvent press(QEvent::MouseButtonPress,at,native->mapToGlobal(at),
+                              Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease,at,native->mapToGlobal(at),
+                                Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QCoreApplication::sendEvent(native,&press);
+            QCoreApplication::sendEvent(native,&release);
+        };
+        const auto near = hit + QPoint(3,2);
+        const auto exact = QStringLiteral("Point 1  X 1000.000  Y -2000.000  Z 4.000 mm  RGB [201, 30, 10]");
+        click(near);
+        QVERIFY(!values.isEmpty());
+        QCOMPARE(values.last().at(0).toString(),exact);
+
+        count = submitted.size();
+        native->setUpdatesEnabled(false);
+        width->setValue(1.);
+        QCOMPARE(submitted.size(),count);
+        click(hit + QPoint(14,14));
+        QVERIFY(values.last().at(0).toString().isEmpty());
+        const auto changed = values.size();
+        click(near);
+        QCOMPARE(values.size(),changed + 1);
+        QCOMPARE(values.last().at(0).toString(),exact);
+
+        native->setUpdatesEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+        QCOMPARE(footprint(native->grabFramebuffer()),pixelsFor(1));
+        click(near);
+        QVERIFY(values.last().at(0).toString().isEmpty());
+        click(hit);
+        QCOMPARE(values.last().at(0).toString(),exact);
+
+        for (const auto [setting, rounded] : {std::pair{8.4,8}, std::pair{8.6,9}}) {
+            count = submitted.size();
+            width->setValue(setting);
+            QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+            QCOMPARE(footprint(native->grabFramebuffer()),pixelsFor(rounded));
+        }
+    }
+
     void perspectiveDollyRefitsClipDepthAfterAnExplicitCamera()
     {
         GraphicsViewer viewer(GraphicsFrameContext::local());

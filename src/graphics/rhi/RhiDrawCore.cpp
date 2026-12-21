@@ -42,8 +42,9 @@ struct Uniforms
     float mvp[16];
     float view[16];
     float params[4];
+    float pointSpriteStep[4];
 };
-static_assert(sizeof(Uniforms) == 144);
+static_assert(sizeof(Uniforms) == 160);
 static_assert(std::is_standard_layout_v<Vertex> && sizeof(Vertex) == 40);
 
 template<class PositionAt, class Colors>
@@ -224,7 +225,7 @@ std::optional<std::size_t> pickVisibleSurfaceVertex(const DrawPayload& draw,
 }
 
 std::optional<std::size_t> pickVisiblePoint(const DrawPayload& draw, const QMatrix4x4& transform,
-    QSize viewport, float x, float y, float pointSize)
+    QSize viewport, float x, float y, QSize pointSize)
 {
     std::optional<std::size_t> picked;
     float nearest = 1.f;
@@ -234,7 +235,8 @@ std::optional<std::size_t> pickVisiblePoint(const DrawPayload& draw, const QMatr
             || point->y() < 0 || point->y() > viewport.height()
             || point->z() < -1.f || point->z() >= nearest)
             continue;
-        if (std::max(std::abs(x - point->x()), std::abs(y - point->y())) > pointSize * .5f)
+        if (std::abs(x - point->x()) > pointSize.width() * .5f
+            || std::abs(y - point->y()) > pointSize.height() * .5f)
             continue;
         picked = i;
         nearest = point->z();
@@ -469,10 +471,11 @@ bool DrawCore::ensureUniforms()
     return true;
 }
 
-bool DrawCore::ensurePipeline(QRhiRenderTarget& target)
+bool DrawCore::ensurePipeline(QRhiRenderTarget& target, bool pointSprites)
 {
     if (!ensureUniforms()) return false;
-    if (m_pipeline && m_renderPass == target.renderPassDescriptor() && m_samples == target.sampleCount())
+    if (m_pipeline && m_renderPass == target.renderPassDescriptor() && m_samples == target.sampleCount()
+        && m_pointSprites == pointSprites)
         return true;
     const auto vertex = loadShader(":/ge/rhi/rhi3d.vert.qsb");
     const auto fragment = loadShader(":/ge/rhi/rhi3d.frag.qsb");
@@ -481,13 +484,15 @@ bool DrawCore::ensurePipeline(QRhiRenderTarget& target)
     std::unique_ptr<QRhiGraphicsPipeline> pipeline(m_rhi->newGraphicsPipeline());
     pipeline->setShaderStages({{QRhiShaderStage::Vertex,vertex},{QRhiShaderStage::Fragment,fragment}});
     QRhiVertexInputLayout layout;
-    layout.setBindings({{sizeof(Vertex)}});
+    layout.setBindings({{sizeof(Vertex), pointSprites ? QRhiVertexInputBinding::PerInstance
+                                                      : QRhiVertexInputBinding::PerVertex}});
     layout.setAttributes({{0,0,QRhiVertexInputAttribute::Float3,offsetof(Vertex,position)},
                           {0,1,QRhiVertexInputAttribute::Float3,offsetof(Vertex,normal)},
                           {0,2,QRhiVertexInputAttribute::Float4,offsetof(Vertex,color)}});
     pipeline->setVertexInputLayout(layout);
     pipeline->setShaderResourceBindings(m_bindings.get());
-    pipeline->setTopology(m_payload->indices.empty() ? QRhiGraphicsPipeline::Points : QRhiGraphicsPipeline::Triangles);
+    pipeline->setTopology(!m_payload->indices.empty() ? QRhiGraphicsPipeline::Triangles
+        : pointSprites ? QRhiGraphicsPipeline::TriangleStrip : QRhiGraphicsPipeline::Points);
     pipeline->setCullMode(m_cullBackfaces && !m_payload->indices.empty()
         ? QRhiGraphicsPipeline::Back : QRhiGraphicsPipeline::None);
     // Keep original front faces front-facing after a mirrored screen transform.
@@ -509,18 +514,20 @@ bool DrawCore::ensurePipeline(QRhiRenderTarget& target)
     if (!pipeline->create()) return false;
     m_renderPass = target.renderPassDescriptor();
     m_samples = target.sampleCount();
+    m_pointSprites = pointSprites;
     m_pipeline = std::move(pipeline);
     return true;
 }
 
-bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& commands)
+bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& commands,
+                   QSize logicalSize)
 {
     if (m_rhi != &rhi) {
         resetGraphics();
         m_rhi = &rhi;
     }
     const auto size = target.pixelSize();
-    if (size.isEmpty()) return false;
+    if (size.isEmpty() || logicalSize.isEmpty()) return false;
     if (!m_payload || m_payload->vertices.empty()
         || (m_payload->indices.empty() && m_pointCloudOpacity == 0.f)) {
         commands.beginPass(&target,clearColor,{1.f,0});
@@ -528,7 +535,20 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
         m_encoded.reset();
         return true;
     }
-    if (!m_camera || !ensurePipeline(target)) return false;
+    const bool indexed = !m_payload->indices.empty();
+    const auto rasterWidth = [&](int pixels, int logical) {
+        return std::max(1,qRound(double(m_logicalPointSize) * pixels / logical));
+    };
+    const QSize pointSize = indexed ? QSize(1,1) : QSize(rasterWidth(size.width(),logicalSize.width()),
+                                                        rasterWidth(size.height(),logicalSize.height()));
+    // Keep the hardware point fast path for the default single pixel and for
+    // small HiDPI squares on devices that support the existing point shader.
+    const int width = pointSize.width();
+    const bool nativePoint = width == pointSize.height() && (width == 1
+        || (width <= 3 && rhi.isFeatureSupported(QRhi::VertexShaderPointSize)));
+    const bool pointSprites = !indexed && !nativePoint;
+    if (!m_camera || (pointSprites && !rhi.isFeatureSupported(QRhi::Instancing))
+        || !ensurePipeline(target,pointSprites)) return false;
     const auto& camera = *m_camera;
     const auto origin = m_payload->source
         ? std::visit([](const auto& source) { return source.renderOrigin; }, *m_payload->source)
@@ -537,7 +557,6 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     const auto targetPoint = relative(camera.focalPoint, origin);
     if (eye == targetPoint) return false;
 
-    const bool indexed = !m_payload->indices.empty();
     if (m_needsUpload) {
         const auto vbytes = m_payload->vertices.size() * sizeof(Vertex);
         const auto ibytes = m_payload->indices.size() * sizeof(std::uint32_t);
@@ -578,11 +597,14 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
                    [](double value) { return static_cast<float>(value); });
     const auto cameraProjection = QMatrix4x4(screen.data()) * projection * view;
     const auto mvp = rhi.clipSpaceCorrMatrix() * cameraProjection;
-    const float pointSize = !indexed && rhi.isFeatureSupported(QRhi::VertexShaderPointSize) ? 3.f : 1.f;
     Uniforms uniforms{};
     std::memcpy(uniforms.mvp,mvp.constData(),sizeof(uniforms.mvp));
     std::memcpy(uniforms.view,view.constData(),sizeof(uniforms.view));
-    uniforms.params[0] = pointSize;
+    uniforms.params[0] = pointSprites ? 1.f : float(width);
+    if (pointSprites) {
+        uniforms.pointSpriteStep[0] = float(pointSize.width()) / size.width();
+        uniforms.pointSpriteStep[1] = float(pointSize.height()) / size.height();
+    }
     uniforms.params[1] = indexed ? 1.f : 0.f;
     uniforms.params[2] = indexed ? 1.f : m_pointCloudOpacity;
     uniforms.params[3] = indexed ? 1.f : 0.f;
@@ -598,7 +620,9 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
         commands.drawIndexed(quint32(m_payload->indices.size()));
     } else {
         commands.setVertexInput(0,1,&vertex);
-        commands.draw(quint32(m_payload->vertices.size()));
+        const auto count = quint32(m_payload->vertices.size());
+        if (pointSprites) commands.draw(4,count);
+        else commands.draw(count);
     }
     commands.endPass();
     if (m_payload->source)

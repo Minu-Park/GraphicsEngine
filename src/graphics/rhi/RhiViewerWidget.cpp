@@ -376,7 +376,7 @@ void RhiViewerWidget::render(QRhiCommandBuffer* commands)
 {
     auto* device = rhi();
     if (!device || device->backend() != expectedBackend || !commands || !renderTarget()) return;
-    if (!m_core.draw(*device, *renderTarget(), *commands)) return;
+    if (!m_core.draw(*device, *renderTarget(), *commands, size())) return;
     m_encoded = true;
     m_encodedSize = size();
     if (m_installedRevision != m_encodedRevision) {
@@ -469,11 +469,12 @@ void RhiViewerWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& 
 {
     if (!graphicsPointCloudAppearanceIsValid(options)) return;
     const bool opacityChanged = options.opacity != m_cloudOptions.opacity;
+    const int pointSize = qRound(options.pointSize);
+    const bool sizeChanged = pointSize != qRound(m_cloudOptions.pointSize);
     m_cloudOptions = options;
-    if (opacityChanged) {
-        m_core.setPointCloudOpacity(static_cast<float>(options.opacity));
-        if (!m_hasTriangles) update();
-    }
+    if (opacityChanged) m_core.setPointCloudOpacity(static_cast<float>(options.opacity));
+    if (sizeChanged) m_core.setPointCloudSize(pointSize);
+    if ((opacityChanged || sizeChanged) && !m_hasTriangles) update();
 }
 QJsonObject RhiViewerWidget::diagnosticRenderTiming() const { return {}; }
 void RhiViewerWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers&) const {}

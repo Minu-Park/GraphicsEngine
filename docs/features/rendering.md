@@ -44,6 +44,13 @@ positions. Translucent points blend over the view without writing depth. When a
 zero-opacity frame has been submitted, it contributes no pixels and cannot be picked;
 a queued opacity change does not change inspection of the previous visible frame.
 
+Point size is rounded to whole logical pixels, as for the VTK view, then mapped
+to the actual framebuffer in each direction. When the point primitive cannot
+draw the requested footprint, the native backend draws an instanced quad with the
+same point buffer and depth. A size change does not repack geometry. Picking
+uses the square footprint and original source of the last submitted draw, not
+the newly requested size or a wider VTK picker tolerance.
+
 For both choices in one binary, build with `GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER=ON` (instead of the native-only option). Launch the application with `GRAPHICSENGINE_VIEWER_BACKEND=rhi` to select the RHI path. An unset value or `vtk` keeps the existing VTK default; a bad value warns and selects VTK. The chosen backend is logged and captured before Viewer surface setup, so restart to switch. Before creating a window, hosts can use `GraphicsViewer::requiresOpenGLWidgetComposition()` to decide whether the selected Viewer needs a Qt OpenGL widget compositor. The query uses the same startup choice and fallback as the Viewer and does not describe any other host widget.
 
 No second 3D renderer is created, and a failed native GPU setup is not silently redirected to VTK. A dual build links VTK for the legacy renderer even when the file add-on is disabled. Use the RHI-only build with the file add-on disabled to avoid VTK entirely.

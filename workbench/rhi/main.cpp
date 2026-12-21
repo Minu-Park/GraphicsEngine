@@ -16,6 +16,7 @@
 #include <QWindow>
 #include <rhi/qrhi.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -62,6 +63,7 @@ public:
         m_core.setScreenProjection(projection);
         update();
     }
+    void setPointCloudSize(int logicalPixels) { m_core.setPointCloudSize(logicalPixels); update(); }
     auto backend() const { return m_backend; }
     auto geometryUploads() const { return m_core.geometryUploads(); }
     auto submittedInspectionRevision() const { return m_core.submittedInspectionRevision(); }
@@ -74,7 +76,7 @@ protected:
     {
         m_backend = QRhi::Null;
         if (auto* device = rhi(); device && device->backend() == expectedBackend
-            && renderTarget() && commands && m_core.draw(*device, *renderTarget(), *commands)) {
+            && renderTarget() && commands && m_core.draw(*device, *renderTarget(), *commands, size())) {
             m_backend = device->backend();
             m_encodedSize = size();
         }
@@ -187,6 +189,65 @@ std::optional<DrawPayload> pointPickFrame(std::uint64_t revision)
     auto cloud = GraphicsRangeGeometry::buildPointCloud(builder, *frame, true, &rows);
     if (!cloud) return std::nullopt;
     return ge::rhi::makeDrawPayload(cloud.value(), {std::move(frame), std::move(rows), revision});
+}
+
+
+int verifyPointSizeUploadReuse(QApplication& app)
+{
+    auto input = pointPickFrame(1);
+    if (!input) return 8;
+    View view;
+    view.setWindowTitle(QStringLiteral("GE RHI Workbench: point size upload reuse"));
+    view.setAttribute(Qt::WA_ShowWithoutActivating);
+    view.resize(420,300);
+    if (!view.setCamera(inspectionCamera(false,false))) return 8;
+    view.setPayload(std::move(*input));
+    constexpr std::array sizes{1,9,15,1};
+    std::size_t step = 0;
+    std::size_t uploads = 0;
+    std::size_t submission = 0;
+    QTimer poll;
+    poll.setInterval(30);
+    QObject::connect(&poll, &QTimer::timeout, &view, [&] {
+        if (!view.windowHandle() || !view.windowHandle()->isExposed()
+            || view.backend() != expectedBackend || view.submittedInspectionRevision() != 1
+            || view.submissionCount() <= submission) return;
+
+        const auto image = view.grabFramebuffer().convertToFormat(QImage::Format_RGB32);
+        if (image.isNull()) { app.exit(8); return; }
+        // The near red point from pointPickFrame projects to the centre;
+        // measure its footprint without counting any other source samples.
+        QRect footprint;
+        const int x = image.width() / 2, y = image.height() / 2;
+        const int expectedWidth = qRound(double(sizes[step]) * image.width() / view.width());
+        const int expectedHeight = qRound(double(sizes[step]) * image.height() / view.height());
+        const int radius = std::max(expectedWidth, expectedHeight) + 3;
+        for (int row = std::max(0,y-radius); row <= std::min(image.height()-1,y+radius); ++row)
+            for (int col = std::max(0,x-radius); col <= std::min(image.width()-1,x+radius); ++col) {
+                const auto pixel = image.pixel(col,row);
+                if (qRed(pixel) > qGreen(pixel)+30 && qRed(pixel) > qBlue(pixel)+30)
+                    footprint = footprint.united(QRect(col,row,1,1));
+            }
+        const auto count = view.geometryUploads();
+        if (step == 0) uploads = count;
+        const bool sized = !footprint.isEmpty() && std::abs(footprint.width()-expectedWidth) <= 1
+            && std::abs(footprint.height()-expectedHeight) <= 1;
+        std::cout << "Point size " << sizes[step] << " logical px: "
+                  << footprint.width() << 'x' << footprint.height() << " framebuffer px"
+                  << ", geometry uploads=" << count << ", baseline=" << uploads
+                  << ", backend=" << QRhi::backendName(view.backend()) << std::endl;
+        if (!sized || uploads == 0 || count != uploads) { app.exit(8); return; }
+        if (++step == sizes.size()) { app.exit(0); return; }
+        submission = view.submissionCount();
+        view.setPointCloudSize(sizes[step]);
+    });
+    QTimer::singleShot(10'000, &app, [&] {
+        std::cerr << "No submitted point-size redraw before deadline\n";
+        app.exit(8);
+    });
+    poll.start();
+    view.show();
+    return app.exec();
 }
 
 std::optional<DrawPayload> surfacePickFrame(std::uint64_t revision, bool pixelGrid)
@@ -461,6 +522,8 @@ int main(int argc,char** argv)
         QStringLiteral("Verify native API, three framebuffer images, depth and camera-only redraw, then exit."));
     const QCommandLineOption pickOption(QStringLiteral("verify-point-pick"),
         QStringLiteral("Verify native point inspection reads the last submitted frame."));
+    const QCommandLineOption pointSizeOption(QStringLiteral("verify-point-size-uploads"),
+        QStringLiteral("Verify submitted point sizes change pixels without re-uploading geometry."));
     const QCommandLineOption surfacePickOption(QStringLiteral("verify-surface-pick"),
         QStringLiteral("Verify native surface inspection reads the last submitted frame."));
     const QCommandLineOption pixelGridPickOption(QStringLiteral("verify-pixelgrid-pick"),
@@ -470,6 +533,7 @@ int main(int argc,char** argv)
         QStringLiteral("domain"));
     args.addOption(checkOption);
     args.addOption(pickOption);
+    args.addOption(pointSizeOption);
     args.addOption(surfacePickOption);
     args.addOption(pixelGridPickOption);
     args.addOption(scalarPickOption);
@@ -480,6 +544,7 @@ int main(int argc,char** argv)
         if (domain == QStringLiteral("unsigned")) return verifyScalarImagePick(app,false);
         return 7;
     }
+    if (args.isSet(pointSizeOption)) return verifyPointSizeUploadReuse(app);
     if (args.isSet(pickOption)) return verifyRangePick(app, false);
     if (args.isSet(surfacePickOption)) return verifyRangePick(app, true);
     if (args.isSet(pixelGridPickOption)) return verifyRangePick(app, true, true);
