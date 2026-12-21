@@ -132,6 +132,7 @@ class Fake:
         self.merge_rejected = False
         self.preview_parents = [BASE, HEAD]
         self.preview_refs_available = True
+        self.pull_head = None
         self.historical_tree = TREE
         self.ci_scope = "full"
         self.landed_scope = "full"
@@ -216,9 +217,9 @@ class Fake:
             flag, remote, *refs = args
             assert (flag, remote) == ("--refs", "origin"), args
             advertised = {f"refs/heads/{ref}": oid for ref, oid in self.remote.items()}
+            advertised[f"refs/pull/{PR}/head"] = self.pull_head or self.pr["head"]["sha"]
             if self.preview_refs_available:
-                advertised.update({f"refs/pull/{PR}/head": self.pr["head"]["sha"],
-                                   f"refs/pull/{PR}/merge": self.preview_commit})
+                advertised[f"refs/pull/{PR}/merge"] = self.preview_commit
             return "".join(f"{advertised[ref]}\t{ref}\n" for ref in refs if ref in advertised)
         if operation == "replace":
             assert args == ("--list",)
@@ -977,28 +978,48 @@ class ToolTest(unittest.TestCase):
         self.assertIn("write authority", self.cli(validate_pr, *validate, success=False))
         self.assertEqual(self.fake.writes, [])
 
-    def test_dispatch_uses_server_result_instead_of_requiring_main_in_pr(self):
+    def test_dispatch_uses_live_tree_despite_an_old_rest_base_and_missing_test_merge(self):
         self.fake.checkout_head = BASE
         common = (str(PR), "--expect-head", HEAD)
         self.fake.absent_ancestor_pairs.add((BASE, HEAD))
+        self.fake.pr["base"]["sha"] = OTHER
+        self.fake.pr["mergeable"] = None
+        self.fake.preview_refs_available = False
         for action in ("--dry-run", "--dispatch"):
             self.assertIn(TREE, self.cli(validate_pr, *common, action))
         self.assertEqual(self.fake.writes[0][2]["inputs"],
                          {"pr": str(PR), "head": HEAD, "base": BASE, "tree": TREE})
+        self.assertFalse(any(f"refs/pull/{PR}/merge" in call for call in self.fake.calls))
 
-    def test_preview_refuses_conflict_missing_or_wrong_test_merge_and_does_not_dispatch(self):
+    def test_dispatch_refuses_conflict_wrong_ref_empty_and_protected_changes(self):
         self.fake.checkout_head = BASE
         common = (str(PR), "--expect-head", HEAD, "--dispatch")
         for change, value, reason in (
-                ("preview_refs_available", False, "test merge ref unavailable"),
-                ("preview_parents", [OTHER, HEAD], "exact live main and PR head"),
-                ("preview_parents", [BASE, OTHER], "exact live main and PR head"),
-                ("preview_commit", OTHER, "test-merge refs disagree"),
-                ("preview_tree", BASE_TREE, "no changes")):
+                ("local_conflict", True, "cannot compute a clean prospective squash"),
+                ("pull_head", OTHER, "origin disagree about the current head"),
+                ("local_tree", BASE_TREE, "no changes"),
+                ("changed_paths", [flow.WORKFLOW], "CI or merge-policy changes"),
+                ("changed_paths", [".github/CODEOWNERS"], "ownership changes"),
+                ("version", "2.1.0", "release/version change")):
             with self.subTest(change=change, value=value), patch.object(self.fake, change, value):
                 self.assertIn(reason, self.cli(validate_pr, *common, success=False))
-        self.fake.pr["mergeable"] = False
-        self.assertIn("not confirmed the PR is mergeable", self.cli(validate_pr, *common, success=False))
+        self.fake.pr["body"] = "Merge: delegator-only"
+        self.assertIn("marked delegator-only", self.cli(validate_pr, *common, success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_dispatch_refuses_target_or_head_movement_after_tree_calculation(self):
+        self.fake.checkout_head = BASE
+        normal_git = self.fake.git
+        for branch in ("main", BRANCH):
+            def move_after_calc(operation, *args):
+                result = normal_git(operation, *args)
+                if operation == "merge-tree":
+                    self.fake.remote[branch] = OTHER
+                return result
+            with self.subTest(branch=branch), patch.object(self.fake, "git", side_effect=move_after_calc):
+                self.fake.remote = {"main": BASE, BRANCH: HEAD}
+                self.assertIn("origin", self.cli(validate_pr, str(PR), "--expect-head", HEAD,
+                                                 "--dispatch", success=False))
         self.assertEqual(self.fake.writes, [])
 
     def test_previous_ci_validates_its_original_tree_not_the_materially_changed_live_tree(self):
@@ -1028,6 +1049,12 @@ class ToolTest(unittest.TestCase):
         self.fake.jobs[0]["steps"][1] = verdict_step(f"Verified GE validation v2 for {flow.dispatch_title(pr_state())}")
         self.assertIn("successful v3 proof", self.ci_observation(success=False))
 
+    def test_v4_exact_receipt_and_existing_required_jobs(self):
+        self.fake.jobs[0]["steps"][1] = verdict_step(flow.validation_proof_title(pr_state(), TREE, 4))
+        self.assertIn("CI run 20 attempt 1", self.merge_dry())
+        self.fake.jobs[0]["steps"].append(verdict_step(flow.validation_proof_title(pr_state(), TREE)))
+        self.assertIn("successful v3 proof or v4 proof", self.ci_observation(success=False))
+
     def test_actions_admission_checks_dispatch_authority_and_exact_remote_binding(self):
         self.fake.checkout_head = BASE
         admission = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--expect-tree", TREE, "--admit")
@@ -1039,7 +1066,7 @@ class ToolTest(unittest.TestCase):
                 self.fake.active_run = run()
                 self.fake.remote = {"main": BASE, BRANCH: HEAD}
                 self.fake.pr = pr_state()
-                self.fake.preview_tree = TREE
+                self.fake.local_tree = TREE
                 if case == "actor-permission":
                     self.fake.permissions["dispatcher"] = "read"
                 elif case == "actor-login":
@@ -1057,7 +1084,7 @@ class ToolTest(unittest.TestCase):
                 elif case == "not-dispatch":
                     env["GITHUB_EVENT_NAME"] = "pull_request"
                 elif case == "wrong-tree":
-                    self.fake.preview_tree = OTHER
+                    self.fake.local_tree = OTHER
                 with patch.dict(os.environ, env, clear=True):
                     self.cli(validate_pr, *admission, success=(case == "approved"))
         self.assertEqual(self.fake.writes, [])

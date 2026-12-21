@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import _workflow as flow
+import validate_pr
 
 
 class RealSquashTreeTests(unittest.TestCase):
@@ -40,6 +42,12 @@ class RealSquashTreeTests(unittest.TestCase):
         self.git(self.source, "config", "core.hooksPath", str(empty))
         self.shared = self.source / "shared.txt"
         self.shared.write_text("alpha\n\n\n\nomega\n", encoding="utf-8")
+        (self.source / "CMakeLists.txt").write_text("project(GraphicsEngine VERSION 2.0.0)\n",
+                                                   encoding="utf-8")
+        for name in ("tools/git/_workflow.py", "tools/git/validate_pr.py", flow.WORKFLOW):
+            target = self.source / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(flow.ROOT / name, target)
         self.fork = self.commit("Common history")
         self.git(self.source, "switch", "-c", "topic")
         self.shared.write_text("changed by topic\n\n\n\nomega\n", encoding="utf-8")
@@ -98,6 +106,68 @@ class RealSquashTreeTests(unittest.TestCase):
 
     def test_clean_disjoint_combined_tree_differs_from_reviewed_head_but_does_not_rewrite_refs(self):
         self.assertIn("changed by topic", self.check_success())
+
+    def test_validation_and_fresh_lane_recompute_a_real_tree_despite_stale_github_mirror(self):
+        for name in (".github/scripts/ge_validation_plan.py", ".github/scripts/ge_documentation_policy.py"):
+            target = self.source / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(flow.ROOT / name, target)
+        actual = self.build_current()
+        base = actual["base"]["sha"]
+        # A real old test-merge and API base survive after canonical main moves.
+        self.git(self.source, "switch", "--detach", self.fork)
+        self.git(self.source, "merge", "--no-ff", "-m", "Old preview", "topic")
+        old_preview = self.git(self.source, "rev-parse", "HEAD")
+        self.git(self.source, "push", "--force", str(self.server), f"{old_preview}:refs/pull/42/merge")
+        pr = {"number": 42, "state": "open", "draft": False, "mergeable": None,
+              "html_url": f"https://github.com/{flow.REPO}/pull/42",
+              "merge_commit_sha": old_preview,
+              "base": {"sha": self.fork, "ref": "main", "repo": {"full_name": flow.REPO}},
+              "head": {"sha": self.head, "ref": "topic", "repo": {"full_name": flow.REPO}}}
+        before_refs = self.git(self.client, "show-ref")
+        with (patch.object(flow, "ROOT", self.client), patch.object(flow, "verify_origin"),
+              patch.object(flow, "api", return_value=pr)):
+            with self.assertRaisesRegex(flow.Refused, "test-merge refs disagree"):
+                flow.prospective_squash(pr)
+            admitted = flow.validation_admission(42, self.head)
+            tree = flow.validation_tree(admitted)
+        self.assertEqual(admitted["base"]["sha"], base)
+        self.assertNotEqual(tree, self.git(self.source, "rev-parse", f"{old_preview}^{{tree}}"))
+        self.assertEqual(tree, self.git(self.source, "rev-parse", f"{actual['merge_commit_sha']}^{{tree}}"))
+        self.assertEqual(self.git(self.client, "show-ref"), before_refs)
+
+        # A separate runner has only immutable inputs, not the planner's objects/worktree.
+        lane = self.client.parent / "lane"
+        self.git(self.client.parent, "clone", "--no-tags", "--single-branch", "-b", "main",
+                 str(self.server), str(lane))
+        refs_before = self.git(lane, "show-ref")
+        candidate = self.client.parent / "candidate path"
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_SHA": base, "GITHUB_REPOSITORY": flow.REPO, "GITHUB_RUN_ATTEMPT": "1"}
+        with patch.object(flow, "ROOT", lane), patch.object(flow, "verify_origin"), patch.dict(os.environ, env):
+            # Refuse mismatched plan before producing any candidate worktree.
+            with self.assertRaisesRegex(flow.Refused, "recomputation does not match"):
+                flow.materialize_validation_tree(base, self.head, "9" * 40, candidate)
+            self.assertFalse(candidate.exists())
+            self.assertEqual(validate_pr.main(["--materialize", str(candidate), "--expect-base", base,
+                                               "--expect-head", self.head, "--expect-tree", tree]), 0)
+        self.assertEqual(self.git(lane, "show-ref"), refs_before)
+        self.assertEqual(self.git(candidate, "rev-parse", "HEAD^{tree}"), tree)
+        self.assertEqual(self.git(candidate, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:],
+                         [base, self.head])
+        self.assertEqual((candidate / "main.cpp").read_text(), "int current_main;\n")
+        self.assertEqual((candidate / "shared.txt").read_text().splitlines()[0], "changed by topic")
+        self.assertEqual(self.git(candidate, "status", "--porcelain"), "")
+        output = self.client.parent / "planner-output"
+        local = self.git(candidate, "rev-parse", "HEAD")
+        plan = subprocess.run(
+            [sys.executable, "-B", str(lane / ".github/scripts/ge_validation_plan.py")],
+            cwd=candidate, check=False, capture_output=True, text=True,
+            env={**os.environ, "GE_VALIDATION_BASE": base, "GE_VALIDATION_HEAD": local,
+                 "GITHUB_OUTPUT": str(output)},
+        )
+        self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+        self.assertEqual(output.read_text().splitlines(), ["scope=full", f"head_sha={local}", f"base_sha={base}"])
 
     def test_clean_same_file_overlap_retains_both_disjoint_edits_in_actual_combined_tree(self):
         final = self.check_success(overlap=True)

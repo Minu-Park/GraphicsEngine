@@ -684,8 +684,8 @@ def official_workflow() -> int:
     return identity
 
 
-def validation_proof_title(pr: dict, tree: str) -> str:
-    return f"Verified GE validation v3 for {dispatch_title(pr)} tree {tree}"
+def validation_proof_title(pr: dict, tree: str, version: int = 3) -> str:
+    return f"Verified GE validation v{version} for {dispatch_title(pr)} tree {tree}"
 
 
 @dataclass(frozen=True)
@@ -845,15 +845,16 @@ def exact_ci(pr: dict, live_base: str, live_tree: str, landed_scope: str) -> tup
     if type(job_list.get("total_count")) is not int or job_list["total_count"] != len(rows):
         raise Refused("GitHub returned incomplete official validation jobs")
     if any(job.get("name") in {LEGACY_OWNER_CHECK, LEGACY_OWNER_APPROVAL_CHECK} for job in rows):
-        raise Refused("legacy owner validation is not trusted GE v3 CI evidence")
+        raise Refused("legacy owner validation is not trusted GE v3/v4 CI evidence")
     marker = required_ci_job(rows, CHECK, tested_base, run_id, attempt)
     required_ci_job(rows, "Plan GE validation", tested_base, run_id, attempt)
     steps = list_value(marker.get("steps"), "CI verdict steps")
-    for expected in ("Require all planned validation lanes", validation_proof_title(binding, tested_tree)):
-        proof = [step for step in steps if step.get("name") == expected]
+    proof_titles = {validation_proof_title(binding, tested_tree, v) for v in (3, 4)}
+    for names in ({"Require all planned validation lanes"}, proof_titles):
+        proof = [step for step in steps if step.get("name") in names]
         if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
-            raise Refused("manual CI lacks successful v3 proof for its original PR head, base and squash tree")
-    # The successful v3 lane step and its concrete jobs establish the original
+            raise Refused("manual CI lacks successful v3 proof or v4 proof for its original PR head, base and squash tree")
+    # The successful exact-tree lane step and concrete jobs establish the original
     # scope. A docs-only run must never stand in for newly material changes.
     wrappers = ("headless", "linux-qt-vtk", "windows-qt-vtk")
     native = ("headless / headless (ubuntu-24.04)", "headless / headless (windows-2022)",
@@ -911,17 +912,80 @@ def validation_admission(number: int, expected_head: str, expected_base: str | N
     """Bind current same-repository PR and refs without reading review records."""
     verify_origin()
     head = sha(expected_head, "expected head")
-    pr = pull(number, ready=True)
-    base = pr["base"]["sha"]
-    if pr["head"]["sha"] != head:
-        raise Refused("PR HEAD does not match --expect-head")
+    pr = pull(number)
+    if pr.get("draft") is not False or pr["head"]["sha"] != head:
+        raise Refused("PR is a draft, or PR HEAD does not match --expect-head")
+    branch = pr["head"]["ref"]
+    refs = (f"refs/heads/{MAIN}", f"refs/heads/{branch}", f"refs/pull/{number}/head")
+    found = {}
+    for line in git("ls-remote", "--refs", "origin", *refs).splitlines():
+        oid, sep, ref = line.partition("\t")
+        if not sep or ref not in refs or ref in found:
+            raise Refused("cannot verify the canonical validation refs")
+        found[ref] = sha(oid, ref)
+    if set(found) != set(refs) or any(found[ref] != head for ref in refs[1:]):
+        raise Refused("PR and origin disagree about the current head")
+    base = found[refs[0]]
     if expected_base is not None and sha(expected_base, "expected base") != base:
-        raise Refused("PR base does not match the recorded validation base")
-    if remote_tip(MAIN) != base or remote_tip(pr["head"]["ref"]) != head:
-        raise Refused("PR and origin disagree about the current base or head")
-    if pr_binding(pull(number, ready=True)) != pr_binding(pr):
-        raise Refused("PR head or base changed during validation admission")
-    return pr
+        raise Refused("origin/main does not match the recorded validation base")
+    latest = pull(number)
+    if (latest.get("draft") is not False or latest["head"]["ref"] != branch or
+            latest["head"]["sha"] != head):
+        raise Refused("PR head changed during validation admission")
+    # The PR API's base SHA is a lagging mirror. Only the live Git ref is
+    # the validation base, and only the actual local graph settles conflicts.
+    return {**latest, "base": {**latest["base"], "sha": base}}
+
+
+def validation_tree(pr: dict) -> str:
+    """Fetch canonical PR inputs as objects only, then check the landed policy."""
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
+    git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
+        "--no-auto-maintenance", "origin", f"refs/heads/{MAIN}", f"refs/pull/{pr['number']}/head")
+    tree = local_squash(base, head)
+    require_delegator_for_metadata(base, tree, pr.get("body") or "")
+    return tree
+
+
+def verify_actions_context(base: str) -> None:
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
+            os.environ.get("GITHUB_REF") != f"refs/heads/{MAIN}" or os.environ.get("GITHUB_SHA") != base or
+            os.environ.get("GITHUB_REPOSITORY", "").casefold() != REPO.casefold()):
+        raise Refused("admission requires a genuine workflow_dispatch on current repository main")
+
+
+def materialize_validation_tree(base: str, head: str, tree: str, destination: Path) -> str:
+    """Recompute the approved tree and check it out without public synthetic refs."""
+    base, head, tree = (sha(value, "planned validation revision") for value in (base, head, tree))
+    verify_actions_context(base)
+    if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
+        raise Refused("manual CI does not accept GitHub reruns; use a fresh manual dispatch")
+    verify_origin()
+    verify_dispatch_checkout(base)
+    # A base/head advance after admission cannot change what this lane builds.
+    # Fetch the already-admitted immutable inputs, never a new branch tip.
+    git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
+        "--no-auto-maintenance", "origin", base, head)
+    if local_squash(base, head) != tree:
+        raise Refused("lane recomputation does not match the admitted validation tree")
+    require_delegator_for_metadata(base, tree, "")
+    if destination.exists() or destination.is_symlink():
+        raise Refused("validation checkout requires a fresh destination")
+    local = sha(git("-c", "user.name=GE Validation", "-c", "user.email=validation@example.invalid",
+                    "-c", "commit.gpgSign=false", "commit-tree", tree, "-p", base, "-p", head,
+                    "-m", "Local GE validation checkout (not published)").strip(), "local validation commit")
+    path = str(destination.resolve())
+    git("worktree", "add", "--detach", "--", path, local)
+
+    def checkout(*args: str) -> str:
+        return git("-C", path, *args)
+
+    if (checkout("rev-list", "--parents", "-n", "1", "HEAD").split() != [local, base, head] or
+            checkout("rev-parse", "HEAD^{tree}").strip() != tree or
+            checkout("write-tree").strip() != tree or
+            checkout("status", "--porcelain", "--untracked-files=all").strip()):
+        raise Refused("lane checkout does not match the exact verified squash tree")
+    return local
 
 
 def verify_run_dispatcher(run: dict, *, expected: tuple[str, str] | None = None) -> None:
@@ -940,21 +1004,18 @@ def verify_run_dispatcher(run: dict, *, expected: tuple[str, str] | None = None)
 def verify_dispatch_checkout(base: str) -> None:
     if git("rev-parse", "HEAD").strip() != base:
         raise Refused("manual dispatch preflight must run from the checked-out current main commit")
-    verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/validate_pr.py", PREVIEW_TOOL))
     try:
         git("show", f"{base}:{WORKFLOW}")
     except Refused as exc:
         raise Refused("manual CI workflow is not installed on main; owner-reviewed bootstrap is required") from exc
+    verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/validate_pr.py", WORKFLOW))
 
 
 def validate_in_actions(number: int, expected_head: str, expected_base: str,
-                        expected_tree: str) -> tuple[dict, SquashPreview]:
+                        expected_tree: str) -> tuple[dict, str]:
     base = sha(expected_base, "expected Actions base")
     tree = sha(expected_tree, "expected Actions squash tree")
-    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
-            os.environ.get("GITHUB_REF") != f"refs/heads/{MAIN}" or os.environ.get("GITHUB_SHA") != base or
-            os.environ.get("GITHUB_REPOSITORY", "").casefold() != REPO.casefold()):
-        raise Refused("admission requires a genuine workflow_dispatch on current repository main")
+    verify_actions_context(base)
     try:
         run_id = positive_id(int(os.environ.get("GITHUB_RUN_ID", "")), "Actions run")
         attempt = positive_id(int(os.environ.get("GITHUB_RUN_ATTEMPT", "")), "Actions attempt")
@@ -971,13 +1032,12 @@ def validate_in_actions(number: int, expected_head: str, expected_base: str,
     verify_dispatch_checkout(base)
     if not run_is_exact(run, pr, official_workflow()):
         raise Refused("GitHub run metadata does not bind the official dispatch to this exact PR, head and current main")
-    preview = prospective_squash(pr)
-    if preview.tree != tree:
+    if validation_tree(pr) != tree:
         raise Refused("the current squash tree does not match the approved dispatch input")
     latest = validation_admission(number, expected_head, base)
-    if pr_binding(latest) != pr_binding(pr) or latest.get("merge_commit_sha") != preview.commit:
-        raise Refused("PR or test merge changed before Actions admission completed")
-    return pr, preview
+    if pr_binding(latest) != pr_binding(pr) or latest.get("body") != pr.get("body"):
+        raise Refused("PR binding or policy marker changed before Actions admission completed")
+    return pr, tree
 
 
 def confirmed_dispatch_run(raw: str, pr: dict, workflow_id: int, actor: dict) -> int | None:
@@ -1003,7 +1063,7 @@ def confirmed_dispatch_run(raw: str, pr: dict, workflow_id: int, actor: dict) ->
 
 
 def dispatch_validation(number: int, expected_head: str, *, dry_run: bool
-                        ) -> tuple[dict, SquashPreview, int | None]:
+                        ) -> tuple[dict, str, int | None]:
     actor = authenticated_actor()
     dispatcher = login(actor)
     if not dispatcher or not can_write(dispatcher):
@@ -1012,13 +1072,13 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool
     pr = validation_admission(number, expected_head)
     head, base = pr["head"]["sha"], pr["base"]["sha"]
     verify_dispatch_checkout(base)
-    preview = prospective_squash(pr)
+    tree = validation_tree(pr)
     identity = official_workflow()
+    latest = validation_admission(number, head, base)
+    if pr_binding(pr) != pr_binding(latest) or pr.get("body") != latest.get("body"):
+        raise Refused("PR binding or policy marker changed before dispatch")
     if not dry_run:
-        latest = validation_admission(number, head, base)
-        if pr_binding(pr) != pr_binding(latest) or prospective_squash(latest, fetch=False) != preview:
-            raise Refused("PR or test merge changed before dispatch")
-        data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base, "tree": preview.tree}}
+        data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base, "tree": tree}}
         try:
             receipt = command("gh", "api", "--hostname", "github.com", "-X", "POST",
                               f"repos/{REPO}/actions/workflows/{identity}/dispatches",
@@ -1026,8 +1086,8 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool
                               input_text=json.dumps(data))
         except Refused as exc:
             raise Refused(f"GitHub did not confirm the dispatch response; check Actions before retrying ({exc})") from exc
-        return pr, preview, confirmed_dispatch_run(receipt, pr, identity, actor)
-    return pr, preview, None
+        return pr, tree, confirmed_dispatch_run(receipt, pr, identity, actor)
+    return pr, tree, None
 
 
 def eligibility(number: int, expected: str | None = None, *, override: OwnerOverrideRequest | None = None) -> MergePlan:

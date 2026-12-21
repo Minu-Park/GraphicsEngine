@@ -20,10 +20,23 @@ ready or pushing a PR does not start hosted CI. An authorized coordinator
 arranges validation; explicit authorization to dispatch is separate from code
 review. A verified repository writer can dispatch for a ready, mergeable
 same-repository PR targeting current `main`, without updating its branch.
-The trusted planner verifies the dispatch actor, exact PR/head/base and the
-current GitHub test-merge commit and tree, not review text or review status.
-It classifies the effective change from current main to that result; the
-native lanes build the verified test-merge commit, not the PR tip alone.
+The dispatcher binds the exact head to both the live branch and PR head
+refs, and takes the base from the live canonical `main` ref, not the PR
+API's potentially stale base SHA or GitHub's auxiliary test-merge ref.
+The dispatcher and trusted hosted planner independently use
+`git merge-tree --write-tree` on that pair; conflicting, empty or moved
+inputs stop admission. The planner verifies the write-authorized dispatcher,
+not review text or review status, and determines scope from the verified
+combined tree. A protected policy proposal must use the separately approved
+coordinator path.
+
+Each required native lane recomputes that same tree from the admitted
+immutable base and head. It materializes a local detached Git worktree,
+checks both parents, the checked-out tree and a clean index/worktree, then
+tests that source. The local checkout commit is not a GitHub commit or a
+published ref. A later branch advance does not change which inputs a lane
+tests; failures to fetch the exact commits or reconstruct the recorded tree
+fail the lane.
 
 The trusted merge tool checks GitHub bindings, a clean current local squash and
 repository policy, qualifying exact-head review and successful official CI.
@@ -53,12 +66,12 @@ authority, current-head provenance and native vetoes remain required.
 
 Require completed, successful evidence from the first official attempt for the
 same PR and exact head. The canonical `GE Validation` job must attest `Verified
-GE validation v3` for the PR, head, tested base and tested squash tree, and its
+GE validation v4` (or historical v3) for the PR, head, tested base and tested squash tree, and its
 required lane step and original Plan/platform jobs must have the expected outcomes.
 A native run needs all of its required platform jobs; a genuine docs-only run
 has the platform wrappers skipped as confirmed by the trusted verdict. An older
 v2 run proved PR-tip checkout, not this v3 combined result. Do not substitute
-v1/v2 evidence, a missing job, a rerun, or a display-only status for v3.
+v1/v2 evidence, a missing job, a rerun, or a display-only status for a verified tree receipt.
 
 A run on an earlier base is accepted when that base is an ancestor of current
 main and the attested tree agrees with reconstructing the **original** squash
@@ -80,7 +93,7 @@ It appears in the PR's Conversation merge-status box, not as a native run in
 its Checks tab. The status is attached to the admitted PR head even though the
 run itself belongs to trusted `main`.
 The build status is not review approval or an independent proof; the merge
-tool verifies authenticated official v3 and separately checks review.
+tool verifies authenticated official v3/v4 and separately checks review.
 A separate **GE validation plan (display only)** status links to a genuine
 trusted Plan/setup failure after successful binding to the current PR head
 and base. It does not represent a build failure or replace the build status.
@@ -92,7 +105,7 @@ latest pending status on the unchanged open PR head. A previous-base pass is
 shown as **Finished on previous main; recheck**, never as a current pass. A failure
 or cancellation is labeled as such. The status still links to the original run
 and tested base, and never replaces a newer status or supplies evidence on its
-own. The merge tool independently verifies the prior v3 run.
+own. The merge tool independently verifies the prior v3/v4 run.
 An already published result is not automatically refreshed after `main` moves.
 A fully cancelled run may never reach the final publisher, leaving pending until
 a fresh approved run publishes. Follow the pending status's run link for the
@@ -137,7 +150,7 @@ change against the prior trusted rules, records local and independent
 verification and its limitations, and obtains explicit owner approval for a
 separate delegator-only cutover. Do not treat prior owner-checks as new
 evidence or dispatch the candidate branch to bootstrap its own proofs.
-Once installed on `main`, v3 runs remain the canonical validation evidence. Do not push obsolete pilot branches: their historical workflow
+Once installed on `main`, v4 is the current exact-tree proof. Valid historical v3 runs retain their existing scope and eligibility. Do not push obsolete pilot branches: their historical workflow
 definitions can still contain an automatic trigger.
 
 If local Windows validation was run, record a PR comment starting with `Local Windows validation (<head SHA, 7+ chars>)` and containing a standalone `Result: passed` or `Result: failed`. Report scope and environment. A trusted failure on the current head blocks merge; no local Windows run is implied by this reporting rule.
