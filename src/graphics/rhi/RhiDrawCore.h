@@ -125,6 +125,7 @@ public:
 
     bool setCamera(const GraphicsCameraState&);
     void setScreenProjection(GraphicsScreenProjection::Transform);
+    void setBackfaceCulling(bool enabled);
     void setPayload(DrawPayload);
     // The host calls resetGraphics before its QRhi dies or changes. CPU data
     // remains available for the next context. No QWidget/QQuick state is owned.
@@ -148,6 +149,7 @@ private:
         QMatrix4x4 projection;
         QSize pixels;
         float pointSize;
+        bool cullBackfaces;
     };
     std::shared_ptr<const DrawPayload> m_payload;
     std::optional<InspectableDraw> m_encoded;
@@ -158,6 +160,7 @@ private:
     QRhiRenderPassDescriptor* m_renderPass = nullptr;
     int m_samples = 0;
     bool m_needsUpload = true;
+    bool m_cullBackfaces = false;
     std::size_t m_geometryUploads = 0;
     std::unique_ptr<QRhiBuffer> m_vertices;
     std::unique_ptr<QRhiBuffer> m_indices;

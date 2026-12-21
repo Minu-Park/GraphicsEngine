@@ -95,7 +95,9 @@ GraphicsFrame rangeFrame(float depth, std::uint16_t raw, float intensity)
 }
 
 
-GraphicsFrame overlappingGeometry(bool mesh, bool second)
+enum class MeshFixture { Default, BackFacingFront, ReflectedGrid };
+
+GraphicsFrame overlappingGeometry(bool mesh, bool second, MeshFixture fixture = MeshFixture::Default)
 {
     GraphicsFrameBuilder builder;
     constexpr float x = 1000000.f, y = -2000000.f;
@@ -107,8 +109,11 @@ GraphicsFrame overlappingGeometry(bool mesh, bool second)
         surface.coordinateUnit = GraphicsLengthUnit::Micrometer;
         auto xyz = builder.adopt(std::vector<float>{x,y,-1000,x+1000,y,-1000,x,y+1000,-1000,
                                                     x,y,front,x+1000,y,front,x,y+1000,front});
-        auto triangles = builder.adopt(std::vector<std::uint32_t>{0,1,2,3,4,5});
-        auto rgb = builder.adopt(std::vector<std::uint8_t>{4,5,6,4,5,6,4,5,6,
+        const bool twoFrontFaces = fixture == MeshFixture::Default;
+        auto triangles = builder.adopt(twoFrontFaces ? std::vector<std::uint32_t>{0,1,2,3,4,5}
+                                                    : std::vector<std::uint32_t>{0,1,2,3,5,4});
+        const std::uint8_t rearBlue = twoFrontFaces ? 6 : 203;
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{4,5,rearBlue,4,5,rearBlue,4,5,rearBlue,
             color[0],color[1],color[2],color[0],color[1],color[2],color[0],color[1],color[2]});
         auto scalar = builder.adopt(std::vector<float>{1,2,3,second ? 23.75f : 11.25f,5,6});
         if (!xyz || !triangles || !rgb || !scalar) return {};
@@ -117,6 +122,27 @@ GraphicsFrame overlappingGeometry(bool mesh, bool second)
         surface.rgb = std::move(rgb).value();
         surface.scalars = std::move(scalar).value();
         builder.addSurface("primary", std::move(surface));
+        if (fixture == MeshFixture::ReflectedGrid) {
+            RangeFrame grid;
+            grid.width = grid.height = 2;
+            grid.lengthUnit = GraphicsLengthUnit::Micrometer;
+            grid.xOffset = x;
+            grid.yOffset = y;
+            grid.xScale = grid.yScale = 1000;
+            auto depth = builder.adopt(std::vector<float>(4, -1000.f));
+            if (!depth) return {};
+            grid.zValues = std::move(depth).value();
+            builder.content().surfaces.back().descriptor.groupId = "file-grid";
+            builder.content().surfaces.back().descriptor.sourceGridResourceId = "grid";
+            InitialView3D hint;
+            hint.lookDirection = {0,0,-1};
+            hint.viewUp = {0,1,0};
+            hint.parallelProjection = true;
+            builder.content().surfaces.back().initialView = hint;
+            builder.addRange("grid", std::move(grid), "Grid", "file-grid");
+            builder.content().metadata.loadedFromFile = true;
+            builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+        }
     } else {
         PointCloudData cloud;
         cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
@@ -781,6 +807,92 @@ private slots:
         QCOMPARE(after->viewAngle, before->viewAngle);
         const auto coverage = paintedSamples(native->grabFramebuffer());
         QVERIFY2(coverage > baseline, qPrintable(QStringLiteral("Perspective dolly coverage: %1 vs %2").arg(coverage).arg(baseline)));
+    }
+
+    void surfaceBackfaceCullingKeepsTheVisibleOriginalSample_data()
+    {
+        QTest::addColumn<bool>("reflected");
+        QTest::newRow("direct surface") << false;
+        QTest::newRow("reflected source grid") << true;
+    }
+
+    void surfaceBackfaceCullingKeepsTheVisibleOriginalSample()
+    {
+        QFETCH(bool, reflected);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setWindowTitle(QStringLiteral("GE surface winding verification"));
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* backend = viewer3DBackend(viewer);
+        QVERIFY(native && backend);
+        QSignalSpy submitted(native, &QRhiWidget::frameSubmitted);
+        QSignalSpy picked(backend, SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(picked.isValid());
+        const auto capture = [&] { return native->grabFramebuffer(); };
+        const auto fixture = reflected ? MeshFixture::ReflectedGrid : MeshFixture::BackFacingFront;
+        auto appearance = viewer.surfaceRenderOptions();
+        appearance.colorMode = ColorMode::Original;
+        viewer.setSurfaceRenderOptions(appearance);
+        QCOMPARE(viewer.setFrame(overlappingGeometry(true, false, fixture)).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+        GraphicsCameraState camera;
+        camera.parallelProjection = true;
+        camera.parallelScale = 1.0;
+        camera.position = {1000.15,-1999.85,25};
+        camera.focalPoint = {1000.15,-1999.85,4};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {.1,200};
+        auto last = submitted.size();
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > last,2500);
+        const auto originalRevision = native->property("submittedInspectionRevision");
+        const QPoint hit{native->width()/2 + 2, native->height()/2};
+        const QPoint offset{0, (reflected ? 1 : -1) * native->height()/4};
+        const auto pixel = [&](const QImage& picture, const QPoint where) {
+            if (picture.isNull()) return QColor{};
+            return picture.pixelColor(where.x() * picture.width() / native->width(),
+                                      where.y() * picture.height() / native->height());
+        };
+        const auto dominant = [&](const QPoint where, bool red) {
+            const auto color = pixel(capture(),where);
+            return color.isValid() && (red ? color.red() > color.blue() + 35
+                                           : color.blue() > color.red() + 35);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(dominant(hit,true),3000);
+        // The triangle extends upwards before reflection and downwards after it.
+        // This is an actual framebuffer witness that the reflected row really flipped.
+        QTRY_VERIFY_WITH_TIMEOUT(pixel(capture(),hit + offset) != pixel(capture(),{1,1}),2000);
+        QCOMPARE(pixel(capture(),hit - offset), pixel(capture(),{1,1}));
+
+        const auto first = pixel(capture(),hit);
+        const auto pick = [&](const QString& expected) {
+            picked.clear();
+            QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+            QTRY_VERIFY_WITH_TIMEOUT(!picked.isEmpty(),2000);
+            QCOMPARE(picked.last().at(0).toString(),expected);
+            QCOMPARE(native->property("submittedInspectionRevision"),originalRevision);
+        };
+        const QString front = QStringLiteral("Point 3  X 1000.000  Y -2000.000  Z 4.000 mm  S 11.25  RGB [201, 30, 10]");
+        const QString rear = QStringLiteral("Point 0  X 1000.000  Y -2000.000  Z -1.000 mm  S 1  RGB [4, 5, 203]");
+        pick(front);
+        last = submitted.size();
+        appearance.backfaceCulling = true;
+        viewer.setSurfaceRenderOptions(appearance);
+        QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > last,2500);
+        QTRY_VERIFY_WITH_TIMEOUT(dominant(hit,false),3000);
+        QCOMPARE(pixel(capture(),hit - offset), pixel(capture(),{1,1}));
+        pick(rear);
+
+        last = submitted.size();
+        appearance.backfaceCulling = false;
+        viewer.setSurfaceRenderOptions(appearance);
+        QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > last,2500);
+        QTRY_COMPARE_WITH_TIMEOUT(pixel(capture(),hit),first,3000);
+        pick(front);
     }
 
     void directGeometryPicksFrontOriginalVertex_data()

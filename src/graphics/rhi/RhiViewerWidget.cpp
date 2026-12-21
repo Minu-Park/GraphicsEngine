@@ -455,7 +455,13 @@ void RhiViewerWidget::whenRendered(std::function<void()> completion)
 
 void RhiViewerWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
-    if (graphicsSurfaceAppearanceIsValid(options)) m_surfaceOptions = options;
+    if (!graphicsSurfaceAppearanceIsValid(options)) return;
+    const bool cullingChanged = options.backfaceCulling != m_surfaceOptions.backfaceCulling;
+    m_surfaceOptions = options;
+    if (cullingChanged) {
+        m_core.setBackfaceCulling(options.backfaceCulling);
+        update();
+    }
 }
 void RhiViewerWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {

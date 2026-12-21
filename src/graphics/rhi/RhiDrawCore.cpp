@@ -153,7 +153,7 @@ struct Vec3
 };
 
 std::optional<std::size_t> pickVisibleSurfaceVertex(const DrawPayload& draw,
-    const QMatrix4x4& transform, QSize viewport, double x, double y)
+    const QMatrix4x4& transform, QSize viewport, double x, double y, bool cullBackfaces)
 {
     // Let the same submitted matrix serve orthographic and perspective views.
     // Use an interior depth point for the ray, since far-plane unprojection
@@ -188,9 +188,9 @@ std::optional<std::size_t> pickVisibleSurfaceVertex(const DrawPayload& draw,
         const auto ab = position(face[1]) - a, ac = position(face[2]) - a;
         const auto h = direction.cross(ac);
         const double determinant = ab.dot(h);
-        // The draw pipeline is two-sided. Restrict the forward ray to the
-        // rendered clip interval before comparing candidate face depths.
-        if (determinant == 0.0) continue;
+        // The projected reflection changes winding in raster space, not the
+        // original face normal. The ray therefore retains the source winding.
+        if (determinant == 0.0 || (cullBackfaces && determinant < 0.0)) continue;
         const auto offset = *start - a;
         const auto q = offset.cross(ab);
         const double u = offset.dot(h) / determinant;
@@ -415,7 +415,16 @@ bool DrawCore::setCamera(const GraphicsCameraState& camera)
 
 void DrawCore::setScreenProjection(const GraphicsScreenProjection::Transform projection)
 {
+    if (m_cullBackfaces && m_screenProjection.reflected != projection.reflected)
+        m_pipeline.reset();
     m_screenProjection = projection;
+}
+
+void DrawCore::setBackfaceCulling(const bool enabled)
+{
+    if (m_cullBackfaces == enabled) return;
+    m_cullBackfaces = enabled;
+    m_pipeline.reset();
 }
 
 void DrawCore::setPayload(DrawPayload data)
@@ -472,7 +481,11 @@ bool DrawCore::ensurePipeline(QRhiRenderTarget& target)
     pipeline->setVertexInputLayout(layout);
     pipeline->setShaderResourceBindings(m_bindings.get());
     pipeline->setTopology(m_payload->indices.empty() ? QRhiGraphicsPipeline::Points : QRhiGraphicsPipeline::Triangles);
-    pipeline->setCullMode(QRhiGraphicsPipeline::None);
+    pipeline->setCullMode(m_cullBackfaces && !m_payload->indices.empty()
+        ? QRhiGraphicsPipeline::Back : QRhiGraphicsPipeline::None);
+    // Keep original front faces front-facing after a mirrored screen transform.
+    pipeline->setFrontFace(m_cullBackfaces && m_screenProjection.reflected
+        ? QRhiGraphicsPipeline::CW : QRhiGraphicsPipeline::CCW);
     pipeline->setDepthTest(true);
     pipeline->setDepthWrite(true);
     pipeline->setRenderPassDescriptor(target.renderPassDescriptor());
@@ -572,7 +585,7 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     }
     commands.endPass();
     if (m_payload->source)
-        m_encoded = InspectableDraw{m_payload, cameraProjection, size, pointSize};
+        m_encoded = InspectableDraw{m_payload, cameraProjection, size, pointSize, m_cullBackfaces};
     else
         m_encoded.reset();
     return true;
@@ -601,8 +614,11 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
     const float x = float(std::floor(logical.x() * draw.pixels.width() / logicalSize.width()) + .5);
     const float y = float(std::floor(logical.y() * draw.pixels.height() / logicalSize.height()) + .5);
     const auto& payload = *draw.payload;
+    const auto pickSurface = [&] {
+        return pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y, draw.cullBackfaces);
+    };
     if (const auto* scalar = std::get_if<ScalarImageSource>(&*payload.source)) {
-        const auto vertex = pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y);
+        const auto vertex = pickSurface();
         if (!vertex) return std::nullopt;
         const auto pixel = scalar->topology.pixel(scalar->image, *vertex);
         if (!pixel) return std::nullopt;
@@ -610,7 +626,7 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
     }
     if (const auto* source = std::get_if<GeometryVertexSource>(&*payload.source)) {
         const bool mesh = !payload.indices.empty();
-        const auto vertex = mesh ? pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y)
+        const auto vertex = mesh ? pickSurface()
                                  : pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize);
         if (!vertex) return std::nullopt;
         PickedGeometryVertex result{source->revision, *vertex, {},
@@ -628,7 +644,7 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
     const auto& range = *source.range;
     std::optional<std::size_t> sample;
     if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&source.identity)) {
-        const auto vertex = pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y);
+        const auto vertex = pickSurface();
         if (vertex) sample = (*topology)->validIndices[*vertex];
     } else {
         const auto picked = pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize);
