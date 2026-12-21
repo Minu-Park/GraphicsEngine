@@ -574,6 +574,152 @@ private slots:
     }
 
 
+    void cameraGesturesMatchTrackballDirection_data()
+    {
+        QTest::addColumn<int>("gesture");
+        QTest::addColumn<int>("direction");
+        QTest::addColumn<bool>("reflected");
+        const std::array modes{"horizontal-orbit","vertical-orbit","middle-pan","shift-pan","wheel","vertical-command"};
+        for (const bool mirror : {false,true}) {
+            for (int mode = 0; mode < int(modes.size()); ++mode) {
+                for (const int sign : {1,-1}) {
+                    const auto id = QByteArray(modes[mode]) + (mirror ? "-reflected" : "-direct")
+                        + (sign > 0 ? "-positive" : "-negative");
+                    QTest::newRow(id.constData()) << mode << sign << mirror;
+                }
+            }
+        }
+    }
+
+    void cameraGesturesMatchTrackballDirection()
+    {
+        QFETCH(int,gesture);
+        QFETCH(int,direction);
+        QFETCH(bool,reflected);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        QWidget* canvas = native;
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+        auto* vtk = viewer.findChild<QOpenGLWidget*>();
+        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") {
+            QVERIFY(!native && vtk);
+            canvas = vtk;
+        }
+#endif
+        QVERIFY(canvas);
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        auto xyz = builder.adopt(std::vector<float>{-1,-1,0, 1,-1,.2f, -1,1,0, 1,1,.2f});
+        auto indices = builder.adopt(std::vector<std::uint32_t>{0,1,2,1,3,2});
+        QVERIFY(xyz && indices);
+        mesh.xyz = std::move(xyz).value();
+        mesh.triangles = std::move(indices).value();
+        builder.addSurface("primary",std::move(mesh));
+        if (reflected) {
+            RangeFrame grid;
+            grid.width = grid.height = 2;
+            grid.lengthUnit = GraphicsLengthUnit::Micrometer;
+            grid.xOffset = grid.yOffset = -1000.;
+            grid.xScale = grid.yScale = 2000.;
+            auto depth = builder.adopt(std::vector<float>(4,0.f));
+            QVERIFY(depth);
+            grid.zValues = std::move(depth).value();
+            auto& source = builder.content().surfaces.back();
+            source.descriptor.groupId = "file-grid";
+            source.descriptor.sourceGridResourceId = "grid";
+            InitialView3D hint;
+            hint.lookDirection = {0,0,-1};
+            hint.viewUp = {0,1,0};
+            hint.parallelProjection = true;
+            source.initialView = hint;
+            builder.addRange("grid",std::move(grid),"Grid","file-grid");
+            builder.content().metadata.loadedFromFile = true;
+            builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+        }
+        auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && viewer.viewState().camera3D.has_value(),5000);
+        const auto capture = [&]() -> QImage {
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+            if (!native) return vtk->grabFramebuffer();
+#endif
+            return native->grabFramebuffer();
+        };
+        if (native) {
+            QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+        }
+        GraphicsCameraState camera;
+        camera.parallelProjection = gesture != 4;
+        camera.parallelScale = 1.5;
+        camera.viewAngle = 25.;
+        camera.position = {0,0,12.1};
+        camera.focalPoint = {0,0,.1};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {.1,35.};
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(paintedSamples(capture()) > 100,1200);
+        const auto before = viewer.viewState().camera3D;
+        QVERIFY(before);
+        const QPointF start = canvas->rect().center();
+        if (gesture == 5) {
+            QVERIFY(viewer.adjust3DCamera(0.,12.*direction,1.));
+        } else if (gesture == 4) {
+            QWheelEvent wheel(start,canvas->mapToGlobal(start),{},QPoint(0,120*direction),
+                Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+            QCoreApplication::sendEvent(canvas,&wheel);
+        } else {
+            const bool horizontal = gesture == 0 || gesture == 2;
+            const auto end = start + (horizontal ? QPointF(30*direction,0) : QPointF(0,30*direction));
+            const auto button = gesture == 2 ? Qt::MiddleButton : Qt::LeftButton;
+            const auto mods = gesture == 3 ? Qt::ShiftModifier : Qt::NoModifier;
+            QMouseEvent press(QEvent::MouseButtonPress,start,canvas->mapToGlobal(start),button,button,mods);
+            QMouseEvent move(QEvent::MouseMove,end,canvas->mapToGlobal(end),Qt::NoButton,button,mods);
+            QMouseEvent release(QEvent::MouseButtonRelease,end,canvas->mapToGlobal(end),button,Qt::NoButton,mods);
+            QCoreApplication::sendEvent(canvas,&press);
+            QCoreApplication::sendEvent(canvas,&move);
+            QCoreApplication::sendEvent(canvas,&release);
+        }
+        const auto after = viewer.viewState().camera3D;
+        QVERIFY(after);
+        const auto subtract = [](const auto& a,const auto& b) {
+            return std::array<double,3>{a[0]-b[0],a[1]-b[1],a[2]-b[2]};
+        };
+        const auto eye = subtract(after->position,before->position);
+        const auto focus = subtract(after->focalPoint,before->focalPoint);
+        const auto distance = [&subtract](const auto& state) {
+            const auto look = subtract(state.position,state.focalPoint);
+            return std::hypot(look[0],look[1],look[2]);
+        };
+        const bool horizontal = gesture == 0 || gesture == 2;
+        // Programmatic elevation is already expressed in camera space.
+        const double expectedSign = horizontal || (reflected && gesture != 5) ? -direction : direction;
+        qInfo() << "CAMERA_TRACKBALL" << (native ? "RHI" : "VTK")
+                << QTest::currentDataTag() << "eye" << eye[0] << eye[1] << eye[2]
+                << "focus" << focus[0] << focus[1] << focus[2];
+        if (gesture <= 1 || gesture == 5) {
+            QCOMPARE(after->focalPoint,before->focalPoint);
+            QVERIFY(std::abs(distance(*after)-distance(*before)) < 1.e-4);
+            QVERIFY(std::abs(eye[horizontal ? 1 : 0]) < 1.e-4);
+            QVERIFY2(eye[horizontal ? 0 : 1]*expectedSign > .1,
+                     "The eye must orbit in the same direction as the legacy trackball.");
+        } else if (gesture <= 3) {
+            QVERIFY(std::abs(distance(*after)-distance(*before)) < 1.e-4);
+            for (int i = 0; i < 3; ++i) QVERIFY(std::abs(eye[i]-focus[i]) < 1.e-4);
+            QVERIFY(focus[horizontal ? 0 : 1]*expectedSign > .01);
+        } else {
+            QCOMPARE(after->focalPoint,before->focalPoint);
+            QVERIFY((distance(*after)-distance(*before))*direction < -.1);
+        }
+        QVERIFY(!capture().isNull());
+    }
+
     void refitsClipDepthWithoutChangingTheCurrentPose()
     {
         GraphicsViewer viewer(GraphicsFrameContext::local());

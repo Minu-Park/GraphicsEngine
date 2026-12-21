@@ -225,7 +225,9 @@ void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
                           float(camera.position[2]-camera.focalPoint[2])};
     const auto up = vector(camera.viewUp);
     const auto spin = QQuaternion::fromAxisAndAngle(up,float(azimuth));
-    const auto axis = QVector3D::crossProduct(up,spin.rotatedVector(delta)).normalized();
+    // Elevation uses the legacy camera convention: rotate around camera
+    // left, not right. Cursor and screen-projection signs stay unchanged.
+    const auto axis = QVector3D::crossProduct(spin.rotatedVector(delta),up).normalized();
     const auto tilt = QQuaternion::fromAxisAndAngle(axis,float(elevation));
     const auto rotation = tilt * spin;
     const auto moved = rotation.rotatedVector(delta);
