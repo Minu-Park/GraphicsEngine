@@ -2,8 +2,5 @@
 include(CMakeFindDependencyMacro)
 find_dependency(GraphicsEngineRangeGeometry @PROJECT_VERSION@ EXACT CONFIG
     PATHS "${CMAKE_CURRENT_LIST_DIR}/../GraphicsEngineRangeGeometry" NO_DEFAULT_PATH)
-# A static archive has private link-only VTK requirements; discover the
-# producer's release explicitly before reading its exported target.
-find_dependency(VTK @VTK_VERSION@ EXACT CONFIG COMPONENTS CommonCore CommonDataModel)
 include("${CMAKE_CURRENT_LIST_DIR}/GraphicsEngineMeshProjectionTargets.cmake")
 check_required_components(GraphicsEngineMeshProjection)
