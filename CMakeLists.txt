@@ -645,26 +645,19 @@ if(WIN32)
 endif()
 
 set(_ge_vtk_file_components CommonCore CommonDataModel FiltersCore IOGeometry IOImage IOPLY IOXML)
-set(_ge_vtk_renderer_components InteractionStyle RenderingCore RenderingOpenGL2
+set(_ge_vtk_renderer_components CommonCore CommonDataModel InteractionStyle RenderingCore RenderingOpenGL2
     RenderingAnnotation RenderingContextOpenGL2 GUISupportQt)
-set(_ge_vtk_components ${_ge_vtk_file_components})
-if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    list(APPEND _ge_vtk_components ${_ge_vtk_renderer_components})
-endif()
 if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
+    set(_ge_vtk_components ${_ge_vtk_file_components})
+    if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+        list(APPEND _ge_vtk_components ${_ge_vtk_renderer_components})
+    endif()
+    list(REMOVE_DUPLICATES _ge_vtk_components)
     find_package(VTK REQUIRED COMPONENTS ${_ge_vtk_components})
-    list(TRANSFORM _ge_vtk_components PREPEND "VTK::")
+    list(TRANSFORM _ge_vtk_file_components PREPEND "VTK::")
+    list(TRANSFORM _ge_vtk_renderer_components PREPEND "VTK::")
 endif()
 
-# The opt-in build gives the unchanged VTK codec sources the only explicit
-# VTK link edge. They are still linked into the existing Viewer runtime;
-# this is not a separately loadable file service or a new public SDK.
-set(_ge_vtk_file_sources
-    src/engine/VtkOutputRouting.cpp src/engine/VtkOutputRouting.h
-    src/engine/io/GraphicsSceneFileLoader.cpp src/engine/io/GraphicsSceneFileLoader.h
-    src/engine/io/GraphicsSceneFileIO.cpp src/engine/io/GraphicsSceneFileIO.h
-    src/engine/io/VtkPolyDataGeometry.cpp src/engine/io/VtkPolyDataGeometry.h
-    src/engine/io/GraphicsSaveFormatPlan.cpp src/engine/io/GraphicsViewerVtkFileService.cpp)
 include(cmake/GraphicsEngineMeshProjection.cmake)
 
 if(GRAPHICSENGINE_BUILD_SHARED)
@@ -760,15 +753,49 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
 )
 
 add_library(GraphicsEngine::Viewer ALIAS GraphicsViewer)
+# These private components contribute objects to the existing Viewer binary.
+# They are not separate runtime packages or new SDKs.
+function(graphicsengine_viewer_object target)
+    add_library(${target} OBJECT ${ARGN})
+    set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON AUTORCC OFF AUTOUIC OFF)
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    if(GRAPHICSENGINE_BUILD_SHARED)
+        target_compile_definitions(${target} PRIVATE GraphicsViewer_EXPORTS GraphicsEnginePresentation_EXPORTS)
+    endif()
+    if(WIN32)
+        target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    target_link_libraries(GraphicsViewer PRIVATE ${target})
+endfunction()
+
 if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
     target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
+    graphicsengine_viewer_object(GraphicsEngineVtkFileCodecs
+        src/engine/io/GraphicsSceneFileLoader.cpp src/engine/io/GraphicsSceneFileLoader.h
+        src/engine/io/GraphicsSceneFileIO.cpp src/engine/io/GraphicsSceneFileIO.h
+        src/engine/io/VtkPolyDataGeometry.cpp src/engine/io/VtkPolyDataGeometry.h
+        src/engine/io/GraphicsSaveFormatPlan.cpp src/engine/io/GraphicsViewerVtkFileService.cpp)
+    set_target_properties(GraphicsEngineVtkFileCodecs PROPERTIES AUTOMOC OFF)
+    target_link_libraries(GraphicsEngineVtkFileCodecs PRIVATE
+        GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Gui ${_ge_vtk_file_components})
+    vtk_module_autoinit(TARGETS GraphicsEngineVtkFileCodecs MODULES ${_ge_vtk_file_components})
+
+    # File readers and the transitional VTK renderer share one diagnostic
+    # output router. Do not make either backend compile the other's sources.
+    graphicsengine_viewer_object(GraphicsEngineVtkDiagnostics
+        src/engine/VtkOutputRouting.cpp src/engine/VtkOutputRouting.h)
+    set_target_properties(GraphicsEngineVtkDiagnostics PROPERTIES AUTOMOC OFF)
+    target_link_libraries(GraphicsEngineVtkDiagnostics PRIVATE Qt6::Core VTK::CommonCore)
 endif()
 if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
     find_package(Qt6 6.12 REQUIRED COMPONENTS GuiPrivate ShaderTools)
-    target_sources(GraphicsViewer PRIVATE
+    graphicsengine_viewer_object(GraphicsEngineRhiBackend
         src/graphics/rhi/RhiDrawCore.cpp src/graphics/rhi/RhiDrawCore.h
         src/graphics/rhi/RhiViewerWidget.cpp src/graphics/rhi/RhiViewerWidget.h)
-    target_link_libraries(GraphicsViewer PRIVATE Qt6::GuiPrivate)
+    set_target_properties(GraphicsEngineRhiBackend PROPERTIES AUTOMOC ON)
+    target_link_libraries(GraphicsEngineRhiBackend PRIVATE
+        GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Widgets Qt6::GuiPrivate)
     if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
         target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     else()
@@ -779,26 +806,8 @@ if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL
         GLSL "100 es,120,150" HLSL "50" MSL "12"
         FILES "${native_shader_dir}/rhi3d.vert" "${native_shader_dir}/rhi3d.frag")
 endif()
-if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
-        add_library(GraphicsEngineVtkFileCodecs OBJECT ${_ge_vtk_file_sources})
-        set_target_properties(GraphicsEngineVtkFileCodecs PROPERTIES
-            POSITION_INDEPENDENT_CODE ON AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
-        target_include_directories(GraphicsEngineVtkFileCodecs PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-        target_link_libraries(GraphicsEngineVtkFileCodecs
-            PRIVATE GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Gui ${_ge_vtk_components})
-        if(GRAPHICSENGINE_BUILD_SHARED)
-            target_compile_definitions(GraphicsEngineVtkFileCodecs PRIVATE GraphicsViewer_EXPORTS GraphicsEnginePresentation_EXPORTS)
-        endif()
-        if(WIN32)
-            target_compile_definitions(GraphicsEngineVtkFileCodecs PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-        endif()
-        vtk_module_autoinit(TARGETS GraphicsEngineVtkFileCodecs MODULES ${_ge_vtk_components})
-        # Select the codec object target, not the VTK compile usage requirements.
-        set(_ge_viewer_backend_links GraphicsEngineVtkFileCodecs)
-    endif()
-else()
-    target_sources(GraphicsViewer PRIVATE ${_ge_vtk_file_sources}
+if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+    target_sources(GraphicsViewer PRIVATE
         src/graphics/vtk/VtkDiagnosticBuffers.cpp
         src/graphics/vtk/VtkViewWidget.cpp
         src/graphics/vtk/VtkViewWidget.h
@@ -814,8 +823,8 @@ else()
         ${GRAPHICSENGINE_NO_AS_NEEDED}
         Qt6::OpenGL Qt6::OpenGLWidgets
         ${GRAPHICSENGINE_AS_NEEDED}
-        ${_ge_vtk_components})
-    vtk_module_autoinit(TARGETS GraphicsViewer MODULES ${_ge_vtk_components})
+        ${_ge_vtk_renderer_components})
+    vtk_module_autoinit(TARGETS GraphicsViewer MODULES ${_ge_vtk_renderer_components})
 endif()
 if(GRAPHICSENGINE_BUILD_SHARED)
     # Presentation objects are part of this library, not imports from another DLL.
