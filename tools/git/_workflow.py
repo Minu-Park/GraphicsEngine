@@ -900,11 +900,13 @@ ISSUE_REF = re.compile(r"^(?:Closes|Fixes|Resolves|Refs)\s+#\d+(?:\s*,\s*#\d+)*\
 def verify_tools_at_base(base: str, paths: tuple[str, ...]) -> None:
     for path in paths:
         try:
-            installed = (ROOT / path).read_text(encoding="utf-8")
-            trusted = git("show", f"{base}:{path}")
-        except (Refused, OSError, UnicodeError) as exc:
+            installed = (ROOT / path).read_bytes()
+            trusted = git_blob(f"{base}:{path}")
+        except (Refused, OSError) as exc:
             raise Refused("cannot verify this tool against current main; use the trusted main checkout") from exc
-        if installed != trusted:
+        # Windows Git can expand LF to CRLF at checkout. Apart from that
+        # exact file-wide transformation, compare without locale decoding.
+        if installed != trusted and (b"\r\n" in trusted or installed != trusted.replace(b"\n", b"\r\n")):
             raise Refused("tool differs from current main; run it from an up-to-date trusted checkout")
 
 
