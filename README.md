@@ -84,30 +84,29 @@ for installation, validation and migration boundaries.
 Neither standalone profile provides the Viewer. The same native transport is available in renderer builds.
 Use different build directories and install prefixes for each composition.
 
-### Optional mesh projection without Qt
+<a id="optional-mesh-projection-without-qt"></a>
 
-- `DEFAULT` supplies native frame IPC and, when enabled, the Qt/VTK Viewer. The Viewer already delegates indexed mesh-to-range projection
-  to the VTK static cell locator; no additional flag is needed.
-- `WIRE` supplies only Contracts and FrameWire. It does not support the mesh
-  option.
-- `HEADLESS` is Qt- and VTK-free by default. Set
-  `GRAPHICSENGINE_BUILD_MESH_PROJECTION=ON` to add an optional static compute
-  SDK. It uses `VTK::CommonCore` and `VTK::CommonDataModel`, not Qt, the
-  Viewer, or VTK rendering/OpenGL modules.
+### Mesh projection without Qt or VTK
 
-Use an installed VTK C++ SDK and point `VTK_DIR` at the directory containing
-its `vtk-config.cmake` or `VTKConfig.cmake`:
+- `DEFAULT` supplies native frame IPC and, when enabled, the Qt/VTK Viewer.
+  The Viewer uses the same C++ mesh projection as the HEADLESS SDK.
+  It still uses Qt and VTK for rendering.
+- `WIRE` supplies only Contracts and FrameWire; it does not include mesh projection.
+- A fresh `HEADLESS` build includes the static MeshProjection SDK by default,
+  without Qt, VTK or the Viewer. Set `GRAPHICSENGINE_BUILD_MESH_PROJECTION=OFF`
+  to omit it.
 
-    cmake -G Ninja -S . -B build/mesh-headless -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DGRAPHICSENGINE_BUILD_MESH_PROJECTION=ON -DVTK_DIR=/path/to/vtk/cmake
+Configure in a fresh build directory and install the three components to the
+same prefix. No VTK SDK is needed:
+
+    cmake -G Ninja -S . -B build/mesh-headless -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON -DCMAKE_DISABLE_FIND_PACKAGE_VTK=ON
     cmake --build build/mesh-headless --target GraphicsEngineMeshProjection GraphicsEngineFrameWire
     cmake --install build/mesh-headless --config Release --component WireSDK --prefix /path/to/mesh-sdk
     cmake --install build/mesh-headless --config Release --component RangeGeometrySDK --prefix /path/to/mesh-sdk
     cmake --install build/mesh-headless --config Release --component MeshProjectionSDK --prefix /path/to/mesh-sdk
 
-In a separate project, set `CMAKE_PREFIX_PATH` to the GE install prefix and
-provide the same VTK version and compatible build as the producer. The GE
-package finds the matching sibling RangeGeometry/Contracts packages and
-requests the producer's exact VTK version.
+In a separate project, set `CMAKE_PREFIX_PATH` to the GE install prefix. The
+package finds the matching sibling RangeGeometry and Contracts packages:
 
 ```cmake
 find_package(GraphicsEngineMeshProjection CONFIG REQUIRED)
@@ -115,15 +114,19 @@ target_link_libraries(consumer PRIVATE GraphicsEngine::MeshProjection)
 ```
 
 Use `<data/GraphicsMeshProjection.h>` and
-`GraphicsMeshProjection::project(builder, mesh, options)`. It keeps VTK's
-hit selection and tolerance, the calibrated mesh units, and the existing
-depth/validity output. Missed cells have NaN depth and a zero validity byte.
-It is not vertex splatting or an approximation of the Viewer path.
+`GraphicsMeshProjection::project(builder, mesh, options)`. The rasterizer
+evaluates each triangle's projected grid bounding box, skips triangles with
+zero projected area, and includes samples whose three normalized barycentric
+coordinates are at least `-1e-12`, including outer edges and shared edges.
+Overlapping triangles select maximum depth for `Positive` and minimum depth
+for `Negative`. This rule replaces the former VTK ray tolerance, so boundary
+pixels can differ from earlier results. Mesh units are preserved; missed
+cells have NaN depth and zero validity.
 
-To test a relocated install with the same VTK SDK, use a fresh absolute work
-path that does not yet exist:
+To install, relocate and run a separate SDK consumer, use a fresh absolute
+work path that does not yet exist:
 
-    cmake -Dproducer=build/mesh-headless -Dwork=/path/to/unused-proof -DVTK_DIR=/path/to/vtk/cmake -P tests/InstalledMeshProjectionConsumer/run.cmake
+    cmake -Dproducer=build/mesh-headless -Dwork=/path/to/unused-proof -P tests/InstalledMeshProjectionConsumer/run.cmake
 
 The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsViewer::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used. It also routes VTK diagnostics, including OpenGL context failures, to Qt warnings instead of VTK's interactive output window.
 

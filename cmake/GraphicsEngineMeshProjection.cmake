@@ -1,5 +1,5 @@
-# Concrete VTK data-model objects only; no GUI/OpenGL object-factory autoinit.
-# Both the existing Viewer and the optional standalone SDK use this body.
+# Pure C++ 2D orthographic triangle rasterization; no Qt or VTK dependencies.
+# Both the existing Viewer and the standalone HEADLESS SDK use this body.
 add_library(GraphicsEngineMeshProjection STATIC
     src/data/GraphicsMeshProjection.cpp src/data/GraphicsMeshProjection.h)
 add_library(GraphicsEngine::MeshProjection ALIAS GraphicsEngineMeshProjection)
@@ -12,21 +12,26 @@ if(WIN32)
     target_compile_definitions(GraphicsEngineMeshProjection PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 target_link_libraries(GraphicsEngineMeshProjection
-    PUBLIC GraphicsEngine::RangeGeometry
-    PRIVATE VTK::CommonCore VTK::CommonDataModel)
-graphicsengine_assert_target_dependencies(GraphicsEngineMeshProjection FALSE TRUE)
+    PUBLIC GraphicsEngine::RangeGeometry)
+graphicsengine_assert_no_qt_or_vtk(GraphicsEngineMeshProjection)
+
+if(GRAPHICSENGINE_BUILD_TESTS)
+    add_executable(GraphicsEngineMeshProjectionTests tests/GraphicsMeshProjectionTests.cpp)
+    set_target_properties(GraphicsEngineMeshProjectionTests PROPERTIES
+        AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineMeshProjectionTests PRIVATE GraphicsEngine::MeshProjection)
+    graphicsengine_assert_no_qt_or_vtk(GraphicsEngineMeshProjectionTests)
+    add_test(NAME GraphicsEngineMeshProjectionTests COMMAND GraphicsEngineMeshProjectionTests)
+endif()
 
 if(TARGET GraphicsEngineRangeGeometryCancellationTests)
-    # Add the real mesh projection to the existing test-only copy of the
-    # geometry code when VTK compute is present; pure HEADLESS stays VTK-free.
     target_sources(GraphicsEngineRangeGeometryCancellationTests PRIVATE src/data/GraphicsMeshProjection.cpp)
     target_compile_definitions(GraphicsEngineRangeGeometryCancellationTests
         PRIVATE GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL)
     if(WIN32)
         target_compile_definitions(GraphicsEngineRangeGeometryCancellationTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
-    target_link_libraries(GraphicsEngineRangeGeometryCancellationTests PRIVATE VTK::CommonCore VTK::CommonDataModel)
-    graphicsengine_assert_target_dependencies(GraphicsEngineRangeGeometryCancellationTests FALSE TRUE)
+    graphicsengine_assert_no_qt_or_vtk(GraphicsEngineRangeGeometryCancellationTests)
 endif()
 
 if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")

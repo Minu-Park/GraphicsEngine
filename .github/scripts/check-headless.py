@@ -29,6 +29,7 @@ EXPECTED_TESTS = {
         "Backend",
         "RangeGeometry",
         "RangeGeometryCancellation",
+        "MeshProjection",
     )
 }
 
@@ -131,6 +132,13 @@ def main():
             f"-Dwork={(proof / 'range-geometry').as_posix()}",
             "-P",
             "tests/InstalledRangeGeometryConsumer/run.cmake",
+        )
+        run(
+            "cmake",
+            f"-Dproducer={BUILD.as_posix()}",
+            f"-Dwork={(proof / 'mesh-projection').as_posix()}",
+            "-P",
+            "tests/InstalledMeshProjectionConsumer/run.cmake",
         )
         framebridge_proof = proof / "framebridge"
         run(

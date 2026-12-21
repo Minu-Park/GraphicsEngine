@@ -3,17 +3,30 @@
 #include "data/detail/GraphicsPointProjection.h"
 #include "engine/GraphicsFrameBuilder.h"
 
-#include <vtkCellArray.h>
-#include <vtkGenericCell.h>
-#include <vtkNew.h>
-#include <vtkPoints.h>
-#include <vtkPolyData.h>
-#include <vtkStaticCellLocator.h>
-
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <utility>
 
+namespace
+{
 using GraphicsRangeGeometry::detail::stopRequested;
+
+// Dimensionless barycentric tolerance for inclusive boundary coverage:
+// absorbs IEEE-754 double rounding (~1e-15) on exact vertices and edges while
+// cleanly excluding points genuinely outside a triangle (e.g. >= 1e-9).
+constexpr double kBarycentricEpsilon = 1.0e-12;
+constexpr double kBoundsPadSamples = 1.0e-9;
+
+[[nodiscard]] inline double edgeFunction(
+    const double ax, const double ay,
+    const double bx, const double by,
+    const double px, const double py) noexcept
+{
+    return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+}
+}
 
 GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
     GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh,
@@ -23,63 +36,118 @@ GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
     const auto layout = GraphicsRangeGeometry::detail::describeProjection(mesh.xyz, options);
     if (!layout || stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
 
-    auto rasterRes = GraphicsRangeGeometry::detail::projectionRaster(builder, *layout, options.spacing, mesh.coordinateUnit);
+    auto rasterRes = GraphicsRangeGeometry::detail::projectionRaster(
+        builder, *layout, options.spacing, mesh.coordinateUnit);
     if (!rasterRes) return rasterRes.error();
     auto raster = std::move(rasterRes).value();
     auto& range = raster.range;
 
-    vtkNew<vtkPoints> points;
-    const auto pointCount = mesh.xyz.size() / 3;
-    points->SetNumberOfPoints(static_cast<vtkIdType>(pointCount));
-    for (std::size_t point = 0; point < pointCount; ++point)
-    {
-        if (point % 4096 == 0 && stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
-        points->SetPoint(static_cast<vtkIdType>(point), mesh.xyz.data() + point * 3);
-    }
-
-    vtkNew<vtkCellArray> cells;
-    cells->AllocateExact(static_cast<vtkIdType>(mesh.triangles.size() / 3),
-                         static_cast<vtkIdType>(mesh.triangles.size()));
-    for (std::size_t base = 0; base < mesh.triangles.size(); base += 3)
-    {
-        if (base % 12288 == 0 && stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
-        const vtkIdType vertices[] = {mesh.triangles[base], mesh.triangles[base + 1], mesh.triangles[base + 2]};
-        cells->InsertNextCell(3, vertices);
-    }
-    vtkNew<vtkPolyData> polyData;
-    polyData->SetPoints(points);
-    polyData->SetPolys(cells);
-    vtkNew<vtkStaticCellLocator> locator;
-    locator->SetDataSet(polyData);
-    locator->BuildLocator();
-
     const auto [u, v, depth] = layout->axes;
-    const auto margin = std::max(1.0, (layout->high[depth] - layout->low[depth]) * 0.001);
-    double start[3]{}, end[3]{};
-    start[depth] = layout->high[depth] + margin;
-    end[depth] = layout->low[depth] - margin;
-    if (options.side == GraphicsRangeGeometry::ProjectionSide::Negative) std::swap(start[depth], end[depth]);
+    const bool positive = options.side == GraphicsRangeGeometry::ProjectionSide::Positive;
+    const double xOffset = range.xOffset;
+    const double yOffset = range.yOffset;
+    const double spacing = options.spacing;
+    const double invSpacing = 1.0 / spacing;
+    const int width = range.width;
+    const int height = range.height;
+    const std::size_t vertexCount = mesh.xyz.size() / 3U;
 
-    vtkNew<vtkGenericCell> cell;
     bool any = false;
-    for (int row = 0; row < range.height; ++row)
+    for (std::size_t base = 0; base < mesh.triangles.size(); base += 3U)
     {
-        if (stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
-        start[v] = end[v] = range.yOffset + row * options.spacing;
-        for (int column = 0; column < range.width; ++column)
+        if (base % 12288U == 0U && stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
+
+        const std::uint32_t i0 = mesh.triangles[base];
+        const std::uint32_t i1 = mesh.triangles[base + 1U];
+        const std::uint32_t i2 = mesh.triangles[base + 2U];
+        if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount)
         {
-            start[u] = end[u] = range.xOffset + column * options.spacing;
-            double distance{}, hit[3]{}, parametric[3]{};
-            int subId{};
-            vtkIdType cellId{};
-            if (!locator->IntersectWithLine(start, end, options.spacing * 1.0e-8, distance,
-                                           hit, parametric, subId, cellId, cell)) continue;
-            const auto index = static_cast<std::size_t>(row) * range.width + column;
-            raster.zValues[index] = static_cast<float>(hit[depth]);
-            raster.validMask[index] = 1;
-            any = true;
+            return GraphicsFrameError::InvalidInput;
+        }
+
+        const std::size_t o0 = static_cast<std::size_t>(i0) * 3U;
+        const std::size_t o1 = static_cast<std::size_t>(i1) * 3U;
+        const std::size_t o2 = static_cast<std::size_t>(i2) * 3U;
+
+        double x0 = mesh.xyz[o0 + u];
+        double y0 = mesh.xyz[o0 + v];
+        double z0 = mesh.xyz[o0 + depth];
+
+        double x1 = mesh.xyz[o1 + u];
+        double y1 = mesh.xyz[o1 + v];
+        double z1 = mesh.xyz[o1 + depth];
+
+        double x2 = mesh.xyz[o2 + u];
+        double y2 = mesh.xyz[o2 + v];
+        double z2 = mesh.xyz[o2 + depth];
+
+        double area2 = edgeFunction(x0, y0, x1, y1, x2, y2);
+        if (!std::isfinite(area2) || area2 == 0.0) continue;
+
+        if (area2 < 0.0)
+        {
+            std::swap(x1, x2);
+            std::swap(y1, y2);
+            std::swap(z1, z2);
+            area2 = -area2;
+        }
+
+        const double invArea2 = 1.0 / area2;
+        if (!std::isfinite(invArea2)) continue;
+
+        const double minX = std::min({x0, x1, x2});
+        const double maxX = std::max({x0, x1, x2});
+        const double minY = std::min({y0, y1, y2});
+        const double maxY = std::max({y0, y1, y2});
+
+        const double rawColMin = std::floor((minX - xOffset) * invSpacing - kBoundsPadSamples);
+        const double rawColMax = std::ceil((maxX - xOffset) * invSpacing + kBoundsPadSamples);
+        const double rawRowMin = std::floor((minY - yOffset) * invSpacing - kBoundsPadSamples);
+        const double rawRowMax = std::ceil((maxY - yOffset) * invSpacing + kBoundsPadSamples);
+
+        const int colMin = std::max(0, static_cast<int>(rawColMin));
+        const int colMax = std::min(width - 1, static_cast<int>(rawColMax));
+        const int rowMin = std::max(0, static_cast<int>(rawRowMin));
+        const int rowMax = std::min(height - 1, static_cast<int>(rawRowMax));
+        if (colMin > colMax || rowMin > rowMax) continue;
+
+        for (int row = rowMin; row <= rowMax; ++row)
+        {
+            if (stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
+            const double py = yOffset + static_cast<double>(row) * spacing;
+            const std::size_t rowOffset = static_cast<std::size_t>(row) * static_cast<std::size_t>(width);
+
+            for (int col = colMin; col <= colMax; ++col)
+            {
+                const double px = xOffset + static_cast<double>(col) * spacing;
+
+                const double w0 = edgeFunction(x1, y1, x2, y2, px, py) * invArea2;
+                if (w0 < -kBarycentricEpsilon) continue;
+                const double w1 = edgeFunction(x2, y2, x0, y0, px, py) * invArea2;
+                if (w1 < -kBarycentricEpsilon) continue;
+                const double w2 = edgeFunction(x0, y0, x1, y1, px, py) * invArea2;
+                if (w2 < -kBarycentricEpsilon) continue;
+
+                const double cw0 = std::clamp(w0, 0.0, 1.0);
+                const double cw1 = std::clamp(w1, 0.0, 1.0);
+                const double cw2 = std::clamp(w2, 0.0, 1.0);
+                const double weightSum = cw0 + cw1 + cw2;
+                if (weightSum <= 0.0 || !std::isfinite(weightSum)) continue;
+
+                const float z = static_cast<float>((cw0 * z0 + cw1 * z1 + cw2 * z2) / weightSum);
+                if (!std::isfinite(z)) continue;
+
+                const std::size_t index = rowOffset + static_cast<std::size_t>(col);
+                if (!raster.validMask[index] || (positive ? z > raster.zValues[index] : z < raster.zValues[index]))
+                {
+                    raster.zValues[index] = z;
+                    raster.validMask[index] = 1;
+                    any = true;
+                }
+            }
         }
     }
+
 #ifdef GRAPHICSENGINE_TEST_PROJECTION_CANCEL
     GraphicsRangeGeometry::detail::testBeforeProjectionSeal(cancelled);
 #endif

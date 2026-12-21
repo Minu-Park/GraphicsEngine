@@ -102,7 +102,7 @@ The validation workflow calls these platform lanes when required:
 
 | Workflow | Required coverage when affected |
 | --- | --- |
-| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDK and native FramePlane and FrameBridge process tests |
+| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDKs including VTK-free MeshProjection, and native FramePlane and FrameBridge process tests |
 | [GE v2 Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk.yml) | Linux full Qt/VTK and software OpenGL framebuffer |
 | [GE v2 Windows Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows full Qt/VTK, Workbench 2D/3D framebuffer and relocated MeshProjection SDK |
 
@@ -122,7 +122,7 @@ a non-skipped passing result for every registered test and the same named
 QtTest witnesses. Any platform-specific or explicit opt-in QtTest row skips
 are reported separately and are not verification. Workbench is built in a
 separate composition for framebuffer evidence; the Windows lane also checks
-the relocated VTK compute-only MeshProjection SDK.
+the relocated VTK-free MeshProjection SDK independently of the renderer.
 
 For docs-only changes the official CI evidence is the exact-tree documentation/policy
 check. For source, test or build changes, retain the required hosted lanes and

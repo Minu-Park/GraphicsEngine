@@ -9,10 +9,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
-#include <memory>
 #include <iostream>
-#include <iomanip>
-#include <optional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,8 +22,6 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #endif
-
-std::optional<float> legacyXyPositiveRay(const SurfaceMeshData& mesh, double x, double y, double spacing);
 
 namespace
 {
@@ -91,12 +87,11 @@ void checkLoadedWindowsModules()
         for (auto& c : name)
             if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
         if (name.compare(0, 3, L"lib") == 0) name.erase(0, 3);
-        constexpr const wchar_t* forbidden[]{L"qt", L"vtkrendering", L"vtkinteraction", L"vtkviews",
-            L"vtkguisupport", L"opengl", L"glx", L"egl", L"gl.", L"gles", L"gldispatch", L"x11",
-            L"xcb", L"wayland", L"d3d", L"dxgi", L"dcomp", L"dwmapi"};
+        constexpr const wchar_t* forbidden[]{L"qt", L"vtk", L"opengl", L"glx", L"egl", L"gl.",
+            L"gles", L"gldispatch", L"x11", L"xcb", L"wayland", L"d3d", L"dxgi", L"dcomp", L"dwmapi"};
         for (const auto* prefix : forbidden) {
             if (name.find(prefix) == 0) {
-                std::wcerr << L"Unexpected graphics module loaded: " << module.szModule << L'\n';
+                std::wcerr << L"Unexpected graphics/VTK module loaded: " << module.szModule << L'\n';
                 assert(false);
             }
         }
@@ -151,36 +146,30 @@ void layersAndLifetime()
     }
 }
 
-void nearEdgeUsesVtkTolerance()
+void deterministicNearEdgePolicy()
 {
     constexpr auto plane = ProjectionPlane::XY;
     GraphicsFrameBuilder source;
-    // Above a solid square, the triangle's diagonal is exactly x+y==1.
+    // Above a solid square (z=0), the foreground triangle's diagonal is exactly x+y==1 (z=10).
     const auto surface = mesh(source, plane, {0,0,0, 1,0,0, 0,1,0, 1,1,0, 0,0,10, 1,0,10, 0,1,10},
         {0,1,2, 1,3,2, 4,5,6});
     GraphicsFrameBuilder destination;
-    const auto belowTolerance = GraphicsMeshProjection::project(
+    const auto onEdge = GraphicsMeshProjection::project(
+        destination, surface, {plane, ProjectionSide::Positive, .5});
+    const auto outsideEdge = GraphicsMeshProjection::project(
         destination, surface, {plane, ProjectionSide::Positive, .500000001});
-    const auto aboveTolerance = GraphicsMeshProjection::project(
-        destination, surface, {plane, ProjectionSide::Positive, .500000010});
-    assert(belowTolerance && aboveTolerance);
-    const auto index = 1U + static_cast<unsigned>(belowTolerance.value().width);
-    assert(belowTolerance.value().width == 3 && aboveTolerance.value().width == 3);
-    assert(belowTolerance.value().validMask[index] == 1 && aboveTolerance.value().validMask[index] == 1);
-    for (const auto& probe : {std::make_pair(.500000001, &belowTolerance.value()),
-                              std::make_pair(.500000010, &aboveTolerance.value())}) {
-        const auto expected = legacyXyPositiveRay(surface, probe.first, probe.first, probe.first);
-        assert(expected && probe.second->zValues[index] == *expected);
-        std::cout << "Legacy near-edge ray (spacing " << std::setprecision(12) << probe.first
-                  << "): " << *expected << '\n';
-    }
+    assert(onEdge && outsideEdge);
+    const auto index = 1U + static_cast<unsigned>(onEdge.value().width);
+    assert(onEdge.value().width == 3 && outsideEdge.value().width == 3);
+    assert(onEdge.value().validMask[index] == 1 && onEdge.value().zValues[index] == 10.0F);
+    assert(outsideEdge.value().validMask[index] == 1 && outsideEdge.value().zValues[index] == 0.0F);
 }
 
-void spatialBinsPreserveLegacyNearEdgeHits()
+void offRayDonorsDoNotPerturbHits()
 {
     constexpr auto plane = ProjectionPlane::XY;
     const auto depthAtProbe = [&](bool addDonors, bool addBack) {
-        std::vector<float> coordinates{-1,0,10, -1.0e-9F,0,10, -1.0e-9F,2,10};
+        std::vector<float> coordinates{-1,0,10, 0,0,10, 0,2,10};
         std::vector<std::uint32_t> triangles{0, 1, 2};
         if (addBack) {
             coordinates.insert(coordinates.end(), {-1,0,0, 1,0,0, -1,2,0, 1,2,0});
@@ -204,24 +193,11 @@ void spatialBinsPreserveLegacyNearEdgeHits()
         const auto column = static_cast<int>(-range.xOffset);
         assert(range.yOffset == 0 && column >= 0 && column < range.width && range.height > 1);
         const auto index = static_cast<std::size_t>(range.width + column);
-        const auto expected = legacyXyPositiveRay(surface, 0, 1, 1);
-        assert((range.validMask[index] != 0) == expected.has_value());
-        if (expected) assert(range.zValues[index] == *expected);
-        else assert(std::isnan(range.zValues[index]));
-        return expected;
+        assert(range.validMask[index] == 1 && range.zValues[index] == 10.0F);
     };
-    // Off-ray cells change vtkStaticCellLocator's automatic partitioning.
-    // Do not replace locator behavior by triangle-footprint membership.
-    const auto noDonors = depthAtProbe(false, true);
-    const auto throughToBack = depthAtProbe(true, true);
-    const auto miss = depthAtProbe(true, false);
-    // The historical outcomes differ across VTK versions. Keep the
-    // observation in the log and require parity within the active version.
-    const auto report = [](std::optional<float> depth) {
-        return depth ? std::to_string(*depth) : std::string("miss");
-    };
-    std::cout << "Legacy bin ray (no donors, donors/back, donors/no back): "
-              << report(noDonors) << ", " << report(throughToBack) << ", " << report(miss) << '\n';
+    depthAtProbe(false, true);
+    depthAtProbe(true, true);
+    depthAtProbe(true, false);
 }
 
 void failuresDoNotPublish()
@@ -252,8 +228,8 @@ void failuresDoNotPublish()
 int main()
 {
     layersAndLifetime();
-    nearEdgeUsesVtkTolerance();
-    spatialBinsPreserveLegacyNearEdgeHits();
+    deterministicNearEdgePolicy();
+    offRayDonorsDoNotPerturbHits();
     failuresDoNotPublish();
 #ifdef _WIN32
     checkLoadedWindowsModules();
