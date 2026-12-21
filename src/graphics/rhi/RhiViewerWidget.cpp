@@ -140,14 +140,26 @@ void RhiViewerWidget::clearData()
 GraphicsCameraState RhiViewerWidget::fittedCamera() const
 {
     GraphicsCameraState camera;
-    camera.parallelProjection = true;
     camera.focalPoint = m_center;
     const double span = std::max({m_halfExtent[0], m_halfExtent[1], m_halfExtent[2], 1.0});
     const double aspect = height() > 0 ? std::max(double(width()) / height(), .1) : 1.0;
     camera.parallelScale = 1.25 * std::max({m_halfExtent[0] / aspect,m_halfExtent[1],m_halfExtent[2],1.0});
     const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
+    // A file-view reset keeps the projection already established for this grid,
+    // even if the other 3D display mode offers a different resource hint.
+    camera.parallelProjection = m_preserveHint && m_established
+        ? m_established->parallelProjection : hint.parallelProjection;
     camera.viewUp = hint.viewUp;
-    const double distance = std::max(hint.distanceScale, 1.0) * span * 4.0;
+    double fittedDistance = span * 4.0;
+    if (!camera.parallelProjection) {
+        // Fit the bounding sphere to the narrower field of view. As the
+        // viewport narrows, fitting to the vertical angle alone clips X.
+        const double vertical = camera.viewAngle * 0.008726646259971648;
+        const double halfFov = std::min(vertical, std::atan(std::tan(vertical) * aspect));
+        const double radius = std::hypot(m_halfExtent[0], m_halfExtent[1], m_halfExtent[2]);
+        fittedDistance = std::max(fittedDistance, 1.1 * radius / std::sin(halfFov));
+    }
+    const double distance = std::max(hint.distanceScale, 1.0) * fittedDistance;
     for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * hint.lookDirection[n];
     camera.clippingRange = {.01, (distance + span * 3.0)};
     return withContentClipping(camera);
