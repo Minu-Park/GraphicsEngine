@@ -131,7 +131,8 @@ public:
     // The host calls resetGraphics before its QRhi dies or changes. CPU data
     // remains available for the next context. No QWidget/QQuick state is owned.
     void resetGraphics();
-    bool draw(QRhi&, QRhiRenderTarget&, QRhiCommandBuffer&);
+    void setPointCloudSize(int logicalPixels) { m_logicalPointSize = logicalPixels; }
+    bool draw(QRhi&, QRhiRenderTarget&, QRhiCommandBuffer&, QSize logicalSize);
     // The host acknowledges composition, not publication or command recording.
     void didSubmit();
     // Top-left logical widget coordinates. A staged camera or frame is not
@@ -141,7 +142,7 @@ public:
     [[nodiscard]] std::size_t geometryUploads() const { return m_geometryUploads; }
 
 private:
-    bool ensurePipeline(QRhiRenderTarget&);
+    bool ensurePipeline(QRhiRenderTarget&, bool pointSprites);
     bool ensureUniforms();
 
     struct InspectableDraw
@@ -149,7 +150,7 @@ private:
         std::shared_ptr<const DrawPayload> payload;
         QMatrix4x4 projection;
         QSize pixels;
-        float pointSize;
+        QSize pointSize;
         bool cullBackfaces;
     };
     std::shared_ptr<const DrawPayload> m_payload;
@@ -160,6 +161,8 @@ private:
     QRhi* m_rhi = nullptr;
     QRhiRenderPassDescriptor* m_renderPass = nullptr;
     int m_samples = 0;
+    int m_logicalPointSize = 1;
+    bool m_pointSprites = false;
     bool m_needsUpload = true;
     bool m_cullBackfaces = false;
     std::size_t m_geometryUploads = 0;

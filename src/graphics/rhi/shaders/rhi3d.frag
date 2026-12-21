@@ -7,6 +7,7 @@ layout(std140, binding = 0) uniform SceneUniforms {
     mat4 mvp;
     mat4 modelView;
     vec4 params; // x = pointSize, y = lightingEnabled, z = opacity, w = isSurface
+    vec4 pointSpriteStep;
 } ubuf;
 
 layout(location = 0) out vec4 fragColor;

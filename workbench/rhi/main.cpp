@@ -74,7 +74,7 @@ protected:
     {
         m_backend = QRhi::Null;
         if (auto* device = rhi(); device && device->backend() == expectedBackend
-            && renderTarget() && commands && m_core.draw(*device, *renderTarget(), *commands)) {
+            && renderTarget() && commands && m_core.draw(*device, *renderTarget(), *commands, size())) {
             m_backend = device->backend();
             m_encodedSize = size();
         }
