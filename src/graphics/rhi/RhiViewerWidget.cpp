@@ -1,0 +1,417 @@
+#include "RhiViewerWidget.h"
+
+#include "graphics/PresentationCompletion.h"
+
+#include <QApplication>
+#include <QMouseEvent>
+#include <QWheelEvent>
+#include <QQuaternion>
+#include <rhi/qrhi.h>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace ge::rhi
+{
+namespace
+{
+#if defined(Q_OS_MACOS)
+constexpr auto requestedApi = QRhiWidget::Api::Metal;
+constexpr auto expectedBackend = QRhi::Metal;
+#elif defined(Q_OS_WIN)
+constexpr auto requestedApi = QRhiWidget::Api::Direct3D11;
+constexpr auto expectedBackend = QRhi::D3D11;
+#else
+constexpr auto requestedApi = QRhiWidget::Api::Vulkan;
+constexpr auto expectedBackend = QRhi::Vulkan;
+#endif
+
+QVector3D vector(const std::array<double,3>& x)
+{
+    return {float(x[0]),float(x[1]),float(x[2])};
+}
+}
+
+RhiViewerWidget::RhiViewerWidget(QWidget* parent) : QRhiWidget(parent)
+{
+    setObjectName(QStringLiteral("GraphicsNativeRhiView"));
+    setApi(requestedApi);
+    connect(this, &QRhiWidget::frameSubmitted, this, &RhiViewerWidget::finishSubmission);
+}
+
+void RhiViewerWidget::setScalarImage(const GraphicsImage& image, const std::uint64_t revision)
+{
+    const auto identity = ++m_internalRevision;
+    present(makeScalarImagePayload(image, identity), revision);
+}
+
+bool RhiViewerWidget::setPreparedRange(const NativeRangeSurface& geometry,
+                                     std::shared_ptr<const RangeFrame> source,
+                                     const std::uint64_t revision)
+{
+    auto payload = makeDrawPayload(geometry, std::move(source), ++m_internalRevision, {});
+    const bool visible = payload.has_value();
+    present(std::move(payload), revision);
+    return visible;
+}
+
+void RhiViewerWidget::setRangeFrame(RangeFrame&& frame, const std::uint64_t revision)
+{
+    auto source = std::make_shared<const RangeFrame>(std::move(frame));
+    const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*source);
+    if (geometry) setPreparedRange(*geometry, std::move(source), revision);
+    else present(std::nullopt, revision);
+}
+
+void RhiViewerWidget::setPointCloud(PointCloudData&& points, const std::uint64_t revision)
+{
+    present(makeDrawPayload(points, ++m_internalRevision), revision);
+}
+
+void RhiViewerWidget::setPointCloud(PointCloudData&& points, std::shared_ptr<const RangeFrame> source,
+                                   std::vector<std::size_t> rows, const std::uint64_t revision)
+{
+    present(makeDrawPayload(points, {std::move(source),std::move(rows),
+            ++m_internalRevision,{}}), revision);
+}
+
+void RhiViewerWidget::setSurfaceMesh(SurfaceMeshData&& mesh, const std::uint64_t revision)
+{
+    present(makeDrawPayload(mesh, ++m_internalRevision), revision);
+}
+
+void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uint64_t revision)
+{
+    if (!payload) {
+        discardConversion(revision, graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+        clearData();
+        return;
+    }
+    const bool first = m_points == 0;
+    m_points = payload->vertices.size();
+    m_hasTriangles = !payload->indices.empty();
+    m_staged = payload->source ? std::visit([](const auto& source) { return source.revision; }, *payload->source) : 0U;
+    const auto origin = payload->source ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload->source)
+                                        : std::array<double,3>{};
+    std::array<double,3> lo{}, hi{};
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        lo[axis] = hi[axis] = payload->vertices.front().position[axis];
+        for (const auto& vertex : payload->vertices) {
+            lo[axis] = std::min(lo[axis], double(vertex.position[axis]));
+            hi[axis] = std::max(hi[axis], double(vertex.position[axis]));
+        }
+        m_center[axis] = origin[axis] + (lo[axis] + hi[axis]) * .5;
+        m_halfExtent[axis] = (hi[axis] - lo[axis]) * .5;
+    }
+    m_core.setPayload(std::move(*payload));
+    m_contributions.installRevision(revision, m_counters.get());
+    m_installedRevision = revision;
+    if (first || !m_camera) resetCamera();
+    update();
+}
+
+void RhiViewerWidget::clearData()
+{
+    m_core.setPayload({});
+    m_points = m_staged = m_installedRevision = 0;
+    m_hasTriangles = false;
+    m_drag.reset();
+    m_camera.reset();
+    m_established.reset();
+    m_hint.reset();
+    setScreenProjection({});
+    m_contributions.clearPending(m_counters.get(), graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+    flushTargetObservations();
+    reportInspection({});
+    update();
+}
+
+GraphicsCameraState RhiViewerWidget::fittedCamera() const
+{
+    GraphicsCameraState camera;
+    camera.parallelProjection = true;
+    camera.focalPoint = m_center;
+    const double span = std::max({m_halfExtent[0], m_halfExtent[1], m_halfExtent[2], 1.0});
+    const double aspect = height() > 0 ? std::max(double(width()) / height(), .1) : 1.0;
+    camera.parallelScale = 1.25 * std::max({m_halfExtent[0] / aspect,m_halfExtent[1],m_halfExtent[2],1.0});
+    const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
+    camera.viewUp = hint.viewUp;
+    const double distance = std::max(hint.distanceScale, 1.0) * span * 4.0;
+    for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * hint.lookDirection[n];
+    camera.clippingRange = {.01, (distance + span * 3.0)};
+    return camera;
+}
+
+void RhiViewerWidget::resetCamera()
+{
+    if (!m_points) return;
+    if (setCameraState(fittedCamera())) m_established = currentCameraView();
+}
+
+InitialView3D RhiViewerWidget::currentCameraView() const
+{
+    if (!m_camera) return {};
+    const auto& c = *m_camera;
+    const QVector3D direction{float(c.focalPoint[0]-c.position[0]),
+                              float(c.focalPoint[1]-c.position[1]),float(c.focalPoint[2]-c.position[2])};
+    const auto look = direction.normalized();
+    return {{look.x(),look.y(),look.z()},c.viewUp,1.0,c.parallelProjection};
+}
+
+bool RhiViewerWidget::setCameraState(const GraphicsCameraState& camera)
+{
+    if (!m_core.setCamera(camera)) return false;
+    m_camera = camera;
+    update();
+    return true;
+}
+
+void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
+{
+    if (!m_camera || !graphicsCameraRotationIsValid(azimuth, elevation)) return;
+    auto camera = *m_camera;
+    const QVector3D delta{float(camera.position[0]-camera.focalPoint[0]),
+                          float(camera.position[1]-camera.focalPoint[1]),
+                          float(camera.position[2]-camera.focalPoint[2])};
+    const auto up = vector(camera.viewUp);
+    const auto spin = QQuaternion::fromAxisAndAngle(up,float(azimuth));
+    const auto axis = QVector3D::crossProduct(up,spin.rotatedVector(delta)).normalized();
+    const auto tilt = QQuaternion::fromAxisAndAngle(axis,float(elevation));
+    const auto rotation = tilt * spin;
+    const auto moved = rotation.rotatedVector(delta);
+    const auto rotatedUp = rotation.rotatedVector(up);
+    camera.position = {camera.focalPoint[0]+moved.x(),camera.focalPoint[1]+moved.y(),camera.focalPoint[2]+moved.z()};
+    camera.viewUp = {rotatedUp.x(),rotatedUp.y(),rotatedUp.z()};
+    setCameraState(camera);
+}
+
+void RhiViewerWidget::zoomCamera(double factor)
+{
+    if (!m_camera || !graphicsCameraDollyIsValid(*m_camera, factor)) return;
+    auto camera = *m_camera;
+    if (camera.parallelProjection) camera.parallelScale /= factor;
+    else for (int axis = 0; axis < 3; ++axis)
+        camera.position[axis] = camera.focalPoint[axis]
+            + (camera.position[axis] - camera.focalPoint[axis]) / factor;
+    setCameraState(camera);
+}
+
+void RhiViewerWidget::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
+{
+    m_projection = transform;
+    m_core.setScreenProjection(transform);
+    update();
+}
+
+void RhiViewerWidget::setPointInspectionEnabled(bool enabled)
+{
+    m_inspection = enabled;
+    if (!enabled) reportInspection({});
+}
+
+void RhiViewerWidget::reportInspection(const QString& text)
+{
+    if (text == m_lastInspection) return;
+    m_lastInspection = text;
+    emit hoverInfoChanged(text);
+}
+
+void RhiViewerWidget::panCamera(double dx, double dy)
+{
+    if (!m_camera || height() <= 0) return;
+    auto camera = *m_camera;
+    std::array<double, 3> look;
+    for (int axis = 0; axis < 3; ++axis)
+        look[axis] = camera.focalPoint[axis] - camera.position[axis];
+    const auto basis = GraphicsScreenProjection::cameraBasis(look, camera.viewUp);
+    if (!basis.valid) return;
+    const double halfHeight = camera.parallelProjection ? camera.parallelScale
+        : std::hypot(look[0], look[1], look[2]) * std::tan(camera.viewAngle * 0.008726646259971648);
+    const double perPixel = 2.0 * halfHeight / height();
+    for (int axis = 0; axis < 3; ++axis) {
+        const double shift = -(basis.right[axis] * dx + basis.up[axis] * dy) * perPixel;
+        camera.position[axis] += shift;
+        camera.focalPoint[axis] += shift;
+    }
+    setCameraState(camera);
+}
+
+void RhiViewerWidget::mousePressEvent(QMouseEvent* event)
+{
+    const auto modifiers = event->modifiers();
+    const auto button = event->button();
+    const bool pan = (button == Qt::MiddleButton && modifiers == Qt::NoModifier)
+        || (button == Qt::LeftButton && modifiers == Qt::ShiftModifier);
+    if (m_camera && (pan || (button == Qt::LeftButton && modifiers == Qt::NoModifier))) {
+        m_drag = Drag{button, event->position(), pan};
+        event->accept();
+        return;
+    }
+    QRhiWidget::mousePressEvent(event);
+}
+
+void RhiViewerWidget::mouseMoveEvent(QMouseEvent* event)
+{
+    if (!m_drag || !(event->buttons() & m_drag->button) || width() <= 0 || height() <= 0) {
+        QRhiWidget::mouseMoveEvent(event);
+        return;
+    }
+    const auto delta = event->position() - m_drag->position;
+    if (m_drag->moved || delta.manhattanLength() >= QApplication::startDragDistance()) {
+        // One inverse screen transform; Qt event Y goes down, the shared
+        // projection contract takes a positive up delta in display space.
+        const auto world = GraphicsScreenProjection::displayedDeltaToUntransformed(
+            m_projection, delta.x(), -delta.y());
+        if (m_drag->pan) panCamera(world.x, world.y);
+        else rotateCamera(-200.0 * world.x / width(), -200.0 * world.y / height());
+        m_drag->position = event->position();
+        m_drag->moved = true;
+    }
+    event->accept();
+}
+
+void RhiViewerWidget::wheelEvent(QWheelEvent* event)
+{
+    const double delta = event->angleDelta().y() ? double(event->angleDelta().y())
+                                               : double(event->pixelDelta().y());
+    if (!m_camera || !delta || event->modifiers() != Qt::NoModifier) {
+        QRhiWidget::wheelEvent(event);
+        return;
+    }
+    zoomCamera(std::pow(1.21, std::clamp(delta / 120.0, -8.0, 8.0)));
+    event->accept();
+}
+
+void RhiViewerWidget::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (m_drag && event->button() == m_drag->button) {
+        const bool isDrag = m_drag->moved || m_drag->pan;
+        m_drag.reset();
+        if (isDrag) { event->accept(); return; }
+    }
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier && m_inspection) {
+        const auto current = m_submittedSize == size() ? m_core.inspect(event->position(), size()) : std::nullopt;
+        if (current) {
+            if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&*current)) {
+                reportInspection(tr("Pixel [%1, %2]  Value %3")
+                    .arg(scalar->pixel.x).arg(scalar->pixel.y).arg(scalar->pixel.value,0,'g',17));
+            } else if (const auto* vertex = std::get_if<PickedGeometryVertex>(&*current)) {
+                auto detail = tr("Point %1  X %2  Y %3  Z %4").arg(vertex->vertex)
+                    .arg(vertex->position[0], 0, 'f', 3).arg(vertex->position[1], 0, 'f', 3)
+                    .arg(vertex->position[2], 0, 'f', 3);
+                if (vertex->calibrated) detail += tr(" mm");
+                if (vertex->scalar) detail += tr("  S %1").arg(*vertex->scalar, 0, 'g', 9);
+                if (vertex->rgb) detail += tr("  RGB [%1, %2, %3]")
+                    .arg((*vertex->rgb)[0]).arg((*vertex->rgb)[1]).arg((*vertex->rgb)[2]);
+                reportInspection(detail);
+            } else {
+                const auto& point = std::get<PickedRangeSample>(*current);
+                auto detail = tr("Sample %1  X %2  Y %3 (%4)  Z %5 mm").arg(point.sample)
+                    .arg(point.position[0], 0, 'f', 3).arg(point.position[1], 0, 'f', 3)
+                    .arg(point.pixelGridXY ? tr("px") : tr("mm")).arg(point.position[2], 0, 'f', 3);
+                if (point.rawSensorDepth) detail += tr("  Raw %1").arg(*point.rawSensorDepth);
+                if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
+                reportInspection(detail);
+            }
+        } else reportInspection({});
+        event->accept();
+        return;
+    }
+    QRhiWidget::mouseReleaseEvent(event);
+}
+
+void RhiViewerWidget::render(QRhiCommandBuffer* commands)
+{
+    auto* device = rhi();
+    if (!device || device->backend() != expectedBackend || !commands || !renderTarget()) return;
+    if (!m_core.draw(*device, *renderTarget(), *commands)) return;
+    m_encoded = true;
+    m_encodedSize = size();
+    if (m_installedRevision != m_encodedRevision) {
+        m_contributions.beginPaintOrRender();
+        m_encodedRevision = m_installedRevision;
+        m_newContent = true;
+    }
+}
+
+void RhiViewerWidget::finishSubmission()
+{
+    if (!std::exchange(m_encoded, false)) return;
+    m_core.didSubmit();
+    m_submittedSize = m_encodedSize;
+    const bool newContent = std::exchange(m_newContent,false);
+    if (newContent) m_contributions.completeRender(m_counters.get(), true);
+    if (m_counters) {
+        m_counters->notePaintCall();
+        if (newContent) m_counters->noteRenderedFrame();
+    }
+    flushTargetObservations();
+    QPointer<RhiViewerWidget> self(this);
+    emit renderFinished();
+    if (self) drainPresentationCompletions(m_waiters);
+}
+
+void RhiViewerWidget::releaseResources()
+{
+    m_encoded = m_newContent = false;
+    m_encodedRevision = 0U;
+    m_core.resetGraphics();
+    m_submittedSize = {};
+}
+
+void RhiViewerWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
+{
+    if (counters) reserveContributionSlots(counters->slotCount());
+    m_counters = std::move(counters);
+}
+void RhiViewerWidget::submitConversion(std::uint64_t revision, std::size_t slot)
+{
+    m_contributions.submitConversion(revision, slot, m_counters.get());
+}
+void RhiViewerWidget::submitConversion(std::uint64_t revision, const std::size_t* slotIndices, std::size_t count)
+{
+    m_contributions.submitConversion(revision, slotIndices, count, m_counters.get());
+}
+void RhiViewerWidget::discardConversion(std::uint64_t revision,
+    graphics::PresentationPaintCounters::ContributionOutcome reason)
+{
+    m_contributions.discardSubmitted(revision, m_counters.get(), reason);
+    flushTargetObservations();
+}
+void RhiViewerWidget::observeTarget(std::uint64_t revision, graphics::SourceContributionTracker::TargetObserver observer)
+{
+    if (!observer) return;
+    m_contributions.observe(PresentationTargetDispatcher::instance().makeObserver(revision, std::move(observer)),
+                            !isVisible());
+    flushTargetObservations();
+}
+void RhiViewerWidget::cancelTargetObservations()
+{
+    m_contributions.cancelObservations();
+    flushTargetObservations();
+}
+void RhiViewerWidget::flushTargetObservations()
+{
+    auto completed = m_contributions.takeCompleted();
+    if (!completed.empty()) PresentationTargetDispatcher::instance().enqueue(std::move(completed));
+}
+void RhiViewerWidget::whenRendered(std::function<void()> completion)
+{
+    if (!completion) return;
+    if (!isVisible()) { completion(); return; }
+    m_waiters.push_back(std::move(completion));
+    update();
+}
+
+void RhiViewerWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
+{
+    if (graphicsSurfaceAppearanceIsValid(options)) m_surfaceOptions = options;
+}
+void RhiViewerWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
+{
+    if (graphicsPointCloudAppearanceIsValid(options)) m_cloudOptions = options;
+}
+QJsonObject RhiViewerWidget::diagnosticRenderTiming() const { return {}; }
+void RhiViewerWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers&) const {}
+}

@@ -27,13 +27,9 @@
 #include <memory>
 #include <vector>
 
-#include <vtkSmartPointer.h>
-
 struct GraphicsDiagnosticBuffers;
-struct RangeSurfaceGeometry;
+struct GraphicsViewerPreparedRange;
 class QAction;
-class VtkViewWidget;
-class vtkPolyData;
 
 class GRAPHICSENGINE_EXPORT VtkViewBackend final : public QWidget
 {
@@ -51,7 +47,8 @@ public:
 
     void setRangeFrame(const RangeFrame& frame, std::uint64_t conversionRevision = 0);
     /** Binds prepared organized Surface arrays on the GUI thread. */
-    void setPreparedRange(RangeSurfaceGeometry&& geometry, std::uint64_t conversionRevision = 0);
+    void setPreparedRange(GraphicsViewerPreparedRange&& geometry, std::shared_ptr<const RangeFrame> source,
+                          std::uint64_t conversionRevision = 0);
     /** @brief Displays an image surface with pixel X/Y and unmodified scalar Z. */
     void setScalarImage(const GraphicsImage& image, std::uint64_t conversionRevision = 0);
     void setRangeFrame(RangeFrame&& frame, std::uint64_t conversionRevision = 0);
@@ -125,7 +122,7 @@ signals:
 
 private:
     std::uint64_t m_targetSerial = 0;
-    VtkViewWidget* m_widget = nullptr;
+    QWidget* m_widget = nullptr;
     QAction* m_actionZoomIn = nullptr;
     QAction* m_actionZoomOut = nullptr;
     QAction* m_actionResetView = nullptr;

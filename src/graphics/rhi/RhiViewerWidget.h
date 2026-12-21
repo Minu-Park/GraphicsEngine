@@ -1,0 +1,128 @@
+#pragma once
+
+#include "RhiDrawCore.h"
+#include "graphics/PresentationPaintCounters.h"
+#include "graphics/data/GraphicsRenderOptions.h"
+
+#include <QJsonObject>
+#include <QRhiWidget>
+#include <deque>
+
+struct GraphicsDiagnosticBuffers;
+class QMouseEvent;
+class QWheelEvent;
+
+namespace ge::rhi
+{
+// The existing Viewer's experimental 3D widget, selected at build time.
+// It only owns drawing, camera and render receipts, never source admission.
+class RhiViewerWidget final : public QRhiWidget
+{
+    Q_OBJECT
+    Q_PROPERTY(qulonglong stagedInspectionRevision READ stagedInspectionRevision)
+    Q_PROPERTY(qulonglong submittedInspectionRevision READ submittedInspectionRevision)
+
+public:
+    explicit RhiViewerWidget(QWidget* parent = nullptr);
+
+    void setScalarImage(const GraphicsImage&, std::uint64_t revision);
+    bool setPreparedRange(const NativeRangeSurface&, std::shared_ptr<const RangeFrame>,
+                          std::uint64_t revision);
+    void setRangeFrame(RangeFrame&&, std::uint64_t revision);
+    void setPointCloud(PointCloudData&&, std::uint64_t revision);
+    void setPointCloud(PointCloudData&&, std::shared_ptr<const RangeFrame>,
+                       std::vector<std::size_t>, std::uint64_t revision);
+    void setSurfaceMesh(SurfaceMeshData&&, std::uint64_t revision);
+    void clearData();
+    [[nodiscard]] bool hasTriangles() const noexcept { return m_hasTriangles; }
+
+    void setSurfaceRenderOptions(const SurfaceRenderOptions&);
+    [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept { return m_surfaceOptions; }
+    void setPointCloudRenderOptions(const PointCloudRenderOptions&);
+    [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept { return m_cloudOptions; }
+    void setInitialViewHint(std::optional<InitialView3D> hint) { m_hint = std::move(hint); }
+    [[nodiscard]] std::optional<InitialView3D> establishedView() const { return m_established; }
+    [[nodiscard]] InitialView3D currentCameraView() const;
+    void setPreserveCameraOnHintChange(bool preserve) noexcept { m_preserveHint = preserve; }
+    void setScreenProjection(const GraphicsScreenProjection::Transform&);
+    [[nodiscard]] const auto& screenProjection() const noexcept { return m_projection; }
+    [[nodiscard]] std::optional<GraphicsCameraState> cameraState() const { return m_camera; }
+    bool setCameraState(const GraphicsCameraState&);
+    void rotateCamera(double azimuth, double elevation);
+    void zoomCamera(double factor);
+    void resetCamera();
+    void setPointInspectionEnabled(bool enabled);
+    [[nodiscard]] bool isPointInspectionEnabled() const noexcept { return m_inspection; }
+
+    void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters>);
+    void reserveContributionSlots(std::size_t count) { m_contributions.reserveSlots(count); }
+    [[nodiscard]] std::uint64_t allocateConversionRevision() noexcept
+    { return m_contributions.allocateRevision(); }
+    void submitConversion(std::uint64_t, std::size_t);
+    void submitConversion(std::uint64_t, const std::size_t*, std::size_t);
+    void discardConversion(std::uint64_t, graphics::PresentationPaintCounters::ContributionOutcome);
+    void observeTarget(std::uint64_t, graphics::SourceContributionTracker::TargetObserver);
+    void cancelTargetObservations();
+    void flushTargetObservations();
+    void whenRendered(std::function<void()>);
+    void setDiagnosticsEnabled(bool enabled) { m_diagnostics = enabled; }
+    [[nodiscard]] QJsonObject diagnosticRenderTiming() const;
+    void appendDiagnosticBuffers(GraphicsDiagnosticBuffers&) const;
+    [[nodiscard]] qulonglong stagedInspectionRevision() const noexcept { return m_staged; }
+    [[nodiscard]] qulonglong submittedInspectionRevision() const { return m_core.submittedInspectionRevision(); }
+
+signals:
+    void hoverInfoChanged(const QString&);
+    void renderFinished();
+
+protected:
+    void render(QRhiCommandBuffer*) override;
+    void releaseResources() override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+
+private:
+    void present(std::optional<DrawPayload>, std::uint64_t revision);
+    void finishSubmission();
+    void reportInspection(const QString&);
+    void panCamera(double dx, double dy);
+    [[nodiscard]] GraphicsCameraState fittedCamera() const;
+
+    struct Drag
+    {
+        Qt::MouseButton button;
+        QPointF position;
+        bool pan;
+        bool moved = false;
+    };
+    std::optional<Drag> m_drag;
+    DrawCore m_core;
+    std::optional<GraphicsCameraState> m_camera;
+    std::optional<InitialView3D> m_hint;
+    std::optional<InitialView3D> m_established;
+    GraphicsScreenProjection::Transform m_projection;
+    std::array<double,3> m_center{};
+    std::array<double,3> m_halfExtent{};
+    std::size_t m_points = 0;
+    std::uint64_t m_staged = 0;
+    std::uint64_t m_internalRevision = 0;
+    std::uint64_t m_encodedRevision = 0;
+    std::uint64_t m_installedRevision = 0;
+    QSize m_encodedSize;
+    QSize m_submittedSize;
+    bool m_hasTriangles = false;
+    bool m_encoded = false;
+    bool m_newContent = false;
+    bool m_inspection = true;
+    bool m_diagnostics = false;
+    bool m_preserveHint = false;
+    QString m_lastInspection;
+    SurfaceRenderOptions m_surfaceOptions;
+    PointCloudRenderOptions m_cloudOptions;
+    std::shared_ptr<graphics::PresentationPaintCounters> m_counters;
+    graphics::SourceContributionTracker m_contributions;
+    std::deque<std::function<void()>> m_waiters;
+};
+}

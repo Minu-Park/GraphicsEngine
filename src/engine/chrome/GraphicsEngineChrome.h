@@ -48,6 +48,7 @@ public:
                         bool canSaveImage,
                         const QList<QAction*>& activeViewActions,
                         QAction* groupEndViewAction = nullptr);
+    void setFileActionsAvailable(bool available);
     void setSaveImageEnabled(bool enabled);
     /** Suppresses a second Save while the worker writes; feedback lives in the viewport overlay. */
     void setSaveInProgress(bool inProgress);
@@ -139,6 +140,7 @@ private:
     bool m_hasRangeMode = false;
     bool m_hasSurfaceMode = false;
     bool m_hasPointCloudMode = false;
+    bool m_fileActionsAvailable = true;
     bool m_saveImageEnabled = false;
     bool m_saveInProgress = false;
     bool m_toolBarBuilt = false;

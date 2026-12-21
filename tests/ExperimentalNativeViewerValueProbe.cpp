@@ -1,0 +1,610 @@
+#include "engine/GraphicsFrameBuilder.h"
+#include "engine/GraphicsFileDialog.h"
+#include "engine/io/GraphicsSaveCoordinator.h"
+#include "engine/GraphicsImageWriter.h"
+#include "engine/GraphicsViewer.h"
+
+#include <QAction>
+#include <QFile>
+#include <QFileInfo>
+#include <QLabel>
+#include <QTemporaryDir>
+#include <QToolBar>
+#include <QMouseEvent>
+#include <QWheelEvent>
+#include <QRhiWidget>
+#include <QtTest/QtTest>
+#include <QScopeGuard>
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+#include <QOpenGLContext>
+#include <QOpenGLWidget>
+#endif
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace
+{
+QObject* viewer3DBackend(const GraphicsViewer& viewer)
+{
+    for (auto* child : viewer.findChildren<QObject*>())
+        if (child->inherits("VtkViewBackend")) return child;
+    return nullptr;
+}
+
+GraphicsFrame scalarFrame(std::uint32_t first)
+{
+    // Keep real padding at the end of each row. Two adjacent source values
+    // distinguish the binding even though absolute Float32 would merge them.
+    const std::array<std::uint32_t,6> data{first, first-1, 0, first-2, first-3, 0};
+    GraphicsImageWriterSource input;
+    input.data = reinterpret_cast<const std::uint8_t*>(data.data());
+    input.size = sizeof(data);
+    input.width = input.height = 2;
+    input.stride = 3 * sizeof(data[0]);
+    input.pixelFormat = GraphicsImagePixelFormat::Mono32;
+    GraphicsFrameBuilder builder;
+    auto image = writeGraphicsImage(builder,input);
+    if (!image.isValid()) return {};
+    builder.addImage("primary",std::move(image));
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
+}
+
+GraphicsFrame rangeFrame(float depth, std::uint16_t raw, float intensity)
+{
+    GraphicsFrameBuilder builder;
+    RangeFrame range;
+    range.width = range.height = 3;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    range.lengthUnit = GraphicsLengthUnit::Micrometer;
+    range.zScale = 2.0;
+    range.zOffset = -1000.0;
+    auto x = builder.adopt(std::vector<float>{-1000,0,1000,-1000,0,1000,-1000,0,1000});
+    auto y = builder.adopt(std::vector<float>{-1000,-1000,-1000,0,0,0,1000,1000,1000});
+    auto z = builder.adopt(std::vector<float>(9, depth));
+    auto codes = builder.adopt(std::vector<std::uint16_t>{raw,102,103,104,105,106,107,108,109});
+    auto signal = builder.adopt(std::vector<float>{intensity,2,3,4,5,6,7,8,9});
+    auto mask = builder.adopt(std::vector<std::uint8_t>{1,1,1,1,1,0,1,0,0});
+    if (!x || !y || !z || !codes || !signal || !mask) return {};
+    range.xValues = std::move(x).value();
+    range.yValues = std::move(y).value();
+    range.zValues = std::move(z).value();
+    range.rangeRaw = std::move(codes).value();
+    range.intensity = std::move(signal).value();
+    range.validMask = std::move(mask).value();
+    builder.addRange("primary", std::move(range));
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
+}
+
+
+GraphicsFrame overlappingGeometry(bool mesh, bool second)
+{
+    GraphicsFrameBuilder builder;
+    constexpr float x = 1000000.f, y = -2000000.f;
+    const float front = second ? 5000.f : 4000.f;
+    const std::array<std::uint8_t, 3> color = second ? std::array<std::uint8_t, 3>{35,56,187}
+                                                     : std::array<std::uint8_t, 3>{201,30,10};
+    if (mesh) {
+        SurfaceMeshData surface;
+        surface.coordinateUnit = GraphicsLengthUnit::Micrometer;
+        auto xyz = builder.adopt(std::vector<float>{x,y,-1000,x+1000,y,-1000,x,y+1000,-1000,
+                                                    x,y,front,x+1000,y,front,x,y+1000,front});
+        auto triangles = builder.adopt(std::vector<std::uint32_t>{0,1,2,3,4,5});
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{4,5,6,4,5,6,4,5,6,
+            color[0],color[1],color[2],color[0],color[1],color[2],color[0],color[1],color[2]});
+        auto scalar = builder.adopt(std::vector<float>{1,2,3,second ? 23.75f : 11.25f,5,6});
+        if (!xyz || !triangles || !rgb || !scalar) return {};
+        surface.xyz = std::move(xyz).value();
+        surface.triangles = std::move(triangles).value();
+        surface.rgb = std::move(rgb).value();
+        surface.scalars = std::move(scalar).value();
+        builder.addSurface("primary", std::move(surface));
+    } else {
+        PointCloudData cloud;
+        cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
+        auto xyz = builder.adopt(std::vector<float>{x,y,-1000,x,y,front,x+1000,y+1000,0});
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{4,5,6,color[0],color[1],color[2],89,90,91});
+        if (!xyz || !rgb) return {};
+        cloud.xyz = std::move(xyz).value();
+        cloud.rgb = std::move(rgb).value();
+        builder.addPointCloud("primary", std::move(cloud));
+    }
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
+}
+
+}
+
+class ExperimentalNativeViewerValueProbe final : public QObject
+{
+    Q_OBJECT
+private slots:
+    void startupSelectorPinsOneProductBackend()
+    {
+        const auto expected = qgetenv("GE_TEST_EXPECT_BACKEND");
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+        const bool rhi = expected == "rhi";
+#else
+        const bool rhi = true;
+#endif
+        auto context = GraphicsFrameContext::local();
+        GraphicsViewer viewer(context);
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QCOMPARE(viewer.setFrame(rangeFrame(350.f,101,11.f)).status,GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        const auto vtkWidgets = [](const GraphicsViewer& host) {
+            int count = 0;
+            for (const auto* child : host.findChildren<QWidget*>()) count += child->inherits("VtkViewWidget");
+            return count;
+        };
+        QCOMPARE(vtkWidgets(viewer),rhi ? 0 : 1);
+        QCOMPARE(native != nullptr,rhi);
+        if (rhi) {
+            QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+        }
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+        else {
+            auto* legacy = viewer.findChild<QOpenGLWidget*>();
+            QVERIFY(legacy);
+            QTRY_VERIFY_WITH_TIMEOUT(legacy->isVisible() && legacy->context() && legacy->context()->isValid(),5000);
+            const auto picture = legacy->grabFramebuffer();
+            QVERIFY(!picture.isNull());
+        }
+
+        // A later change in this disposable process is not a renderer switch.
+        const QByteArray original = qgetenv("GRAPHICSENGINE_VIEWER_BACKEND");
+        const auto restore = qScopeGuard([&] {
+            if (original.isNull()) qunsetenv("GRAPHICSENGINE_VIEWER_BACKEND");
+            else qputenv("GRAPHICSENGINE_VIEWER_BACKEND",original);
+        });
+        qputenv("GRAPHICSENGINE_VIEWER_BACKEND", rhi ? "vtk" : "rhi");
+        GraphicsViewer second(context);
+        QCOMPARE(vtkWidgets(second),rhi ? 0 : 1);
+        QCOMPARE(second.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView")) != nullptr,rhi);
+#else
+        (void)expected;
+#endif
+        qInfo() << "One actual Viewer backend for this process:" << (rhi ? "RHI" : "VTK");
+    }
+
+    void fileCapabilityControlsTheActualViewerOpenAndSave()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const auto geometryPath = temporary.filePath(QStringLiteral("fixture.ply"));
+        const auto imagePath = temporary.filePath(QStringLiteral("saved.png"));
+        QFile geometry(geometryPath);
+        QVERIFY(geometry.open(QIODevice::WriteOnly));
+        const QByteArray ply = "ply\nformat ascii 1.0\nelement vertex 3\n"
+            "property float x\nproperty float y\nproperty float z\n"
+            "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
+            "0 0 1\n1 0 2\n0 1 3\n3 0 1 2\n";
+        QCOMPARE(geometry.write(ply),qint64(ply.size()));
+        geometry.close();
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        const std::array<std::uint8_t, 4> samples{15,50,91,134};
+        GraphicsImageWriterSource input;
+        input.data = samples.data();
+        input.size = samples.size();
+        input.width = input.height = input.stride = 2;
+        input.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        GraphicsFrameBuilder builder;
+        auto image = writeGraphicsImage(builder,input);
+        QVERIFY(image.isValid());
+        builder.addImage("primary",std::move(image));
+        auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
+        const auto old = viewer.activeSourceSnapshot();
+        QVERIFY(old && old->root);
+
+        struct ResetPresenter { ~ResetPresenter() { GraphicsEngineFileDialog::setPresenter({}); } };
+        const ResetPresenter restore;
+        int openDialogs = 0, saveDialogs = 0;
+        QString openFilters;
+        GraphicsEngineFileDialog::setPresenter({
+            [&](QWidget*,const QString&,const QString&,const QString& filters) {
+                ++openDialogs; openFilters = filters; return imagePath;
+            },
+            [&](QWidget*,const QString&,const QString&,const QString&,QString*) {
+                ++saveDialogs; return imagePath;
+            }
+        });
+        auto* toolbar = viewer.findChild<QToolBar*>(QStringLiteral("EngineToolBar"));
+        QVERIFY(toolbar);
+        const auto action = [toolbar](const QString& text) -> QAction* {
+            for (auto* item : toolbar->actions()) if (item->text() == text) return item;
+            return nullptr;
+        };
+        auto* open = action(QStringLiteral("Open"));
+        auto* save = action(QStringLiteral("Save"));
+        QSignalSpy saveStarted(&viewer,&GraphicsViewer::saveStarted);
+        QSignalSpy saveFinished(&viewer,&GraphicsViewer::saveFinished);
+        QSignalSpy loadStarted(&viewer,&GraphicsViewer::longTaskStarted);
+        int loaded = 0;
+        connect(&viewer,&GraphicsViewer::fileFrameDisplayed,&viewer,[&](const auto&) { ++loaded; });
+#ifdef GRAPHICSENGINE_TEST_FILE_PROVIDER
+        QVERIFY(open && open->isVisible() && save && save->isVisible());
+        viewer.saveCurrentImage();
+        QTRY_COMPARE_WITH_TIMEOUT(saveFinished.size(),1,5000);
+        QCOMPARE(saveStarted.size(),1);
+        QCOMPARE(saveDialogs,1);
+        QVERIFY(saveFinished.first().at(2).toBool());
+        const QImage saved(imagePath);
+        QVERIFY(!saved.isNull());
+        QCOMPARE(saved.size(),QSize(2,2));
+        QCOMPARE(qGray(saved.pixel(1,1)),134);
+        open->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded,1,5000);
+        QCOMPARE(openDialogs,1);
+        QVERIFY(openFilters.contains(QStringLiteral("*.ply")) && openFilters.contains(QStringLiteral("*.png")));
+        viewer.loadFile(geometryPath);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded,2,5000);
+        const auto selected = viewer.activeSourceSnapshot();
+        QVERIFY(selected && selected->root && !selected->root->surfaces().empty());
+        QCOMPARE(selected->root->surfaces().front().payload.xyz[8],3.f);
+        qInfo() << "Built-in file provider: real Viewer Save/PNG, Open filter/PNG and PLY mesh passed";
+#else
+        QVERIFY(!open && !save);
+        QTest::ignoreMessage(QtWarningMsg,"GraphicsEngine Viewer file operations are not available in this build.");
+        viewer.loadFile(geometryPath);
+        viewer.saveCurrentImage();
+        QCOMPARE(openDialogs,0);
+        QCOMPARE(saveDialogs,0);
+        QCOMPARE(loadStarted.size(),0);
+        QCOMPARE(saveStarted.size(),0);
+        QCOMPARE(saveFinished.size(),0);
+        QCOMPARE(loaded,0);
+        QVERIFY(!QFileInfo::exists(imagePath));
+        const auto still = viewer.activeSourceSnapshot();
+        QVERIFY(still && still->root == old->root);
+        GraphicsSaveCoordinator coordinator;
+        QCOMPARE(coordinator.submit({}).status,GraphicsSaveCoordinator::SubmitStatus::Unavailable);
+        qInfo() << "Render-only Viewer: no chooser/actions, valid PLY not read, no save or false success";
+#endif
+    }
+
+    void scalarImageReadsTheActuallySubmittedFrame_data()
+    {
+        QTest::addColumn<bool>("perspective");
+        QTest::newRow("parallel") << false;
+        QTest::newRow("perspective") << true;
+    }
+
+    void scalarImageReadsTheActuallySubmittedFrame()
+    {
+        QFETCH(bool,perspective);
+        auto context = GraphicsFrameContext::local();
+        GraphicsViewer viewer(context);
+        viewer.setWindowTitle(QStringLiteral("GE native Viewer value verification"));
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* backend = viewer3DBackend(viewer);
+        auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        QVERIFY(native && backend && readout);
+        for (const auto* child : viewer.findChildren<QWidget*>())
+            QVERIFY2(!child->inherits("VtkViewWidget"), "Native experimental build created a hidden legacy renderer");
+        QCOMPARE(viewer.setFrame(scalarFrame(4294967295U)).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+
+        GraphicsCameraState camera;
+        camera.parallelProjection = !perspective;
+        camera.viewAngle = 5.725;
+        camera.parallelScale = 2;
+        camera.focalPoint = {.5,.5,4294967295.0};
+        camera.position = {.5,.5,4294967335.0};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {.1,200};
+        QVERIFY(viewer.set3DCamera(camera));
+        QSignalSpy completed(backend,SIGNAL(renderFinished()));
+        QVERIFY(completed.isValid());
+        QTRY_VERIFY_WITH_TIMEOUT(!completed.isEmpty(),2500);
+
+        const QPoint pick{native->width() / 2 - native->height() / 8 + 3,
+                          native->height() / 2 + native->height() / 8 - 3};
+        const auto picture = native->grabFramebuffer();
+        QVERIFY(!picture.isNull());
+        const auto x = pick.x() * picture.width() / native->width();
+        const auto y = pick.y() * picture.height() / native->height();
+        QVERIFY(picture.pixel(x,y) != picture.pixel(1,1));
+
+        const auto a = native->property("submittedInspectionRevision").toULongLong();
+        QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(values.isValid());
+        const QString valueA = QStringLiteral("Pixel [0, 0]  Value 4294967295");
+        const QString valueB = QStringLiteral("Pixel [0, 0]  Value 4294967294");
+
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,pick);
+        QVERIFY(!values.isEmpty());
+        QCOMPARE(values.last().at(0).toString(),valueA);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueA,2000);
+
+        // A real GraphicsViewer ingress transaction stages B, but the QWidget
+        // cannot submit it until the test releases updates.
+        native->setUpdatesEnabled(false);
+        QCOMPARE(viewer.setFrame(scalarFrame(4294967294U)).status, GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong() > a,5000);
+        const auto b = native->property("stagedInspectionRevision").toULongLong();
+        QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),a);
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,{10,10});
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,pick);
+        QCOMPARE(values.last().at(0).toString(),valueA);
+        native->setUpdatesEnabled(true);
+        QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,pick);
+        QCOMPARE(values.last().at(0).toString(),valueB);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,2000);
+        qInfo() << "Actual GraphicsViewer submitted readout changed only once B painted:" << valueA << valueB;
+
+        viewer.setDisplayMode(GraphicsDisplayMode::Image2D);
+        QTRY_VERIFY_WITH_TIMEOUT(!native->isVisible(),2000);
+    }
+
+    void derivedRangeReadsOriginalCalibrationAndRejectsAMaskedHole_data()
+    {
+        QTest::addColumn<bool>("perspective");
+        QTest::newRow("parallel") << false;
+        QTest::newRow("perspective") << true;
+    }
+
+    void derivedRangeReadsOriginalCalibrationAndRejectsAMaskedHole()
+    {
+        QFETCH(bool, perspective);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setWindowTitle(QStringLiteral("GE native Viewer Range verification"));
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        auto* backend = viewer3DBackend(viewer);
+        QVERIFY(native && readout && backend);
+        QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(values.isValid());
+
+        QCOMPARE(viewer.setFrame(rangeFrame(350.f, 101, 11.f)).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+        QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
+        GraphicsCameraState camera;
+        camera.parallelProjection = !perspective;
+        camera.viewAngle = 11.25;
+        camera.parallelScale = 2;
+        camera.position = {0,0,20};
+        camera.focalPoint = {0,0,0};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {.1,200};
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+
+        const QPoint hit{native->width() / 2 - native->height() / 4 + 5,
+                         native->height() / 2 + native->height() / 4 - 5};
+        const QPoint hole{native->width() / 2 + native->height() / 4 - 8,
+                          native->height() / 2 - native->height() / 4 + 8};
+        const auto picture = native->grabFramebuffer();
+        QVERIFY(!picture.isNull());
+        const auto drawPixel = [&](QPoint point) {
+            return picture.pixel(point.x() * picture.width() / native->width(),
+                                 point.y() * picture.height() / native->height());
+        };
+        QVERIFY(drawPixel(hit) != picture.pixel(1,1));
+        QCOMPARE(drawPixel(hole),picture.pixel(1,1));
+        const QString valueA = QStringLiteral("Sample 0  X -1.000  Y -1.000 (mm)  Z -0.300 mm  Raw 101  Intensity 11");
+        const QString valueB = QStringLiteral("Sample 0  X -1.000  Y -1.000 (mm)  Z -0.100 mm  Raw 202  Intensity 29");
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueA,2000);
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hole);
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),2000);
+
+        const auto a = native->property("submittedInspectionRevision").toULongLong();
+        native->setUpdatesEnabled(false);
+        QCOMPARE(viewer.setFrame(rangeFrame(450.f, 202, 29.f)).status, GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong() > a,5000);
+        const auto b = native->property("stagedInspectionRevision").toULongLong();
+        QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),a);
+        const auto emitted = values.size();
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+        // A busy label can legitimately obscure pointer text until B submits.
+        QVERIFY(values.size() > emitted);
+        QCOMPARE(values.last().at(0).toString(),valueA);
+
+        native->setUpdatesEnabled(true);
+        QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,2000);
+        qInfo() << "Real derived Range click, only after submit:" << valueA << valueB;
+    }
+
+
+    void directGeometryPicksFrontOriginalVertex_data()
+    {
+        QTest::addColumn<bool>("mesh");
+        QTest::newRow("point cloud") << false;
+        QTest::newRow("triangle mesh") << true;
+    }
+
+    void directGeometryPicksFrontOriginalVertex()
+    {
+        QFETCH(bool, mesh);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setWindowTitle(QStringLiteral("GE native Viewer geometry verification"));
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        auto* backend = viewer3DBackend(viewer);
+        QVERIFY(native && readout && backend);
+        QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(values.isValid());
+        QCOMPARE(viewer.setFrame(overlappingGeometry(mesh,false)).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(mesh ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+        QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
+        GraphicsCameraState camera;
+        camera.parallelProjection = !mesh;
+        camera.viewAngle = 12;
+        camera.parallelScale = 2;
+        camera.position = mesh ? std::array<double,3>{1000.15,-1999.85,25}
+                               : std::array<double,3>{1000,-2000,25};
+        camera.focalPoint = mesh ? std::array<double,3>{1000.15,-1999.85,4}
+                                 : std::array<double,3>{1000,-2000,0};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {.1,200};
+        if (!mesh) {
+            // A one-pixel point exactly on a pixel edge can legally rasterize
+            // to the neighbor. Place the known source point at the center of
+            // the actual framebuffer pixel that this logical click samples.
+            const auto framebuffer = native->grabFramebuffer().size();
+            QVERIFY(!framebuffer.isEmpty());
+            const QPoint center{native->width() / 2, native->height() / 2};
+            const int px = center.x() * framebuffer.width() / native->width();
+            const int py = center.y() * framebuffer.height() / native->height();
+            const double x = 2.0 * (px + .5) / framebuffer.width() - 1.0;
+            const double y = 1.0 - 2.0 * (py + .5) / framebuffer.height();
+            const double aspect = double(framebuffer.width()) / framebuffer.height();
+            camera.focalPoint[0] -= x * camera.parallelScale * aspect;
+            camera.focalPoint[1] -= y * camera.parallelScale;
+            camera.position[0] = camera.focalPoint[0];
+            camera.position[1] = camera.focalPoint[1];
+        }
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+
+        const QPoint hit{native->width() / 2 + (mesh ? 5 : 0),
+                         native->height() / 2 - (mesh ? 5 : 0)};
+        const auto picture = native->grabFramebuffer();
+        QVERIFY(!picture.isNull());
+        const auto px = hit.x() * picture.width() / native->width();
+        const auto py = hit.y() * picture.height() / native->height();
+        QVERIFY(picture.pixel(px,py) != picture.pixel(1,1));
+        const auto text = [=](bool second) {
+            QString result = QStringLiteral("Point %1  X 1000.000  Y -2000.000  Z %2 mm")
+                .arg(mesh ? 3 : 1).arg(second ? QStringLiteral("5.000") : QStringLiteral("4.000"));
+            if (mesh) result += second ? QStringLiteral("  S 23.75") : QStringLiteral("  S 11.25");
+            return result + (second ? QStringLiteral("  RGB [35, 56, 187]") : QStringLiteral("  RGB [201, 30, 10]"));
+        };
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text(false),2000);
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,{10,10});
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),2000);
+
+        if (mesh) {
+            auto clipped = camera;
+            clipped.clippingRange[0] = 22;
+            auto count = submitted.size();
+            QVERIFY(viewer.set3DCamera(clipped));
+            QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+            QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+            QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
+                QStringLiteral("Point 0  X 1000.000  Y -2000.000  Z -1.000 mm  S 1  RGB [4, 5, 6]"),2000);
+            count = submitted.size();
+            QVERIFY(viewer.set3DCamera(camera));
+            QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+            QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,{10,10});
+            QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),2000);
+
+            const auto drag = [&](Qt::MouseButton button, QPoint delta) {
+                QTest::mousePress(native,button,Qt::NoModifier,hit);
+                const QPoint point = hit + delta;
+                QMouseEvent move(QEvent::MouseMove, point, native->mapToGlobal(point),
+                    Qt::NoButton, button, Qt::NoModifier);
+                QCoreApplication::sendEvent(native,&move);
+                QTest::mouseRelease(native,button,Qt::NoModifier,point);
+            };
+            const auto orbit = viewer.viewState().camera3D;
+            QVERIFY(orbit && !orbit->parallelProjection);
+            count = submitted.size();
+            drag(Qt::LeftButton,{28,-14});
+            QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+            const auto rotated = viewer.viewState().camera3D;
+            QVERIFY(rotated && rotated->position != orbit->position);
+            QCOMPARE(rotated->focalPoint,orbit->focalPoint);
+            QVERIFY(readout->text().isEmpty()); // An orbit release is not a click.
+            QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+            QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text(false),2000);
+
+            count = submitted.size();
+            QWheelEvent wheel(hit,native->mapToGlobal(hit),{},QPoint(0,120),Qt::NoButton,
+                Qt::NoModifier,Qt::NoScrollPhase,false);
+            QCoreApplication::sendEvent(native,&wheel);
+            QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+            const auto zoomed = viewer.viewState().camera3D;
+            const auto distance = [](const GraphicsCameraState& c) {
+                return std::hypot(c.position[0]-c.focalPoint[0],c.position[1]-c.focalPoint[1],
+                                  c.position[2]-c.focalPoint[2]);
+            };
+            QVERIFY(zoomed && distance(*zoomed) < distance(*rotated));
+            QCOMPARE(zoomed->viewAngle,rotated->viewAngle);
+            QCOMPARE(zoomed->focalPoint,rotated->focalPoint);
+            QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,{10,10});
+            QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),2000);
+            QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+            QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text(false),2000);
+
+            count = submitted.size();
+            drag(Qt::MiddleButton,{25,0});
+            QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+            const auto panned = viewer.viewState().camera3D;
+            QVERIFY(panned && panned->focalPoint[0] < zoomed->focalPoint[0]);
+            QVERIFY(std::abs(distance(*panned) - distance(*zoomed)) < 1e-8);
+            // Restore the submitted zoomed framing before the staged-camera
+            // and staged-frame checks below.
+            count = submitted.size();
+            QVERIFY(viewer.set3DCamera(*zoomed));
+            QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+        }
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,{10,10});
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),2000);
+        const auto a = native->property("submittedInspectionRevision").toULongLong();
+        native->setUpdatesEnabled(false);
+        QCOMPARE(viewer.setFrame(overlappingGeometry(mesh,true)).status, GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong() > a,5000);
+        const auto currentCamera = viewer.viewState().camera3D;
+        if (mesh) {
+            QVERIFY(currentCamera);
+            auto stagedCamera = *currentCamera;
+            stagedCamera.position[0] += 10;
+            stagedCamera.focalPoint[0] += 10;
+            QVERIFY(viewer.set3DCamera(stagedCamera));
+        }
+        const auto b = native->property("stagedInspectionRevision").toULongLong();
+        QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),a);
+        const auto emitted = values.size();
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+        // The production busy overlay may temporarily cover pointer text.
+        // Require the real backend emission from this click, not cached text.
+        QVERIFY(values.size() > emitted);
+        QCOMPARE(values.last().at(0).toString(),text(false));
+        if (mesh) QVERIFY(viewer.set3DCamera(*currentCamera));
+        native->setUpdatesEnabled(true);
+        QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text(true),2000);
+        qInfo() << (mesh ? "Native direct mesh" : "Native direct cloud") << text(false) << text(true);
+    }
+
+};
+
+QTEST_MAIN(ExperimentalNativeViewerValueProbe)
+#include "ExperimentalNativeViewerValueProbe.moc"

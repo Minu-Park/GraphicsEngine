@@ -1,7 +1,7 @@
 #pragma once
 
-struct RangeSurfaceGeometry;
-struct RangeSurfaceTopology;
+struct GraphicsViewerPreparedRange;
+struct GraphicsViewerRangeTopology;
 struct GraphicsSaveSnapshot;
 #include "graphics/plot/PlotInteractionState.h"
 
@@ -67,6 +67,7 @@ class QSplitter;
 class GraphicsEngineChrome;
 class GraphicsViewportOverlay;
 class GraphicsSaveCoordinator;
+struct GraphicsViewerFileService;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
 class PlotViewWidget;
@@ -1202,7 +1203,7 @@ private:
         std::shared_ptr<const RangeFrame> source;
         std::uint64_t generation = 0;
         DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
-        std::shared_ptr<RangeSurfaceTopology> topology;
+        std::shared_ptr<GraphicsViewerRangeTopology> topology;
         std::uint64_t conversionRevision = 0;
         /** Owning logical tab fence; a build for an outgoing/mode-switched tab is discarded. */
         QString tabId;
@@ -1217,7 +1218,7 @@ private:
     {
         PointCloudData cloud;
         GraphicsFrameError cloudError = GraphicsFrameError::None;
-        std::shared_ptr<RangeSurfaceGeometry> surface;
+        std::shared_ptr<GraphicsViewerPreparedRange> surface;
         DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
         std::vector<std::size_t> rowPointStarts;
         std::shared_ptr<const RangeFrame> source;
@@ -1872,6 +1873,7 @@ private:
     ViewportMessageKind m_viewportMessageKind = ViewportMessageKind::Info;
     int m_pendingVtkRenderTasks = 0;
     /** Single-worker save admission; owns the immutable request until completion. */
+    const GraphicsViewerFileService* const m_files;
     std::unique_ptr<GraphicsSaveCoordinator> m_saveCoordinator;
 
     // Range-derived Surface/PointCloud builds: one running job, one pending slot.
@@ -1879,7 +1881,7 @@ private:
     // displayed geometry stays visible until then.
     std::optional<DerivedGeometryRequest> m_pendingDerivedBuild;
     DerivedGeometryKind m_runningDerivedKind = DerivedGeometryKind::PointCloud;
-    std::shared_ptr<RangeSurfaceTopology> m_cachedSurfaceTopology;
+    std::shared_ptr<GraphicsViewerRangeTopology> m_cachedSurfaceTopology;
     std::uint64_t m_derivedBuildGeneration = 0;
     /** Live pacing observations parked until the latest derived geometry is rendered. */
     std::deque<std::function<void()>> m_derivedBuildCompletions;
