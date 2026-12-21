@@ -1,6 +1,7 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsFileDialog.h"
-#include "engine/io/GraphicsSaveCoordinator.h"
+#include "engine/GraphicsMessageBox.h"
+#include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsImageWriter.h"
 #include "engine/GraphicsViewer.h"
 
@@ -8,6 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
+#include <QImageReader>
 #include <QTemporaryDir>
 #include <QToolBar>
 #include <QMouseEvent>
@@ -208,6 +210,16 @@ private slots:
         QVERIFY(temporary.isValid());
         const auto geometryPath = temporary.filePath(QStringLiteral("fixture.ply"));
         const auto imagePath = temporary.filePath(QStringLiteral("saved.png"));
+        const auto gfdPath = temporary.filePath(QStringLiteral("scene.gfd"));
+        const auto tiffPath = temporary.filePath(QStringLiteral("native.tif"));
+        const auto xyzPath = temporary.filePath(QStringLiteral("fixture.xyz"));
+        const auto depthPath = temporary.filePath(QStringLiteral("fixture.pgm"));
+        const auto write = [](const QString& path, const QByteArray& data) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+        };
+        QVERIFY(write(xyzPath, "1 4 10\n2 4 12\n1 6 14\n2 6 16\n"));
+        QVERIFY(write(depthPath, "P2\n2 2\n1023\n100 202 303 515\n"));
         QFile geometry(geometryPath);
         QVERIFY(geometry.open(QIODevice::WriteOnly));
         const QByteArray ply = "ply\nformat ascii 1.0\nelement vertex 3\n"
@@ -235,19 +247,25 @@ private slots:
         auto frame = std::move(builder).publish();
         QVERIFY(frame);
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
-        const auto old = viewer.activeSourceSnapshot();
-        QVERIFY(old && old->root);
-
-        struct ResetPresenter { ~ResetPresenter() { GraphicsEngineFileDialog::setPresenter({}); } };
-        const ResetPresenter restore;
+        int saveErrors = 0;
+        auto previousMessagePresenter = GraphicsEngineMessageBox::setPresenter({
+            {},
+            [&](QWidget*,const QString&,const QString&,const QString&) { ++saveErrors; }
+        });
+        const auto restore = qScopeGuard([&] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter(std::move(previousMessagePresenter));
+        });
         int openDialogs = 0, saveDialogs = 0;
-        QString openFilters;
+        QString openFilters, saveFilters;
+        QString openPath = imagePath;
+        QString savePath = imagePath;
         GraphicsEngineFileDialog::setPresenter({
             [&](QWidget*,const QString&,const QString&,const QString& filters) {
-                ++openDialogs; openFilters = filters; return imagePath;
+                ++openDialogs; openFilters = filters; return openPath;
             },
-            [&](QWidget*,const QString&,const QString&,const QString&,QString*) {
-                ++saveDialogs; return imagePath;
+            [&](QWidget*,const QString&,const QString&,const QString& filters,QString*) {
+                ++saveDialogs; saveFilters = filters; return savePath;
             }
         });
         auto* toolbar = viewer.findChild<QToolBar*>(QStringLiteral("EngineToolBar"));
@@ -263,7 +281,6 @@ private slots:
         QSignalSpy loadStarted(&viewer,&GraphicsViewer::longTaskStarted);
         int loaded = 0;
         connect(&viewer,&GraphicsViewer::fileFrameDisplayed,&viewer,[&](const auto&) { ++loaded; });
-#ifdef GRAPHICSENGINE_TEST_FILE_PROVIDER
         QVERIFY(open && open->isVisible() && save && save->isVisible());
         viewer.saveCurrentImage();
         QTRY_COMPARE_WITH_TIMEOUT(saveFinished.size(),1,5000);
@@ -277,30 +294,98 @@ private slots:
         open->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(loaded,1,5000);
         QCOMPARE(openDialogs,1);
-        QVERIFY(openFilters.contains(QStringLiteral("*.ply")) && openFilters.contains(QStringLiteral("*.png")));
-        viewer.loadFile(geometryPath);
-        QTRY_COMPARE_WITH_TIMEOUT(loaded,2,5000);
-        const auto selected = viewer.activeSourceSnapshot();
-        QVERIFY(selected && selected->root && !selected->root->surfaces().empty());
-        QCOMPARE(selected->root->surfaces().front().payload.xyz[8],3.f);
-        qInfo() << "Built-in file provider: real Viewer Save/PNG, Open filter/PNG and PLY mesh passed";
-#else
-        QVERIFY(!open && !save);
-        QTest::ignoreMessage(QtWarningMsg,"GraphicsEngine Viewer file operations are not available in this build.");
-        viewer.loadFile(geometryPath);
+        QVERIFY(openFilters.contains(QStringLiteral("*.png")));
+        QVERIFY(openFilters.contains(QStringLiteral("*.xyz")));
+        QVERIFY(openFilters.contains(QStringLiteral("*.pgm")));
+        QVERIFY(openFilters.contains(QStringLiteral("*.gfd")));
+        const auto qtReaders = QImageReader::supportedImageFormats();
+        QCOMPARE(openFilters.contains(QStringLiteral("*.webp")), qtReaders.contains("webp"));
+        QCOMPARE(openFilters.contains(QStringLiteral("*.jpeg")), qtReaders.contains("jpeg"));
+
+        auto restored = viewer.activeSourceSnapshot();
+        QVERIFY(restored && restored->root && restored->root->images().size() == 1);
+        QCOMPARE(restored->root->images().front().payload.data()[
+                     restored->root->images().front().payload.stride + 1], std::uint8_t{134});
+
+        savePath = tiffPath;
         viewer.saveCurrentImage();
-        QCOMPARE(openDialogs,0);
-        QCOMPARE(saveDialogs,0);
-        QCOMPARE(loadStarted.size(),0);
-        QCOMPARE(saveStarted.size(),0);
-        QCOMPARE(saveFinished.size(),0);
-        QCOMPARE(loaded,0);
-        QVERIFY(!QFileInfo::exists(imagePath));
-        const auto still = viewer.activeSourceSnapshot();
-        QVERIFY(still && still->root == old->root);
-        GraphicsSaveCoordinator coordinator;
-        QCOMPARE(coordinator.submit({}).status,GraphicsSaveCoordinator::SubmitStatus::Unavailable);
-        qInfo() << "Render-only Viewer: no chooser/actions, valid PLY not read, no save or false success";
+        QTRY_COMPARE_WITH_TIMEOUT(saveFinished.size(),2,5000);
+        QVERIFY(saveFinished.last().at(2).toBool());
+        openPath = tiffPath;
+        open->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded,2,5000);
+        restored = viewer.activeSourceSnapshot();
+        QVERIFY(restored && restored->root && restored->root->images().size() == 1);
+        QCOMPARE(restored->root->images().front().payload.data()[
+                     restored->root->images().front().payload.stride + 1], std::uint8_t{134});
+        QVERIFY(openFilters.contains(QStringLiteral("*.tif")));
+
+        openPath = xyzPath;
+        open->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded,3,5000);
+        restored = viewer.activeSourceSnapshot();
+        QVERIFY(restored && restored->root && restored->root->pointClouds().size() == 1);
+        QCOMPARE(restored->root->pointClouds().front().payload.xyz[11],16.f);
+
+        openPath = depthPath;
+        open->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded,4,5000);
+        restored = viewer.activeSourceSnapshot();
+        QVERIFY(restored && restored->root && restored->root->ranges().size() == 1);
+        QCOMPARE(restored->root->ranges().front().payload.rangeRaw[3],std::uint16_t{515});
+
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        savePath = gfdPath;
+        save->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(saveFinished.size(),3,5000);
+        QCOMPARE(saveDialogs,3);
+        QVERIFY(saveFinished.last().at(2).toBool());
+        QVERIFY(saveFilters.startsWith(QStringLiteral("GraphicsFrame (*.gfd)")));
+        QFile gfd(gfdPath);
+        QVERIFY(gfd.open(QIODevice::ReadOnly));
+        QCOMPARE(gfd.read(7),QByteArray::fromHex("4746524d000700"));
+        gfd.close();
+
+        openPath = gfdPath;
+        open->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded,5,5000);
+        restored = viewer.activeSourceSnapshot();
+        QVERIFY(restored && restored->root && restored->root->ranges().size() == 1);
+        QCOMPARE(restored->root->ranges().front().payload.rangeRaw[3],std::uint16_t{515});
+        QCOMPARE(restored->root->ranges().front().payload.zValues[3],515.f);
+
+#ifdef GRAPHICSENGINE_TEST_VTK_FILE_ADDON
+        QVERIFY(GraphicsSceneFileLoader::supportsFile(imagePath)); // explicit depth PNG
+        for (const auto* pattern : {"*.ply", "*.stl", "*.obj", "*.vtp", "*.vti", "*.vts"})
+            QVERIFY(openFilters.contains(QLatin1String(pattern)));
+        QVERIFY(saveFilters.contains(QStringLiteral("*.ply")));
+        viewer.loadFile(geometryPath);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded,6,5000);
+        restored = viewer.activeSourceSnapshot();
+        QVERIFY(restored && restored->root && !restored->root->surfaces().empty());
+        QCOMPARE(restored->root->surfaces().front().payload.xyz[8],3.f);
+#else
+        QVERIFY(!GraphicsSceneFileLoader::supportsFile(imagePath)); // image Open worked above
+        for (const auto* pattern : {"*.ply", "*.stl", "*.obj", "*.vtp", "*.vti", "*.vts"})
+            QVERIFY(!openFilters.contains(QLatin1String(pattern)));
+        QVERIFY(!saveFilters.contains(QStringLiteral("*.ply")));
+        auto noVtkContext = GraphicsFrameContext::local();
+        const auto refused = GraphicsSceneFileLoader::load(geometryPath, noVtkContext);
+        QCOMPARE(refused.error,GraphicsSceneFileError::UnsupportedExtension);
+        QVERIFY(refused.diagnostic.contains(QStringLiteral("VTK file I/O add-on")));
+        const auto count = loadStarted.size();
+        viewer.loadFile(geometryPath);
+        QCOMPARE(loaded,5);
+        QCOMPARE(loadStarted.size(),count);
+        QVERIFY(viewer.activeSourceSnapshot()->root == restored->root);
+
+        // An explicit suffix cannot bypass the Save dialog's capability list.
+        savePath = temporary.filePath(QStringLiteral("not-written.vts"));
+        save->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(saveFinished.size(),4,5000);
+        QVERIFY(!saveFinished.last().at(2).toBool());
+        QVERIFY(!QFileInfo::exists(savePath));
+        QCOMPARE(saveErrors,1);
 #endif
     }
 

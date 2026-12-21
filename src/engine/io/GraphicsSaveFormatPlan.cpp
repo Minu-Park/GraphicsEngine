@@ -29,6 +29,7 @@ const SceneFormat sceneFormats[] = {
     {"gfd", "GraphicsFrame (*.gfd)", &GraphicsSaveFormatPlan::Offer::hasGraphicsFrame, true,
      [](const GraphicsFrame& frame, const QString& path, GraphicsDisplayMode)
      { return GraphicsSceneFileIO::saveGraphicsFrame(frame, path); }},
+#if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
     {"ply", "PLY (ASCII 3D) (*.ply)", &GraphicsSaveFormatPlan::Offer::hasPly, false,
      [](const GraphicsFrame& frame, const QString& path, GraphicsDisplayMode mode)
      { return GraphicsSceneFileIO::savePly(frame, path, mode); }},
@@ -41,6 +42,7 @@ const SceneFormat sceneFormats[] = {
     {"vti", "VTI (VTK XML ImageData) (*.vti)", &GraphicsSaveFormatPlan::Offer::hasVti, false,
      [](const GraphicsFrame& frame, const QString& path, GraphicsDisplayMode)
      { return GraphicsSceneFileIO::saveVti(frame, path); }},
+#endif
 };
 
 /** @brief Adds offered scene formats in catalog order for one frame scope. */
@@ -148,6 +150,7 @@ Prepared prepare(const GraphicsDisplayMode mode,
     }
 
     prepared.offer.hasGraphicsFrame = snapshot.hasFrame() || snapshot.hasScene();
+#if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
     const bool hasRange = snapshot.selected.range != nullptr
         && snapshot.selected.range->isValid();
     const bool hasRangeExport = hasRange
@@ -161,6 +164,7 @@ Prepared prepare(const GraphicsDisplayMode mode,
     prepared.offer.hasVts = hasRangeExport;
     prepared.offer.hasVti = hasRangeExport
         && snapshot.selected.range->hasUniformPhysicalXY();
+#endif
     const QStringList imageFilters = hasImage
         ? GraphicsImageFileWriter::saveFileFilterEntries(snapshot.image.isGrayscale())
         : QStringList{};

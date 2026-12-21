@@ -221,7 +221,12 @@ private slots:
     void loadPatternsPreserveContextContracts()
     {
         using namespace GraphicsLoadFormatPlan;
-        QStringList expectedImages{"*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp", "*.tif", "*.tiff"};
+        // A 2x1 lossless WebP with known RGB samples; independent of any installed writer.
+        const auto webp = QByteArray::fromBase64(
+            "UklGRigAAABXRUJQVlA4TBsAAAAvAQAAAA+gIG0DFitpdx7x9pno+Y+ToQIR/Q8A");
+        const bool canReadWebp = !QImage::fromData(webp, "WEBP").isNull();
+        QStringList expectedImages{"*.png", "*.jpg", "*.jpeg", "*.bmp", "*.tif", "*.tiff"};
+        if (canReadWebp) expectedImages.append(QStringLiteral("*.webp"));
         QStringList expectedScenes{"*.gfd", "*.csv", "*.ply", "*.stl", "*.obj", "*.vtp", "*.xyz", "*.vti", "*.vts",
                                    "*.tif", "*.tiff", "*.png", "*.pgm", "*.pnm"};
         auto images = patterns(Context::File, Group::Images);
@@ -243,6 +248,26 @@ private slots:
         QVERIFY(patterns(Context::File, Group::Images).contains(QStringLiteral("*.png")));
         QVERIFY(!patterns(Context::File, Group::Scene).contains(QStringLiteral("*.png")));
         QVERIFY(patterns(Context::Scene, Group::Scene).contains(QStringLiteral("*.png")));
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString webpPath = directory.filePath(QStringLiteral("source.WEBP"));
+        QFile input(webpPath);
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        QCOMPARE(input.write(webp), qint64(webp.size()));
+        input.close();
+        QVERIFY(GraphicsInputFileLoader::isImageFile(webpPath)); // Suffix classification, not availability.
+        QCOMPARE(supportsPath(webpPath, Context::File), canReadWebp);
+        QVERIFY(!GraphicsSceneFileLoader::supportsFile(webpPath));
+        const QImage decoded = GraphicsInputFileLoader::loadImage(webpPath);
+        QCOMPARE(!decoded.isNull(), canReadWebp);
+        if (canReadWebp)
+        {
+            QCOMPARE(decoded.size(), QSize(2, 1));
+            QCOMPARE(decoded.pixelColor(0, 0), QColor(17, 34, 51));
+            QCOMPARE(decoded.pixelColor(1, 0), QColor(128, 63, 4));
+        }
+
         for (const QString& path : {"input.ppm", "input.gif", "input.pg3d", "folder.png/input", "input."})
         {
             QVERIFY(!GraphicsInputFileLoader::isImageFile(path));

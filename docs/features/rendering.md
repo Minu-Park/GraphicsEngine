@@ -20,7 +20,20 @@ Scalar Image Surface prepares pixel topology and exact double source-sample look
 
 ### Experimental native Viewer
 
-When explicitly built with `GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER`, the existing Viewer builds the native 3D widget, not the legacy VTK/OpenGL widget. The same VTK-backed file formats remain enabled in standard builds; all Viewer compositions compile those unchanged codecs separately in the private `GraphicsEngineVtkFileCodecs` target. The production RHI draw and widget target has no VTK include or link requirements. The existing Viewer binary still owns composition of the renderer, the file provider, and common VTK diagnostics; there is no separate install, loader, or package change. This is not a VTK-free binary: the codec objects still link into Viewer, and some VTK distributions link their I/O libraries to VTK data/rendering libraries. For a render-only build, also set `GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=OFF`. That configuration neither finds nor links VTK, and does not advertise Open or Save. The Viewer declines file requests before starting background work; it does not substitute another decoder or report a successful save. When enabled, the built-in provider supplies the unchanged chooser formats and codecs to the same Viewer load/save workers. The provider is a build composition choice, not a runtime-loaded plugin. This option is not the default or an installed SDK contract. Keep the default build for the existing VTK-specific routing, surface and widget tests and for the original Workbench/performance tools; use `GeNativeViewerValueProbe` in the native build with a native display.
+When explicitly built with `GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER`, the
+existing Viewer builds the RHI 3D widget, not the legacy VTK/OpenGL widget. The
+RHI target has no VTK include or link requirements. Standard Open/Save, including
+native GFD, does not depend on VTK. Set
+`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=OFF` with the RHI-only renderer to build
+without VTK. GE mesh projection in this Viewer is already VTK-free. When the
+add-on is enabled, its existing codecs compile separately in the private
+`GraphicsEngineVtkFileCodecs` target and the same Viewer offers the additional
+[file formats](file-io.md#file-io). The resulting Viewer binary links the add-on
+and its VTK dependencies, but the RHI target is unchanged. It is a build choice,
+not a separately installed or runtime-loaded plugin, and does not choose the
+active renderer. The normal build retains its existing VTK renderer and file
+add-on defaults. Use `GeNativeViewerValueProbe` in an RHI build with a native
+display; keep the legacy variant for its routing and widget tests.
 
 To include the product probe in CTest, explicitly configure an RHI-enabled Viewer with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY=ON`. Run `ctest --test-dir <build> -L native-display --output-on-failure` on a real native desktop. This opts into actual RHI (Metal/D3D11/Vulkan), not offscreen, a fallback, or a skipped test. The standard VTK-only test roster is unchanged.
 
@@ -28,6 +41,6 @@ The preview supports left-drag orbit, middle-drag or Shift-left-drag pan, and wh
 
 For both choices in one binary, build with `GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER=ON` (instead of the native-only option). Launch the application with `GRAPHICSENGINE_VIEWER_BACKEND=rhi` to select the RHI path. An unset value or `vtk` keeps the existing VTK default; a bad value warns and selects VTK. The chosen backend is logged and captured before Viewer surface setup, so restart to switch. Before creating a window, hosts can use `GraphicsViewer::requiresOpenGLWidgetComposition()` to decide whether the selected Viewer needs a Qt OpenGL widget compositor. The query uses the same startup choice and fallback as the Viewer and does not describe any other host widget.
 
-No second 3D renderer is created, and a failed native GPU setup is not silently redirected to VTK. This build links VTK and keeps the existing file provider; use the separate native-only, file-provider-OFF build to avoid VTK entirely.
+No second 3D renderer is created, and a failed native GPU setup is not silently redirected to VTK. A dual build links VTK for the legacy renderer even when the file add-on is disabled. Use the RHI-only build with the file add-on disabled to avoid VTK entirely.
 
 The Windows VTK fixture requires a desktop OpenGL 3.2+ context. If Qt auto-selection falls back to an older software context, set `QT_OPENGL=desktop` only for that test process and verify the real context. This does not change the Viewer’s selector or the application’s default environment.
