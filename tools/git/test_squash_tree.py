@@ -107,6 +107,44 @@ class RealSquashTreeTests(unittest.TestCase):
     def test_clean_disjoint_combined_tree_differs_from_reviewed_head_but_does_not_rewrite_refs(self):
         self.assertIn("changed by topic", self.check_success())
 
+    def windows_text_encoding(self):
+        run = subprocess.run
+
+        def modeled_run(*args, **kwargs):
+            if kwargs.get("text") and "encoding" not in kwargs:
+                kwargs["encoding"] = "cp1252"
+            return run(*args, **kwargs)
+
+        return patch.object(subprocess, "run", modeled_run)
+
+    def test_trusted_checkout_comparison_is_independent_of_windows_subprocess_encoding(self):
+        with patch.object(flow, "ROOT", self.source), self.windows_text_encoding():
+            trusted_file = "tools/git/_workflow.py"
+            installed = (self.source / trusted_file).read_text(encoding="utf-8")
+            self.assertIn("판정: 승인", installed)
+            # This is the actual git text stream that used to be compared with UTF-8.
+            self.assertNotEqual(flow.git("show", f"{self.fork}:{trusted_file}"), installed)
+            flow.verify_dispatch_checkout(self.fork)
+
+    def test_trusted_checkout_accepts_git_crlf_but_not_content_mutation(self):
+        checkout = self.source.parent / "windows checkout"
+        self.git(self.source, "-c", "core.autocrlf=true", "worktree", "add", "--detach",
+                 str(checkout), self.fork)
+        script = checkout / "tools/git/_workflow.py"
+        with patch.object(flow, "ROOT", self.source):
+            original = flow.git_blob(f"{self.fork}:tools/git/_workflow.py")
+        self.assertNotIn(b"\r\n", original)
+        self.assertEqual(script.read_bytes(), original.replace(b"\n", b"\r\n"))
+        with patch.object(flow, "ROOT", checkout):
+            flow.verify_dispatch_checkout(self.fork)
+            correct = script.read_bytes()
+            for edited in (correct.replace(b"GE Validation", b"GE Different", 1),
+                           correct.replace(b"\r\n", b"\n", 1)):
+                self.assertNotEqual(edited, correct)
+                script.write_bytes(edited)
+                with self.assertRaisesRegex(flow.Refused, "tool differs from current main"):
+                    flow.verify_dispatch_checkout(self.fork)
+
     def test_validation_and_fresh_lane_recompute_a_real_tree_despite_stale_github_mirror(self):
         for name in (".github/scripts/ge_validation_plan.py", ".github/scripts/ge_documentation_policy.py"):
             target = self.source / name
@@ -144,7 +182,8 @@ class RealSquashTreeTests(unittest.TestCase):
         candidate = self.client.parent / "candidate path"
         env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
                "GITHUB_SHA": base, "GITHUB_REPOSITORY": flow.REPO, "GITHUB_RUN_ATTEMPT": "1"}
-        with patch.object(flow, "ROOT", lane), patch.object(flow, "verify_origin"), patch.dict(os.environ, env):
+        with (patch.object(flow, "ROOT", lane), patch.object(flow, "verify_origin"),
+              patch.dict(os.environ, env), self.windows_text_encoding()):
             # Refuse mismatched plan before producing any candidate worktree.
             with self.assertRaisesRegex(flow.Refused, "recomputation does not match"):
                 flow.materialize_validation_tree(base, self.head, "9" * 40, candidate)
