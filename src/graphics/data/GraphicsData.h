@@ -112,6 +112,8 @@ enum class RangeFrameXYCoordinateMode
     ExplicitXY
 };
 
+namespace GraphicsRangeGeometry::detail { struct RangeCoordinateAccess; }
+
 struct RangeFrame
 {
     int width = 0;
@@ -437,13 +439,7 @@ struct RangeFrame
         const std::size_t index,
         const GraphicsLengthUnit outputUnit) const noexcept
     {
-        if (index >= zValues.size())
-        {
-            return std::numeric_limits<float>::quiet_NaN();
-        }
-
-        const double value = zOffset + static_cast<double>(zValues[index]) * zScale;
-        return static_cast<float>(convertGraphicsLength(value, lengthUnit, outputUnit));
+        return static_cast<float>(precisePhysicalZAt(index, outputUnit));
     }
 
     /** Returns the physical X coordinate converted to the requested unit. */
@@ -452,21 +448,7 @@ struct RangeFrame
         const int x,
         const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
     {
-        if (usesPixelGridXY())
-        {
-            return std::numeric_limits<float>::quiet_NaN();
-        }
-        if (!xValues.empty())
-        {
-            if (index >= xValues.size())
-            {
-                return std::numeric_limits<float>::quiet_NaN();
-            }
-            return static_cast<float>(convertGraphicsLength(xValues[index], lengthUnit, outputUnit));
-        }
-
-        const double value = xOffset + static_cast<double>(x) * xScale;
-        return static_cast<float>(convertGraphicsLength(value, lengthUnit, outputUnit));
+        return static_cast<float>(precisePhysicalXAt(index, x, outputUnit));
     }
 
     /** Returns the physical Y coordinate converted to the requested unit. */
@@ -475,21 +457,7 @@ struct RangeFrame
         const int y,
         const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
     {
-        if (usesPixelGridXY())
-        {
-            return std::numeric_limits<float>::quiet_NaN();
-        }
-        if (!yValues.empty())
-        {
-            if (index >= yValues.size())
-            {
-                return std::numeric_limits<float>::quiet_NaN();
-            }
-            return static_cast<float>(convertGraphicsLength(yValues[index], lengthUnit, outputUnit));
-        }
-
-        const double value = yOffset + static_cast<double>(y) * yScale;
-        return static_cast<float>(convertGraphicsLength(value, lengthUnit, outputUnit));
+        return static_cast<float>(precisePhysicalYAt(index, y, outputUnit));
     }
 
     /**
@@ -561,6 +529,67 @@ struct RangeFrame
         return physicalPointIsRenderable(index,
                                          static_cast<int>(index % columns),
                                          static_cast<int>(index / columns));
+    }
+
+private:
+    // The renderer can subtract a local origin before narrowing to Float32.
+    // Existing public physical-coordinate accessors retain their float contract.
+    friend struct GraphicsRangeGeometry::detail::RangeCoordinateAccess;
+
+    [[nodiscard]] double precisePhysicalZAt(
+        const std::size_t index, const GraphicsLengthUnit outputUnit) const noexcept
+    {
+        if (index >= zValues.size())
+        {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+
+        const double value = zOffset + static_cast<double>(zValues[index]) * zScale;
+        return convertGraphicsLength(value, lengthUnit, outputUnit);
+    }
+
+    [[nodiscard]] double precisePhysicalXAt(
+        const std::size_t index,
+        const int x,
+        const GraphicsLengthUnit outputUnit) const noexcept
+    {
+        if (usesPixelGridXY())
+        {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+        if (!xValues.empty())
+        {
+            if (index >= xValues.size())
+            {
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            return convertGraphicsLength(xValues[index], lengthUnit, outputUnit);
+        }
+
+        const double value = xOffset + static_cast<double>(x) * xScale;
+        return convertGraphicsLength(value, lengthUnit, outputUnit);
+    }
+
+    [[nodiscard]] double precisePhysicalYAt(
+        const std::size_t index,
+        const int y,
+        const GraphicsLengthUnit outputUnit) const noexcept
+    {
+        if (usesPixelGridXY())
+        {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+        if (!yValues.empty())
+        {
+            if (index >= yValues.size())
+            {
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            return convertGraphicsLength(yValues[index], lengthUnit, outputUnit);
+        }
+
+        const double value = yOffset + static_cast<double>(y) * yScale;
+        return convertGraphicsLength(value, lengthUnit, outputUnit);
     }
 };
 

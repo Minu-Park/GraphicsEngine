@@ -157,12 +157,15 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
 
     m_toolBar->clear();
 
-    m_toolBar->addAction(m_actionOpenFile);
+    if (m_fileActionsAvailable)
+    {
+        m_toolBar->addAction(m_actionOpenFile);
+        m_toolBar->addAction(m_actionSaveImage);
+        m_toolBar->addSeparator();
+    }
 
     // View mode switching moved to the statusbar popup. The toolbar keeps only
     // direct manipulation actions for the active backend.
-    m_toolBar->addAction(m_actionSaveImage);
-    m_toolBar->addSeparator();
 
     // The 2D zoom cluster groups zoom-out, the percentage readout, and
     // zoom-in into one segment: the viewer passes those actions first.
@@ -205,8 +208,19 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     m_toolBar->addAction(m_actionSettings);
 
     m_saveImageEnabled = canSaveImage;
-    m_actionSaveImage->setEnabled(canSaveImage && !m_saveInProgress);
+    m_actionSaveImage->setEnabled(m_fileActionsAvailable && canSaveImage && !m_saveInProgress);
     syncCheckedMode(mode);
+}
+
+void GraphicsEngineChrome::setFileActionsAvailable(const bool available)
+{
+    if (m_fileActionsAvailable == available) return;
+    m_fileActionsAvailable = available;
+    m_toolBarBuilt = false;
+    m_actionOpenFile->setVisible(available);
+    m_actionOpenFile->setEnabled(available);
+    m_actionSaveImage->setVisible(available);
+    m_actionSaveImage->setEnabled(available && m_saveImageEnabled && !m_saveInProgress);
 }
 
 void GraphicsEngineChrome::setSaveImageEnabled(const bool enabled)
@@ -217,14 +231,14 @@ void GraphicsEngineChrome::setSaveImageEnabled(const bool enabled)
     }
 
     m_saveImageEnabled = enabled;
-    m_actionSaveImage->setEnabled(enabled && !m_saveInProgress);
+    m_actionSaveImage->setEnabled(m_fileActionsAvailable && enabled && !m_saveInProgress);
 }
 
 void GraphicsEngineChrome::setSaveInProgress(const bool inProgress)
 {
     if (m_saveInProgress == inProgress) return;
     m_saveInProgress = inProgress;
-    m_actionSaveImage->setEnabled(m_saveImageEnabled && !m_saveInProgress);
+    m_actionSaveImage->setEnabled(m_fileActionsAvailable && m_saveImageEnabled && !m_saveInProgress);
 }
 
 void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,

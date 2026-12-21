@@ -1,5 +1,7 @@
 #include "RhiDrawCore.h"
 
+#include "data/detail/GraphicsRangePointIdentity.h"
+
 #include "graphics/data/GraphicsData.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -16,6 +18,22 @@
 #include <type_traits>
 #include <utility>
 
+namespace GraphicsRangeGeometry::detail
+{
+struct RangeCoordinateAccess
+{
+    static std::array<double,3> at(const RangeFrame& frame, std::size_t sample)
+    {
+        constexpr auto unit = GraphicsLengthUnit::Millimeter;
+        const auto columns = static_cast<std::size_t>(frame.width);
+        const auto x = static_cast<int>(sample % columns), y = static_cast<int>(sample / columns);
+        return {frame.usesPixelGridXY() ? double(x) : frame.precisePhysicalXAt(sample,x,unit),
+                frame.usesPixelGridXY() ? double(y) : frame.precisePhysicalYAt(sample,y,unit),
+                frame.precisePhysicalZAt(sample,unit)};
+    }
+};
+}
+
 namespace ge::rhi {
 namespace {
 
@@ -28,11 +46,12 @@ struct Uniforms
 static_assert(sizeof(Uniforms) == 144);
 static_assert(std::is_standard_layout_v<Vertex> && sizeof(Vertex) == 40);
 
-template<class Geometry>
-std::optional<DrawPayload> packVertices(const Geometry& geometry)
+template<class PositionAt, class Colors>
+std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, const Colors& colors,
+    const std::array<double, 3>& origin)
 {
-    const auto count = geometry.xyz.size() / 3;
-    if (!geometry.isValid() || count > (std::numeric_limits<quint32>::max)() / sizeof(Vertex))
+    if (!count || (!colors.empty() && colors.size() != count * 3U)
+        || count > (std::numeric_limits<quint32>::max)() / sizeof(Vertex))
         return std::nullopt;
 
     DrawPayload out;
@@ -41,9 +60,9 @@ std::optional<DrawPayload> packVertices(const Geometry& geometry)
     double high = -low;
     for (std::size_t i = 0; i < count; ++i) {
         auto& vertex = out.vertices[i];
+        const auto position = positionAt(i);
         for (std::size_t axis = 0; axis < 3; ++axis) {
-            const double value = convertGraphicsLength(geometry.xyz[i * 3 + axis],
-                geometry.coordinateUnit, GraphicsLengthUnit::Millimeter);
+            const double value = position[axis] - origin[axis];
             if (!std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
                 return std::nullopt;
             vertex.position[axis] = static_cast<float>(value);
@@ -56,14 +75,31 @@ std::optional<DrawPayload> packVertices(const Geometry& geometry)
         const auto normalized = low < high ? (vertex.position[2] - low) / (high - low) : .5;
         const auto rgb = sampleRainbow(normalized);
         for (std::size_t axis = 0; axis < 3; ++axis)
-            vertex.color[axis] = geometry.rgb.empty() ? float(rgb[axis]) : geometry.rgb[i*3+axis] / 255.f;
+            vertex.color[axis] = colors.empty() ? float(rgb[axis]) : colors[i*3+axis] / 255.f;
         vertex.color[3] = 1.f;
     }
     return out;
 }
 
+template<class Coordinates, class Colors>
+std::optional<DrawPayload> packVertexSpan(const Coordinates& xyz, const Colors& colors,
+    GraphicsLengthUnit coordinateUnit, const std::array<double, 3>& origin)
+{
+    return packVertices(xyz.size() / 3U, [&](std::size_t point) {
+        const auto base = point * 3U;
+        const auto mm = [&](auto axis) {
+            return convertGraphicsLength(xyz[base + axis],coordinateUnit,GraphicsLengthUnit::Millimeter);
+        };
+        return std::array<double,3>{mm(0),mm(1),mm(2)};
+    },colors,origin);
+}
+
 QVector3D vector(const float* x) { return {x[0], x[1], x[2]}; }
 QVector3D vector(const std::array<double, 3>& x) { return {float(x[0]), float(x[1]), float(x[2])}; }
+QVector3D relative(const std::array<double, 3>& p, const std::array<double, 3>& o)
+{
+    return {float(p[0] - o[0]), float(p[1] - o[1]), float(p[2] - o[2])};
+}
 
 QShader loadShader(const char* resource)
 {
@@ -71,34 +107,286 @@ QShader loadShader(const char* resource)
     return file.open(QIODevice::ReadOnly) ? QShader::fromSerialized(file.readAll()) : QShader{};
 }
 
-} // namespace
-
-std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points)
+bool validOrigin(const std::array<double, 3>& origin)
 {
-    return packVertices(points);
+    return std::all_of(origin.begin(), origin.end(), [](double value) { return std::abs(value) <= 1.e15; });
 }
 
-std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh)
+void accumulateSurfaceNormals(DrawPayload& out)
 {
-    auto out = packVertices(mesh);
-    if (!out || mesh.triangles.size() > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t))
-        return std::nullopt;
-
-    out->indices.assign(mesh.triangles.data(), mesh.triangles.data() + mesh.triangles.size());
-    for (std::size_t i = 0; i < out->indices.size(); i += 3) {
-        auto& a = out->vertices[out->indices[i]];
-        auto& b = out->vertices[out->indices[i + 1]];
-        auto& c = out->vertices[out->indices[i + 2]];
+    for (std::size_t i = 0; i < out.indices.size(); i += 3) {
+        auto& a = out.vertices[out.indices[i]];
+        auto& b = out.vertices[out.indices[i + 1]];
+        auto& c = out.vertices[out.indices[i + 2]];
         const auto n = QVector3D::crossProduct(
             (vector(b.position) - vector(a.position)).normalized(),
             (vector(c.position) - vector(a.position)).normalized());
         for (auto* v : {&a,&b,&c})
             for (int axis = 0; axis < 3; ++axis) v->normal[axis] += n[axis];
     }
-    for (auto& v : out->vertices) {
+    for (auto& v : out.vertices) {
         const auto n = vector(v.normal).normalized();
         for (int axis = 0; axis < 3; ++axis) v.normal[axis] = n[axis];
     }
+}
+
+std::optional<QVector3D> projectVertex(const Vertex& vertex, const QMatrix4x4& transform, QSize viewport)
+{
+    const auto clip = transform * QVector4D(vector(vertex.position), 1.f);
+    if (!(clip.w() > 0.f)) return std::nullopt;
+    const auto ndc = clip.toVector3DAffine();
+    if (!std::isfinite(ndc.x()) || !std::isfinite(ndc.y()) || !std::isfinite(ndc.z()))
+        return std::nullopt;
+
+    return QVector3D{(ndc.x() + 1.f) * .5f * viewport.width(),
+                     (1.f - ndc.y()) * .5f * viewport.height(), ndc.z()};
+}
+
+struct Vec3
+{
+    double x, y, z;
+
+    Vec3 operator-(Vec3 rhs) const { return {x - rhs.x, y - rhs.y, z - rhs.z}; }
+    Vec3 cross(Vec3 rhs) const { return {y * rhs.z - z * rhs.y,
+                                       z * rhs.x - x * rhs.z, x * rhs.y - y * rhs.x}; }
+    double dot(Vec3 rhs) const { return x * rhs.x + y * rhs.y + z * rhs.z; }
+};
+
+std::optional<std::size_t> pickVisibleSurfaceVertex(const DrawPayload& draw,
+    const QMatrix4x4& transform, QSize viewport, double x, double y)
+{
+    // Let the same submitted matrix serve orthographic and perspective views.
+    // Use an interior depth point for the ray, since far-plane unprojection
+    // can round to infinity for valid perspective clipping ranges.
+    bool invertible = false;
+    const auto inverse = transform.inverted(&invertible);
+    if (!invertible) return std::nullopt;
+    const auto xy = QPointF(2.0 * x / viewport.width() - 1.0, 1.0 - 2.0 * y / viewport.height());
+    const auto unproject = [&](float depth) -> std::optional<Vec3> {
+        const auto point = inverse * QVector4D(float(xy.x()), float(xy.y()), depth, 1.f);
+        if (!std::isfinite(point.w()) || point.w() == 0.f) return std::nullopt;
+        const Vec3 result{double(point.x()) / point.w(), double(point.y()) / point.w(),
+                          double(point.z()) / point.w()};
+        if (!std::isfinite(result.x) || !std::isfinite(result.y) || !std::isfinite(result.z))
+            return std::nullopt;
+        return result;
+    };
+    const auto start = unproject(-1.f), inside = unproject(0.f);
+    if (!start || !inside) return std::nullopt;
+    const auto direction = *inside - *start;
+    const auto position = [&](std::uint32_t index) -> Vec3 {
+        const auto& point = draw.vertices[index].position;
+        return {point[0], point[1], point[2]};
+    };
+
+    const std::uint32_t* pickedFace = nullptr;
+    std::array<double, 3> pickedWeights{};
+    double nearest = (std::numeric_limits<double>::infinity)();
+    for (std::size_t i = 0; i < draw.indices.size(); i += 3) {
+        const auto* face = draw.indices.data() + i;
+        const auto a = position(face[0]);
+        const auto ab = position(face[1]) - a, ac = position(face[2]) - a;
+        const auto h = direction.cross(ac);
+        const double determinant = ab.dot(h);
+        // The draw pipeline is two-sided. Restrict the forward ray to the
+        // rendered clip interval before comparing candidate face depths.
+        if (determinant == 0.0) continue;
+        const auto offset = *start - a;
+        const auto q = offset.cross(ab);
+        const double u = offset.dot(h) / determinant;
+        const double v = direction.dot(q) / determinant;
+        const double t = ac.dot(q) / determinant;
+        if (!(u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= 0.0 && t < nearest)) continue;
+        const auto hit = transform * QVector4D(float(start->x + t * direction.x),
+            float(start->y + t * direction.y), float(start->z + t * direction.z), 1.f);
+        if (!(hit.w() > 0.f && hit.z() >= -hit.w() && hit.z() < hit.w())) continue;
+        nearest = t;
+        pickedFace = face;
+        pickedWeights = {1.0 - u - v, u, v};
+    }
+    if (!pickedFace) return std::nullopt;
+
+    // Nearest visible corner of the hit face; never interpolate source
+    // measurements from the face, or select a vertex on a hidden layer.
+    std::optional<std::uint32_t> picked;
+    double distance = (std::numeric_limits<double>::infinity)();
+    for (int i = 0; i < 3; ++i) {
+        const auto projected = projectVertex(draw.vertices[pickedFace[i]], transform, viewport);
+        if (!projected || projected->z() < -1.f || projected->z() > 1.f) continue;
+        const double dx = projected->x() - x, dy = projected->y() - y;
+        const double d = dx * dx + dy * dy;
+        if (d < distance) { distance = d; picked = pickedFace[i]; }
+    }
+    // A clipped face can cross the entire visible interval without containing
+    // an unclipped corner. It still has exact original vertices to inspect.
+    if (!picked) picked = pickedFace[std::max_element(pickedWeights.begin(), pickedWeights.end()) - pickedWeights.begin()];
+    return *picked;
+}
+
+std::optional<std::size_t> pickVisiblePoint(const DrawPayload& draw, const QMatrix4x4& transform,
+    QSize viewport, float x, float y, float pointSize)
+{
+    std::optional<std::size_t> picked;
+    float nearest = 1.f;
+    for (std::size_t i = 0; i < draw.vertices.size(); ++i) {
+        const auto point = projectVertex(draw.vertices[i], transform, viewport);
+        if (!point || point->x() < 0 || point->x() > viewport.width()
+            || point->y() < 0 || point->y() > viewport.height()
+            || point->z() < -1.f || point->z() >= nearest)
+            continue;
+        if (std::max(std::abs(x - point->x()), std::abs(y - point->y())) > pointSize * .5f)
+            continue;
+        picked = i;
+        nearest = point->z();
+    }
+    return picked;
+}
+
+std::array<double, 3> geometryOrigin(const GraphicsSpan<float>& xyz, GraphicsLengthUnit unit)
+{
+    return {convertGraphicsLength(xyz[0], unit, GraphicsLengthUnit::Millimeter),
+            convertGraphicsLength(xyz[1], unit, GraphicsLengthUnit::Millimeter),
+            convertGraphicsLength(xyz[2], unit, GraphicsLengthUnit::Millimeter)};
+}
+
+} // namespace
+
+std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::uint64_t revision)
+{
+    if (!points.isValid()) return std::nullopt;
+    const auto origin = revision ? geometryOrigin(points.xyz, points.coordinateUnit) : std::array<double, 3>{};
+    if (!validOrigin(origin)) return std::nullopt;
+    auto out = packVertexSpan(points.xyz, points.rgb, points.coordinateUnit, origin);
+    if (out && revision) out->source = GeometryVertexSource{
+        points.xyz, points.rgb, {}, points.coordinateUnit, revision, origin};
+    return out;
+}
+
+std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, OrganizedSource source)
+{
+    using namespace GraphicsRangeGeometry::detail;
+    const auto* rows = std::get_if<OrganizedSource::RowStarts>(&source.identity);
+    const auto count = points.xyz.size() / 3U;
+    if (!points.isValid() || !source.range || source.revision == 0 || !rows
+        || !hasPointRowStarts(*source.range, *rows, count))
+        return std::nullopt;
+    const auto& range = *source.range;
+    const auto first = sourceSampleForPoint(range, *rows, 0);
+    if (!first) return std::nullopt;
+    source.renderOrigin = RangeCoordinateAccess::at(range, *first);
+    if (!validOrigin(source.renderOrigin)) return std::nullopt;
+
+    // Walk renderable samples once in the existing compact cloud's order.
+    // Do not round calibrated absolute coordinates or store a second ID map.
+    auto sample = *first;
+    auto result = packVertices(count, [&](std::size_t) {
+        while (sample < range.zValues.size() && !range.physicalPointIsRenderable(sample)) ++sample;
+        if (sample < range.zValues.size()) return RangeCoordinateAccess::at(range, sample++);
+        return std::array<double,3>{std::numeric_limits<double>::quiet_NaN(),0,0};
+    }, points.rgb, source.renderOrigin);
+    if (!result) return std::nullopt;
+    result->source = std::move(source);
+    return result;
+}
+
+std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uint64_t revision)
+{
+    if (!mesh.isValid() || mesh.triangles.size() > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t))
+        return std::nullopt;
+    const auto origin = revision ? geometryOrigin(mesh.xyz, mesh.coordinateUnit) : std::array<double, 3>{};
+    if (!validOrigin(origin)) return std::nullopt;
+    auto out = packVertexSpan(mesh.xyz, mesh.rgb, mesh.coordinateUnit, origin);
+    if (!out) return std::nullopt;
+    out->indices.assign(mesh.triangles.data(), mesh.triangles.data() + mesh.triangles.size());
+    if (revision) out->source = GeometryVertexSource{
+        mesh.xyz, mesh.rgb, mesh.scalars, mesh.coordinateUnit, revision, origin};
+    accumulateSurfaceNormals(*out);
+    return out;
+}
+
+std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
+    std::shared_ptr<const RangeFrame> range, std::uint64_t revision)
+{
+    using GraphicsRangeGeometry::detail::RangeCoordinateAccess;
+    const auto& topology = prepared.topology;
+    if (!range || !range->canDeriveSurface() || !topology || !revision
+        || range->width != topology->width || range->height != topology->height
+        || topology->validIndices.empty() || topology->validIndices.size() != prepared.xyz.size() / 3U)
+        return std::nullopt;
+    const auto count = topology->validIndices.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto sample = topology->validIndices[i];
+        if (sample >= range->zValues.size() || sample >= topology->pointIds.size()
+            || topology->pointIds[sample] < 0 || static_cast<std::size_t>(topology->pointIds[sample]) != i)
+            return std::nullopt;
+    }
+    const auto origin = RangeCoordinateAccess::at(*range, topology->validIndices.front());
+    if (!validOrigin(origin)) return std::nullopt;
+    auto out = packVertices(count, [&](std::size_t point) {
+        return RangeCoordinateAccess::at(*range, topology->validIndices[point]);
+    },prepared.rgb,origin);
+    if (!out) return std::nullopt;
+    const bool haveTriangles = std::visit([&](const auto& cells) {
+        const auto& indices = cells.connectivity;
+        if (indices.empty() || indices.size() % 3U
+            || indices.size() > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t)
+            || std::any_of(indices.begin(), indices.end(), [=](auto index) {
+                return index < 0 || static_cast<std::size_t>(index) >= count;
+            }))
+            return false;
+        out->indices.assign(indices.begin(), indices.end());
+        return true;
+    }, topology->cells);
+    if (!haveTriangles) return std::nullopt;
+
+    out->source = OrganizedSource{std::move(range), OrganizedSource::SurfaceTopology{topology}, revision, origin};
+    accumulateSurfaceNormals(*out);
+    return out;
+}
+
+std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint64_t revision)
+{
+    auto topology = GraphicsGeometryDetail::prepareScalarImageSurface(image);
+    if (!revision || !topology || topology->samples.empty()
+        || topology->samples.size() > (std::numeric_limits<quint32>::max)() / sizeof(Vertex))
+        return std::nullopt;
+
+    const auto first = topology->pixel(image, 0);
+    if (!first) return std::nullopt;
+    const std::array<double,3> origin{0.0, 0.0, first->value};
+    DrawPayload out;
+    out.vertices.resize(topology->samples.size());
+    float low = 0.f, high = 0.f;
+    for (std::size_t i = 0; i < out.vertices.size(); ++i) {
+        const auto pixel = topology->pixel(image, i);
+        if (!pixel) return std::nullopt;
+        const double z = pixel->value - origin[2];
+        if (std::abs(z) > (std::numeric_limits<float>::max)()) return std::nullopt;
+        auto& vertex = out.vertices[i];
+        vertex.position[0] = float(pixel->x);
+        vertex.position[1] = float(pixel->y);
+        vertex.position[2] = float(z);
+        low = std::min(low, vertex.position[2]);
+        high = std::max(high, vertex.position[2]);
+    }
+    for (auto& vertex : out.vertices) {
+        const auto color = sampleRainbow(low < high
+            ? (double(vertex.position[2]) - low) / (double(high) - low) : .5);
+        for (std::size_t axis = 0; axis < 3; ++axis) vertex.color[axis] = float(color[axis]);
+        vertex.color[3] = 1.f;
+    }
+    std::size_t triangleCount = 0;
+    topology->visitTriangles([&](auto, auto, auto) { ++triangleCount; });
+    if (!triangleCount || triangleCount > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t) / 3U)
+        return std::nullopt;
+    out.indices.reserve(triangleCount * 3U);
+    topology->visitTriangles([&](auto a, auto b, auto c) {
+        out.indices.insert(out.indices.end(), {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b),
+                                               static_cast<std::uint32_t>(c)});
+    });
+
+    accumulateSurfaceNormals(out);
+    out.source = ScalarImageSource{std::move(image),std::move(*topology),revision,origin};
     return out;
 }
 
@@ -120,15 +408,20 @@ bool DrawCore::setCamera(const GraphicsCameraState& camera)
         || camera.clippingRange[0] < 1.e-6 || camera.parallelScale < 1.e-6
         || camera.parallelScale > 1.e15
         || float(camera.clippingRange[0]) == float(camera.clippingRange[1])
-        || vector(camera.position) == vector(camera.focalPoint) || vector(camera.viewUp).isNull()) return false;
+        || relative(camera.position, camera.focalPoint).isNull() || vector(camera.viewUp).isNull()) return false;
     m_camera = camera;
     return true;
 }
 
+void DrawCore::setScreenProjection(const GraphicsScreenProjection::Transform projection)
+{
+    m_screenProjection = projection;
+}
+
 void DrawCore::setPayload(DrawPayload data)
 {
-    if (m_payload.indices.empty() != data.indices.empty()) m_pipeline.reset();
-    m_payload = std::move(data);
+    if (m_payload && m_payload->indices.empty() != data.indices.empty()) m_pipeline.reset();
+    m_payload = std::make_shared<const DrawPayload>(std::move(data));
     m_needsUpload = true;
 }
 
@@ -140,6 +433,8 @@ void DrawCore::resetGraphics()
     m_indices.reset();
     m_vertices.reset();
     m_renderPass = nullptr;
+    m_encoded.reset();
+    m_submitted.reset();
     m_rhi = nullptr;
     m_needsUpload = true;
 }
@@ -176,7 +471,7 @@ bool DrawCore::ensurePipeline(QRhiRenderTarget& target)
                           {0,2,QRhiVertexInputAttribute::Float4,offsetof(Vertex,color)}});
     pipeline->setVertexInputLayout(layout);
     pipeline->setShaderResourceBindings(m_bindings.get());
-    pipeline->setTopology(m_payload.indices.empty() ? QRhiGraphicsPipeline::Points : QRhiGraphicsPipeline::Triangles);
+    pipeline->setTopology(m_payload->indices.empty() ? QRhiGraphicsPipeline::Points : QRhiGraphicsPipeline::Triangles);
     pipeline->setCullMode(QRhiGraphicsPipeline::None);
     pipeline->setDepthTest(true);
     pipeline->setDepthWrite(true);
@@ -196,12 +491,26 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
         m_rhi = &rhi;
     }
     const auto size = target.pixelSize();
-    if (!m_camera || size.isEmpty() || m_payload.vertices.empty() || !ensurePipeline(target)) return false;
+    if (size.isEmpty()) return false;
+    if (!m_payload || m_payload->vertices.empty()) {
+        commands.beginPass(&target,clearColor,{1.f,0});
+        commands.endPass();
+        m_encoded.reset();
+        return true;
+    }
+    if (!m_camera || !ensurePipeline(target)) return false;
+    const auto& camera = *m_camera;
+    const auto origin = m_payload->source
+        ? std::visit([](const auto& source) { return source.renderOrigin; }, *m_payload->source)
+        : std::array<double,3>{};
+    const auto eye = relative(camera.position, origin);
+    const auto targetPoint = relative(camera.focalPoint, origin);
+    if (eye == targetPoint) return false;
 
-    const bool indexed = !m_payload.indices.empty();
+    const bool indexed = !m_payload->indices.empty();
     if (m_needsUpload) {
-        const auto vbytes = m_payload.vertices.size() * sizeof(Vertex);
-        const auto ibytes = m_payload.indices.size() * sizeof(std::uint32_t);
+        const auto vbytes = m_payload->vertices.size() * sizeof(Vertex);
+        const auto ibytes = m_payload->indices.size() * sizeof(std::uint32_t);
         constexpr auto max = (std::numeric_limits<quint32>::max)();
         if (vbytes > max || ibytes > max) return false;
         std::unique_ptr<QRhiBuffer> vertices(rhi.newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, quint32(vbytes)));
@@ -217,14 +526,13 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
 
     auto* updates = rhi.nextResourceUpdateBatch();
     if (m_needsUpload) {
-        updates->uploadStaticBuffer(m_vertices.get(),m_payload.vertices.data());
-        if (indexed) updates->uploadStaticBuffer(m_indices.get(),m_payload.indices.data());
+        updates->uploadStaticBuffer(m_vertices.get(),m_payload->vertices.data());
+        if (indexed) updates->uploadStaticBuffer(m_indices.get(),m_payload->indices.data());
         m_needsUpload = false;
         ++m_geometryUploads;
     }
     QMatrix4x4 view;
-    const auto& camera = *m_camera;
-    view.lookAt(vector(camera.position),vector(camera.focalPoint),vector(camera.viewUp));
+    view.lookAt(eye,targetPoint,vector(camera.viewUp));
     const float aspect = float(size.width()) / float(size.height());
     QMatrix4x4 projection;
     const float scale = float(camera.parallelScale);
@@ -233,11 +541,18 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
         projection.ortho(-scale*aspect,scale*aspect,-scale,scale,zNear,zFar);
     else
         projection.perspective(float(camera.viewAngle),aspect,zNear,zFar);
-    const auto mvp = rhi.clipSpaceCorrMatrix() * projection * view;
+    const auto values = GraphicsScreenProjection::normalizedDeviceMatrix(
+        m_screenProjection, size.width(), size.height());
+    std::array<float,16> screen{};
+    std::transform(values.begin(), values.end(), screen.begin(),
+                   [](double value) { return static_cast<float>(value); });
+    const auto cameraProjection = QMatrix4x4(screen.data()) * projection * view;
+    const auto mvp = rhi.clipSpaceCorrMatrix() * cameraProjection;
+    const float pointSize = !indexed && rhi.isFeatureSupported(QRhi::VertexShaderPointSize) ? 3.f : 1.f;
     Uniforms uniforms{};
     std::memcpy(uniforms.mvp,mvp.constData(),sizeof(uniforms.mvp));
     std::memcpy(uniforms.view,view.constData(),sizeof(uniforms.view));
-    uniforms.params[0] = indexed ? 1.f : 3.f;
+    uniforms.params[0] = pointSize;
     uniforms.params[1] = indexed ? 1.f : 0.f;
     uniforms.params[2] = 1.f;
     uniforms.params[3] = indexed ? 1.f : 0.f;
@@ -250,13 +565,90 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     const QRhiCommandBuffer::VertexInput vertex(m_vertices.get(),0);
     if (indexed) {
         commands.setVertexInput(0,1,&vertex,m_indices.get(),0,QRhiCommandBuffer::IndexUInt32);
-        commands.drawIndexed(quint32(m_payload.indices.size()));
+        commands.drawIndexed(quint32(m_payload->indices.size()));
     } else {
         commands.setVertexInput(0,1,&vertex);
-        commands.draw(quint32(m_payload.vertices.size()));
+        commands.draw(quint32(m_payload->vertices.size()));
     }
     commands.endPass();
+    if (m_payload->source)
+        m_encoded = InspectableDraw{m_payload, cameraProjection, size, pointSize};
+    else
+        m_encoded.reset();
     return true;
+}
+
+void DrawCore::didSubmit()
+{
+    m_submitted = m_encoded;
+}
+
+std::uint64_t DrawCore::submittedInspectionRevision() const
+{
+    return m_submitted ? std::visit([](const auto& source) { return source.revision; },
+                                    *m_submitted->payload->source) : 0U;
+}
+
+std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const QSize logicalSize) const
+{
+    if (!m_submitted || logicalSize.isEmpty()
+        || !(logical.x() >= 0 && logical.y() >= 0
+             && logical.x() < logicalSize.width() && logical.y() < logicalSize.height()))
+        return std::nullopt;
+
+    // Convert to the center of the painted physical pixel, not to a guessed DPR.
+    const auto& draw = *m_submitted;
+    const float x = float(std::floor(logical.x() * draw.pixels.width() / logicalSize.width()) + .5);
+    const float y = float(std::floor(logical.y() * draw.pixels.height() / logicalSize.height()) + .5);
+    const auto& payload = *draw.payload;
+    if (const auto* scalar = std::get_if<ScalarImageSource>(&*payload.source)) {
+        const auto vertex = pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y);
+        if (!vertex) return std::nullopt;
+        const auto pixel = scalar->topology.pixel(scalar->image, *vertex);
+        if (!pixel) return std::nullopt;
+        return PickedScalarImagePixel{scalar->revision, *pixel};
+    }
+    if (const auto* source = std::get_if<GeometryVertexSource>(&*payload.source)) {
+        const bool mesh = !payload.indices.empty();
+        const auto vertex = mesh ? pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y)
+                                 : pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize);
+        if (!vertex) return std::nullopt;
+        PickedGeometryVertex result{source->revision, *vertex, {},
+            source->coordinateUnit != GraphicsLengthUnit::Unspecified, std::nullopt, std::nullopt};
+        const auto first = 3U * (*vertex);
+        for (std::size_t axis = 0; axis < 3U; ++axis)
+            result.position[axis] = convertGraphicsLength(source->xyz[first + axis],
+                source->coordinateUnit, GraphicsLengthUnit::Millimeter);
+        if (!source->scalar.empty()) result.scalar = source->scalar[*vertex];
+        if (!source->rgb.empty()) result.rgb = std::array<std::uint8_t, 3>{
+            source->rgb[first], source->rgb[first + 1U], source->rgb[first + 2U]};
+        return result;
+    }
+    const auto& source = std::get<OrganizedSource>(*payload.source);
+    const auto& range = *source.range;
+    std::optional<std::size_t> sample;
+    if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&source.identity)) {
+        const auto vertex = pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y);
+        if (vertex) sample = (*topology)->validIndices[*vertex];
+    } else {
+        const auto picked = pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize);
+        if (picked)
+            sample = GraphicsRangeGeometry::detail::sourceSampleForPoint(
+                range, std::get<OrganizedSource::RowStarts>(source.identity), *picked);
+    }
+    if (!sample) return std::nullopt;
+
+    PickedRangeSample result{source.revision, *sample,
+        GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(range,*sample),
+        range.usesPixelGridXY(), range.zValues[*sample], std::nullopt, std::nullopt, std::nullopt};
+    if (!range.rangeRaw.empty()) result.rawSensorDepth = range.rangeRaw[*sample];
+    if (range.intensitySampleIsValid(*sample)) result.intensity = range.intensity[*sample];
+    if (!range.rgb.empty()) {
+        const auto base = *sample * 3U;
+        if (base + 2U < range.rgb.size())
+            result.rgb = std::array<std::uint8_t, 3>{range.rgb[base], range.rgb[base + 1U], range.rgb[base + 2U]};
+    }
+    return result;
 }
 
 } // namespace ge::rhi

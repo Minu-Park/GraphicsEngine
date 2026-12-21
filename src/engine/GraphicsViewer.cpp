@@ -1,10 +1,12 @@
 #include "GraphicsViewer.h"
-#include "graphics/vtk/surface/RangeSurfaceGeometry.h"
+#include "GraphicsViewerFileService.h"
+#include "range/GraphicsViewerPreparedRange.h"
 #include "GraphicsDiagnosticBuffers.h"
 #include "GraphicsFrameAccounting.h"
 #include "GraphicsFrameBuilder.h"
 #include "engine/presentation/PresentationScheduler.h"
 
+#include "engine/backends/GraphicsViewerBackendSelection.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/VtkViewBackend.h"
@@ -17,19 +19,20 @@
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/io/GraphicsImageFileWriter.h"
-#include "engine/io/GraphicsInputFileLoader.h"
-#include "engine/io/GraphicsSceneFileIO.h"
-#include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/io/GraphicsSaveCoordinator.h"
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
-#include "engine/io/GraphicsLoadFormatPlan.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
 #include "engine/VtkOutputRouting.h"
+#include <QColorSpace>
+#include <QSurfaceFormat>
+#include <QVTKOpenGLNativeWidget.h>
+#endif
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -40,7 +43,6 @@
 #include <QDir>
 #include <QPointer>
 #include <QDebug>
-#include <QColorSpace>
 #include <QLoggingCategory>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -68,11 +70,9 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 #include <QStatusBar>
 #include <QScopeGuard>
 #include <QShowEvent>
-#include <QSurfaceFormat>
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
-#include <QVTKOpenGLNativeWidget.h>
 #include <QtConcurrent>
 
 #include <algorithm>
@@ -261,22 +261,6 @@ struct FileLoadResult
     GraphicsSceneFileLoadResult scene;
 };
 
-/** Wraps one decoded frame as a one-source scene with an empty descriptor ID. */
-[[nodiscard]] GraphicsSceneFileLoadResult wrapSingleSource(GraphicsFrameFileLoadResult&& single)
-{
-    GraphicsSceneFileLoadResult scene;
-    scene.kind = single.kind;
-    scene.error = single.error;
-    scene.frameError = single.frameError;
-    scene.diagnostic = single.diagnostic;
-    if (single.succeeded())
-    {
-        scene.sources.push_back({GraphicsSourceDescriptor{},
-                                 std::make_shared<const GraphicsFrame>(std::move(single.frame))});
-    }
-    return scene;
-}
-
 [[nodiscard]] bool hasSurfaceMeshData(const std::shared_ptr<const SurfaceMeshData>& mesh) noexcept
 {
     return mesh != nullptr;
@@ -284,7 +268,9 @@ struct FileLoadResult
 
 [[nodiscard]] VtkViewBackend* createVtkBackend(QWidget* parent)
 {
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     GraphicsViewer::installDefaultSurfaceFormat();
+#endif
     return new VtkViewBackend(parent);
 }
 
@@ -306,6 +292,8 @@ struct GraphicsViewer::LivePresentationWork
 
 void GraphicsViewer::configureDefaultSurfaceFormat()
 {
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+    if (configuredGraphicsViewerBackend() != GraphicsViewerBackend::Vtk) return;
     QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
     surfaceFormat.setSamples(0);
     surfaceFormat.setSwapInterval(0);
@@ -315,10 +303,13 @@ void GraphicsViewer::configureDefaultSurfaceFormat()
     // intermittent gamma-shifted flashes (#749).
     surfaceFormat.setColorSpace(QColorSpace::SRgb);
     QSurfaceFormat::setDefaultFormat(surfaceFormat);
+#endif
 }
 
 void GraphicsViewer::installDefaultSurfaceFormat()
 {
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+    if (configuredGraphicsViewerBackend() != GraphicsViewerBackend::Vtk) return;
     static std::once_flag installOnce;
     std::call_once(installOnce, []()
     {
@@ -326,6 +317,7 @@ void GraphicsViewer::installDefaultSurfaceFormat()
         VtkOutputRouting::installQtLogging();
         configureDefaultSurfaceFormat();
     });
+#endif
 }
 
 GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* parent)
@@ -336,7 +328,8 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     , m_vtkBackend(createVtkBackend(this))
     , m_analysisPanelManager(new AnalysisPanelManager(this, this))
     , m_statusRefreshTimer(new QTimer(this))
-    , m_saveCoordinator(std::make_unique<GraphicsSaveCoordinator>(this))
+    , m_files(configuredGraphicsViewerFileService())
+    , m_saveCoordinator(std::make_unique<GraphicsSaveCoordinator>(m_files, this))
     , m_paintCounters(std::make_shared<graphics::PresentationPaintCounters>())
     , m_presentationScheduler(std::make_unique<graphics::presentation::PresentationScheduler>(
           [this](const graphics::presentation::PresentationScheduler::WakeClass wake)
@@ -406,6 +399,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         return m_analysisPanelManager->hasAnalysis();
     });
 
+    m_chrome->setFileActionsAvailable(m_files != nullptr);
     connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsViewer::openFileFromDialog);
     connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsViewer::saveCurrentData);
     connect(m_saveCoordinator.get(), &GraphicsSaveCoordinator::finished,
@@ -1019,8 +1013,12 @@ void GraphicsViewer::loadFile(const QString& filePath)
 
 void GraphicsViewer::loadFileInternal(const QString& filePath, const bool offerRangeProjection)
 {
-    const auto route = GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File);
-    if (route == GraphicsLoadFormatPlan::Route::Unsupported)
+    if (!m_files)
+    {
+        qWarning() << "GraphicsEngine Viewer file operations are not available in this build.";
+        return;
+    }
+    if (!m_files->supportsInput(filePath))
     {
         // The scene is untouched: an unsupported selection never clears anything.
         qWarning() << "GraphicsEngine cannot load the selected file format." << filePath;
@@ -1039,7 +1037,6 @@ void GraphicsViewer::loadFileInternal(const QString& filePath, const bool offerR
 
 void GraphicsViewer::beginFileOpen(const QString& filePath, const bool offerRangeProjection)
 {
-    const auto route = GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File);
     m_openDecoding = true;
     const std::uint64_t loadSerial = m_sourceState.fileLoadSerial;
 
@@ -1076,14 +1073,9 @@ void GraphicsViewer::beginFileOpen(const QString& filePath, const bool offerRang
             beginFileOpen(next.path, next.offerRangeProjection);
         }
     });
-    const bool imageFile = GraphicsLoadFormatPlan::isImageRoute(route);
-    watcher->setFuture(QtConcurrent::run([filePath, imageFile, context = m_frameContext]() mutable
+    watcher->setFuture(QtConcurrent::run([filePath, load = m_files->load, context = m_frameContext]() mutable
     {
-        FileLoadResult result;
-        result.scene = imageFile
-            ? wrapSingleSource(GraphicsInputFileLoader::loadFrame(filePath, context))
-            : GraphicsSceneFileLoader::loadScene(filePath, context);
-        return result;
+        return FileLoadResult{load(filePath, context)};
     }));
 }
 
@@ -1502,8 +1494,8 @@ void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
             DerivedGeometryResult result;
             result.kind = request.kind;
             if (request.kind == DerivedGeometryKind::Surface) {
-                auto surface = RangeSurfaceGeometry::build(*request.source, request.topology, cancellation.get());
-                if (surface) result.surface = std::make_shared<RangeSurfaceGeometry>(std::move(*surface));
+                auto surface = GraphicsViewerPreparedRange::build(*request.source, request.topology, cancellation.get());
+                if (surface) result.surface = std::make_shared<GraphicsViewerPreparedRange>(std::move(*surface));
             } else {
                 GraphicsFrameBuilder builder(context);
                 auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
@@ -1580,8 +1572,11 @@ void GraphicsViewer::handleDerivedBuildFinished()
             ? m_displayMode == GraphicsDisplayMode::Surface3D
                 && resolveSurfaceDisplaySource() == SurfaceDisplaySource::RangeFrame
             : m_displayMode == GraphicsDisplayMode::PointCloud3D && m_activeView.pointCloudData == nullptr);
-    if (result.surface && m_displayMode == GraphicsDisplayMode::Surface3D)
-        m_cachedSurfaceTopology = result.surface->topology;
+    if (result.surface && m_displayMode == GraphicsDisplayMode::Surface3D) {
+        auto topology = result.surface->topology();
+        if (!m_cachedSurfaceTopology || m_cachedSurfaceTopology->value != topology.value)
+            m_cachedSurfaceTopology = std::make_shared<GraphicsViewerRangeTopology>(std::move(topology));
+    }
     if (current)
     {
         if (result.kind == DerivedGeometryKind::Surface && result.surface)
@@ -1589,7 +1584,8 @@ void GraphicsViewer::handleDerivedBuildFinished()
             m_displayedDerivedSource = result.source;
             m_vtkBackend->setInitialViewHint(m_activeView.surfaceInitialView);
             beginVtkRenderTask(tr("Displaying surface..."));
-            m_vtkBackend->setPreparedRange(std::move(*result.surface), result.conversionRevision);
+            m_vtkBackend->setPreparedRange(
+                std::move(*result.surface), std::move(result.source), result.conversionRevision);
         }
         else if (result.cloud.isValid())
         {
@@ -10818,11 +10814,11 @@ void GraphicsViewer::clearViewportMessage()
 
 void GraphicsViewer::openFileFromDialog()
 {
-    using GraphicsLoadFormatPlan::Context;
-    using GraphicsLoadFormatPlan::Group;
-    const QString supportedPatterns = GraphicsLoadFormatPlan::patterns(Context::File).join(QLatin1Char(' '));
-    const QString imagePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Images).join(QLatin1Char(' '));
-    const QString scenePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Scene).join(QLatin1Char(' '));
+    if (!m_files) return;
+    const auto patterns = m_files->openPatterns();
+    const QString supportedPatterns = patterns.supported.join(QLatin1Char(' '));
+    const QString imagePatterns = patterns.images.join(QLatin1Char(' '));
+    const QString scenePatterns = patterns.scenes.join(QLatin1Char(' '));
     // The dialog runs a nested event loop in which this viewer can be closed.
     const QPointer<GraphicsViewer> self(this);
     const QString fileName = GraphicsEngineFileDialog::openFileName(
@@ -10871,7 +10867,7 @@ void GraphicsViewer::saveFromDialog(const bool currentImageOnly)
     // Do not capture a snapshot or open the Save dialog just to discover that
     // the single coordinator slot is occupied. A reentrant submission between
     // this check and submit() is still rejected by the coordinator below.
-    if (m_saveCoordinator->isBusy())
+    if (!m_files || m_saveCoordinator->isBusy())
     {
         return;
     }
@@ -10902,9 +10898,9 @@ void GraphicsViewer::saveFromDialog(const bool currentImageOnly)
     {
         GraphicsSaveProfiler::StageTimer stage("prepare.plan");
         prepared = currentImageOnly
-            ? GraphicsSaveFormatPlan::prepare(
+            ? m_files->prepareSave(
                   GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, snapshot)
-            : GraphicsSaveFormatPlan::prepare(
+            : m_files->prepareSave(
                   m_displayMode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
     }
 

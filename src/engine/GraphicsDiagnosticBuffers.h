@@ -1,14 +1,11 @@
 #pragma once
 #include "engine/GraphicsFrame.h"
-#include <vtkCellArray.h>
-#include <vtkCellData.h>
-#include <vtkDataArray.h>
-#include <vtkPointData.h>
-#include <vtkPoints.h>
-#include <vtkPolyData.h>
 #include <algorithm>
 #include <limits>
 #include <vector>
+
+class vtkDataArray;
+class vtkPolyData;
 
 /** @brief Renderer-owned CPU span ledger; visits array metadata, never payload samples. */
 struct GraphicsDiagnosticBuffers
@@ -103,47 +100,10 @@ struct GraphicsDiagnosticBuffers
     }
 
     /** @brief Records contiguous VTK storage without materializing non-contiguous arrays. */
-    static void addDataArray(std::vector<Span>& spans, vtkDataArray* array)
-    {
-        if (array != nullptr && array->HasStandardMemoryLayout() && array->GetNumberOfValues() > 0 && array->GetDataTypeSize() > 0)
-        {
-            const auto values = static_cast<std::size_t>(array->GetNumberOfValues());
-            const auto elementBytes = static_cast<std::size_t>(array->GetDataTypeSize());
-            if (values > (std::numeric_limits<std::size_t>::max)() / elementBytes) return;
-            add(spans, static_cast<const std::uint8_t*>(array->GetVoidPointer(0)),
-                values * elementBytes, true);
-        }
-    }
+    static void addDataArray(std::vector<Span>& spans, vtkDataArray* array);
 
     /** @brief Appends existing point, scalar and cell array spans without updating pipelines. */
-    static void addPolyData(std::vector<Span>& spans, vtkPolyData* data)
-    {
-        if (data == nullptr) return;
-        if (data->GetPoints() != nullptr) addDataArray(spans, data->GetPoints()->GetData());
-        if (data->GetPointData() != nullptr)
-        {
-            addDataArray(spans, data->GetPointData()->GetScalars());
-            for (int i = 0; i < data->GetPointData()->GetNumberOfArrays(); ++i)
-                addDataArray(spans, data->GetPointData()->GetArray(i));
-        }
-        if (data->GetCellData() != nullptr)
-        {
-            for (int i = 0; i < data->GetCellData()->GetNumberOfArrays(); ++i)
-                addDataArray(spans, data->GetCellData()->GetArray(i));
-        }
-        const auto addCells = [&spans](vtkCellArray* cells)
-        {
-            if (cells != nullptr && cells->GetNumberOfCells() > 0)
-            {
-                addDataArray(spans, cells->GetOffsetsArray());
-                addDataArray(spans, cells->GetConnectivityArray());
-            }
-        };
-        addCells(data->GetVerts());
-        addCells(data->GetLines());
-        addCells(data->GetPolys());
-        addCells(data->GetStrips());
-    }
+    static void addPolyData(std::vector<Span>& spans, vtkPolyData* data);
 
     /** @brief Appends all resource payloads in a retained revision. */
     static void addFrame(std::vector<Span>& spans, const GraphicsFrame& frame, const bool derived)

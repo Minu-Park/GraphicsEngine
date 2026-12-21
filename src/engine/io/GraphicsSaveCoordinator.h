@@ -15,6 +15,8 @@
 #include <atomic>
 #include <memory>
 
+struct GraphicsViewerFileService;
+
 /**
  * @brief Single-job admission and completion for file saves.
  *
@@ -40,7 +42,8 @@ public:
     {
         Accepted,
         Busy,
-        ShuttingDown
+        ShuttingDown,
+        Unavailable
     };
 
     struct Submission
@@ -50,6 +53,7 @@ public:
     };
 
     explicit GraphicsSaveCoordinator(QObject* parent = nullptr);
+    GraphicsSaveCoordinator(const GraphicsViewerFileService* files, QObject* parent);
     ~GraphicsSaveCoordinator() override;
 
     GraphicsSaveCoordinator(const GraphicsSaveCoordinator&) = delete;
@@ -59,7 +63,7 @@ public:
      * @brief Accepts one immutable request for asynchronous execution.
      * @param request Complete prepared request; ownership moves to the coordinator.
      * @return `Accepted` with a job id, `Busy` while another job is active,
-     *         or `ShuttingDown` after `shutdown()`.
+     *         `Unavailable` without a provider, or `ShuttingDown` after `shutdown()`.
      * @note Call on the coordinator's thread; only that thread admits work and
      *       delivers completion.
      */
@@ -80,6 +84,7 @@ signals:
     void finished(quint64 jobId, const QString& filePath, bool success, const QString& error);
 
 private:
+    const GraphicsViewerFileService* const m_files;
     QThreadPool m_pool;
     std::atomic_bool m_busy{false};
     std::atomic_bool m_shuttingDown{false};

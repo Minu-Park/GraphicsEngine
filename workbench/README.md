@@ -66,21 +66,38 @@ software fallback. The verification command fails if that API cannot produce
 the expected frames. It checks the existing calibrated range fixture through
 the GE surface and point-cloud builders, a separate front/back mesh depth
 witness, and camera-only redraw using the same uploaded geometry. Both
-regular launch and verification use the same draw core and shaders.
+regular launch and verification use the same draw core and shaders. The
+inspection tests drive the widget's mouse-release path on an organized
+cloud and on prepared range surfaces. They compare real paint pixels with the
+picked source sample's XYZ, source depth, intensity and RGB and, for surfaces,
+the original integer sensor code. PixelGrid returns column/row rather than
+length units for X/Y. A queued replacement must not change picked values before
+top-level frame submission. Color witnesses check the near surface against an
+overlapping farther one and check a masked hole. Subsequent submissions exercise
+pan, screen rotation and reflection without moving the original measurement.
 
 The draw core accepts GE point/mesh data and a validated centered camera; the
 thin `QRhiWidget` owns its window and render target. A future Qt Quick host can
 supply its own target to the same core. The workbench adds no Viewer selection,
-public rendering ABI, file or picking changes, or process-wide Qt Quick
-setting. Qt's private QRhi/QShader interfaces are kit-sensitive, and a
+public rendering ABI, file I/O changes, or process-wide Qt Quick setting.
+The private inspection probe uses the last submitted draw. For orthographic
+surfaces it chooses the closest original vertex of the front face under the
+pointer; it does not blend source values. Picking tolerance/raster edges,
+perspective surfaces, unorganized meshes, large-data latency and physical
+display scan-out are not verified. Scalar-image surfaces retain their separate
+source type: the native draw can recenter a scalar before converting vertices
+to Float32, but inspection still reads the original sample as a double. The
+native signed and unsigned Mono32 checks use adjacent source codes (for example,
+4294967295 and 4294967294) that would round to the same absolute Float32 value. Qt's private QRhi/QShader interfaces are kit-sensitive, and a
 native RHI widget and other accelerated surfaces in one top-level window
 need compatible APIs. This proof is not a decision to use this widget in the
 product.
 
 Before exposing a product opt-in:
 
-- Match existing import/export formats, calibrated colors, units, mask holes
-  and depth ordering; retain previous errors, picking values and source IDs.
+- Match existing calibrated colors, units, mask holes and depth ordering;
+  retain picking values and source IDs. File import/export is not part of
+  the renderer migration; those entry points and their dependencies stay.
 - Verify orbit/pan/zoom, detach/attach, mixed-DPI and resize behavior, and
   deliberate handling of Qt Quick software mode without altering unrelated
   windows. Require actual Metal, D3D11 and Vulkan evidence on supported

@@ -1,4 +1,5 @@
 #include "GraphicsSaveCoordinator.h"
+#include "engine/GraphicsViewerFileService.h"
 
 #include "GraphicsSaveProfiler.h"
 
@@ -11,7 +12,13 @@
 #include <utility>
 
 GraphicsSaveCoordinator::GraphicsSaveCoordinator(QObject* parent)
+    : GraphicsSaveCoordinator(configuredGraphicsViewerFileService(), parent)
+{
+}
+
+GraphicsSaveCoordinator::GraphicsSaveCoordinator(const GraphicsViewerFileService* files, QObject* parent)
     : QObject(parent)
+    , m_files(files)
 {
     // One save at a time: encoding dominates a large export and must not
     // compete with a second save or multiply peak conversion memory.
@@ -31,6 +38,8 @@ GraphicsSaveCoordinator::Submission GraphicsSaveCoordinator::submit(
     {
         return {0, SubmitStatus::ShuttingDown};
     }
+
+    if (!m_files) return {0, SubmitStatus::Unavailable};
 
     bool expected = false;
     if (!m_busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
@@ -74,13 +83,13 @@ GraphicsSaveCoordinator::Submission GraphicsSaveCoordinator::submit(
             emit finished(jobId, result.filePath, result.success, result.error);
         });
 
-    watcher->setFuture(QtConcurrent::run(&m_pool, [owned]()
+    watcher->setFuture(QtConcurrent::run(&m_pool, [owned, execute = m_files->executeSave]()
     {
         GraphicsSaveProfiler::Session session(
             QStringLiteral("GraphicsSaveCoordinator::execute"), owned->destination);
         try
         {
-            return GraphicsSaveFormatPlan::execute(*owned);
+            return execute(*owned);
         }
         catch (const std::exception& exception)
         {
