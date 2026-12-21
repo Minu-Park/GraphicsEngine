@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -41,7 +42,11 @@ class WindowsRhiProofTests(unittest.TestCase):
             rhi.verify_report(self.xml.replace(rhi.TEST, "OtherProbe"), self.report())
 
     def test_reject_wrong_qt_or_viewer_backend(self):
-        for original, replacement in (("Qt 6.12.0", "Qt 6.11.3"), ("process: RHI", "process: VTK")):
+        for original, replacement in (
+            ("Qt 6.12.0", "Qt 6.11.3"),
+            ("QtTest library 6.12.0", "QtTest library 6.11.3"),
+            ("process: RHI", "process: VTK"),
+        ):
             with self.subTest(replacement=replacement):
                 with self.assertRaisesRegex(ValueError, "identity"):
                     rhi.verify_report(self.xml, self.report().replace(original, replacement))
@@ -61,6 +66,45 @@ class WindowsRhiProofTests(unittest.TestCase):
                     rhi.verify_report(self.xml, self.report().replace(original, replacement))
         with self.assertRaisesRegex(ValueError, "WARP"):
             rhi.verify_report(self.xml, self.report() + "\nQDEBUG: qt.rhi.general: using this adapter\n")
+
+
+class WindowsRhiRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.build = root / "build"
+        self.build.mkdir()
+        self.executable = self.build / f"{rhi.TEST}.exe"
+        self.executable.touch()
+        self.qt = root / "pinned"
+        (self.qt / "bin").mkdir(parents=True)
+        for name in rhi.PROBE_RUNTIME:
+            (self.qt / "bin" / name).write_bytes(f"pinned {name}".encode())
+
+    def test_only_exact_pinned_runtime_is_copied_next_to_probe(self):
+        legacy = self.qt / "legacy"
+        legacy.mkdir()
+        (legacy / "Qt6Core.dll").write_bytes(b"legacy Qt")
+        (self.qt / "bin" / "unrelated.dll").touch()
+        rhi.stage_probe_runtime(self.build, self.qt)
+        self.assertEqual({p.name for p in self.build.iterdir()},
+                         {self.executable.name, *rhi.PROBE_RUNTIME})
+        for name in rhi.PROBE_RUNTIME:
+            self.assertEqual((self.build / name).read_bytes(), (self.qt / "bin" / name).read_bytes())
+        self.assertEqual((legacy / "Qt6Core.dll").read_bytes(), b"legacy Qt")
+
+    def test_failed_preflight_does_not_copy_a_partial_runtime(self):
+        missing = self.qt / "bin" / rhi.PROBE_RUNTIME[-1]
+        missing.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing pinned RHI probe runtime"):
+            rhi.stage_probe_runtime(self.build, self.qt)
+        self.assertEqual(list(self.build.iterdir()), [self.executable])
+
+    def test_existing_dll_is_not_overwritten(self):
+        existing = self.build / rhi.PROBE_RUNTIME[-1]
+        shutil.copyfile(self.qt / "bin" / existing.name, existing)
+        with self.assertRaisesRegex(ValueError, "Refusing to replace"):
+            rhi.stage_probe_runtime(self.build, self.qt)
+        self.assertEqual({p.name for p in self.build.iterdir()}, {self.executable.name, existing.name})
 
 
 class WindowsRhiTreeTests(unittest.TestCase):

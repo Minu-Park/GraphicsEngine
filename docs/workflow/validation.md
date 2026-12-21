@@ -122,6 +122,8 @@ The validation workflow calls these platform lanes when required:
 The Windows full lane retains the locked legacy Qt/VTK and WGL tests. Its separate native
 RHI step uses a checksum-locked Qt 6.12 MSVC kit (including GuiPrivate and ShaderTools),
 the same admitted squash tree, and the existing locked VTK/TIFF file I/O dependencies.
+The probe loads Qt from the pinned kit beside its executable, even when CTest prepends
+the bundled file I/O runtime directory, which also contains an older Qt.
 The actual product Viewer must pass its display probe on explicitly selected D3D11 WARP,
 with no skipped or missing rendering, picking, or file-provider witnesses. The rechecked
 base, head, and tree are recorded in the step result. Hosted WARP is software rasterization

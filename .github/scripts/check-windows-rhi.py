@@ -29,6 +29,10 @@ QT_ARCHIVES = (
 )
 
 TEST = "GeNativeViewerValueProbe"
+PROBE_RUNTIME = (
+    "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Concurrent.dll", "Qt6Test.dll",
+    "d3dcompiler_47.dll",
+)
 REQUIRED_WITNESSES = (
     "startupSelectorPinsOneProductBackend()",
     "fileCapabilityControlsTheActualViewerOpenAndSave()",
@@ -103,12 +107,30 @@ def install_qt(work):
     return qt
 
 
+def stage_probe_runtime(build, qt):
+    # CTest prepends the VTK runtime directory, which also contains a different
+    # Qt. Give this one fresh executable app-local copies from the pinned kit;
+    # Windows resolves those before PATH without changing other CTest launches.
+    if not (build / f"{TEST}.exe").is_file():
+        raise ValueError(f"Missing Windows RHI probe executable in {build}")
+    for name in PROBE_RUNTIME:
+        if (build / name).exists() or (build / name).is_symlink():
+            raise ValueError(f"Refusing to replace an existing RHI probe runtime: {name}")
+        if not (qt / "bin" / name).is_file():
+            raise ValueError(f"Missing pinned RHI probe runtime: {name}")
+    for name in PROBE_RUNTIME:
+        shutil.copyfile(qt / "bin" / name, build / name)
+
+
 def verify_report(xml, text):
     tests = list(ET.fromstring(xml).iter("testcase"))
     if ([case.get("name") for case in tests] != [TEST]
             or any(case.find(tag) is not None for case in tests for tag in ("failure", "error", "skipped"))):
         raise ValueError("Missing or unsuccessful actual Windows RHI CTest")
-    if "Qt 6.12.0" not in text or "One actual Viewer backend for this process: RHI" not in text:
+    qt = re.escape(QT_VERSION)
+    config = rf"^Config: Using QtTest library {qt}, Qt {qt}(?:[ \t]|$)"
+    if (not re.search(config, text, re.MULTILINE)
+            or "One actual Viewer backend for this process: RHI" not in text):
         raise ValueError("Missing pinned Qt or production RHI identity")
     totals = re.findall(r"^Totals: (\d+) passed, 0 failed, 0 skipped", text, re.MULTILINE)
     if len(totals) != 1 or int(totals[0]) < len(REQUIRED_WITNESSES) + 2:
@@ -167,6 +189,7 @@ def main():
         "-DGRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=ON", "-DGRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER=ON",
         "-DGRAPHICSENGINE_BUILD_TESTS=ON", "-DGRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY=ON", env=env)
     run("cmake", "--build", build, "--target", TEST, "--parallel", "2", env=env)
+    stage_probe_runtime(build, qt)
     report = work / "native-display.xml"
     run("ctest", "--test-dir", build, "-L", "native-display", "--no-tests=error",
         "--output-on-failure", "--output-junit", report, env=env)

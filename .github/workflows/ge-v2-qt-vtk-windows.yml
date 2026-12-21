@@ -23,7 +23,7 @@ jobs:
   windows-framebuffer:
     if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
     defaults:
