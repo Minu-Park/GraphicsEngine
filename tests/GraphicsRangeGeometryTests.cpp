@@ -2,10 +2,10 @@
 #undef NDEBUG
 #endif
 
-#include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "data/GraphicsRangeGeometry.h"
 #ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
 #include "data/detail/GraphicsObservedCancellation.h"
+#include "data/detail/GraphicsPreparedRangeSurface.h"
 #endif
 #include "engine/GraphicsFrameBuilder.h"
 
@@ -205,6 +205,7 @@ public:
     GraphicsAllocationLifeRef first;
 };
 
+#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
 void preparesNativeSurfaceWithOriginalSamplesAndUnits()
 {
     using GraphicsRangeGeometry::detail::prepareRangeSurface;
@@ -266,7 +267,6 @@ void preparesNativeSurfaceWithOriginalSamplesAndUnits()
     assert(filled->topology->validIndices[3] == sample && filled->topology->pointIds[sample] == 3);
 }
 
-#ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
 void observedCancellationDoesNotResumeAfterReset()
 {
     using GraphicsRangeGeometry::detail::ObservedCancellation;
@@ -516,8 +516,8 @@ int main()
     cellPerimeterTriangulatesEveryValidityMask();
     centerHoleKeepsCompactSurfaceTriangles();
     preservesSignedCalibrationAndMaskedRowOrder();
-    preparesNativeSurfaceWithOriginalSamplesAndUnits();
 #ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
+    preparesNativeSurfaceWithOriginalSamplesAndUnits();
     observedCancellationDoesNotResumeAfterReset();
 #endif
     rejectsAndReleasesUnpublishedStorage();
