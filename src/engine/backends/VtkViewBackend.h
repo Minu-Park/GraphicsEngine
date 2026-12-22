@@ -14,7 +14,7 @@
 #include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"
-#include "graphics/vtk/ScreenProjection.h"
+#include "graphics/data/ScreenProjection.h"
 
 #include <QString>
 #include <QJsonObject>

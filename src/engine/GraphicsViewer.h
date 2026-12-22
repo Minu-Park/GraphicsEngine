@@ -31,7 +31,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/range/GeometryRangeBuilder.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "graphics/data/GraphicsRenderOptions.h"
-#include "graphics/vtk/ScreenProjection.h"
+#include "graphics/data/ScreenProjection.h"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>

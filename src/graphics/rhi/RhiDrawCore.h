@@ -3,7 +3,7 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "data/detail/GraphicsScalarImageSurface.h"
 #include "graphics/data/GraphicsViewportState.h"
-#include "graphics/vtk/ScreenProjection.h"
+#include "graphics/data/ScreenProjection.h"
 
 #include <QColor>
 #include <QMatrix4x4>

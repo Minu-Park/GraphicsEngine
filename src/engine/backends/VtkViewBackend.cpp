@@ -9,7 +9,7 @@
 #include "graphics/vtk/VtkViewWidget.h"
 #include <vtkPolyData.h>
 #endif
-#include "graphics/vtk/ScreenProjection.h"
+#include "graphics/data/ScreenProjection.h"
 
 #include <QAction>
 #include <QIcon>

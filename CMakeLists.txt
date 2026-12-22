@@ -752,7 +752,7 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/data/GraphicsViewportState.h
     src/graphics/plot/PlotInteractionState.h
-    src/graphics/vtk/ScreenProjection.h
+    src/graphics/data/ScreenProjection.h
 )
 
 add_library(GraphicsEngine::Viewer ALIAS GraphicsViewer)

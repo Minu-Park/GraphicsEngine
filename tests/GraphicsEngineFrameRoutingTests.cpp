@@ -32,7 +32,7 @@
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 #include "graphics/vtk/VtkViewWidget.h"
-#include "graphics/vtk/ScreenProjection.h"
+#include "graphics/data/ScreenProjection.h"
 #include <vtkPolyData.h>
 #include <vtkCamera.h>
 #include <vtkPointData.h>

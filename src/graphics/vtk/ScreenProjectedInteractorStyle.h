@@ -17,7 +17,7 @@
  *          would move the scene against the pointer.
  */
 
-#include "graphics/vtk/ScreenProjection.h"
+#include "graphics/data/ScreenProjection.h"
 
 #include <vtkCamera.h>
 #include <vtkInteractorStyleTrackballCamera.h>
