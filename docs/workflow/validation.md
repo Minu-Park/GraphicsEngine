@@ -142,9 +142,12 @@ parent/peer processes, including named routing and an atomic transaction.
 The regular portable preset and other SDK checks remain in place.
 
 Both Qt/VTK lanes build the full DEFAULT renderer composition with tests enabled.
-They require the same [CTest registry](../../.github/scripts/qt-vtk-tests.txt),
+They require every test in the same [required CTest list](../../.github/scripts/qt-vtk-tests.txt),
 a non-skipped passing result for every registered test and the same named
-QtTest witnesses. Any platform-specific or explicit opt-in QtTest row skips
+QtTest witnesses. An ordinary PR may register new tests: the lanes name them in
+the log and they must pass as well. Removing or renaming a listed test, and
+adding a new test to the list so that it cannot be dropped later, changes
+trusted CI and follows the coordinator route. Any platform-specific or explicit opt-in QtTest row skips
 are reported separately and are not verification. Workbench is built in a
 separate composition for framebuffer evidence; the Windows lane also checks
 the relocated VTK-free MeshProjection SDK independently of the renderer.

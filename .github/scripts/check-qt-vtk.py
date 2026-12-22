@@ -17,14 +17,28 @@ def run(*args, capture=False):
     return subprocess.run(args, cwd=ROOT, check=True, text=True, capture_output=capture).stdout
 
 
-def check_names(names, context):
-    if sorted(names) != EXPECTED:
-        missing = set(EXPECTED) - set(names)
-        extra = set(names) - set(EXPECTED)
+def check_registration(names):
+    """Require every listed test. A change may add tests, but never drop one."""
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    missing = sorted(set(EXPECTED) - set(names))
+    if duplicates or missing:
+        raise SystemExit(f"CTest registration: missing={missing}, duplicates={duplicates}")
+    added = sorted(set(names) - set(EXPECTED))
+    if added:
+        print(f"Tests not in the required list yet; they must pass as well: {added}", flush=True)
+
+
+def check_results(cases, registered):
+    """Require exactly one unskipped pass for every registered test, listed or new."""
+    names = [case.attrib["name"] for case in cases]
+    if sorted(names) != sorted(registered):
         raise SystemExit(
-            f"{context}: expected {len(EXPECTED)} unique tests, got {len(names)}; "
-            f"missing={sorted(missing)}, extra={sorted(extra)}"
+            f"CTest results do not match the registration: missing={sorted(set(registered) - set(names))}, "
+            f"unexpected={sorted(set(names) - set(registered))}, got {len(names)} of {len(registered)}"
         )
+    for case in cases:
+        if any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+            raise SystemExit(f"CTest did not pass: {case.attrib['name']}")
 
 
 def windows_sdk_options(prefix):
@@ -75,7 +89,8 @@ def main():
     registry = json.loads(run(
         "ctest", "--test-dir", str(build), "--show-only=json-v1", capture=True
     ))
-    check_names([test["name"] for test in registry["tests"]], "CTest registration")
+    registered = [test["name"] for test in registry["tests"]]
+    check_registration(registered)
     run("cmake", "--build", str(build))
     with tempfile.TemporaryDirectory(prefix="ge-qt-vtk-") as temp:
         report = str(Path(temp) / "ctest.xml")
@@ -85,10 +100,7 @@ def main():
             "--output-junit", report,
         )
         cases = list(ET.parse(report).iter("testcase"))
-        check_names([case.attrib["name"] for case in cases], "CTest results")
-        for case in cases:
-            if any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
-                raise SystemExit(f"CTest did not pass: {case.attrib['name']}")
+        check_results(cases, registered)
         print(f"Passed all {len(cases)} registered Qt/VTK CTests", flush=True)
 
     reports = build / "Testing" / "QtTest"
