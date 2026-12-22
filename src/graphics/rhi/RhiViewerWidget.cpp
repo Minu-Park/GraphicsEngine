@@ -607,27 +607,26 @@ void RhiViewerWidget::finishSubmission()
     const bool interruptedPlane = m_planeSelection && submittedInspection != m_planeSelection->source.revision;
     if (interruptedPlane) m_planeSelection.reset();
     std::optional<QString> inspectionMessage;
-    if (submittedInspection != previousInspection) {
-        if (m_rangePick) {
-            const auto current = m_core.followRangePick(*m_rangePick);
-            if (current.sample) m_pick = *current.sample;
-            else m_pick.reset();
-            // A hidden draw has no submitted inspection source. Keep the
-            // organized anchor so a later visible draw of that page can restore it.
-            if (submittedInspection && !current.sameResource) {
-                if (m_rangeReference && m_rangeReference->resource == m_rangePick->resource)
-                    m_rangeReference.reset();
-                m_rangePick.reset();
-                inspectionMessage.emplace();
-            } else {
-                inspectionMessage = current.sample ? rangeInspectionText(*current.sample)
-                                                  : tr("Picked sample has no valid point");
-            }
-        } else if (m_pick) {
-            // Direct geometry/scalar picks have no cross-frame source anchor.
-            m_pick.reset();
+    if (m_rangePick && submittedInspection != previousInspection) {
+        const auto current = m_core.followRangePick(*m_rangePick);
+        if (current.sample) m_pick = *current.sample;
+        else m_pick.reset();
+        // A hidden draw has no submitted inspection source. Keep the
+        // organized anchor so a later visible draw of that page can restore it.
+        if (submittedInspection && !current.sameResource) {
+            if (m_rangeReference && m_rangeReference->resource == m_rangePick->resource)
+                m_rangeReference.reset();
+            m_rangePick.reset();
             inspectionMessage.emplace();
+        } else {
+            inspectionMessage = current.sample ? rangeInspectionText(*current.sample)
+                                              : tr("Picked sample has no valid point");
         }
+    } else if (!m_rangePick && m_pick && inspectionRevision(*m_pick) != submittedInspection) {
+        // A different/hidden frame retires a direct pick. Recreating only the
+        // graphics resources can submit the same visible frame again.
+        m_pick.reset();
+        inspectionMessage.emplace();
     }
     updatePickMarker();
     if (inspectionMessage && !interruptedPlane && !m_planeSelection) {

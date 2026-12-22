@@ -1289,6 +1289,8 @@ private slots:
 
     void pickedGeometryDrawsOneMarkerAtTheProjectedSource()
     {
+        QWidget newWindow;
+        newWindow.setAttribute(Qt::WA_ShowWithoutActivating);
         GraphicsViewer viewer(GraphicsFrameContext::local());
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
@@ -1372,6 +1374,24 @@ private slots:
         viewer.resize(850,600);
         QTRY_VERIFY_WITH_TIMEOUT(moved() && QLineF(*moved(),zoomed).length()>10.,2500);
         QCOMPARE(values.last().at(0).toString(),picked);
+        // Moving to a different QWidget window releases the QRhi resources.
+        // Keep the same Viewer/source: only its render context must change.
+        const auto revision=canvas->property("submittedInspectionRevision").toULongLong();
+        const auto beforeMove=values.size();
+        rendered.clear();
+        newWindow.resize(viewer.size());
+        viewer.setParent(&newWindow);
+        viewer.setGeometry(newWindow.rect());
+        QTRY_COMPARE_WITH_TIMEOUT(canvas->property("submittedInspectionRevision").toULongLong(),0U,2500);
+        newWindow.show();
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&newWindow));
+        QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),2500);
+        QTRY_COMPARE_WITH_TIMEOUT(canvas->property("submittedInspectionRevision").toULongLong(),revision,2500);
+        QTRY_VERIFY_WITH_TIMEOUT(moved(),2000);
+        QCOMPARE(values.size(),beforeMove);
+        QCOMPARE(values.last().at(0).toString(),picked);
+
         QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,{3,3});
         QTRY_VERIFY_WITH_TIMEOUT(!moved() && values.last().at(0).toString().isEmpty(),2500);
     }

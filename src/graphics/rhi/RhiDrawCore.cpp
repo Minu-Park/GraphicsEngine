@@ -660,7 +660,7 @@ std::uint64_t DrawCore::submittedInspectionRevision() const
 std::optional<QPointF> DrawCore::submittedMarkerPosition(const InspectionSample& hit, QSize logicalSize) const
 {
     if (!m_submitted || logicalSize.isEmpty()
-        || std::visit([](const auto& sample) { return sample.revision; }, hit) != submittedInspectionRevision())
+        || inspectionRevision(hit) != submittedInspectionRevision())
         return std::nullopt;
 
     const auto& draw = *m_submitted;

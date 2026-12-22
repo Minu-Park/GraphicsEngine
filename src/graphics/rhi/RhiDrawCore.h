@@ -127,6 +127,11 @@ struct PickedGeometryVertex
 };
 using InspectionSample = std::variant<PickedRangeSample, PickedScalarImagePixel, PickedGeometryVertex>;
 
+inline std::uint64_t inspectionRevision(const InspectionSample& sample)
+{
+    return std::visit([](const auto& value) { return value.revision; }, sample);
+}
+
 // Pack the accepted GE data in millimetres without changing its source.
 // RGB remains original; numeric-only data uses the shared Rainbow ramp.
 // An optional revision retains the exact original views for native inspection.
