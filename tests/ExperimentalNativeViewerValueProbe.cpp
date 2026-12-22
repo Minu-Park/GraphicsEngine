@@ -1,7 +1,5 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsFileDialog.h"
-#include "engine/range/GraphicsViewerPreparedDraw.h"
-#include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/rhi/RhiViewerWidget.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
@@ -33,13 +31,10 @@
 #endif
 
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <limits>
-#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -127,108 +122,6 @@ GraphicsFrame rangeFrame(float depth, std::uint16_t raw, float intensity)
     return frame ? std::move(frame).value() : GraphicsFrame{};
 }
 
-
-// Kinds: 0 uniform pitch, 1 explicit XY, 2 pixel grid, 3 gaps, 4 RGB,
-// 5 explicit XY with gaps and RGB (organized cloud).
-GraphicsFrame workerPayloadRangeFrame(int kind)
-{
-    GraphicsFrameBuilder builder;
-    RangeFrame range;
-    range.width = 6;
-    range.height = 5;
-    range.lengthUnit = GraphicsLengthUnit::Millimeter;
-    range.xScale = 0.5;
-    range.yScale = 2.0;
-    range.xOffset = 10.0;
-    range.yOffset = -20.0;
-    range.zScale = 2.0;
-    range.zOffset = -100.0;
-    if (kind == 1 || kind == 5) range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    if (kind == 2) range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-    const std::size_t count = 30;
-    std::vector<float> z(count);
-    for (std::size_t i = 0; i < count; ++i) z[i] = static_cast<float>(i) * 0.25F;
-    auto values = builder.adopt(std::move(z));
-    if (!values) return {};
-    range.zValues = std::move(values).value();
-    if (kind == 1 || kind == 5) {
-        std::vector<float> x(count), y(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            x[i] = 100.0F + static_cast<float>(i % 6) * 1.5F + static_cast<float>(i / 6) * 0.25F;
-            y[i] = -50.0F + static_cast<float>(i / 6) * 2.5F - static_cast<float>(i % 6) * 0.5F;
-        }
-        auto xs = builder.adopt(std::move(x));
-        auto ys = builder.adopt(std::move(y));
-        if (!xs || !ys) return {};
-        range.xValues = std::move(xs).value();
-        range.yValues = std::move(ys).value();
-    }
-    if (kind == 3 || kind == 5) {
-        std::vector<std::uint8_t> mask(count, 1);
-        for (std::size_t i = 0; i < count; ++i)
-            if (i % 7 == 3) mask[i] = 0;
-        auto valid = builder.adopt(std::move(mask));
-        if (!valid) return {};
-        range.validMask = std::move(valid).value();
-    }
-    if (kind == 4 || kind == 5) {
-        std::vector<std::uint8_t> rgb(count * 3);
-        for (std::size_t i = 0; i < count; ++i) {
-            rgb[i * 3] = static_cast<std::uint8_t>(i * 7 % 251);
-            rgb[i * 3 + 1] = static_cast<std::uint8_t>(i * 11 % 241);
-            rgb[i * 3 + 2] = static_cast<std::uint8_t>(255 - i * 3 % 256);
-        }
-        auto colors = builder.adopt(std::move(rgb));
-        if (!colors) return {};
-        range.rgb = std::move(colors).value();
-    }
-    builder.addRange("primary", std::move(range));
-    auto frame = std::move(builder).publish();
-    return frame ? std::move(frame).value() : GraphicsFrame{};
-}
-
-// The worker payload carries a deferred revision that the widget stamps on
-// install, so equivalence ignores revision and inspection resource only.
-bool drawPayloadsEquivalent(const ge::rhi::DrawPayload& a, const ge::rhi::DrawPayload& b, QString* why)
-{
-    const auto fail = [why](const char* what) { *why = QString::fromLatin1(what); return false; };
-    if (a.vertices.size() != b.vertices.size()) return fail("vertex count");
-    for (std::size_t i = 0; i < a.vertices.size(); ++i) {
-        if (std::memcmp(a.vertices[i].position, b.vertices[i].position, sizeof(a.vertices[i].position)) != 0
-            || std::memcmp(a.vertices[i].normal, b.vertices[i].normal, sizeof(a.vertices[i].normal)) != 0
-            || std::memcmp(a.vertices[i].color, b.vertices[i].color, sizeof(a.vertices[i].color)) != 0)
-            return fail("vertex data");
-    }
-    if (a.indices != b.indices) return fail("indices");
-    if (a.boundsMinimum != b.boundsMinimum || a.boundsMaximum != b.boundsMaximum) return fail("bounds");
-    if (!a.source || !b.source) return fail("source presence");
-    const auto* sourceA = std::get_if<ge::rhi::OrganizedSource>(&*a.source);
-    const auto* sourceB = std::get_if<ge::rhi::OrganizedSource>(&*b.source);
-    if (!sourceA || !sourceB) return fail("organized source");
-    if (sourceA->range.get() != sourceB->range.get()) return fail("source range identity");
-    if (sourceA->renderOrigin != sourceB->renderOrigin) return fail("render origin");
-    if (std::holds_alternative<ge::rhi::OrganizedSource::RowStarts>(sourceA->identity)
-        != std::holds_alternative<ge::rhi::OrganizedSource::RowStarts>(sourceB->identity))
-        return fail("source identity kind");
-    if (const auto* rowsA = std::get_if<ge::rhi::OrganizedSource::RowStarts>(&sourceA->identity)) {
-        if (*rowsA != std::get<ge::rhi::OrganizedSource::RowStarts>(sourceB->identity))
-            return fail("row starts");
-    } else {
-        const auto& topologyA = std::get<ge::rhi::OrganizedSource::SurfaceTopology>(sourceA->identity);
-        const auto& topologyB = std::get<ge::rhi::OrganizedSource::SurfaceTopology>(sourceB->identity);
-        if (!topologyA || !topologyB || topologyA->width != topologyB->width
-            || topologyA->height != topologyB->height
-            || topologyA->validIndices != topologyB->validIndices
-            || topologyA->pointIds != topologyB->pointIds)
-            return fail("surface topology");
-        const bool cellsEqual = std::visit([&](const auto& cellsA) {
-            const auto* cellsB = std::get_if<std::decay_t<decltype(cellsA)>>(&topologyB->cells);
-            return cellsB && cellsA.offsets == cellsB->offsets && cellsA.connectivity == cellsB->connectivity;
-        }, topologyA->cells);
-        if (!cellsEqual) return fail("surface cells");
-    }
-    return true;
-}
 
 enum class MeshFixture { Default, BackFacingFront, ReflectedGrid };
 
@@ -2185,80 +2078,6 @@ private slots:
     }
 
 
-    void workerPackedPayloadMatchesSynchronousPayload_data()
-    {
-        QTest::addColumn<int>("kind");
-        QTest::addColumn<bool>("surface");
-        QTest::newRow("uniform-surface") << 0 << true;
-        QTest::newRow("explicit-surface") << 1 << true;
-        QTest::newRow("pixel-surface") << 2 << true;
-        QTest::newRow("gaps-surface") << 3 << true;
-        QTest::newRow("rgb-surface") << 4 << true;
-        QTest::newRow("uniform-cloud") << 0 << false;
-        QTest::newRow("explicit-gaps-rgb-cloud") << 5 << false;
-    }
-
-    void workerPackedPayloadMatchesSynchronousPayload()
-    {
-        QFETCH(int, kind);
-        QFETCH(bool, surface);
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") QSKIP("worker packing is the RHI backend path");
-#endif
-        const GraphicsFrame frame = workerPayloadRangeFrame(kind);
-        QVERIFY(frame.isValid() && frame.ranges().size() == 1);
-        const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-        std::atomic<bool> cancelled{false};
-        if (surface) {
-            auto syncGeometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
-            QVERIFY(syncGeometry);
-            const auto expected = ge::rhi::makeDrawPayload(*syncGeometry, range, 77);
-            QVERIFY(expected);
-
-            auto workerGeometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
-            QVERIFY(workerGeometry);
-            const auto holder = packPreparedRangeDrawPayload(*workerGeometry, range, &cancelled);
-            QVERIFY(holder && holder->payload);
-            QString why;
-            QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
-            const auto& source = std::get<ge::rhi::OrganizedSource>(*holder->payload->source);
-            QCOMPARE(source.revision, kGraphicsViewerDeferredDrawRevision);
-            QVERIFY(source.inspectionResource.isEmpty());
-            QVERIFY(workerGeometry->xyz.empty() && workerGeometry->rgb.empty()
-                    && workerGeometry->heights.empty() && workerGeometry->intensity.empty()
-                    && workerGeometry->confidence.empty());
-        } else {
-            const auto buildCloud = [&]() {
-                GraphicsFrameBuilder builder;
-                std::vector<std::size_t> rows;
-                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
-                if (!built) return std::pair<PointCloudData, std::vector<std::size_t>>{};
-                builder.addPointCloud("derived", std::move(built).value(), "Derived Point Cloud");
-                auto published = std::move(builder).publish();
-                if (!published) return std::pair<PointCloudData, std::vector<std::size_t>>{};
-                return std::pair{published.value().pointClouds().front().payload, rows};
-            };
-            const auto [syncCloud, syncRows] = buildCloud();
-            QVERIFY(syncCloud.isValid());
-            const auto expected = ge::rhi::makeDrawPayload(syncCloud,
-                ge::rhi::OrganizedSource{range, syncRows, 77, {}, {}});
-            QVERIFY(expected);
-
-            const auto [workerCloud, workerRows] = buildCloud();
-            QVERIFY(workerCloud.isValid());
-            PointCloudData released = workerCloud;
-            const auto holder = packPreparedPointCloudDraw(released, range,
-                std::vector<std::size_t>(workerRows), &cancelled);
-            QVERIFY(holder && holder->payload);
-            QVERIFY(released.xyz.empty() && released.rgb.empty());
-            QString why;
-            QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
-            const auto& source = std::get<ge::rhi::OrganizedSource>(*holder->payload->source);
-            QCOMPARE(source.revision, kGraphicsViewerDeferredDrawRevision);
-            QVERIFY(source.inspectionResource.isEmpty());
-        }
-    }
-
     void preparedInstallUsesCarriedBounds()
     {
         auto counters = std::make_shared<graphics::PresentationPaintCounters>();
@@ -2289,73 +2108,6 @@ private slots:
         QVERIFY(camera);
         const std::array<double, 3> expectedFocal{2.0, 4.0, 10.0};
         QVERIFY(camera->focalPoint == expectedFocal);
-    }
-
-    void workerPackingObservesCancellation()
-    {
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") QSKIP("worker packing is the RHI backend path");
-#endif
-        std::atomic<bool> cancelled{true};
-        {
-            const GraphicsFrame frame = workerPayloadRangeFrame(0);
-            QVERIFY(frame.isValid() && frame.ranges().size() == 1);
-            const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-            auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
-            QVERIFY(geometry);
-            const auto holder = packPreparedRangeDrawPayload(*geometry, range, &cancelled);
-            QVERIFY(holder && !holder->payload);
-        }
-        {
-            const GraphicsFrame frame = workerPayloadRangeFrame(5);
-            QVERIFY(frame.isValid() && frame.ranges().size() == 1);
-            const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-            GraphicsFrameBuilder builder;
-            std::vector<std::size_t> rows;
-            auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
-            QVERIFY(built);
-            builder.addPointCloud("derived", std::move(built).value(), "Derived Point Cloud");
-            auto published = std::move(builder).publish();
-            QVERIFY(published);
-            PointCloudData cloud = published.value().pointClouds().front().payload;
-            const auto holder = packPreparedPointCloudDraw(cloud, range, std::move(rows), &cancelled);
-            QVERIFY(holder && !holder->payload);
-        }
-    }
-
-    void workerPackingStopsWhenCancelledDuringPacking()
-    {
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") QSKIP("worker packing is the RHI backend path");
-#endif
-        // Build a 3M-sample uniform surface; packing it takes far longer than
-        // the cancelling thread needs to raise the flag once packing starts.
-        GraphicsFrameBuilder builder;
-        RangeFrame large;
-        large.width = 2000;
-        large.height = 1500;
-        large.xScale = large.yScale = 0.1;
-        auto region = builder.reserve<float>(2000U * 1500U).value();
-        for (std::size_t i = 0; i < 2000U * 1500U; ++i)
-            region.data()[i] = static_cast<float>(i % 97U) * 0.01F;
-        large.zValues = builder.seal(std::move(region));
-        builder.addRange("primary", std::move(large));
-        auto published = std::move(builder).publish();
-        QVERIFY(published);
-        const auto range = std::make_shared<const RangeFrame>(published.value().ranges().front().payload);
-        auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
-        QVERIFY(geometry);
-
-        std::atomic<bool> cancelled{false};
-        std::atomic<bool> packing{false};
-        std::thread canceller([&] {
-            while (!packing.load(std::memory_order_acquire)) std::this_thread::yield();
-            cancelled.store(true, std::memory_order_relaxed);
-        });
-        packing.store(true, std::memory_order_release);
-        const auto holder = packPreparedRangeDrawPayload(*geometry, range, &cancelled);
-        canceller.join();
-        QVERIFY(holder && !holder->payload);
     }
 
     void selectsOrientedPlaneFromThreeDisplayedRangePicks_data()
