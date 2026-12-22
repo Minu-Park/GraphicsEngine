@@ -33,7 +33,6 @@
 struct GraphicsDiagnosticBuffers;
 struct GraphicsViewerPreparedRange;
 struct GraphicsViewerPreparedDrawPayload;
-struct GraphicsViewerPreparedPointCloudDraw;
 class QAction;
 
 class GRAPHICSENGINE_EXPORT View3DBackend final : public QWidget
@@ -73,8 +72,8 @@ public:
                        std::vector<std::size_t> rowPointStarts,
                        std::uint64_t conversionRevision = 0);
     /** Installs an organized PointCloud payload packed on the derived worker. */
-    void setPointCloudPayload(std::shared_ptr<GraphicsViewerPreparedPointCloudDraw> payload,
-                              std::size_t pointCount, std::uint64_t conversionRevision = 0);
+    void setPointCloudPayload(std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
+                              std::uint64_t conversionRevision = 0);
     void setSurfaceMesh(const SurfaceMeshData& mesh, std::uint64_t conversionRevision = 0);
     void setSurfaceMesh(SurfaceMeshData&& mesh, std::uint64_t conversionRevision = 0);
     /** Completes after the next 3D render has returned. */

@@ -2,7 +2,6 @@
 
 struct GraphicsViewerPreparedRange;
 struct GraphicsViewerPreparedDrawPayload;
-struct GraphicsViewerPreparedPointCloudDraw;
 struct GraphicsViewerRangeTopology;
 struct GraphicsSaveSnapshot;
 #include "graphics/plot/PlotInteractionState.h"
@@ -1239,12 +1238,8 @@ private:
         PointCloudData cloud;
         GraphicsFrameError cloudError = GraphicsFrameError::None;
         std::shared_ptr<GraphicsViewerPreparedRange> surface;
-        /** Worker-packed RHI payloads; null unless the RHI backend packed this build. */
+        /** Worker-packed RHI payload; null unless the RHI backend packed this build. */
         std::shared_ptr<GraphicsViewerPreparedDrawPayload> drawPayload;
-        std::shared_ptr<GraphicsViewerPreparedPointCloudDraw> pointCloudDraw;
-        /** Cloud validity and count captured before the worker released the cloud spans. */
-        bool cloudBuilt = false;
-        std::size_t cloudPointCount = 0;
         DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
         std::vector<std::size_t> rowPointStarts;
         std::shared_ptr<const RangeFrame> source;

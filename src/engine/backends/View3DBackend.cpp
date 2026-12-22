@@ -70,15 +70,6 @@ bool installPreparedDraw(ge::rhi::RhiViewerWidget& view,
         revision);
 }
 
-bool installPreparedDraw(ge::rhi::RhiViewerWidget& view,
-                         const std::shared_ptr<GraphicsViewerPreparedPointCloudDraw>& holder,
-                         std::uint64_t revision)
-{
-    return view.installPreparedDrawPayload(
-        holder && holder->payload ? std::optional<ge::rhi::DrawPayload>(std::move(*holder->payload))
-                                  : std::nullopt,
-        revision);
-}
 #endif
 #if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
 bool hasSurface(VtkViewWidget& view)
@@ -105,11 +96,6 @@ bool installPreparedDraw(VtkViewWidget&, const std::shared_ptr<GraphicsViewerPre
     return false;
 }
 
-bool installPreparedDraw(VtkViewWidget&, const std::shared_ptr<GraphicsViewerPreparedPointCloudDraw>&,
-                         std::uint64_t)
-{
-    return false;
-}
 #endif
 }
 
@@ -387,9 +373,10 @@ void View3DBackend::setPointCloud(PointCloudData&& cloud,
 }
 
 void View3DBackend::setPointCloudPayload(
-    std::shared_ptr<GraphicsViewerPreparedPointCloudDraw> payload, const std::size_t pointCount,
+    std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
     const std::uint64_t conversionRevision)
 {
+    const std::size_t pointCount = payload ? payload->pointCount : 0;
     withRenderer(m_widget, [&](auto& view) { return installPreparedDraw(view, payload, conversionRevision); });
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
