@@ -1182,10 +1182,13 @@ private slots:
         // never-started baseline -- the first coarse boundary is 65536
         // samples of real work past the entry check, so the elapsed ratio
         // separates "stopped during packing" from "never started" without
-        // any production hook or sleep. One attempt is not enough on a
-        // loaded machine (the canceller may not be scheduled before a
-        // 3M-sample pack ends), so a bounded number of attempts runs and
-        // at least one must stop midway.
+        // any production hook or sleep. The attempts call makeDrawPayload
+        // directly (the loops the worker helper drives) so the helper's
+        // intermediate releases stay out of the elapsed time; the helper's
+        // own cancellation path is covered by the pre-cancelled test above.
+        // One attempt is not enough on a loaded machine (the canceller may
+        // not be scheduled before a 3M-sample pack ends), so a bounded
+        // number of attempts runs and at least one must stop midway.
         GraphicsFrameBuilder builder;
         RangeFrame large;
         large.width = 2000;
@@ -1212,9 +1215,10 @@ private slots:
                 QVERIFY(geometry);
                 std::atomic<bool> alreadyCancelled{true};
                 const auto start = std::chrono::steady_clock::now();
-                const auto holder = packPreparedRangeDrawPayload(*geometry, range, &alreadyCancelled);
+                const auto packed = ge::rhi::makeDrawPayload(
+                    *geometry, range, kGraphicsViewerDeferredDrawRevision, &alreadyCancelled);
                 samples.push_back(elapsedMs(start));
-                QVERIFY(holder && !holder->payload);
+                QVERIFY(!packed);
             }
             std::sort(samples.begin(), samples.end());
             baselineMs = samples[samples.size() / 2];
@@ -1237,16 +1241,17 @@ private slots:
             });
             const auto start = std::chrono::steady_clock::now();
             packingStarted.store(true, std::memory_order_release);
-            const auto holder = packPreparedRangeDrawPayload(*geometry, range, &cancelled);
+            const auto packed = ge::rhi::makeDrawPayload(
+                *geometry, range, kGraphicsViewerDeferredDrawRevision, &cancelled);
             const double elapsed = elapsedMs(start);
             packReturned.store(true, std::memory_order_release);
             canceller.join();
-            const bool stoppedMidway = holder && !holder->payload && cancellerSawRunning
+            const bool stoppedMidway = !packed && cancellerSawRunning
                 && elapsed >= midwayThresholdMs;
             qInfo() << "cancel-during-packing attempt" << attempt
                     << "elapsedMs" << elapsed << "thresholdMs" << midwayThresholdMs
                     << "overlapped" << cancellerSawRunning
-                    << "payload" << bool(holder && holder->payload);
+                    << "payload" << packed.has_value();
             if (stoppedMidway) ++midwayStops;
         }
         QVERIFY2(midwayStops >= 1, "no attempt stopped midway during packing");
