@@ -28,8 +28,10 @@ STATES = {
     "skipped": ("error", "Validation did not complete"),
 }
 LANES_STEP = "Require all planned validation lanes"
+# A previous-base status is display only. The merge tool verifies the official
+# run itself and decides whether an older-base pass still applies.
 PREVIOUS_MAIN = {
-    "success": ("error", "Finished on previous main; recheck"),
+    "success": ("success", "Passed on previous main; merge tool rechecks"),
     "failure": ("failure", "Failed on previous main; revalidate"),
     "cancelled": ("error", "Cancelled on previous main; revalidate"),
 }

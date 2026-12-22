@@ -101,10 +101,12 @@ failures are not published on the PR; see the Actions run for those details.
 A later successful Plan clears its earlier diagnostic. If `main` moves
 while validation is running, the final publisher can replace only that run's
 latest pending status on the unchanged open PR head. A previous-base pass is
-shown as **Finished on previous main; recheck**, never as a current pass. A failure
-or cancellation is labeled as such. The status still links to the original run
-and tested base, and never replaces a newer status or supplies evidence on its
-own. The merge tool independently verifies the prior v3/v4 run.
+shown as a green **Passed on previous main; merge tool rechecks** status that
+names the tested base. A previous-base failure stays failed and a cancellation
+stays an error. This status is display only and is not merge evidence: it still
+links to the original run and tested base, never replaces a newer status, and
+does not show that current main was tested. The merge tool independently
+verifies the prior v3/v4 run and decides whether it still covers the landing.
 An already published result is not automatically refreshed after `main` moves.
 A fully cancelled run may never reach the final publisher, leaving pending until
 a fresh approved run publishes. Follow the pending status's run link for the
