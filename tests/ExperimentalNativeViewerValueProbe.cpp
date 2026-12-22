@@ -15,8 +15,10 @@
 #include <QLineF>
 #include <QImageReader>
 #include <QMenu>
+#include <QTabBar>
 #include <QTemporaryDir>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWindow>
 #include <QUuid>
@@ -35,6 +37,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <tuple>
 #include <vector>
 
@@ -122,6 +125,37 @@ GraphicsFrame rangeFrame(float depth, std::uint16_t raw, float intensity)
     return frame ? std::move(frame).value() : GraphicsFrame{};
 }
 
+// A flat 3 x 3 grid, 2 mm wide, with one invalid corner sample (0, 2, 6 or 8).
+// The position of the missing corner tells which frame the pixels show. The
+// second Range is complete, so its tab never matches; it is there because the
+// last attached tab cannot be detached.
+GraphicsFrame cornerlessRangeFrame(std::size_t corner)
+{
+    GraphicsFrameBuilder builder;
+    const auto addGrid = [&builder](const char* id, std::vector<std::uint8_t> valid) {
+        RangeFrame range;
+        range.width = range.height = 3;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        auto x = builder.adopt(std::vector<float>{-1,0,1,-1,0,1,-1,0,1});
+        auto y = builder.adopt(std::vector<float>{-1,-1,-1,0,0,0,1,1,1});
+        auto z = builder.adopt(std::vector<float>(9, 0.f));
+        auto mask = builder.adopt(std::move(valid));
+        if (!x || !y || !z || !mask) return false;
+        range.xValues = std::move(x).value();
+        range.yValues = std::move(y).value();
+        range.zValues = std::move(z).value();
+        range.validMask = std::move(mask).value();
+        builder.addRange(id, std::move(range));
+        return true;
+    };
+    std::vector<std::uint8_t> cornerless(9, 1);
+    cornerless.at(corner) = 0;
+    if (!addGrid("primary", std::move(cornerless)) || !addGrid("companion", std::vector<std::uint8_t>(9, 1)))
+        return {};
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
+}
 
 enum class MeshFixture { Default, BackFacingFront, ReflectedGrid };
 
@@ -833,6 +867,103 @@ private slots:
         qInfo() << "Real derived Range click, only after submit:" << valueA << valueB;
     }
 
+    void detachedRangeDrawsAfterDetachNewFrameAndAttachBack()
+    {
+        struct Canvas { QRhiWidget* rhi = nullptr; QWidget* widget = nullptr; std::function<QImage()> capture; };
+        const auto canvasOf = [](GraphicsViewer& viewer) {
+            Canvas canvas;
+            canvas.rhi = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+            canvas.widget = canvas.rhi;
+            canvas.capture = [rhi = canvas.rhi] { return rhi->grabFramebuffer(); };
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+            if (!canvas.rhi) {
+                auto* vtk = viewer.findChild<QOpenGLWidget*>();
+                canvas.widget = vtk;
+                canvas.capture = [vtk] { return vtk->grabFramebuffer(); };
+            }
+#endif
+            return canvas;
+        };
+        // Exactly the corner missing from the expected frame shows the background.
+        const auto shows = [](const Canvas& canvas, std::size_t missingCorner) {
+            const auto image = canvas.capture();
+            if (image.isNull()) return false;
+            const double millimeter = image.height() / 4.;  // parallelScale 2
+            const auto background = image.pixel(1,1);
+            for (const std::size_t corner : {0U,2U,6U,8U}) {
+                const double x = corner % 3 == 0 ? -.9 : .9;
+                const double y = corner / 3 == 0 ? -.9 : .9;
+                const QPoint at(qRound(image.width() / 2. + x * millimeter),
+                                qRound(image.height() / 2. - y * millimeter));
+                if ((image.pixel(at) == background) != (corner == missingCorner)) return false;
+            }
+            return true;
+        };
+        const auto prepare = [](GraphicsViewer& viewer) {
+            viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+            viewer.resize(740,520);
+            viewer.show();
+            return QTest::qWaitForWindowExposed(&viewer);
+        };
+
+        GraphicsViewer origin(GraphicsFrameContext::local());
+        std::unique_ptr<GraphicsViewer> detached;
+        origin.setDetachedViewPlacement([&](GraphicsViewer* view, const QString&) {
+            detached.reset(view);
+            return true;
+        });
+        QVERIFY(prepare(origin));
+        QCOMPARE(origin.setFrame(cornerlessRangeFrame(0)).status, GraphicsSubmitStatus::Accepted);
+        origin.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        const auto originCanvas = canvasOf(origin);
+        QVERIFY(originCanvas.widget);
+        QTRY_VERIFY_WITH_TIMEOUT(origin.viewState().camera3D.has_value(),5000);
+        GraphicsCameraState camera;
+        camera.parallelProjection = true;
+        camera.parallelScale = 2;
+        camera.position = {0,0,20};
+        camera.focalPoint = {0,0,0};
+        camera.viewUp = {0,1,0};
+        camera.clippingRange = {.1,200};
+        QVERIFY(origin.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(origin.presentationStats().rendered > 0,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(shows(originCanvas,0),5000);
+
+        // The Range is the first tab. Each step waits for a presented render
+        // before the first capture, because a capture also draws.
+        auto* strip = origin.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+        QVERIFY(strip && strip->count() == 2 && strip->currentIndex() == 0);
+        auto* buttons = strip->tabButton(0,QTabBar::RightSide);
+        auto* detach = buttons ? buttons->findChild<QToolButton*>(QStringLiteral("GraphicsSourceTabDetachButton")) : nullptr;
+        QVERIFY(detach);
+        detach->click();
+        QTRY_VERIFY_WITH_TIMEOUT(detached != nullptr,2000);
+        QVERIFY(prepare(*detached));
+        const auto detachedCanvas = canvasOf(*detached);
+        QVERIFY(detachedCanvas.widget);
+        QCOMPARE(detachedCanvas.rhi != nullptr,originCanvas.rhi != nullptr);
+        QCOMPARE(detached->displayMode(),GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(detached->presentationStats().rendered > 0,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(shows(detachedCanvas,0),5000);
+
+        const auto detachedRendered = detached->presentationStats().rendered;
+        QCOMPARE(origin.setFrame(cornerlessRangeFrame(2)).status, GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(detached->presentationStats().rendered > detachedRendered,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(shows(detachedCanvas,2),5000);
+
+        // Attach Back alone must draw the frame received while detached.
+        auto originRendered = origin.presentationStats().rendered;
+        QVERIFY(detached->attachBack());
+        QTRY_VERIFY_WITH_TIMEOUT(originCanvas.widget->isVisible(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(origin.presentationStats().rendered > originRendered,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(shows(originCanvas,2),5000);
+
+        originRendered = origin.presentationStats().rendered;
+        QCOMPARE(origin.setFrame(cornerlessRangeFrame(8)).status, GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(origin.presentationStats().rendered > originRendered,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(shows(originCanvas,8),5000);
+        qInfo() << "Detach, new frame and Attach Back drawn by" << (originCanvas.rhi ? "RHI" : "VTK");
+    }
 
     void cameraGesturesMatchTrackballDirection_data()
     {
