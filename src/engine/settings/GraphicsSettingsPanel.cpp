@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFile>
 #include <QFrame>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -380,9 +381,13 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
     closeButton->setObjectName(QStringLiteral("GraphicsSettingsPanelCloseButton"));
     closeButton->setAutoRaise(true);
     closeButton->setFocusPolicy(Qt::NoFocus);
-    const QIcon closeIcon(QStringLiteral(":/DesignSystem/icon/close-window-48.png"));
-    closeButton->setIcon(closeIcon);
-    if (closeIcon.isNull())
+    // QIcon is not null for a path that does not exist, so look for the host's artwork itself.
+    const QString closeGlyph = QStringLiteral(":/DesignSystem/icon/close-window-48.png");
+    if (QFile::exists(closeGlyph))
+    {
+        closeButton->setIcon(QIcon(closeGlyph));
+    }
+    else
     {
         closeButton->setText(QStringLiteral("×"));
     }
