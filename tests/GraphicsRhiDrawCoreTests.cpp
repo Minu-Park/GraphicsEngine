@@ -6,10 +6,13 @@
 
 #include <QApplication>
 #include <QImage>
+#include <QRegularExpression>
+#include <QScopeGuard>
 #include <QtTest/QtTest>
 #include <rhi/qrhi.h>
 #include <rhi/qrhi_platform.h>
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && QT_CONFIG(vulkan)
+#define GE_OFFSCREEN_VULKAN
 #include <QVulkanInstance>
 #endif
 
@@ -21,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 // Offscreen contract tests for the production RHI DrawCore. Every expected
@@ -39,8 +43,13 @@ using BackendInitParams = QRhiMetalInitParams;
 constexpr auto requestedBackend = QRhi::D3D11;
 using BackendInitParams = QRhiD3D11InitParams;
 #else
+// Without Vulkan support in Qt this test has no backend: create() reports it.
 constexpr auto requestedBackend = QRhi::Vulkan;
+#if defined(GE_OFFSCREEN_VULKAN)
 using BackendInitParams = QRhiVulkanInitParams;
+#else
+using BackendInitParams = QRhiInitParams;
+#endif
 #endif
 
 // Reuses the repository gate convention: GRAPHICSENGINE_TEST_REQUIRE_NATIVE
@@ -84,7 +93,7 @@ int deviceRequirement(QString& invalidReason)
 // Member order destroys the target objects before the device.
 struct OffscreenTarget
 {
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#if defined(GE_OFFSCREEN_VULKAN)
     QVulkanInstance instance;
 #endif
     std::unique_ptr<QRhi> rhi;
@@ -96,9 +105,14 @@ struct OffscreenTarget
 
     bool create(const QSize& pixels, QString& why)
     {
-        // QRhi::create() reads the backend's own parameter type.
+        // Without the backend's own parameter type QRhi::create() would read
+        // past a plain QRhiInitParams, so never reach it in that case.
+        if constexpr (std::is_same_v<BackendInitParams, QRhiInitParams>) {
+            why = QStringLiteral("Qt was built without Vulkan support");
+            return false;
+        }
         BackendInitParams params;
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#if defined(GE_OFFSCREEN_VULKAN)
         instance.setExtensions(QRhiVulkanInitParams::preferredInstanceExtensions());
         if (!instance.create()) {
             why = QStringLiteral("QVulkanInstance creation failed (VkResult %1, QPA %2)")
@@ -418,6 +432,13 @@ private slots:
         QString invalidReason;
         if (deviceRequirement(invalidReason) == 2)
             QFAIL(qPrintable(invalidReason));
+    }
+
+    void init()
+    {
+        // main() enables QT_RHI_LEAK_CHECK: a DrawCore that outlives its
+        // device without resetGraphics() fails the test that did it.
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("QRhi .* going down with")));
     }
 
     void occlusionNearSurfaceWins_data()
@@ -955,6 +976,8 @@ private slots:
             OffscreenTarget fixture;
             QString why;
             GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+            // Host contract: reset before the QRhi device dies, on every exit.
+            const auto release = qScopeGuard([&core] { core.resetGraphics(); });
             bool ok = false;
             first = fixture.render(core, logicalSize, true, ok);
             QVERIFY(ok);
@@ -965,8 +988,6 @@ private slots:
             QVERIFY(ok);
             QCOMPARE(core.geometryUploads(), std::size_t{1});
             QVERIFY(core.inspect(QPointF(58, 58), logicalSize).has_value());
-            // Host contract: reset before the QRhi device dies.
-            core.resetGraphics();
         }
 
         QImage second;
@@ -974,6 +995,8 @@ private slots:
             OffscreenTarget fixture;
             QString why;
             GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+            // Host contract: reset before the QRhi device dies, on every exit.
+            const auto release = qScopeGuard([&core] { core.resetGraphics(); });
             bool ok = false;
             // No setPayload here: the retained CPU payload must redraw.
             second = fixture.render(core, logicalSize, true, ok);
@@ -982,6 +1005,7 @@ private slots:
             QVERIFY(fixture.render(core, logicalSize, true, ok).width() > 0);
             QVERIFY(ok);
             QCOMPARE(core.geometryUploads(), std::size_t{2});
+            QVERIFY(core.inspect(QPointF(58, 58), logicalSize).has_value());
         }
         const auto firstCounts = countColors(first, QRect(80, 80, 40, 40));
         const auto secondCounts = countColors(second, QRect(80, 80, 40, 40));
@@ -991,7 +1015,6 @@ private slots:
         QVERIFY(std::abs(int(qRed(firstCenter)) - int(qRed(secondCenter))) <= 3
                 && std::abs(int(qGreen(firstCenter)) - int(qGreen(secondCenter))) <= 3
                 && std::abs(int(qBlue(firstCenter)) - int(qBlue(secondCenter))) <= 3);
-        QVERIFY(core.inspect(QPointF(58, 58), logicalSize).has_value());
     }
 
     void refusedCameraLeavesPreviousCameraIntact()
@@ -1333,6 +1356,7 @@ private slots:
 
 int main(int argc, char** argv)
 {
+    qputenv("QT_RHI_LEAK_CHECK", "1");
     QApplication app(argc, argv);
     GraphicsRhiDrawCoreTests test;
     return QTest::qExec(&test, argc, argv);
