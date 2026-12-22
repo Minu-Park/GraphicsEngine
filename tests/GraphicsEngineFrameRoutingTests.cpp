@@ -1393,7 +1393,8 @@ private slots:
         }
         QVERIFY(logged.contains(path));
         QVERIFY(logged.endsWith(QStringLiteral("(GFD)")));
-        QVERIFY(!logged.contains(QStringLiteral("MP")));
+        // Only the text after the path: a random directory name may contain the letters.
+        QVERIFY(!logged.mid(logged.indexOf(path) + path.size()).contains(QStringLiteral("MP")));
     }
 
     void saveImageSummaryKeepsSourceMegapixels()
@@ -3387,24 +3388,31 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(99));
     QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3));
+
+    // While the analysis worker is parked, the GUI thread keeps admitting frames: it neither
+    // calculates them itself nor queues them. Releasing the worker presents only the latest one.
+    {
+        AnalysisPoolGate gate(engine.m_livePresentationCycle.analysisPool());
+        QVERIFY(gate.waitForEntry());
+        for (int index = 1000; index < 1010; ++index)
+        {
+            QVERIFY(submit(index, 42 + index % 10));
+            QCoreApplication::processEvents();
+            QVERIFY(engine.presentationStats().queueDepth <= std::uint64_t(1));
+        }
+        QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
+        QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3));
+        QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(99));
+        gate.release();
+        QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1009));
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
+        QVERIFY(engine.m_diagnosticLiveAnalysis.count > quint64(3));
+    }
     engine.setDiagnosticsEnabled(false);
     engine.setDiagnosticsEnabled(true);
 
     QElapsedTimer elapsed;
     elapsed.start();
-    qint64 lastHeartbeat = 0, maxHeartbeatGap = 0;
-    int heartbeatCount = 0;
-    QTimer heartbeat;
-    heartbeat.setTimerType(Qt::PreciseTimer);
-    heartbeat.setInterval(5);
-    connect(&heartbeat, &QTimer::timeout, [&]()
-    {
-        const auto now = elapsed.elapsed();
-        maxHeartbeatGap = std::max(maxHeartbeatGap, now - lastHeartbeat);
-        lastHeartbeat = now;
-        ++heartbeatCount;
-    });
-    heartbeat.start();
     // Submit a nominal 1 kHz stream, catching up if the event loop slips.
     int submitted = 0;
     while (submitted < 1000)
@@ -3420,7 +3428,6 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(999));
     QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     const auto durationMs = elapsed.elapsed();
-    heartbeat.stop();
     const quint64 upperBound = 3 * (1 + (durationMs * 20) / 1000);
     QVERIFY(engine.m_diagnosticLiveAnalysis.count <= upperBound);
     QVERIFY(engine.m_diagnosticLiveAnalysis.count > 0);
@@ -3431,8 +3438,6 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QCOMPARE(diagnostics["liveAnalysis"].toObject()["pending"].toInt(), 0);
     QCOMPARE(diagnostics["liveAnalysisCpuWall"].toObject()["samples"].toString().toULongLong(),
              engine.m_diagnosticLiveAnalysis.count);
-    QVERIFY(heartbeatCount > 20);
-    QVERIFY2(maxHeartbeatGap < 250, "Small synthetic Live workload must keep servicing GUI events");
     for (int index = 0; index < 3; ++index)
     {
         const auto& binding = engine.m_liveAnalysisBindings[index];
@@ -3453,7 +3458,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
         QCOMPARE(engine.analysisResults()[index].get(), history[index].get());
     qInfo() << "Live workload" << refreshCap << "durationMs" << durationMs
             << "calculations" << engine.m_diagnosticLiveAnalysis.count << "coalesced"
-            << engine.presentationStats().coalesced << "heartbeatMaxGapMs" << maxHeartbeatGap;
+            << engine.presentationStats().coalesced;
 
     // Pending work must be discarded when a binding becomes Static or its source is cleared.
     QVERIFY(submit(1001, 77));
@@ -13889,6 +13894,8 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
     const auto* detachedEntry = f3EntryOf(detached, tabA);
     QVERIFY(detachedEntry != nullptr);
     QCOMPARE(detachedEntry->committedRevision, engine.m_sourceState.sourceSlots.front().revision);
+    QTRY_VERIFY(detached.m_imageBackend->saveImageSource().rangeFrame != nullptr
+                && detached.m_imageBackend->saveImageSource().rangeFrame->zValues.data()[0] == 55.0F);
     const auto saveSource = detached.m_imageBackend->saveImageSource();
     QVERIFY(saveSource.rangeFrame != nullptr);
     QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 55.0F);
