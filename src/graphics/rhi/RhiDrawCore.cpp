@@ -49,17 +49,25 @@ static_assert(std::is_standard_layout_v<Vertex> && sizeof(Vertex) == 40);
 
 template<class PositionAt, class Colors>
 std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, const Colors& colors,
-    const std::array<double, 3>& origin)
+    const std::array<double, 3>& origin, const std::atomic<bool>* cancelled = nullptr)
 {
     if (!count || (!colors.empty() && colors.size() != count * 3U)
         || count > (std::numeric_limits<quint32>::max)() / sizeof(Vertex))
         return std::nullopt;
+    // Cancellation is observed at a coarse interval so a superseded or
+    // cancelled build stops packing instead of running to completion.
+    const auto stopped = [cancelled] {
+        return cancelled && cancelled->load(std::memory_order_relaxed);
+    };
+    if (stopped()) return std::nullopt;
 
     DrawPayload out;
     out.vertices.resize(count);
     double low = std::numeric_limits<double>::infinity();
     double high = -low;
+    std::array<double, 3> minimum{low, low, low}, maximum{high, high, high};
     for (std::size_t i = 0; i < count; ++i) {
+        if ((i & 65535U) == 0 && stopped()) return std::nullopt;
         auto& vertex = out.vertices[i];
         const auto position = positionAt(i);
         for (std::size_t axis = 0; axis < 3; ++axis) {
@@ -67,11 +75,16 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
             if (!std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
                 return std::nullopt;
             vertex.position[axis] = static_cast<float>(value);
+            minimum[axis] = std::min(minimum[axis], double(vertex.position[axis]));
+            maximum[axis] = std::max(maximum[axis], double(vertex.position[axis]));
         }
         low = std::min(low, double(vertex.position[2]));
         high = std::max(high, double(vertex.position[2]));
     }
+    out.boundsMinimum = minimum;
+    out.boundsMaximum = maximum;
     for (std::size_t i = 0; i < count; ++i) {
+        if ((i & 65535U) == 0 && stopped()) return std::nullopt;
         auto& vertex = out.vertices[i];
         const auto normalized = low < high ? (vertex.position[2] - low) / (high - low) : .5;
         const auto rgb = sampleRainbow(normalized);
@@ -84,7 +97,8 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
 
 template<class Coordinates, class Colors>
 std::optional<DrawPayload> packVertexSpan(const Coordinates& xyz, const Colors& colors,
-    GraphicsLengthUnit coordinateUnit, const std::array<double, 3>& origin)
+    GraphicsLengthUnit coordinateUnit, const std::array<double, 3>& origin,
+    const std::atomic<bool>* cancelled = nullptr)
 {
     return packVertices(xyz.size() / 3U, [&](std::size_t point) {
         const auto base = point * 3U;
@@ -92,7 +106,7 @@ std::optional<DrawPayload> packVertexSpan(const Coordinates& xyz, const Colors& 
             return convertGraphicsLength(xyz[base + axis],coordinateUnit,GraphicsLengthUnit::Millimeter);
         };
         return std::array<double,3>{mm(0),mm(1),mm(2)};
-    },colors,origin);
+    },colors,origin,cancelled);
 }
 
 QVector3D vector(const float* x) { return {x[0], x[1], x[2]}; }
@@ -113,9 +127,15 @@ bool validOrigin(const std::array<double, 3>& origin)
     return std::all_of(origin.begin(), origin.end(), [](double value) { return std::abs(value) <= 1.e15; });
 }
 
-void accumulateSurfaceNormals(DrawPayload& out)
+bool accumulateSurfaceNormals(DrawPayload& out, const std::atomic<bool>* cancelled = nullptr)
 {
+    const auto stopped = [cancelled] {
+        return cancelled && cancelled->load(std::memory_order_relaxed);
+    };
+    if (stopped()) return false;
+    std::size_t triangles = 0;
     for (std::size_t i = 0; i < out.indices.size(); i += 3) {
+        if ((++triangles & 65535U) == 0 && stopped()) return false;
         auto& a = out.vertices[out.indices[i]];
         auto& b = out.vertices[out.indices[i + 1]];
         auto& c = out.vertices[out.indices[i + 2]];
@@ -125,10 +145,13 @@ void accumulateSurfaceNormals(DrawPayload& out)
         for (auto* v : {&a,&b,&c})
             for (int axis = 0; axis < 3; ++axis) v->normal[axis] += n[axis];
     }
-    for (auto& v : out.vertices) {
+    for (std::size_t i = 0; i < out.vertices.size(); ++i) {
+        if ((i & 65535U) == 0 && stopped()) return false;
+        auto& v = out.vertices[i];
         const auto n = vector(v.normal).normalized();
         for (int axis = 0; axis < 3; ++axis) v.normal[axis] = n[axis];
     }
+    return true;
 }
 
 std::optional<QVector3D> projectPosition(QVector3D position, const QMatrix4x4& transform, QSize viewport)
@@ -269,7 +292,8 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::ui
     return out;
 }
 
-std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, OrganizedSource source)
+std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, OrganizedSource source,
+    const std::atomic<bool>* cancelled)
 {
     using namespace GraphicsRangeGeometry::detail;
     const auto* rows = std::get_if<OrganizedSource::RowStarts>(&source.identity);
@@ -290,7 +314,7 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, Organiz
         while (sample < range.zValues.size() && !range.physicalPointIsRenderable(sample)) ++sample;
         if (sample < range.zValues.size()) return RangeCoordinateAccess::at(range, sample++);
         return std::array<double,3>{std::numeric_limits<double>::quiet_NaN(),0,0};
-    }, points.rgb, source.renderOrigin);
+    }, points.rgb, source.renderOrigin, cancelled);
     if (!result) return std::nullopt;
     result->source = std::move(source);
     return result;
@@ -312,7 +336,8 @@ std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uin
 }
 
 std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
-    std::shared_ptr<const RangeFrame> range, std::uint64_t revision)
+    std::shared_ptr<const RangeFrame> range, std::uint64_t revision,
+    const std::atomic<bool>* cancelled)
 {
     using GraphicsRangeGeometry::detail::RangeCoordinateAccess;
     const auto& topology = prepared.topology;
@@ -320,8 +345,13 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
         || range->width != topology->width || range->height != topology->height
         || topology->validIndices.empty() || topology->validIndices.size() != prepared.xyz.size() / 3U)
         return std::nullopt;
+    const auto stopped = [cancelled] {
+        return cancelled && cancelled->load(std::memory_order_relaxed);
+    };
+    if (stopped()) return std::nullopt;
     const auto count = topology->validIndices.size();
     for (std::size_t i = 0; i < count; ++i) {
+        if ((i & 65535U) == 0 && stopped()) return std::nullopt;
         const auto sample = topology->validIndices[i];
         if (sample >= range->zValues.size() || sample >= topology->pointIds.size()
             || topology->pointIds[sample] < 0 || static_cast<std::size_t>(topology->pointIds[sample]) != i)
@@ -331,23 +361,26 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
     if (!validOrigin(origin)) return std::nullopt;
     auto out = packVertices(count, [&](std::size_t point) {
         return RangeCoordinateAccess::at(*range, topology->validIndices[point]);
-    },prepared.rgb,origin);
+    },prepared.rgb,origin,cancelled);
     if (!out) return std::nullopt;
     const bool haveTriangles = std::visit([&](const auto& cells) {
         const auto& indices = cells.connectivity;
         if (indices.empty() || indices.size() % 3U
-            || indices.size() > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t)
-            || std::any_of(indices.begin(), indices.end(), [=](auto index) {
-                return index < 0 || static_cast<std::size_t>(index) >= count;
-            }))
+            || indices.size() > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t))
             return false;
+        for (std::size_t i = 0; i < indices.size(); ++i) {
+            if ((i & 65535U) == 0 && stopped()) return false;
+            if (indices[i] < 0 || static_cast<std::size_t>(indices[i]) >= count)
+                return false;
+        }
+        if (stopped()) return false;
         out->indices.assign(indices.begin(), indices.end());
         return true;
     }, topology->cells);
     if (!haveTriangles) return std::nullopt;
 
     out->source = OrganizedSource{std::move(range), OrganizedSource::SurfaceTopology{topology}, revision, origin};
-    accumulateSurfaceNormals(*out);
+    if (!accumulateSurfaceNormals(*out, cancelled)) return std::nullopt;
     return out;
 }
 
@@ -364,6 +397,7 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
     DrawPayload out;
     out.vertices.resize(topology->samples.size());
     float low = 0.f, high = 0.f;
+    bool firstVertex = true;
     for (std::size_t i = 0; i < out.vertices.size(); ++i) {
         const auto pixel = topology->pixel(image, i);
         if (!pixel) return std::nullopt;
@@ -375,6 +409,15 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
         vertex.position[2] = float(z);
         low = std::min(low, vertex.position[2]);
         high = std::max(high, vertex.position[2]);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            out.boundsMinimum[axis] = firstVertex
+                ? double(vertex.position[axis])
+                : std::min(out.boundsMinimum[axis], double(vertex.position[axis]));
+            out.boundsMaximum[axis] = firstVertex
+                ? double(vertex.position[axis])
+                : std::max(out.boundsMaximum[axis], double(vertex.position[axis]));
+        }
+        firstVertex = false;
     }
     for (auto& vertex : out.vertices) {
         const auto color = sampleRainbow(low < high
