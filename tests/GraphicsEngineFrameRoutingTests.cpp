@@ -3273,6 +3273,7 @@ private slots:
     void dynamicSourceRemoveCancelsOnlyItsSourceAndRetiresViews();
     void setSourceTitleRenamesAttachedAndDetachedTabs();
     void sourceViewsClosedOnlyAfterLastUserClose();
+    void detachedTabRecordsFollowTheirHostAndSource();
     void closingActiveSinglePageSourceFallsBackToRemainingTab();
     void sourceScopedViewStateHostAndActivation();
     void sourceScopedAnalysisQueriesIsolateLiveSources();
@@ -19785,6 +19786,49 @@ void GraphicsEngineFrameRoutingTests::setSourceTitleRenamesAttachedAndDetachedTa
         }
     }
     QVERIFY(sawNewRange);
+}
+
+void GraphicsEngineFrameRoutingTests::detachedTabRecordsFollowTheirHostAndSource()
+{
+    using namespace graphics::source;
+    const TabAnchor image{{0, 1}, DataTabAnchorKind::Image, "image"};
+    const TabAnchor range{{0, 1}, DataTabAnchorKind::Range, "range"};
+    const TabAnchor other{{1, 1}, DataTabAnchorKind::Image, "image"};
+    const QString a = QStringLiteral("a"), b = QStringLiteral("b"), c = QStringLiteral("c"), d = QStringLiteral("d");
+    GraphicsViewer first(GraphicsFrameContext::local());
+    GraphicsViewer second(GraphicsFrameContext::local());
+    DetachedTabs tabs;
+    tabs.addHost(&first);
+    tabs.addHost(&second);
+    tabs.addHost(&first);
+    QCOMPARE(tabs.hosts().size(), qsizetype(2));
+    tabs.record(a, image, &first);
+    tabs.record(b, range, &first);
+    tabs.record(c, other, &second);
+    tabs.record(d, image, nullptr);
+
+    // Two tabs of one source in one viewer make it one destination.
+    QCOMPARE(tabs.hostsOf(image.binding), QVector<QPointer<GraphicsViewer>>{&first});
+    QCOMPARE(tabs.tabsOf(image.binding).size(), qsizetype(3));
+    QCOMPARE(tabs.hostedTabs().size(), qsizetype(3));
+    QCOMPARE(tabs.sourceOf(c), std::make_optional(other.binding));
+    QVERIFY(tabs.contains(d) && tabs.hostOf(d) == nullptr);
+
+    // A handle matches only the exact record it made.
+    QVERIFY(tabs.isRecordedFor(a, image));
+    QVERIFY(!tabs.isRecordedFor(a, range));
+    QVERIFY(!tabs.isRecordedFor(a, other));
+    QVERIFY(!tabs.isRecordedFor(QStringLiteral("unknown"), image));
+
+    // A viewer takes its tabs with it; a tab that is moving stays.
+    tabs.removeHost(&first);
+    QVERIFY(!tabs.contains(a) && !tabs.contains(b));
+    QVERIFY(tabs.contains(c) && tabs.contains(d));
+    tabs.removeSource(image.binding);
+    QVERIFY(!tabs.hasTabsOf(image.binding));
+    QVERIFY(tabs.hasTabsOf(other.binding));
+    QCOMPARE(tabs.takeHosts(), QVector<QPointer<GraphicsViewer>>{&second});
+    QVERIFY(tabs.isEmpty());
 }
 
 void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
