@@ -70,8 +70,7 @@ class QStackedLayout;
 class QSplitter;
 class GraphicsEngineChrome;
 class GraphicsViewportOverlay;
-class GraphicsSaveCoordinator;
-struct GraphicsViewerFileService;
+class GraphicsViewerFileOperations;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
 class PlotViewWidget;
@@ -1197,8 +1196,6 @@ private:
     [[nodiscard]] std::optional<GraphicsFrameOutcome> commitFenceOutcome(const SchedulerItem& item) const;
     void dispatchSchedulerCancelled(std::vector<SchedulerItem>& items, GraphicsFrameOutcome outcome,
                                     const char* reason);
-    /** Starts one bounded decode of `route` for `filePath` and commits it through the document scheduler. */
-    void beginFileOpen(const QString& filePath, bool offerRangeProjection);
     /** Maps a decoded scene to bindings and submits it as one document transaction; false when refused. */
     bool submitFileScene(GraphicsSceneFileLoadResult&& scene, bool offerRangeProjection);
     /** Shared admission for the public ingress and the private document ingress. */
@@ -1210,7 +1207,6 @@ private:
      * @details The 2D view stays white regardless of the system dark mode.
      */
     void applyLightSurfacePolicy();
-    void loadFileInternal(const QString& filePath, bool offerRangeProjection);
     [[nodiscard]] bool projectionUsesSurface() const noexcept;
     [[nodiscard]] QString projectionResourceId() const;
     void cancelRangeProjection();
@@ -1358,15 +1354,10 @@ private:
     /** @brief Updates pointer text only when the readout changes. */
     void setPointerStatusText(const QString& text);
 
-    /** @brief Handles the shared toolbar's Open action. */
-    void openFileFromDialog();
-
     /** @brief Saves the active scene or view through the save dialog. */
     void saveCurrentData();
-    /** Shared request half of both save actions; ends at coordinator submission. */
-    void saveFromDialog(bool currentImageOnly);
-    /** Reports one coordinator completion through `saveFinished`, then presents a failure when needed. */
-    void handleSaveFinished(quint64 jobId, const QString& filePath, bool success, const QString& error);
+    /** Captures the scene or view, or only the current image, for one save. */
+    [[nodiscard]] GraphicsSaveSnapshot captureSave(bool currentImageOnly);
     [[nodiscard]] GraphicsSaveSnapshot saveSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
     void handleAnalysisPresented(AnalysisResultPtr result, QWidget* view);
@@ -1517,7 +1508,6 @@ private:
         /** Pages withdrawn by the last install; capacity is retained so a warmed commit never allocates. */
         std::vector<QString> removedPages;
         std::uint64_t pageSerial = 0;
-        std::uint64_t fileLoadSerial = 0;
         /** Exact file origin: the source revision committed by the last successful Open. */
         std::optional<GraphicsSourceRevision> fileOrigin;
         QHash<QString, std::uint64_t> measurementGenerations;
@@ -1657,8 +1647,6 @@ private:
     QStringList m_userTabOrder;
     /** True when a tab load set the display mode whose payload has not been applied yet. */
     bool m_tabModePendingPayload = false;
-    QString m_saveResultSummary;
-    QString m_saveDestination;
 
     // Presentation Host composition: chrome, backend stack and analysis/settings panels.
     QStackedLayout* m_stackedLayout = nullptr;
@@ -1764,13 +1752,11 @@ private:
     int m_longTaskDepth = 0;
     bool m_longTaskOverlaySuppressed = false;
     QString m_longTaskOverlayText;
-    QString m_saveOverlayText;
     QString m_viewportMessageText;
     ViewportMessageKind m_viewportMessageKind = ViewportMessageKind::Info;
     int m_pendingView3DRenderTasks = 0;
-    /** Single-worker save admission; owns the immutable request until completion. */
-    const GraphicsViewerFileService* const m_files;
-    std::unique_ptr<GraphicsSaveCoordinator> m_saveCoordinator;
+    /** Open and Save operations with their workers and dialogs. */
+    std::unique_ptr<GraphicsViewerFileOperations> m_fileOperations;
 
     // Range-derived Surface/PointCloud builds: the pipeline owns the worker,
     // the running and pending slots, the generation counter and the parked
@@ -1798,15 +1784,6 @@ private:
     std::optional<DerivedViewReset> m_derivedViewReset;
     /** Directly supplied geometry packed by the worker is on screen. */
     bool m_directGeometryDisplayed = false;
-
-    /** Latest Open request: at most one decoding operation and one replaceable pending request. */
-    struct PendingOpen
-    {
-        QString path;
-        bool offerRangeProjection = false;
-    };
-    std::optional<PendingOpen> m_pendingOpen;
-    bool m_openDecoding = false;
 
     mutable std::mutex m_ingressMutex;
     mutable std::condition_variable m_ingressCallsChanged;

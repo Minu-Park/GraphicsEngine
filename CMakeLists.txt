@@ -696,6 +696,8 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsViewer.cpp
     src/engine/GraphicsViewerAttachDrag.cpp
     src/engine/GraphicsViewer.h
+    src/engine/GraphicsViewerFileOperations.cpp
+    src/engine/GraphicsViewerFileOperations.h
     src/engine/GraphicsViewerFileService.cpp
     src/engine/GraphicsViewerFileService.h
     src/engine/GraphicsDiagnostics.h
