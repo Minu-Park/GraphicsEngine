@@ -816,6 +816,8 @@ endif()
 if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     target_sources(GraphicsViewer PRIVATE
         src/graphics/vtk/VtkDiagnosticBuffers.cpp
+        src/graphics/vtk/VtkSurfaceFormat.cpp
+        src/graphics/vtk/VtkSurfaceFormat.h
         src/graphics/vtk/VtkViewWidget.cpp
         src/graphics/vtk/VtkViewWidget.h
         src/graphics/vtk/ScreenProjectedInteractorStyle.h

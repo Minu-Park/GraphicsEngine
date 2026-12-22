@@ -27,12 +27,6 @@
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
-#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-#include "engine/VtkOutputRouting.h"
-#include <QColorSpace>
-#include <QSurfaceFormat>
-#include <QVTKOpenGLNativeWidget.h>
-#endif
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -290,6 +284,17 @@ struct GraphicsViewer::LivePresentationWork
     std::shared_ptr<LiveBarrierState> barrier;
 };
 
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+// Defined in graphics/vtk/VtkSurfaceFormat.cpp, compiled only when the VTK
+// renderer is built. Declared here so this translation unit includes no
+// VTK-side header.
+namespace ge::vtk_surface_format
+{
+void configureDefaultSurfaceFormat();
+void installDefaultSurfaceFormat();
+} // namespace ge::vtk_surface_format
+#endif
+
 bool GraphicsViewer::requiresOpenGLWidgetComposition()
 {
     return configuredGraphicsViewerBackend() == GraphicsViewerBackend::Vtk;
@@ -299,15 +304,7 @@ void GraphicsViewer::configureDefaultSurfaceFormat()
 {
 #if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     if (!requiresOpenGLWidgetComposition()) return;
-    QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
-    surfaceFormat.setSamples(0);
-    surfaceFormat.setSwapInterval(0);
-    surfaceFormat.setAlphaBufferSize(8);
-    // Explicit sRGB: without it, surfaces created from the default before and after a
-    // monitor migration can carry different color-space metadata and present with
-    // intermittent gamma-shifted flashes (#749).
-    surfaceFormat.setColorSpace(QColorSpace::SRgb);
-    QSurfaceFormat::setDefaultFormat(surfaceFormat);
+    ge::vtk_surface_format::configureDefaultSurfaceFormat();
 #endif
 }
 
@@ -315,13 +312,7 @@ void GraphicsViewer::installDefaultSurfaceFormat()
 {
 #if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     if (!requiresOpenGLWidgetComposition()) return;
-    static std::once_flag installOnce;
-    std::call_once(installOnce, []()
-    {
-        // OpenGL context failures are reported while the first VTK view initializes.
-        VtkOutputRouting::installQtLogging();
-        configureDefaultSurfaceFormat();
-    });
+    ge::vtk_surface_format::installDefaultSurfaceFormat();
 #endif
 }
 
