@@ -26,7 +26,7 @@ only when a page appears, disappears, is renamed or the topology changes.
 
 Inside `GraphicsViewer`, `AuthoritativeSourceState` owns the committed source topology,
 roots, revisions, page identities (`PageEntry::committedRevision` records the exact
-revision forwarded to each page) and live/measurement epochs, while
+revision forwarded to each page) and measurement generations, while
 `ActiveViewProjection` is a zero-copy mirror of the active slot's root and selected
 cohort. `commitAuthoritativeSlotRoot` is the shared authoritative commit step used by
 both `commitAuthoritativeSourceFrame` (live source commits) and `commitDocument`

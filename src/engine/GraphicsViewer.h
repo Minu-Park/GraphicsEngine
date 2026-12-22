@@ -26,6 +26,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/analysis/AnalysisResultStore.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
 #include "engine/analysis/AnalysisTypes.h"
+#include "engine/analysis/LiveAnalysisBindings.h"
 #include "engine/analysis/RoiRepository.h"
 #include "engine/analysis/MeasurementSnapshot.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
@@ -725,9 +726,6 @@ protected:
     void hideEvent(QHideEvent* event) override;
 
 private:
-    struct LiveAnalysisBinding;
-    struct LiveBindingEpochs;
-
     friend class GraphicsEngineFrameRoutingTests;
     /** @brief Drops scene payload aliases and fences loads; sources and their topology stay registered.
      *  With `preserveDynamic`, live dynamic slots keep their roots, pages and committed revisions.
@@ -828,19 +826,6 @@ private:
      */
     struct DetachedDataTab
     {
-        /** Metadata of one Live binding captured before its views closed on the departing host. */
-        struct TransferredLiveBinding
-        {
-            QUuid bindingId;
-            bool live = false;
-            bool statistics = false;
-            AnalysisMode mode = AnalysisMode::Histogram;
-            AnalysisRegionKey regionKey;
-            QString fieldId;
-            QVector<QString> fieldIds;
-            std::uint64_t requestGeneration = 0;
-        };
-
         QPointer<GraphicsViewer> authoritativeOwner;
         GraphicsSourceBinding sourceBinding;
         GraphicsSourceDescriptor sourceDescriptor;
@@ -849,7 +834,7 @@ private:
         PageEntry tabEntry;
         std::optional<MultiSourceImageBackend::DetachedImagePage> imagePage;
         QVector<QUuid> openAnalysisResultIds;
-        QVector<TransferredLiveBinding> liveBindings;
+        QVector<LiveAnalysisBindings::Transferred> liveBindings;
 
         DetachedDataTab() = default;
         ~DetachedDataTab();
@@ -1132,13 +1117,8 @@ private:
                                   std::shared_ptr<const GraphicsFrame> root, std::uint64_t revision);
     /** Cancels a pending/running derived build belonging to one tab on this host. */
     void cancelDerivedBuildForTab(const QString& tabId);
-    /** Restores cleared result IDs on one tab's live plots so panel view closing enumerates them. */
-    void restoreLivePlotResultIds(const QString& tabId);
     /** Activates the first remaining tab after a departure, restoring its saved mode. */
     bool activateFirstRemainingTab();
-    /** Rebinds captured Live-binding metadata onto bindings recreated by result presentation. */
-    void installTransferredLiveBindings(const QString& tabId,
-                                        QVector<DetachedDataTab::TransferredLiveBinding>&& captured);
     /** Flushes Live analysis on this host and every registered Detached GV. */
     void flushLiveAnalysisAcrossHosts();
     /** Refreshes Live availability on this host and every registered Detached GV. */
@@ -1395,27 +1375,21 @@ private:
     void handleHistogramBinSettingsRequested(PlotViewWidget* plot, const QUuid& resultId, AnalysisRequest request);
     void handleLiveRegionChanged(AnalysisRegion region);
     void handleLiveRegionRemoved(const AnalysisRegionKey& regionKey);
-    void refreshLiveAnalysisForSource(const QString& sourceId);
     /** Page ID to qualified key; empty when the page is unknown. */
     [[nodiscard]] std::optional<std::pair<std::uint32_t, QString>> pageKey(const QString& pageId) const;
     /** @brief Calculates dirty bindings from current sources after the coalescing interval. */
     void flushLiveAnalysis();
-    void refreshLiveAnalysisAvailability();
     void clearLiveAnalysisBindings();
-    void invalidateLiveSource(const QString& sourceId);
     [[nodiscard]] std::optional<MeasurementSnapshot> captureLiveSnapshot(
         const QString& sourceId,
         AnalysisSourceKind kind,
         std::optional<RangeFrameChannel> rangeChannel) const;
-    [[nodiscard]] std::shared_ptr<const GraphicsFrame> liveSourceFrame(const QString& sourceId) const noexcept;
+    /** Root that owns an analysis source; `resourceId` receives the page's resource, or stays empty for the default source. */
+    [[nodiscard]] std::shared_ptr<const GraphicsFrame> liveSourceFrame(const QString& sourceId,
+                                                                        QString* resourceId = nullptr) const noexcept;
     [[nodiscard]] const GraphicsFrame* sourceProvenanceFrame(const QString& resourceId) const noexcept;
     /** Original root of the source owning `pageId`; the resource ID inside that root is returned in `resourceId`. */
     [[nodiscard]] std::shared_ptr<const GraphicsFrame> rootOfPage(const QString& pageId, QString* resourceId = nullptr) const;
-    [[nodiscard]] bool liveBindingAvailable(const LiveAnalysisBinding& binding) const;
-    void recalculateLiveBinding(LiveAnalysisBinding& binding);
-    /** @brief Updates one existing Live view without retaining a history record. */
-    void applyLiveAnalysisDataset(LiveAnalysisBinding& binding, AnalysisRequest request,
-                              AnalysisDataset data, std::uint64_t generation);
     /** @brief Computes an owned snapshot without accessing engine or widget state. */
     static AnalysisDataset calculateSnapshotAnalysisDataset(const MeasurementSnapshot& snapshot,
         AnalysisRequest& request, GraphicsLengthDisplayUnit lengthUnit, bool liveRecalculation);
@@ -1425,8 +1399,6 @@ private:
      * @param request Updated Histogram request from the plot editor.
      */
     void recalculateHistogramFromPlot(const QUuid& resultId, AnalysisRequest request);
-    /** @brief Copies one live binding through the public JSON schema. */
-    [[nodiscard]] QJsonObject liveAnalysisBindingJson(const LiveAnalysisBinding& binding) const;
     /** @brief Resolves the live source binding owning a page/tab ID across attached and detached hosts. */
     [[nodiscard]] std::optional<GraphicsSourceBinding> liveSourceBindingForPage(const QString& sourceId) const noexcept;
     /** @brief Stamps a live page/tab result's exact source binding when resolved. */
@@ -1470,38 +1442,6 @@ private:
      * @return Current source generation, or zero before the first payload.
      */
     [[nodiscard]] std::uint64_t measurementGeneration(const QString& sourceId) const noexcept;
-
-    struct LiveAnalysisBinding
-    {
-        QUuid bindingId = QUuid::createUuid();
-        AnalysisRequest request;
-        AnalysisRequest displayedRequest;
-        QString sourceId;
-        AnalysisSourceKind sourceKind = AnalysisSourceKind::Image;
-        std::optional<RangeFrameChannel> rangeChannel;
-        QString fieldId;
-        QVector<QString> fieldIds;
-        QPointer<PlotViewWidget> plot;
-        QMetaObject::Connection plotDestroyedConnection;
-        int statisticsRow = -1;
-        QUuid statisticsEntryId;
-        std::uint64_t sourceEpoch = 0;
-        std::uint64_t regionEpoch = 0;
-        std::uint64_t sourceRegistryEpoch = 0;
-        std::uint64_t displayedGeneration = 0;
-        bool fieldUnavailable = false;
-        bool live = false;
-        bool refreshPending = false;
-        /** Bumped by this binding's own request/ROI/Live edits; fences only its in-flight jobs. */
-        std::uint64_t requestGeneration = 0;
-    };
-    struct LiveBindingEpochs
-    {
-        QString sourceId;
-        std::uint64_t sourceEpoch = 0;
-        std::uint64_t regionEpoch = 0;
-        std::uint64_t sourceRegistryEpoch = 0;
-    };
 
     /** @brief Reports whether the scene has an image or a valid RangeFrame. */
 
@@ -1562,7 +1502,7 @@ private:
 
     /**
      * Authoritative Source Owner state: the committed source topology, roots, revisions,
-     * page identities and live/measurement epochs. A commit replaces only this state and
+     * page identities and measurement generations. A commit replaces only this state and
      * forwards payloads to the committing source's pages; it never reads Presentation Host
      * selection. Plain value member: no heap indirection and no warm-path allocation.
      */
@@ -1581,10 +1521,6 @@ private:
         /** Exact file origin: the source revision committed by the last successful Open. */
         std::optional<GraphicsSourceRevision> fileOrigin;
         QHash<QString, std::uint64_t> measurementGenerations;
-        QHash<QString, std::uint64_t> liveSourceEpochs;
-        QHash<AnalysisRegionKey, std::uint64_t> liveRegionEpochs;
-        QHash<QUuid, LiveBindingEpochs> queuedResultEpochs;
-        std::uint64_t liveSourceRegistryEpoch = 0;
     };
 
     /**
@@ -1741,9 +1677,8 @@ private:
     QString m_pointerStatusText;
     // Shared Authoritative Source Owner subsystems (presentation scheduler, paint
     // counters, analysis store and the single Live-analysis transaction above/below)
-    // stay on this host object; only their per-source epoch state moved into
-    // AuthoritativeSourceState.
-    QVector<LiveAnalysisBinding> m_liveAnalysisBindings;
+    // stay on this host object. The bindings below own the epochs that fence them.
+    LiveAnalysisBindings m_liveAnalysisBindings;
     struct LiveCalculation
     {
         QUuid bindingId;

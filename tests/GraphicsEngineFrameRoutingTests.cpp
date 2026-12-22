@@ -8283,7 +8283,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
     // Alternate Live and Static rows across each multi-field result.
     for (int row = 0; row < 9; ++row)
         if (row % 2 == 0) QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[row].bindingId, true));
-    const auto before = engine.m_liveAnalysisBindings;
+    const auto before = engine.m_liveAnalysisBindings.all();
     QVector<QStringList> displayed;
     for (int row = 0; row < 9; ++row) {
         QStringList cells;
@@ -8529,7 +8529,7 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     QVERIFY(manager != nullptr);
     PlotViewWidget* plot = nullptr;
     QTRY_VERIFY((plot = manager->widget()->findChild<PlotViewWidget*>()) != nullptr);
-    QTRY_VERIFY(!engine.m_liveAnalysisBindings.empty());
+    QTRY_VERIFY(!engine.m_liveAnalysisBindings.isEmpty());
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
     auto* const liveToggle = plot->findChild<QCheckBox*>(QStringLiteral("PlotViewLiveToggle"));
     QVERIFY(liveToggle != nullptr);
@@ -8604,11 +8604,11 @@ void GraphicsEngineFrameRoutingTests::destroyingEngineWithLivePlotsAndMeasureRow
     QTRY_VERIFY(engine->findChildren<PlotViewWidget*>().size() >= 2);
     QTRY_VERIFY(std::count_if(engine->m_liveAnalysisBindings.cbegin(),
                               engine->m_liveAnalysisBindings.cend(),
-                              [](const GraphicsViewer::LiveAnalysisBinding& binding)
+                              [](const LiveAnalysisBinding& binding)
                               { return binding.statisticsRow < 0 && !binding.plot.isNull(); }) >= 2);
     QTRY_VERIFY(std::any_of(engine->m_liveAnalysisBindings.cbegin(),
                             engine->m_liveAnalysisBindings.cend(),
-                            [](const GraphicsViewer::LiveAnalysisBinding& binding)
+                            [](const LiveAnalysisBinding& binding)
                             { return binding.statisticsRow >= 0; }));
 
     const auto plots = engine->findChildren<PlotViewWidget*>();
