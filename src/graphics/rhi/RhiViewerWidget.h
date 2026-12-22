@@ -14,6 +14,7 @@ class QAction;
 class QContextMenuEvent;
 class QMenu;
 class QMouseEvent;
+class QResizeEvent;
 class QWheelEvent;
 
 namespace ge::rhi
@@ -84,6 +85,7 @@ signals:
 protected:
     void render(QRhiCommandBuffer*) override;
     void releaseResources() override;
+    void resizeEvent(QResizeEvent*) override;
     void contextMenuEvent(QContextMenuEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
@@ -94,6 +96,7 @@ private:
     void present(std::optional<DrawPayload>, std::uint64_t revision);
     void finishSubmission();
     void reportInspection(const QString&);
+    void updatePickMarker();
     void beginPlaneSelection();
     void cancelPlaneSelection();
     void collectPlanePoint(const std::optional<InspectionSample>&);
@@ -135,6 +138,8 @@ private:
     QString m_lastInspection;
     QString m_nextRangeInspectionResource;
     std::optional<RangePickAnchor> m_rangePick;
+    std::optional<InspectionSample> m_pick;
+    QWidget* m_pickMarker = nullptr;
     struct RangeReference
     {
         QString resource;

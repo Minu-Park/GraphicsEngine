@@ -7,6 +7,7 @@
 #include <QContextMenuEvent>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QWheelEvent>
 #include <QQuaternion>
 #include <rhi/qrhi.h>
@@ -30,6 +31,35 @@ constexpr auto expectedBackend = QRhi::D3D11;
 constexpr auto requestedApi = QRhiWidget::Api::Vulkan;
 constexpr auto expectedBackend = QRhi::Vulkan;
 #endif
+
+// A single non-interactive overlay; it never enters the pick list or the
+// GPU scene. Logical pixels keep the outline visible on HiDPI displays.
+class PickMarker final : public QWidget
+{
+public:
+    static constexpr int halfSize = 7;
+    explicit PickMarker(QWidget* parent) : QWidget(parent)
+    {
+        setObjectName(QStringLiteral("GraphicsNativePickMarker"));
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFixedSize(2 * halfSize, 2 * halfSize);
+    }
+
+private:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        const QPointF center(halfSize, halfSize);
+        painter.setBrush(QColor(0, 217, 255));
+        painter.drawEllipse(center, 6., 6.);
+        painter.setBrush(Qt::white);
+        painter.drawEllipse(center, 4., 4.);
+        painter.setBrush(QColor(255, 0, 199));
+        painter.drawEllipse(center, 2.35, 2.35);
+    }
+};
 
 QVector3D vector(const std::array<double,3>& x)
 {
@@ -133,6 +163,8 @@ void RhiViewerWidget::clearData()
     m_hasTriangles = false;
     m_drag.reset();
     m_rangePick.reset();
+    m_pick.reset();
+    updatePickMarker();
     m_rangeReference.reset();
     m_planeSelection.reset();
     m_nextRangeInspectionResource.clear();
@@ -298,6 +330,8 @@ void RhiViewerWidget::setPointInspectionEnabled(bool enabled)
     m_inspection = enabled;
     if (!enabled) {
         m_rangePick.reset();
+        m_pick.reset();
+        updatePickMarker();
         m_planeSelection.reset();
         reportInspection({});
     }
@@ -308,6 +342,25 @@ void RhiViewerWidget::reportInspection(const QString& text)
     if (text == m_lastInspection) return;
     m_lastInspection = text;
     emit hoverInfoChanged(text);
+}
+
+void RhiViewerWidget::updatePickMarker()
+{
+    const auto at = m_pick && m_submittedSize == size()
+        ? m_core.submittedMarkerPosition(*m_pick, size()) : std::nullopt;
+    if (!at) {
+        if (m_pickMarker) m_pickMarker->hide();
+        return;
+    }
+    if (!m_pickMarker) m_pickMarker = new PickMarker(this);
+    m_pickMarker->move(at->toPoint() - QPoint(PickMarker::halfSize, PickMarker::halfSize));
+    m_pickMarker->show();
+}
+
+void RhiViewerWidget::resizeEvent(QResizeEvent* event)
+{
+    QRhiWidget::resizeEvent(event);
+    updatePickMarker();
 }
 
 QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) const
@@ -429,6 +482,8 @@ void RhiViewerWidget::collectPlanePoint(const std::optional<InspectionSample>& h
         return;
     }
     m_rangePick = point->anchor;
+    m_pick = *point;
+    updatePickMarker();
     setRangeInspectionReferencePlane(plane);
 }
 
@@ -493,6 +548,8 @@ void RhiViewerWidget::mouseReleaseEvent(QMouseEvent* event)
             return;
         }
         m_rangePick.reset();
+        m_pick = current;
+        updatePickMarker();
         if (current) {
             if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&*current)) {
                 reportInspection(tr("Pixel [%1, %2]  Value %3")
@@ -535,8 +592,10 @@ void RhiViewerWidget::render(QRhiCommandBuffer* commands)
 void RhiViewerWidget::finishSubmission()
 {
     if (!std::exchange(m_encoded, false)) return;
+    const auto previousInspection = m_core.submittedInspectionRevision();
     m_core.didSubmit();
     m_submittedSize = m_encodedSize;
+    const auto submittedInspection = m_core.submittedInspectionRevision();
     const bool newContent = std::exchange(m_newContent,false);
     if (newContent) m_contributions.completeRender(m_counters.get(), true);
     if (m_counters) {
@@ -545,20 +604,33 @@ void RhiViewerWidget::finishSubmission()
     }
     flushTargetObservations();
     QPointer<RhiViewerWidget> self(this);
-    const bool interruptedPlane = m_planeSelection
-        && m_core.submittedInspectionRevision() != m_planeSelection->source.revision;
+    const bool interruptedPlane = m_planeSelection && submittedInspection != m_planeSelection->source.revision;
     if (interruptedPlane) m_planeSelection.reset();
-    if (newContent && m_rangePick) {
+    std::optional<QString> inspectionMessage;
+    if (m_rangePick && submittedInspection != previousInspection) {
         const auto current = m_core.followRangePick(*m_rangePick);
-        if (!current.sameResource) {
+        if (current.sample) m_pick = *current.sample;
+        else m_pick.reset();
+        // A hidden draw has no submitted inspection source. Keep the
+        // organized anchor so a later visible draw of that page can restore it.
+        if (submittedInspection && !current.sameResource) {
             if (m_rangeReference && m_rangeReference->resource == m_rangePick->resource)
                 m_rangeReference.reset();
             m_rangePick.reset();
-            if (!interruptedPlane) reportInspection({});
-        } else if (!interruptedPlane && !m_planeSelection) {
-            reportInspection(current.sample ? rangeInspectionText(*current.sample)
-                                            : tr("Picked sample has no valid point"));
+            inspectionMessage.emplace();
+        } else {
+            inspectionMessage = current.sample ? rangeInspectionText(*current.sample)
+                                              : tr("Picked sample has no valid point");
         }
+    } else if (!m_rangePick && m_pick && inspectionRevision(*m_pick) != submittedInspection) {
+        // A different/hidden frame retires a direct pick. Recreating only the
+        // graphics resources can submit the same visible frame again.
+        m_pick.reset();
+        inspectionMessage.emplace();
+    }
+    updatePickMarker();
+    if (inspectionMessage && !interruptedPlane && !m_planeSelection) {
+        reportInspection(*inspectionMessage);
         if (!self) return;
     }
     if (interruptedPlane) {
@@ -575,6 +647,7 @@ void RhiViewerWidget::releaseResources()
     m_encodedRevision = 0U;
     m_core.resetGraphics();
     m_submittedSize = {};
+    updatePickMarker();
 }
 
 void RhiViewerWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)

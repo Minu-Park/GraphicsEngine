@@ -127,6 +127,11 @@ struct PickedGeometryVertex
 };
 using InspectionSample = std::variant<PickedRangeSample, PickedScalarImagePixel, PickedGeometryVertex>;
 
+inline std::uint64_t inspectionRevision(const InspectionSample& sample)
+{
+    return std::visit([](const auto& value) { return value.revision; }, sample);
+}
+
 // Pack the accepted GE data in millimetres without changing its source.
 // RGB remains original; numeric-only data uses the shared Rainbow ramp.
 // An optional revision retains the exact original views for native inspection.
@@ -162,6 +167,7 @@ public:
     // Top-left logical widget coordinates. A staged camera or frame is not
     // pickable; the last submitted viewport matrix and source are one pair.
     [[nodiscard]] std::optional<InspectionSample> inspect(QPointF, QSize logicalSize) const;
+    [[nodiscard]] std::optional<QPointF> submittedMarkerPosition(const InspectionSample&, QSize logicalSize) const;
     [[nodiscard]] RangePickUpdate followRangePick(const RangePickAnchor&) const;
     [[nodiscard]] std::optional<SubmittedCalibratedRange> submittedCalibratedRange() const;
     [[nodiscard]] std::uint64_t submittedInspectionRevision() const;

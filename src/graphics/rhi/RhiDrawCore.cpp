@@ -131,9 +131,9 @@ void accumulateSurfaceNormals(DrawPayload& out)
     }
 }
 
-std::optional<QVector3D> projectVertex(const Vertex& vertex, const QMatrix4x4& transform, QSize viewport)
+std::optional<QVector3D> projectPosition(QVector3D position, const QMatrix4x4& transform, QSize viewport)
 {
-    const auto clip = transform * QVector4D(vector(vertex.position), 1.f);
+    const auto clip = transform * QVector4D(position, 1.f);
     if (!(clip.w() > 0.f)) return std::nullopt;
     const auto ndc = clip.toVector3DAffine();
     if (!std::isfinite(ndc.x()) || !std::isfinite(ndc.y()) || !std::isfinite(ndc.z()))
@@ -141,6 +141,11 @@ std::optional<QVector3D> projectVertex(const Vertex& vertex, const QMatrix4x4& t
 
     return QVector3D{(ndc.x() + 1.f) * .5f * viewport.width(),
                      (1.f - ndc.y()) * .5f * viewport.height(), ndc.z()};
+}
+
+std::optional<QVector3D> projectVertex(const Vertex& vertex, const QMatrix4x4& transform, QSize viewport)
+{
+    return projectPosition(vector(vertex.position), transform, viewport);
 }
 
 struct Vec3
@@ -650,6 +655,36 @@ std::uint64_t DrawCore::submittedInspectionRevision() const
 {
     return m_submitted ? std::visit([](const auto& source) { return source.revision; },
                                     *m_submitted->payload->source) : 0U;
+}
+
+std::optional<QPointF> DrawCore::submittedMarkerPosition(const InspectionSample& hit, QSize logicalSize) const
+{
+    if (!m_submitted || logicalSize.isEmpty()
+        || inspectionRevision(hit) != submittedInspectionRevision())
+        return std::nullopt;
+
+    const auto& draw = *m_submitted;
+    QVector3D local;
+    if (const auto* range = std::get_if<PickedRangeSample>(&hit)) {
+        const auto& source = std::get<OrganizedSource>(*draw.payload->source);
+        // The organized draw repacks exactly these original calibrated values
+        // relative to the same origin. No inverse row scan or second ID map.
+        local = relative(range->position, source.renderOrigin);
+    } else if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&hit)) {
+        const auto& source = std::get<ScalarImageSource>(*draw.payload->source);
+        local = {float(scalar->pixel.x), float(scalar->pixel.y),
+                 float(scalar->pixel.value - source.renderOrigin[2])};
+    } else {
+        const auto& vertex = std::get<PickedGeometryVertex>(hit);
+        local = vector(draw.payload->vertices[vertex.vertex].position);
+    }
+    const auto projected = projectPosition(local, draw.projection, draw.pixels);
+    if (!projected || projected->z() < -1.f || projected->z() > 1.f
+        || projected->x() < 0.f || projected->x() >= draw.pixels.width()
+        || projected->y() < 0.f || projected->y() >= draw.pixels.height())
+        return std::nullopt;
+    return QPointF(double(projected->x()) * logicalSize.width() / draw.pixels.width(),
+                   double(projected->y()) * logicalSize.height() / draw.pixels.height());
 }
 
 namespace {

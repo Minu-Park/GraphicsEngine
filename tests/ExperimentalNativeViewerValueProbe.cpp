@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
+#include <QLineF>
 #include <QImageReader>
 #include <QMenu>
 #include <QTemporaryDir>
@@ -49,6 +50,24 @@ int paintedSamples(const QImage& image)
         for (int x = 3; x + 3 < image.width(); x += 4)
             count += image.pixel(x,y) != background;
     return count;
+}
+
+// The selected-point core is magenta, not an intensity colormap value in
+// these fixtures. Measure its actual rendered pixels, not a visibility flag.
+std::optional<QPointF> markerCenter(const QImage& image, QSize logicalSize)
+{
+    if (image.isNull()) return std::nullopt;
+    QRect bounds;
+    for (int y=0; y<image.height(); ++y)
+        for (int x=0; x<image.width(); ++x) {
+            const auto pixel=image.pixel(x,y);
+            if (qRed(pixel)>220 && qGreen(pixel)<55 && qBlue(pixel)>150)
+                bounds |= QRect(x,y,1,1);
+        }
+    if (bounds.width()<3 || bounds.height()<3 || bounds.width()>24 || bounds.height()>24)
+        return std::nullopt;
+    return QPointF((bounds.x()+bounds.width()*.5)*logicalSize.width()/image.width(),
+                   (bounds.y()+bounds.height()*.5)*logicalSize.height()/image.height());
 }
 
 GraphicsFrame scalarFrame(std::uint32_t first)
@@ -587,6 +606,8 @@ private slots:
         QVERIFY(!values.isEmpty());
         QCOMPARE(values.last().at(0).toString(),valueA);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueA,2000);
+        const auto marker = [&] { return markerCenter(native->grab().toImage(),native->size()); };
+        QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),pick).length()<8.,2000);
 
         // A real GraphicsViewer ingress transaction stages B, but the QWidget
         // cannot submit it until the test releases updates.
@@ -600,9 +621,11 @@ private slots:
         QCOMPARE(values.last().at(0).toString(),valueA);
         native->setUpdatesEnabled(true);
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!marker() && readout->text().isEmpty(),2000);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,pick);
         QCOMPARE(values.last().at(0).toString(),valueB);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,2000);
+        QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),pick).length()<8.,2000);
         qInfo() << "Actual GraphicsViewer submitted readout changed only once B painted:" << valueA << valueB;
 
         viewer.setDisplayMode(GraphicsDisplayMode::Image2D);
@@ -1264,6 +1287,115 @@ private slots:
     }
 
 
+    void pickedGeometryDrawsOneMarkerAtTheProjectedSource()
+    {
+        QWidget newWindow;
+        newWindow.setAttribute(Qt::WA_ShowWithoutActivating);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* canvas=viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* backend=viewer3DBackend(viewer);
+        QVERIFY(canvas && backend);
+        QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(values.isValid());
+        auto appearance=viewer.surfaceRenderOptions();
+        appearance.colorMode=ColorMode::Original;
+        viewer.setSurfaceRenderOptions(appearance);
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.coordinateUnit=GraphicsLengthUnit::Millimeter;
+        auto xyz=builder.adopt(std::vector<float>{-.25f,-.25f,4.f, 1.f,-.25f,4.f, -.25f,1.f,4.f});
+        auto faces=builder.adopt(std::vector<std::uint32_t>{0,1,2});
+        auto colors=builder.adopt(std::vector<std::uint8_t>{180,20,25, 180,20,25, 180,20,25});
+        QVERIFY(xyz && faces && colors);
+        mesh.xyz=std::move(xyz).value();
+        mesh.triangles=std::move(faces).value();
+        mesh.rgb=std::move(colors).value();
+        builder.addSurface("primary",std::move(mesh));
+        auto frame=std::move(builder).publish();
+        QVERIFY(frame);
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && viewer.viewState().camera3D,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(canvas->property("submittedInspectionRevision").toULongLong(),5000);
+
+        GraphicsCameraState camera;
+        camera.parallelProjection=true;
+        camera.parallelScale=1.5;
+        camera.position={0.,0.,25.};
+        camera.focalPoint={0.,0.,4.};
+        camera.viewUp={0,1,0};
+        camera.clippingRange={.1,200};
+        QSignalSpy rendered(canvas,&QRhiWidget::frameSubmitted);
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),2500);
+        const auto source = [&] {
+            const double offset=canvas->height()*.25 / (2. * camera.parallelScale);
+            return QPointF(canvas->width()*.5-offset,canvas->height()*.5+offset);
+        };
+        const auto capture = [&]() -> QImage {
+            // The marker is composited over the QRhiWidget, not copied into
+            // its raw scene texture.
+            return canvas->grab().toImage();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(paintedSamples(capture())>100,3000);
+        QVERIFY(!markerCenter(capture(),canvas->size()));
+        QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,(source()+QPointF(4,-4)).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(!values.isEmpty() && !values.last().at(0).toString().isEmpty(),2000);
+        const auto picked=values.last().at(0).toString();
+        QVERIFY2(picked.startsWith(QStringLiteral("Point 0")) && picked.contains(QStringLiteral("Z 4.000")),qPrintable(picked));
+        QTRY_VERIFY_WITH_TIMEOUT(markerCenter(capture(),canvas->size()),2000);
+        const auto first=*markerCenter(capture(),canvas->size());
+        QVERIFY(QLineF(first,source()).length()<2.);
+        qInfo() << "Rendered RHI source marker:" << picked << first
+                << "logical" << canvas->size() << "physical" << capture().size();
+
+        // Yaw about the unchanged focal point foreshortens X but not Y.
+        camera.position={18.1865334794732,0.,14.5}; // 60 degrees around +Y.
+        QVERIFY(viewer.set3DCamera(camera));
+        const auto moved = [&] { return markerCenter(capture(),canvas->size()); };
+        QTRY_VERIFY_WITH_TIMEOUT(moved() && moved()->x()>first.x()+10.,2500);
+        const auto rotated=*moved();
+        QVERIFY(std::abs(rotated.y()-first.y())<2.);
+        QCOMPARE(values.last().at(0).toString(),picked);
+
+        // The actual wheel route increases projected distance from the view center.
+        const QPointF center(canvas->width()*.5,canvas->height()*.5);
+        QWheelEvent wheel(center,canvas->mapToGlobal(center),{},QPoint(0,120),Qt::NoButton,
+                          Qt::NoModifier,Qt::NoScrollPhase,false);
+        QCoreApplication::sendEvent(canvas,&wheel);
+        QTRY_VERIFY_WITH_TIMEOUT(moved() && moved()->y()>rotated.y()+4.,2500);
+        const auto zoomed=*moved();
+        const auto expected=center+1.21*(rotated-center);
+        QVERIFY(QLineF(zoomed,expected).length()<2.);
+        viewer.resize(850,600);
+        QTRY_VERIFY_WITH_TIMEOUT(moved() && QLineF(*moved(),zoomed).length()>10.,2500);
+        QCOMPARE(values.last().at(0).toString(),picked);
+        // Moving to a different QWidget window releases the QRhi resources.
+        // Keep the same Viewer/source: only its render context must change.
+        const auto revision=canvas->property("submittedInspectionRevision").toULongLong();
+        const auto beforeMove=values.size();
+        rendered.clear();
+        newWindow.resize(viewer.size());
+        viewer.setParent(&newWindow);
+        viewer.setGeometry(newWindow.rect());
+        QTRY_COMPARE_WITH_TIMEOUT(canvas->property("submittedInspectionRevision").toULongLong(),0U,2500);
+        newWindow.show();
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&newWindow));
+        QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),2500);
+        QTRY_COMPARE_WITH_TIMEOUT(canvas->property("submittedInspectionRevision").toULongLong(),revision,2500);
+        QTRY_VERIFY_WITH_TIMEOUT(moved(),2000);
+        QCOMPARE(values.size(),beforeMove);
+        QCOMPARE(values.last().at(0).toString(),picked);
+
+        QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,{3,3});
+        QTRY_VERIFY_WITH_TIMEOUT(!moved() && values.last().at(0).toString().isEmpty(),2500);
+    }
+
     void organizedReadoutFollowsSubmittedRowAndColumn_data()
     {
         QTest::addColumn<bool>("cloud");
@@ -1360,6 +1492,12 @@ private slots:
         const QString expectedA=originalA+QStringLiteral("  Plane deviation -0.1 mm");
         const QString expectedB=QStringLiteral("Sample 5  X 1000.000  Y 0.000 (mm)  Z -0.100 mm  Raw 202  Plane deviation +0.06 mm");
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),originalA,2000);
+        const auto marker = [&] { return markerCenter(native->grab().toImage(),native->size()); };
+        QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),position).length()<4.,2000);
+        auto* mark=native->findChild<QWidget*>(QStringLiteral("GraphicsNativePickMarker"),Qt::FindDirectChildrenOnly);
+        QVERIFY(mark && mark->isVisible());
+        const auto aMarker=mark->pos();
+
         QVERIFY(viewer.setRangeInspectionReferencePlane(plane));
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expectedA,2000);
 
@@ -1369,6 +1507,9 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong()>a,5000);
         const auto b=native->property("stagedInspectionRevision").toULongLong();
         QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),a);
+        QVERIFY(!mark->isHidden());
+        QCOMPARE(mark->pos(),aMarker); // Do not grab/render the staged frame.
+
         // Re-evaluating the actual selected sample must not find the queued B value.
         QVERIFY(viewer.setRangeInspectionReferencePlane(std::nullopt));
         QCOMPARE(values.last().at(0).toString(),originalA);
@@ -1377,6 +1518,7 @@ private slots:
         native->setUpdatesEnabled(true);
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expectedB,2000);
+        QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),position).length()<4.,2000);
         qInfo() << "Submitted calibrated reference plane:" << expectedA << expectedB;
 
         for (const auto& frame : std::array{
@@ -1387,6 +1529,7 @@ private slots:
             QCOMPARE(viewer.setFrame(frameFor(4,z,raw,masked)).status,GraphicsSubmitStatus::Accepted);
             QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>before,5000);
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),QString::fromLatin1(expected),2000);
+            QTRY_COMPARE_WITH_TIMEOUT(marker().has_value(),!masked,2000);
         }
         {
             const auto before=native->property("submittedInspectionRevision").toULongLong();
@@ -1404,8 +1547,12 @@ private slots:
         viewer.setDisplayMode(cloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>before,5000);
         QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),2000);
+        QVERIFY(!marker());
+
         pick();
         QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Raw 505")),2000);
+        QTRY_VERIFY_WITH_TIMEOUT(marker(),2000);
+
         QVERIFY(!readout->text().contains(QStringLiteral("Plane deviation")));
         if (!cloud) {
             const auto beforeGrid=native->property("submittedInspectionRevision").toULongLong();
@@ -1518,6 +1665,8 @@ private slots:
         const auto cancel=QStringLiteral("GraphicsRangeCancelReferencePlane");
         const auto last = [&] { return values.isEmpty() ? QString{} : values.last().at(0).toString(); };
         const auto progress = [](int point) { return QStringLiteral("Select reference point %1 of 3").arg(point); };
+        const auto marker = [&] { return markerCenter(native->grab().toImage(),native->size()); };
+
 
         QVERIFY(choose(select));
         QVERIFY(last().contains(progress(1)));
@@ -1532,14 +1681,18 @@ private slots:
         click(1,-1); // Collinear with A and B.
         QVERIFY2(last().contains(progress(3)) && last().contains(QStringLiteral("do not form a plane")),
                  qPrintable(last()));
+        QVERIFY(!marker()); // An unfinished reference selection is not a regular pick.
         click(-1,0); // C, makes +Z the positive side.
+        QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),screen(-1,0)).length()<3.,2000);
         click(1,1);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
             QStringLiteral("Sample 18  X 1.000  Y 1.000 (mm)  Z 0.250 mm  Plane deviation +0.25 mm"),2000);
 
+        QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),screen(1,1)).length()<3.,2000);
         QVERIFY(choose(select));
         click(-1,-1);
         QVERIFY(last().contains(progress(2)));
+        QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),screen(1,1)).length()<3.,2000);
         const auto a=native->property("submittedInspectionRevision").toULongLong();
         native->setUpdatesEnabled(false);
         QCOMPARE(viewer.setFrame(frameFor(.5f)).status,GraphicsSubmitStatus::Accepted);
@@ -1563,6 +1716,10 @@ private slots:
         QVERIFY(choose(select)); // Cancelling a partial replacement preserves that plane.
         click(-1,-1);
         QVERIFY(choose(cancel));
+        QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),screen(1,1)).length()<3.,2000);
+        QCOMPARE(native->findChildren<QWidget*>(QStringLiteral("GraphicsNativePickMarker"),
+                                                Qt::FindDirectChildrenOnly).size(),1);
+
         QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Plane deviation -0.5 mm")),2000);
         QVERIFY(choose(clear));
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),QStringLiteral("Sample 18  X 1.000  Y 1.000 (mm)  Z 0.500 mm"),2000);
@@ -1935,12 +2092,17 @@ private slots:
         click(hit);
         QCOMPARE(values.size(),beforeRetry + 1);
         QCOMPARE(values.last().at(0).toString(),original);
+        const auto beforeHidden = values.size();
         native->setUpdatesEnabled(true);
         QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
+        // The readout retires with the marker when the invisible frame submits,
+        // not after another click. Clicking the hidden point cannot restore it.
+        QTRY_COMPARE_WITH_TIMEOUT(values.size(),beforeHidden + 1,2000);
+        QVERIFY(values.last().at(0).toString().isEmpty());
+        QVERIFY(!markerCenter(native->grab().toImage(),native->size()));
         const auto hidden = native->grabFramebuffer();
         QVERIFY(!hidden.isNull());
         QCOMPARE(hidden.pixelColor(px,py),background);
-        const auto beforeHidden = values.size();
         click(hit);
         QCOMPARE(values.size(),beforeHidden + 1);
         QVERIFY(values.last().at(0).toString().isEmpty());
