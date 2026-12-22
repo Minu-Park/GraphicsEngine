@@ -313,12 +313,28 @@ GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState cam
         std::abs(farthest) * (8.0 * std::numeric_limits<float>::epsilon()));
     const double farPlane = std::min(maximumFar, farthest + padding);
     double nearPlane = std::max(minimumNear, nearest - padding);
-    if (!camera.parallelProjection)
-        // Perspective depth resolution collapses when the eye is inside the
-        // bounds and the near plane falls to minimumNear. Bound the ratio
-        // instead; a content-derived plane already beyond the bound is
-        // unchanged, and the linear parallel depth needs no such bound.
-        nearPlane = std::max(nearPlane, farPlane * perspectiveNearFarRatio);
+    if (!camera.parallelProjection) {
+        // Perspective depth resolution collapses when the near plane falls
+        // to minimumNear. Bound the ratio instead; a content-derived plane
+        // already beyond the bound is unchanged, and the linear parallel
+        // depth needs no such bound.
+        double nearFloor = farPlane * perspectiveNearFarRatio;
+        // An eye outside the bounds must not lose content in front of it.
+        // Visible content is no closer than the bounds, so its depth is at
+        // least that distance times the cosine of the widest view ray. This
+        // also holds when wide bounds extend behind the eye. Half of the
+        // depth leaves room for Float32 vertices and a later resize.
+        std::array<double,3> outside{};
+        for (int axis = 0; axis < 3; ++axis)
+            outside[axis] = std::max(0.0,
+                std::abs(camera.position[axis] - m_center[axis]) - m_halfExtent[axis]);
+        const double aspect = height() > 0 ? double(width()) / height() : 1.0;
+        const double slope = std::tan(camera.viewAngle * 0.008726646259971648);
+        const double visibleDepth = std::max(nearest,
+            vectorLength(outside) / std::hypot(1.0, slope, slope * aspect));
+        if (visibleDepth > minimumNear) nearFloor = std::min(nearFloor, visibleDepth * .5);
+        nearPlane = std::max(nearPlane, nearFloor);
+    }
     if (farPlane > nearPlane && static_cast<float>(farPlane) > static_cast<float>(nearPlane))
         camera.clippingRange = {nearPlane, farPlane};
     return camera;

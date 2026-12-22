@@ -1409,6 +1409,79 @@ private slots:
         QCOMPARE(viewer.viewState().camera3D->clippingRange, explicitCamera.clippingRange);
     }
 
+    void perspectiveDollyKeepsPointsInFrontOfAnOutsideEye_data()
+    {
+        QTest::addColumn<bool>("grazing");
+        QTest::newRow("facing the bounds") << false;
+        QTest::newRow("grazing a flat scene") << true;
+    }
+
+    void perspectiveDollyKeepsPointsInFrontOfAnOutsideEye()
+    {
+        // The eye stays outside the bounds, but the nearest point ends up
+        // closer than one thousandth of the far plane. In the grazing case
+        // the flat bounds also extend behind the eye.
+        QFETCH(bool, grazing);
+        GraphicsFrameBuilder builder;
+        auto xyz = builder.adopt(grazing
+            ? std::vector<float>{-.01f,.15f,0.f, 5.f,50.f,0.f, 0.f,200.f,0.f, 0.f,-100.f,0.f}
+            : std::vector<float>{-.004f,0.f,100.f, 5.f,0.f,50.f, 0.f,40.f,-100.f, 0.f,-40.f,-100.f});
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{255,0,0, 0,0,255, 0,255,0, 0,255,0});
+        QVERIFY(xyz && rgb);
+        PointCloudData cloud;
+        cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = std::move(xyz).value();
+        cloud.rgb = std::move(rgb).value();
+
+        ge::rhi::RhiViewerWidget widget;
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(640,480);
+        PointCloudRenderOptions options;
+        options.pointSize = 16;
+        widget.setPointCloudRenderOptions(options);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        widget.setPointCloud(std::move(cloud), 0);
+        GraphicsCameraState camera;
+        camera.parallelProjection = false;
+        camera.viewAngle = 30;
+        camera.position = grazing ? std::array<double,3>{0,-.159,.03} : std::array<double,3>{0,0,100.2};
+        camera.focalPoint = grazing ? std::array<double,3>{0,100,0} : std::array<double,3>{0,0,0};
+        camera.viewUp = grazing ? std::array<double,3>{0,0,1} : std::array<double,3>{0,1,0};
+        camera.clippingRange = {.01,300};
+        QVERIFY(widget.setCameraState(camera));
+        const auto coverage = [&widget] {
+            const auto image = widget.grabFramebuffer();
+            std::array<int,2> pixels{};
+            for (int y=0; y<image.height(); ++y)
+                for (int x=0; x<image.width(); ++x) {
+                    const auto color = image.pixelColor(x,y);
+                    pixels[0] += color.red() > 200 && color.blue() < 60 && color.green() < 60;
+                    pixels[1] += color.blue() > 200 && color.red() < 60 && color.green() < 60;
+                }
+            return pixels;
+        };
+        const auto before = coverage();
+        QVERIFY2(before[0] > 100 && before[1] > 100,
+                 qPrintable(QStringLiteral("near %1 middle %2").arg(before[0]).arg(before[1])));
+
+        QSignalSpy submitted(&widget,&QRhiWidget::frameSubmitted);
+        const QPoint center = widget.rect().center();
+        QWheelEvent wheel(center,widget.mapToGlobal(center),{},QPoint(0,1),Qt::NoButton,
+                          Qt::NoModifier,Qt::NoScrollPhase,false);
+        QCoreApplication::sendEvent(&widget,&wheel);
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto moved = *widget.cameraState();
+        const double nearestDepth = grazing ? .15 - moved.position[1] : moved.position[2] - 100.;
+        QVERIFY2(nearestDepth > 0 && nearestDepth < moved.clippingRange[1] * .001,
+                 qPrintable(QString::number(nearestDepth,'g',12)));
+        const auto after = coverage();
+        QVERIFY2(after[0] > before[0]*9/10 && after[1] > before[1]*9/10,
+                 qPrintable(QStringLiteral("near %1 to %2, middle %3 to %4, clip %5..%6")
+                     .arg(before[0]).arg(after[0]).arg(before[1]).arg(after[1])
+                     .arg(moved.clippingRange[0]).arg(moved.clippingRange[1])));
+    }
+
     void microscopicContentFitsViewport_data()
     {
         QTest::addColumn<double>("halfExtent");
