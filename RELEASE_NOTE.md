@@ -5,6 +5,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- A Range shown as a 3D surface or point cloud now keeps updating when frames arrive faster than its geometry is built. Previously the view stayed on the old image until the stream slowed down. The shown geometry can be one build behind the newest frame.
 - The native 3D Viewer shows the original RGB values of a selected Range sample when the displayed frame carries RGB.
 - GFD files now store the GraphicsEngine version that wrote them instead of a schema number, and keep point-cloud and surface coordinate units, which previously loaded as millimetres. Files written from this layout on stay readable in later GraphicsEngine versions; files with the retired schema number must be saved again.
 - GFD can now save point clouds and surfaces up to the 50 million points, vertices or triangles that the reader already accepted; saving previously failed above about 16.7 million.

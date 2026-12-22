@@ -28,6 +28,16 @@ struct GraphicsViewerPreparedDrawPayload
     /** Organized-cloud point count captured before the cloud spans were
      *  released; zero for a surface payload and for an invalid cloud. */
     std::size_t pointCount = 0;
+
+    /** False when packing failed; installing such a payload clears the view. */
+    [[nodiscard]] bool isDrawable() const noexcept
+    {
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+        return payload.has_value();
+#else
+        return false;
+#endif
+    }
 };
 
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)

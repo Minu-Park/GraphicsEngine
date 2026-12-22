@@ -60,6 +60,14 @@ struct GraphicsViewerPreparedRange
         }, value);
     }
 
+    /** True when the range had no valid sample, so the surface shows nothing. */
+    [[nodiscard]] bool isEmpty() const
+    {
+        return std::visit([](const auto& geometry) {
+            return !geometry.topology || geometry.topology->validIndices.empty();
+        }, value);
+    }
+
     static std::optional<GraphicsViewerPreparedRange> build(
         const RangeFrame& frame, const std::shared_ptr<GraphicsViewerRangeTopology>& topology,
         const std::atomic<bool>* cancelled)
