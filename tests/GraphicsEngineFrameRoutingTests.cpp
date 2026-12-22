@@ -3091,6 +3091,10 @@ private slots:
     void derivedRangeBuildsOffGuiThread_data();
     void derivedRangeBuildsOffGuiThread();
     void derivedPointCloudUsesRangeViewHint();
+    void derivedBuildSurvivesPresentationChange_data();
+    void derivedBuildSurvivesPresentationChange();
+    void viewResetDuringDerivedBuildFitsItsResult_data();
+    void viewResetDuringDerivedBuildFitsItsResult();
     void derivedRangeBuildSurvivesClearAndDestruction_data();
     void derivedRangeBuildSurvivesClearAndDestruction();
     void rejectsStandaloneMeshAnalysis();
@@ -7550,6 +7554,95 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
     QVERIFY(!engine.m_derivedBuildPipeline->inFlight());
     QCOMPARE(engine.m_displayedDerivedSource.get(), latest);
     QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("2000x1500") : QStringLiteral("3000000 pts"));
+}
+
+void GraphicsEngineFrameRoutingTests::derivedBuildSurvivesPresentationChange_data()
+{
+    QTest::addColumn<QString>("change");
+    QTest::newRow("view reset") << QStringLiteral("reset");
+    QTest::newRow("length unit") << QStringLiteral("unit");
+    QTest::newRow("view reset while hidden") << QStringLiteral("hidden");
+}
+
+// Nothing rebuilds the geometry after such a change, so the running build must stay valid.
+void GraphicsEngineFrameRoutingTests::derivedBuildSurvivesPresentationChange()
+{
+    QFETCH(QString, change);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    engine.setFrame(rangeFrameWith(makeRangeGrid(8, 16, 0.0F)));
+    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+
+    const bool hidden = change == QLatin1String("hidden");
+    if (hidden) engine.hide();
+    AnalysisPoolGate gate(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(gate.waitForEntry());
+    engine.setFrame(rangeFrameWith(makeRangeGrid(20, 16, 0.0F)));
+    const RangeFrame* const newest = engine.currentFrameView().rangeFrame.get();
+    if (change == QLatin1String("unit"))
+    {
+        auto options = engine.displayOptions();
+        options.lengthDisplayUnit = GraphicsLengthDisplayUnit::Micrometer;
+        engine.setDisplayOptions(options);
+    }
+    else
+    {
+        engine.requestViewReset();
+    }
+    if (hidden) engine.show();
+    QVERIFY(engine.m_derivedBuildPipeline->inFlight());
+    gate.release();
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(engine.m_displayedDerivedSource.get(), newest);
+}
+
+void GraphicsEngineFrameRoutingTests::viewResetDuringDerivedBuildFitsItsResult_data()
+{
+    QTest::addColumn<bool>("movedAfterReset");
+    QTest::newRow("camera untouched") << false;
+    QTest::newRow("camera moved after the reset") << true;
+}
+
+void GraphicsEngineFrameRoutingTests::viewResetDuringDerivedBuildFitsItsResult()
+{
+    QFETCH(bool, movedAfterReset);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    engine.setFrame(rangeFrameWith(makeRangeGrid(8, 16, 0.0F)));
+    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+
+    AnalysisPoolGate gate(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(gate.waitForEntry());
+    engine.setFrame(rangeFrameWith(makeRangeGrid(200, 16, 0.0F)));
+    engine.requestViewReset();
+    if (movedAfterReset) QVERIFY(engine.adjust3DCamera(20.0, 10.0, 1.0));
+    const auto whileBuilding = engine.viewState().camera3D;
+    QVERIFY(whileBuilding.has_value());
+    gate.release();
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+
+    const auto shown = engine.viewState().camera3D;
+    QVERIFY(shown.has_value());
+    QCOMPARE(shown->position == whileBuilding->position, movedAfterReset);
+    engine.requestViewReset();
+    const auto fitted = engine.viewState().camera3D;
+    QVERIFY(fitted.has_value());
+    QCOMPARE(shown->focalPoint == fitted->focalPoint && shown->position == fitted->position
+                 && shown->parallelScale == fitted->parallelScale,
+             !movedAfterReset);
+
+    // The reset was used up: the next frame keeps the camera.
+    engine.setFrame(rangeFrameWith(makeRangeGrid(8, 16, 0.0F)));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    const auto next = engine.viewState().camera3D;
+    QVERIFY(next.has_value());
+    QVERIFY(next->position == fitted->position && next->focalPoint == fitted->focalPoint);
 }
 
 // GE-46: a range-derived cloud uses the range resource's view hint.

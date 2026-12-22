@@ -761,6 +761,8 @@ private:
         /** Authoritative source revision forwarded to this page by its latest commit. */
         std::uint64_t committedRevision = 0;
         std::uint64_t tabGeneration = 0;
+        /** Fences derived 3D builds; unlike tabGeneration, a view reset or unit change keeps it. */
+        std::uint64_t geometryGeneration = 0;
         std::uint64_t hostBindingGeneration = 0;
         /** Viewer-local monotonic fence mirrored into GraphicsPresentationTarget::m_viewGeneration. */
         std::uint64_t targetFenceToken = 0;
@@ -1243,6 +1245,7 @@ private:
         graphics::presentation::DerivedBuildFinished finished);
     /** Drops the pending build and makes any running build stale. */
     void cancelDerivedBuild();
+    void completeDerivedViewReset(std::uint64_t generation, const std::optional<GraphicsCameraState>& before);
     /** @brief Drops queued and running derived builds of a hidden viewer and marks a reveal refresh. */
     void deferDerivedBuildsWhileHidden();
 
@@ -1834,6 +1837,16 @@ private:
     /** Source grid of the derived geometry currently in the 3D view, or null. */
     std::shared_ptr<const RangeFrame> m_displayedDerivedSource;
     bool m_derivedBuildTaskActive = false;
+    /** A view reset made while a build was in flight; the build's result is fitted as well. */
+    struct DerivedViewReset
+    {
+        QString tabId;
+        /** Newest build at the reset; the reset ends once that build, or a later one, is shown. */
+        std::uint64_t generation = 0;
+        /** Camera the reset left; any later camera change cancels it. */
+        std::optional<GraphicsCameraState> camera;
+    };
+    std::optional<DerivedViewReset> m_derivedViewReset;
 
     /** Latest Open request: at most one decoding operation and one replaceable pending request. */
     struct PendingOpen
