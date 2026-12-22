@@ -316,6 +316,8 @@ private:
 private:
     bool m_pointInspectionEnabled = false;
     bool m_renderQueued = false;
+    /** Strongest allow-empty request coalesced into the queued render; taken when it runs. */
+    bool m_pendingRenderAllowEmpty = false;
     std::deque<std::function<void()>> m_renderCompletions;
     bool m_resizeInProgress = false;
     bool m_hasPickMarker = false;

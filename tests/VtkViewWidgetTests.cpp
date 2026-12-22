@@ -1925,6 +1925,94 @@ private slots:
     }
 
     /**
+     * A render requested with an empty scene must survive coalescing with an
+     * earlier queued render from the same event-loop turn.
+     *
+     * @details Changing render options queues a render that may skip an empty
+     * scene; clearing right after must still render (and clear) the empty
+     * scene instead of leaving the previous frame on screen. The reverse
+     * order must show the new content. The paint-call counter proves the
+     * queued render really dispatched; captured pixels prove what it drew
+     * when capture demonstrably shows the initial cloud.
+     */
+    void queuedRenderCoalescingKeepsStrongestRequest_data()
+    {
+        QTest::addColumn<bool>("clearFirst");
+        QTest::newRow("render options then clear") << false;
+        QTest::newRow("clear then new content") << true;
+    }
+
+    void queuedRenderCoalescingKeepsStrongestRequest()
+    {
+        QFETCH(bool, clearFirst);
+
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        VtkViewWidget widget;
+        widget.setPaintCounters(counters);
+        widget.resize(320, 240);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.show();
+        if (!QTest::qWaitForWindowExposed(&widget)) QSKIP("No native window.");
+        QCoreApplication::processEvents();
+
+        PointCloudRenderOptions initialOptions;
+        initialOptions.pointSize = 3.0;
+        widget.setPointCloudRenderOptions(initialOptions);
+        widget.setPointCloud(makeGpuHeightCloud(0.0F));
+        QTRY_VERIFY_WITH_TIMEOUT(counters->paintCalls() > 0, 5000);
+        // Drain the resize-settled render so it cannot dispatch during the
+        // measured same-turn sequence below and mask the coalescing.
+        QTest::qWait(200);
+        counters->resetCounts();
+        QCoreApplication::processEvents();
+        QCOMPARE(counters->paintCalls(), std::uint64_t(0U));
+
+        const auto nonBackgroundPixels = [](const QImage& image) {
+            if (image.isNull()) return -1;
+            const QRgb background = image.pixel(1, 1);
+            int count = 0;
+            for (int y = 0; y < image.height(); y += 2)
+                for (int x = 0; x < image.width(); x += 2)
+                    if (image.pixel(x, y) != background) ++count;
+            return count;
+        };
+        const QImage before = widget.captureImage();
+        const int beforePixels = nonBackgroundPixels(before);
+        const bool captureShowsContent = beforePixels > 0;
+        qInfo() << "coalescing" << (clearFirst ? "clear-first" : "options-first")
+                << "beforePixels=" << beforePixels;
+
+        if (!clearFirst)
+        {
+            PointCloudRenderOptions changedOptions = widget.pointCloudRenderOptions();
+            changedOptions.pointSize += 3.0;
+            widget.setPointCloudRenderOptions(changedOptions);
+            widget.clearData();
+        }
+        else
+        {
+            widget.clearData();
+            widget.setPointCloud(makeGpuHeightCloud(0.0F));
+        }
+
+        QTRY_VERIFY_WITH_TIMEOUT(counters->paintCalls() > 0, 5000);
+        if (captureShowsContent)
+        {
+            const QImage after = widget.captureImage();
+            const int afterPixels = nonBackgroundPixels(after);
+            qInfo() << "coalescing afterPixels=" << afterPixels;
+            if (!clearFirst)
+            {
+                QCOMPARE(afterPixels, 0);
+            }
+            else
+            {
+                QVERIFY2(afterPixels > 0, "the new content was not rendered");
+            }
+        }
+    }
+
+    /**
      * The GPU vertex-shader Height ramp must match the CPU lookup-table render.
      *
      * @details Both images come from the same camera and cloud through one widget:

@@ -1342,15 +1342,22 @@ QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType poi
 
 void VtkViewWidget::scheduleRender(const bool allowEmpty)
 {
+    // Coalescing keeps the strongest request: an allow-empty request made
+    // while a render is already queued must not be lost.
+    m_pendingRenderAllowEmpty = m_pendingRenderAllowEmpty || allowEmpty;
     if (m_renderQueued || m_renderWindow == nullptr || m_vtkWidget == nullptr)
     {
         return;
     }
 
     m_renderQueued = true;
-    QTimer::singleShot(0, this, [this, allowEmpty]()
+    QTimer::singleShot(0, this, [this]()
     {
         m_renderQueued = false;
+        // Take the accumulated request before every exit, so no request made
+        // during this dispatch (render, signals or waiters) is consumed here.
+        const bool allowEmpty = m_pendingRenderAllowEmpty;
+        m_pendingRenderAllowEmpty = false;
 
         if (m_renderWindow == nullptr || m_vtkWidget == nullptr || !m_vtkWidget->isVisible())
         {
