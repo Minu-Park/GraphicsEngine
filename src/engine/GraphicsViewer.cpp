@@ -4,6 +4,7 @@
 #include "GraphicsDiagnosticBuffers.h"
 #include "GraphicsFrameAccounting.h"
 #include "GraphicsFrameBuilder.h"
+#include "engine/presentation/DerivedBuildPipeline.h"
 #include "engine/presentation/PresentationScheduler.h"
 
 #include "engine/backends/GraphicsViewerBackendSelection.h"
@@ -323,6 +324,49 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     , m_statusRefreshTimer(new QTimer(this))
     , m_files(configuredGraphicsViewerFileService())
     , m_saveCoordinator(std::make_unique<GraphicsSaveCoordinator>(m_files, this))
+    , m_derivedBuildPipeline(std::make_unique<graphics::presentation::DerivedBuildPipeline>(
+          graphics::presentation::DerivedBuildPipeline::Callbacks{
+              [this](const std::uint64_t revision, const graphics::presentation::DerivedBuildDiscardOutcome outcome)
+              {
+                  const auto mapped = outcome == graphics::presentation::DerivedBuildDiscardOutcome::Cancelled
+                      ? graphics::PresentationPaintCounters::ContributionOutcome::Cancelled
+                      : outcome == graphics::presentation::DerivedBuildDiscardOutcome::StaleDiscarded
+                          ? graphics::PresentationPaintCounters::ContributionOutcome::StaleDiscarded
+                          : graphics::PresentationPaintCounters::ContributionOutcome::Superseded;
+                  m_view3DBackend->discardConversion(revision, mapped);
+              },
+              [this](graphics::presentation::DerivedBuildFinished finished)
+              { return applyDerivedBuildResult(std::move(finished)); },
+              [this](const graphics::presentation::DerivedBuildFence& fence, graphics::presentation::DerivedBuildKind)
+              {
+                  graphics::presentation::DerivedBuildPreparation preparation;
+                  preparation.forActiveTab = fence.tabId.isEmpty() || fence.tabId == m_activeView.activeTabId;
+                  preparation.topology = m_cachedSurfaceTopology;
+                  return preparation;
+              },
+              [context = m_frameContext](const graphics::presentation::DerivedBuildRequest& request,
+                                         const std::atomic<bool>& stop)
+              { return graphics::presentation::buildDerivedGeometry(request, &stop, context); },
+              [this](const bool active, const graphics::presentation::DerivedBuildKind kind)
+              {
+                  if (active)
+                  {
+                      if (!m_derivedBuildTaskActive && m_displayedDerivedSource == nullptr)
+                      {
+                          m_derivedBuildTaskActive = true;
+                          beginLongTask(kind == graphics::presentation::DerivedBuildKind::Surface
+                                            ? tr("Building surface...")
+                                            : tr("Building point cloud..."));
+                      }
+                  }
+                  else if (m_derivedBuildTaskActive)
+                  {
+                      m_derivedBuildTaskActive = false;
+                      endLongTask();
+                  }
+              },
+              [this]() { refreshStatusBar(); }},
+          nullptr))
     , m_paintCounters(std::make_shared<graphics::PresentationPaintCounters>())
     , m_presentationScheduler(std::make_unique<graphics::presentation::PresentationScheduler>(
           [this](const graphics::presentation::PresentationScheduler::WakeClass wake)
@@ -751,13 +795,6 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         --m_pendingView3DRenderTasks;
         endLongTask();
     });
-    // One worker keeps at most one derived build running (D4); the builder
-    // itself opens an OpenMP team from that worker.
-    m_derivedBuildPool.setMaxThreadCount(1);
-    connect(&m_derivedBuildWatcher,
-            &QFutureWatcher<DerivedGeometryResult>::finished,
-            this,
-            [this]() { handleDerivedBuildFinished(); });
     m_statusRefreshTimer->setInterval(500);
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
     {
@@ -1382,9 +1419,9 @@ void GraphicsViewer::observeCommitted(GraphicsSourceRevision revision, GraphicsR
     }
     // Derived geometry still being built has not been rendered yet: park the observation so it
     // captures the exact target of the derived render, never the previous content (D4).
-    if (isThreeDimensionalMode() && derivedBuildInFlight())
+    if (isThreeDimensionalMode() && m_derivedBuildPipeline->inFlight())
     {
-        m_derivedBuildCompletions.push_back(
+        m_derivedBuildPipeline->parkCompletion(
             [this, revision, key = std::move(key), done = std::move(done)]() mutable
             {
                 observeCommitted(revision, std::move(key), std::move(done));
@@ -1407,147 +1444,72 @@ void GraphicsViewer::observeCommitted(GraphicsSourceRevision revision, GraphicsR
 
 bool GraphicsViewer::applyPointCloudFromRangeFrame()
 {
-    return applyDerivedRange(DerivedGeometryKind::PointCloud);
+    return applyDerivedRange(graphics::presentation::DerivedBuildKind::PointCloud);
 }
 
-bool GraphicsViewer::applyDerivedRange(const DerivedGeometryKind kind)
+#ifdef GRAPHICSENGINE_TESTING
+bool GraphicsViewer::derivedBuildInFlightForTest() const
 {
-    const bool surface = kind == DerivedGeometryKind::Surface;
+    return m_derivedBuildPipeline != nullptr && m_derivedBuildPipeline->inFlight();
+}
+#endif
+
+bool GraphicsViewer::applyDerivedRange(const graphics::presentation::DerivedBuildKind kind)
+{
+    const bool surface = kind == graphics::presentation::DerivedBuildKind::Surface;
     if (surface ? !currentFrameView().canDeriveSurface() : !currentFrameView().canDerivePointCloud())
     {
+        const QPointer<GraphicsViewer> self(this);
         cancelDerivedBuild();
+        if (!self)
+        {
+            return false;
+        }
         m_activeView.pointCloudPointCount = 0;
         return false;
     }
 
     const std::uint64_t conversionRevision = submitView3DConversionForResource();
-    DerivedGeometryRequest request{currentFrameView().rangeFrame, ++m_derivedBuildGeneration,
-                                   kind, m_cachedSurfaceTopology, conversionRevision};
+    graphics::presentation::DerivedBuildRequest request;
+    request.source = currentFrameView().rangeFrame;
+    request.topology = m_cachedSurfaceTopology;
+    request.kind = kind;
+    request.conversionRevision = conversionRevision;
     if (const PageEntry* entry = activeTabEntry())
     {
-        request.tabId = entry->pageId;
-        request.tabGeneration = entry->tabGeneration;
-        request.hostBindingGeneration = entry->hostBindingGeneration;
+        request.fence.tabId = entry->pageId;
+        request.fence.tabGeneration = entry->tabGeneration;
+        request.fence.hostBindingGeneration = entry->hostBindingGeneration;
     }
     if (m_activeView.activeSlot < m_sourceState.sourceSlots.size())
     {
         const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
-        request.sourceBinding = slot.binding;
-        request.sourceRevision = slot.revision;
+        request.fence.sourceSlot = slot.binding.slot;
+        request.fence.sourceIncarnation = slot.binding.incarnation;
+        request.fence.sourceRevision = slot.revision;
     }
-    // Show progress only while nothing derived is visible (first build or a
-    // mode switch); a live stream keeps the previous geometry on screen instead.
-    if (!m_derivedBuildTaskActive && m_displayedDerivedSource == nullptr)
-    {
-        m_derivedBuildTaskActive = true;
-        beginLongTask(surface ? tr("Building surface...") : tr("Building point cloud..."));
-    }
-    if (m_derivedBuildRunning)
-    {
-        // Latest wins: a newer frame replaces the pending one, so the backlog
-        // stays at one running and one pending build.
-        if (m_pendingDerivedBuild.has_value())
-        {
-            m_view3DBackend->discardConversion(m_pendingDerivedBuild->conversionRevision);
-        }
-        m_pendingDerivedBuild = std::move(request);
-        return true;
-    }
-
-    startDerivedBuild(std::move(request));
-    return true;
+    return m_derivedBuildPipeline->submit(std::move(request));
 }
 
-void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
+graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildResult(
+    graphics::presentation::DerivedBuildFinished finished)
 {
-    // Cleared only by handleDerivedBuildFinished(): QFuture reports
-    // "finished" before the queued signal reaches the GUI thread.
-    m_derivedBuildRunning = true;
-    m_derivedBuildCancelled = false;
-    m_runningDerivedKind = request.kind;
-    m_derivedBuildCancellation = std::make_shared<std::atomic<bool>>(false);
-    auto cancellation = m_derivedBuildCancellation;
-    // The worker captures shared source/topology data and its stop flag, never the engine.
-    m_derivedBuildWatcher.setFuture(QtConcurrent::run(
-        &m_derivedBuildPool,
-        [request = std::move(request), cancellation, context = m_frameContext]() mutable
-        {
-            DerivedGeometryResult result;
-            result.kind = request.kind;
-            if (request.kind == DerivedGeometryKind::Surface) {
-                auto surface = GraphicsViewerPreparedRange::build(*request.source, request.topology, cancellation.get());
-                if (surface)
-                {
-                    auto prepared = std::make_shared<GraphicsViewerPreparedRange>(std::move(*surface));
-                    // Null unless the configured backend packs on this worker.
-                    result.drawPayload = packSurfaceForConfiguredBackend(
-                        *prepared, request.source, cancellation.get());
-                    result.surface = std::move(prepared);
-                }
-            } else {
-                GraphicsFrameBuilder builder(context);
-                auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
-                    builder, *request.source, true, &result.rowPointStarts, cancellation.get());
-                if (cloud)
-                {
-                    builder.addPointCloud("derived", std::move(cloud).value(), "Derived Point Cloud");
-                    auto published = std::move(builder).publish();
-                    if (published)
-                    {
-                        result.cloud = published.value().pointClouds().front().payload;
-                        // Null unless the configured backend packs on this worker.
-                        result.drawPayload = packPointCloudForConfiguredBackend(
-                            result.cloud, request.source, std::move(result.rowPointStarts),
-                            cancellation.get());
-                    }
-                    else
-                    {
-                        result.cloudError = published.error();
-                        result.rowPointStarts.clear();
-                    }
-                }
-                else
-                {
-                    result.cloudError = cloud.error();
-                }
-            }
-            result.source = request.source;
-            result.generation = request.generation;
-            result.conversionRevision = request.conversionRevision;
-            result.tabId = request.tabId;
-            result.tabGeneration = request.tabGeneration;
-            result.hostBindingGeneration = request.hostBindingGeneration;
-            result.sourceBinding = request.sourceBinding;
-            result.sourceRevision = request.sourceRevision;
-            return result;
-        }));
-}
-
-void GraphicsViewer::handleDerivedBuildFinished()
-{
-    const bool cancelledRunning = m_derivedBuildCancelled;
-    m_derivedBuildCancelled = false;
-    m_derivedBuildRunning = false;
-    m_derivedBuildCancellation.reset();
-    // Move the result out: result() would copy cloud arrays on the GUI thread.
-    QFuture<DerivedGeometryResult> future = m_derivedBuildWatcher.future();
-    DerivedGeometryResult result = future.isValid() && future.resultCount() > 0
-        ? future.takeResult()
-        : DerivedGeometryResult{};
+    auto& result = finished.result;
+    const QPointer<GraphicsViewer> self(this);
     // The build applies only to the exact tab that requested it: a mode switch or
     // tab switch away fences it, and the outgoing result never mutates the new tab.
     const bool tabCurrent = [&]() {
-        if (result.tabId.isEmpty())
+        if (result.fence.tabId.isEmpty())
         {
             return true;
         }
-        if (result.tabId != m_activeView.activeTabId)
+        if (result.fence.tabId != m_activeView.activeTabId)
         {
             return false;
         }
         const PageEntry* entry = activeTabEntry();
-        if (entry == nullptr || entry->tabGeneration != result.tabGeneration
-            || entry->hostBindingGeneration != result.hostBindingGeneration)
+        if (entry == nullptr || entry->tabGeneration != result.fence.tabGeneration
+            || entry->hostBindingGeneration != result.fence.hostBindingGeneration)
         {
             return false;
         }
@@ -1556,11 +1518,13 @@ void GraphicsViewer::handleDerivedBuildFinished()
             return false;
         }
         const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
-        return slot.binding == result.sourceBinding && slot.revision == result.sourceRevision;
+        return slot.binding.slot == result.fence.sourceSlot
+            && slot.binding.incarnation == result.fence.sourceIncarnation
+            && slot.revision == result.fence.sourceRevision;
     }();
-    const bool current = tabCurrent && result.generation == m_derivedBuildGeneration
+    const bool current = tabCurrent && result.generation == m_derivedBuildPipeline->generation()
         && result.source == currentFrameView().rangeFrame
-        && (result.kind == DerivedGeometryKind::Surface
+        && (result.kind == graphics::presentation::DerivedBuildKind::Surface
             ? m_displayMode == GraphicsDisplayMode::Surface3D
                 && resolveSurfaceDisplaySource() == SurfaceDisplaySource::RangeFrame
             : m_displayMode == GraphicsDisplayMode::PointCloud3D && m_activeView.pointCloudData == nullptr);
@@ -1572,12 +1536,15 @@ void GraphicsViewer::handleDerivedBuildFinished()
     if (current)
     {
         const QString inspectionResource = activeRangePageId();
-        if (result.kind == DerivedGeometryKind::Surface && result.surface)
+        if (result.kind == graphics::presentation::DerivedBuildKind::Surface && result.surface)
         {
             m_displayedDerivedSource = result.source;
             m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
+            if (!self) return {true, true};
             beginView3DRenderTask(tr("Displaying surface..."));
+            if (!self) return {true, true};
             m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
+            if (!self) return {true, true};
             if (result.drawPayload)
             {
                 // The worker already packed the payload and released the
@@ -1602,9 +1569,12 @@ void GraphicsViewer::handleDerivedBuildFinished()
                 : result.cloud.xyz.size() / 3U;
             m_displayedDerivedSource = result.source;
             m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
+            if (!self) return {true, true};
             beginView3DRenderTask(tr("Displaying point cloud..."));
+            if (!self) return {true, true};
             // The source grid lets a 3D pick follow its row/column across frames.
             m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
+            if (!self) return {true, true};
             if (result.drawPayload)
             {
                 m_view3DBackend->setPointCloudPayload(
@@ -1625,6 +1595,7 @@ void GraphicsViewer::handleDerivedBuildFinished()
             m_view3DBackend->discardConversion(
                 result.conversionRevision,
                 graphics::PresentationPaintCounters::ContributionOutcome::StaleDiscarded);
+            if (!self) return {true, true};
             // A failed newest build must not leave older geometry presented as current.
             qWarning() << "[GraphicsEngine] outcome=not-rendered stage=derived-geometry reason=no-derived-geometry generation="
                 << result.generation << "frameError=" << static_cast<int>(result.cloudError);
@@ -1632,74 +1603,22 @@ void GraphicsViewer::handleDerivedBuildFinished()
             m_displayedDerivedSource.reset();
             m_view3DBackend->clearData();
         }
+        return {true, true};
     }
-
-    if (!current)
-    {
-        m_view3DBackend->discardConversion(
-            result.conversionRevision,
-            cancelledRunning
-                ? graphics::PresentationPaintCounters::ContributionOutcome::Cancelled
-                : graphics::PresentationPaintCounters::ContributionOutcome::StaleDiscarded);
-        qInfo() << "[GraphicsEngine] outcome=stale-discarded stage=derived-geometry reason=generation-mode-or-source-changed generation="
-            << result.generation << "currentGeneration=" << m_derivedBuildGeneration;
-    }
-
-    if (m_pendingDerivedBuild.has_value())
-    {
-        DerivedGeometryRequest next = std::move(*m_pendingDerivedBuild);
-        m_pendingDerivedBuild.reset();
-        const bool pendingForActiveTab = next.tabId.isEmpty() || next.tabId == m_activeView.activeTabId;
-        if (!pendingForActiveTab)
-        {
-            m_view3DBackend->discardConversion(
-                next.conversionRevision,
-                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
-            if (m_derivedBuildTaskActive)
-            {
-                m_derivedBuildTaskActive = false;
-                endLongTask();
-            }
-            releaseDerivedBuildCompletions();
-            return;
-        }
-        if (next.kind == DerivedGeometryKind::Surface) next.topology = m_cachedSurfaceTopology;
-        startDerivedBuild(std::move(next));
-        return;
-    }
-
-    if (m_derivedBuildTaskActive)
-    {
-        m_derivedBuildTaskActive = false;
-        endLongTask();
-    }
-    releaseDerivedBuildCompletions();
-    if (current)
-    {
-        refreshStatusBar();
-    }
+    return {false, false};
 }
 
 void GraphicsViewer::cancelDerivedBuild()
 {
     // Cancel only existing invalidation paths, preserving normal latest-pending
-    // behavior. The worker observes this without accessing the engine or VTK.
-    if (m_derivedBuildRunning)
+    // behavior. The pipeline discard may destroy this viewer; never touch the
+    // caches afterwards in that case.
+    const QPointer<GraphicsViewer> self(this);
+    m_derivedBuildPipeline->cancel();
+    if (!self)
     {
-        m_derivedBuildCancelled = true;
+        return;
     }
-    if (m_derivedBuildCancellation)
-        m_derivedBuildCancellation->store(true, std::memory_order_relaxed);
-    ++m_derivedBuildGeneration;
-    if (m_pendingDerivedBuild)
-    {
-        m_view3DBackend->discardConversion(
-            m_pendingDerivedBuild->conversionRevision,
-            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
-        qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-geometry reason=clear-mode-change-or-shutdown generation="
-            << m_pendingDerivedBuild->generation;
-    }
-    m_pendingDerivedBuild.reset();
     m_cachedSurfaceTopology.reset();
     m_displayedDerivedSource.reset();
 }
@@ -1710,40 +1629,13 @@ void GraphicsViewer::deferDerivedBuildsWhileHidden()
     // queued build and make the running one stale so neither is converted further or uploaded;
     // the cached topology and the displayed geometry stay for the reveal, which rebuilds the
     // latest committed range once.
-    if (!derivedBuildInFlight()) return;
-    if (m_derivedBuildRunning)
+    const QPointer<GraphicsViewer> self(this);
+    const bool deferred = m_derivedBuildPipeline->deferWhileHidden();
+    if (!self || !deferred)
     {
-        m_derivedBuildCancelled = true;
-        if (m_derivedBuildCancellation)
-            m_derivedBuildCancellation->store(true, std::memory_order_relaxed);
-    }
-    ++m_derivedBuildGeneration;
-    if (m_pendingDerivedBuild)
-    {
-        m_view3DBackend->discardConversion(
-            m_pendingDerivedBuild->conversionRevision,
-            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
-        qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-geometry reason=viewer-hidden generation="
-            << m_pendingDerivedBuild->generation;
-        m_pendingDerivedBuild.reset();
+        return;
     }
     m_hiddenRenderPending = true;
-}
-
-bool GraphicsViewer::derivedBuildInFlight() const
-{
-    return m_derivedBuildRunning || m_pendingDerivedBuild.has_value();
-}
-
-void GraphicsViewer::releaseDerivedBuildCompletions()
-{
-    auto observations = std::move(m_derivedBuildCompletions);
-    m_derivedBuildCompletions.clear();
-    for (auto& observation : observations)
-    {
-        // Routed again: each observation captures the exact target that is current now.
-        observation();
-    }
 }
 
 void GraphicsViewer::presentPointCloud(const PointCloudData& cloud, const bool notifyTask)
@@ -4532,9 +4424,9 @@ void GraphicsViewer::settleLiveBarrierTargetsForHost(GraphicsViewer* const host,
 
 void GraphicsViewer::cancelDerivedBuildForTab(const QString& tabId)
 {
-    const bool pendingMatches = m_pendingDerivedBuild.has_value() && m_pendingDerivedBuild->tabId == tabId;
+    const bool pendingMatches = m_derivedBuildPipeline->hasPendingForTab(tabId);
     const bool runningActiveTab = m_activeView.activeTabId == tabId && isThreeDimensionalMode()
-        && derivedBuildInFlight();
+        && m_derivedBuildPipeline->inFlight();
     if (pendingMatches || runningActiveTab)
     {
         cancelDerivedBuild();
@@ -10143,10 +10035,12 @@ void GraphicsViewer::applyVisibleBackendPayload()
     if (render) m_view3DBackend->setScreenProjection(resolveScreenProjection());
     const bool rangeCloud = m_displayMode == GraphicsDisplayMode::PointCloud3D
         && !m_activeView.pointCloudData && currentFrameView().canDerivePointCloud();
-    const auto kind = rangeSurface ? DerivedGeometryKind::Surface : DerivedGeometryKind::PointCloud;
+    const auto kind = rangeSurface ? graphics::presentation::DerivedBuildKind::Surface
+                                   : graphics::presentation::DerivedBuildKind::PointCloud;
     if ((!rangeSurface && !rangeCloud)
-        || (m_derivedBuildRunning && m_runningDerivedKind != kind))
+        || (m_derivedBuildPipeline->isRunning() && m_derivedBuildPipeline->runningKind() != kind))
         cancelDerivedBuild();
+    if (!self || !imageBackendGuard) return;
 
     const bool sourceControlsAllowed = isTwoDimensionalMode()
         || surfaceSource == SurfaceDisplaySource::ScalarImage;
@@ -10260,7 +10154,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         else if (surfaceSource == SurfaceDisplaySource::RangeFrame)
         {
             m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
-            applyDerivedRange(DerivedGeometryKind::Surface);
+            applyDerivedRange(graphics::presentation::DerivedBuildKind::Surface);
         }
         break;
     }
