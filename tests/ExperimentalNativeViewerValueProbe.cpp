@@ -501,7 +501,15 @@ private slots:
         QVERIFY(saveFilters.startsWith(QStringLiteral("GraphicsFrame (*.gfd)")));
         QFile gfd(gfdPath);
         QVERIFY(gfd.open(QIODevice::ReadOnly));
-        QCOMPARE(gfd.read(7),QByteArray::fromHex("4746524d000700"));
+        QByteArray expectedHeader("GFRM\0",5);
+        for (const unsigned component : {0u, unsigned(GRAPHICSENGINE_FILE_VERSION_MAJOR),
+                                         unsigned(GRAPHICSENGINE_FILE_VERSION_MINOR),
+                                         unsigned(GRAPHICSENGINE_FILE_VERSION_PATCH)})
+        {
+            expectedHeader.append(static_cast<char>(component & 0xffu));
+            expectedHeader.append(static_cast<char>((component >> 8) & 0xffu));
+        }
+        QCOMPARE(gfd.read(expectedHeader.size()),expectedHeader);
         gfd.close();
 
         openPath = gfdPath;

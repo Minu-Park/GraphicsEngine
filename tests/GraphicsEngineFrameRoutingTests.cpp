@@ -102,6 +102,11 @@ static_assert(alignof(GraphicsPresentationTarget) == 8, "GraphicsPresentationTar
 
 namespace
 {
+// The running GraphicsEngine version, injected by CMake from the project version.
+constexpr quint16 kFileVersionMajor = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MAJOR);
+constexpr quint16 kFileVersionMinor = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MINOR);
+constexpr quint16 kFileVersionPatch = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_PATCH);
+
 /** Park an analysis worker until the GUI test observes the boundary under test. */
 class AnalysisPoolGate
 {
@@ -11107,14 +11112,66 @@ void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
     QSignalSpy started(&viewer, &GraphicsViewer::longTaskStarted);
     QSignalSpy finished(&viewer, &GraphicsViewer::longTaskFinished);
     QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
-    // Previous schema version, and a current-version header whose first record is missing.
+    // A legacy schema header, a newer-version header, a current-version header
+    // whose first record is missing, and a file with an invalid coordinate
+    // unit byte are each refused without touching the committed scene.
+    const auto headerBytes = [](const quint16 major, const quint16 minor, const quint16 patch, const quint32 count)
+    {
+        QByteArray bytes;
+        QDataStream stream(&bytes, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+        stream.writeRawData(magic, 5);
+        stream << quint16(0) << major << minor << patch << count;
+        return bytes;
+    };
+    const auto encodeCloud = [](const GraphicsLengthUnit unit)
+    {
+        GraphicsFrameBuilder builder;
+        PointCloudData cloud = makeCloud(builder);
+        cloud.coordinateUnit = unit;
+        builder.addPointCloud("cloud", std::move(cloud), "Cloud");
+        const GraphicsFrame frame = std::move(builder).publish().value();
+        QByteArray encoded;
+        QBuffer output(&encoded);
+        if (!output.open(QIODevice::WriteOnly) || !GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success)
+        {
+            return QByteArray();
+        }
+        output.close();
+        return encoded;
+    };
+    std::vector<QByteArray> brokenPayloads{QByteArray::fromHex("4746524d0007000100000000"),
+                                           headerBytes(static_cast<quint16>(kFileVersionMajor + 1), kFileVersionMinor,
+                                                       kFileVersionPatch, 1U),
+                                           headerBytes(kFileVersionMajor, kFileVersionMinor, kFileVersionPatch, 1U)};
+    {
+        const QByteArray millimeter = encodeCloud(GraphicsLengthUnit::Millimeter);
+        const QByteArray nanometer = encodeCloud(GraphicsLengthUnit::Nanometer);
+        QVERIFY(!millimeter.isEmpty());
+        QCOMPARE(millimeter.size(), nanometer.size());
+        qsizetype differing = -1;
+        int differences = 0;
+        for (qsizetype index = 0; index < millimeter.size(); ++index)
+        {
+            if (millimeter[index] != nanometer[index])
+            {
+                differing = index;
+                ++differences;
+            }
+        }
+        QCOMPARE(differences, 1);
+        QByteArray corrupted = millimeter;
+        corrupted[differing] = static_cast<char>(200);
+        brokenPayloads.push_back(corrupted);
+    }
     int opens = 0;
-    for (const char* hex : {"4746524d0006000100000000", "4746524d0007000100000000"})
+    for (const QByteArray& payload : brokenPayloads)
     {
         const QString path = directory.filePath(QStringLiteral("broken-%1.gfd").arg(opens));
         QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly));
-        QVERIFY(file.write(QByteArray::fromHex(hex)) > 0);
+        QVERIFY(file.write(payload) > 0);
         file.close();
         viewer.loadFile(path);
         ++opens;

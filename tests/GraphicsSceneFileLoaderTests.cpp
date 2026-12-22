@@ -264,6 +264,16 @@ GraphicsSpan<T> unfilledSpan(GraphicsFrameBuilder& builder, const std::size_t co
     auto region = builder.reserve<T>(count).value();
     return builder.seal(std::move(region));
 }
+
+// The running GraphicsEngine version, injected by CMake from the project version.
+constexpr quint16 kFileVersionMajor = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MAJOR);
+constexpr quint16 kFileVersionMinor = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MINOR);
+constexpr quint16 kFileVersionPatch = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_PATCH);
+
+QString fileVersionString(const quint16 major, const quint16 minor, const quint16 patch)
+{
+    return QStringLiteral("%1.%2.%3").arg(int(major)).arg(int(minor)).arg(int(patch));
+}
 }
 
 class GraphicsSceneFileLoaderTests final : public QObject
@@ -842,10 +852,12 @@ private slots:
     void roundTripsGraphicsFrameCombinations();
     void roundTripsNativeMono16Image();
     void keepsRangeWithoutDerivedGeometry();
-    void rejectsOlderGraphicsFrameVersion();
     void multiSourceGfdRoundTripsOriginalIdentities();
-    void previousGfdSchemaVersionIsRefusedWithReason();
-    void gfdV7MultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
+    void gfdForeignVersionIsRefusedWithReason();
+    void gfdCoordinateUnitsRoundTripThroughFileAndBorrowedBuffer();
+    void gfdInvalidCoordinateUnitByteIsRefused();
+    void gfdVersion2GoldenSceneLoadsLiteralContent();
+    void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
     void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
     void plyAndVtpExportSameDisplayGeometry();
@@ -1904,26 +1916,6 @@ void GraphicsSceneFileLoaderTests::keepsRangeWithoutDerivedGeometry()
     QVERIFY(!loaded.frame.hasImage());
 }
 
-void GraphicsSceneFileLoaderTests::rejectsOlderGraphicsFrameVersion()
-{
-    QTemporaryDir directory;
-    QVERIFY(directory.isValid());
-    const QString path = directory.filePath(QStringLiteral("old.gfd"));
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::WriteOnly));
-    QDataStream stream(&file);
-    stream.setVersion(QDataStream::Qt_6_4);
-    stream.setByteOrder(QDataStream::LittleEndian);
-    const char magic[] = {'G', 'F', 'R', 'M', '\0'};
-    stream.writeRawData(magic, 5);
-    stream << quint16(4) << quint8(0);
-    file.close();
-
-    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
-    QVERIFY(!loaded.succeeded());
-    QCOMPARE(loaded.error, GraphicsSceneFileError::DecodeFailed);
-}
-
 void GraphicsSceneFileLoaderTests::multiSourceGfdRoundTripsOriginalIdentities()
 {
     QTemporaryDir directory;
@@ -1975,11 +1967,13 @@ void GraphicsSceneFileLoaderTests::multiSourceGfdRoundTripsOriginalIdentities()
     QCOMPARE(asFrame.error, GraphicsSceneFileError::UnsupportedScope);
 }
 
-void GraphicsSceneFileLoaderTests::previousGfdSchemaVersionIsRefusedWithReason()
+void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    const auto writeHeader = [&directory](const QString& name, const quint16 version, const quint32 count)
+    const QString running = fileVersionString(kFileVersionMajor, kFileVersionMinor, kFileVersionPatch);
+    const auto writeHeader = [&directory](const QString& name, const quint16 major, const quint16 minor,
+                                          const quint16 patch, const quint32 count)
     {
         const QString path = directory.filePath(name);
         QFile file(path);
@@ -1989,24 +1983,113 @@ void GraphicsSceneFileLoaderTests::previousGfdSchemaVersionIsRefusedWithReason()
         stream.setByteOrder(QDataStream::LittleEndian);
         const char magic[] = {'G', 'F', 'R', 'M', '\0'};
         stream.writeRawData(magic, 5);
-        stream << version << count;
+        stream << quint16(0) << major << minor << patch << count;
         file.close();
         return path;
     };
+    const auto writeBytes = [&directory](const QString& name, const QByteArray& bytes)
+    {
+        const QString path = directory.filePath(name);
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) return QString();
+        file.close();
+        return path;
+    };
+    const auto headerWith = [](const quint16 major, const quint16 minor, const quint16 patch)
+    {
+        QByteArray bytes;
+        QDataStream stream(&bytes, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+        stream.writeRawData(magic, 5);
+        stream << quint16(0) << major << minor << patch;
+        return bytes;
+    };
+    // A refused file fails before allocation and names everything in required.
+    const auto refusedWith = [&](const QString& path, const QStringList& required)
+    {
+        const auto result = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
+        bool ok = !result.succeeded() && result.error == GraphicsSceneFileError::DecodeFailed && result.sources.empty();
+        for (const QString& text : required)
+        {
+            ok = ok && result.diagnostic.contains(text);
+        }
+        if (!ok)
+        {
+            qWarning("version refusal mismatch: %s", qPrintable(result.diagnostic));
+        }
+        return ok;
+    };
 
-    // The previous schema is refused with a typed error and a reason that names the version; no reader is kept.
-    const QString previous = writeHeader(QStringLiteral("previous.gfd"), 6U, 1U);
-    QVERIFY(!previous.isEmpty());
-    const auto refused = GraphicsSceneFileIO::loadGraphicsScene(previous, GraphicsFrameContext::local());
-    QVERIFY(!refused.succeeded());
-    QCOMPARE(refused.error, GraphicsSceneFileError::DecodeFailed);
-    QVERIFY2(refused.diagnostic.contains(QStringLiteral("version")), qPrintable(refused.diagnostic));
-    QVERIFY(refused.sources.empty());
+    // Legacy headers carry a nonzero schema number where the version marker
+    // belongs; they are refused as the retired format.
+    for (const quint16 schema : {quint16(6), quint16(7)})
+    {
+        QByteArray legacy;
+        QDataStream stream(&legacy, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+        stream.writeRawData(magic, 5);
+        stream << schema << quint32(1);
+        const QString path = writeBytes(QStringLiteral("legacy-%1.gfd").arg(schema), legacy);
+        QVERIFY(!path.isEmpty());
+        QVERIFY(refusedWith(path, {QStringLiteral("retired"), running}));
+    }
+
+    // Versions below the oldest supported 2.0.0 are refused as invalid.
+    for (const auto& variant : {std::tuple{quint16(1), quint16(0), quint16(0)}, std::tuple{quint16(0), quint16(9), quint16(9)}})
+    {
+        const QString path = writeHeader(QStringLiteral("below-%1-%2-%3.gfd")
+                                             .arg(std::get<0>(variant)).arg(std::get<1>(variant)).arg(std::get<2>(variant)),
+                                         std::get<0>(variant), std::get<1>(variant), std::get<2>(variant), 1U);
+        QVERIFY(!path.isEmpty());
+        QVERIFY(refusedWith(path, {fileVersionString(std::get<0>(variant), std::get<1>(variant), std::get<2>(variant)), running}));
+    }
+
+    // Altering any one component above the running version refuses the file as
+    // needing a newer GraphicsEngine, naming both versions.
+    for (const auto& variant : {std::tuple{static_cast<quint16>(kFileVersionMajor + 1), kFileVersionMinor, kFileVersionPatch},
+                                std::tuple{kFileVersionMajor, static_cast<quint16>(kFileVersionMinor + 1), kFileVersionPatch},
+                                std::tuple{kFileVersionMajor, kFileVersionMinor, static_cast<quint16>(kFileVersionPatch + 1)}})
+    {
+        const QString path = writeHeader(QStringLiteral("newer-%1-%2-%3.gfd")
+                                             .arg(std::get<0>(variant)).arg(std::get<1>(variant)).arg(std::get<2>(variant)),
+                                         std::get<0>(variant), std::get<1>(variant), std::get<2>(variant), 1U);
+        QVERIFY(!path.isEmpty());
+        QVERIFY(refusedWith(path, {fileVersionString(std::get<0>(variant), std::get<1>(variant), std::get<2>(variant)), running,
+                                   QStringLiteral("newer")}));
+    }
+
+    // The running version and the oldest supported version pass the version
+    // gate and fail only at the missing first source record.
+    for (const auto& variant : {std::tuple{kFileVersionMajor, kFileVersionMinor, kFileVersionPatch},
+                                std::tuple{quint16(2), quint16(0), quint16(0)}})
+    {
+        const QString path = writeHeader(QStringLiteral("accepted-%1-%2-%3.gfd")
+                                             .arg(std::get<0>(variant)).arg(std::get<1>(variant)).arg(std::get<2>(variant)),
+                                         std::get<0>(variant), std::get<1>(variant), std::get<2>(variant), 1U);
+        QVERIFY(!path.isEmpty());
+        const auto result = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
+        QVERIFY(!result.succeeded());
+        QCOMPARE(result.error, GraphicsSceneFileError::DecodeFailed);
+        QVERIFY2(result.diagnostic.contains(QStringLiteral("descriptor")), qPrintable(result.diagnostic));
+        QVERIFY(result.sources.empty());
+    }
+
+    // Truncated headers carry no complete version triplet.
+    for (const QByteArray& bytes : {QByteArray("GFRM\0", 5), headerWith(kFileVersionMajor, 0, 0).left(9),
+                                    headerWith(kFileVersionMajor, kFileVersionMinor, kFileVersionPatch).left(12)})
+    {
+        const QString path = writeBytes(QStringLiteral("truncated-%1.gfd").arg(bytes.size()), bytes);
+        QVERIFY(!path.isEmpty());
+        QVERIFY(refusedWith(path, {running}));
+    }
 
     // The checked source count refuses an empty scene and one above the 1,024-source maximum.
     for (const quint32 count : {0U, 1025U})
     {
-        const QString path = writeHeader(QStringLiteral("count-%1.gfd").arg(count), 7U, count);
+        const QString path = writeHeader(QStringLiteral("count-%1.gfd").arg(count),
+                                         kFileVersionMajor, kFileVersionMinor, kFileVersionPatch, count);
         QVERIFY(!path.isEmpty());
         const auto invalid = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
         QVERIFY(!invalid.succeeded());
@@ -2016,7 +2099,137 @@ void GraphicsSceneFileLoaderTests::previousGfdSchemaVersionIsRefusedWithReason()
     }
 }
 
-void GraphicsSceneFileLoaderTests::gfdV7MultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata()
+void GraphicsSceneFileLoaderTests::gfdCoordinateUnitsRoundTripThroughFileAndBorrowedBuffer()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    for (const GraphicsLengthUnit unit : {GraphicsLengthUnit::Millimeter, GraphicsLengthUnit::Micrometer,
+                                          GraphicsLengthUnit::Nanometer, GraphicsLengthUnit::Unspecified})
+    {
+        GraphicsFrameBuilder builder;
+        PointCloudData cloud = makePointCloud();
+        cloud.coordinateUnit = unit;
+        SurfaceMeshData mesh = makeSurface();
+        mesh.coordinateUnit = unit;
+        builder.addPointCloud("cloud", std::move(cloud), "Cloud")
+            .addSurface("surface", std::move(mesh), "Surface");
+        const GraphicsFrame frame = std::move(builder).publish().value();
+
+        const QString path = directory.filePath(QStringLiteral("units-%1.gfd").arg(static_cast<int>(unit)));
+        const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, path);
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QVERIFY(loaded.frame.pointClouds().front().payload.coordinateUnit == unit);
+        QVERIFY(loaded.frame.surfaces().front().payload.coordinateUnit == unit);
+
+        QByteArray encoded;
+        QBuffer output(&encoded);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+        output.close();
+        auto owner = std::make_shared<QByteArray>(encoded);
+        auto span = QByteArray::fromRawData(owner->constData(), encoded.size());
+        QBuffer input(&span);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto borrowed = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), owner);
+        QVERIFY2(borrowed.succeeded(), qPrintable(borrowed.diagnostic));
+        QVERIFY(borrowed.frame.pointClouds().front().payload.coordinateUnit == unit);
+        QVERIFY(borrowed.frame.surfaces().front().payload.coordinateUnit == unit);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gfdInvalidCoordinateUnitByteIsRefused()
+{
+    const auto encodeWithUnit = [](const GraphicsLengthUnit unit, const bool surface)
+    {
+        GraphicsFrameBuilder builder;
+        if (surface)
+        {
+            SurfaceMeshData mesh = makeSurface();
+            mesh.coordinateUnit = unit;
+            builder.addSurface("surface", std::move(mesh), "Surface");
+        }
+        else
+        {
+            PointCloudData cloud = makePointCloud();
+            cloud.coordinateUnit = unit;
+            builder.addPointCloud("cloud", std::move(cloud), "Cloud");
+        }
+        const GraphicsFrame frame = std::move(builder).publish().value();
+        QByteArray encoded;
+        QBuffer output(&encoded);
+        if (!output.open(QIODevice::WriteOnly) || !GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success)
+        {
+            return QByteArray();
+        }
+        output.close();
+        return encoded;
+    };
+    for (const bool surface : {false, true})
+    {
+        const QByteArray millimeter = encodeWithUnit(GraphicsLengthUnit::Millimeter, surface);
+        const QByteArray nanometer = encodeWithUnit(GraphicsLengthUnit::Nanometer, surface);
+        QVERIFY(!millimeter.isEmpty());
+        QCOMPARE(millimeter.size(), nanometer.size());
+        // The unit is the only byte that changes between the two encodings.
+        qsizetype differing = -1;
+        int differences = 0;
+        for (qsizetype index = 0; index < millimeter.size(); ++index)
+        {
+            if (millimeter[index] != nanometer[index])
+            {
+                differing = index;
+                ++differences;
+            }
+        }
+        QCOMPARE(differences, 1);
+        QByteArray corrupted = millimeter;
+        corrupted[differing] = static_cast<char>(200);
+        QBuffer input(&corrupted);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto loaded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
+        QVERIFY(!loaded.succeeded());
+        QCOMPARE(loaded.error, GraphicsSceneFileError::InvalidData);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gfdVersion2GoldenSceneLoadsLiteralContent()
+{
+    // Fixture bytes written by GraphicsEngine 2.0.0. Every later version must
+    // keep reading this layout through the stored version, so the expected
+    // content stays literal and never follows the running version.
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(
+        QStringLiteral(GFD_V2_GOLDEN_PATH), GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+
+    const RangeFrame& range = loaded.frame.ranges().front().payload;
+    QCOMPARE(range.width, 2);
+    QCOMPARE(range.height, 2);
+    QVERIFY(range.lengthUnit == GraphicsLengthUnit::Micrometer);
+    QVERIFY(sameSpanVec(range.zValues, std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F})));
+
+    const PointCloudData& cloud = loaded.frame.pointClouds().front().payload;
+    QVERIFY(cloud.coordinateUnit == GraphicsLengthUnit::Micrometer);
+    QVERIFY(sameSpanVec(cloud.xyz, std::vector<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F})));
+
+    const SurfaceMeshData& surface = loaded.frame.surfaces().front().payload;
+    QVERIFY(surface.coordinateUnit == GraphicsLengthUnit::Nanometer);
+    QVERIFY(sameSpanVec(surface.xyz, std::vector<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F})));
+    QVERIFY(sameSpanVec(surface.triangles, std::vector<std::uint32_t>({0U, 1U, 2U})));
+    QVERIFY(sameSpanVec(surface.scalars, std::vector<float>({5.0F, 6.0F, 7.0F})));
+
+    const GraphicsImage& image = loaded.frame.images().front().payload;
+    QCOMPARE(image.width, 2);
+    QCOMPARE(image.height, 2);
+    QCOMPARE(image.stride, 8);
+    QCOMPARE(image.pixels.size(), std::size_t(16));
+    QCOMPARE(image.pixels.data()[0], std::uint8_t{255});
+    QCOMPARE(image.pixels.data()[1], std::uint8_t{0});
+    QCOMPARE(image.pixels.data()[8], std::uint8_t{255});
+}
+
+void GraphicsSceneFileLoaderTests::gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -2115,7 +2328,7 @@ void GraphicsSceneFileLoaderTests::gfdV7MultiSourceRoundTripPreservesRootsDescri
     const auto refused = GraphicsSceneFileIO::loadGraphicsScene(previous, GraphicsFrameContext::local());
     QVERIFY(!refused.succeeded());
     QCOMPARE(refused.error, GraphicsSceneFileError::DecodeFailed);
-    QVERIFY2(refused.diagnostic.contains(QStringLiteral("unsupported")), qPrintable(refused.diagnostic));
+    QVERIFY2(refused.diagnostic.contains(QStringLiteral("retired")), qPrintable(refused.diagnostic));
     QVERIFY(refused.sources.empty());
 }
 

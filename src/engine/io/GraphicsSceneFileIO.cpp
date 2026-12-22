@@ -24,9 +24,39 @@
 namespace
 {
 constexpr char kMagic[] = "GFRM\0";
-// Version 6 adds the direct-geometry source-grid relationship. Sample arrays
-// remain aligned for borrowed typed spans. Older versions are not read.
-constexpr quint16 kVersion = 7;
+// The header carries a zero marker followed by the GraphicsEngine version that
+// wrote the file. A nonzero marker is a legacy schema-number header. Sample
+// arrays remain aligned for borrowed typed spans.
+#if !defined(GRAPHICSENGINE_FILE_VERSION_MAJOR) || !defined(GRAPHICSENGINE_FILE_VERSION_MINOR) \
+    || !defined(GRAPHICSENGINE_FILE_VERSION_PATCH)
+#error "GraphicsSceneFileIO requires the GraphicsEngine version compile definitions from CMake."
+#endif
+
+/** The GraphicsEngine version that wrote a GFD file, selected by the header. */
+struct FileVersion
+{
+    quint16 major = 0;
+    quint16 minor = 0;
+    quint16 patch = 0;
+};
+
+constexpr FileVersion kRunningFileVersion{static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MAJOR),
+                                          static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MINOR),
+                                          static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_PATCH)};
+constexpr FileVersion kOldestSupportedFileVersion{quint16(2), quint16(0), quint16(0)};
+
+int compareFileVersions(const FileVersion& lhs, const FileVersion& rhs)
+{
+    if (lhs.major != rhs.major) return lhs.major < rhs.major ? -1 : 1;
+    if (lhs.minor != rhs.minor) return lhs.minor < rhs.minor ? -1 : 1;
+    if (lhs.patch != rhs.patch) return lhs.patch < rhs.patch ? -1 : 1;
+    return 0;
+}
+
+QString fileVersionString(const FileVersion& version)
+{
+    return QStringLiteral("%1.%2.%3").arg(int(version.major)).arg(int(version.minor)).arg(int(version.patch));
+}
 constexpr quint32 kMaxSceneSources = 1024U;
 // The element limit counts items per resource (points, vertices, triangles or
 // grid samples), not stored scalars. Triple arrays (xyz, rgb, triangles)
@@ -321,6 +351,28 @@ GraphicsFrameError readVector(QDataStream& stream, GraphicsFrameBuilder& builder
     return GraphicsFrameError::None;
 }
 
+bool writeCoordinateUnit(QDataStream& stream, const GraphicsLengthUnit unit)
+{
+    if (static_cast<quint8>(unit) > static_cast<quint8>(GraphicsLengthUnit::Unspecified))
+    {
+        return false;
+    }
+    stream << static_cast<quint8>(unit);
+    return stream.status() == QDataStream::Ok;
+}
+
+bool readCoordinateUnit(QDataStream& stream, GraphicsLengthUnit& unit)
+{
+    quint8 value = 0;
+    stream >> value;
+    if (stream.status() != QDataStream::Ok || value > static_cast<quint8>(GraphicsLengthUnit::Unspecified))
+    {
+        return false;
+    }
+    unit = static_cast<GraphicsLengthUnit>(value);
+    return true;
+}
+
 bool writeDescriptor(QDataStream& stream, const MeasurementFieldDescriptor& descriptor)
 {
     return writeString(stream, descriptor.id)
@@ -398,8 +450,10 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
 
 GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& builder, RangeFrame& frame,
                                   const std::shared_ptr<const void>& owner,
-                                  const GraphicsSceneFileIO::StorageResolver& resolver)
+                                  const GraphicsSceneFileIO::StorageResolver& resolver,
+                                  const FileVersion& fileVersion)
 {
+    (void)fileVersion;
     qint32 width = 0;
     qint32 height = 0;
     quint8 lengthUnit = 0;
@@ -456,7 +510,8 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& bui
 
 bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
 {
-    if (!cloud.isValid() || !writeVector(stream, cloud.xyz, kMaxTripleElements)
+    if (!cloud.isValid() || !writeCoordinateUnit(stream, cloud.coordinateUnit)
+        || !writeVector(stream, cloud.xyz, kMaxTripleElements)
         || !writeVector(stream, cloud.rgb, kMaxTripleElements)
         || cloud.scalarFields.size() > kMaxScalarFields)
     {
@@ -478,8 +533,14 @@ bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
 
 GraphicsFrameError readPointCloud(QDataStream& stream, GraphicsFrameBuilder& builder, PointCloudData& cloud,
                                   const std::shared_ptr<const void>& owner,
-                                  const GraphicsSceneFileIO::StorageResolver& resolver)
+                                  const GraphicsSceneFileIO::StorageResolver& resolver,
+                                  const FileVersion& fileVersion)
 {
+    (void)fileVersion;
+    if (!readCoordinateUnit(stream, cloud.coordinateUnit))
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
     GraphicsFrameError err = GraphicsFrameError::None;
     if ((err = readVector(stream, builder, cloud.xyz, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
         || (err = readVector(stream, builder, cloud.rgb, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None)
@@ -515,6 +576,7 @@ GraphicsFrameError readPointCloud(QDataStream& stream, GraphicsFrameBuilder& bui
 bool writeSurfaceMesh(QDataStream& stream, const SurfaceMeshData& mesh)
 {
     return mesh.isValid()
+        && writeCoordinateUnit(stream, mesh.coordinateUnit)
         && writeVector(stream, mesh.xyz, kMaxTripleElements)
         && writeVector(stream, mesh.triangles, kMaxTripleElements)
         && writeVector(stream, mesh.scalars, kMaxElements)
@@ -539,8 +601,14 @@ bool writeSurfaceMesh(QDataStream& stream, const SurfaceMeshData& mesh)
 
 GraphicsFrameError readSurfaceMesh(QDataStream& stream, GraphicsFrameBuilder& builder, SurfaceMeshData& mesh,
                                    const std::shared_ptr<const void>& owner,
-                                   const GraphicsSceneFileIO::StorageResolver& resolver)
+                                   const GraphicsSceneFileIO::StorageResolver& resolver,
+                                   const FileVersion& fileVersion)
 {
+    (void)fileVersion;
+    if (!readCoordinateUnit(stream, mesh.coordinateUnit))
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
     GraphicsFrameError err = GraphicsFrameError::None;
     if ((err = readVector(stream, builder, mesh.xyz, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
         || (err = readVector(stream, builder, mesh.triangles, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
@@ -712,8 +780,10 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
 
 GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameBuilder& builder, GraphicsImage& image,
                                      const std::shared_ptr<const void>& owner,
-                                     const GraphicsSceneFileIO::StorageResolver& resolver)
+                                     const GraphicsSceneFileIO::StorageResolver& resolver,
+                                     const FileVersion& fileVersion)
 {
+    (void)fileVersion;
     qint32 width = 0;
     qint32 height = 0;
     qint32 stride = 0;
@@ -823,7 +893,8 @@ GraphicsFrameFileLoadResult readFrameRecord(
     GraphicsFrameContext& context,
     const bool loadedFromFile,
     const std::shared_ptr<const void>& storageOwner,
-    const GraphicsSceneFileIO::StorageResolver& storageResolver)
+    const GraphicsSceneFileIO::StorageResolver& storageResolver,
+    const FileVersion& fileVersion)
 {
     GraphicsFrameBuilder builder(context);
     if (!readFrameMetadata(stream, builder.content().metadata))
@@ -863,17 +934,17 @@ GraphicsFrameFileLoadResult readFrameRecord(
         return true;
     };
     GraphicsFrameContent& content = builder.content();
-    if (!readResources(content.images, [&builder, &storageOwner, &storageResolver](QDataStream& s, GraphicsImage& image) {
-            return readGraphicsImage(s, builder, image, storageOwner, storageResolver);
+    if (!readResources(content.images, [&builder, &storageOwner, &storageResolver, &fileVersion](QDataStream& s, GraphicsImage& image) {
+            return readGraphicsImage(s, builder, image, storageOwner, storageResolver, fileVersion);
         })
-        || !readResources(content.ranges, [&builder, &storageOwner, &storageResolver](QDataStream& s, RangeFrame& range) {
-            return readRangeFrame(s, builder, range, storageOwner, storageResolver);
+        || !readResources(content.ranges, [&builder, &storageOwner, &storageResolver, &fileVersion](QDataStream& s, RangeFrame& range) {
+            return readRangeFrame(s, builder, range, storageOwner, storageResolver, fileVersion);
         })
-        || !readResources(content.pointClouds, [&builder, &storageOwner, &storageResolver](QDataStream& s, PointCloudData& cloud) {
-            return readPointCloud(s, builder, cloud, storageOwner, storageResolver);
+        || !readResources(content.pointClouds, [&builder, &storageOwner, &storageResolver, &fileVersion](QDataStream& s, PointCloudData& cloud) {
+            return readPointCloud(s, builder, cloud, storageOwner, storageResolver, fileVersion);
         })
-        || !readResources(content.surfaces, [&builder, &storageOwner, &storageResolver](QDataStream& s, SurfaceMeshData& mesh) {
-            return readSurfaceMesh(s, builder, mesh, storageOwner, storageResolver);
+        || !readResources(content.surfaces, [&builder, &storageOwner, &storageResolver, &fileVersion](QDataStream& s, SurfaceMeshData& mesh) {
+            return readSurfaceMesh(s, builder, mesh, storageOwner, storageResolver, fileVersion);
         }))
     {
         return GraphicsFrameFileLoadResult::frameFailure(resourceError,
@@ -931,12 +1002,42 @@ GraphicsSceneFileLoadResult readSceneImpl(
         return sceneFailure(GraphicsSceneFileError::DecodeFailed,
                             QStringLiteral("The file is not a GraphicsFrame file."));
     }
-    quint16 version = 0;
-    stream >> version;
-    if (stream.status() != QDataStream::Ok || version != kVersion)
+    const QString runningVersion = fileVersionString(kRunningFileVersion);
+    const QString truncatedDiagnostic = QStringLiteral(
+        "The GraphicsFrame header is truncated and carries no complete GraphicsEngine version; "
+        "save the file again with GraphicsEngine %1.").arg(runningVersion);
+    quint16 marker = 0;
+    stream >> marker;
+    if (stream.status() != QDataStream::Ok)
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed, truncatedDiagnostic);
+    }
+    if (marker != 0)
     {
         return sceneFailure(GraphicsSceneFileError::DecodeFailed,
-                            QStringLiteral("The GraphicsFrame version or flags are unsupported."));
+                            QStringLiteral("The GraphicsFrame file uses the retired format and must be saved again "
+                                           "with GraphicsEngine %1.").arg(runningVersion));
+    }
+    FileVersion fileVersion;
+    stream >> fileVersion.major >> fileVersion.minor >> fileVersion.patch;
+    if (stream.status() != QDataStream::Ok)
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed, truncatedDiagnostic);
+    }
+    if (compareFileVersions(fileVersion, kOldestSupportedFileVersion) < 0)
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                            QStringLiteral("The GraphicsFrame file was written by GraphicsEngine %1, which is below the "
+                                           "oldest supported version %2; this build is GraphicsEngine %3.")
+                                .arg(fileVersionString(fileVersion), fileVersionString(kOldestSupportedFileVersion),
+                                     runningVersion));
+    }
+    if (compareFileVersions(fileVersion, kRunningFileVersion) > 0)
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                            QStringLiteral("The GraphicsFrame file was written by GraphicsEngine %1, which is newer than "
+                                           "this build (%2); a newer GraphicsEngine is needed to open it.")
+                                .arg(fileVersionString(fileVersion), runningVersion));
     }
     quint32 count = 0;
     stream >> count;
@@ -977,7 +1078,7 @@ GraphicsSceneFileLoadResult readSceneImpl(
         }
         seenIds.push_back(descriptor.id);
         GraphicsFrameFileLoadResult record =
-            readFrameRecord(stream, context, loadedFromFile, storageOwner, storageResolver);
+            readFrameRecord(stream, context, loadedFromFile, storageOwner, storageResolver, fileVersion);
         if (!record.succeeded())
         {
             GraphicsSceneFileLoadResult failed = sceneFailure(record.error, record.diagnostic, record.frameError);
@@ -1102,7 +1203,7 @@ GraphicsFileSaveResult writeSceneImpl(const std::vector<GraphicsSceneFileSource>
     stream.setByteOrder(QDataStream::LittleEndian);
     if (stream.writeRawData(kMagic, static_cast<int>(sizeof(kMagic) - 1U)) != static_cast<int>(sizeof(kMagic) - 1U))
         return failure(QStringLiteral("Could not write the GraphicsFrame header."));
-    stream << kVersion;
+    stream << quint16(0) << kRunningFileVersion.major << kRunningFileVersion.minor << kRunningFileVersion.patch;
     return writeSceneRecords(stream, device, sources);
 }
 
