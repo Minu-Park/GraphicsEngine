@@ -211,6 +211,59 @@ SurfaceMeshData makeSurface()
     mesh.triangles = makeSpan<std::uint32_t>({0U, 1U, 2U});
     return mesh;
 }
+
+// Random-access write-only device that discards payload bytes while tracking
+// positions, so large-array write cases stream real data without storing it.
+class DiscardingDevice final : public QIODevice
+{
+public:
+    [[nodiscard]] bool isSequential() const override { return false; }
+    [[nodiscard]] qint64 size() const override { return m_highWater; }
+    [[nodiscard]] qint64 pos() const override { return m_position; }
+    bool seek(const qint64 position) override
+    {
+        if (position < 0)
+        {
+            return false;
+        }
+        m_position = position;
+        return true;
+    }
+
+protected:
+    qint64 readData(char*, qint64) override { return -1; }
+    qint64 writeData(const char*, const qint64 size) override
+    {
+        if (size < 0)
+        {
+            return -1;
+        }
+        m_position += size;
+        m_highWater = qMax(m_highWater, m_position);
+        return size;
+    }
+
+private:
+    qint64 m_position = 0;
+    qint64 m_highWater = 0;
+};
+
+template <typename T>
+GraphicsSpan<T> filledSpan(GraphicsFrameBuilder& builder, const std::size_t count, const T value)
+{
+    auto region = builder.reserve<T>(count).value();
+    std::fill(region.begin(), region.end(), value);
+    return builder.seal(std::move(region));
+}
+
+// For refusal cases the writer must reject on size before reading samples, so
+// the backing pages are never touched.
+template <typename T>
+GraphicsSpan<T> unfilledSpan(GraphicsFrameBuilder& builder, const std::size_t count)
+{
+    auto region = builder.reserve<T>(count).value();
+    return builder.seal(std::move(region));
+}
 }
 
 class GraphicsSceneFileLoaderTests final : public QObject
@@ -781,6 +834,10 @@ private slots:
     void binaryImageResolverRetainsExternalTypedStorage();
     void binarySampleResolverRetainsExternalTypedStorage();
     void binaryDeviceRejectsTruncationAndInvalidModes();
+    void gfdPointCloudBeyondScalarLimitWritesAndRoundTrips();
+    void gfdSurfaceArraysBeyondScalarLimitWrite();
+    void gfdRangeRgbBeyondScalarLimitWrites();
+    void gfdRefusesArraysJustBeyondElementLimits();
     void roundTripsGraphicsFrameCombinations_data();
     void roundTripsGraphicsFrameCombinations();
     void roundTripsNativeMono16Image();
@@ -1557,6 +1614,158 @@ void GraphicsSceneFileLoaderTests::binaryDeviceRejectsTruncationAndInvalidModes(
         bytes = complete.left(size);
         QVERIFY(device.open(QIODevice::ReadOnly));
         QVERIFY(!GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local()).succeeded());
+        device.close();
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gfdPointCloudBeyondScalarLimitWritesAndRoundTrips()
+{
+    // 4100 x 4100 points: 50,430,000 xyz scalars, above the 50,000,000 scalar
+    // count but below the 50,000,000-point limit the reader applies.
+    constexpr std::size_t pointCount = 4100U * 4100U;
+    constexpr std::size_t xyzCount = pointCount * 3U;
+    GraphicsFrame frame;
+    {
+        GraphicsFrameBuilder builder;
+        PointCloudData cloud;
+        auto region = builder.reserve<float>(xyzCount).value();
+        float next = 0.0F;
+        for (float* sample = region.begin(); sample != region.end(); ++sample)
+        {
+            *sample = next;
+            next += 0.5F;
+            if (next > 1000.0F)
+            {
+                next = 0.0F;
+            }
+        }
+        cloud.xyz = builder.seal(std::move(region));
+        builder.addPointCloud("cloud", std::move(cloud));
+        frame = std::move(builder).publish().value();
+    }
+    QCOMPARE(frame.pointClouds().front().payload.xyz.size(), xyzCount);
+
+    {
+        DiscardingDevice device;
+        QVERIFY(device.open(QIODevice::ReadWrite));
+        const auto written = GraphicsSceneFileIO::writeGraphicsFrame(frame, device);
+        QVERIFY2(written.success, qPrintable(written.error));
+        QVERIFY(device.size() > static_cast<qint64>(xyzCount * sizeof(float)));
+        device.close();
+    }
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("large-cloud.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& xyz = loaded.frame.pointClouds().front().payload.xyz;
+    QCOMPARE(xyz.size(), xyzCount);
+    QVERIFY(sameSpan(xyz, frame.pointClouds().front().payload.xyz));
+}
+
+void GraphicsSceneFileLoaderTests::gfdSurfaceArraysBeyondScalarLimitWrite()
+{
+    constexpr std::size_t pointCount = 4100U * 4100U;
+
+    // Triangle indices past the scalar count, referencing three vertices.
+    {
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.xyz = makeSpan<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
+        auto region = builder.reserve<std::uint32_t>(pointCount * 3U).value();
+        std::uint32_t next = 0U;
+        for (std::uint32_t* sample = region.begin(); sample != region.end(); ++sample)
+        {
+            *sample = next;
+            next = next == 2U ? 0U : next + 1U;
+        }
+        mesh.triangles = builder.seal(std::move(region));
+        builder.addSurface("surface", std::move(mesh));
+        const GraphicsFrame frame = std::move(builder).publish().value();
+        DiscardingDevice device;
+        QVERIFY(device.open(QIODevice::ReadWrite));
+        const auto written = GraphicsSceneFileIO::writeGraphicsFrame(frame, device);
+        QVERIFY2(written.success, qPrintable(written.error));
+        QVERIFY(device.size() > static_cast<qint64>(pointCount * 3U * sizeof(std::uint32_t)));
+        device.close();
+    }
+
+    // Vertices past a third of the scalar count: xyz, rgb, scalars and a
+    // scalar field all stream through the discarding device.
+    {
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.xyz = filledSpan<float>(builder, pointCount * 3U, 3.0F);
+        mesh.triangles = makeSpan<std::uint32_t>({0U, 1U, 2U});
+        mesh.scalars = filledSpan<float>(builder, pointCount, 4.0F);
+        mesh.rgb = filledSpan<std::uint8_t>(builder, pointCount * 3U, std::uint8_t{9});
+        mesh.scalarFields.push_back({"field", filledSpan<float>(builder, pointCount, 5.0F), {}});
+        builder.addSurface("surface", std::move(mesh));
+        const GraphicsFrame frame = std::move(builder).publish().value();
+        DiscardingDevice device;
+        QVERIFY(device.open(QIODevice::ReadWrite));
+        const auto written = GraphicsSceneFileIO::writeGraphicsFrame(frame, device);
+        QVERIFY2(written.success, qPrintable(written.error));
+        QVERIFY(device.size() > static_cast<qint64>(pointCount * 3U * sizeof(float)));
+        device.close();
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gfdRangeRgbBeyondScalarLimitWrites()
+{
+    // 4100 x 4100 grid samples: rgb holds 50,430,000 bytes, three per sample.
+    constexpr std::size_t sampleCount = 4100U * 4100U;
+    GraphicsFrameBuilder builder;
+    RangeFrame range;
+    range.width = 4100;
+    range.height = 4100;
+    range.zValues = filledSpan<float>(builder, sampleCount, 1.0F);
+    range.rgb = filledSpan<std::uint8_t>(builder, sampleCount * 3U, std::uint8_t{7});
+    QVERIFY(range.isValid());
+    builder.addRange("range", std::move(range));
+    const GraphicsFrame frame = std::move(builder).publish().value();
+    DiscardingDevice device;
+    QVERIFY(device.open(QIODevice::ReadWrite));
+    const auto written = GraphicsSceneFileIO::writeGraphicsFrame(frame, device);
+    QVERIFY2(written.success, qPrintable(written.error));
+    QVERIFY(device.size() > static_cast<qint64>(sampleCount * 3U));
+    device.close();
+}
+
+void GraphicsSceneFileLoaderTests::gfdRefusesArraysJustBeyondElementLimits()
+{
+    // A range grid one sample past 50,000,000 is refused by the reader, so the
+    // writer must refuse it too even though every channel matches the grid.
+    {
+        GraphicsFrameBuilder builder;
+        RangeFrame range;
+        range.width = 50000001;
+        range.height = 1;
+        range.zValues = unfilledSpan<float>(builder, 50000001U);
+        QVERIFY(range.isValid());
+        builder.addRange("range", std::move(range));
+        const GraphicsFrame frame = std::move(builder).publish().value();
+        DiscardingDevice device;
+        QVERIFY(device.open(QIODevice::ReadWrite));
+        QVERIFY(!GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
+        QVERIFY(device.size() < 1024 * 1024);
+        device.close();
+    }
+
+    // One point past 50,000,000: 150,000,003 xyz scalars.
+    {
+        GraphicsFrameBuilder builder;
+        PointCloudData cloud;
+        cloud.xyz = unfilledSpan<float>(builder, 150000003U);
+        QVERIFY(cloud.isValid());
+        builder.addPointCloud("cloud", std::move(cloud));
+        const GraphicsFrame frame = std::move(builder).publish().value();
+        DiscardingDevice device;
+        QVERIFY(device.open(QIODevice::ReadWrite));
+        QVERIFY(!GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
+        QVERIFY(device.size() < 1024 * 1024);
         device.close();
     }
 }

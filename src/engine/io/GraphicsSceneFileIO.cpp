@@ -28,7 +28,13 @@ constexpr char kMagic[] = "GFRM\0";
 // remain aligned for borrowed typed spans. Older versions are not read.
 constexpr quint16 kVersion = 7;
 constexpr quint32 kMaxSceneSources = 1024U;
+// The element limit counts items per resource (points, vertices, triangles or
+// grid samples), not stored scalars. Triple arrays (xyz, rgb, triangles)
+// therefore allow three stored elements per item; both sides share these
+// maxima so a frame one side accepts stays readable and writable.
 constexpr std::size_t kMaxElements = 50U * 1000U * 1000U;
+constexpr std::size_t kMaxTripleElements = kMaxElements * 3U;
+constexpr std::size_t kMaxScalarFields = 64U;
 constexpr quint64 kMaxBlobBytes = 1024ULL * 1024ULL * 1024ULL;
 constexpr quint64 kMaxStringBytes = 1024ULL * 1024ULL;
 constexpr quint32 kMaxResourcesPerType = 65535U;
@@ -52,6 +58,28 @@ bool hasUnreadBytes(const QDataStream& stream, const quint64 bytes)
     }
     const qint64 remaining = device->size() - device->pos();
     return remaining >= 0 && static_cast<quint64>(remaining) >= bytes;
+}
+
+/**
+ * @brief Computes a range grid's sample count within the shared element limit.
+ * @return False for non-positive dimensions, an overflowing product, or a grid
+ *         above kMaxElements samples; callers check this before allocating or
+ *         writing sample payloads, so both sides refuse the same grids.
+ */
+bool rangeSampleCount(const int width, const int height, std::size_t& count)
+{
+    if (width <= 0 || height <= 0)
+    {
+        return false;
+    }
+    const auto unsignedWidth = static_cast<std::size_t>(width);
+    const auto unsignedHeight = static_cast<std::size_t>(height);
+    if (unsignedHeight > (std::numeric_limits<std::size_t>::max)() / unsignedWidth)
+    {
+        return false;
+    }
+    count = unsignedWidth * unsignedHeight;
+    return count <= kMaxElements;
 }
 
 GraphicsFileSaveResult failure(const QString& error)
@@ -153,12 +181,12 @@ bool readString(QDataStream& stream, std::string& value)
 }
 
 template <typename T>
-bool writeVector(QDataStream& stream, const GraphicsSpan<T>& values)
+bool writeVector(QDataStream& stream, const GraphicsSpan<T>& values, const std::size_t maxElements)
 {
     static_assert(alignof(T) <= 256, "Encoded sample alignment must fit in one byte.");
     static_assert(alignof(T) <= GraphicsSceneFileIO::kPayloadAlignment,
                   "Sample padding is measured from a payload-aligned stream start.");
-    if (values.size() > kMaxElements
+    if (values.size() > maxElements
         || values.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()) / sizeof(T))
     {
         return false;
@@ -332,6 +360,11 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
     {
         return false;
     }
+    std::size_t expected = 0;
+    if (!rangeSampleCount(frame.width, frame.height, expected))
+    {
+        return false;
+    }
 
     stream << static_cast<qint32>(frame.width)
            << static_cast<qint32>(frame.height)
@@ -340,18 +373,18 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
            << frame.xOffset << frame.yOffset << frame.zOffset
            << static_cast<quint8>(frame.xyCoordinateMode);
     if (stream.status() != QDataStream::Ok
-        || !writeVector(stream, frame.zValues)
-        || !writeVector(stream, frame.xValues)
-        || !writeVector(stream, frame.yValues)
-        || !writeVector(stream, frame.validMask)
-        || !writeVector(stream, frame.intensityValidMask)
-        || !writeVector(stream, frame.confidenceValidMask)
-        || !writeVector(stream, frame.intensity)
-        || !writeVector(stream, frame.confidence)
-        || !writeVector(stream, frame.rangeRaw)
-        || !writeVector(stream, frame.intensityRaw)
-        || !writeVector(stream, frame.confidenceRaw)
-        || !writeVector(stream, frame.rgb))
+        || !writeVector(stream, frame.zValues, expected)
+        || !writeVector(stream, frame.xValues, expected)
+        || !writeVector(stream, frame.yValues, expected)
+        || !writeVector(stream, frame.validMask, expected)
+        || !writeVector(stream, frame.intensityValidMask, expected)
+        || !writeVector(stream, frame.confidenceValidMask, expected)
+        || !writeVector(stream, frame.intensity, expected)
+        || !writeVector(stream, frame.confidence, expected)
+        || !writeVector(stream, frame.rangeRaw, expected)
+        || !writeVector(stream, frame.intensityRaw, expected)
+        || !writeVector(stream, frame.confidenceRaw, expected)
+        || !writeVector(stream, frame.rgb, expected * 3U))
     {
         return false;
     }
@@ -375,20 +408,14 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& bui
            >> frame.xScale >> frame.yScale >> frame.zScale
            >> frame.xOffset >> frame.yOffset >> frame.zOffset
            >> coordinateMode;
-    if (stream.status() != QDataStream::Ok || width <= 0 || height <= 0
+    if (stream.status() != QDataStream::Ok
         || lengthUnit > static_cast<quint8>(GraphicsLengthUnit::Unspecified)
         || coordinateMode > static_cast<quint8>(RangeFrameXYCoordinateMode::ExplicitXY))
     {
         return GraphicsFrameError::InvalidInput;
     }
-    const std::size_t unsignedWidth = static_cast<std::size_t>(width);
-    const std::size_t unsignedHeight = static_cast<std::size_t>(height);
-    if (unsignedHeight > (std::numeric_limits<std::size_t>::max)() / unsignedWidth)
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
-    const std::size_t expected = unsignedWidth * unsignedHeight;
-    if (expected > kMaxElements)
+    std::size_t expected = 0;
+    if (!rangeSampleCount(width, height, expected))
     {
         return GraphicsFrameError::InvalidInput;
     }
@@ -429,16 +456,18 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& bui
 
 bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
 {
-    if (!cloud.isValid() || !writeVector(stream, cloud.xyz) || !writeVector(stream, cloud.rgb)
-        || cloud.scalarFields.size() > 64U)
+    if (!cloud.isValid() || !writeVector(stream, cloud.xyz, kMaxTripleElements)
+        || !writeVector(stream, cloud.rgb, kMaxTripleElements)
+        || cloud.scalarFields.size() > kMaxScalarFields)
     {
         return false;
     }
     stream << static_cast<quint32>(cloud.scalarFields.size());
+    const std::size_t pointCount = cloud.xyz.size() / 3U;
     for (const ScalarField& field : cloud.scalarFields)
     {
         if (!writeString(stream, field.name)
-            || !writeVector(stream, field.values)
+            || !writeVector(stream, field.values, pointCount)
             || !writeDescriptor(stream, field.descriptor))
         {
             return false;
@@ -452,14 +481,14 @@ GraphicsFrameError readPointCloud(QDataStream& stream, GraphicsFrameBuilder& bui
                                   const GraphicsSceneFileIO::StorageResolver& resolver)
 {
     GraphicsFrameError err = GraphicsFrameError::None;
-    if ((err = readVector(stream, builder, cloud.xyz, kMaxElements * 3U, owner, resolver)) != GraphicsFrameError::None
-        || (err = readVector(stream, builder, cloud.rgb, kMaxElements * 3U, owner, resolver)) != GraphicsFrameError::None)
+    if ((err = readVector(stream, builder, cloud.xyz, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
+        || (err = readVector(stream, builder, cloud.rgb, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None)
     {
         return err;
     }
     quint32 fieldCount = 0;
     stream >> fieldCount;
-    if (stream.status() != QDataStream::Ok || fieldCount > 64U)
+    if (stream.status() != QDataStream::Ok || fieldCount > kMaxScalarFields)
     {
         return GraphicsFrameError::InvalidInput;
     }
@@ -486,18 +515,19 @@ GraphicsFrameError readPointCloud(QDataStream& stream, GraphicsFrameBuilder& bui
 bool writeSurfaceMesh(QDataStream& stream, const SurfaceMeshData& mesh)
 {
     return mesh.isValid()
-        && writeVector(stream, mesh.xyz)
-        && writeVector(stream, mesh.triangles)
-        && writeVector(stream, mesh.scalars)
-        && writeVector(stream, mesh.rgb)
-        && mesh.scalarFields.size() <= 64U
+        && writeVector(stream, mesh.xyz, kMaxTripleElements)
+        && writeVector(stream, mesh.triangles, kMaxTripleElements)
+        && writeVector(stream, mesh.scalars, kMaxElements)
+        && writeVector(stream, mesh.rgb, kMaxTripleElements)
+        && mesh.scalarFields.size() <= kMaxScalarFields
         && ([&]()
         {
             stream << static_cast<quint32>(mesh.scalarFields.size());
+            const std::size_t pointCount = mesh.xyz.size() / 3U;
             for (const ScalarField& field : mesh.scalarFields)
             {
                 if (!writeString(stream, field.name)
-                    || !writeVector(stream, field.values)
+                    || !writeVector(stream, field.values, pointCount)
                     || !writeDescriptor(stream, field.descriptor))
                 {
                     return false;
@@ -512,16 +542,16 @@ GraphicsFrameError readSurfaceMesh(QDataStream& stream, GraphicsFrameBuilder& bu
                                    const GraphicsSceneFileIO::StorageResolver& resolver)
 {
     GraphicsFrameError err = GraphicsFrameError::None;
-    if ((err = readVector(stream, builder, mesh.xyz, kMaxElements * 3U, owner, resolver)) != GraphicsFrameError::None
-        || (err = readVector(stream, builder, mesh.triangles, kMaxElements * 3U, owner, resolver)) != GraphicsFrameError::None
+    if ((err = readVector(stream, builder, mesh.xyz, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
+        || (err = readVector(stream, builder, mesh.triangles, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
         || (err = readVector(stream, builder, mesh.scalars, kMaxElements, owner, resolver)) != GraphicsFrameError::None
-        || (err = readVector(stream, builder, mesh.rgb, kMaxElements * 3U, owner, resolver)) != GraphicsFrameError::None)
+        || (err = readVector(stream, builder, mesh.rgb, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None)
     {
         return err;
     }
     quint32 fieldCount = 0;
     stream >> fieldCount;
-    if (stream.status() != QDataStream::Ok || fieldCount > 64U)
+    if (stream.status() != QDataStream::Ok || fieldCount > kMaxScalarFields)
     {
         return GraphicsFrameError::InvalidInput;
     }
