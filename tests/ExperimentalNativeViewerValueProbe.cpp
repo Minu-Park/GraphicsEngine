@@ -33,6 +33,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <tuple>
 #include <vector>
@@ -203,6 +204,7 @@ GraphicsFrame liveMonoFrame(std::uint64_t index, std::uint8_t value)
     return frame ? std::move(frame).value() : GraphicsFrame{};
 }
 
+#if defined(Q_OS_MACOS)
 // Shows `cover` fully over `host` and reports whether the platform stably
 // reports the host window as unexposed. Some sessions only start reporting
 // occlusion after a first cover cycle, so the first call warms up once; a
@@ -237,6 +239,7 @@ bool showCoverWindow(QWidget& host, QWidget& cover)
     }
     return false;
 }
+#endif
 
 // Selects an API the widget does not accept on this platform, so every draw fails.
 void useUnusableBackend(QRhiWidget& widget)
@@ -278,6 +281,19 @@ PointCloudData directPointCloud(float halfExtent)
 }
 
 }
+
+// The Windows Viewer library does not export the internal widget's static
+// meta-object, so these tests connect its signals by name.
+class RenderFinishedRelay final : public QObject
+{
+    Q_OBJECT
+public:
+    explicit RenderFinishedRelay(std::function<void()> callback) : m_callback(std::move(callback)) {}
+public slots:
+    void run() { m_callback(); }
+private:
+    std::function<void()> m_callback;
+};
 
 class ExperimentalNativeViewerValueProbe final : public QObject
 {
@@ -2616,7 +2632,7 @@ private slots:
         widget.resize(320, 240);
         widget.show();
         QVERIFY(QTest::qWaitForWindowExposed(&widget));
-        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
 
         const auto rev = widget.allocateConversionRevision();
@@ -2653,7 +2669,7 @@ private slots:
         widget.setInitialViewHint(InitialView3D{{0, 1, 0}, {0, 1, 0}, 1., true});
         widget.show();
         QVERIFY(QTest::qWaitForWindowExposed(&widget));
-        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
 
         const auto rev = widget.allocateConversionRevision();
@@ -2686,7 +2702,7 @@ private slots:
         useUnusableBackend(widget);
         widget.show();
         QTest::qWait(200);
-        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
 
         const auto rev = widget.allocateConversionRevision();
@@ -2721,7 +2737,7 @@ private slots:
         widget.resize(320, 240);
         widget.show();
         QVERIFY(QTest::qWaitForWindowExposed(&widget));
-        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         const auto presentCloud = [&](float half) {
             const auto rev = widget.allocateConversionRevision();
@@ -2808,7 +2824,7 @@ private slots:
         widget.resize(320, 240);
         widget.show();
         QVERIFY(QTest::qWaitForWindowExposed(&widget));
-        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         const auto presentCloud = [&](float half) {
             const auto rev = widget.allocateConversionRevision();
@@ -2937,7 +2953,7 @@ private slots:
         ge::rhi::RhiViewerWidget widget;
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
-        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         if (state != 0) {
             widget.show();
@@ -2989,15 +3005,15 @@ private slots:
 
             bool destroyed = false;
             bool waiterRan = false;
-            connect(widget, &ge::rhi::RhiViewerWidget::renderFinished, widget,
-                    [&widget, &destroyed] {
-                        if (widget != nullptr)
-                        {
-                            destroyed = true;
-                            delete widget;
-                            widget = nullptr;
-                        }
-                    });
+            RenderFinishedRelay relay([&widget, &destroyed] {
+                if (widget != nullptr)
+                {
+                    destroyed = true;
+                    delete widget;
+                    widget = nullptr;
+                }
+            });
+            connect(widget, SIGNAL(renderFinished()), &relay, SLOT(run()));
             const auto second = widget->allocateConversionRevision();
             widget->submitConversion(second, slot);
             widget->setPointCloud(directPointCloud(9.f), second);
@@ -3020,15 +3036,15 @@ private slots:
             QVERIFY(QTest::qWaitForWindowExposed(widget));
             bool destroyed = false;
             bool waiterRan = false;
-            connect(widget, &ge::rhi::RhiViewerWidget::renderFinished, widget,
-                    [&widget, &destroyed] {
-                        if (widget != nullptr)
-                        {
-                            destroyed = true;
-                            delete widget;
-                            widget = nullptr;
-                        }
-                    });
+            RenderFinishedRelay relay([&widget, &destroyed] {
+                if (widget != nullptr)
+                {
+                    destroyed = true;
+                    delete widget;
+                    widget = nullptr;
+                }
+            });
+            connect(widget, SIGNAL(renderFinished()), &relay, SLOT(run()));
             const auto rev = widget->allocateConversionRevision();
             widget->submitConversion(rev, slot);
             widget->setPointCloud(directPointCloud(10.f), rev);
@@ -3174,7 +3190,7 @@ private slots:
         qInfo() << "Embedded widget: windowHandle null" << (widget->windowHandle() == nullptr)
                 << "visible" << widget->isVisible()
                 << "top exposed" << top.windowHandle()->isExposed();
-        QSignalSpy finished(widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         const auto presentCloud = [&](float half) {
             const auto rev = widget->allocateConversionRevision();
@@ -3230,6 +3246,8 @@ private slots:
         QVERIFY(paintedSamples(widget->grabFramebuffer()) > 0);
     }
 
+#if defined(Q_OS_MACOS)
+    // Only macOS reports a visible but fully covered window as unexposed.
     void rhiEmbeddedWidgetSettlesWhileCovered()
     {
         using State = graphics::SourceContributionTracker::TargetState;
@@ -3262,7 +3280,7 @@ private slots:
         top.show();
         QVERIFY(QTest::qWaitForWindowExposed(&top));
         QVERIFY(widget->windowHandle() == nullptr);
-        QSignalSpy finished(widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         const auto presentCloud = [&](float half) {
             const auto rev = widget->allocateConversionRevision();
@@ -3347,6 +3365,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(widget->submittedInspectionRevision(), stagedFourth, 5000);
         QTRY_VERIFY_WITH_TIMEOUT(sourceRendered() == slotBeforeFourth + 1, 2500);
     }
+#endif
 
     void rhiReparentedAncestorSettlesInSecondWindow()
     {
@@ -3383,7 +3402,7 @@ private slots:
         top1.resize(400, 300);
         top1.show();
         QVERIFY(QTest::qWaitForWindowExposed(&top1));
-        QSignalSpy finished(widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         const auto presentCloud = [&](float half) {
             const auto rev = widget->allocateConversionRevision();
@@ -3459,7 +3478,7 @@ private slots:
         useUnusableBackend(widget);
         widget.show();
         QVERIFY(QTest::qWaitForWindowExposed(&widget));
-        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
 
         const auto rev = widget.allocateConversionRevision();
@@ -3488,6 +3507,8 @@ private slots:
         QCOMPARE(counters->renderedFrames(), std::uint64_t{0});
     }
 
+#if defined(Q_OS_MACOS)
+    // Only macOS reports a visible but fully covered window as unexposed.
     void liveStreamFinishesWhileCoveredAndAfterUncover()
     {
         GraphicsViewer viewer(GraphicsFrameContext::local());
@@ -3571,6 +3592,7 @@ private slots:
         qInfo() << "Live stream after uncover: applied" << applied
                 << "committed frame" << committedIndex();
     }
+#endif
 
 };
 
