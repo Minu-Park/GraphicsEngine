@@ -6,6 +6,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 ## Unreleased
 
 - The opt-in native Viewer can report signed deviation from a caller-supplied reference plane for a picked calibrated Range sample. The plane is evaluated against the original coordinates of each submitted frame, in millimetres.
+  The native viewport can also define and orient a plane by picking three calibrated Range samples from one displayed frame.
 
 - The optional native FrameBridge SDK now supports routed writer publication and atomic mixed-frame transactions with typed enqueue outcomes. The existing publish API and wire format are unchanged.
 

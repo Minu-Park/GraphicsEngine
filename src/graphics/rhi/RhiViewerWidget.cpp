@@ -2,7 +2,10 @@
 
 #include "graphics/PresentationCompletion.h"
 
+#include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QQuaternion>
@@ -131,6 +134,7 @@ void RhiViewerWidget::clearData()
     m_drag.reset();
     m_rangePick.reset();
     m_rangeReference.reset();
+    m_planeSelection.reset();
     m_nextRangeInspectionResource.clear();
     m_camera.reset();
     m_established.reset();
@@ -282,7 +286,10 @@ bool RhiViewerWidget::setRangeInspectionReferencePlane(std::optional<GraphicsRef
     } else {
         m_rangeReference.reset();
     }
+    const bool wasSelecting = m_planeSelection.has_value();
+    m_planeSelection.reset();
     if (selected.sample) reportInspection(rangeInspectionText(*selected.sample));
+    else if (wasSelecting) reportInspection({});
     return true;
 }
 
@@ -291,6 +298,7 @@ void RhiViewerWidget::setPointInspectionEnabled(bool enabled)
     m_inspection = enabled;
     if (!enabled) {
         m_rangePick.reset();
+        m_planeSelection.reset();
         reportInspection({});
     }
 }
@@ -340,6 +348,88 @@ void RhiViewerWidget::panCamera(double dx, double dy)
         camera.focalPoint[axis] += shift;
     }
     setCameraState(camera);
+}
+
+void RhiViewerWidget::contextMenuEvent(QContextMenuEvent* event)
+{
+    const bool canStart = m_inspection && m_submittedSize == size() && m_core.submittedCalibratedRange();
+    if (!canStart && !m_planeSelection && !m_rangeReference) {
+        QRhiWidget::contextMenuEvent(event);
+        return;
+    }
+    if (!m_planeMenu) {
+        m_planeMenu = new QMenu(this);
+        m_planeMenu->setObjectName(QStringLiteral("GraphicsRangeReferenceMenu"));
+        m_startPlane = m_planeMenu->addAction(tr("Set reference plane from 3 points"),
+                                              this, &RhiViewerWidget::beginPlaneSelection);
+        m_startPlane->setObjectName(QStringLiteral("GraphicsRangeSelectReferencePlane"));
+        m_cancelPlane = m_planeMenu->addAction(tr("Cancel plane selection"),
+                                               this, &RhiViewerWidget::cancelPlaneSelection);
+        m_cancelPlane->setObjectName(QStringLiteral("GraphicsRangeCancelReferencePlane"));
+        m_clearPlane = m_planeMenu->addAction(tr("Clear reference plane"),
+                                              this, [this] { setRangeInspectionReferencePlane(std::nullopt); });
+        m_clearPlane->setObjectName(QStringLiteral("GraphicsRangeClearReferencePlane"));
+    }
+    m_startPlane->setEnabled(canStart);
+    m_cancelPlane->setVisible(m_planeSelection.has_value());
+    m_clearPlane->setEnabled(m_rangeReference.has_value());
+    m_planeMenu->popup(event->globalPos());
+    event->accept();
+}
+
+void RhiViewerWidget::beginPlaneSelection()
+{
+    if (!m_inspection || m_submittedSize != size()) return;
+    const auto source = m_core.submittedCalibratedRange();
+    if (!source) return;
+    m_planeSelection = PlaneSelection{*source};
+    reportPlaneProgress();
+}
+
+void RhiViewerWidget::cancelPlaneSelection()
+{
+    m_planeSelection.reset();
+    const auto selected = m_rangePick ? m_core.followRangePick(*m_rangePick) : RangePickUpdate{};
+    reportInspection(selected.sample ? rangeInspectionText(*selected.sample) : QString{});
+}
+
+void RhiViewerWidget::reportPlaneProgress(const QString& reason)
+{
+    const auto progress = tr("Select reference point %1 of 3 on this frame").arg(m_planeSelection->count + 1U);
+    reportInspection(reason.isEmpty() ? progress : reason + QStringLiteral("  ") + progress);
+}
+
+void RhiViewerWidget::collectPlanePoint(const std::optional<InspectionSample>& hit)
+{
+    auto& selection = *m_planeSelection;
+    const auto* point = hit ? std::get_if<PickedRangeSample>(&*hit) : nullptr;
+    if (!point || point->pixelGridXY || !point->hasLengthUnit || !std::isfinite(point->position[0])
+        || !std::isfinite(point->position[1]) || !std::isfinite(point->position[2])) {
+        reportPlaneProgress(tr("Pick a visible, calibrated Range sample."));
+        return;
+    }
+    if (point->revision != selection.source.revision || point->anchor.resource != selection.source.resource) {
+        m_planeSelection.reset();
+        reportInspection(tr("Frame changed. Start again on a paused frame."));
+        return;
+    }
+    const auto collected = selection.points.begin() + selection.count;
+    if (std::find(selection.points.begin(), collected, point->position) != collected) {
+        reportPlaneProgress(tr("Pick a different sample."));
+        return;
+    }
+    if (selection.count < 2U) {
+        selection.points[selection.count++] = point->position;
+        reportPlaneProgress();
+        return;
+    }
+    const auto plane = GraphicsReferencePlane::fromThreePoints(selection.points[0], selection.points[1], point->position);
+    if (!plane) {
+        reportPlaneProgress(tr("These points do not form a plane. Choose a different third point."));
+        return;
+    }
+    m_rangePick = point->anchor;
+    setRangeInspectionReferencePlane(plane);
 }
 
 void RhiViewerWidget::mousePressEvent(QMouseEvent* event)
@@ -397,6 +487,11 @@ void RhiViewerWidget::mouseReleaseEvent(QMouseEvent* event)
     }
     if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier && m_inspection) {
         const auto current = m_submittedSize == size() ? m_core.inspect(event->position(), size()) : std::nullopt;
+        if (m_planeSelection) {
+            event->accept();
+            collectPlanePoint(current);
+            return;
+        }
         m_rangePick.reset();
         if (current) {
             if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&*current)) {
@@ -450,17 +545,24 @@ void RhiViewerWidget::finishSubmission()
     }
     flushTargetObservations();
     QPointer<RhiViewerWidget> self(this);
+    const bool interruptedPlane = m_planeSelection
+        && m_core.submittedInspectionRevision() != m_planeSelection->source.revision;
+    if (interruptedPlane) m_planeSelection.reset();
     if (newContent && m_rangePick) {
         const auto current = m_core.followRangePick(*m_rangePick);
         if (!current.sameResource) {
             if (m_rangeReference && m_rangeReference->resource == m_rangePick->resource)
                 m_rangeReference.reset();
             m_rangePick.reset();
-            reportInspection({});
-        } else {
+            if (!interruptedPlane) reportInspection({});
+        } else if (!interruptedPlane && !m_planeSelection) {
             reportInspection(current.sample ? rangeInspectionText(*current.sample)
                                             : tr("Picked sample has no valid point"));
         }
+        if (!self) return;
+    }
+    if (interruptedPlane) {
+        reportInspection(tr("Frame changed. Start again on a paused frame."));
         if (!self) return;
     }
     emit renderFinished();
