@@ -968,6 +968,39 @@ private slots:
         QVERIFY(!pipeline->supersedePending());
     }
 
+    void derivedSupersedePendingReportsReentry_data()
+    {
+        QTest::addColumn<bool>("submitsAgain");
+        QTest::newRow("cancel") << false;
+        QTest::newRow("submit") << true;
+    }
+
+    // The settlement callback may cancel or submit. The owner must then not add its older request.
+    void derivedSupersedePendingReportsReentry()
+    {
+        QFETCH(bool, submitsAgain);
+        const auto gate = std::make_shared<DerivedGate>();
+        gate->blockBudget = 1;
+        DerivedHarness harness;
+        harness.makePipeline(gatedDerivedBuilder(gate));
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(1)));
+        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(2)));
+        harness.onDiscard = [&] {
+            if (submitsAgain) QVERIFY(harness.pipeline->submit(makeDerivedRequest(3)));
+            else harness.pipeline->cancel();
+        };
+        const bool mayProceed = harness.pipeline->supersedePending();
+        const bool pending = harness.pipeline->hasPending();
+        gate->release.release(); // Before any check: a failure must not leave the worker blocked.
+        QVERIFY(!mayProceed);
+        QCOMPARE(pending, submitsAgain);
+        QTRY_VERIFY(!harness.pipeline->inFlight());
+        QCOMPARE(harness.settlements(1), 1);
+        QCOMPARE(harness.settlements(2), 1);
+        QCOMPARE(harness.settlements(3), submitsAgain ? 1 : 0);
+    }
+
     void derivedCancelWithRunningAndPending()
     {
         auto gate = std::make_shared<DerivedGate>();

@@ -112,7 +112,7 @@ bool DerivedBuildPipeline::submit(DerivedBuildRequest request)
     }
     // A pending build is replaced also when none runs: that is a submit from
     // a callback of onBuildFinished(), before the pending build started.
-    if (!supersedePending())
+    if (!supersedePending() && !self)
     {
         return false;
     }
@@ -138,13 +138,14 @@ bool DerivedBuildPipeline::supersedePending()
     }
     const auto replaced = std::move(*m_pending);
     m_pending.reset();
+    const std::uint64_t generation = m_generation;
     const QPointer<DerivedBuildPipeline> self(this);
     if (m_callbacks.discardConversion)
     {
         auto discard = m_callbacks.discardConversion;
         discard(replaced.conversionRevision, DerivedBuildDiscardOutcome::Superseded);
     }
-    return !self.isNull();
+    return self && generation == m_generation;
 }
 
 void DerivedBuildPipeline::refuseOutdated(const DerivedBuildRequest& request)

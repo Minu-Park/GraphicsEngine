@@ -245,7 +245,8 @@ public:
      * registers the newer conversion revision: the renderer tracks only two
      * unfinished revisions, and the running one must stay among them, because
      * its result may still be displayed. Returns false when the settlement
-     * callback destroyed the pipeline.
+     * callback destroyed the pipeline, or submitted or cancelled again; the
+     * owner must then not submit its own, older request.
      */
     bool supersedePending();
     /**
