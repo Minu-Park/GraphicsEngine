@@ -1,4 +1,4 @@
-#include "VtkViewBackend.h"
+#include "View3DBackend.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/range/GraphicsViewerPreparedRange.h"
 
@@ -9,7 +9,7 @@
 #include "graphics/vtk/VtkViewWidget.h"
 #include <vtkPolyData.h>
 #endif
-#include "graphics/vtk/ScreenProjection.h"
+#include "graphics/data/ScreenProjection.h"
 
 #include <QAction>
 #include <QIcon>
@@ -79,7 +79,7 @@ bool setPreparedSurface(VtkViewWidget& view, GraphicsViewerPreparedRange& geomet
 #endif
 }
 
-VtkViewBackend::VtkViewBackend(QWidget* parent)
+View3DBackend::View3DBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(makeRenderer(this))
     , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/zoomIn-48.png")),
@@ -113,8 +113,8 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
     withRenderer(m_widget, [this](auto& view) {
         using Widget = std::remove_reference_t<decltype(view)>;
         view.setPointInspectionEnabled(true);
-        connect(&view, &Widget::hoverInfoChanged, this, &VtkViewBackend::hoverInfoChanged);
-        connect(&view, &Widget::renderFinished, this, &VtkViewBackend::renderFinished);
+        connect(&view, &Widget::hoverInfoChanged, this, &View3DBackend::hoverInfoChanged);
+        connect(&view, &Widget::renderFinished, this, &View3DBackend::renderFinished);
     });
     connect(m_actionZoomIn, &QAction::triggered, this, [this]()
     {
@@ -124,7 +124,7 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
     {
         withRenderer(m_widget, [&](auto& view) { return view.zoomCamera(0.8); });
     });
-    connect(m_actionResetView, &QAction::triggered, this, &VtkViewBackend::resetView);
+    connect(m_actionResetView, &QAction::triggered, this, &View3DBackend::resetView);
     const auto rotateDisplayed = [this](double azimuth, double elevation) {
         const auto delta = GraphicsScreenProjection::displayedDeltaToUntransformed(
             withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.screenProjection(); }), azimuth, elevation);
@@ -148,7 +148,7 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
     });
 }
 
-void VtkViewBackend::setScalarImage(
+void View3DBackend::setScalarImage(
     const GraphicsImage& image, const std::uint64_t conversionRevision)
 {
     if (!graphicsImageCanFormSurface(image)) { clearData(); return; }
@@ -162,7 +162,7 @@ void VtkViewBackend::setScalarImage(
         : tr("No 3D frame");
 }
 
-void VtkViewBackend::setNextRangeInspectionResource(QString resource)
+void View3DBackend::setNextRangeInspectionResource(QString resource)
 {
     withRenderer(m_widget, [&resource](auto& view) {
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
@@ -177,7 +177,7 @@ void VtkViewBackend::setNextRangeInspectionResource(QString resource)
     });
 }
 
-void VtkViewBackend::setPreparedRange(
+void View3DBackend::setPreparedRange(
     GraphicsViewerPreparedRange&& geometry, std::shared_ptr<const RangeFrame> source,
     const std::uint64_t conversionRevision)
 {
@@ -190,28 +190,28 @@ void VtkViewBackend::setPreparedRange(
     m_statusSummary = visible ? tr("%1x%2").arg(width).arg(height) : tr("No 3D frame");
 }
 
-void VtkViewBackend::setRangeFrame(
+void View3DBackend::setRangeFrame(
     const RangeFrame& frame, const std::uint64_t conversionRevision)
 {
     setRangeFrame(RangeFrame(frame), conversionRevision);
 }
 
-void VtkViewBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
+void View3DBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
 {
     if (m_widget != nullptr) withRenderer(m_widget, [&](auto& view) { return view.setPaintCounters(std::move(counters)); });
 }
 
-void VtkViewBackend::reserveContributionSlots(const std::size_t slotCount)
+void View3DBackend::reserveContributionSlots(const std::size_t slotCount)
 {
     if (m_widget != nullptr) withRenderer(m_widget, [&](auto& view) { return view.reserveContributionSlots(slotCount); });
 }
 
-std::uint64_t VtkViewBackend::allocateConversionRevision() noexcept
+std::uint64_t View3DBackend::allocateConversionRevision() noexcept
 {
     return m_widget != nullptr ? withRenderer(m_widget, [&](auto& view) { return view.allocateConversionRevision(); }) : 0U;
 }
 
-void VtkViewBackend::submitConversion(const std::uint64_t revision, const std::size_t slotIndex)
+void View3DBackend::submitConversion(const std::uint64_t revision, const std::size_t slotIndex)
 {
     if (!m_widget) return;
     m_targetSerial = revision;
@@ -221,7 +221,7 @@ void VtkViewBackend::submitConversion(const std::uint64_t revision, const std::s
     });
 }
 
-void VtkViewBackend::submitConversion(
+void View3DBackend::submitConversion(
     const std::uint64_t revision, const std::size_t* slotIndices, const std::size_t count)
 {
     if (!m_widget) return;
@@ -232,25 +232,25 @@ void VtkViewBackend::submitConversion(
     });
 }
 
-void VtkViewBackend::discardConversion(
+void View3DBackend::discardConversion(
     const std::uint64_t revision,
     const graphics::PresentationPaintCounters::ContributionOutcome outcome)
 {
     if (m_widget != nullptr) withRenderer(m_widget, [&](auto& view) { return view.discardConversion(revision, outcome); });
 }
 
-void VtkViewBackend::observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer)
+void View3DBackend::observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer)
 {
     if (m_widget) withRenderer(m_widget, [&](auto& view) { return view.observeTarget(serial, std::move(observer)); });
     else if (observer) observer(graphics::SourceContributionTracker::TargetState::StaleTarget);
 }
 
-void VtkViewBackend::cancelTargetObservations()
+void View3DBackend::cancelTargetObservations()
 {
     if (m_widget) withRenderer(m_widget, [&](auto& view) { return view.cancelTargetObservations(); });
 }
 
-void VtkViewBackend::whenPresented(std::function<void()> completion)
+void View3DBackend::whenPresented(std::function<void()> completion)
 {
     if (m_widget != nullptr)
     {
@@ -262,7 +262,7 @@ void VtkViewBackend::whenPresented(std::function<void()> completion)
     }
 }
 
-void VtkViewBackend::setRangeFrame(
+void View3DBackend::setRangeFrame(
     RangeFrame&& frame, const std::uint64_t conversionRevision)
 {
     if (!frame.isValid())
@@ -280,7 +280,7 @@ void VtkViewBackend::setRangeFrame(
         .arg(height);
 }
 
-void VtkViewBackend::setPointCloud(
+void View3DBackend::setPointCloud(
     const PointCloudData& cloud, const std::uint64_t conversionRevision)
 {
     if (!cloud.isValid())
@@ -292,7 +292,7 @@ void VtkViewBackend::setPointCloud(
     setPointCloud(PointCloudData(cloud), conversionRevision);
 }
 
-void VtkViewBackend::setPointCloud(
+void View3DBackend::setPointCloud(
     PointCloudData&& cloud, const std::uint64_t conversionRevision)
 {
     if (!cloud.isValid())
@@ -301,7 +301,7 @@ void VtkViewBackend::setPointCloud(
         return;
     }
 
-    // Point clouds bypass surface generation and go straight into the VTK point path.
+    // Point clouds bypass surface generation and go straight into the 3D point path.
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     withRenderer(m_widget, [&](auto& view) { return view.setPointCloud(std::move(cloud), conversionRevision); });
 
@@ -314,7 +314,7 @@ void VtkViewBackend::setPointCloud(
     }
 }
 
-void VtkViewBackend::setPointCloud(PointCloudData&& cloud,
+void View3DBackend::setPointCloud(PointCloudData&& cloud,
                                    std::shared_ptr<const RangeFrame> source,
                                    std::vector<std::size_t> rowPointStarts,
                                    const std::uint64_t conversionRevision)
@@ -338,7 +338,7 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud,
     }
 }
 
-void VtkViewBackend::setSurfaceMesh(
+void View3DBackend::setSurfaceMesh(
     const SurfaceMeshData& mesh, const std::uint64_t conversionRevision)
 {
     if (!mesh.isValid())
@@ -350,7 +350,7 @@ void VtkViewBackend::setSurfaceMesh(
     setSurfaceMesh(SurfaceMeshData(mesh), conversionRevision);
 }
 
-void VtkViewBackend::setSurfaceMesh(
+void View3DBackend::setSurfaceMesh(
     SurfaceMeshData&& mesh, const std::uint64_t conversionRevision)
 {
     if (!mesh.isValid())
@@ -369,57 +369,57 @@ void VtkViewBackend::setSurfaceMesh(
         .arg(triangleCount);
 }
 
-void VtkViewBackend::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
+void View3DBackend::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
     withRenderer(m_widget, [&](auto& view) { return view.setSurfaceRenderOptions(options); });
 }
 
-const SurfaceRenderOptions& VtkViewBackend::surfaceRenderOptions() const noexcept
+const SurfaceRenderOptions& View3DBackend::surfaceRenderOptions() const noexcept
 {
     return withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.surfaceRenderOptions(); });
 }
 
-void VtkViewBackend::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
+void View3DBackend::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
     withRenderer(m_widget, [&](auto& view) { return view.setPointCloudRenderOptions(options); });
 }
 
-const PointCloudRenderOptions& VtkViewBackend::pointCloudRenderOptions() const noexcept
+const PointCloudRenderOptions& View3DBackend::pointCloudRenderOptions() const noexcept
 {
     return withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.pointCloudRenderOptions(); });
 }
 
-void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
+void View3DBackend::setInitialViewHint(std::optional<InitialView3D> view)
 {
     withRenderer(m_widget, [&](auto& renderer) { renderer.setInitialViewHint(std::move(view)); });
 }
 
-std::optional<InitialView3D> VtkViewBackend::establishedView() const
+std::optional<InitialView3D> View3DBackend::establishedView() const
 {
     return withRenderer(m_widget, [&](auto& view) { return view.establishedView(); });
 }
 
-InitialView3D VtkViewBackend::currentCameraView() const
+InitialView3D View3DBackend::currentCameraView() const
 {
     return withRenderer(m_widget, [&](auto& view) { return view.currentCameraView(); });
 }
 
-void VtkViewBackend::setPreserveCameraOnHintChange(bool preserve) noexcept
+void View3DBackend::setPreserveCameraOnHintChange(bool preserve) noexcept
 {
     withRenderer(m_widget, [&](auto& view) { return view.setPreserveCameraOnHintChange(preserve); });
 }
 
-void VtkViewBackend::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
+void View3DBackend::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
 {
     withRenderer(m_widget, [&](auto& view) { return view.setScreenProjection(transform); });
 }
 
-const GraphicsScreenProjection::Transform& VtkViewBackend::screenProjection() const noexcept
+const GraphicsScreenProjection::Transform& View3DBackend::screenProjection() const noexcept
 {
     return withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.screenProjection(); });
 }
 
-void VtkViewBackend::clearData()
+void View3DBackend::clearData()
 {
     withRenderer(m_widget, [&](auto& view) { return view.clearData(); });
     m_statusIsPointCloud = false;
@@ -427,25 +427,25 @@ void VtkViewBackend::clearData()
     m_statusSummary = tr("No 3D frame");
 }
 
-std::optional<GraphicsCameraState> VtkViewBackend::cameraState() const
+std::optional<GraphicsCameraState> View3DBackend::cameraState() const
 {
     return withRenderer(m_widget, [&](auto& view) { return view.cameraState(); });
 }
 
-void VtkViewBackend::adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
+void View3DBackend::adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
 {
     if (azimuthDegrees != 0 || elevationDegrees != 0) withRenderer(m_widget, [&](auto& view) { return view.rotateCamera(azimuthDegrees, elevationDegrees); });
     if (dollyFactor != 1) withRenderer(m_widget, [&](auto& view) { return view.zoomCamera(dollyFactor); });
 }
 
-bool VtkViewBackend::setCameraState(const GraphicsCameraState& state) { return withRenderer(m_widget, [&](auto& view) { return view.setCameraState(state); }); }
+bool View3DBackend::setCameraState(const GraphicsCameraState& state) { return withRenderer(m_widget, [&](auto& view) { return view.setCameraState(state); }); }
 
-void VtkViewBackend::resetView()
+void View3DBackend::resetView()
 {
     withRenderer(m_widget, [&](auto& view) { return view.resetCamera(); });
 }
 
-bool VtkViewBackend::setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane)
+bool View3DBackend::setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane)
 {
     return withRenderer(m_widget, [&](auto& view) -> bool {
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
@@ -459,61 +459,61 @@ bool VtkViewBackend::setRangeInspectionReferencePlane(std::optional<GraphicsRefe
     });
 }
 
-void VtkViewBackend::setPointInspectionEnabled(const bool enabled)
+void View3DBackend::setPointInspectionEnabled(const bool enabled)
 {
     withRenderer(m_widget, [&](auto& view) { return view.setPointInspectionEnabled(enabled); });
 }
 
-bool VtkViewBackend::isPointInspectionEnabled() const noexcept
+bool View3DBackend::isPointInspectionEnabled() const noexcept
 {
     return withRenderer(m_widget, [&](auto& view) { return view.isPointInspectionEnabled(); });
 }
 
-QString VtkViewBackend::statusSummary() const
+QString View3DBackend::statusSummary() const
 {
     return m_statusSummary.isEmpty() ? tr("No 3D frame") : m_statusSummary;
 }
 
-QAction* VtkViewBackend::actionZoomIn() const noexcept
+QAction* View3DBackend::actionZoomIn() const noexcept
 {
     return m_actionZoomIn;
 }
 
-QAction* VtkViewBackend::actionZoomOut() const noexcept
+QAction* View3DBackend::actionZoomOut() const noexcept
 {
     return m_actionZoomOut;
 }
 
-QAction* VtkViewBackend::actionResetView() const noexcept
+QAction* View3DBackend::actionResetView() const noexcept
 {
     return m_actionResetView;
 }
 
-QAction* VtkViewBackend::actionRotationSeparator() const noexcept
+QAction* View3DBackend::actionRotationSeparator() const noexcept
 {
     return m_actionRotationSeparator;
 }
 
-QAction* VtkViewBackend::actionRotateLeft() const noexcept
+QAction* View3DBackend::actionRotateLeft() const noexcept
 {
     return m_actionRotateLeft;
 }
 
-QAction* VtkViewBackend::actionRotateRight() const noexcept
+QAction* View3DBackend::actionRotateRight() const noexcept
 {
     return m_actionRotateRight;
 }
 
-QAction* VtkViewBackend::actionRotateUp() const noexcept
+QAction* View3DBackend::actionRotateUp() const noexcept
 {
     return m_actionRotateUp;
 }
 
-QAction* VtkViewBackend::actionRotateDown() const noexcept
+QAction* View3DBackend::actionRotateDown() const noexcept
 {
     return m_actionRotateDown;
 }
 
-void VtkViewBackend::setDiagnosticsEnabled(bool enabled) { withRenderer(m_widget, [&](auto& view) { return view.setDiagnosticsEnabled(enabled); }); }
-QJsonObject VtkViewBackend::diagnosticRenderTiming() const { return withRenderer(m_widget, [&](auto& view) { return view.diagnosticRenderTiming(); }); }
-void VtkViewBackend::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const { withRenderer(m_widget, [&](auto& view) { return view.appendDiagnosticBuffers(buffers); }); }
+void View3DBackend::setDiagnosticsEnabled(bool enabled) { withRenderer(m_widget, [&](auto& view) { return view.setDiagnosticsEnabled(enabled); }); }
+QJsonObject View3DBackend::diagnosticRenderTiming() const { return withRenderer(m_widget, [&](auto& view) { return view.diagnosticRenderTiming(); }); }
+void View3DBackend::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const { withRenderer(m_widget, [&](auto& view) { return view.appendDiagnosticBuffers(buffers); }); }

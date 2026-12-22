@@ -37,7 +37,7 @@ producer-owned SDK buffer
     -> GraphicsEngine presentation ingress
     -> one GraphicsFrame state
        |-- ImageViewBackend / MultiSourceImageBackend
-       |-- VtkViewBackend
+       |-- View3DBackend
        `-- AnalysisPanelManager
 ```
 
@@ -55,3 +55,5 @@ generate an empty export macro. Contract-only consumers neither generate nor
 include this renderer header.
 
 `GraphicsEngine::Contracts` is an `INTERFACE` target over the neutral headers with no Qt, VTK, OpenGL, or OpenMP link edge. Full `GraphicsEngine::Viewer` consumes the contracts target and retains the presentation dependencies; its renderer OpenMP runtime is private. Optional device adapters link the contracts target, and adapters that contain their own OpenMP conversion loops declare that requirement privately.
+
+Renderer-neutral owners include no VTK/QVTK header and nothing under `graphics/vtk/`: `src/graphics/rhi/`, `src/graphics/data/` (including `ScreenProjection.h`), and `src/engine/GraphicsViewer.{h,cpp}`. The configure-time `graphicsengine_assert_neutral_includes_no_vtk` guard enforces this. `View3DBackend` (`src/engine/backends/`) is the seam that hosts either concrete 3D renderer; VTK surface-format setup lives in `src/graphics/vtk/VtkSurfaceFormat.{h,cpp}`; `GraphicsViewerBackendSelection` calls it only when VTK is the selected renderer.

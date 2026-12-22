@@ -190,6 +190,33 @@ function(graphicsengine_assert_qt_core_only target_name)
     graphicsengine_assert_target_dependencies("${target_name}" TRUE FALSE)
 endfunction()
 
+# Renderer-neutral sources must not include VTK/QVTK headers or anything under
+# graphics/vtk/. The engine/backends 3D adapter is the seam that may name the
+# concrete renderers; these owners stay renderer-neutral.
+function(graphicsengine_assert_neutral_includes_no_vtk)
+    set(_guarded_files "")
+    file(GLOB_RECURSE _rhi_files LIST_DIRECTORIES FALSE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/rhi/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/rhi/*.cpp")
+    file(GLOB_RECURSE _data_files LIST_DIRECTORIES FALSE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/data/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/data/*.cpp")
+    list(APPEND _guarded_files ${_rhi_files} ${_data_files}
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/GraphicsViewer.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/GraphicsViewer.cpp")
+    foreach(_file IN LISTS _guarded_files)
+        file(STRINGS "${_file}" _includes REGEX "^[ \t]*#[ \t]*include")
+        foreach(_include IN LISTS _includes)
+            string(TOLOWER "${_include}" _lower_include)
+            if(_lower_include MATCHES "vtk")
+                message(FATAL_ERROR
+                    "[GraphicsEngine] Boundary violation: renderer-neutral file ${_file} includes a VTK header: ${_include}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+graphicsengine_assert_neutral_includes_no_vtk()
+
 add_library(GraphicsEngineContracts INTERFACE)
 add_library(GraphicsEngine::Contracts ALIAS GraphicsEngineContracts)
 target_compile_features(GraphicsEngineContracts INTERFACE cxx_std_17)
@@ -727,8 +754,8 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/range/GeometryRangeBuilder.h
     src/engine/backends/GraphicsViewerBackendSelection.cpp
     src/engine/backends/GraphicsViewerBackendSelection.h
-    src/engine/backends/VtkViewBackend.cpp
-    src/engine/backends/VtkViewBackend.h
+    src/engine/backends/View3DBackend.cpp
+    src/engine/backends/View3DBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
     src/engine/io/GraphicsFileSaveResult.h
     src/engine/io/GraphicsFileIOUtilities.h
@@ -752,7 +779,7 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/data/GraphicsViewportState.h
     src/graphics/plot/PlotInteractionState.h
-    src/graphics/vtk/ScreenProjection.h
+    src/graphics/data/ScreenProjection.h
 )
 
 add_library(GraphicsEngine::Viewer ALIAS GraphicsViewer)
@@ -816,6 +843,8 @@ endif()
 if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     target_sources(GraphicsViewer PRIVATE
         src/graphics/vtk/VtkDiagnosticBuffers.cpp
+        src/graphics/vtk/VtkSurfaceFormat.cpp
+        src/graphics/vtk/VtkSurfaceFormat.h
         src/graphics/vtk/VtkViewWidget.cpp
         src/graphics/vtk/VtkViewWidget.h
         src/graphics/vtk/ScreenProjectedInteractorStyle.h
@@ -1025,6 +1054,12 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
             target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_VTK_FILE_ADDON)
         endif()
+        qt_add_executable(GraphicsRhiDrawCoreTests tests/GraphicsRhiDrawCoreTests.cpp)
+        target_link_libraries(GraphicsRhiDrawCoreTests PRIVATE
+            GraphicsEngine::Viewer Qt6::Test Qt6::GuiPrivate)
+        graphicsengine_add_qtest(GraphicsRhiDrawCoreTests)
+        graphicsengine_set_test_runtime(GraphicsRhiDrawCoreTests)
+        set_tests_properties(GraphicsRhiDrawCoreTests PROPERTIES TIMEOUT 120)
         if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY)
             graphicsengine_add_qtest(GeNativeViewerValueProbe)
             graphicsengine_set_test_runtime(GeNativeViewerValueProbe)

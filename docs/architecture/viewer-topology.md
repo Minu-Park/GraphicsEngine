@@ -103,7 +103,7 @@ index in the effective strip order from before the take, so `[A,B,C]` with a fai
 detach of A stays `[A,B,C]`. On attach, the 2D page is reparented through
 `attachSourcePage` (ROIs, viewport, color/range state and the FirstFrame pin move
 with the page widget), while 3D state binds directly to the destination host's
-single preinitialized `VtkViewBackend` (GE-07) via `loadTabState`; analysis
+single preinitialized `View3DBackend` (GE-07) via `loadTabState`; analysis
 results are reprojected with `presentResults` as shared immutable handles and
 captured Live bindings rebind onto the destination panel. Commits forward the
 exact shared root to every Detached GV hosting a tab of the committed source

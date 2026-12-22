@@ -14,7 +14,7 @@
 #include "graphics/data/GraphicsData.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
-#include "graphics/vtk/ScreenProjection.h"
+#include "graphics/data/ScreenProjection.h"
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 
