@@ -697,11 +697,8 @@ void RhiViewerWidget::render(QRhiCommandBuffer* commands)
     if (m_installedRevision != m_encodedRevision) {
         // An earlier frame may have been encoded without a submission, for
         // example by an offscreen grab. Settle its revision before the new
-        // content takes its place; cleared content leaves it cancelled.
-        m_contributions.requeuePaintingRevision(m_counters.get());
-        if (m_installedRevision == 0)
-            m_contributions.clearPending(m_counters.get(),
-                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+        // content takes its place.
+        requeueUnsubmittedRevision();
         m_contributions.beginPaintOrRender();
         m_encodedRevision = m_installedRevision;
         m_newContent = true;
@@ -870,8 +867,18 @@ void RhiViewerWidget::abandonEncodedFrame()
     // draw of the newer one could overwrite it.
     m_encoded = m_newContent = false;
     m_encodedRevision = 0;
-    m_contributions.requeuePaintingRevision(m_counters.get());
+    requeueUnsubmittedRevision();
     flushTargetObservations();
+}
+
+void RhiViewerWidget::requeueUnsubmittedRevision()
+{
+    m_contributions.requeuePaintingRevision(m_counters.get());
+    // clearData() cannot cancel a revision that is already encoded. Once its
+    // frame is abandoned there is nothing left to draw for it.
+    if (m_installedRevision == 0)
+        m_contributions.clearPending(m_counters.get(),
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
 }
 
 void RhiViewerWidget::settleUnpresented()

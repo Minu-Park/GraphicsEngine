@@ -2853,6 +2853,9 @@ private slots:
         QTest::newRow("offscreen grab never submitted") << 1;
         QTest::newRow("submitted while hidden") << 2;
         QTest::newRow("cleared after an offscreen grab") << 3;
+        QTest::newRow("cleared, then hidden") << 4;
+        QTest::newRow("cleared, then render failed") << 5;
+        QTest::newRow("cleared, then submitted while hidden") << 6;
     }
 
     void rhiUnsubmittedFrameSettlesWhenReplaced()
@@ -2887,10 +2890,19 @@ private slots:
         QVERIFY(paintedSamples(widget.grabFramebuffer()) > 0);
         QVERIFY(!firstState.has_value());
         if (path == 0) emit widget.renderFailed();
-        if (path == 3) {
+        if (path >= 3) {
+            // Cleared content is cancelled, whichever path abandons its frame.
             widget.clearData();
+            if (path == 4 || path == 6) widget.hide();
+            if (path == 5) emit widget.renderFailed();
+            if (path == 6) emit widget.frameSubmitted();
             QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value(), 2500);
             QCOMPARE(*firstState, State::Cancelled);
+            if (path == 4 || path == 6) {
+                widget.show();
+                QVERIFY(QTest::qWaitForWindowExposed(&widget));
+                QTest::qWait(200);
+            }
             QCOMPARE(source().cancelled, std::uint64_t{1});
             QCOMPARE(source().rendered, std::uint64_t{0});
             return;
