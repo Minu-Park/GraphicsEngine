@@ -47,7 +47,7 @@ GraphicsViewer* GraphicsViewer::attachDragEligibleOwner(const QString& tabId)
     {
         return nullptr;
     }
-    if (owner->m_viewportOnly || owner->m_effectiveSourceLayout != GraphicsSourceLayout::Tabs)
+    if (owner->m_viewportOnly || owner->m_tabLayout.isGrid())
     {
         return nullptr;
     }

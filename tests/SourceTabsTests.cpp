@@ -1,4 +1,5 @@
 #include "engine/source/SourceTabs.h"
+#include "engine/source/TabLayout.h"
 
 #include "engine/GraphicsFrameBuilder.h"
 
@@ -102,6 +103,30 @@ struct Source
 
     [[nodiscard]] QString tabOf(const std::string& resourceId) const { return pageIdOf(slot, resourceId); }
 };
+
+/** One committed source per frame, bound to consecutive slots. */
+std::vector<SourceSlot> makeSlots(const std::vector<std::vector<Resource>>& frames)
+{
+    std::vector<SourceSlot> sources;
+    for (const std::vector<Resource>& frame : frames)
+    {
+        Source source;
+        source.slot.binding = {static_cast<std::uint32_t>(sources.size()), 1};
+        source.tabSerial = static_cast<int>(sources.size()) * 10;
+        source.commit(frame);
+        sources.push_back(std::move(source.slot));
+    }
+    return sources;
+}
+
+/** Claimed resource IDs by tab in strip order, for example "tab1=image". */
+QStringList claimsOf(const TabLayout& layout)
+{
+    QStringList claims;
+    for (const GridClaim& claim : layout.claims())
+        claims.push_back(claim.tabId + QLatin1Char('=') + QString::fromStdString(claim.target.resourceId));
+    return claims;
+}
 
 using Ids = std::vector<std::string>;
 using TabIds = std::vector<QString>;
@@ -310,6 +335,105 @@ private slots:
         slot.binding.slot = 0;
         slot.title.clear();
         QCOMPARE(tabTitle(slot, *single, "image", {}, 0), QStringLiteral("image"));
+    }
+
+    void userOrderComesFirstAndLeavesWithItsTab()
+    {
+        std::vector<SourceSlot> sources = makeSlots({{{kImage, "a", ""}, {kImage, "b", ""}}, {{kImage, "c", ""}}});
+        TabLayout layout;
+        QCOMPARE(layout.orderedTabIds(sources), QStringList({"tab1", "tab2", "tab11"}));
+        QVERIFY(!layout.reorder(sources, {"tab1", "gone", "tab2", "tab11"}));
+        QVERIFY(layout.reorder(sources, {"tab11", "gone", "tab1", "tab11"}));
+        QCOMPARE(layout.orderedTabIds(sources), QStringList({"tab11", "tab1", "tab2"}));
+
+        // An inactive source shows no tabs. Once pruned, its tab returns at the end.
+        sources[1].active = false;
+        QCOMPARE(layout.orderedTabIds(sources), QStringList({"tab1", "tab2"}));
+        layout.pruneUserOrder(sources);
+        sources[1].active = true;
+        QCOMPARE(layout.orderedTabIds(sources), QStringList({"tab1", "tab2", "tab11"}));
+
+        layout.setUserOrder({"tab2", "tab1"});
+        layout.forget(QStringLiteral("tab2"));
+        QCOMPARE(layout.orderedTabIds(sources), QStringList({"tab1", "tab2", "tab11"}));
+    }
+
+    void gridClaimsServe2DTabsFirstThen3DTabsInStripOrder()
+    {
+        // The clouds compete for the image and range once those tabs are attached elsewhere.
+        std::vector<SourceSlot> sources = makeSlots({{{kImage, "image", "g"}, {kRange, "range", "g"},
+            {kCloud, "c1", "g"}, {kCloud, "c2", "g"}, {kCloud, "c3", "g"}, {kSurface, "alone", ""}}});
+        TabLayout layout;
+        layout.recomputeClaims(sources);
+        QCOMPARE(claimsOf(layout), QStringList({"tab1=image", "tab2=range"}));
+        QCOMPARE(layout.claimForTab(QStringLiteral("tab2"))->mode(), GraphicsDisplayMode::Range2D);
+        QVERIFY(layout.claimForTab(QStringLiteral("tab3")) == nullptr);
+
+        sources[0].pages.erase(sources[0].pages.begin(), sources[0].pages.begin() + 2);
+        layout.recomputeClaims(sources);
+        QCOMPARE(claimsOf(layout), QStringList({"tab3=image", "tab4=range"}));
+        QVERIFY(layout.reorder(sources, {"tab5", "tab6", "tab4", "tab3"}));
+        layout.recomputeClaims(sources);
+        QCOMPARE(claimsOf(layout), QStringList({"tab5=image", "tab4=range"}));
+    }
+
+    void equalResourceIdsOfTwoSourcesAreTwoCells()
+    {
+        TabLayout layout;
+        layout.recomputeClaims(makeSlots({{{kImage, "x", ""}}, {{kImage, "x", ""}}}));
+        QCOMPARE(claimsOf(layout), QStringList({"tab1=x", "tab11=x"}));
+        QVERIFY(!(layout.claims()[0].target == layout.claims()[1].target));
+    }
+
+    void displacedTabIsReplacedByTheTabThatTookItsCell()
+    {
+        std::vector<SourceSlot> sources = makeSlots(
+            {{{kImage, "other", ""}, {kImage, "image", "g"}, {kCloud, "c1", "g"}, {kCloud, "c2", "g"}}});
+        TabLayout layout;
+        const PageEntry imageTab = sources[0].pages[1];
+        sources[0].pages.erase(sources[0].pages.begin() + 1);
+        layout.recomputeClaims(sources);
+        QCOMPARE(claimsOf(layout), QStringList({"tab1=other", "tab3=image"}));
+        QVERIFY(layout.takeClaimsChanged());
+        QVERIFY(!layout.takeClaimsChanged());
+        QVERIFY(layout.replacementFor(QStringLiteral("tab3")) == nullptr);
+
+        sources[0].pages.push_back(imageTab);
+        layout.recomputeClaims(sources);
+        QCOMPARE(layout.replacementFor(QStringLiteral("tab3"))->tabId, QStringLiteral("tab2"));
+        QVERIFY(layout.replacementFor(QStringLiteral("tab4")) == nullptr);
+        QVERIFY(layout.replacementFor(QStringLiteral("tab1")) == nullptr);
+        QVERIFY(layout.takeClaimsChanged());
+
+        // Nobody takes the cell: the first one replaces it.
+        sources[0].pages.pop_back();
+        sources[0].pages.erase(sources[0].pages.begin() + 1, sources[0].pages.end());
+        layout.recomputeClaims(sources);
+        QCOMPARE(layout.replacementFor(QStringLiteral("tab2"))->tabId, QStringLiteral("tab1"));
+        layout.recomputeClaims(sources);
+        QVERIFY(!layout.takeClaimsChanged());
+        QVERIFY(layout.replacementFor(QStringLiteral("tab2")) == nullptr);
+    }
+
+    void gridNeedsTwoCellsAndASelectionThatFits()
+    {
+        TabLayout layout;
+        layout.setPreference(GraphicsSourceLayout::Grid);
+        layout.recomputeClaims(makeSlots({{{kImage, "a", ""}}}));
+        layout.updateEffective();
+        QVERIFY(!layout.isGrid());
+        layout.recomputeClaims(makeSlots({{{kImage, "a", ""}, {kImage, "b", ""}}}));
+        QVERIFY(!layout.isGrid());
+        layout.updateEffective();
+        QVERIFY(layout.isGrid());
+        layout.setSelectionFitsGrid(false);
+        layout.updateEffective();
+        QCOMPARE(layout.effective(), GraphicsSourceLayout::Tabs);
+        QCOMPARE(layout.preference(), GraphicsSourceLayout::Grid);
+        layout.setSelectionFitsGrid(true);
+        layout.setPreference(GraphicsSourceLayout::Tabs);
+        layout.updateEffective();
+        QVERIFY(!layout.isGrid());
     }
 };
 

@@ -16,7 +16,8 @@ create or remove tabs. The tab and slot records and these rules are the internal
 to tabs held by Detached GVs. The unified attached-tab strip counts only tabs attached
 to this host: zero or one attached tab hides the strip with zero reserved height,
 and two or more show it in Tabs mode even while the active tab is in a 3D mode.
-Strip order is host-owned logical state (`m_userTabOrder` in `GraphicsViewer`):
+Strip order, Grid claims and the wanted and effective layout are host-owned
+logical state in the internal `TabLayout` (`src/engine/source/TabLayout.h`):
 tabs pinned by a user drag keep that relative order across revisions, mode
 switches and inactive-buffer release, globally across source slots, and Grid
 claims are computed in that effective order; tabs without a user position
@@ -45,7 +46,7 @@ Viewer. `finishAttachDrag` clears the ghost before handing off to
 the original-index rollback and the final `detachedViewEmptied` notification.
 The drag code does not own the source or transfer token.
 Grid participation is a deterministic two-pass claim over attached tabs
-(`recomputeGridClaims`): Image/Range-anchored tabs claim their own anchor first,
+(`TabLayout::recomputeClaims`): Image/Range-anchored tabs claim their own anchor first,
 then 3D-anchored tabs in stable strip order claim at most one unclaimed cohort
 2D target (Image2D before Range2D); genuinely 3D-only tabs never participate, and
 `sourceLayoutAvailable` requires at least two claimed cells. Tab-local mode,
@@ -259,6 +260,6 @@ multiple resources of one source). `clearData`, `setSources`
 re-registration and originating-host destruction retire mirrored tabs cleanly on
 every registered Detached GV. A single-tab Detached GV shows full chrome with a
 hidden strip at zero height, and the originating host's strip and two-pass Grid
-claims are recomputed on detach and attach (`recomputeGridClaims`), including a
+claims are recomputed on detach and attach (`TabLayout::recomputeClaims`), including a
 3D tab temporarily claiming a detached 2D anchor and yielding it on Attach Back
 without mutating its saved tab state.

@@ -544,12 +544,12 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         const QPointer<GraphicsViewer> self(this);
         beginDisplayUpdate();
         const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
-        if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+        if (m_tabLayout.isGrid())
         {
             // A Grid cell click (or a 2D page command in Grid) retargets host
             // chrome to the cell's tab without leaving effective Grid and
             // without mutating any tab's saved Tabs presentation (#854 F2b).
-            if (const auto claim = claimForTab(pageId))
+            if (const auto claim = m_tabLayout.claimForTab(pageId))
             {
                 const bool selectionChanged = !m_activeView.hasActiveSource
                     || m_activeView.activeTabId != claim->tabId
@@ -2043,7 +2043,7 @@ bool GraphicsViewer::setActiveFrameResource(const GraphicsResourceKey& key)
     const bool modeChanged = m_displayMode != resourceMode;
     const bool rootChanged = !m_activeView.hasActiveSource || m_activeView.activeSlot != key.source.slot;
     const bool selectionChanged = rootChanged || m_activeView.activeFrameResourceId != QString::fromStdString(id);
-    if (m_sourceLayoutPreference == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.preference() == GraphicsSourceLayout::Grid)
     {
         // #854 F2b: check the existing Grid claim map before changing selection.
         // A participating tab stays in effective Grid only for its assigned 2D
@@ -2052,11 +2052,11 @@ bool GraphicsViewer::setActiveFrameResource(const GraphicsResourceKey& key)
         // Selection itself never recomputes or reassigns Grid claims.
         const auto [targetTabId, targetResourceId] = resolveTabForResource(*slot, QString::fromStdString(id));
         Q_UNUSED(targetResourceId);
-        const GridClaim* const claim = targetTabId.isEmpty() ? nullptr : claimForTab(targetTabId);
+        const GridClaim* const claim = targetTabId.isEmpty() ? nullptr : m_tabLayout.claimForTab(targetTabId);
         const bool compatible = claim != nullptr && claim->target.binding == key.source
             && claim->target.resourceId == id && claim->mode() == resourceMode;
-        m_gridSelectionIncompatible = !compatible;
-        updateEffectiveSourceLayout();
+        m_tabLayout.setSelectionFitsGrid(compatible);
+        m_tabLayout.updateEffective();
         syncEffectiveLayoutToBackend();
         if (!self) return false;
         slot = slotFor(binding);
@@ -2069,7 +2069,7 @@ bool GraphicsViewer::setActiveFrameResource(const GraphicsResourceKey& key)
     if (!self) return false;
     slot = slotFor(binding);
     if (slot == nullptr) return false;
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.isGrid())
     {
         if (!m_activeView.activeTabId.isEmpty() && m_imageBackend->activeSource() != m_activeView.activeTabId)
             m_imageBackend->setActiveSource(m_activeView.activeTabId);
@@ -2431,12 +2431,12 @@ bool GraphicsViewer::removeSource(const GraphicsSourceBinding binding)
     for (const QString& pageId : attachedPageIds)
     {
         m_sourceState.pageKeys.remove(pageId);
-        m_userTabOrder.removeAll(pageId);
+        m_tabLayout.forget(pageId);
     }
     for (const DetachedClose& detached : detachedTabs)
     {
         m_sourceState.pageKeys.remove(detached.tabId);
-        m_userTabOrder.removeAll(detached.tabId);
+        m_tabLayout.forget(detached.tabId);
     }
     slot->root.reset();
     slot->pages.clear();
@@ -2779,7 +2779,7 @@ std::optional<GraphicsViewState> GraphicsViewer::viewStateForSource(const Graphi
         state.surfaceOptions = surfaceRenderOptions();
         state.pointCloudOptions = pointCloudRenderOptions();
         state.rangeChannel = m_activeChannel;
-        state.sourceLayout = m_effectiveSourceLayout;
+        state.sourceLayout = m_tabLayout.effective();
         state.sourceLayoutAvailable = hostSourceLayoutAvailable();
         return state;
     };
@@ -2855,7 +2855,7 @@ std::optional<GraphicsViewState> GraphicsViewer::viewStateForSource(const Graphi
         ? front.pointCloudAppearance : m_pointCloudAppearance;
     state.pointCloudOptions = pointCloud;
     state.rangeChannel = front.activeChannel;
-    state.sourceLayout = m_effectiveSourceLayout;
+    state.sourceLayout = m_tabLayout.effective();
     state.sourceLayoutAvailable = hostSourceLayoutAvailable();
     state.activeResourceId = front.resourceId;
 
@@ -2929,7 +2929,7 @@ std::optional<GraphicsViewState> GraphicsViewer::viewStateForSource(const Graphi
     {
         entryTitles.insert(entry.pageId, entry.title);
     }
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.isGrid())
     {
         for (const Graphics2DPageState& page : m_imageBackend->pageStates())
         {
@@ -3116,7 +3116,7 @@ void GraphicsViewer::bumpActiveTabGeneration()
 
 void GraphicsViewer::syncActiveTabState(bool presentationCustomized)
 {
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.isGrid())
     {
         // #854 F2b: Grid renders a temporary 2D target through host mirrors;
         // writing those mirrors back would overwrite the tab's saved Tabs
@@ -3252,201 +3252,23 @@ void GraphicsViewer::switchActiveTab(SourceSlot& slot, const QString& tabId)
     m_activeView.activeTabId = tabId;
 }
 
-const GraphicsViewer::GridClaim* GraphicsViewer::claimForTab(const QString& tabId) const
-{
-    const auto found = m_gridClaimsByTab.find(tabId);
-    return found == m_gridClaimsByTab.end() ? nullptr : &found->second;
-}
-
-QStringList GraphicsViewer::userOrderedAttachedTabIds() const
-{
-    QStringList ordered;
-    const QSet<QString> attached = attachedTabIds();
-    QSet<QString> placed;
-    for (const QString& tabId : m_userTabOrder)
-    {
-        if (attached.contains(tabId) && !placed.contains(tabId))
-        {
-            ordered.push_back(tabId);
-            placed.insert(tabId);
-        }
-    }
-    for (const SourceSlot& slot : m_sourceState.sourceSlots)
-    {
-        if (!slot.active)
-        {
-            continue;
-        }
-        for (const PageEntry& entry : slot.pages)
-        {
-            if (!placed.contains(entry.pageId))
-            {
-                ordered.push_back(entry.pageId);
-                placed.insert(entry.pageId);
-            }
-        }
-    }
-    return ordered;
-}
-
-std::vector<std::pair<const GraphicsViewer::SourceSlot*, const GraphicsViewer::PageEntry*>>
-GraphicsViewer::userOrderedTabEntries() const
-{
-    std::vector<std::pair<const SourceSlot*, const PageEntry*>> materialized;
-    QHash<QString, std::size_t> indexByTabId;
-    for (const SourceSlot& slot : m_sourceState.sourceSlots)
-    {
-        if (!slot.active)
-        {
-            continue;
-        }
-        for (const PageEntry& entry : slot.pages)
-        {
-            indexByTabId.insert(entry.pageId, materialized.size());
-            materialized.push_back({&slot, &entry});
-        }
-    }
-    std::vector<std::pair<const SourceSlot*, const PageEntry*>> ordered;
-    ordered.reserve(materialized.size());
-    QSet<QString> placed;
-    for (const QString& tabId : userOrderedAttachedTabIds())
-    {
-        const auto found = indexByTabId.constFind(tabId);
-        if (found != indexByTabId.cend() && !placed.contains(tabId))
-        {
-            ordered.push_back(materialized.at(found.value()));
-            placed.insert(tabId);
-        }
-    }
-    return ordered;
-}
-
 void GraphicsViewer::applyAttachedTabReorder(const QStringList& tabIdsInOrder)
 {
-    const QSet<QString> attached = attachedTabIds();
-    QStringList nextOrder;
-    QSet<QString> placed;
-    for (const QString& tabId : tabIdsInOrder)
-    {
-        if (attached.contains(tabId) && !placed.contains(tabId))
-        {
-            nextOrder.push_back(tabId);
-            placed.insert(tabId);
-        }
-    }
-    if (nextOrder == userOrderedAttachedTabIds())
+    if (!m_tabLayout.reorder(m_sourceState.sourceSlots, tabIdsInOrder))
     {
         return;
     }
-    m_userTabOrder = nextOrder;
-    const QPointer<GraphicsViewer> self(this);
     recomputeGridClaims();
-    if (!self)
-    {
-        return;
-    }
     syncAttachedTabStrip();
-}
-
-void GraphicsViewer::recomputeGridClaims()
-{
-    m_previousGridClaims = m_gridClaimsByTab;
-    std::map<QString, GridClaim> claims;
-    std::set<GridTargetKey> claimed;
-
-    const auto claimTab = [&claims, &claimed](const QString& tabId, const GridTargetKey& target) {
-        claims[tabId] = GridClaim{tabId, target};
-        claimed.insert(target);
-    };
-
-    // #843: claim passes and the claims-in-strip-order list follow the
-    // effective (user) strip order, so Grid cells follow a reordered strip.
-    const auto orderedEntries = userOrderedTabEntries();
-    // Pass 1: every attached Image/Range-anchored tab claims its own anchor.
-    for (const auto& [slot, entry] : orderedEntries)
-    {
-        if (entry->anchorKind == DataTabAnchorKind::Image || entry->anchorKind == DataTabAnchorKind::Range)
-        {
-            claimTab(entry->pageId,
-                     GridTargetKey{slot->binding, entry->anchorKind == DataTabAnchorKind::Range, entry->resourceId});
-        }
-    }
-    // Pass 2: 3D-anchored tabs in stable strip order claim at most one unclaimed
-    // cohort 2D target, Image2D before Range2D. Genuinely 3D-only tabs (no Image
-    // or Range in their resolved cohort) are always excluded (D-854-4).
-    for (const auto& [slot, entry] : orderedEntries)
-    {
-        if (entry->anchorKind == DataTabAnchorKind::Image || entry->anchorKind == DataTabAnchorKind::Range)
-        {
-            continue;
-        }
-        const graphics::source::TabCohort cohort = resolveTabCohort(*slot, *entry);
-        const std::array<GridTargetKey, 2> candidates{
-            GridTargetKey{slot->binding, false, cohort[0]},
-            GridTargetKey{slot->binding, true, cohort[1]}};
-        for (const GridTargetKey& candidate : candidates)
-        {
-            if (candidate.resourceId.empty() || claimed.count(candidate) != 0)
-            {
-                continue;
-            }
-            claimTab(entry->pageId, candidate);
-            break;
-        }
-    }
-
-    std::vector<GridClaim> ordered;
-    ordered.reserve(claims.size());
-    for (const auto& [slot, entry] : orderedEntries)
-    {
-        (void)slot;
-        const auto found = claims.find(entry->pageId);
-        if (found != claims.end())
-        {
-            ordered.push_back(found->second);
-        }
-    }
-    const bool stripOrderChanged = ordered.size() != m_gridClaimsInStripOrder.size()
-        || std::any_of(ordered.begin(), ordered.end(), [this, &ordered](const GridClaim& item) {
-               const auto position = std::find_if(m_gridClaimsInStripOrder.begin(),
-                   m_gridClaimsInStripOrder.end(),
-                   [&item](const GridClaim& previous) { return previous.tabId == item.tabId; });
-               return position == m_gridClaimsInStripOrder.end()
-                   || !(position->target == item.target)
-                   || (position - m_gridClaimsInStripOrder.begin())
-                       != (&item - ordered.data());
-           });
-    m_gridClaimsChanged = stripOrderChanged || claims.size() != m_gridClaimsByTab.size()
-        || std::any_of(claims.begin(), claims.end(), [this](const auto& item) {
-               const auto previous = m_gridClaimsByTab.find(item.first);
-               return previous == m_gridClaimsByTab.end() || !(previous->second.target == item.second.target);
-           });
-    m_gridClaimsByTab = std::move(claims);
-    m_gridClaimsInStripOrder = std::move(ordered);
-    m_gridEligibleCount = static_cast<int>(m_gridClaimsByTab.size());
 }
 
 void GraphicsViewer::syncAttachedTabStrip()
 {
     ++m_tabStripSyncCount;
-    // Strip order is the effective user order (#843): tabs the user pinned by
-    // reordering first, then the rest in materialization order. The stored
-    // order is pruned to attached tabs here so detached/closed/withdrawn tabs
-    // never linger (a later Attach Back appends at the end instead).
+    // Detached, closed and withdrawn tabs leave the stored order here, so a later
+    // Attach Back appends at the end instead (#843).
     const QStringList orderedTabIds = userOrderedAttachedTabIds();
-    {
-        const QSet<QString> attached(orderedTabIds.begin(), orderedTabIds.end());
-        QStringList pruned;
-        pruned.reserve(m_userTabOrder.size());
-        for (const QString& tabId : m_userTabOrder)
-        {
-            if (attached.contains(tabId) && !pruned.contains(tabId))
-            {
-                pruned.push_back(tabId);
-            }
-        }
-        m_userTabOrder = pruned;
-    }
+    m_tabLayout.pruneUserOrder(m_sourceState.sourceSlots);
     QHash<QString, QString> titleByTabId;
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
@@ -3469,7 +3291,7 @@ void GraphicsViewer::syncAttachedTabStrip()
     // viewer in Tabs mode with a visible strip's worth of tabs; the backend
     // rechecks its own layout/suppression state before creating any button.
     const bool tabActionsEnabled = !isDetachedHost() && m_detachedViewPlacement != nullptr
-        && m_effectiveSourceLayout == GraphicsSourceLayout::Tabs && !m_viewportOnly
+        && !m_tabLayout.isGrid() && !m_viewportOnly
         && attachedTabCount() >= 2;
     // Backend setters may run callbacks that destroy this viewer (#844 F2 chain);
     // recheck liveness between them instead of touching the backend again.
@@ -3487,30 +3309,19 @@ void GraphicsViewer::syncAttachedTabStrip()
         return;
     }
     QStringList cells;
-    cells.reserve(static_cast<qsizetype>(m_gridClaimsInStripOrder.size()));
-    for (const GridClaim& claim : m_gridClaimsInStripOrder)
+    cells.reserve(static_cast<qsizetype>(m_tabLayout.claims().size()));
+    for (const GridClaim& claim : m_tabLayout.claims())
     {
         cells.push_back(claim.tabId);
     }
     m_imageBackend->setGridCells(cells);
 }
 
-void GraphicsViewer::updateEffectiveSourceLayout()
-{
-    if (m_sourceLayoutPreference != GraphicsSourceLayout::Grid || m_gridEligibleCount < 2
-        || m_gridSelectionIncompatible)
-    {
-        m_effectiveSourceLayout = GraphicsSourceLayout::Tabs;
-        return;
-    }
-    m_effectiveSourceLayout = GraphicsSourceLayout::Grid;
-}
-
 void GraphicsViewer::syncEffectiveLayoutToBackend()
 {
-    if (m_imageBackend->sourceLayout() != m_effectiveSourceLayout)
+    if (m_imageBackend->sourceLayout() != m_tabLayout.effective())
     {
-        m_imageBackend->setEffectiveLayout(m_effectiveSourceLayout);
+        m_imageBackend->setEffectiveLayout(m_tabLayout.effective());
     }
     else
     {
@@ -3520,7 +3331,7 @@ void GraphicsViewer::syncEffectiveLayoutToBackend()
 
 bool GraphicsViewer::gridSelectionCompatible() const
 {
-    const auto claim = claimForTab(m_activeView.activeTabId);
+    const auto claim = m_tabLayout.claimForTab(m_activeView.activeTabId);
     if (claim == nullptr || m_activeView.activeTabId.isEmpty()
         || m_activeView.activeSlot >= m_sourceState.sourceSlots.size())
     {
@@ -3591,63 +3402,63 @@ void GraphicsViewer::restoreActiveTabSavedPresentation()
 
 void GraphicsViewer::applySourceLayoutPreference(const GraphicsSourceLayout layout)
 {
-    const bool wasGrid = m_effectiveSourceLayout == GraphicsSourceLayout::Grid;
+    const bool wasGrid = m_tabLayout.isGrid();
     // #844: activation, strip sync and backend layout/selection run callbacks that
     // may destroy this viewer; recheck liveness after each.
     const QPointer<GraphicsViewer> self(this);
     beginDisplayUpdate();
     const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
-    m_sourceLayoutPreference = layout;
+    m_tabLayout.setPreference(layout);
     if (layout == GraphicsSourceLayout::Grid)
     {
-        if (m_gridEligibleCount >= 2)
+        if (m_tabLayout.gridAvailable())
         {
             if (gridSelectionCompatible())
             {
-                m_gridSelectionIncompatible = false;
+                m_tabLayout.setSelectionFitsGrid(true);
             }
-            else if (const auto claim = claimForTab(m_activeView.activeTabId))
+            else if (const auto claim = m_tabLayout.claimForTab(m_activeView.activeTabId))
             {
                 // Explicit Grid picks the active participating tab's assigned
                 // 2D target without overwriting its saved Tabs state.
                 syncActiveTabState();
                 saveActiveTabCameraState();
-                m_gridSelectionIncompatible = false;
-                updateEffectiveSourceLayout();
+                m_tabLayout.setSelectionFitsGrid(true);
+                m_tabLayout.updateEffective();
                 lightActivateGridClaim(*claim);
                 if (!self) return;
             }
-            else if (!m_gridClaimsInStripOrder.empty())
+            else if (!m_tabLayout.claims().empty())
             {
                 syncActiveTabState();
                 saveActiveTabCameraState();
-                m_gridSelectionIncompatible = false;
-                updateEffectiveSourceLayout();
-                const GridClaim first = m_gridClaimsInStripOrder.front();
+                m_tabLayout.setSelectionFitsGrid(true);
+                m_tabLayout.updateEffective();
+                const GridClaim first = m_tabLayout.claims().front();
                 lightActivateGridClaim(first);
                 if (!self) return;
             }
             else
             {
-                m_gridSelectionIncompatible = false;
+                m_tabLayout.setSelectionFitsGrid(true);
             }
         }
     }
     else
     {
-        m_gridSelectionIncompatible = false;
+        m_tabLayout.setSelectionFitsGrid(true);
     }
-    updateEffectiveSourceLayout();
+    m_tabLayout.updateEffective();
     syncAttachedTabStrip();
     if (!self) return;
     syncEffectiveLayoutToBackend();
     if (!self) return;
-    if (wasGrid && m_effectiveSourceLayout != GraphicsSourceLayout::Grid)
+    if (wasGrid && !m_tabLayout.isGrid())
     {
         restoreActiveTabSavedPresentation();
         if (!self) return;
     }
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid
+    if (m_tabLayout.isGrid()
         && m_activeView.activeSlot < m_sourceState.sourceSlots.size())
     {
         m_imageBackend->setActiveSource(m_activeView.activeTabId);
@@ -3685,9 +3496,9 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
     beginDisplayUpdate();
     const auto update = qScopeGuard([self] { if (self) self->endDisplayUpdate(); });
 
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.isGrid())
     {
-        if (const auto claim = claimForTab(tabId))
+        if (const auto claim = m_tabLayout.claimForTab(tabId))
         {
             const bool selectionChanged = m_activeView.activeTabId != tabId;
             lightActivateGridClaim(*claim);
@@ -3717,13 +3528,13 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
     const QString resourceId = QString::fromStdString(foundEntry->resourceId);
     const bool rootChanged = !m_activeView.hasActiveSource || m_activeView.activeSlot != foundSlot->binding.slot;
     const bool sameSelection = m_activeView.activeTabId == tabId && !rootChanged;
-    if (m_sourceLayoutPreference == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.preference() == GraphicsSourceLayout::Grid)
     {
         // A strip click restores the tab's saved representation; effective
         // Grid resumes only when that saved mode is the tab's assigned 2D target.
-        const auto claim = claimForTab(tabId);
-        m_gridSelectionIncompatible = !(claim != nullptr && claim->mode() == savedMode);
-        updateEffectiveSourceLayout();
+        const auto claim = m_tabLayout.claimForTab(tabId);
+        m_tabLayout.setSelectionFitsGrid(claim != nullptr && claim->mode() == savedMode);
+        m_tabLayout.updateEffective();
         syncEffectiveLayoutToBackend();
         if (!self) return;
         foundSlot = slotFor(binding);
@@ -3731,11 +3542,11 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
     }
     activateSlotResource(*foundSlot, resourceId);
     if (!self) return;
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.isGrid())
     {
         // The saved mode matched the claim, but host mirrors must present the
         // temporary Grid target instead of the tab's saved Tabs mode.
-        if (const auto claim = claimForTab(tabId))
+        if (const auto claim = m_tabLayout.claimForTab(tabId))
         {
             lightActivateGridClaim(*claim);
         }
@@ -3760,51 +3571,32 @@ void GraphicsViewer::activateLogicalTab(const QString& tabId)
 void GraphicsViewer::evaluateGridAfterTopology()
 {
     const QPointer<GraphicsViewer> self(this);
-    const bool wasGrid = m_effectiveSourceLayout == GraphicsSourceLayout::Grid;
-    if (wasGrid && m_sourceLayoutPreference == GraphicsSourceLayout::Grid && m_gridEligibleCount >= 2
+    const bool wasGrid = m_tabLayout.isGrid();
+    if (wasGrid && m_tabLayout.preference() == GraphicsSourceLayout::Grid && m_tabLayout.gridAvailable()
         && !m_activeView.activeTabId.isEmpty())
     {
-        const auto previous = m_previousGridClaims.find(m_activeView.activeTabId);
-        if (previous != m_previousGridClaims.end() && claimForTab(m_activeView.activeTabId) == nullptr)
+        if (const GridClaim* const target = m_tabLayout.replacementFor(m_activeView.activeTabId))
         {
-            // The active tab lost its temporary Grid cell to a topology change:
-            // move selection and chrome to the claiming cell (or the first cell
-            // in strip order) without mutating the displaced tab's saved state.
-            const GridClaim* target = nullptr;
-            for (const GridClaim& candidate : m_gridClaimsInStripOrder)
+            // The active tab lost its temporary Grid cell to a topology change: move
+            // selection and chrome without mutating the displaced tab's saved state.
+            m_tabLayout.setSelectionFitsGrid(true);
+            lightActivateGridClaim(*target);
+            if (!self)
             {
-                if (candidate.target == previous->second.target)
-                {
-                    target = &candidate;
-                    break;
-                }
-            }
-            if (target == nullptr && !m_gridClaimsInStripOrder.empty())
-            {
-                target = &m_gridClaimsInStripOrder.front();
-            }
-            if (target != nullptr)
-            {
-                m_gridSelectionIncompatible = false;
-                lightActivateGridClaim(*target);
-                if (!self)
-                {
-                    return;
-                }
+                return;
             }
         }
     }
-    if (!wasGrid && m_sourceLayoutPreference == GraphicsSourceLayout::Grid && m_gridEligibleCount >= 2
-        && !m_gridSelectionIncompatible && !gridSelectionCompatible())
+    if (!wasGrid && m_tabLayout.preference() == GraphicsSourceLayout::Grid && m_tabLayout.gridAvailable()
+        && m_tabLayout.selectionFitsGrid() && !gridSelectionCompatible())
     {
         // Eligibility returning alone does not re-enter Grid: the currently
         // selected representation must match its assigned Grid target.
-        m_gridSelectionIncompatible = true;
+        m_tabLayout.setSelectionFitsGrid(false);
     }
-    updateEffectiveSourceLayout();
-    if (m_gridClaimsChanged)
+    m_tabLayout.updateEffective();
+    if (m_tabLayout.takeClaimsChanged())
     {
-        m_gridClaimsChanged = false;
         syncAttachedTabStrip();
         if (!self)
         {
@@ -3816,7 +3608,7 @@ void GraphicsViewer::evaluateGridAfterTopology()
     {
         return;
     }
-    if (wasGrid && m_effectiveSourceLayout != GraphicsSourceLayout::Grid && !m_gridSelectionIncompatible)
+    if (wasGrid && !m_tabLayout.isGrid() && m_tabLayout.selectionFitsGrid())
     {
         // Eligibility-loss fallback to Tabs: restore the active tab's saved
         // Tabs presentation (mode/channel/camera) that Grid temporarily hid.
@@ -4564,7 +4356,7 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
         return;
     }
     // 3D-anchored tab: its own Grid-only page carries the claimed (or first cohort) 2D target.
-    const GridClaim* const claim = claimForTab(pageId);
+    const GridClaim* const claim = m_tabLayout.claimForTab(pageId);
     const std::string_view imageId = claim != nullptr
         ? (claim->target.isRange ? std::string_view{} : std::string_view(claim->target.resourceId))
         : std::string_view(entry.imageResourceId);
@@ -5028,7 +4820,7 @@ void GraphicsViewer::DetachedDataTab::releaseAbandonedTab() noexcept
 bool GraphicsViewer::canUserDetachDataTab(const QString& tabId) const noexcept
 {
     return !isDetachedHost() && tabEntryFor(tabId) != nullptr && attachedTabCount() >= 2
-        && m_effectiveSourceLayout == GraphicsSourceLayout::Tabs && !m_viewportOnly
+        && !m_tabLayout.isGrid() && !m_viewportOnly
         && m_imageBackend != nullptr && m_imageBackend->isSourceStripVisible();
 }
 
@@ -5551,7 +5343,7 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const
             return std::nullopt;
         }
     }
-    else if (m_effectiveSourceLayout != GraphicsSourceLayout::Grid)
+    else if (!m_tabLayout.isGrid())
     {
         if (PageEntry* const active = activeTabEntry(); active != nullptr && m_displayMode != active->displayMode)
         {
@@ -5765,7 +5557,7 @@ bool GraphicsViewer::attachDataTabAt(DetachedDataTab&& detached, std::optional<q
             if (position != currentSlot->pages.end())
             {
                 currentSlot->pages.erase(position);
-                m_userTabOrder.removeAll(tabId);
+                m_tabLayout.forget(tabId);
                 erasedOurEntry = true;
                 if (findTabEntry(*currentSlot, tabId) == nullptr)
                 {
@@ -5953,7 +5745,7 @@ bool GraphicsViewer::attachDataTabAt(DetachedDataTab&& detached, std::optional<q
     {
         orderSnapshot.push_back(tabId);
     }
-    m_userTabOrder = orderSnapshot;
+    m_tabLayout.setUserOrder(std::move(orderSnapshot));
     m_sourceState.pageKeys.insert(tabId, {binding.slot, resourceId});
     if (PageEntry* const inserted = findTabEntry(*slot, tabId); inserted != nullptr)
     {
@@ -6012,7 +5804,7 @@ bool GraphicsViewer::attachDataTabAt(DetachedDataTab&& detached, std::optional<q
     }
     // Activate and load the tab on this host (2D viewport state lives in the moved
     // page; saved 3D camera/appearance binds to this host's preinitialized 3D backend).
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.isGrid())
     {
         evaluateGridAfterTopology();
         if (!tabSurvived())
@@ -6402,7 +6194,7 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
         const QString pageId = page.pageId;
         const QString title = page.title;
         const RangeFrameChannel channel = page.activeChannel;
-        const GridClaim* const claim = claimForTab(pageId);
+        const GridClaim* const claim = m_tabLayout.claimForTab(pageId);
         const std::string_view imageId = claim != nullptr
             ? (claim->target.isRange ? std::string_view{} : std::string_view(claim->target.resourceId))
             : std::string_view(page.imageResourceId);
@@ -7028,7 +6820,7 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
             : (m_displayMode == GraphicsDisplayMode::Image2D
                 ? m_activeView.activeImageResourceId
                 : (!m_activeView.activeImageResourceId.isEmpty() ? m_activeView.activeImageResourceId : m_activeView.activeRangeResourceId));
-        if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+        if (m_tabLayout.isGrid())
         {
             // #854 F2b: the backend active page is the active cell's own page,
             // never the anchor page of a 3D tab's claimed target.
@@ -7270,7 +7062,7 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         const QString preferred = m_displayMode == GraphicsDisplayMode::Range2D
             ? m_activeView.activeRangeResourceId
             : (!m_activeView.activeImageResourceId.isEmpty() ? m_activeView.activeImageResourceId : m_activeView.activeRangeResourceId);
-        if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid && !m_activeView.activeTabId.isEmpty())
+        if (m_tabLayout.isGrid() && !m_activeView.activeTabId.isEmpty())
         {
             m_imageBackend->setActiveSource(m_activeView.activeTabId);
         }
@@ -7856,9 +7648,9 @@ GraphicsViewer::liveBarrierTargets(const GraphicsSourceRevision& committed,
                 targets.emplace_back(std::move(key), std::move(target), QPointer<GraphicsViewer>(const_cast<GraphicsViewer*>(host)));
             }
         };
-        if (host->m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+        if (host->m_tabLayout.isGrid())
         {
-            for (const GridClaim& claim : host->m_gridClaimsInStripOrder)
+            for (const GridClaim& claim : host->m_tabLayout.claims())
             {
                 if (!(claim.target.binding == committed.source))
                 {
@@ -8243,15 +8035,15 @@ void GraphicsViewer::setDisplayMode(const GraphicsDisplayMode mode)
     // uses): an unsupported request must not mutate Grid compatibility,
     // the effective layout, or the backend's source layout.
     const bool supported = sceneSupportsDisplayMode(mode);
-    if (supported && m_sourceLayoutPreference == GraphicsSourceLayout::Grid)
+    if (supported && m_tabLayout.preference() == GraphicsSourceLayout::Grid)
     {
         // #854 F2b: explicit mode selection follows the same compatibility
         // rule as resource selection — only the active tab's assigned 2D
         // Grid target keeps effective Grid; anything else temporarily
         // exits to Tabs without writing the stored layout preference.
-        const auto claim = claimForTab(m_activeView.activeTabId);
-        m_gridSelectionIncompatible = !(claim != nullptr && claim->mode() == mode);
-        updateEffectiveSourceLayout();
+        const auto claim = m_tabLayout.claimForTab(m_activeView.activeTabId);
+        m_tabLayout.setSelectionFitsGrid(claim != nullptr && claim->mode() == mode);
+        m_tabLayout.updateEffective();
         syncEffectiveLayoutToBackend();
     }
     const QPointer<GraphicsViewer> self(this);
@@ -8595,7 +8387,7 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
     // #854 F2b: no attached tabs remain; Grid eligibility falls back to Tabs
     // while the stored host layout preference is preserved.
     recomputeGridClaims();
-    updateEffectiveSourceLayout();
+    m_tabLayout.updateEffective();
     syncEffectiveLayoutToBackend();
     if (!self || m_fileOperations->openSerial() != resetSerial)
     {
@@ -8632,12 +8424,12 @@ GraphicsViewState GraphicsViewer::viewState() const
         || !m_activeView.root->pointClouds().empty() || !m_activeView.root->surfaces().empty())
         state.activeResourceId = m_activeView.activeFrameResourceId.toStdString();
     state.active2DSourceId = m_imageBackend->activeSource().toStdString();
-    state.sourceLayout = m_effectiveSourceLayout;
+    state.sourceLayout = m_tabLayout.effective();
     // #854 F2b: Grid availability is defined over attached-tab claims and is
     // meaningful even while the active tab shows a 3D mode. The 2D page list
     // keeps its mode filter in Tabs mode and lists Grid cells in Grid mode.
     state.sourceLayoutAvailable = hostSourceLayoutAvailable();
-    if (isTwoDimensionalMode() || m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (isTwoDimensionalMode() || m_tabLayout.isGrid())
     {
         state.pages = m_imageBackend->pageStates();
     }
@@ -9337,7 +9129,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
     if (!self || !imageBackendGuard) return;
     m_view3DBackend->setPreserveCameraOnHintChange(m_activeView.root->metadata().loadedFromFile);
     m_imageBackend->setPresentationEnabled(isTwoDimensionalMode()
-        || m_effectiveSourceLayout == GraphicsSourceLayout::Grid);
+        || m_tabLayout.isGrid());
     if (!self || !imageBackendGuard) return;
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
@@ -9355,7 +9147,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
     m_imageBackend->setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D);
     if (!self || !imageBackendGuard) return;
 
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.isGrid())
     {
         // #854 F2b: Grid temporarily renders each participating tab's claimed
         // 2D target through its own backend page. No tab's saved mode,
@@ -9687,12 +9479,12 @@ bool GraphicsViewer::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
 
 void GraphicsViewer::applyDisplayModeFallback()
 {
-    if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
+    if (m_tabLayout.isGrid())
     {
         // #854 F2b: effective Grid renders the active claim's temporary 2D
         // target; the host mode follows the claim without touching the
         // tab's saved preference (sync is suppressed while Grid is effective).
-        if (const auto claim = claimForTab(m_activeView.activeTabId))
+        if (const auto claim = m_tabLayout.claimForTab(m_activeView.activeTabId))
         {
             commitDisplayMode(claim->mode());
         }

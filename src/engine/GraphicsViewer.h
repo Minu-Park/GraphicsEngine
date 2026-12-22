@@ -34,6 +34,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/presentation/LivePresentationCycle.h"
 #include "engine/source/SourceTabs.h"
+#include "engine/source/TabLayout.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/ScreenProjection.h"
 
@@ -737,6 +738,7 @@ private:
     using DataTabAnchorKind = graphics::source::DataTabAnchorKind;
     using PageEntry = graphics::source::PageEntry;
     using SourceSlot = graphics::source::SourceSlot;
+    using GridClaim = graphics::source::GridClaim;
 
     /**
      * @brief One logical data tab detached from its departing Presentation Host (#854 F3).
@@ -814,45 +816,8 @@ private:
     /** Saves the outgoing active tab and loads the incoming one; a no-op for the current tab. */
     void switchActiveTab(SourceSlot& slot, const QString& tabId);
 
-    /** Source-qualified 2D target key of one Grid claim (#854 F2b, D-854-4). */
-    struct GridTargetKey
-    {
-        GraphicsSourceBinding binding;
-        bool isRange = false;
-        std::string resourceId;
-        [[nodiscard]] friend bool operator==(const GridTargetKey& left, const GridTargetKey& right)
-        {
-            return left.binding == right.binding && left.isRange == right.isRange
-                && left.resourceId == right.resourceId;
-        }
-        [[nodiscard]] friend bool operator<(const GridTargetKey& left, const GridTargetKey& right)
-        {
-            if (left.binding.slot != right.binding.slot) return left.binding.slot < right.binding.slot;
-            if (left.binding.incarnation != right.binding.incarnation)
-                return left.binding.incarnation < right.binding.incarnation;
-            if (left.isRange != right.isRange) return left.isRange < right.isRange;
-            return left.resourceId < right.resourceId;
-        }
-    };
-    /** Deterministic 2-pass Grid claim of one participating tab (#854 F2b). */
-    struct GridClaim
-    {
-        QString tabId;
-        GridTargetKey target;
-        /** 2D display mode that renders the claimed target. */
-        [[nodiscard]] GraphicsDisplayMode mode() const noexcept
-        {
-            return target.isRange ? GraphicsDisplayMode::Range2D : GraphicsDisplayMode::Image2D;
-        }
-    };
-    /**
-     * @brief Recomputes deterministic 2-pass Grid claims over all attached tabs.
-     * @details Pass 1: 2D-anchored tabs claim their own anchor. Pass 2: 3D-anchored
-     * tabs in stable strip order claim their first unclaimed cohort 2D target
-     * (Image2D before Range2D). Runs only on topology/eligibility/strip-order
-     * changes signalled by page reconciliation, never on selection alone.
-     */
-    void recomputeGridClaims();
+    /** Recomputes the Grid claims after the attached tabs or their order changed. */
+    void recomputeGridClaims() { m_tabLayout.recomputeClaims(m_sourceState.sourceSlots); }
     /** Pushes attached tabs, active tab and claimed Grid cells to the image backend. */
     void syncAttachedTabStrip();
     /**
@@ -861,27 +826,18 @@ private:
      *          the result becomes this host's user order for strip and Grid.
      */
     void applyAttachedTabReorder(const QStringList& tabIdsInOrder);
-    /**
-     * @brief Attached tab IDs in effective strip order (#843).
-     * @details User-ordered tabs first (in `m_userTabOrder`), then every other
-     *          attached tab in materialization (slot page) order. A tab
-     *          recreated after Close therefore follows the existing layout
-     *          ordering among unordered tabs, appended after ordered ones.
-     */
-    [[nodiscard]] QStringList userOrderedAttachedTabIds() const;
-    /** Attached (slot, entry) pairs in effective strip order; see userOrderedAttachedTabIds(). */
-    [[nodiscard]] std::vector<std::pair<const SourceSlot*, const PageEntry*>> userOrderedTabEntries() const;
-    /** Recomputes effective presentation from preference, eligibility and compatibility. */
-    void updateEffectiveSourceLayout();
+    /** Attached tab IDs in strip order. */
+    [[nodiscard]] QStringList userOrderedAttachedTabIds() const
+    {
+        return m_tabLayout.orderedTabIds(m_sourceState.sourceSlots);
+    }
     /** Applies a changed effective layout to the backend (no preference write). */
     void syncEffectiveLayoutToBackend();
     /** True when the active tab's current representation matches its Grid claim. */
     [[nodiscard]] bool gridSelectionCompatible() const;
-    /** Borrowed Grid claim of one tab, or null; never copies the claim on the warm path. */
-    [[nodiscard]] const GridClaim* claimForTab(const QString& tabId) const;
     [[nodiscard]] bool hostSourceLayoutAvailable() const noexcept
     {
-        return !m_viewportOnly && m_gridEligibleCount >= 2;
+        return !m_viewportOnly && m_tabLayout.gridAvailable();
     }
     /** Writes the stored layout preference (explicit user/API choice only) and applies it. */
     void applySourceLayoutPreference(GraphicsSourceLayout layout);
@@ -1534,29 +1490,10 @@ private:
 
     /** Saved 3D camera of the just-loaded tab, restored after its payload is applied. */
     std::optional<GraphicsCameraState> m_pendingTabCameraRestore;
-    /** Stored host layout preference; only explicit user/API layout choice writes it (#854 F2b). */
-    GraphicsSourceLayout m_sourceLayoutPreference = GraphicsSourceLayout::Tabs;
-    /** Effective presentation after eligibility fallback and selection compatibility. */
-    GraphicsSourceLayout m_effectiveSourceLayout = GraphicsSourceLayout::Tabs;
-    /** Sticky temporary exit from effective Grid after an incompatible selection. */
-    bool m_gridSelectionIncompatible = false;
-    /** Deterministic Grid claims by tab ID and in stable strip order (#854 F2b). */
-    std::map<QString, GridClaim> m_gridClaimsByTab;
-    /** Claims replaced by the latest topology recompute, for displaced-cell detection. */
-    std::map<QString, GridClaim> m_previousGridClaims;
-    /** True when the latest recompute changed the claim map (or eligible count). */
-    bool m_gridClaimsChanged = false;
-    std::vector<GridClaim> m_gridClaimsInStripOrder;
-    int m_gridEligibleCount = 0;
+    /** Strip order, Grid claims, and the wanted and effective layout of the attached tabs. */
+    graphics::source::TabLayout m_tabLayout;
     /** Number of attached-tab strip pushes; warmed same-shape commits must not increase it. */
     std::uint64_t m_tabStripSyncCount = 0;
-    /**
-     * @brief User-defined strip order of attached tab IDs on this host (#843).
-     * @details Written only by a completed strip reorder; pruned to attached
-     *          tabs at every strip sync. Tabs absent here keep materialization
-     *          order after the ordered ones (see userOrderedAttachedTabIds()).
-     */
-    QStringList m_userTabOrder;
     /** True when a tab load set the display mode whose payload has not been applied yet. */
     bool m_tabModePendingPayload = false;
 

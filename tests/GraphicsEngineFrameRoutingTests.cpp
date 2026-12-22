@@ -10531,7 +10531,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     };
     const auto claimIs = [](GraphicsViewer& viewer, const QString& tabId, bool isRange,
                             const std::string& resourceId) {
-        const auto claim = viewer.claimForTab(tabId);
+        const auto claim = viewer.m_tabLayout.claimForTab(tabId);
         return claim != nullptr && claim->target.isRange == isRange
             && claim->target.resourceId == resourceId;
     };
@@ -10570,12 +10570,12 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     const QString tabA = tabIdOf(engine, "range.a");
 
     // Pass 1 claims B/D/A; Pass 2 deduplicates C1/C2 (both candidates claimed).
-    QCOMPARE(engine.m_gridEligibleCount, 3);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{3});
     QVERIFY(claimIs(engine, tabB, false, "image.b"));
     QVERIFY(claimIs(engine, tabD, false, "image.d"));
     QVERIFY(claimIs(engine, tabA, true, "range.a"));
-    QVERIFY(engine.claimForTab(tabC1) == nullptr);
-    QVERIFY(engine.claimForTab(tabC2) == nullptr);
+    QVERIFY(engine.m_tabLayout.claimForTab(tabC1) == nullptr);
+    QVERIFY(engine.m_tabLayout.claimForTab(tabC2) == nullptr);
     QVERIFY(engine.viewState().sourceLayoutAvailable);
 
     // Save C1's 3D presentation, then enter Grid from B's compatible selection.
@@ -10603,18 +10603,18 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     F2bFrameSpec withoutB = full;
     withoutB.images = {{"image.d", "", ""}};
     QVERIFY(engine.setFrame(f2bFrame(withoutB)).admitted());
-    QCOMPARE(engine.m_gridEligibleCount, 2);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{2});
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
     QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "image.d"));
-    QVERIFY(engine.claimForTab(tabC1) == nullptr);
+    QVERIFY(engine.m_tabLayout.claimForTab(tabC1) == nullptr);
 
     // Withdraw D: eligible 2 -> 1 falls back to Tabs (preference preserved).
     F2bFrameSpec withoutBD = withoutB;
     withoutBD.images.clear();
     QVERIFY(engine.setFrame(f2bFrame(withoutBD)).admitted());
-    QCOMPARE(engine.m_gridEligibleCount, 1);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{1});
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Grid);
     QVERIFY(!engine.viewState().sourceLayoutAvailable);
     QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "range.a"));
     QVERIFY(controls->isVisible());
@@ -10623,7 +10623,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     F2bFrameSpec cloudsAgain = withoutBD;
     cloudsAgain.ranges.clear();
     QVERIFY(engine.setFrame(f2bFrame(cloudsAgain)).admitted());
-    QCOMPARE(engine.m_gridEligibleCount, 0);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{0});
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
     QCOMPARE(engine.m_activeView.activeTabId, tabC1);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
@@ -10631,7 +10631,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     // Full topology returns: selection (C1 3D) is incompatible, so effective
     // presentation stays Tabs despite the stored Grid preference.
     QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
-    QCOMPARE(engine.m_gridEligibleCount, 3);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{3});
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
     QCOMPARE(engine.m_activeView.activeTabId, tabC1);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
@@ -10736,12 +10736,12 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     // Detach Range A's tab from this host (#844 seam): Pass 2 gives the first
     // eligible 3D tab in strip order (C1) the Range A Grid cell; C2 deduplicates.
     QVERIFY(engine.retireClosedIndependentTab(tabA));
-    QCOMPARE(engine.m_gridEligibleCount, 2);
-    const auto claimC1 = engine.claimForTab(tabC1);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{2});
+    const auto claimC1 = engine.m_tabLayout.claimForTab(tabC1);
     QVERIFY(claimC1 != nullptr && claimC1->target.isRange
             && claimC1->target.resourceId == "range.a");
-    QVERIFY(engine.claimForTab(tabC2) == nullptr);
-    const auto claimB = engine.claimForTab(tabB);
+    QVERIFY(engine.m_tabLayout.claimForTab(tabC2) == nullptr);
+    const auto claimB = engine.m_tabLayout.claimForTab(tabB);
     QVERIFY(claimB != nullptr && !claimB->target.isRange
             && claimB->target.resourceId == "image.b");
 
@@ -10768,21 +10768,21 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     QVERIFY(engine.roiRecords(tabC1).has_value());
     QVERIFY(!engine.roiRecords(tabB).has_value());
 
-    const std::map<QString, GraphicsViewer::GridClaim> claimsBeforeSelection = engine.m_gridClaimsByTab;
+    const std::vector<GraphicsViewer::GridClaim> claimsBeforeSelection = engine.m_tabLayout.claims();
 
     // Selecting non-participating C2's explicit 3D resource exits effective
     // Grid to Tabs for the exact resource, without writing the preference,
     // stealing a cell, or mutating C2's saved state.
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Grid);
     QCOMPARE(engine.m_activeView.activeTabId, tabC2);
     QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("cloud.c2"));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
-    QCOMPARE(engine.m_gridClaimsByTab.size(), claimsBeforeSelection.size());
-    for (const auto& [tabId, claim] : claimsBeforeSelection)
+    QCOMPARE(engine.m_tabLayout.claims().size(), claimsBeforeSelection.size());
+    for (const GraphicsViewer::GridClaim& claim : claimsBeforeSelection)
     {
-        const auto current = engine.claimForTab(tabId);
+        const auto current = engine.m_tabLayout.claimForTab(claim.tabId);
         QVERIFY(current != nullptr && current->target == claim.target);
     }
     QCOMPARE(entryOf(engine, tabC2)->displayMode, GraphicsDisplayMode::PointCloud3D);
@@ -10792,7 +10792,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     // while C2's selected representation remains incompatible.
     QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Grid);
     QCOMPARE(engine.m_activeView.activeTabId, tabC2);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
 
@@ -10803,13 +10803,13 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
 
     // Explicit Tabs persists across compatible selections and revisions.
     QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Tabs);
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
     QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
     QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Tabs);
 
     // Explicit Grid from an incompatible (C1 3D) selection enters Grid by
     // picking a compatible cell without mutating C1's saved Tabs state.
@@ -10854,8 +10854,8 @@ void GraphicsEngineFrameRoutingTests::f2UnsupportedModeRequestLeavesGridUntouche
     const auto assertGridUntouched = [&] {
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
         QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
-        QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
-        QCOMPARE(engine.m_effectiveSourceLayout, GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_tabLayout.effective(), GraphicsSourceLayout::Grid);
         QCOMPARE(backend->sourceLayout(), GraphicsSourceLayout::Grid);
         QCOMPARE(activeResourceId(engine), QStringLiteral("image.1"));
         const auto resource = engine.activeFrameResource();
@@ -13514,26 +13514,26 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
         QVERIFY(c1Before != nullptr);
         const auto c1Camera = c1Before->saved3DCamera;
         QVERIFY(c1Camera.has_value());
-        const auto claimA = engine.claimForTab(tabA);
+        const auto claimA = engine.m_tabLayout.claimForTab(tabA);
         QVERIFY(claimA != nullptr && claimA->target.isRange && claimA->target.resourceId == "range.a");
-        QVERIFY(engine.claimForTab(tabC1) == nullptr);
+        QVERIFY(engine.m_tabLayout.claimForTab(tabC1) == nullptr);
 
         auto detachedTab = engine.takeDataTab(tabA);
         QVERIFY(detachedTab.has_value());
-        const auto claimC1AfterDetach = engine.claimForTab(tabC1);
+        const auto claimC1AfterDetach = engine.m_tabLayout.claimForTab(tabC1);
         QVERIFY(claimC1AfterDetach != nullptr && claimC1AfterDetach->target.isRange
                 && claimC1AfterDetach->target.resourceId == "range.a");
         QVERIFY(detached.attachDataTab(std::move(*detachedTab)));
-        const auto claimC1OnDetachedHost = engine.claimForTab(tabC1);
+        const auto claimC1OnDetachedHost = engine.m_tabLayout.claimForTab(tabC1);
         QVERIFY(claimC1OnDetachedHost != nullptr && claimC1OnDetachedHost->target.isRange);
 
         auto backTab = detached.takeDataTab(tabA);
         QVERIFY(backTab.has_value());
         QVERIFY(engine.attachDataTab(std::move(*backTab)));
-        const auto claimARestored = engine.claimForTab(tabA);
+        const auto claimARestored = engine.m_tabLayout.claimForTab(tabA);
         QVERIFY(claimARestored != nullptr && claimARestored->target.isRange
                 && claimARestored->target.resourceId == "range.a");
-        QVERIFY(engine.claimForTab(tabC1) == nullptr);
+        QVERIFY(engine.m_tabLayout.claimForTab(tabC1) == nullptr);
         const auto* c1After = f3EntryOf(engine, tabC1);
         QVERIFY(c1After != nullptr);
         QCOMPARE(c1After->displayMode, GraphicsDisplayMode::PointCloud3D);
@@ -15326,7 +15326,7 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
         QVERIFY(engine.canUserDetachDataTab(tabB));
 
         QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
-        QCOMPARE(engine.m_effectiveSourceLayout, GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_tabLayout.effective(), GraphicsSourceLayout::Grid);
         QVERIFY(!engine.canUserDetachDataTab(tabA));
         QVERIFY(!engine.takeDataTabForUserAction(tabA).has_value());
         QCOMPARE(engine.attachedTabCount(), 2);
@@ -18310,7 +18310,7 @@ void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMu
         QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
         settle();
         QStringList gridOrder;
-        for (const auto& claim : engine.m_gridClaimsInStripOrder)
+        for (const auto& claim : engine.m_tabLayout.claims())
             gridOrder.push_back(claim.tabId);
         QCOMPARE(gridOrder, reordered);
         QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
@@ -18735,7 +18735,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachBackAppendsEndAndCloseRecreateOrde
         QCOMPARE(after.last(), detachTabId);
         // Grid claims follow the resulting strip order.
         QStringList gridOrder;
-        for (const auto& claim : engine.m_gridClaimsInStripOrder)
+        for (const auto& claim : engine.m_tabLayout.claims())
             gridOrder.push_back(claim.tabId);
         QCOMPARE(gridOrder, after);
     }
