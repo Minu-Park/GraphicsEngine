@@ -6,6 +6,10 @@
 #include <QImage>
 #include <QtTest/QtTest>
 #include <rhi/qrhi.h>
+#include <rhi/qrhi_platform.h>
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#include <QVulkanInstance>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -24,10 +28,13 @@ constexpr QSize logicalSize{200, 200};
 
 #if defined(Q_OS_MACOS)
 constexpr auto requestedBackend = QRhi::Metal;
+using BackendInitParams = QRhiMetalInitParams;
 #elif defined(Q_OS_WIN)
 constexpr auto requestedBackend = QRhi::D3D11;
+using BackendInitParams = QRhiD3D11InitParams;
 #else
 constexpr auto requestedBackend = QRhi::Vulkan;
+using BackendInitParams = QRhiVulkanInitParams;
 #endif
 
 // Reuses the repository gate convention: GRAPHICSENGINE_TEST_REQUIRE_NATIVE
@@ -71,6 +78,9 @@ int deviceRequirement(QString& invalidReason)
 // Member order destroys the target objects before the device.
 struct OffscreenTarget
 {
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+    QVulkanInstance instance;
+#endif
     std::unique_ptr<QRhi> rhi;
     std::unique_ptr<QRhiTexture> color;
     std::unique_ptr<QRhiRenderBuffer> depth;
@@ -80,7 +90,17 @@ struct OffscreenTarget
 
     bool create(const QSize& pixels, QString& why)
     {
-        QRhiInitParams params;
+        // QRhi::create() reads the backend's own parameter type.
+        BackendInitParams params;
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+        instance.setExtensions(QRhiVulkanInitParams::preferredInstanceExtensions());
+        if (!instance.create()) {
+            why = QStringLiteral("QVulkanInstance creation failed (VkResult %1, QPA %2)")
+                      .arg(instance.errorCode()).arg(QGuiApplication::platformName());
+            return false;
+        }
+        params.inst = &instance;
+#endif
         QRhi::Flags flags;
         // Same variable the Windows RHI lane sets; on D3D11 the
         // PreferSoftwareRenderer flag selects the WARP adapter.
