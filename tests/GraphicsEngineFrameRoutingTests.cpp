@@ -3365,6 +3365,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     const auto staticGeneration = engine.m_liveAnalysisBindings.back().displayedGeneration;
     const auto history = engine.analysisResults();
     engine.setDiagnosticsEnabled(true);
+    QList<int> applied;
     const auto submit = [&](int index, int value)
     {
         FrameInput input;
@@ -3372,8 +3373,9 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
             builder.revise(frame(value));
             builder.content().metadata.frameIndex = index;
         });
-        input.onApplied = [&engine, value]()
+        input.onApplied = [&engine, &applied, index, value]()
         {
+            applied.push_back(index);
             for (const auto& binding : engine.m_liveAnalysisBindings)
                 if (binding.live && binding.plot)
                     QCOMPARE(binding.plot->analysisData().statistics.front().mean, double(value));
@@ -3390,10 +3392,12 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3));
 
     // While the analysis worker is parked, the GUI thread keeps admitting frames: it neither
-    // calculates them itself nor queues them. Releasing the worker presents only the latest one.
+    // calculates them itself nor queues them. Releasing the worker presents at most the frame whose
+    // calculation was already waiting for it, then the latest one.
     {
         AnalysisPoolGate gate(engine.m_livePresentationCycle.analysisPool());
         QVERIFY(gate.waitForEntry());
+        applied.clear();
         for (int index = 1000; index < 1010; ++index)
         {
             QVERIFY(submit(index, 42 + index % 10));
@@ -3406,7 +3410,8 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
         gate.release();
         QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1009));
         QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
-        QVERIFY(engine.m_diagnosticLiveAnalysis.count > quint64(3));
+        QVERIFY(applied == QList<int>({1009}) || applied == QList<int>({1000, 1009}));
+        QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3 + 3 * applied.size()));
     }
     engine.setDiagnosticsEnabled(false);
     engine.setDiagnosticsEnabled(true);
