@@ -53,12 +53,8 @@ AI_TOOLS = r"(?:dot|codex|chatgpt|copilot|claude|cursor|gemini|qwen|deepseek|ope
 AI_NAME = re.compile(rf"^{AI_TOOLS}(?: (?:ai|bot|cli|code|agent))?(?:\[bot\])?$", re.I)
 GENERATED_BY = re.compile(rf"\bgenerated\s+(?:with|by)\s+\[?{AI_TOOLS}\b", re.I)
 CO_AUTHOR = re.compile(r"^[ \t]*Co-authored-by:[ \t]*(.*?)\s*<([^>]+)>\s*$", re.I | re.M)
-DELEGATOR_ONLY = re.compile(r"^\s*Merge:\s*delegator-only\s*$", re.I | re.M)
 PREREQUISITES = re.compile(r"^\s*(?:Merges after|Depends on):([^\r\n]*)$", re.I | re.M)
 DEPENDENCY_LIST = re.compile(r"\s*#([1-9][0-9]*)(?:[ ,]+#[1-9][0-9]*)*\s*")
-PROJECT_VERSION = re.compile(r"(?im)^[ \t]*project\s*\(\s*GraphicsEngine\s+VERSION\s+([0-9]+(?:\.[0-9]+){1,3})\b")
-OWNER_PATHS = ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS")
-TRUSTED_POLICY_PATHS = (".github/workflows", ".github/scripts", "tools/git")
 PREVIEW_TOOL = "tools/git/docs_merge_preview.py"
 WINDOWS_VALIDATION = re.compile(r"^(?:#{1,6}\s+)?Local Windows validation\s*\(([0-9a-f]{7,40})\)\s*$", re.I)
 WINDOWS_RESULT = re.compile(r"^Result:\s*(passed|failed)\s*$", re.I)
@@ -226,19 +222,6 @@ def check_commit_policy(base: str, head: str) -> None:
         if ai_identity(author, author_email) or ai_identity(committer, committer_email):
             raise Refused(f"commit {oid[:12]} carries AI-tool Git identity; use an authorized repository identity")
         check_attribution(message, f"commit {oid[:12]}")
-
-
-def require_delegator_for_metadata(base: str, head: str, body: str) -> None:
-    if DELEGATOR_ONLY.search(body):
-        raise Refused("the PR is marked delegator-only")
-    paths = git("diff", "--name-only", "-z", f"{base}..{head}", "--", *OWNER_PATHS)
-    if paths:
-        raise Refused("ownership changes need the delegator to merge")
-    if git("diff", "--name-only", "-z", f"{base}..{head}", "--", *TRUSTED_POLICY_PATHS):
-        raise Refused("CI or merge-policy changes need the delegator to review and merge")
-    versions = [PROJECT_VERSION.findall(git("show", f"{oid}:CMakeLists.txt")) for oid in (base, head)]
-    if len(versions[0]) != 1 or versions[0] != versions[1]:
-        raise Refused("a release/version change or unverifiable version needs the delegator to merge")
 
 
 @dataclass(frozen=True)
@@ -940,13 +923,11 @@ def validation_admission(number: int, expected_head: str, expected_base: str | N
 
 
 def validation_tree(pr: dict) -> str:
-    """Fetch canonical PR inputs as objects only, then check the landed policy."""
+    """Fetch canonical PR inputs as objects only, then compute the squash tree."""
     base, head = pr["base"]["sha"], pr["head"]["sha"]
     git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
         "--no-auto-maintenance", "origin", f"refs/heads/{MAIN}", f"refs/pull/{pr['number']}/head")
-    tree = local_squash(base, head)
-    require_delegator_for_metadata(base, tree, pr.get("body") or "")
-    return tree
+    return local_squash(base, head)
 
 
 def verify_actions_context(base: str) -> None:
@@ -970,7 +951,6 @@ def materialize_validation_tree(base: str, head: str, tree: str, destination: Pa
         "--no-auto-maintenance", "origin", base, head)
     if local_squash(base, head) != tree:
         raise Refused("lane recomputation does not match the admitted validation tree")
-    require_delegator_for_metadata(base, tree, "")
     if destination.exists() or destination.is_symlink():
         raise Refused("validation checkout requires a fresh destination")
     local = sha(git("-c", "user.name=GE Validation", "-c", "user.email=validation@example.invalid",
@@ -1131,10 +1111,6 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
     if not isinstance(body, str):
         raise Refused("invalid PR body")
     check_attribution(f"{title}\n{body}", "PR title or description")
-    # Protected proposal inputs cannot disappear through convergence. Also check
-    # the actual landed tree: it is the result GitHub must ultimately return.
-    require_delegator_for_metadata(comparison, head, body)
-    require_delegator_for_metadata(base, tree, body)
     check_dependencies(number, body, base)
     landed_scope = check_landed_policy(base, tree)
     if override is None:

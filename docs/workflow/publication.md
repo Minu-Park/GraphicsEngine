@@ -16,10 +16,10 @@ Declare each prerequisite as `Merges after: #<number>` in the PR body. Never mer
 
 ## Merge
 
-- Merge requires explicit authorization for the exact PR head. The coordinator (not an implementation delegate) checks an open, ready, mergeable same-repository PR to `main`, its actual live target and head, qualifying exact-head review and official CI, no trusted current-head local Windows failure, resolved dependencies and trusted repository policy. Compute the full prospective squash with local `git merge-tree --write-tree` (Git 2.38+); conflicts, empty results and unverifiable inputs stop. Verify both the proposal and what will land for protected paths and release/version policy. Check attribution, whitespace and the current trusted Markdown policy on the local result.
+- Merge requires explicit authorization for the exact PR head. The coordinator (not an implementation delegate) checks an open, ready, mergeable same-repository PR to `main`, its actual live target and head, qualifying exact-head review and official CI, no trusted current-head local Windows failure, resolved dependencies and trusted repository policy. Compute the full prospective squash with local `git merge-tree --write-tree` (Git 2.38+); conflicts, empty results and unverifiable inputs stop. Check attribution, whitespace and the current trusted Markdown policy on the local result.
 - Trusted successful GE CI is required for this exact head. An earlier base is valid when official v3 or v4 attests the original tested tree and its required jobs passed. The older run must cover at least the current landing scope: docs-only does not cover a full landing. Advancing main alone does not invalidate that run or require a new CI dispatch; it also does not mean current main was tested. A missing, wrong-head, pending or failed run does not count. When GitHub itself requires a check, review or other protection, a server refusal stops the merge. Do not pass administrative or bypass options or use another endpoint to evade it.
 - The auxiliary GitHub test-merge ref can be stale or absent. It is required only by the narrower diagnostic preview, not by official CI or the ordinary merge's local calculation. The tool rechecks actual GitHub refs and local policy immediately before the normal expected-head squash, with a deterministic message identifying the PR/head or its issue references. Verify GitHub returns the expected sole parent and whole tree before reporting success.
-- Changes to trusted CI or merge policy, ownership, version/tag/release metadata and release branch cutover remain coordinator-only and need explicit owner approval. Mark them `Merge: delegator-only`; neither the ordinary tool nor its compatibility flag accepts them. Use the separate prior-trusted coordinator cutover in [validation](validation.md#ci-and-merge-evidence). GitHub mergeability is not evidence that CI or review passed.
+- Changes to trusted CI or merge policy, ownership, version/tag/release metadata and release branch cutover need explicit owner approval. Name such a change when asking to merge it, because the tool does not stop on these paths. They use the ordinary review, CI and merge route; [validation](validation.md#ci-and-merge-evidence) states what that CI covers. GitHub mergeability is not evidence that CI or review passed.
 
 ### Explicit owner override
 
@@ -61,8 +61,7 @@ refs are not a positive result.
 This is a narrower diagnosis, not merge approval or reusable CI evidence. The
 normal merge checks the actual local combined tree without relying on this
 preview. Official validation independently computes and verifies the exact local squash tree. A conflict
-or failed local policy stops ordinary merge; a protected policy or release
-change still requires separate coordinator handling.
+or failed local policy stops ordinary merge.
 
 ### Merge race boundary
 

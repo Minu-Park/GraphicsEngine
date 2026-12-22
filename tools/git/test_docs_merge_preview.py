@@ -160,8 +160,8 @@ class PreviewTests(unittest.TestCase):
         self.set_trial()
         self.assert_refuses("outside ordinary added/edited prose")
 
-    def test_declared_dependencies_and_protected_scope_not_previewed(self):
-        for body in ("Merge: delegator-only", "Merges after: #7", "Depends on: #7"):
+    def test_declared_dependencies_not_previewed(self):
+        for body in ("Merges after: #7", "Depends on: #7"):
             self.assert_refuses("ordinary PR targeting main", body=body)
 
     def test_local_object_replacement_refuses(self):

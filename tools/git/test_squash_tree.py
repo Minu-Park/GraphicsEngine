@@ -210,6 +210,29 @@ class RealSquashTreeTests(unittest.TestCase):
         self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
         self.assertEqual(output.read_text().splitlines(), ["scope=full", f"head_sha={local}", f"base_sha={base}"])
 
+    def test_ci_tool_ownership_and_version_changes_are_validated_like_any_other_change(self):
+        self.git(self.source, "switch", "topic")
+        changes = {".github/scripts/check.py": "print('checked')\n", "tools/git/extra.py": "VALUE = 1\n",
+                   flow.WORKFLOW: "name: changed\n", ".github/CODEOWNERS": "* @owner\n",
+                   "CMakeLists.txt": "project(GraphicsEngine VERSION 2.0.1)\n"}
+        for name, text in changes.items():
+            target = self.source / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_text(text, encoding="utf-8")
+        self.head = self.commit("Change CI, tools, ownership and version")
+        self.git(self.source, "switch", "main")
+        pr = self.build_current()
+        base = pr["base"]["sha"]
+        candidate = self.client.parent / "candidate"
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_SHA": base, "GITHUB_REPOSITORY": flow.REPO, "GITHUB_RUN_ATTEMPT": "1"}
+        with (patch.object(flow, "ROOT", self.client), patch.object(flow, "verify_origin"),
+              patch.dict(os.environ, env)):
+            tree = flow.validation_tree(pr)
+            flow.materialize_validation_tree(base, self.head, tree, candidate)
+        for name, text in changes.items():
+            self.assertEqual((candidate / name).read_text(encoding="utf-8"), text)
+
     def test_clean_same_file_overlap_retains_both_disjoint_edits_in_actual_combined_tree(self):
         final = self.check_success(overlap=True)
         self.assertIn("changed by topic", final)

@@ -50,8 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Run from a trusted main checkout with the live base and PR commit fetched. "
         "GitHub's merge request atomically pins the PR head, not the main tip; "
-        "server-side branch protection remains the enforcement boundary. "
-        "CI/merge-policy, ownership and release changes need a delegator's separate review and merge."))
+        "server-side branch protection remains the enforcement boundary."))
     parser.add_argument("pr", type=int, metavar="PR")
     parser.add_argument("--expect-head", metavar="SHA")
     parser.add_argument("--dry-run", action="store_true", help="perform only read-only checks")

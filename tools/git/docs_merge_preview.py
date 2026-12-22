@@ -91,7 +91,7 @@ def metadata(pr: dict, number: int, repo: str, expected_head: str | None) -> tup
             or head["repo"].get("full_name") != repo
             or base["repo"].get("full_name") != repo or pr.get("stack") is not None
             or not isinstance(body, str)
-            or re.search(r"^\s*(?:merge:\s*delegator-only|merges after:|depends on:)", body, re.I | re.M)):
+            or re.search(r"^\s*(?:merges after:|depends on:)", body, re.I | re.M)):
         raise PreviewRefused("requires one open, mergeable same-repository ordinary PR targeting main")
     candidate, merge = head.get("sha"), pr.get("merge_commit_sha")
     if (not isinstance(candidate, str) or not isinstance(merge, str)
