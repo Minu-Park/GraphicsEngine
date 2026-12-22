@@ -190,6 +190,37 @@ function(graphicsengine_assert_qt_core_only target_name)
     graphicsengine_assert_target_dependencies("${target_name}" TRUE FALSE)
 endfunction()
 
+# Renderer-neutral sources must not include VTK/QVTK headers or anything under
+# graphics/vtk/. The engine/backends 3D adapter is the seam that may name the
+# concrete renderers; these owners stay renderer-neutral.
+function(graphicsengine_assert_neutral_includes_no_vtk)
+    set(_guarded_files "")
+    file(GLOB_RECURSE _rhi_files LIST_DIRECTORIES FALSE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/rhi/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/rhi/*.cpp")
+    file(GLOB_RECURSE _data_files LIST_DIRECTORIES FALSE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/data/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/data/*.cpp")
+    list(APPEND _guarded_files ${_rhi_files} ${_data_files}
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/GraphicsViewer.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/GraphicsViewer.cpp")
+    foreach(_file IN LISTS _guarded_files)
+        file(STRINGS "${_file}" _includes REGEX "#include")
+        foreach(_include IN LISTS _includes)
+            string(STRIP "${_include}" _trimmed_include)
+            if(NOT _trimmed_include MATCHES "^#include")
+                continue()
+            endif()
+            string(TOLOWER "${_trimmed_include}" _lower_include)
+            if(_lower_include MATCHES "vtk")
+                message(FATAL_ERROR
+                    "[GraphicsEngine] Boundary violation: renderer-neutral file ${_file} includes a VTK header: ${_trimmed_include}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+graphicsengine_assert_neutral_includes_no_vtk()
+
 add_library(GraphicsEngineContracts INTERFACE)
 add_library(GraphicsEngine::Contracts ALIAS GraphicsEngineContracts)
 target_compile_features(GraphicsEngineContracts INTERFACE cxx_std_17)
