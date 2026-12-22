@@ -445,6 +445,20 @@ void VtkViewBackend::resetView()
     withRenderer(m_widget, [&](auto& view) { return view.resetCamera(); });
 }
 
+bool VtkViewBackend::setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane)
+{
+    return withRenderer(m_widget, [&](auto& view) -> bool {
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+        if constexpr (std::is_same_v<std::remove_reference_t<decltype(view)>, ge::rhi::RhiViewerWidget>)
+            return view.setRangeInspectionReferencePlane(std::move(plane));
+#else
+        (void)view;
+        (void)plane;
+#endif
+        return false;
+    });
+}
+
 void VtkViewBackend::setPointInspectionEnabled(const bool enabled)
 {
     withRenderer(m_widget, [&](auto& view) { return view.setPointInspectionEnabled(enabled); });

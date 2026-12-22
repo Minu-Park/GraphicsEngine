@@ -650,7 +650,8 @@ PickedRangeSample readRangePick(const OrganizedSource& source, std::size_t sampl
     const auto width = static_cast<std::size_t>(range.width);
     PickedRangeSample result{source.revision, sample,
         GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(range,sample),
-        range.usesPixelGridXY(), range.zValues[sample], std::nullopt, std::nullopt, std::nullopt,
+        range.usesPixelGridXY(), range.lengthUnit != GraphicsLengthUnit::Unspecified,
+        range.zValues[sample], std::nullopt, std::nullopt, std::nullopt,
         {source.inspectionResource, int(sample % width), int(sample / width)}};
     if (!range.rangeRaw.empty()) result.rawSensorDepth = range.rangeRaw[sample];
     if (range.intensitySampleIsValid(sample)) result.intensity = range.intensity[sample];

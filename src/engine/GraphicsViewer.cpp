@@ -9634,6 +9634,12 @@ bool GraphicsViewer::set3DCamera(const GraphicsCameraState& state)
     return m_vtkBackend->setCameraState(state);
 }
 
+bool GraphicsViewer::setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane)
+{
+    if (QThread::currentThread() != thread() || (plane && !isThreeDimensionalMode())) return false;
+    return m_vtkBackend->setRangeInspectionReferencePlane(std::move(plane));
+}
+
 bool GraphicsViewer::setActive2DSource(const QString& pageId)
 {
     if (QThread::currentThread() != thread()) return false;

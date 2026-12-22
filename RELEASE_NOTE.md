@@ -5,6 +5,8 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- The opt-in native Viewer can report signed deviation from a caller-supplied reference plane for a picked calibrated Range sample. The plane is evaluated against the original coordinates of each submitted frame, in millimetres.
+
 - The optional native FrameBridge SDK now supports routed writer publication and atomic mixed-frame transactions with typed enqueue outcomes. The existing publish API and wire format are unchanged.
 
 - Frame IPC now always uses native transport in DEFAULT and HEADLESS. This removes the old Qt LocalIpc SDK and the Qt FramePlane C++ ABI; rebuild old clients using the [native migration guide](docs/operations/build.md#migrate-from-qt-localipc). Qt/VTK rendering and the frame wire protocol are unchanged. An Engine-only consumer may still omit FramePlane.

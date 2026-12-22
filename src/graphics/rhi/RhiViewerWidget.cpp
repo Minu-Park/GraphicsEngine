@@ -130,6 +130,7 @@ void RhiViewerWidget::clearData()
     m_hasTriangles = false;
     m_drag.reset();
     m_rangePick.reset();
+    m_rangeReference.reset();
     m_nextRangeInspectionResource.clear();
     m_camera.reset();
     m_established.reset();
@@ -271,6 +272,20 @@ void RhiViewerWidget::setScreenProjection(const GraphicsScreenProjection::Transf
     update();
 }
 
+bool RhiViewerWidget::setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane)
+{
+    const auto selected = m_rangePick ? m_core.followRangePick(*m_rangePick) : RangePickUpdate{};
+    if (plane) {
+        if (!selected.sample || selected.sample->pixelGridXY || !selected.sample->hasLengthUnit
+            || !plane->signedDistanceMm(selected.sample->position)) return false;
+        m_rangeReference = RangeReference{selected.sample->anchor.resource, *plane};
+    } else {
+        m_rangeReference.reset();
+    }
+    if (selected.sample) reportInspection(rangeInspectionText(*selected.sample));
+    return true;
+}
+
 void RhiViewerWidget::setPointInspectionEnabled(bool enabled)
 {
     m_inspection = enabled;
@@ -289,11 +304,21 @@ void RhiViewerWidget::reportInspection(const QString& text)
 
 QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) const
 {
-    auto detail = tr("Sample %1  X %2  Y %3 (%4)  Z %5 mm").arg(point.sample)
-        .arg(point.position[0], 0, 'f', 3).arg(point.position[1], 0, 'f', 3)
-        .arg(point.pixelGridXY ? tr("px") : tr("mm")).arg(point.position[2], 0, 'f', 3);
+    auto detail = tr("Sample %1  X %2  Y %3").arg(point.sample)
+        .arg(point.position[0], 0, 'f', 3).arg(point.position[1], 0, 'f', 3);
+    if (point.pixelGridXY) detail += tr(" (px)");
+    else if (point.hasLengthUnit) detail += tr(" (mm)");
+    detail += tr("  Z %1").arg(point.position[2], 0, 'f', 3);
+    if (point.hasLengthUnit) detail += tr(" mm");
     if (point.rawSensorDepth) detail += tr("  Raw %1").arg(*point.rawSensorDepth);
     if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
+    if (m_rangeReference && m_rangeReference->resource == point.anchor.resource
+        && !point.pixelGridXY && point.hasLengthUnit) {
+        if (const auto distance = m_rangeReference->plane.signedDistanceMm(point.position)) {
+            const QString sign = *distance > 0.0 ? QStringLiteral("+") : QString{};
+            detail += tr("  Plane deviation %1 mm").arg(sign + QString::number(*distance, 'g', 9));
+        }
+    }
     return detail;
 }
 
@@ -428,6 +453,8 @@ void RhiViewerWidget::finishSubmission()
     if (newContent && m_rangePick) {
         const auto current = m_core.followRangePick(*m_rangePick);
         if (!current.sameResource) {
+            if (m_rangeReference && m_rangeReference->resource == m_rangePick->resource)
+                m_rangeReference.reset();
             m_rangePick.reset();
             reportInspection({});
         } else {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RhiDrawCore.h"
+#include "data/GraphicsReferencePlane.h"
 #include "graphics/PresentationPaintCounters.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -52,6 +53,7 @@ public:
     void zoomCamera(double factor);
     void resetCamera();
     void setNextRangeInspectionResource(QString resource) { m_nextRangeInspectionResource = std::move(resource); }
+    bool setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane);
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept { return m_inspection; }
 
@@ -125,6 +127,12 @@ private:
     QString m_lastInspection;
     QString m_nextRangeInspectionResource;
     std::optional<RangePickAnchor> m_rangePick;
+    struct RangeReference
+    {
+        QString resource;
+        GraphicsReferencePlane plane;
+    };
+    std::optional<RangeReference> m_rangeReference;
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_cloudOptions;
     std::shared_ptr<graphics::PresentationPaintCounters> m_counters;

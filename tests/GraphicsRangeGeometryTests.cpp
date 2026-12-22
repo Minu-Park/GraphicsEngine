@@ -3,6 +3,7 @@
 #endif
 
 #include "data/GraphicsRangeGeometry.h"
+#include "data/GraphicsReferencePlane.h"
 #ifdef GRAPHICSENGINE_TEST_PRIVATE_RANGE_GEOMETRY
 #include "data/detail/GraphicsRangePointIdentity.h"
 #include "data/detail/GraphicsObservedCancellation.h"
@@ -56,6 +57,30 @@ template <typename T>
 std::vector<T> values(const GraphicsSpan<T>& span)
 {
     return {span.begin(), span.end()};
+}
+
+void signedReferencePlaneDistanceUsesCalibratedMillimetres()
+{
+    const std::array<double, 3> origin{1'000'000., -2'000'000., 3.};
+    const std::array<double, 3> above{origin[0], origin[1] + 3., 7.};
+    const std::array<double, 3> below{origin[0], origin[1] - 3., -1.};
+    const auto close = [](const std::optional<double> value, double expected) {
+        return value && std::abs(*value - expected) < 1e-12;
+    };
+    for (const double scale : {1.0, 1e-300, 1e300}) {
+        const auto plane = GraphicsReferencePlane::fromPointAndNormal(origin, {0, 3. * scale, 4. * scale});
+        assert(plane);
+        assert(close(plane->signedDistanceMm(above), 5.));
+        assert(close(plane->signedDistanceMm(below), -5.));
+        assert(close(plane->signedDistanceMm({origin[0], origin[1] + 4., 0.}), 0.));
+        assert(!plane->signedDistanceMm({origin[0], std::numeric_limits<double>::quiet_NaN(), 3.}));
+    }
+    const auto flipped = GraphicsReferencePlane::fromPointAndNormal(origin, {0, -3, -4});
+    assert(flipped && close(flipped->signedDistanceMm(above), -5.));
+    assert(!GraphicsReferencePlane::fromPointAndNormal(origin, {}));
+    assert(!GraphicsReferencePlane::fromPointAndNormal(origin, {0, 0, std::numeric_limits<double>::infinity()}));
+    assert(!GraphicsReferencePlane::fromPointAndNormal(
+        {origin[0], std::numeric_limits<double>::quiet_NaN(), 3.}, {0, 0, 1}));
 }
 
 void calibratedGeometryAndLifetime()
@@ -536,6 +561,7 @@ void rejectsPointProjectionAndReleasesReservations()
 
 int main()
 {
+    signedReferencePlaneDistanceUsesCalibratedMillimetres();
     calibratedGeometryAndLifetime();
     cellPerimeterTriangulatesEveryValidityMask();
     centerHoleKeepsCompactSurfaceTriangles();

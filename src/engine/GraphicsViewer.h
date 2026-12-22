@@ -21,6 +21,7 @@ struct GraphicsSaveSnapshot;
 #include "GraphicsDiagnostics.h"
 #include "GraphicsFrameContext.h"
 #include "GraphicsSceneTypes.h"
+#include "data/GraphicsReferencePlane.h"
 #include "engine/analysis/AnalysisResultStore.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
 #include "engine/analysis/AnalysisTypes.h"
@@ -614,6 +615,15 @@ public:
     bool set2DCenter(double x, double y);
     /** @brief Assigns a validated complete populated render camera without changing original geometry or Reset state. */
     bool set3DCamera(const GraphicsCameraState& state);
+
+    /**
+     * @brief Compares the currently picked calibrated Range sample to an oriented plane.
+     * @note GUI thread only. The plane belongs to the picked Range resource, not other sources.
+     * The native Viewer displays deviation in mm, following only submitted samples.
+     * Pass nullopt to clear. Returns false on unsupported backends or when setting a
+     * plane without a valid physical Range pick; the previous plane is then unchanged.
+     */
+    bool setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane);
     /** @brief Selects a populated page in the current 2D mode through the owning backend's tab/grid path. */
     bool setActive2DSource(const QString& pageId);
     /** @brief Changes Tabs/Grid only when the existing multiple-source control is available. */

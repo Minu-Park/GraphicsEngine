@@ -91,6 +91,7 @@ struct PickedRangeSample
     std::size_t sample;
     std::array<double, 3> position; // Physical mm, except PixelGrid X/Y are columns/rows.
     bool pixelGridXY;
+    bool hasLengthUnit;
     float depthSample;
     std::optional<std::uint16_t> rawSensorDepth;
     std::optional<float> intensity;
