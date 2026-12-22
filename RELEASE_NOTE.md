@@ -5,6 +5,10 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- Renaming a source while one of its tabs is being dragged no longer cancels the drag or restores the old tab order.
+- An initial view hint with an extremely large or non-finite distance scale now keeps the fitted distance in both 3D Viewers instead of producing an unusable camera.
+- An exact presentation observer of the VTK 3D view now reports `SkippedHidden` when the view is hidden before its queued render runs, instead of staying pending.
+- Saving a GFD file now fails when a Range, measurement field or image holds an enum value the reader does not accept; previously the file was saved but could not be opened. Loading a damaged GFD file no longer allocates color or scalar arrays larger than its geometry.
 - A Range shown as a 3D surface or point cloud now keeps updating when frames arrive faster than its geometry is built. Previously the view stayed on the old image until the stream slowed down. The shown geometry can be one build behind the newest frame.
 - The native 3D Viewer shows the original RGB values of a selected Range sample when the displayed frame carries RGB.
 - GFD files now store the GraphicsEngine version that wrote them instead of a schema number, and keep point-cloud and surface coordinate units, which previously loaded as millimetres. Files written from this layout on stay readable in later GraphicsEngine versions; files with the retired schema number must be saved again.

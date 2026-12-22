@@ -102,6 +102,9 @@ struct GraphicsFrameFileLoadResult
         case GraphicsFrameError::InvalidInput:
         case GraphicsFrameError::StaleGeneration:
         case GraphicsFrameError::UnsealedWrite:
+        case GraphicsFrameError::ClassNotPrepared:
+        case GraphicsFrameError::NoReadyCredit:
+        case GraphicsFrameError::ClassRefused:
             break;
         }
         return failure(sceneError, diagnostic, kind, frameError);

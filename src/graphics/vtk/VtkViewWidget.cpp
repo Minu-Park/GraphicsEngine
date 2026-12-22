@@ -776,8 +776,10 @@ void VtkViewWidget::applyInitialViewHint()
     };
     const double distanceScale = std::max(m_initialViewHint->distanceScale,
                                           std::numeric_limits<double>::epsilon());
-    const double distance = std::max(vectorNorm(currentDirection) * distanceScale,
-                                     std::numeric_limits<double>::epsilon());
+    const double focalReach = std::max({std::abs(focalPoint[0]), std::abs(focalPoint[1]), std::abs(focalPoint[2])});
+    const double distance = std::max(
+        graphicsHintedCameraDistance(vectorNorm(currentDirection), distanceScale, focalReach),
+        std::numeric_limits<double>::epsilon());
     const std::array<double, 3> nextPosition{
         focalPoint[0] - lookDirection[0] * distance,
         focalPoint[1] - lookDirection[1] * distance,
@@ -1361,6 +1363,12 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
 
         if (m_renderWindow == nullptr || m_vtkWidget == nullptr || !m_vtkWidget->isVisible())
         {
+            // No render follows while hidden, so observers registered before the
+            // hide settle here. The content revision stays pending for the next
+            // visible render.
+            static_cast<void>(m_contributionTracker.settlePendingObservers(
+                graphics::SourceContributionTracker::TargetState::SkippedHidden));
+            flushTargetObservations();
             emit renderFinished();
             completeRenderWaiters();
             return;

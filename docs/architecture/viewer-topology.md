@@ -23,6 +23,7 @@ switches and inactive-buffer release, globally across source slots, and Grid
 claims are computed in that effective order; tabs without a user position
 (new and recreated-after-Close tabs) follow materialization order after the
 ordered ones. Reordering changes no identity or state and admits no ingress.
+A tab renamed during a drag changes only its text; the drag and its order continue.
 Dragging a tab out of the strip and releasing it outside requests Detach
 through the same `detachDataTabForUserAction` boundary as the Detach button;
 inside releases only reorder, and Escape or app deactivation cancels.

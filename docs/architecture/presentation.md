@@ -48,7 +48,9 @@ an ROI, unit or Live edit is discarded instead of being recalculated while hidde
 `Applied`, `presented`, `primaryFrameCommitted` and `fileFrameDisplayed` report
 data commits, not paint; exact paint and render outcomes stay with
 `presentationTarget()` and `observePresentation()`, which report `SkippedHidden`
-for a hidden target. The native RHI widget settles every pending observer,
+for a hidden target. The VTK widget also settles an observer as `SkippedHidden`
+when the widget is hidden before its queued render runs; the content stays
+pending for the next visible render. The native RHI widget settles every pending observer,
 waiter and expected `renderFinished` exactly once on the GUI thread, without a
 timeout: `Rendered3D` only for a submitted frame, `Cancelled` when the draw
 fails, the backend is unusable or rendering fails, and `SkippedHidden` when the

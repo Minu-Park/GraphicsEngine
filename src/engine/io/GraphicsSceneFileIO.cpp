@@ -351,14 +351,25 @@ GraphicsFrameError readVector(QDataStream& stream, GraphicsFrameBuilder& builder
     return GraphicsFrameError::None;
 }
 
-bool writeCoordinateUnit(QDataStream& stream, const GraphicsLengthUnit unit)
+/**
+ * @brief Writes an enumerator as one byte, refusing values the reader rejects.
+ * @note Compares before narrowing, so a wide value cannot wrap into a valid byte.
+ */
+template <typename Enum>
+bool writeEnum(QDataStream& stream, const Enum value, const Enum last)
 {
-    if (static_cast<quint8>(unit) > static_cast<quint8>(GraphicsLengthUnit::Unspecified))
+    const auto raw = static_cast<std::underlying_type_t<Enum>>(value);
+    if (raw < 0 || raw > static_cast<std::underlying_type_t<Enum>>(last))
     {
         return false;
     }
-    stream << static_cast<quint8>(unit);
+    stream << static_cast<quint8>(raw);
     return stream.status() == QDataStream::Ok;
+}
+
+bool writeCoordinateUnit(QDataStream& stream, const GraphicsLengthUnit unit)
+{
+    return writeEnum(stream, unit, GraphicsLengthUnit::Unspecified);
 }
 
 bool readCoordinateUnit(QDataStream& stream, GraphicsLengthUnit& unit)
@@ -378,10 +389,9 @@ bool writeDescriptor(QDataStream& stream, const MeasurementFieldDescriptor& desc
     return writeString(stream, descriptor.id)
         && writeString(stream, descriptor.displayName)
         && writeString(stream, descriptor.unitSymbol)
-        && (stream << static_cast<quint8>(descriptor.domain),
-            stream << static_cast<quint8>(descriptor.sampleKind),
-            stream << descriptor.bitsPerSample,
-            stream.status() == QDataStream::Ok);
+        && writeEnum(stream, descriptor.domain, MeasurementValueDomain::Displayed)
+        && writeEnum(stream, descriptor.sampleKind, MeasurementSampleKind::Scalar)
+        && (stream << descriptor.bitsPerSample, stream.status() == QDataStream::Ok);
 }
 
 bool readDescriptor(QDataStream& stream, MeasurementFieldDescriptor& descriptor)
@@ -419,12 +429,14 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
     }
 
     stream << static_cast<qint32>(frame.width)
-           << static_cast<qint32>(frame.height)
-           << static_cast<quint8>(frame.lengthUnit)
-           << frame.xScale << frame.yScale << frame.zScale
-           << frame.xOffset << frame.yOffset << frame.zOffset
-           << static_cast<quint8>(frame.xyCoordinateMode);
-    if (stream.status() != QDataStream::Ok
+           << static_cast<qint32>(frame.height);
+    if (!writeCoordinateUnit(stream, frame.lengthUnit))
+    {
+        return false;
+    }
+    stream << frame.xScale << frame.yScale << frame.zScale
+           << frame.xOffset << frame.yOffset << frame.zOffset;
+    if (!writeEnum(stream, frame.xyCoordinateMode, RangeFrameXYCoordinateMode::ExplicitXY)
         || !writeVector(stream, frame.zValues, expected)
         || !writeVector(stream, frame.xValues, expected)
         || !writeVector(stream, frame.yValues, expected)
@@ -543,7 +555,7 @@ GraphicsFrameError readPointCloud(QDataStream& stream, GraphicsFrameBuilder& bui
     }
     GraphicsFrameError err = GraphicsFrameError::None;
     if ((err = readVector(stream, builder, cloud.xyz, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
-        || (err = readVector(stream, builder, cloud.rgb, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None)
+        || (err = readVector(stream, builder, cloud.rgb, cloud.xyz.size(), owner, resolver)) != GraphicsFrameError::None)
     {
         return err;
     }
@@ -612,8 +624,8 @@ GraphicsFrameError readSurfaceMesh(QDataStream& stream, GraphicsFrameBuilder& bu
     GraphicsFrameError err = GraphicsFrameError::None;
     if ((err = readVector(stream, builder, mesh.xyz, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
         || (err = readVector(stream, builder, mesh.triangles, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None
-        || (err = readVector(stream, builder, mesh.scalars, kMaxElements, owner, resolver)) != GraphicsFrameError::None
-        || (err = readVector(stream, builder, mesh.rgb, kMaxTripleElements, owner, resolver)) != GraphicsFrameError::None)
+        || (err = readVector(stream, builder, mesh.scalars, mesh.xyz.size() / 3U, owner, resolver)) != GraphicsFrameError::None
+        || (err = readVector(stream, builder, mesh.rgb, mesh.xyz.size(), owner, resolver)) != GraphicsFrameError::None)
     {
         return err;
     }
@@ -772,9 +784,12 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
            << static_cast<qint32>(image.bitsPerPixel)
            << image.declaredMonoSourceBits
            << static_cast<qint32>(image.sourceFormat)
-           << static_cast<quint8>(image.pixelFormat)
-           << static_cast<quint8>(image.bitAlignment)
-           << static_cast<quint64>(image.frameSequence);
+           << static_cast<quint8>(image.pixelFormat);
+    if (!writeEnum(stream, image.bitAlignment, GraphicsImageBitAlignment::MostSignificant))
+    {
+        return false;
+    }
+    stream << static_cast<quint64>(image.frameSequence);
     return stream.status() == QDataStream::Ok && writeAlignedBlob(stream, payload, kMaxBlobBytes);
 }
 
