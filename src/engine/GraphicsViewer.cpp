@@ -1470,9 +1470,29 @@ void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
         {
             DerivedGeometryResult result;
             result.kind = request.kind;
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+            const bool packForRhi = configuredGraphicsViewerBackend() == GraphicsViewerBackend::Rhi;
+#else
+            const bool packForRhi = false;
+#endif
             if (request.kind == DerivedGeometryKind::Surface) {
                 auto surface = GraphicsViewerPreparedRange::build(*request.source, request.topology, cancellation.get());
-                if (surface) result.surface = std::make_shared<GraphicsViewerPreparedRange>(std::move(*surface));
+                if (surface)
+                {
+                    auto prepared = std::make_shared<GraphicsViewerPreparedRange>(std::move(*surface));
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+                    if (packForRhi)
+                    {
+                        // Pack on this worker while the geometry arrays are
+                        // still needed; packing releases them right away.
+                        result.drawPayload = packPreparedRangeDrawPayload(
+                            *prepared, request.source, cancellation.get());
+                    }
+#else
+                    (void)packForRhi;
+#endif
+                    result.surface = std::move(prepared);
+                }
             } else {
                 GraphicsFrameBuilder builder(context);
                 auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
@@ -1484,6 +1504,18 @@ void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
                     if (published)
                     {
                         result.cloud = published.value().pointClouds().front().payload;
+                        result.cloudBuilt = result.cloud.isValid();
+                        result.cloudPointCount = result.cloud.xyz.size() / 3U;
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+                        if (packForRhi)
+                        {
+                            result.pointCloudDraw = packPreparedPointCloudDraw(
+                                result.cloud, request.source, std::move(result.rowPointStarts),
+                                cancellation.get());
+                        }
+#else
+                        (void)packForRhi;
+#endif
                     }
                     else
                     {
@@ -1563,22 +1595,44 @@ void GraphicsViewer::handleDerivedBuildFinished()
             m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
             beginView3DRenderTask(tr("Displaying surface..."));
             m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
-            m_view3DBackend->setPreparedRange(
-                std::move(*result.surface), std::move(result.source), result.conversionRevision);
+            if (result.drawPayload)
+            {
+                // The worker already packed the payload and released the
+                // geometry arrays; installing only stamps and moves it.
+                m_view3DBackend->setPreparedRangePayload(
+                    result.surface->extent(), std::move(result.drawPayload), result.conversionRevision);
+            }
+            else
+            {
+                m_view3DBackend->setPreparedRange(
+                    std::move(*result.surface), std::move(result.source), result.conversionRevision);
+            }
         }
-        else if (result.cloud.isValid())
+        else if (result.cloud.isValid() || (result.cloudBuilt && result.pointCloudDraw))
         {
-            m_activeView.pointCloudPointCount = result.cloud.xyz.size() / 3U;
+            m_activeView.pointCloudPointCount = result.pointCloudDraw
+                ? result.cloudPointCount
+                : result.cloud.xyz.size() / 3U;
             m_displayedDerivedSource = result.source;
             m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
             beginView3DRenderTask(tr("Displaying point cloud..."));
             // The source grid lets a 3D pick follow its row/column across frames.
             m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
-            m_view3DBackend->setPointCloud(
-                std::move(result.cloud),
-                std::move(result.source),
-                std::move(result.rowPointStarts),
-                result.conversionRevision);
+            if (result.pointCloudDraw)
+            {
+                m_view3DBackend->setPointCloudPayload(
+                    std::move(result.pointCloudDraw),
+                    result.cloudPointCount,
+                    result.conversionRevision);
+            }
+            else
+            {
+                m_view3DBackend->setPointCloud(
+                    std::move(result.cloud),
+                    std::move(result.source),
+                    std::move(result.rowPointStarts),
+                    result.conversionRevision);
+            }
         }
         else
         {

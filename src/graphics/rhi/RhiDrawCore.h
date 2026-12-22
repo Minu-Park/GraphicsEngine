@@ -11,6 +11,7 @@
 #include <QSize>
 #include <QString>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -75,6 +76,10 @@ struct DrawPayload
 {
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices; // Empty for points.
+    // Bounds of the packed vertex positions, computed while packing so the
+    // presenting widget never rescans the vertices.
+    std::array<double, 3> boundsMinimum{};
+    std::array<double, 3> boundsMaximum{};
     std::optional<InspectionSource> source;
 };
 
@@ -137,10 +142,11 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
 // An optional revision retains the exact original views for native inspection.
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const PointCloudData&, std::uint64_t revision = 0);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(
-    const PointCloudData&, OrganizedSource);
+    const PointCloudData&, OrganizedSource, const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData&, std::uint64_t revision = 0);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface&,
-    std::shared_ptr<const RangeFrame>, std::uint64_t revision);
+    std::shared_ptr<const RangeFrame>, std::uint64_t revision,
+    const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage, std::uint64_t revision);
 
 inline const QColor clearColor{22, 26, 33};

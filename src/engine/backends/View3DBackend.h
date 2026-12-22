@@ -25,12 +25,15 @@
 #include <cstdint>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <functional>
 #include <memory>
 #include <vector>
 
 struct GraphicsDiagnosticBuffers;
 struct GraphicsViewerPreparedRange;
+struct GraphicsViewerPreparedDrawPayload;
+struct GraphicsViewerPreparedPointCloudDraw;
 class QAction;
 
 class GRAPHICSENGINE_EXPORT View3DBackend final : public QWidget
@@ -51,6 +54,11 @@ public:
     /** Binds prepared organized Surface arrays on the GUI thread. */
     void setPreparedRange(GraphicsViewerPreparedRange&& geometry, std::shared_ptr<const RangeFrame> source,
                           std::uint64_t conversionRevision = 0);
+    /** Installs a Surface payload packed on the derived worker; the extent
+     *  carries the status text. Returns true when a frame was installed. */
+    bool setPreparedRangePayload(std::pair<int, int> extent,
+                                 std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
+                                 std::uint64_t conversionRevision = 0);
     /** @brief Displays an image surface with pixel X/Y and unmodified scalar Z. */
     void setScalarImage(const GraphicsImage& image, std::uint64_t conversionRevision = 0);
     void setRangeFrame(RangeFrame&& frame, std::uint64_t conversionRevision = 0);
@@ -64,6 +72,9 @@ public:
                        std::shared_ptr<const RangeFrame> source,
                        std::vector<std::size_t> rowPointStarts,
                        std::uint64_t conversionRevision = 0);
+    /** Installs an organized PointCloud payload packed on the derived worker. */
+    void setPointCloudPayload(std::shared_ptr<GraphicsViewerPreparedPointCloudDraw> payload,
+                              std::size_t pointCount, std::uint64_t conversionRevision = 0);
     void setSurfaceMesh(const SurfaceMeshData& mesh, std::uint64_t conversionRevision = 0);
     void setSurfaceMesh(SurfaceMeshData&& mesh, std::uint64_t conversionRevision = 0);
     /** Completes after the next 3D render has returned. */

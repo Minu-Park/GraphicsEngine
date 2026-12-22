@@ -37,6 +37,9 @@ public:
     void setScalarImage(const GraphicsImage&, std::uint64_t revision);
     bool setPreparedRange(const NativeRangeSurface&, std::shared_ptr<const RangeFrame>,
                           std::uint64_t revision);
+    /** Installs a payload packed off the GUI thread; stamps the inspection
+     *  revision and resource here, then presents it without copying vertices. */
+    bool installPreparedDrawPayload(std::optional<DrawPayload> payload, std::uint64_t revision);
     void setRangeFrame(RangeFrame&&, std::uint64_t revision);
     void setPointCloud(PointCloudData&&, std::uint64_t revision);
     void setPointCloud(PointCloudData&&, std::shared_ptr<const RangeFrame>,

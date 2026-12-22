@@ -146,6 +146,25 @@ bool RhiViewerWidget::setPreparedRange(const NativeRangeSurface& geometry,
     return visible;
 }
 
+bool RhiViewerWidget::installPreparedDrawPayload(std::optional<DrawPayload> payload,
+                                                  const std::uint64_t revision)
+{
+    // The worker packed with a deferred placeholder revision; stamp the real
+    // internal revision and the queued inspection resource on this thread,
+    // exactly as the synchronous setters above do.
+    ++m_internalRevision;
+    auto scope = std::exchange(m_nextRangeInspectionResource, {});
+    const bool visible = payload.has_value();
+    if (visible && payload->source) {
+        if (auto* source = std::get_if<OrganizedSource>(&*payload->source)) {
+            source->revision = m_internalRevision;
+            source->inspectionResource = std::move(scope);
+        }
+    }
+    present(std::move(payload), revision);
+    return visible;
+}
+
 void RhiViewerWidget::setRangeFrame(RangeFrame&& frame, const std::uint64_t revision)
 {
     auto source = std::make_shared<const RangeFrame>(std::move(frame));
@@ -184,15 +203,11 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
     m_staged = payload->source ? std::visit([](const auto& source) { return source.revision; }, *payload->source) : 0U;
     const auto origin = payload->source ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload->source)
                                         : std::array<double,3>{};
-    std::array<double,3> lo{}, hi{}, center{}, halfExtent{};
+    std::array<double,3> center{}, halfExtent{};
     for (std::size_t axis = 0; axis < 3; ++axis) {
-        lo[axis] = hi[axis] = payload->vertices.front().position[axis];
-        for (const auto& vertex : payload->vertices) {
-            lo[axis] = std::min(lo[axis], double(vertex.position[axis]));
-            hi[axis] = std::max(hi[axis], double(vertex.position[axis]));
-        }
-        center[axis] = origin[axis] + (lo[axis] + hi[axis]) * .5;
-        halfExtent[axis] = (hi[axis] - lo[axis]) * .5;
+        // Bounds were computed while packing; presenting scans no vertices.
+        center[axis] = origin[axis] + (payload->boundsMinimum[axis] + payload->boundsMaximum[axis]) * .5;
+        halfExtent[axis] = (payload->boundsMaximum[axis] - payload->boundsMinimum[axis]) * .5;
     }
     const bool boundsChanged = center != m_center || halfExtent != m_halfExtent;
     m_center = center;

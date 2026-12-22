@@ -59,6 +59,26 @@ bool setPreparedSurface(ge::rhi::RhiViewerWidget& view, GraphicsViewerPreparedRa
     Q_ASSERT(current);
     return current && view.setPreparedRange(*current, std::move(source), revision);
 }
+
+bool installPreparedDraw(ge::rhi::RhiViewerWidget& view,
+                         const std::shared_ptr<GraphicsViewerPreparedDrawPayload>& holder,
+                         std::uint64_t revision)
+{
+    return view.installPreparedDrawPayload(
+        holder && holder->payload ? std::optional<ge::rhi::DrawPayload>(std::move(*holder->payload))
+                                  : std::nullopt,
+        revision);
+}
+
+bool installPreparedDraw(ge::rhi::RhiViewerWidget& view,
+                         const std::shared_ptr<GraphicsViewerPreparedPointCloudDraw>& holder,
+                         std::uint64_t revision)
+{
+    return view.installPreparedDrawPayload(
+        holder && holder->payload ? std::optional<ge::rhi::DrawPayload>(std::move(*holder->payload))
+                                  : std::nullopt,
+        revision);
+}
 #endif
 #if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
 bool hasSurface(VtkViewWidget& view)
@@ -75,6 +95,20 @@ bool setPreparedSurface(VtkViewWidget& view, GraphicsViewerPreparedRange& geomet
     if (!current) return false;
     view.setPreparedRange(std::move(*current), revision);
     return true;
+}
+
+// Only the RHI renderer consumes worker-packed payloads; the VTK renderer
+// binds the prepared geometry itself and never reaches these helpers.
+bool installPreparedDraw(VtkViewWidget&, const std::shared_ptr<GraphicsViewerPreparedDrawPayload>&,
+                         std::uint64_t)
+{
+    return false;
+}
+
+bool installPreparedDraw(VtkViewWidget&, const std::shared_ptr<GraphicsViewerPreparedPointCloudDraw>&,
+                         std::uint64_t)
+{
+    return false;
 }
 #endif
 }
@@ -188,6 +222,20 @@ void View3DBackend::setPreparedRange(
     });
     m_statusIsPointCloud = false;
     m_statusSummary = visible ? tr("%1x%2").arg(width).arg(height) : tr("No 3D frame");
+}
+
+bool View3DBackend::setPreparedRangePayload(
+    const std::pair<int, int> extent, std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
+    const std::uint64_t conversionRevision)
+{
+    const auto [width, height] = extent;
+    if (!width || !height) { clearData(); return false; }
+    const bool visible = withRenderer(m_widget, [&](auto& view) {
+        return installPreparedDraw(view, payload, conversionRevision);
+    });
+    m_statusIsPointCloud = false;
+    m_statusSummary = visible ? tr("%1x%2").arg(width).arg(height) : tr("No 3D frame");
+    return visible;
 }
 
 void View3DBackend::setRangeFrame(
@@ -328,6 +376,21 @@ void View3DBackend::setPointCloud(PointCloudData&& cloud,
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     withRenderer(m_widget, [&](auto& view) { return view.setPointCloud(
         std::move(cloud), std::move(source), std::move(rowPointStarts), conversionRevision); });
+
+    if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
+    {
+        m_statusSummary = tr("%1 pts")
+            .arg(pointCount);
+        m_statusPointCount = pointCount;
+        m_statusIsPointCloud = true;
+    }
+}
+
+void View3DBackend::setPointCloudPayload(
+    std::shared_ptr<GraphicsViewerPreparedPointCloudDraw> payload, const std::size_t pointCount,
+    const std::uint64_t conversionRevision)
+{
+    withRenderer(m_widget, [&](auto& view) { return installPreparedDraw(view, payload, conversionRevision); });
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
     {
