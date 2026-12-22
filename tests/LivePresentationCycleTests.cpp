@@ -1,6 +1,7 @@
 #include "engine/presentation/LivePresentationCycle.h"
 
 #include <QCoreApplication>
+#include <QHash>
 #include <QSemaphore>
 #include <QThread>
 #include <QtTest/QtTest>
@@ -25,16 +26,23 @@ PresentationItem makeItem(const std::uint64_t sequence = 7)
     return item;
 }
 
-Cycle::BarrierKey makeKey(const char* tabId, const std::uintptr_t hostIdentity,
-                          const char* targetIdentity = "res")
+Cycle::BarrierKey makeKey(const char* tabId, const char* targetIdentity = "res")
 {
     Cycle::BarrierKey key;
     key.tabId = QString::fromLatin1(tabId);
     key.tabGeneration = 3;
     key.hostBindingGeneration = 5;
     key.targetIdentity = QString::fromLatin1(targetIdentity);
-    key.hostIdentity = hostIdentity;
     return key;
+}
+
+/** Settle-time owner resolution, mirroring GraphicsViewer's hostForTab predicate. */
+std::function<bool(const Cycle::BarrierKey&)> ownerIs(const QHash<QString, std::uintptr_t>& owners,
+                                                     const std::uintptr_t hostIdentity)
+{
+    return [owners, hostIdentity](const Cycle::BarrierKey& key) {
+        return owners.value(key.tabId, 0) == hostIdentity;
+    };
 }
 
 /** Widget-free owner double: counts ingress callbacks and captures results. */
@@ -119,7 +127,7 @@ private slots:
         harness.anyLive = false;
         harness.begin();
         const std::uint64_t serial = harness.cycle.activeSerial();
-        const Cycle::BarrierKey key = makeKey("tab-a", 0xA);
+        const Cycle::BarrierKey key = makeKey("tab-a");
         QVERIFY(harness.cycle.armBarrier(serial, {key}));
         harness.cycle.settleBarrierTarget(serial, key);
         QCOMPARE(harness.resumes, 0);
@@ -135,7 +143,7 @@ private slots:
         Harness harness;
         harness.begin();
         const std::uint64_t serial = harness.cycle.activeSerial();
-        const Cycle::BarrierKey key = makeKey("tab-a", 0xA);
+        const Cycle::BarrierKey key = makeKey("tab-a");
         QVERIFY(harness.cycle.armBarrier(serial, {key}));
         harness.cycle.completeBarrierRegistration(serial);
         QCOMPARE(harness.resumes, 0);
@@ -154,11 +162,11 @@ private slots:
         harness.anyLive = false;
         harness.begin();
         const std::uint64_t serial = harness.cycle.activeSerial();
-        const Cycle::BarrierKey key = makeKey("tab-a", 0xA);
+        const Cycle::BarrierKey key = makeKey("tab-a");
         QVERIFY(harness.cycle.armBarrier(serial, {key}));
         harness.cycle.completeBarrierRegistration(serial);
 
-        harness.cycle.settleBarrierTarget(serial, makeKey("tab-other", 0xA));
+        harness.cycle.settleBarrierTarget(serial, makeKey("tab-other"));
         QCOMPARE(harness.resumes, 0);
         harness.cycle.settleBarrierTarget(serial, key);
         harness.cycle.settleBarrierTarget(serial, key);
@@ -173,8 +181,8 @@ private slots:
         harness.anyLive = false;
         harness.begin();
         const std::uint64_t serial = harness.cycle.activeSerial();
-        const Cycle::BarrierKey first = makeKey("tab-a", 0xA, "r1");
-        const Cycle::BarrierKey second = makeKey("tab-b", 0xB, "r2");
+        const Cycle::BarrierKey first = makeKey("tab-a", "r1");
+        const Cycle::BarrierKey second = makeKey("tab-b", "r2");
         QVERIFY(harness.cycle.armBarrier(serial, {first, second}));
         harness.cycle.completeBarrierRegistration(serial);
 
@@ -191,12 +199,38 @@ private slots:
         harness.begin();
         const std::uint64_t serial = harness.cycle.activeSerial();
         QVERIFY(harness.cycle.armBarrier(
-            serial, {makeKey("tab-a", 0xA, "r1"), makeKey("tab-b", 0xB, "r2")}));
+            serial, {makeKey("tab-a", "r1"), makeKey("tab-b", "r2")}));
         harness.cycle.completeBarrierRegistration(serial);
 
-        harness.cycle.settleBarrierTargetsForHost(0xA, false);
+        const QHash<QString, std::uintptr_t> owners{
+            {QStringLiteral("tab-a"), 0xA}, {QStringLiteral("tab-b"), 0xB}};
+        harness.cycle.settleBarrierTargetsMatching(ownerIs(owners, 0xA), false);
         QCOMPARE(harness.resumes, 0);
-        harness.cycle.settleBarrierTargetsForHost(0xB, false);
+        harness.cycle.settleBarrierTargetsMatching(ownerIs(owners, 0xB), false);
+        QCOMPARE(harness.resumes, 1);
+    }
+
+    void settleResolvesOwnerAtSettleTimeAfterTransfer()
+    {
+        // Guard the settle-time owner rule: tab-a starts on host 0xA and
+        // tab-b on host 0xC; tab-a then transfers to host 0xC while both
+        // keys are pending. Settling the old host 0xA must settle nothing,
+        // and settling host 0xC must settle BOTH keys (the owner is resolved
+        // when settling, not when the barrier was armed).
+        Harness harness;
+        harness.anyLive = false;
+        harness.begin();
+        const std::uint64_t serial = harness.cycle.activeSerial();
+        QVERIFY(harness.cycle.armBarrier(
+            serial, {makeKey("tab-a", "r1"), makeKey("tab-b", "r2")}));
+        harness.cycle.completeBarrierRegistration(serial);
+
+        QHash<QString, std::uintptr_t> owners{
+            {QStringLiteral("tab-a"), 0xC}, {QStringLiteral("tab-b"), 0xC}};
+        harness.cycle.settleBarrierTargetsMatching(ownerIs(owners, 0xA), false);
+        QCOMPARE(harness.resumes, 0);
+        QVERIFY(harness.cycle.isActive());
+        harness.cycle.settleBarrierTargetsMatching(ownerIs(owners, 0xC), false);
         QCOMPARE(harness.resumes, 1);
     }
 
@@ -205,10 +239,11 @@ private slots:
         Harness harness;
         harness.begin();
         const std::uint64_t serial = harness.cycle.activeSerial();
-        QVERIFY(harness.cycle.armBarrier(serial, {makeKey("tab-a", 0xA)}));
+        QVERIFY(harness.cycle.armBarrier(serial, {makeKey("tab-a")}));
         harness.cycle.completeBarrierRegistration(serial);
 
-        harness.cycle.settleBarrierTargetsForHost(0xA, true);
+        const QHash<QString, std::uintptr_t> owners{{QStringLiteral("tab-a"), 0xA}};
+        harness.cycle.settleBarrierTargetsMatching(ownerIs(owners, 0xA), true);
         QCOMPARE(harness.resumes, 1);
         QCOMPARE(harness.cycle.resumeDelayMs(), 0);
         QVERIFY(!harness.cycle.isActive());
@@ -220,7 +255,7 @@ private slots:
         harness.anyLive = false;
         harness.begin();
         const std::uint64_t oldSerial = harness.cycle.activeSerial();
-        const Cycle::BarrierKey key = makeKey("tab-a", 0xA);
+        const Cycle::BarrierKey key = makeKey("tab-a");
         QVERIFY(harness.cycle.armBarrier(oldSerial, {key}));
         harness.cycle.completeBarrierRegistration(oldSerial);
         harness.cycle.settleBarrierTarget(oldSerial, key);

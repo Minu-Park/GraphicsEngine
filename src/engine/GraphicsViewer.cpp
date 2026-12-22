@@ -4486,10 +4486,12 @@ void GraphicsViewer::settleLiveBarrierTargetsForHost(GraphicsViewer* const host,
     {
         return;
     }
-    // Barrier keys carry the owning host's identity, stamped when the
-    // barrier was armed; settling by host compares only that identity.
-    m_livePresentationCycle.settleBarrierTargetsForHost(
-        reinterpret_cast<std::uintptr_t>(host), immediateResumeOnEmpty);
+    // The owner of each pending key's tab is resolved at settle time
+    // (a tab may have moved hosts while its key was pending), so the
+    // predicate runs the same hostForTab check the former in-place loop ran.
+    m_livePresentationCycle.settleBarrierTargetsMatching(
+        [host](const LiveBarrierKey& key) { return host->hostForTab(key.tabId) == host; },
+        immediateResumeOnEmpty);
 }
 
 void GraphicsViewer::cancelDerivedBuildForTab(const QString& tabId)
@@ -8649,8 +8651,7 @@ GraphicsViewer::liveBarrierTargets(const GraphicsSourceRevision& committed,
                 target.m_viewGeneration = entry->targetFenceToken;
                 appendTarget(LiveBarrierKey{entry->pageId, entry->tabGeneration,
                                             entry->hostBindingGeneration,
-                                            claim.tabId + QStringLiteral("/") + QString::fromStdString(claim.target.resourceId),
-                                            reinterpret_cast<std::uintptr_t>(host)},
+                                            claim.tabId + QStringLiteral("/") + QString::fromStdString(claim.target.resourceId)},
                              target);
             }
             continue;
@@ -8672,8 +8673,7 @@ GraphicsViewer::liveBarrierTargets(const GraphicsSourceRevision& committed,
             continue;
         }
         appendTarget(LiveBarrierKey{entry->pageId, entry->tabGeneration, entry->hostBindingGeneration,
-                                    entry->pageId + QStringLiteral("/") + host->m_activeView.activeFrameResourceId,
-                                    reinterpret_cast<std::uintptr_t>(host)},
+                                    entry->pageId + QStringLiteral("/") + host->m_activeView.activeFrameResourceId},
                      *target);
     }
     return targets;
@@ -8700,24 +8700,27 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
     if (m_diagnosticsEnabled)
         for (const auto& job : jobs)
             if (job.diagnosticEpoch == m_diagnosticEpoch) m_diagnosticLiveAnalysis.add(job.cpuWallUs);
-    // Take the item and root out of the cycle shell first: from here the
-    // claimed copies live on this stack, and the shell's serial keeps
-    // guarding every member access across callbacks that may destroy this.
-    auto claimed = m_livePresentationCycle.takeActiveItem();
-    if (!claimed) return;
-    const auto serial = claimed->serial;
+    // The fence and classification below read the cycle's item transiently;
+    // the item is taken out only at the former move points, after the
+    // analysis retention is released, so a teardown before those points
+    // hands back the intact item exactly as before the extraction.
+    const auto serial = m_livePresentationCycle.activeSerial();
+    const std::uint64_t workEpoch = m_livePresentationCycle.activeEpoch();
     const QPointer<GraphicsViewer> self(this);
     // Re-validate every fence at the commit point; clear, re-registration, route and revision may have moved.
-    const std::optional<GraphicsFrameOutcome> fence = commitFenceOutcome(claimed->item);
+    const std::optional<GraphicsFrameOutcome> fence =
+        commitFenceOutcome(m_livePresentationCycle.activeItem());
     // Visibility is not a fence: a ticket that is still valid commits even if the viewer was hidden
     // while its analysis ran.
     const bool cancelled = fence == GraphicsFrameOutcome::Cancelled
-        || claimed->epoch != m_livePresentationCycle.epoch();
+        || workEpoch != m_livePresentationCycle.epoch();
     if (cancelled || fence.has_value())
     {
         const GraphicsFrameOutcome outcome = cancelled ? GraphicsFrameOutcome::Cancelled : *fence;
-        const std::uint32_t slot = claimed->item.request.source.slot;
-        m_presentationScheduler->releaseAnalysis(*claimed->root);
+        const std::uint32_t slot = m_livePresentationCycle.activeItem().request.source.slot;
+        m_presentationScheduler->releaseAnalysis(*m_livePresentationCycle.activeRoot());
+        auto claimed = m_livePresentationCycle.takeActiveItem();
+        if (!claimed) return;
         claimed->item.request.frame = std::move(*claimed->root);
         switch (outcome)
         {
@@ -8761,7 +8764,9 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
         }
     }
 
-    m_presentationScheduler->releaseAnalysis(*claimed->root);
+    m_presentationScheduler->releaseAnalysis(*m_livePresentationCycle.activeRoot());
+    auto claimed = m_livePresentationCycle.takeActiveItem();
+    if (!claimed) return;
     claimed->item.request.frame = std::move(*claimed->root);
     SchedulerItem item = std::move(claimed->item);
     m_livePresentationCycle.beginCommit();

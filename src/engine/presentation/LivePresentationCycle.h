@@ -65,9 +65,10 @@ public:
     };
 
     /**
-     * One pending barrier target. Tab and host identity are opaque to the
-     * cycle: the owner stamps the host identity it settled by, and later
-     * settles by tab or by host compare only these stored values.
+     * One pending barrier target. The tab identity is opaque to the cycle;
+     * which host currently owns a tab is resolved by the owner at settle
+     * time through the predicate of settleBarrierTargetsMatching(), never
+     * stamped onto the key when the barrier is armed.
      */
     struct BarrierKey
     {
@@ -75,14 +76,12 @@ public:
         std::uint64_t tabGeneration = 0;
         std::uint64_t hostBindingGeneration = 0;
         QString targetIdentity;
-        std::uintptr_t hostIdentity = 0;
 
         [[nodiscard]] friend bool operator==(const BarrierKey& left, const BarrierKey& right)
         {
             return left.tabId == right.tabId && left.tabGeneration == right.tabGeneration
                 && left.hostBindingGeneration == right.hostBindingGeneration
-                && left.targetIdentity == right.targetIdentity
-                && left.hostIdentity == right.hostIdentity;
+                && left.targetIdentity == right.targetIdentity;
         }
         [[nodiscard]] friend bool operator<(const BarrierKey& left, const BarrierKey& right)
         {
@@ -90,8 +89,7 @@ public:
             if (left.tabGeneration != right.tabGeneration) return left.tabGeneration < right.tabGeneration;
             if (left.hostBindingGeneration != right.hostBindingGeneration)
                 return left.hostBindingGeneration < right.hostBindingGeneration;
-            if (left.targetIdentity != right.targetIdentity) return left.targetIdentity < right.targetIdentity;
-            return left.hostIdentity < right.hostIdentity;
+            return left.targetIdentity < right.targetIdentity;
         }
     };
 
@@ -156,8 +154,17 @@ public:
     {
         return m_activeWork && m_activeWork->barrier && !m_activeWork->barrier->pending.empty();
     }
-    /** Retained root of the active cycle; a copy, safe to hold briefly. */
-    [[nodiscard]] std::shared_ptr<GraphicsFrame> activeRoot() const
+    /**
+     * Active item, read-only. Valid only until the next cycle operation or
+     * owner callback: callers must copy what they need (serial, epoch,
+     * source) and re-check the serial before touching the cycle again.
+     */
+    [[nodiscard]] const PresentationItem& activeItem() const
+    {
+        return m_activeWork->item;
+    }
+    /** Retained root of the active cycle, read-only; a copy, safe to hold briefly. */
+    [[nodiscard]] std::shared_ptr<const GraphicsFrame> activeRoot() const
     {
         return m_activeWork ? m_activeWork->root : nullptr;
     }
@@ -213,11 +220,15 @@ public:
     /** Settles every pending target of one opaque tab identity. */
     void settleBarrierTargetsForTab(const QString& tabId);
     /**
-     * Settles every pending target of one opaque host identity. With
+     * Settles every pending target for which `matches(key)` holds. The
+     * owner supplies the predicate and resolves current host ownership of
+     * each key's tab inside it, at settle time. With
      * `immediateResumeOnEmpty`, a drained barrier finishes at once instead
-     * of taking the adaptive slack (the hide/teardown path).
+     * of taking the adaptive slack (the hide/teardown path). Does nothing
+     * when the predicate matches no pending target.
      */
-    void settleBarrierTargetsForHost(const std::uintptr_t hostIdentity, bool immediateResumeOnEmpty);
+    void settleBarrierTargetsMatching(const std::function<bool(const BarrierKey&)>& matches,
+                                      bool immediateResumeOnEmpty);
 
     /**
      * Finishes the active cycle and resumes ingress exactly once: stops the
@@ -244,12 +255,14 @@ public:
     [[nodiscard]] int resumeDelayMs() const noexcept { return m_resumeDelayMs; }
     /** True while the adaptive-slack resume timer runs. */
     [[nodiscard]] bool resumeTimerActive() const;
-    /** The resume timer, for owner/test inspection of its state. */
+#ifdef GRAPHICSENGINE_TESTING
+    /** Test-only: the resume timer, for inspection of its state. */
     [[nodiscard]] QTimer* resumeTimer() const noexcept { return m_resumeTimer; }
-    /** The single-threaded analysis pool, for owner/test gating. */
+    /** Test-only: the single-threaded analysis pool, for worker gating. */
     [[nodiscard]] QThreadPool& analysisPool() noexcept { return m_analysisPool; }
-    /** The calculation watcher, for owner/test inspection of its state. */
+    /** Test-only: the calculation watcher, for inspection of its state. */
     [[nodiscard]] QFutureWatcher<std::any>& analysisWatcher() noexcept { return m_analysisWatcher; }
+#endif
     /** The cycle diagnostic timing distribution. */
     [[nodiscard]] const GraphicsDiagnosticTiming& diagnosticTiming() const noexcept
     {

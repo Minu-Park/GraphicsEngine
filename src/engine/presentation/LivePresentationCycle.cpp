@@ -28,9 +28,11 @@ LivePresentationCycle::LivePresentationCycle(Callbacks callbacks, QObject* paren
 
 LivePresentationCycle::~LivePresentationCycle()
 {
-    // No callback may reach the owner from teardown: the timer is stopped,
-    // the watcher disconnected and the pool joined before members die, and
-    // the scheduler that the callbacks would touch is already gone.
+    // No callback may reach the owner from teardown: the timer is stopped
+    // and disconnected, the watcher disconnected and the pool joined before
+    // members die. GraphicsViewer declares its scheduler last, so that
+    // member is already destroyed when this member's turn comes; the
+    // callbacks are never invoked from here in any case.
     (void)stopForTeardown();
 }
 
@@ -150,6 +152,10 @@ void LivePresentationCycle::settleBarrierTargetsForTab(const QString& tabId)
             affected.push_back(key);
         }
     }
+    if (affected.empty())
+    {
+        return;
+    }
     for (const BarrierKey& key : affected)
     {
         m_activeWork->barrier->pending.erase(key);
@@ -157,10 +163,10 @@ void LivePresentationCycle::settleBarrierTargetsForTab(const QString& tabId)
     tryResumeAfterBarrier();
 }
 
-void LivePresentationCycle::settleBarrierTargetsForHost(const std::uintptr_t hostIdentity,
-                                                        const bool immediateResumeOnEmpty)
+void LivePresentationCycle::settleBarrierTargetsMatching(
+    const std::function<bool(const BarrierKey&)>& matches, const bool immediateResumeOnEmpty)
 {
-    if (!m_activeWork || !m_activeWork->barrier || hostIdentity == 0)
+    if (!m_activeWork || !m_activeWork->barrier || !matches)
     {
         return;
     }
@@ -169,7 +175,7 @@ void LivePresentationCycle::settleBarrierTargetsForHost(const std::uintptr_t hos
     std::vector<BarrierKey> affected;
     for (const BarrierKey& key : barrier->pending)
     {
-        if (key.hostIdentity == hostIdentity)
+        if (matches(key))
         {
             affected.push_back(key);
         }
@@ -217,6 +223,7 @@ std::optional<LivePresentationCycle::ActiveItem> LivePresentationCycle::stopForT
     if (m_resumeTimer)
     {
         m_resumeTimer->stop();
+        disconnect(m_resumeTimer, nullptr, this, nullptr);
     }
     disconnect(&m_analysisWatcher, nullptr, this, nullptr);
     m_analysisPool.waitForDone();
