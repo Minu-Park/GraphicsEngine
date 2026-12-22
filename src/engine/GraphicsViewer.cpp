@@ -256,6 +256,20 @@ struct FileLoadResult
     GraphicsSceneFileLoadResult scene;
 };
 
+/** Compares what a camera shows; renderers refit the clipping range on their own. */
+[[nodiscard]] bool sameView(const std::optional<GraphicsCameraState>& left,
+                            const std::optional<GraphicsCameraState>& right) noexcept
+{
+    if (!left || !right)
+    {
+        return !left && !right;
+    }
+    return left->position == right->position && left->focalPoint == right->focalPoint
+        && left->viewUp == right->viewUp && left->viewAngle == right->viewAngle
+        && left->parallelScale == right->parallelScale
+        && left->parallelProjection == right->parallelProjection;
+}
+
 [[nodiscard]] bool hasSurfaceMeshData(const std::shared_ptr<const SurfaceMeshData>& mesh) noexcept
 {
     return mesh != nullptr;
@@ -1484,7 +1498,7 @@ bool GraphicsViewer::applyDerivedRange(const graphics::presentation::DerivedBuil
     if (const PageEntry* entry = activeTabEntry())
     {
         request.fence.tabId = entry->pageId;
-        request.fence.tabGeneration = entry->tabGeneration;
+        request.fence.tabGeneration = entry->geometryGeneration;
         request.fence.hostBindingGeneration = entry->hostBindingGeneration;
     }
     if (m_activeView.activeSlot < m_sourceState.sourceSlots.size())
@@ -1514,7 +1528,7 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             return false;
         }
         const PageEntry* entry = activeTabEntry();
-        if (entry == nullptr || entry->tabGeneration != result.fence.tabGeneration
+        if (entry == nullptr || entry->geometryGeneration != result.fence.tabGeneration
             || entry->hostBindingGeneration != result.fence.hostBindingGeneration)
         {
             return false;
@@ -1552,6 +1566,7 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
     if (current)
     {
         const QString inspectionResource = activeRangePageId();
+        const auto cameraBefore = m_view3DBackend->cameraState();
         if (result.kind == graphics::presentation::DerivedBuildKind::Surface && result.surface)
         {
             m_displayedDerivedSource = result.source;
@@ -1619,9 +1634,38 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             m_displayedDerivedSource.reset();
             m_view3DBackend->clearData();
         }
+        if (self) completeDerivedViewReset(result.generation, cameraBefore);
         return {true, true};
     }
     return {false, false};
+}
+
+void GraphicsViewer::completeDerivedViewReset(
+    const std::uint64_t generation, const std::optional<GraphicsCameraState>& before)
+{
+    if (!m_derivedViewReset)
+    {
+        return;
+    }
+    if (m_derivedViewReset->tabId != m_activeView.activeTabId || !sameView(m_derivedViewReset->camera, before))
+    {
+        m_derivedViewReset.reset();
+        return;
+    }
+    const QPointer<GraphicsViewer> self(this);
+    m_view3DBackend->resetView();
+    if (!self)
+    {
+        return;
+    }
+    if (generation >= m_derivedViewReset->generation)
+    {
+        m_derivedViewReset.reset();
+    }
+    else
+    {
+        m_derivedViewReset->camera = m_view3DBackend->cameraState();
+    }
 }
 
 void GraphicsViewer::cancelDerivedBuild()
@@ -6952,6 +6996,7 @@ std::optional<bool> GraphicsViewer::reconcileSourcePages(SourceSlot& slot,
             if (revokedGroups.count(entry.groupId) != 0)
             {
                 ++entry.tabGeneration;
+                ++entry.geometryGeneration;
                 entry.targetFenceToken = allocateTargetFenceToken();
             }
         }
@@ -9519,7 +9564,16 @@ void GraphicsViewer::resetView()
     logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
     if (isThreeDimensionalMode())
     {
+        const QPointer<GraphicsViewer> self(this);
         m_view3DBackend->resetView();
+        if (!self) return;
+        // The geometry still being built was not on screen for this reset.
+        m_derivedViewReset.reset();
+        if (m_derivedBuildPipeline->inFlight())
+        {
+            m_derivedViewReset = DerivedViewReset{m_activeView.activeTabId, m_derivedBuildPipeline->generation(),
+                                                  m_view3DBackend->cameraState()};
+        }
     }
     else
     {
@@ -9731,6 +9785,10 @@ void GraphicsViewer::commitDisplayMode(const GraphicsDisplayMode mode)
         // Only the outgoing tab's generation advances; sibling tabs keep valid targets.
         const QString outgoingTabId = m_activeView.activeTabId;
         bumpActiveTabGeneration();
+        if (PageEntry* entry = activeTabEntry(); entry != nullptr)
+        {
+            ++entry->geometryGeneration;
+        }
         m_view3DBackend->cancelTargetObservations();
         if (!outgoingTabId.isEmpty())
         {
