@@ -61,6 +61,7 @@ jobs:
         run: |
           test -f tools/git/test_workflow.py
           python3 -B -m unittest discover -s tools/git -p 'test_*.py'
+          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 
       - name: Build, test and check relocated SDK (Linux)
         if: runner.os == 'Linux'

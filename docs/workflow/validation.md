@@ -27,8 +27,7 @@ The dispatcher and trusted hosted planner independently use
 `git merge-tree --write-tree` on that pair; conflicting, empty or moved
 inputs stop admission. The planner verifies the write-authorized dispatcher,
 not review text or review status, and determines scope from the verified
-combined tree. A protected policy proposal must use the separately approved
-coordinator path.
+combined tree.
 
 Each required native lane recomputes that same tree from the admitted
 immutable base and head. It materializes a local detached Git worktree,
@@ -145,9 +144,9 @@ Both Qt/VTK lanes build the full DEFAULT renderer composition with tests enabled
 They require every test in the same [required CTest list](../../.github/scripts/qt-vtk-tests.txt),
 a non-skipped passing result for every registered test and the same named
 QtTest witnesses. An ordinary PR may register new tests: the lanes name them in
-the log and they must pass as well. Removing or renaming a listed test, and
-adding a new test to the list so that it cannot be dropped later, changes
-trusted CI and follows the coordinator route. Any platform-specific or explicit opt-in QtTest row skips
+the log and they must pass as well. Add a new test to the list so that it
+cannot be dropped later. Removing or renaming a listed test changes trusted
+CI and needs [explicit owner approval](publication.md#merge). Any platform-specific or explicit opt-in QtTest row skips
 are reported separately and are not verification. Workbench is built in a
 separate composition for framebuffer evidence; the Windows lane also checks
 the relocated VTK-free MeshProjection SDK independently of the renderer.
@@ -159,12 +158,20 @@ of affected profiles; when impact is uncertain, widen coverage. For an official 
 tree under the evidence rules above. An unstarted, queued, skipped, stale or
 failed required check is not a pass. These workflows do not establish macOS, real GPU or device coverage.
 
-The trusted target must already contain the policy and dispatcher. A PR
-changing them cannot authorize itself. The coordinator reviews the exact
-change against the prior trusted rules, records local and independent
-verification and its limitations, and obtains explicit owner approval for a
-separate delegator-only cutover. Do not treat prior owner-checks as new
-evidence or dispatch the candidate branch to bootstrap its own proofs.
+A PR that changes CI or the PR tools is validated and merged by the versions
+already on `main`, so it cannot authorize itself. Its run covers only part of
+such a change:
+
+- **Scripts in `.github/scripts` that a lane runs:** The lanes run the PR's own
+  copy. A pass therefore shows that the new script works, not that it still
+  catches what the old one caught. Review any relaxed check directly.
+- **`tools/git` and the offline script tests:** The headless lane runs the PR's
+  tests, but admission and merge use the copy on `main`.
+- **Workflow definitions, the planner, the status publisher and the Windows RHI
+  driver:** GitHub and the lanes use the copy on `main`, so a pass is not evidence for the change.
+  Record how it was checked and its limitations in the PR.
+
+Do not dispatch a workflow from the candidate branch.
 Once installed on `main`, v4 is the current exact-tree proof. Valid historical v3 runs retain their existing scope and eligibility. Do not push obsolete pilot branches: their historical workflow
 definitions can still contain an automatic trigger.
 

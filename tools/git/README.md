@@ -67,9 +67,9 @@ It inspects inbound links to changed Markdown, but does not render full GFM,
 fetch external URLs, or check fragments on non-Markdown targets. The inbound
 scan fails rather than silently skipping above 512 Markdown files or 16 MiB.
 
-The automatic merge tool refuses changes to its own policy/CI implementation
-or other protected publication paths. Those changes (including the bootstrap)
-require separate owner review and approval. GitHub's merge API atomically
+Changes to CI, these tools, ownership or the version use the same validation
+and merge commands as other changes; see
+[merge](../../docs/workflow/publication.md#merge). GitHub's merge API atomically
 pins the head, not the base; repository branch protection is separate.
 The tool verifies only GitHub-side branch cleanup and does not delete a
 branch itself. It does not install a reviewer, change repository protections,
