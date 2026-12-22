@@ -268,20 +268,6 @@ struct FileLoadResult
 
 }
 
-struct GraphicsViewer::LivePresentationWork
-{
-    SchedulerItem item;
-    std::shared_ptr<GraphicsFrame> root;
-    std::uint64_t epoch = 0;
-    std::uint64_t revision = 0;
-    std::uint64_t serial = 0;
-    quint64 diagnosticEpoch = 0;
-    QElapsedTimer elapsed;
-    bool applied = false;
-    bool hadLiveAnalysis = false;
-    std::shared_ptr<LiveBarrierState> barrier;
-};
-
 bool GraphicsViewer::requiresOpenGLWidgetComposition()
 {
     return configuredGraphicsViewerBackend() == GraphicsViewerBackend::Vtk;
@@ -304,6 +290,36 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     , m_imageBackend(new MultiSourceImageBackend(this))
     , m_view3DBackend(createView3DBackend(this))
     , m_analysisPanelManager(new AnalysisPanelManager(this, this))
+    , m_livePresentationCycle(graphics::presentation::LivePresentationCycle::Callbacks{
+          [this]()
+          {
+              std::lock_guard<std::mutex> lock(m_ingressMutex);
+              m_presentationScheduler->pause();
+          },
+          [this]() { m_presentationScheduler->resume(); },
+          [this]()
+          {
+              for (const GraphicsViewer* const host : liveParticipantHosts())
+              {
+                  if (std::any_of(host->m_liveAnalysisBindings.cbegin(),
+                                  host->m_liveAnalysisBindings.cend(),
+                                  [](const LiveAnalysisBinding& binding) { return binding.live; }))
+                  {
+                      return true;
+                  }
+              }
+              return false;
+          },
+          [this](std::any result)
+          {
+              if (auto* jobs = std::any_cast<QVector<LiveCalculation>>(&result))
+              {
+                  finishLivePresentationCalculation(std::move(*jobs));
+              }
+          },
+          [this]() { return m_diagnosticsEnabled; },
+          [this]() { return m_diagnosticEpoch; }},
+          nullptr)
     , m_statusRefreshTimer(new QTimer(this))
     , m_files(configuredGraphicsViewerFileService())
     , m_saveCoordinator(std::make_unique<GraphicsSaveCoordinator>(m_files, this))
@@ -742,15 +758,6 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             &QFutureWatcher<DerivedGeometryResult>::finished,
             this,
             [this]() { handleDerivedBuildFinished(); });
-    m_liveAnalysisPool.setMaxThreadCount(1);
-    m_livePresentationResumeTimer = new QTimer(this);
-    m_livePresentationResumeTimer->setSingleShot(true);
-    m_livePresentationResumeTimer->setTimerType(Qt::PreciseTimer);
-    connect(m_livePresentationResumeTimer, &QTimer::timeout, this, [this]()
-    { finishLivePresentation(true); });
-    connect(&m_liveAnalysisWatcher, &QFutureWatcher<QVector<LiveCalculation>>::finished,
-            this, [this]() { finishLivePresentationCalculation(m_liveAnalysisWatcher.result()); });
-
     m_statusRefreshTimer->setInterval(500);
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
     {
@@ -851,24 +858,21 @@ GraphicsViewer::~GraphicsViewer()
             QObject::disconnect(binding.plotDestroyedConnection);
         }
     }
-    m_livePresentationResumeTimer->stop();
-    disconnect(&m_liveAnalysisWatcher, nullptr, this, nullptr);
-    m_liveAnalysisPool.waitForDone();
-    if (m_livePresentationWork)
+    // Stops the resume timer, disconnects the finished callback and joins
+    // the pool, so no paired commit will run into the dying viewer.
+    if (auto claimed = m_livePresentationCycle.stopForTeardown())
     {
-        // The finished callback is disconnected, so no paired commit will run.
         // Release the Live retention explicitly before the scheduler and its
         // byte ledger are destroyed. The normal GUI shutdown path already
         // cleared it through releaseAll(); this also covers teardown that
         // skipped that path.
-        if (m_livePresentationWork->root)
+        if (claimed->root)
         {
-            m_presentationScheduler->releaseAnalysis(*m_livePresentationWork->root);
+            m_presentationScheduler->releaseAnalysis(*claimed->root);
         }
         // Shutdown cancels claimed work too: its ticket still gets exactly one terminal event.
-        SchedulerItem claimed = std::move(m_livePresentationWork->item);
-        m_livePresentationWork.reset();
-        deliverOutcome(claimed, GraphicsFrameOutcome::Cancelled);
+        SchedulerItem claimedItem = std::move(claimed->item);
+        deliverOutcome(claimedItem, GraphicsFrameOutcome::Cancelled);
     }
     m_liveAnalysisBindings.clear();
 }
@@ -2377,8 +2381,8 @@ bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
             return false;
         }
     }
-    if (m_livePresentationWork && m_livePresentationWork->applied)
-        finishLivePresentation(false);
+    if (m_livePresentationCycle.isActive() && m_livePresentationCycle.isApplied())
+        m_livePresentationCycle.finishAndResumeIngress();
     return self != nullptr && m_presentationGeneration == generation;
 }
 
@@ -4514,36 +4518,16 @@ void GraphicsViewer::refreshLiveAnalysisAvailabilityAcrossHosts()
 void GraphicsViewer::settleLiveBarrierTargetsForHost(GraphicsViewer* const host,
                                                      const bool immediateResumeOnEmpty)
 {
-    if (!m_livePresentationWork || !m_livePresentationWork->barrier || host == nullptr)
+    if (host == nullptr)
     {
         return;
     }
-    const auto barrier = m_livePresentationWork->barrier;
-    const std::uint64_t serial = m_livePresentationWork->serial;
-    std::vector<LiveBarrierKey> affected;
-    for (const LiveBarrierKey& key : barrier->pending)
-    {
-        if (host->hostForTab(key.tabId) == host)
-        {
-            affected.push_back(key);
-        }
-    }
-    for (const LiveBarrierKey& key : affected)
-    {
-        barrier->pending.erase(key);
-    }
-    if (affected.empty())
-    {
-        return;
-    }
-    if (immediateResumeOnEmpty && barrier->registrationComplete && barrier->pending.empty()
-        && !barrier->settled && m_livePresentationWork && m_livePresentationWork->serial == serial)
-    {
-        barrier->settled = true;
-        finishLivePresentation(true);
-        return;
-    }
-    maybeResumeLiveBarrier(barrier, serial);
+    // The owner of each pending key's tab is resolved at settle time
+    // (a tab may have moved hosts while its key was pending), so the
+    // predicate runs the same hostForTab check the former in-place loop ran.
+    m_livePresentationCycle.settleBarrierTargetsMatching(
+        [host](const LiveBarrierKey& key) { return host->hostForTab(key.tabId) == host; },
+        immediateResumeOnEmpty);
 }
 
 void GraphicsViewer::cancelDerivedBuildForTab(const QString& tabId)
@@ -5666,7 +5650,7 @@ bool GraphicsViewer::detachDataTabForUserAction(const QString& tabId)
     detachedView->setRangeDisplayOptions(rangeDisplayOptions());
     detachedView->setSurfaceRenderOptions(surfaceRenderOptions());
     detachedView->setPointCloudRenderOptions(pointCloudRenderOptions());
-    detachedView->setLiveAnalysisMaxHz(m_liveAnalysisMaxHz);
+    detachedView->setLiveAnalysisMaxHz(liveAnalysisMaxHz());
     detachedView->setLongTaskOverlaySuppressed(m_longTaskOverlaySuppressed);
     detachedView->setDiagnosticsEnabled(m_diagnosticsEnabled);
 
@@ -7751,13 +7735,13 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
     const GraphicsSourceBinding binding = slot.binding;
     const std::uint32_t slotIndex = binding.slot;
     const bool wasActive = m_activeView.hasActiveSource && m_activeView.activeSlot == slotIndex;
-    if (!m_livePresentationCommitting) ++m_livePresentationEpoch;
+    if (!m_livePresentationCycle.isCommitting()) m_livePresentationCycle.invalidateForClearOrTopology();
     // The private commit owns the GUI analysis flush. A paired Live commit keeps its own result handling.
     // #844 F2: scope guards capture a QPointer, never raw this, because completion
     // callbacks below may destroy this viewer before the guards run.
     const auto flushAnalysis = qScopeGuard([self]()
     {
-        if (self && !self->m_livePresentationCommitting) self->flushLiveAnalysisAcrossHosts();
+        if (self && !self->m_livePresentationCycle.isCommitting()) self->flushLiveAnalysisAcrossHosts();
     });
     QElapsedTimer diagnosticTimer;
     if (m_diagnosticsEnabled) diagnosticTimer.start();
@@ -7951,11 +7935,11 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
 bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsSourceRevision>& committed)
 {
     // Every root was validated at admission and every fence was revalidated at the claim.
-    ++m_livePresentationEpoch;
+    m_livePresentationCycle.invalidateForClearOrTopology();
     const QPointer<GraphicsViewer> self(this);
     const auto flushAnalysis = qScopeGuard([self]()
     {
-        if (self && !self->m_livePresentationCommitting) self->flushLiveAnalysisAcrossHosts();
+        if (self && !self->m_livePresentationCycle.isCommitting()) self->flushLiveAnalysisAcrossHosts();
     });
     QElapsedTimer diagnosticTimer;
     if (m_diagnosticsEnabled) diagnosticTimer.start();
@@ -8523,45 +8507,42 @@ bool GraphicsViewer::startLivePresentation(SchedulerItem& item)
     // #854 F3: a hidden Originating GV never suppresses Live calculation for a tab
     // on a visible Detached GV (and vice versa); per-host visibility is applied by
     // liveCalculationsForFrame, so an empty eligible set still commits directly.
-    if (item.request.isDocument() || !item.request.frame.isValid() || m_livePresentationWork)
+    if (item.request.isDocument() || !item.request.frame.isValid()
+        || m_livePresentationCycle.isActive())
         return false;
     if (liveCalculationsForFrame(item.request.source, item.request.frame).isEmpty()) return false;
-    auto work = std::make_unique<LivePresentationWork>();
-    work->root = std::make_shared<GraphicsFrame>(std::move(item.request.frame));
-    work->item = std::move(item);
-    work->hadLiveAnalysis = true;
-    work->epoch = m_livePresentationEpoch;
-    work->serial = ++m_livePresentationSerial;
-    work->diagnosticEpoch = m_diagnosticsEnabled ? m_diagnosticEpoch : 0;
-    work->elapsed.start();
-    m_presentationScheduler->retainAnalysis(*work->root, work->item.admissionSequence);
+    auto root = std::make_shared<GraphicsFrame>(std::move(item.request.frame));
+    m_presentationScheduler->retainAnalysis(*root, item.admissionSequence);
+    // The cycle stamps its counters, then pauses ingress under the ingress
+    // mutex through its callback, before the work becomes visible.
+    if (!m_livePresentationCycle.beginCycle(item, root))
     {
-        std::lock_guard<std::mutex> lock(m_ingressMutex);
-        m_presentationScheduler->pause();
+        m_presentationScheduler->releaseAnalysis(*root);
+        item.request.frame = std::move(*root);
+        return false;
     }
-    m_livePresentationWork = std::move(work);
     calculateLivePresentation();
     return true;
 }
 
 void GraphicsViewer::calculateLivePresentation()
 {
-    auto& work = *m_livePresentationWork;
-    work.revision = m_livePresentationRevision;
-    auto jobs = liveCalculationsForFrame(work.item.request.source, *work.root);
+    if (!m_livePresentationCycle.isActive()) return;
+    m_livePresentationCycle.captureRequestRevision();
+    const auto root = m_livePresentationCycle.activeRoot();
+    auto jobs = liveCalculationsForFrame(m_livePresentationCycle.activeSource(), *root);
     if (jobs.isEmpty())
     {
         finishLivePresentationCalculation({});
         return;
     }
-    work.hadLiveAnalysis = true;
-    const auto root = std::shared_ptr<const GraphicsFrame>(work.root);
     const bool diagnostics = m_diagnosticsEnabled;
     const quint64 diagnosticEpoch = m_diagnosticEpoch;
     // This lambda owns its input and configuration and never accesses a widget or engine.
     // Each job carries its own tab's length unit, captured before dispatch.
-    m_liveAnalysisWatcher.setFuture(QtConcurrent::run(&m_liveAnalysisPool,
-        [root, jobs = std::move(jobs), diagnostics, diagnosticEpoch]() mutable
+    m_livePresentationCycle.dispatchCalculation(
+        [root = std::shared_ptr<const GraphicsFrame>(root), jobs = std::move(jobs),
+         diagnostics, diagnosticEpoch]() mutable -> std::any
     {
         for (auto& job : jobs)
         {
@@ -8581,8 +8562,8 @@ void GraphicsViewer::calculateLivePresentation()
                 job.diagnosticEpoch = diagnosticEpoch;
             }
         }
-        return jobs;
-    }));
+        return std::any(std::move(jobs));
+    });
 }
 
 bool GraphicsViewer::liveJobCurrent(const LiveCalculation& job, const LiveAnalysisBinding& binding,
@@ -8734,20 +8715,11 @@ GraphicsViewer::liveBarrierTargets(const GraphicsSourceRevision& committed,
     return targets;
 }
 
-void GraphicsViewer::settleLiveBarrierTarget(const std::shared_ptr<LiveBarrierState>& barrier,
-                                             const std::uint64_t serial, const LiveBarrierKey& key)
-{
-    if (!barrier)
-    {
-        return;
-    }
-    barrier->pending.erase(key);
-    maybeResumeLiveBarrier(barrier, serial);
-}
-
 void GraphicsViewer::settleLiveBarrierTargetsForTab(const QString& tabId)
 {
-    if (isDetachedHost() && (!m_livePresentationWork || !m_livePresentationWork->barrier))
+    // A Detached GV settles on its Authoritative Source Owner, which owns
+    // the single Live cycle; the owner's barrier keys carry the tab identity.
+    if (isDetachedHost() && !m_livePresentationCycle.hasBarrier())
     {
         if (GraphicsViewer* const owner = m_authoritativeOwner.data(); owner != nullptr)
         {
@@ -8755,90 +8727,37 @@ void GraphicsViewer::settleLiveBarrierTargetsForTab(const QString& tabId)
             return;
         }
     }
-    if (!m_livePresentationWork || !m_livePresentationWork->barrier || tabId.isEmpty())
-    {
-        return;
-    }
-    const auto barrier = m_livePresentationWork->barrier;
-    const std::uint64_t serial = m_livePresentationWork->serial;
-    std::vector<LiveBarrierKey> affected;
-    for (const LiveBarrierKey& key : barrier->pending)
-    {
-        if (key.tabId == tabId)
-        {
-            affected.push_back(key);
-        }
-    }
-    for (const LiveBarrierKey& key : affected)
-    {
-        settleLiveBarrierTarget(barrier, serial, key);
-    }
-}
-
-void GraphicsViewer::maybeResumeLiveBarrier(const std::shared_ptr<LiveBarrierState>& barrier,
-                                            const std::uint64_t serial)
-{
-    if (!barrier || !barrier->registrationComplete || !barrier->pending.empty() || barrier->settled)
-    {
-        return;
-    }
-    if (!m_livePresentationWork || m_livePresentationWork->serial != serial)
-    {
-        return;
-    }
-    barrier->settled = true;
-    if (!m_livePresentationWork->hadLiveAnalysis)
-    {
-        finishLivePresentation(true);
-        return;
-    }
-    m_livePresentationLastCostUs = m_livePresentationWork->elapsed.nsecsElapsed() / 1000;
-    if (m_diagnosticsEnabled && m_livePresentationWork->diagnosticEpoch == m_diagnosticEpoch)
-        m_diagnosticLivePresentation.add(m_livePresentationLastCostUs);
-    bool anyLive = false;
-    for (const GraphicsViewer* const host : liveParticipantHosts())
-    {
-        if (std::any_of(host->m_liveAnalysisBindings.cbegin(), host->m_liveAnalysisBindings.cend(),
-                        [](const LiveAnalysisBinding& binding) { return binding.live; }))
-        {
-            anyLive = true;
-            break;
-        }
-    }
-    if (!anyLive)
-    {
-        m_livePresentationDelayMs = 0;
-        finishLivePresentation(true);
-        return;
-    }
-    // Leave 25% of the measured processing time, and at least 2 ms, for GUI work.
-    m_livePresentationDelayMs = static_cast<int>(std::min<qint64>(std::numeric_limits<int>::max(),
-        std::max<qint64>(2, (m_livePresentationLastCostUs + 3999) / 4000)));
-    if (m_liveAnalysisMaxHz > 0)
-        m_livePresentationDelayMs = std::max(m_livePresentationDelayMs,
-            (1000 + m_liveAnalysisMaxHz - 1) / m_liveAnalysisMaxHz
-                - static_cast<int>(m_livePresentationLastCostUs / 1000));
-    m_livePresentationResumeTimer->start(m_livePresentationDelayMs);
+    m_livePresentationCycle.settleBarrierTargetsForTab(tabId);
 }
 
 void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> jobs)
 {
-    if (!m_livePresentationWork) return;
-    auto& work = *m_livePresentationWork;
+    if (!m_livePresentationCycle.isActive()) return;
     if (m_diagnosticsEnabled)
         for (const auto& job : jobs)
             if (job.diagnosticEpoch == m_diagnosticEpoch) m_diagnosticLiveAnalysis.add(job.cpuWallUs);
+    // The fence and classification below read the cycle's item transiently;
+    // the item is taken out only at the former move points, after the
+    // analysis retention is released, so a teardown before those points
+    // hands back the intact item exactly as before the extraction.
+    const auto serial = m_livePresentationCycle.activeSerial();
+    const std::uint64_t workEpoch = m_livePresentationCycle.activeEpoch();
+    const QPointer<GraphicsViewer> self(this);
     // Re-validate every fence at the commit point; clear, re-registration, route and revision may have moved.
-    const std::optional<GraphicsFrameOutcome> fence = commitFenceOutcome(work.item);
+    const std::optional<GraphicsFrameOutcome> fence =
+        commitFenceOutcome(m_livePresentationCycle.activeItem());
     // Visibility is not a fence: a ticket that is still valid commits even if the viewer was hidden
     // while its analysis ran.
-    const bool cancelled = fence == GraphicsFrameOutcome::Cancelled || work.epoch != m_livePresentationEpoch;
+    const bool cancelled = fence == GraphicsFrameOutcome::Cancelled
+        || workEpoch != m_livePresentationCycle.epoch();
     if (cancelled || fence.has_value())
     {
         const GraphicsFrameOutcome outcome = cancelled ? GraphicsFrameOutcome::Cancelled : *fence;
-        const std::uint32_t slot = work.item.request.source.slot;
-        m_presentationScheduler->releaseAnalysis(*work.root);
-        work.item.request.frame = std::move(*work.root);
+        const std::uint32_t slot = m_livePresentationCycle.activeItem().request.source.slot;
+        m_presentationScheduler->releaseAnalysis(*m_livePresentationCycle.activeRoot());
+        auto claimed = m_livePresentationCycle.takeActiveItem();
+        if (!claimed) return;
+        claimed->item.request.frame = std::move(*claimed->root);
         switch (outcome)
         {
         case GraphicsFrameOutcome::Cancelled:
@@ -8855,15 +8774,15 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
         case GraphicsFrameOutcome::Superseded:
             break;
         }
-        logPresentationDrop(work.item, outcome == GraphicsFrameOutcome::Cancelled ? "cancelled" : "stale-discarded",
+        logPresentationDrop(claimed->item, outcome == GraphicsFrameOutcome::Cancelled ? "cancelled" : "stale-discarded",
                             "live-presentation-invalidated-before-commit");
-        work.applied = true; // The terminal outcome is already recorded.
-        m_presentationScheduler->releaseInFlight(work.item.admissionSequence);
-        const auto serial = work.serial;
-        SchedulerItem done = std::move(work.item);
+        m_livePresentationCycle.markApplied(serial); // The terminal outcome is already recorded.
+        m_presentationScheduler->releaseInFlight(claimed->item.admissionSequence);
+        SchedulerItem done = std::move(claimed->item);
         deliverOutcome(done, outcome);
-        if (m_livePresentationWork && m_livePresentationWork->serial == serial)
-            finishLivePresentation(false);
+        if (!self) return;
+        if (m_livePresentationCycle.isCurrent(serial))
+            m_livePresentationCycle.finishAndResumeIngress();
         return;
     }
     // Completion-time freshness classification: a job whose tab, ROI, unit,
@@ -8881,12 +8800,12 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
         }
     }
 
-    m_presentationScheduler->releaseAnalysis(*work.root);
-    work.item.request.frame = std::move(*work.root);
-    const auto serial = work.serial;
-    SchedulerItem item = std::move(work.item);
-    const QPointer<GraphicsViewer> self(this);
-    m_livePresentationCommitting = true;
+    m_presentationScheduler->releaseAnalysis(*m_livePresentationCycle.activeRoot());
+    auto claimed = m_livePresentationCycle.takeActiveItem();
+    if (!claimed) return;
+    claimed->item.request.frame = std::move(*claimed->root);
+    SchedulerItem item = std::move(claimed->item);
+    m_livePresentationCycle.beginCommit();
     CommitReceipt receipt = commitItem(item);
     // #844: the claimed item lives on this stack. Every exit before the normal
     // Applied/Cancelled delivery below (including one where a commit, analysis or
@@ -8898,7 +8817,7 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
                                     receipt.committed, receipt.root);
     });
     if (!self) return;
-    m_livePresentationCommitting = false;
+    m_livePresentationCycle.endCommit();
     const bool applied = receipt.applied;
     for (const auto& job : jobs)
     {
@@ -8939,7 +8858,7 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
         if (!self) return;
     }
     refreshLiveAnalysisAvailabilityAcrossHosts();
-    if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+    if (!m_livePresentationCycle.isCurrent(serial)) return;
     bool anyParticipantVisible = isVisible();
     if (!anyParticipantVisible)
     {
@@ -8971,61 +8890,53 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
         }
         refreshLiveAnalysisAvailabilityAcrossHosts();
         if (!self) return;
-        if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+        if (!m_livePresentationCycle.isCurrent(serial)) return;
     }
-    m_livePresentationWork->applied = true;
+    m_livePresentationCycle.markApplied(serial);
     if (!applied)
     {
         // One Cancelled outcome, no dataset publication and no paint barrier.
         deliverOutcome(item, GraphicsFrameOutcome::Cancelled, receipt.committed, receipt.root);
         if (!self) return;
-        if (m_livePresentationWork && m_livePresentationWork->serial == serial)
-            finishLivePresentation(true);
+        if (m_livePresentationCycle.isCurrent(serial))
+            m_livePresentationCycle.finishAndResumeIngress();
         return;
     }
     // Build the complete committed-display target set (independent of which tab
     // owned a Live job) and arm the registration gate before Applied delivery,
     // so a synchronous terminal callback during registration can never resume
     // ingress before every expected target is registered.
-    auto barrier = std::make_shared<LiveBarrierState>();
-    m_livePresentationWork->barrier = barrier;
     const auto targets = receipt.committed.has_value()
         ? liveBarrierTargets(*receipt.committed, receipt.root)
         : std::vector<std::tuple<LiveBarrierKey, GraphicsPresentationTarget, QPointer<GraphicsViewer>>>{};
+    std::vector<LiveBarrierKey> barrierKeys;
+    barrierKeys.reserve(targets.size());
     for (const auto& [key, target, owningHost] : targets)
     {
         Q_UNUSED(target);
         Q_UNUSED(owningHost);
-        barrier->pending.insert(key);
+        barrierKeys.push_back(key);
     }
+    m_livePresentationCycle.armBarrier(serial, std::move(barrierKeys));
     // Side outputs observe the paired image/analysis commit through the terminal event.
     deliverOutcome(item, GraphicsFrameOutcome::Applied, receipt.committed, receipt.root);
     if (!self) return;
-    if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+    if (!m_livePresentationCycle.isCurrent(serial)) return;
     for (const auto& [key, target, owningHost] : targets)
     {
         const LiveBarrierKey barrierKey = key;
         GraphicsViewer* const observerHost = owningHost != nullptr ? owningHost.data() : this;
         (void)observerHost->observePresentation(*receipt.committed, target,
-            [guard = QPointer<GraphicsViewer>(this), barrier, serial, barrierKey](GraphicsRenderResult)
+            [guard = QPointer<GraphicsViewer>(this), serial, barrierKey](GraphicsRenderResult)
             {
                 if (guard)
                 {
-                    guard->settleLiveBarrierTarget(barrier, serial, barrierKey);
+                    guard->m_livePresentationCycle.settleBarrierTarget(serial, barrierKey);
                 }
             });
         if (!self) return;
     }
-    barrier->registrationComplete = true;
-    maybeResumeLiveBarrier(barrier, serial);
-}
-
-void GraphicsViewer::finishLivePresentation(const bool /*accepted*/)
-{
-    if (!m_livePresentationWork) return;
-    m_livePresentationResumeTimer->stop();
-    m_livePresentationWork.reset();
-    m_presentationScheduler->resume();
+    m_livePresentationCycle.completeBarrierRegistration(serial);
 }
 
 void GraphicsViewer::showEvent(QShowEvent* event)
@@ -9060,16 +8971,18 @@ void GraphicsViewer::hideEvent(QHideEvent* event)
             owner->settleLiveBarrierTargetsForHost(this, true);
         }
     }
-    else if (m_livePresentationWork && m_livePresentationWork->applied && m_livePresentationWork->barrier)
+    else if (m_livePresentationCycle.isActive() && m_livePresentationCycle.isApplied()
+             && m_livePresentationCycle.hasBarrier())
     {
         settleLiveBarrierTargetsForHost(this, true);
     }
-    else if (m_livePresentationWork && m_livePresentationWork->applied && !m_livePresentationResumeTimer->isActive())
+    else if (m_livePresentationCycle.isActive() && m_livePresentationCycle.isApplied()
+             && !m_livePresentationCycle.resumeTimerActive())
     {
         // No registered barrier targets remain to pace registrations on other hosts.
-        if (!m_livePresentationWork->barrier || m_livePresentationWork->barrier->pending.empty())
+        if (!m_livePresentationCycle.hasPendingBarrierTargets())
         {
-            finishLivePresentation(true);
+            m_livePresentationCycle.finishAndResumeIngress();
         }
     }
 }
@@ -9241,7 +9154,7 @@ void GraphicsViewer::clearData()
     }
 
     const QPointer<GraphicsViewer> self(this);
-    ++m_livePresentationEpoch;
+    m_livePresentationCycle.invalidateForClearOrTopology();
     std::vector<SchedulerItem> cancelled;
     // #844 P1-b: cancelled items are delivered exactly once on every exit,
     // including exits where a completion callback destroyed this viewer.
@@ -9353,8 +9266,8 @@ void GraphicsViewer::clearData()
     {
         return;
     }
-    if (m_livePresentationWork && m_livePresentationWork->applied)
-        finishLivePresentation(false);
+    if (m_livePresentationCycle.isActive() && m_livePresentationCycle.isApplied())
+        m_livePresentationCycle.finishAndResumeIngress();
     if (!self || m_presentationGeneration != generation)
     {
         return;
@@ -9783,7 +9696,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
     const bool visualDisplayChanged = !(visualNow == visualBefore);
     if (m_displayOptions.lengthDisplayUnit != oldDisplay.lengthDisplayUnit)
     {
-        ++m_livePresentationRevision;
+        m_livePresentationCycle.invalidateForRequestEdit();
         bumpActiveTabGeneration();
         m_analysisPanelManager->setLengthDisplayUnit(m_displayOptions.lengthDisplayUnit);
     }
@@ -11278,7 +11191,7 @@ bool GraphicsViewer::liveBindingAvailable(const LiveAnalysisBinding& binding) co
 
 void GraphicsViewer::handleAnalysisPresented(AnalysisResultPtr result, QWidget* view)
 {
-    ++m_livePresentationRevision;
+    m_livePresentationCycle.invalidateForRequestEdit();
     if (result == nullptr || !result->isReady())
     {
         return;
@@ -11450,7 +11363,7 @@ bool GraphicsViewer::setLiveAnalysisBinding(const QUuid& bindingId, const bool l
         }
     }
     if (it == nullptr || owningHost == nullptr || !owningHost->liveBindingAvailable(*it)) return false;
-    ++owningHost->m_livePresentationRevision;
+    owningHost->m_livePresentationCycle.invalidateForRequestEdit();
     ++it->requestGeneration;
     it->live = live;
     if (it->plot) it->plot->setLiveControlState(live, true);
@@ -11464,7 +11377,7 @@ void GraphicsViewer::handleHistogramBinSettingsRequested(
     const QUuid& resultId,
     AnalysisRequest request)
 {
-    ++m_livePresentationRevision;
+    m_livePresentationCycle.invalidateForRequestEdit();
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
                            [plot](const LiveAnalysisBinding& binding) { return binding.plot == plot; });
     if (it == m_liveAnalysisBindings.end())
@@ -11549,7 +11462,7 @@ void GraphicsViewer::handleHistogramBinSettingsRequested(
 
 void GraphicsViewer::handleLiveRegionChanged(AnalysisRegion region)
 {
-    ++m_livePresentationRevision;
+    m_livePresentationCycle.invalidateForRequestEdit();
     const AnalysisRegionKey key = region.key();
     for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
     {
@@ -11578,7 +11491,7 @@ void GraphicsViewer::handleLiveRegionChanged(AnalysisRegion region)
 
 void GraphicsViewer::handleLiveRegionRemoved(const AnalysisRegionKey& regionKey)
 {
-    ++m_livePresentationRevision;
+    m_livePresentationCycle.invalidateForRequestEdit();
     std::uint64_t& epoch = m_sourceState.liveRegionEpochs[regionKey];
     if (epoch < (std::numeric_limits<std::uint64_t>::max)())
     {
@@ -11625,7 +11538,7 @@ void GraphicsViewer::refreshLiveAnalysisForSource(const QString& sourceId)
 void GraphicsViewer::setLiveAnalysisMaxHz(int maxHz)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    m_liveAnalysisMaxHz = std::clamp(maxHz, GraphicsLiveAnalysisLimits::kMinimumHz, GraphicsLiveAnalysisLimits::kMaximumHz);
+    m_livePresentationCycle.setMaxHz(maxHz);
 }
 
 void GraphicsViewer::flushLiveAnalysis()
@@ -11670,7 +11583,7 @@ void GraphicsViewer::refreshLiveAnalysisAvailability()
 
 void GraphicsViewer::clearLiveAnalysisBindings()
 {
-    ++m_livePresentationRevision;
+    m_livePresentationCycle.invalidateForRequestEdit();
     m_liveAnalysisBindings.clear();
     m_sourceState.liveRegionEpochs.clear();
     m_sourceState.liveSourceEpochs.clear();
@@ -12529,7 +12442,7 @@ void GraphicsViewer::setDiagnosticsEnabled(bool enabled)
         ++m_diagnosticEpoch;
         m_diagnosticLiveAnalysis = {};
         m_diagnosticLiveAnalysisGui = {};
-        m_diagnosticLivePresentation = {};
+        m_livePresentationCycle.resetDiagnosticTiming();
         m_liveFrameCoalescedBaseline = presentationStats().coalesced;
         m_liveAnalysisRequests = m_liveAnalysisSkipped = 0;
     }
@@ -12572,13 +12485,13 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
         {"vtkRenderCpuWall", m_view3DBackend->diagnosticRenderTiming()},
         {"liveAnalysisCpuWall", m_diagnosticLiveAnalysis.json()},
         {"liveAnalysisGuiWall", m_diagnosticLiveAnalysisGui.json()},
-        {"livePresentationWall", m_diagnosticLivePresentation.json()},
+        {"livePresentationWall", m_livePresentationCycle.diagnosticTiming().json()},
         {"livePresentation", QJsonObject{
-            {"adaptive", true}, {"inFlight", m_livePresentationWork != nullptr},
-            {"lastProcessingWallUs", QString::number(m_livePresentationLastCostUs)},
-            {"uiSlackMs", m_livePresentationDelayMs}}},
+            {"adaptive", true}, {"inFlight", m_livePresentationCycle.isActive()},
+            {"lastProcessingWallUs", QString::number(m_livePresentationCycle.lastCostUs())},
+            {"uiSlackMs", m_livePresentationCycle.resumeDelayMs()}}},
         {"liveAnalysis", QJsonObject{
-            {"maxHz", m_liveAnalysisMaxHz},
+            {"maxHz", m_livePresentationCycle.maxHz()},
             {"requests", QString::number(m_liveAnalysisRequests)},
             {"coalescedFrames", QString::number(presentationStats().coalesced >= m_liveFrameCoalescedBaseline
                 ? presentationStats().coalesced - m_liveFrameCoalescedBaseline : 0)},
