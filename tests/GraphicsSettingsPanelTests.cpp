@@ -12,6 +12,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFile>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
@@ -735,7 +736,12 @@ private slots:
         QCOMPARE(panel.objectName(), QStringLiteral("GraphicsSettingsPanel"));
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPanelHeader")) != nullptr);
         QVERIFY(panel.findChild<QLabel*>(QStringLiteral("GraphicsSettingsPanelTitle")) != nullptr);
-        QVERIFY(panel.findChild<QToolButton*>(QStringLiteral("GraphicsSettingsPanelCloseButton")) != nullptr);
+        auto* closeButton = panel.findChild<QToolButton*>(QStringLiteral("GraphicsSettingsPanelCloseButton"));
+        QVERIFY(closeButton != nullptr);
+        QCOMPARE(closeButton->iconSize(), QSize(12, 12));
+        const bool hostArtwork = QFile::exists(QStringLiteral(":/DesignSystem/icon/close-window-48.png"));
+        QCOMPARE(closeButton->icon().isNull(), !hostArtwork);
+        QCOMPARE(closeButton->text(), hostArtwork ? QString() : QStringLiteral("×"));
         QVERIFY(!panel.findChildren<QGroupBox*>().isEmpty());
         QVERIFY(panel.findChildren<QDialogButtonBox*>().isEmpty());
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsFitOnUpdate")) == nullptr);

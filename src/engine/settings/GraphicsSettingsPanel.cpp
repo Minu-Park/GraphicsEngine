@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFile>
 #include <QFrame>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -380,21 +381,17 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
     closeButton->setObjectName(QStringLiteral("GraphicsSettingsPanelCloseButton"));
     closeButton->setAutoRaise(true);
     closeButton->setFocusPolicy(Qt::NoFocus);
-    QIcon closeIcon;
-    closeIcon.addFile(QStringLiteral(":/DesignSystem/icon/close-window-outline-48.png"),
-                      QSize(16, 16),
-                      QIcon::Normal,
-                      QIcon::Off);
-    closeIcon.addFile(QStringLiteral(":/DesignSystem/icon/close-window-rounded-48.png"),
-                      QSize(16, 16),
-                      QIcon::Active,
-                      QIcon::Off);
-    closeButton->setIcon(closeIcon);
-    if (closeIcon.isNull())
+    // QIcon is not null for a path that does not exist, so look for the host's artwork itself.
+    const QString closeGlyph = QStringLiteral(":/DesignSystem/icon/close-window-48.png");
+    if (QFile::exists(closeGlyph))
+    {
+        closeButton->setIcon(QIcon(closeGlyph));
+    }
+    else
     {
         closeButton->setText(QStringLiteral("×"));
     }
-    closeButton->setIconSize(QSize(16, 16));
+    closeButton->setIconSize(QSize(12, 12));
     closeButton->setToolTip(tr("Close settings"));
     headerLayout->addWidget(closeButton);
     connect(closeButton, &QToolButton::clicked, this, &GraphicsSettingsPanel::closeRequested);
