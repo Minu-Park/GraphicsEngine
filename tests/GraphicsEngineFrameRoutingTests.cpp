@@ -17596,9 +17596,10 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
     const QStringList before = order();
     QCOMPARE(bar->currentIndex(), 0);
 
-    // Drag the inactive last tab onto the first one.
+    // Drag the inactive last tab onto the first one. Its leading edge stays inside the bar: QTabBar
+    // finds no tab to swap with beyond the edge, whatever width the platform font gives the tabs.
     const QPoint from = bar->tabRect(2).center();
-    const QPoint to = bar->tabRect(0).center() - QPoint(bar->tabRect(0).width() / 4, 0);
+    const QPoint to = from - QPoint(bar->tabRect(2).left() - bar->tabRect(0).left() - 1, 0);
     mouse(QEvent::MouseButtonPress, from, Qt::LeftButton);
     for (const double step : {0.34, 0.67, 1.0})
         mouse(QEvent::MouseMove, from + QPoint(qRound((to.x() - from.x()) * step), 0), Qt::LeftButton);
