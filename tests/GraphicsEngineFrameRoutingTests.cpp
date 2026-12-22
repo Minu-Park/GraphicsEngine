@@ -3339,6 +3339,7 @@ private slots:
     void derivedRenderTargetWaitsForDerivedGeometry();
     void failedFileOpenPreservesCommittedScene();
     void overlappingOpenAndClearFenceOldDecode();
+    void openFromLoadingSignalReplacesTheWaitingOne();
     void terminalHandlerCanDestroyViewer();
     void orderedShutdownDeliversTypedCancelledTerminal();
     void clearBarrierCancelsClaimedOldWorkOnly();
@@ -11822,6 +11823,48 @@ void GraphicsEngineFrameRoutingTests::overlappingOpenAndClearFenceOldDecode()
     QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
     QCOMPARE(displayed.size(), 1);
     QVERIFY(!activeRoot(viewer).isValid());
+
+    // A clear also drops the Open that waits for the running decode; an Open after it still runs.
+    viewer.loadFile(first);
+    viewer.loadFile(second);
+    viewer.clearData();
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QTest::qWait(50);
+    QCOMPARE(displayed.size(), 1);
+    QVERIFY(!activeRoot(viewer).isValid());
+    viewer.loadFile(first);
+    viewer.loadFile(second);
+    viewer.clearData();
+    viewer.loadFile(third);
+    QTRY_COMPARE(displayed.size(), 2);
+    QCOMPARE(activeRoot(viewer).images().front().payload.width, 12);
+}
+
+void GraphicsEngineFrameRoutingTests::openFromLoadingSignalReplacesTheWaitingOne()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QStringList paths;
+    for (const int size : {4, 8, 12})
+    {
+        QImage image(size, size, QImage::Format_RGB888);
+        image.fill(Qt::red);
+        paths.push_back(directory.filePath(QStringLiteral("%1.png").arg(size)));
+        QVERIFY(image.save(paths.back()));
+    }
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QList<int> displayedWidths;
+    connect(&viewer, &GraphicsViewer::fileFrameDisplayed, this,
+            [&] { displayedWidths.push_back(activeRoot(viewer).images().front().payload.width); });
+    // The second Open obsoletes the first and waits. The end of the first one requests a third.
+    connect(&viewer, &GraphicsViewer::longTaskFinished, this, [&] { viewer.loadFile(paths[2]); },
+            Qt::SingleShotConnection);
+    viewer.loadFile(paths[0]);
+    viewer.loadFile(paths[1]);
+    QTRY_VERIFY(!displayedWidths.isEmpty());
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QTest::qWait(100);
+    QCOMPARE(displayedWidths, QList<int>{12});
 }
 
 void GraphicsEngineFrameRoutingTests::orderedShutdownDeliversTypedCancelledTerminal()

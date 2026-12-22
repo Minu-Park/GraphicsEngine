@@ -84,10 +84,10 @@ void GraphicsViewerFileOperations::open(const QString& filePath, const bool offe
     }
     // A newer Open obsoletes every older decode. At most one decode runs and at
     // most one replaceable request waits; the committed scene stays visible meanwhile.
-    obsoleteOpens();
+    const std::uint64_t serial = obsoleteOpens();
     if (m_decoding)
     {
-        m_pendingOpen = PendingOpen{filePath, offerRangeProjection};
+        m_pendingOpen = PendingOpen{filePath, offerRangeProjection, serial};
         return;
     }
     beginDecode(filePath, offerRangeProjection);
@@ -124,7 +124,6 @@ void GraphicsViewerFileOperations::beginDecode(const QString& filePath, const bo
     {
         FileLoadResult result = watcher->result();
         watcher->deleteLater();
-        m_decoding = false;
         const QPointer<GraphicsViewerFileOperations> self(this);
         // True while this Open's loading indicator has not been handed to its terminal event.
         bool indicatorOpen = true;
@@ -144,11 +143,12 @@ void GraphicsViewerFileOperations::beginDecode(const QString& filePath, const bo
         if (!self) return;
         if (indicatorOpen) m_callbacks.endLoading();
         if (!self) return;
-        if (m_pendingOpen)
+        // Until here an Open requested by a callback above waits, and replaces an older waiting one.
+        m_decoding = false;
+        const std::optional<PendingOpen> next = std::exchange(m_pendingOpen, std::nullopt);
+        if (next.has_value() && next->serial == m_openSerial)
         {
-            const PendingOpen next = std::move(*m_pendingOpen);
-            m_pendingOpen.reset();
-            beginDecode(next.path, next.offerRangeProjection);
+            beginDecode(next->path, next->offerRangeProjection);
         }
     });
     watcher->setFuture(QtConcurrent::run([filePath, load = m_files->load, context = m_context]() mutable
