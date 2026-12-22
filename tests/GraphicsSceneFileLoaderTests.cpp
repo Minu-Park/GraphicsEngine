@@ -50,15 +50,15 @@ template<class T> QByteArray sampleBytes(const std::vector<T>& values)
 {
     QByteArray data;
     for(const auto& value:values) {
-        if constexpr(sizeof(T)==4) { quint32 bits; std::memcpy(&bits,&value,4); bits=qToLittleEndian(bits); data.append(reinterpret_cast<const char*>(&bits),4); }
-        else { quint64 bits; std::memcpy(&bits,&value,8); bits=qToLittleEndian(bits); data.append(reinterpret_cast<const char*>(&bits),8); }
+        std::uint64_t bits=0; std::memcpy(&bits,&value,sizeof(T)); bits=qToLittleEndian(bits);
+        data.append(reinterpret_cast<const char*>(&bits),sizeof(T));
     }
     return data;
 }
 
 // Minimal TIFF fixture writer: all IFDs precede strips, making multipage/error tests independent of Qt plugins.
 bool writeScalarTiff(const QString& path,const QVector<QByteArray>& pages,const QVector<quint16>& depths,const QVector<quint16>& formats,
-                     quint16 orientation=1,bool bigEndian=false)
+                     quint16 orientation=1,bool bigEndian=false,const QVector<quint16>& photometrics={})
 {
     QFile file(path); if(!file.open(QIODevice::WriteOnly)) return false;
     QDataStream stream(&file); stream.setByteOrder(bigEndian?QDataStream::BigEndian:QDataStream::LittleEndian);
@@ -72,7 +72,7 @@ bool writeScalarTiff(const QString& path,const QVector<QByteArray>& pages,const 
         };
         stream << quint16(11);
         entry(256,4,4); entry(257,4,1); entry(258,3,depths[index]); entry(259,3,1);
-        entry(262,3,1); entry(273,4,strip); entry(274,3,orientation); entry(277,3,1);
+        entry(262,3,photometrics.isEmpty()?quint16(1):photometrics[index]); entry(273,4,strip); entry(274,3,orientation); entry(277,3,1);
         entry(278,4,1); entry(279,4,pages[index].size()); entry(339,3,formats[index]);
         stream << quint32(index+1<pages.size()?8+directorySize*(index+1):0);
         strip+=pages[index].size();
@@ -82,6 +82,38 @@ bool writeScalarTiff(const QString& path,const QVector<QByteArray>& pages,const 
         if(bigEndian) for(int offset=0;offset<data.size();offset+=depths[index]/8) std::reverse(data.begin()+offset,data.begin()+offset+depths[index]/8);
         stream.writeRawData(data.constData(),data.size());
     }
+    return stream.status()==QDataStream::Ok;
+}
+
+// Minimal single-page tiled TIFF fixture (little-endian); tileData holds every tile in
+// row-major tile order, each tile row-major and padded to tileWidth*tileLength samples.
+bool writeTiledScalarTiff(const QString& path,const QByteArray& tileData,quint16 bits,quint16 format,quint16 photometric,
+                          quint32 width,quint32 height,quint32 tileWidth,quint32 tileLength)
+{
+    const quint32 tilesX=(width+tileWidth-1)/tileWidth, tilesY=(height+tileLength-1)/tileLength;
+    const quint32 tiles=tilesX*tilesY, tileBytes=tileWidth*tileLength*(bits/8U);
+    if(tileBytes==0||static_cast<quint32>(tileData.size())!=tiles*tileBytes) return false;
+    QFile file(path); if(!file.open(QIODevice::WriteOnly)) return false;
+    QDataStream stream(&file); stream.setByteOrder(QDataStream::LittleEndian);
+    stream.writeRawData("II",2); stream << quint16(42) << quint32(8);
+    constexpr quint32 directorySize=2+11*12+4;
+    const quint32 arrays=8+directorySize, dataStart=arrays+2*tiles*4U;
+    const auto entry=[&](quint16 tag,quint16 type,quint32 count,quint32 value) {
+        stream << tag << type << count;
+        if(type==3) stream << quint16(value) << quint16(0); else stream << value;
+    };
+    stream << quint16(11);
+    entry(256,4,1,width); entry(257,4,1,height); entry(258,3,1,bits); entry(259,3,1,1);
+    entry(262,3,1,photometric); entry(277,3,1,1);
+    entry(322,4,1,tileWidth); entry(323,4,1,tileLength);
+    entry(324,4,tiles,tiles==1?dataStart:arrays); entry(325,4,tiles,tiles==1?tileBytes:arrays+tiles*4U);
+    entry(339,3,1,format);
+    stream << quint32(0);
+    if(tiles>1) {
+        for(quint32 tile=0;tile<tiles;++tile) stream << quint32(dataStart+tile*tileBytes);
+        for(quint32 tile=0;tile<tiles;++tile) stream << tileBytes;
+    }
+    stream.writeRawData(tileData.constData(),tileData.size());
     return stream.status()==QDataStream::Ok;
 }
 
@@ -823,6 +855,7 @@ private slots:
     void loadsPointOnlyObj();
     void floatTiffStackKeepsEveryResourceAndMeasurement();
     void scalarTiffTypesAndByteOrderAreExact();
+    void tiffMiniswhitePolarityIsNormalizedAtDecode();
     void unsupportedOrBrokenPageRejectsTheEntireFile();
     void scalarWindowsUseFullSourceAndHoverOriginalValues();
     void nativeTiffAndFrameRoundTripsKeepFloatBits();
@@ -2652,6 +2685,68 @@ void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
     const QString path=directory.filePath("flipped.tif"); QVERIFY(writeScalarTiff(path,{u},{32},{1},2));
     const auto flipped=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY(flipped.succeeded());
     QCOMPARE(graphicsImageScalarAt(flipped.frame.images()[0].payload,0,0),4294967295.0);
+}
+
+void GraphicsSceneFileLoaderTests::tiffMiniswhitePolarityIsNormalizedAtDecode()
+{
+    // TIFF PHOTOMETRIC_MINISWHITE (0) means sample 0 is white; GE frames are min-is-black
+    // (larger is brighter), so an unsigned mono page loads as maximum-sample, independently
+    // of strips/tiles, orientation and page. Signed/float pages keep their samples.
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto bytesOf=[](const GraphicsImage& image){
+        return QByteArray(reinterpret_cast<const char*>(image.data()),image.stride*image.height); };
+    const auto load=[](const QString& path){ return GraphicsInputFileLoader::loadFrame(path,GraphicsFrameContext::local()); };
+
+    const QString strip8=directory.filePath(QStringLiteral("white8.tif"));
+    QVERIFY(writeScalarTiff(strip8,{sampleBytes<std::uint8_t>({0,10,200,255})},{8},{1},1,false,{0}));
+    auto loaded=load(strip8); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.images().front().payload.pixelFormat,GraphicsImagePixelFormat::Mono8);
+    QCOMPARE(bytesOf(loaded.frame.images().front().payload),sampleBytes<std::uint8_t>({255,245,55,0}));
+
+    const QString strip16=directory.filePath(QStringLiteral("white16.tif"));
+    QVERIFY(writeScalarTiff(strip16,{sampleBytes<std::uint16_t>({0,1000,32768,65535})},{16},{1},1,false,{0}));
+    loaded=load(strip16); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.images().front().payload.pixelFormat,GraphicsImagePixelFormat::Mono16);
+    QCOMPARE(bytesOf(loaded.frame.images().front().payload),sampleBytes<std::uint16_t>({65535,64535,32767,0}));
+
+    const QString strip32=directory.filePath(QStringLiteral("white32.tif"));
+    QVERIFY(writeScalarTiff(strip32,{sampleBytes<std::uint32_t>({0U,16777217U,400000000U,4294967295U})},{32},{1},1,false,{0}));
+    loaded=load(strip32); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.images().front().payload.pixelFormat,GraphicsImagePixelFormat::Mono32);
+    QCOMPARE(bytesOf(loaded.frame.images().front().payload),sampleBytes<std::uint32_t>({4294967295U,4278190078U,3894967295U,0U}));
+
+    // Orientation 2 mirrors columns; polarity normalization applies to the sample either way.
+    const QString flipped=directory.filePath(QStringLiteral("white-flipped.tif"));
+    QVERIFY(writeScalarTiff(flipped,{sampleBytes<std::uint8_t>({0,10,200,255})},{8},{1},2,false,{0}));
+    loaded=load(flipped); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+    QCOMPARE(bytesOf(loaded.frame.images().front().payload),sampleBytes<std::uint8_t>({0,55,245,255}));
+
+    // 4x2 image in 2x2 tiles: rows [0,10,200,255] / [30,40,50,60].
+    const QString tiled=directory.filePath(QStringLiteral("white-tiled.tif"));
+    QVERIFY(writeTiledScalarTiff(tiled,sampleBytes<std::uint8_t>({0,10,30,40,200,255,50,60}),8,1,0,4,2,2,2));
+    loaded=load(tiled); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.images().front().payload.width,4);
+    QCOMPARE(loaded.frame.images().front().payload.height,2);
+    QCOMPARE(bytesOf(loaded.frame.images().front().payload),sampleBytes<std::uint8_t>({255,245,55,0,225,215,205,195}));
+
+    // The same stored samples in a mixed file: only the MINISWHITE page is normalized.
+    const auto shared=sampleBytes<std::uint8_t>({0,10,200,255});
+    const QString mixed=directory.filePath(QStringLiteral("mixed.tif"));
+    QVERIFY(writeScalarTiff(mixed,{shared,shared},{8,8},{1,1},1,false,{0,1}));
+    loaded=load(mixed); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.images().size(),std::size_t(2));
+    QCOMPARE(bytesOf(loaded.frame.images()[0].payload),sampleBytes<std::uint8_t>({255,245,55,0}));
+    QCOMPARE(bytesOf(loaded.frame.images()[1].payload),shared);
+
+    // Float and signed MINISWHITE pages have no white point and keep their samples.
+    const auto floats=sampleBytes<float>({-3.5F,0.0F,2.5F,1.0e30F});
+    const auto signedSamples=sampleBytes<std::int32_t>({-5,0,7,-2147483647-1});
+    const QString wide=directory.filePath(QStringLiteral("white-wide.tif"));
+    QVERIFY(writeScalarTiff(wide,{floats,signedSamples},{32,32},{3,2},1,false,{0,0}));
+    loaded=load(wide); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.images().size(),std::size_t(2));
+    QCOMPARE(bytesOf(loaded.frame.images()[0].payload),floats);
+    QCOMPARE(bytesOf(loaded.frame.images()[1].payload),signedSamples);
 }
 
 void GraphicsSceneFileLoaderTests::unsupportedOrBrokenPageRejectsTheEntireFile()

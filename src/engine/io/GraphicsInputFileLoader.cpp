@@ -199,6 +199,13 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameBuilder& builder, const std:
         return {};
     }
     GraphicsWriteRegion<std::uint8_t> storage = std::move(reserved).value();
+    // GE frames carry no polarity field and larger samples are brighter, so an unsigned
+    // MINISWHITE mono page (stored sample 0 is white) loads as maximum-sample. Signed and
+    // float pages have no white point and keep their samples, as do MINISBLACK/color pages.
+    // The low-bit RGBA path above already returns min-is-black through libtiff.
+    const bool invertMono = photo == PHOTOMETRIC_MINISWHITE
+        && (format == GraphicsImagePixelFormat::Mono8 || format == GraphicsImagePixelFormat::Mono16
+            || format == GraphicsImagePixelFormat::Mono32);
     const auto store = [&](uint32_t x, uint32_t y, uint16_t component, const unsigned char* value) {
         uint32_t dx=x, dy=y;
         switch (orientation) {
@@ -211,7 +218,31 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameBuilder& builder, const std:
         case ORIENTATION_LEFTBOT: dx=y; dy=width-1-x; break;
         default: break;
         }
-        std::memcpy(storage.data() + (static_cast<std::size_t>(dy)*outWidth+dx)*pixelBytes + component*componentBytes, value, componentBytes);
+        unsigned char* destination = storage.data() + (static_cast<std::size_t>(dy)*outWidth+dx)*pixelBytes + component*componentBytes;
+        std::memcpy(destination, value, componentBytes);
+        if (invertMono) {
+            switch (componentBytes) {
+            case 1:
+                destination[0] = static_cast<unsigned char>((std::numeric_limits<std::uint8_t>::max)() - destination[0]);
+                break;
+            case 2: {
+                std::uint16_t sample = 0;
+                std::memcpy(&sample, destination, sizeof(sample));
+                sample = static_cast<std::uint16_t>((std::numeric_limits<std::uint16_t>::max)() - sample);
+                std::memcpy(destination, &sample, sizeof(sample));
+                break;
+            }
+            case 4: {
+                std::uint32_t sample = 0;
+                std::memcpy(&sample, destination, sizeof(sample));
+                sample = (std::numeric_limits<std::uint32_t>::max)() - sample;
+                std::memcpy(destination, &sample, sizeof(sample));
+                break;
+            }
+            default:
+                break;
+            }
+        }
     };
     const uint16_t planes = planar == PLANARCONFIG_SEPARATE ? samples : 1;
     const uint16_t lineComponents = planar == PLANARCONFIG_SEPARATE ? 1 : samples;

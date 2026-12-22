@@ -177,6 +177,15 @@ Scene-file TIFF routing delegates to this same authority; no float TIFF is
 implicitly calibrated as Range. The singular QImage compatibility loader
 refuses wide or multi-image input. Unsupported pages reject the complete file.
 
+TIFF polarity is normalized at this decode boundary because GE frames have no
+polarity field and larger samples are brighter everywhere: an unsigned 8, 16 or
+32-bit `PHOTOMETRIC_MINISWHITE` mono page loads as `maximum - sample` (per page,
+for strips and tiles alike), so the frame is min-is-black, matching the low-bit
+RGBA path. `PHOTOMETRIC_MINISBLACK`, RGB and palette pages are unchanged. Signed
+int32 and float32 MINISWHITE pages have no well-defined white point, so their
+samples load unchanged. The writers write `PHOTOMETRIC_MINISBLACK`, so a
+load-then-save round trip keeps the displayed appearance.
+
 `GraphicsImageScalar.h` supplies exact uint32/int32/float32 reads to conversion,
 hover, and analysis. Display windows live in copied display options and do not
 modify samples. Cropped native tiles use the full source window. The image
