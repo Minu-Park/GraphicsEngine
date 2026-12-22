@@ -79,6 +79,7 @@
 #include <vtkVersion.h>
 #include "engine/GraphicsPresentationConfig.h"
 #include "engine/presentation/PresentationScheduler.h"
+#include <QProxyStyle>
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -3148,6 +3149,8 @@ private slots:
     void f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack();
     void f4TabActionButtonsLogicalMetricsAtEffectiveDpr();
     void f4TabStripReorderPersistenceModesGridAndMultiSource();
+    void f4TabReorderSurvivesReleaseBeforeSettlement_data();
+    void f4TabReorderSurvivesReleaseBeforeSettlement();
     void f4AttachBackAppendsEndAndCloseRecreateOrdering();
     void f4DragAttachIntoOriginStripIndexGhostAndRejection();
     void f4TabDragOutDetachCancelAndBoundary();
@@ -17522,6 +17525,88 @@ void GraphicsEngineFrameRoutingTests::f4TabActionButtonsLogicalMetricsAtEffectiv
         QVERIFY2(tabBar->grab().save(path), qPrintable(QStringLiteral("failed to save %1").arg(path)));
         qInfo("f4 DPR evidence grab: %s", qPrintable(path));
     }
+}
+
+void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlement_data()
+{
+    QTest::addColumn<bool>("selectOnRelease");
+    QTest::addColumn<bool>("commitAfterRelease");
+    QTest::newRow("select on press") << false << false;
+    QTest::newRow("select on release") << true << false;
+    QTest::newRow("commit before settlement") << false << true;
+    QTest::newRow("select on release, commit before settlement") << true << true;
+}
+
+void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlement()
+{
+    // The macOS style selects a tab on release, inside QTabBar::mouseReleaseEvent and thus before
+    // the queued drag settlement. Neither that activation nor a commit in between may rebuild the
+    // strip in its old order.
+    class SelectOnReleaseStyle final : public QProxyStyle
+    {
+    public:
+        explicit SelectOnReleaseStyle(const bool onRelease) : m_onRelease(onRelease) {}
+        int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
+                      QStyleHintReturn* data) const override
+        {
+            if (hint == SH_TabBar_SelectMouseType)
+                return m_onRelease ? QEvent::MouseButtonRelease : QEvent::MouseButtonPress;
+            return QProxyStyle::styleHint(hint, option, widget, data);
+        }
+    private:
+        bool m_onRelease;
+    };
+    QFETCH(const bool, selectOnRelease);
+    QFETCH(const bool, commitAfterRelease);
+    const auto frame = [] {
+        F2bFrameSpec spec;
+        spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
+        return f2bFrame(spec);
+    };
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(engine.setFrame(frame()).admitted());
+    auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+    QVERIFY(bar != nullptr && bar->isMovable());
+    QCOMPARE(bar->count(), 3);
+    SelectOnReleaseStyle style(selectOnRelease);
+    bar->setStyle(&style);
+    const auto restoreStyle = qScopeGuard([bar] { bar->setStyle(nullptr); });
+    const auto order = [bar] {
+        QStringList ids;
+        for (int index = 0; index < bar->count(); ++index) ids.push_back(bar->tabData(index).toString());
+        return ids;
+    };
+    const auto mouse = [bar](const QEvent::Type type, const QPoint& pos, const Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(pos), QPointF(bar->mapToGlobal(pos)), Qt::LeftButton, buttons,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(bar, &event);
+    };
+    const QStringList before = order();
+    QCOMPARE(bar->currentIndex(), 0);
+
+    // Drag the inactive last tab onto the first one.
+    const QPoint from = bar->tabRect(2).center();
+    const QPoint to = bar->tabRect(0).center() - QPoint(bar->tabRect(0).width() / 4, 0);
+    mouse(QEvent::MouseButtonPress, from, Qt::LeftButton);
+    for (const double step : {0.34, 0.67, 1.0})
+        mouse(QEvent::MouseMove, from + QPoint(qRound((to.x() - from.x()) * step), 0), Qt::LeftButton);
+    const QStringList moved{before[2], before[0], before[1]};
+    QCOMPARE(order(), moved);
+    mouse(QEvent::MouseButtonRelease, to, Qt::NoButton);
+    if (commitAfterRelease) QVERIFY(engine.setFrame(frame()).admitted());
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+
+    QCOMPARE(order(), moved);
+    QCOMPARE(bar->currentIndex(), 0);
+    QCOMPARE(engine.m_activeView.activeTabId, before[2]);
+    // The new order is the stored one, not only the bar's own.
+    QVERIFY(engine.setFrame(frame()).admitted());
+    QCoreApplication::processEvents();
+    QCOMPARE(order(), moved);
 }
 
 void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMultiSource()

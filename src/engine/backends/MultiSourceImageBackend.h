@@ -491,6 +491,8 @@ private:
     QString m_dragTabId;
     QPoint m_dragPressPos;
     bool m_tabDragActive = false;
+    /** From the drag's release until its queued settlement runs; activation stays deferred. */
+    bool m_tabDragSettling = false;
     /** The drag ended before its release (cancel, lost release, deactivation); a late bar release only restores. */
     bool m_tabDragEndedEarly = false;
     bool m_tabDragOutside = false;
