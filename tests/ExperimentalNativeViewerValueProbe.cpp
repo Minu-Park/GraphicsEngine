@@ -1532,6 +1532,8 @@ private slots:
         QTest::newRow("nonfinite distance scale") << 7;
         QTest::newRow("tiny look") << 8;
         QTest::newRow("huge up") << 9;
+        QTest::newRow("tiny usable look") << 10;
+        QTest::newRow("huge usable look") << 11;
     }
 
     void unusableViewHintsStillFormCamera()
@@ -1550,11 +1552,13 @@ private slots:
         else if (kind == 7) hint.distanceScale = nan;
         else if (kind == 8) hint.lookDirection = {1.e-120,0,0};
         else if (kind == 9) hint.viewUp = {0,1.e150,0};
+        else if (kind == 10) hint.lookDirection = {0,0,-1.e-90};
+        else if (kind == 11) hint.lookDirection = {0,0,-1.e90};
 
         GraphicsFrameBuilder builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
-        auto xyz = builder.adopt(std::vector<float>{-2,-2,0, 2,-2,0, -2,2,0, 2,2,0});
+        auto xyz = builder.adopt(std::vector<float>{3,3,5, 7,3,5, 3,7,5, 7,7,5});
         auto faces = builder.adopt(std::vector<std::uint32_t>{0,1,2,1,3,2});
         auto rgb = builder.adopt(std::vector<std::uint8_t>{220,30,30,220,30,30,220,30,30,220,30,30});
         QVERIFY(xyz && faces && rgb);
@@ -1598,13 +1602,14 @@ private slots:
             const std::array<double,3> look = kind == 0 ? std::array<double,3>{.6,0,-.8}
                                                         : std::array<double,3>{0,0,-1};
             for (int axis = 0; axis < 3; ++axis)
-                QVERIFY2(std::abs(camera.position[axis] + 8. * look[axis]) < 1.e-9,
+                QVERIFY2(std::abs(camera.position[axis] - 5. + 8. * look[axis]) < 1.e-9,
                          qPrintable(QStringLiteral("axis %1 position %2").arg(axis).arg(camera.position[axis])));
             QCOMPARE(camera.viewUp, defaultUp);
-        } else if (kind == 1 || kind == 2 || kind == 8) {
-            // Only the unusable look direction is replaced by the default.
+        } else if (kind == 1 || kind == 2 || kind == 8 || kind == 10 || kind == 11) {
+            // Only the unusable look direction is replaced by the default. A
+            // usable one sets the direction, never the distance.
             for (int axis = 0; axis < 3; ++axis)
-                QVERIFY2(std::abs(camera.position[axis] - (axis == 2 ? 8. : 0.)) < 1.e-9,
+                QVERIFY2(std::abs(camera.position[axis] - (axis == 2 ? 13. : 5.)) < 1.e-9,
                          qPrintable(QStringLiteral("axis %1 position %2").arg(axis).arg(camera.position[axis])));
             QCOMPARE(camera.viewUp, defaultUp);
         }
@@ -2766,6 +2771,112 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&widget));
         QTRY_COMPARE_WITH_TIMEOUT(widget.submittedInspectionRevision(), staged, 5000);
         QTRY_VERIFY_WITH_TIMEOUT(counters->renderedFrames() == 2, 2500);
+    }
+
+    void rhiUnsubmittedFrameSettlesWhenReplaced_data()
+    {
+        QTest::addColumn<int>("path");
+        QTest::newRow("render failed") << 0;
+        QTest::newRow("offscreen grab never submitted") << 1;
+        QTest::newRow("submitted while hidden") << 2;
+        QTest::newRow("cleared after an offscreen grab") << 3;
+    }
+
+    void rhiUnsubmittedFrameSettlesWhenReplaced()
+    {
+        QFETCH(int, path);
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        const auto source = [&] {
+            std::vector<graphics::PresentationPaintCounters::SourceSnapshot> snap;
+            counters->snapshotSources(snap);
+            return snap.at(slot);
+        };
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        const auto presentCloud = [&](float half) {
+            const auto rev = widget.allocateConversionRevision();
+            widget.submitConversion(rev, slot);
+            widget.setPointCloud(directPointCloud(half), rev);
+            return rev;
+        };
+
+        // The grab encodes the first content without submitting it. The
+        // newer content then arrives before any queued settle can run.
+        const auto first = presentCloud(10.f);
+        std::optional<State> firstState;
+        widget.observeTarget(first, [&](State result) { firstState = result; });
+        QVERIFY(paintedSamples(widget.grabFramebuffer()) > 0);
+        QVERIFY(!firstState.has_value());
+        if (path == 0) emit widget.renderFailed();
+        if (path == 3) {
+            widget.clearData();
+            QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value(), 2500);
+            QCOMPARE(*firstState, State::Cancelled);
+            QCOMPARE(source().cancelled, std::uint64_t{1});
+            QCOMPARE(source().rendered, std::uint64_t{0});
+            return;
+        }
+        const auto second = presentCloud(9.f);
+        std::optional<State> secondState;
+        widget.observeTarget(second, [&](State result) { secondState = result; });
+        if (path == 2) {
+            widget.hide();
+            emit widget.frameSubmitted();
+        }
+
+        QTRY_VERIFY_WITH_TIMEOUT(secondState.has_value(), 2500);
+        QCOMPARE(*secondState, path == 2 ? State::SkippedHidden : State::Rendered3D);
+        QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value(), 1000);
+        QCOMPARE(*firstState, State::Superseded);
+        QCOMPARE(source().superseded, std::uint64_t{1});
+        QCOMPARE(source().rendered, std::uint64_t(path == 2 ? 0 : 1));
+    }
+
+    void rhiContentPresentedWhileUnexposedStillFinishes_data()
+    {
+        QTest::addColumn<int>("state");
+        QTest::newRow("never shown") << 0;
+        QTest::newRow("hidden") << 1;
+        QTest::newRow("minimized") << 2;
+    }
+
+    void rhiContentPresentedWhileUnexposedStillFinishes()
+    {
+        QFETCH(int, state);
+        ge::rhi::RhiViewerWidget widget;
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+        if (state != 0) {
+            widget.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&widget));
+            widget.setPointCloud(directPointCloud(10.f), widget.allocateConversionRevision());
+            QTRY_VERIFY_WITH_TIMEOUT(finished.size() > 0, 2500);
+            if (state == 1) widget.hide();
+            else {
+                widget.showMinimized();
+                QTRY_VERIFY_WITH_TIMEOUT(!widget.windowHandle()->isExposed(), 2500);
+            }
+            // Drain every settle that the window change itself queued.
+            QTest::qWait(1000);
+        }
+
+        // Neither a waiter nor an observer asks for these completions, and
+        // unchanged bounds leave no other reason to schedule one.
+        for (int frame = 0; frame < 2; ++frame) {
+            const int before = finished.size();
+            widget.setPointCloud(directPointCloud(10.f), widget.allocateConversionRevision());
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(), before + 1, 2500);
+            QTest::qWait(100);
+            QCOMPARE(finished.size(), before + 1);
+        }
     }
 
     void rhiDestroyFromRenderFinishedCallbackIsSafe()

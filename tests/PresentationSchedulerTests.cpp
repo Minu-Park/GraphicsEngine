@@ -1971,14 +1971,18 @@ void PresentationSchedulerTests::targetSettlePreservesRevisionAndContribution()
     QCOMPARE(tracker.targetState(first), State::Rendered3D);
     QCOMPARE(slotSnapshot().rendered, std::uint64_t{1});
 
-    // A painting revision whose submission never happens is requeued.
+    // A painting revision whose submission never happens is requeued before
+    // its observers settle.
     const auto second = tracker.allocateRevision();
     tracker.submitConversion(second, slot, &counters);
     tracker.installRevision(second, &counters);
     observe(second);
     tracker.beginPaintOrRender();
-    QCOMPARE(tracker.settlePendingObservers(State::Cancelled), std::size_t{1});
     tracker.requeuePaintingRevision(&counters);
+    QCOMPARE(tracker.settlePendingObservers(State::Cancelled), std::size_t{1});
+    auto secondCompleted = tracker.takeCompleted();
+    QVERIFY(!secondCompleted.empty());
+    QCOMPARE(secondCompleted.front().result, State::Cancelled);
     QCOMPARE(tracker.targetState(second), State::Pending);
     QCOMPARE(slotSnapshot().rendered, std::uint64_t{1});
     tracker.beginPaintOrRender();
@@ -1997,9 +2001,17 @@ void PresentationSchedulerTests::targetSettlePreservesRevisionAndContribution()
     tracker.submitConversion(fourth, slot, &counters);
     tracker.installRevision(fourth, &counters);
     observe(fourth);
-    QCOMPARE(tracker.settlePendingObservers(State::SkippedHidden), std::size_t{2});
     tracker.requeuePaintingRevision(&counters);
+    QCOMPARE(tracker.settlePendingObservers(State::SkippedHidden), std::size_t{1});
     QCOMPARE(tracker.targetState(third), State::Superseded);
+    std::vector<std::pair<std::uint64_t, State>> settled;
+    auto supersededBatch = tracker.takeCompleted();
+    supersededBatch.forEach([&](const Tracker::Observer& observer) {
+        settled.emplace_back(observer.revision, observer.result);
+    });
+    QCOMPARE(settled.size(), std::size_t{2});
+    QVERIFY(settled[0] == std::make_pair(third, State::Superseded));
+    QVERIFY(settled[1] == std::make_pair(fourth, State::SkippedHidden));
     QCOMPARE(tracker.targetState(fourth), State::Pending);
     QCOMPARE(slotSnapshot().superseded, std::uint64_t{1});
     tracker.beginPaintOrRender();
@@ -2013,8 +2025,8 @@ void PresentationSchedulerTests::targetSettlePreservesRevisionAndContribution()
     observe(fifth);
     allocationCount = 0;
     countAllocations = true;
-    const auto settledCount = tracker.settlePendingObservers(State::Cancelled);
     tracker.requeuePaintingRevision(&counters);
+    const auto settledCount = tracker.settlePendingObservers(State::Cancelled);
     auto settledBatch = tracker.takeCompleted();
     countAllocations = false;
     QCOMPARE(settledCount, std::size_t{1});

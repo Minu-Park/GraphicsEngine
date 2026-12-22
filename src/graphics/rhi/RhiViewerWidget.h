@@ -111,6 +111,7 @@ private:
     void settleUnpresented();
     void settleCurrentPresentation(graphics::SourceContributionTracker::TargetState state);
     void noteRenderFailure();
+    void abandonEncodedFrame();
     void reportInspection(const QString&);
     void updatePickMarker();
     void beginPlaneSelection();

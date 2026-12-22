@@ -123,7 +123,7 @@ RhiViewerWidget::RhiViewerWidget(QWidget* parent) : QRhiWidget(parent)
     connect(this, &QRhiWidget::renderFailed, this, [this] {
         // The encoded frame will never be submitted; settle it from the
         // queued call instead of emitting completion inside the failure.
-        m_encoded = false;
+        abandonEncodedFrame();
         noteRenderFailure();
     });
 }
@@ -214,6 +214,9 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
         if (camera.clippingRange != m_camera->clippingRange) setCameraState(camera);
     }
     update();
+    // An already hidden or unexposed target gets no draw and no further
+    // window event, so nothing else would finish this content.
+    if (!canRenderNow()) queueUnpresentedSettle();
 }
 
 void RhiViewerWidget::clearData()
@@ -251,11 +254,13 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
     const double aspect = height() > 0 ? std::max(double(width()) / height(), .1) : 1.0;
     camera.parallelScale = 1.25 * std::max({m_halfExtent[0] / aspect,m_halfExtent[1],m_halfExtent[2],extentFloor});
     const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
-    // Replace only an unusable part of the hint. Valid values are used
-    // exactly as given; the cross threshold matches the camera validity
-    // check in DrawCore.
+    // Replace only an unusable part of the hint; the cross threshold matches
+    // the camera validity check in DrawCore. The look length is not a
+    // distance: distanceScale owns that, as in the VTK Viewer.
     std::array<double,3> lookDirection = hint.lookDirection;
     if (!usableDirection(lookDirection)) lookDirection = {0,0,-1};
+    const double lookLength = vectorLength(lookDirection);
+    for (double& component : lookDirection) component /= lookLength;
     std::array<double,3> viewUp = hint.viewUp;
     if (!usableDirection(viewUp) || normalizedCrossLength(lookDirection, viewUp) <= 1.e-8)
         viewUp = replacementViewUp(lookDirection);
@@ -674,6 +679,13 @@ void RhiViewerWidget::render(QRhiCommandBuffer* commands)
     m_encoded = true;
     m_encodedSize = size();
     if (m_installedRevision != m_encodedRevision) {
+        // An earlier frame may have been encoded without a submission, for
+        // example by an offscreen grab. Settle its revision before the new
+        // content takes its place; cleared content leaves it cancelled.
+        m_contributions.requeuePaintingRevision(m_counters.get());
+        if (m_installedRevision == 0)
+            m_contributions.clearPending(m_counters.get(),
+                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
         m_contributions.beginPaintOrRender();
         m_encodedRevision = m_installedRevision;
         m_newContent = true;
@@ -689,6 +701,7 @@ void RhiViewerWidget::finishSubmission()
         // is covered, minimized or the widget hidden at submission). Do not
         // publish or count it: the queued settle keeps the revision pending
         // for the next exposed draw, which completes it exactly once.
+        abandonEncodedFrame();
         queueUnpresentedSettle();
         return;
     }
@@ -746,14 +759,12 @@ void RhiViewerWidget::finishSubmission()
 
 void RhiViewerWidget::releaseResources()
 {
-    m_encoded = m_newContent = false;
-    m_encodedRevision = 0U;
     m_core.resetGraphics();
     m_submittedSize = {};
     updatePickMarker();
-    // An encoded frame can no longer be submitted. Keep its revision for
-    // the next draw and let the queued settle release its observers.
-    m_contributions.requeuePaintingRevision(m_counters.get());
+    // An encoded frame can no longer be submitted. The queued settle
+    // releases its observers.
+    abandonEncodedFrame();
     if (m_contributions.hasCurrentRevision() || !m_waiters.empty()) noteRenderFailure();
 }
 
@@ -836,12 +847,22 @@ void RhiViewerWidget::noteRenderFailure()
     queueUnpresentedSettle();
 }
 
+void RhiViewerWidget::abandonEncodedFrame()
+{
+    // Keep the revision for the next draw. When newer content is already
+    // installed, the abandoned revision settles as Superseded now, before a
+    // draw of the newer one could overwrite it.
+    m_encoded = m_newContent = false;
+    m_encodedRevision = 0;
+    m_contributions.requeuePaintingRevision(m_counters.get());
+    flushTargetObservations();
+}
+
 void RhiViewerWidget::settleUnpresented()
 {
     m_settleQueued = false;
     if (!canRenderNow())
     {
-        m_encoded = false;
         m_drawFailed = false;
         m_failedRevision = 0;
         settleCurrentPresentation(graphics::SourceContributionTracker::TargetState::SkippedHidden);
@@ -865,11 +886,8 @@ void RhiViewerWidget::settleUnpresented()
 void RhiViewerWidget::settleCurrentPresentation(
     const graphics::SourceContributionTracker::TargetState state)
 {
+    abandonEncodedFrame();
     const std::size_t settled = m_contributions.settlePendingObservers(state);
-    m_contributions.requeuePaintingRevision(m_counters.get());
-    m_encoded = false;
-    m_newContent = false;
-    m_encodedRevision = 0;
     const bool emitFinished = settled > 0 || !m_waiters.empty() || m_renderFinishedOwed;
     m_renderFinishedOwed = false;
     flushTargetObservations();
