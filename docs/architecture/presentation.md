@@ -187,7 +187,7 @@ Target receipts (`PresentationTargetDispatcher`) are delivered on the GUI thread
 `GraphicsDisplayOptions::presentation`; file Open and range projection use the same scheduler
 through a private GUI document or conditional request and never a second public path.
 
-Open is one document transaction. `loadFile()` decodes on a worker (at most one decode runs and one replaceable Open waits; a newer Open or a clear obsoletes an older decode) and submits the decoded scene as one Ordered document request. The committed scene is replaced only by the successful commit of that request: a failed, unsupported, corrupt, previous-schema, refused or obsolete Open keeps the previous topology, roots, revisions, selection and camera unchanged, and a standalone viewer adopts the stored source topology inside the document commit, after admission. `fileFrameDisplayed(GraphicsSceneSnapshot)` follows the committed scene only.
+Open is one document transaction. `loadFile()` decodes on a worker owned by the internal `GraphicsViewerFileOperations` (at most one decode runs and one replaceable Open waits; a newer Open or a clear obsoletes an older decode) and submits the decoded scene as one Ordered document request. The committed scene is replaced only by the successful commit of that request: a failed, unsupported, corrupt, previous-schema, refused or obsolete Open keeps the previous topology, roots, revisions, selection and camera unchanged, and a standalone viewer adopts the stored source topology inside the document commit, after admission. `fileFrameDisplayed(GraphicsSceneSnapshot)` follows the committed scene only.
 
 | Ingress | Caller | Policy | Return means |
 | --- | --- | --- | --- |

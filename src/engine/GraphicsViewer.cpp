@@ -1,4 +1,5 @@
 #include "GraphicsViewer.h"
+#include "GraphicsViewerFileOperations.h"
 #include "GraphicsViewerFileService.h"
 #include "range/GraphicsViewerPreparedRange.h"
 #include "GraphicsDiagnosticBuffers.h"
@@ -19,15 +20,10 @@
 #include "engine/analysis/AnalysisSourceResolver.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/AnalysisPanelManager.h"
-#include "engine/io/GraphicsImageFileWriter.h"
-#include "engine/io/GraphicsSaveCoordinator.h"
-#include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
-#include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
-#include "engine/GraphicsMessageBox.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -53,7 +49,6 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 #include <QEvent>
 #include <QHideEvent>
 #include <QTabBar>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QPromise>
@@ -81,36 +76,6 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 
 namespace
 {
-/**
- * @brief Result summary shown beside the saved destination; empty when no size is known.
- * @details Scene formats (`.gfd`, `.ply`, `.vtp`, `.vts`, `.vti`) write the scene or
- *          selected resources, not `snapshot.image` (which is the 2D source image and is
- *          never captured in a 3D mode), so its megapixels say nothing about the written file.
- */
-QString saveResultSummary(const GraphicsSaveSnapshot& snapshot, const QString& filePath)
-{
-    const QFileInfo destination(filePath);
-    const QString format = destination.suffix().toUpper();
-    if (format.isEmpty())
-    {
-        return {};
-    }
-    if (!GraphicsImageFileWriter::isSupportedExtension(destination.suffix()))
-    {
-        return format;
-    }
-    const QSize size = snapshot.image.size();
-    if (!size.isValid() || size.isEmpty())
-    {
-        return format;
-    }
-    const double megapixels = double(size.width()) * double(size.height()) / 1000000.0;
-    if (megapixels < 1.0)
-    {
-        return format;
-    }
-    return QStringLiteral("%1 · %2 MP").arg(format).arg(static_cast<qint64>(std::llround(megapixels)));
-}
 /** @brief Applies an explicit renderer color edit to the existing global display authority. */
 GraphicsDisplayOptions displayWithMapping(GraphicsDisplayOptions display, const ColorMappingSettings& mapping)
 {
@@ -251,11 +216,6 @@ public:
         : QEvent(kOrderedPresentationEventType) {}
 };
 
-struct FileLoadResult
-{
-    GraphicsSceneFileLoadResult scene;
-};
-
 /** Compares what a camera shows; renderers refit the clipping range on their own. */
 [[nodiscard]] bool sameView(const std::optional<GraphicsCameraState>& left,
                             const std::optional<GraphicsCameraState>& right) noexcept
@@ -348,8 +308,34 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
           [this]() { return m_diagnosticEpoch; }},
           nullptr)
     , m_statusRefreshTimer(new QTimer(this))
-    , m_files(configuredGraphicsViewerFileService())
-    , m_saveCoordinator(std::make_unique<GraphicsSaveCoordinator>(m_files, this))
+    , m_fileOperations(std::make_unique<GraphicsViewerFileOperations>(
+          configuredGraphicsViewerFileService(), frameContext,
+          GraphicsViewerFileOperations::Callbacks{
+              [this]() { beginLongTask(tr("Loading data...")); },
+              [this]() { endLongTask(); },
+              [this](GraphicsSceneFileLoadResult&& scene, const bool offerRangeProjection)
+              { return submitFileScene(std::move(scene), offerRangeProjection); },
+              [this](const bool currentImageOnly) { return captureSave(currentImageOnly); },
+              [this]() { return m_displayMode; },
+              [this](const quint64 jobId, const QString& filePath)
+              {
+                  m_chrome->setSaveInProgress(true);
+                  syncViewportOverlayMessage();
+                  emit saveStarted(jobId, filePath);
+              },
+              [this](const quint64 jobId, const QString& filePath, const bool success, const QString& error)
+              {
+                  m_chrome->setSaveInProgress(false);
+                  syncViewportOverlayMessage();
+                  refreshStatusBar();
+                  emit saveFinished(jobId, filePath, success, error);
+              },
+              [this](const QString& message)
+              {
+                  m_viewportMessageText = message;
+                  m_viewportMessageKind = ViewportMessageKind::Error;
+                  syncViewportOverlayMessage();
+              }}, *this))
     , m_derivedBuildPipeline(std::make_unique<graphics::presentation::DerivedBuildPipeline>(
           graphics::presentation::DerivedBuildPipeline::Callbacks{
               [this](const std::uint64_t revision, const graphics::presentation::DerivedBuildDiscardOutcome outcome)
@@ -465,11 +451,10 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         return m_analysisPanelManager->hasAnalysis();
     });
 
-    m_chrome->setFileActionsAvailable(m_files != nullptr);
-    connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsViewer::openFileFromDialog);
+    m_chrome->setFileActionsAvailable(m_fileOperations->isAvailable());
+    connect(m_chrome, &GraphicsEngineChrome::openFileRequested, m_fileOperations.get(),
+            &GraphicsViewerFileOperations::openFromDialog);
     connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsViewer::saveCurrentData);
-    connect(m_saveCoordinator.get(), &GraphicsSaveCoordinator::finished,
-            this, &GraphicsViewer::handleSaveFinished);
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsViewer::setDisplayMode);
     connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsViewer::setColorView);
     connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsViewer::setActiveChannel);
@@ -863,7 +848,7 @@ GraphicsViewer::~GraphicsViewer()
     // An accepted save always completes: reject new submissions and wait for
     // the worker before the rest of the teardown, so the published file is
     // whole and no completion reaches a partly destroyed engine.
-    m_saveCoordinator->shutdown();
+    m_fileOperations->shutdown();
 
     // The ingress mutex and condition variable are members; they must outlive
     // every worker call that entered before destruction began.
@@ -1004,75 +989,7 @@ bool GraphicsViewer::isViewportOnly() const noexcept
 
 void GraphicsViewer::loadFile(const QString& filePath)
 {
-    loadFileInternal(filePath, false);
-}
-
-void GraphicsViewer::loadFileInternal(const QString& filePath, const bool offerRangeProjection)
-{
-    if (!m_files)
-    {
-        qWarning() << "GraphicsEngine Viewer file operations are not available in this build.";
-        return;
-    }
-    if (!m_files->supportsInput(filePath))
-    {
-        // The scene is untouched: an unsupported selection never clears anything.
-        qWarning() << "GraphicsEngine cannot load the selected file format." << filePath;
-        return;
-    }
-    // A newer Open obsoletes every older decode. At most one decode runs and at
-    // most one replaceable request waits; the committed scene stays visible meanwhile.
-    ++m_sourceState.fileLoadSerial;
-    if (m_openDecoding)
-    {
-        m_pendingOpen = PendingOpen{filePath, offerRangeProjection};
-        return;
-    }
-    beginFileOpen(filePath, offerRangeProjection);
-}
-
-void GraphicsViewer::beginFileOpen(const QString& filePath, const bool offerRangeProjection)
-{
-    m_openDecoding = true;
-    const std::uint64_t loadSerial = m_sourceState.fileLoadSerial;
-
-    beginLongTask(tr("Loading data..."));
-    auto* watcher = new QFutureWatcher<FileLoadResult>(this);
-    connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this,
-            [this, watcher, loadSerial, offerRangeProjection]()
-    {
-        FileLoadResult result = watcher->result();
-        watcher->deleteLater();
-        m_openDecoding = false;
-        const QPointer<GraphicsViewer> self(this);
-        // True while this Open's loading indicator has not been handed to its terminal event.
-        bool indicatorOpen = true;
-        if (loadSerial != m_sourceState.fileLoadSerial)
-        {
-            qInfo() << "GraphicsEngine discarded an Open that a newer request or a clear obsoleted.";
-        }
-        else if (!result.scene.succeeded())
-        {
-            qWarning() << "GraphicsEngine failed to load the selected file; the current scene is kept."
-                       << result.scene.diagnostic;
-        }
-        else
-        {
-            indicatorOpen = !submitFileScene(std::move(result.scene), offerRangeProjection);
-        }
-        if (!self) return;
-        if (indicatorOpen) endLongTask();
-        if (m_pendingOpen)
-        {
-            const PendingOpen next = std::move(*m_pendingOpen);
-            m_pendingOpen.reset();
-            beginFileOpen(next.path, next.offerRangeProjection);
-        }
-    });
-    watcher->setFuture(QtConcurrent::run([filePath, load = m_files->load, context = m_frameContext]() mutable
-    {
-        return FileLoadResult{load(filePath, context)};
-    }));
+    m_fileOperations->open(filePath, false);
 }
 
 bool GraphicsViewer::submitFileScene(GraphicsSceneFileLoadResult&& scene, const bool offerRangeProjection)
@@ -1832,9 +1749,9 @@ void GraphicsViewer::setLongTaskOverlaySuppressed(const bool suppressed)
 void GraphicsViewer::syncViewportOverlayMessage()
 {
     if (m_viewportOverlay == nullptr) return;
-    if (!m_saveOverlayText.isEmpty())
+    if (const QString& saving = m_fileOperations->saveProgressText(); !saving.isEmpty())
     {
-        m_viewportOverlay->setMessage(m_saveOverlayText, GraphicsViewportOverlay::Kind::Info, true);
+        m_viewportOverlay->setMessage(saving, GraphicsViewportOverlay::Kind::Info, true);
         return;
     }
     if (!m_longTaskOverlaySuppressed && m_longTaskDepth > 0 && !m_longTaskOverlayText.isEmpty())
@@ -7865,7 +7782,7 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
     }
     // Replace the visible scene in one step; host bindings stay registered. A newer Open that
     // arrived meanwhile keeps its own serial.
-    const std::uint64_t openSerial = m_sourceState.fileLoadSerial;
+    const std::uint64_t openSerial = m_fileOperations->openSerial();
     const bool preserveDynamicSlots = item.request.adoptTopology.empty();
     std::vector<SchedulerItem> adoptCancelled;
     // #844 P1-b: adopt-cancelled items are delivered exactly once on every exit,
@@ -7891,13 +7808,13 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         item.request.adoptTopology.clear();
         item.request.documentContext.reset();
     }
-    const std::uint64_t serialBeforeReset = m_sourceState.fileLoadSerial;
+    const std::uint64_t serialBeforeReset = m_fileOperations->openSerial();
     const std::uint64_t generationBeforeReset = m_presentationGeneration;
     if (!resetScenePayload(preserveDynamicSlots))
     {
         return false;
     }
-    if (m_sourceState.fileLoadSerial != serialBeforeReset + 1U
+    if (m_fileOperations->openSerial() != serialBeforeReset + 1U
         || m_presentationGeneration != generationBeforeReset)
     {
         // #844 P1-a: a reentrant reset/replacement/load overtook this document
@@ -7905,7 +7822,7 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         // operation owns it) and without installing this document's roots.
         return false;
     }
-    m_sourceState.fileLoadSerial = openSerial;
+    m_fileOperations->restoreOpenSerial(openSerial);
     std::vector<GraphicsSourceBinding> preservedDynamicBindings;
     if (preserveDynamicSlots)
     {
@@ -9180,7 +9097,7 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
     m_sourceState.fileOrigin.reset();
     // #844 P1-a: this reset's own serial increment fences older loads; any later
     // change means a reentrant reset (clear/replacement/load) overtook this one.
-    const std::uint64_t resetSerial = ++m_sourceState.fileLoadSerial;
+    const std::uint64_t resetSerial = m_fileOperations->obsoleteOpens();
     cancelRangeProjection();
     cancelDerivedBuild();
     if (!self)
@@ -9199,7 +9116,7 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
     }
     for (const GraphicsSourceBinding& binding : bindings)
     {
-        if (!self || m_sourceState.fileLoadSerial != resetSerial)
+        if (!self || m_fileOperations->openSerial() != resetSerial)
         {
             return false;
         }
@@ -9215,7 +9132,7 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
         const GraphicsFrame* const rootBefore = slot->root.get();
         const std::uint64_t revisionBefore = slot->revision;
         withdrawSourcePages(*slot);
-        if (!self || m_sourceState.fileLoadSerial != resetSerial)
+        if (!self || m_fileOperations->openSerial() != resetSerial)
         {
             return false;
         }
@@ -9249,7 +9166,7 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
         }
         return false;
     };
-    if (topologyReplaced() || m_sourceState.fileLoadSerial != resetSerial)
+    if (topologyReplaced() || m_fileOperations->openSerial() != resetSerial)
     {
         // Alive, but overtaken: a reentrant replacement/clear/load owns its own
         // trailing reset steps and this operation must report not-applied so its
@@ -9295,12 +9212,12 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
     recomputeGridClaims();
     updateEffectiveSourceLayout();
     syncEffectiveLayoutToBackend();
-    if (!self || m_sourceState.fileLoadSerial != resetSerial)
+    if (!self || m_fileOperations->openSerial() != resetSerial)
     {
         return false;
     }
     syncAttachedTabStrip();
-    return self != nullptr && m_sourceState.fileLoadSerial == resetSerial;
+    return self != nullptr && m_fileOperations->openSerial() == resetSerial;
 }
 
 GraphicsViewState GraphicsViewer::viewState() const
@@ -10660,29 +10577,6 @@ void GraphicsViewer::clearViewportMessage()
     syncViewportOverlayMessage();
 }
 
-void GraphicsViewer::openFileFromDialog()
-{
-    if (!m_files) return;
-    const auto patterns = m_files->openPatterns();
-    const QString supportedPatterns = patterns.supported.join(QLatin1Char(' '));
-    const QString imagePatterns = patterns.images.join(QLatin1Char(' '));
-    const QString scenePatterns = patterns.scenes.join(QLatin1Char(' '));
-    // The dialog runs a nested event loop in which this viewer can be closed.
-    const QPointer<GraphicsViewer> self(this);
-    const QString fileName = GraphicsEngineFileDialog::openFileName(
-        this,
-        tr("Load a file"),
-        QDir::currentPath(),
-        tr("Supported (%1);;Image (%2);;Scene and range (%3)").arg(supportedPatterns, imagePatterns, scenePatterns));
-
-    if (!self || fileName.isEmpty())
-    {
-        return;
-    }
-
-    loadFileInternal(fileName, true);
-}
-
 GraphicsSaveSnapshot GraphicsViewer::saveSnapshotForSave() const
 {
     GraphicsSaveSnapshot snapshot;
@@ -10702,148 +10596,25 @@ GraphicsSaveSnapshot GraphicsViewer::saveSnapshotForSave() const
 
 void GraphicsViewer::saveCurrentData()
 {
-    saveFromDialog(false);
+    m_fileOperations->save(false);
 }
 
 void GraphicsViewer::saveCurrentImage()
 {
-    saveFromDialog(true);
+    m_fileOperations->save(true);
 }
 
-void GraphicsViewer::saveFromDialog(const bool currentImageOnly)
+GraphicsSaveSnapshot GraphicsViewer::captureSave(const bool currentImageOnly)
 {
-    // Do not capture a snapshot or open the Save dialog just to discover that
-    // the single coordinator slot is occupied. A reentrant submission between
-    // this check and submit() is still rejected by the coordinator below.
-    if (!m_files || m_saveCoordinator->isBusy())
-    {
-        return;
-    }
-
-    GraphicsSaveProfiler::Session saveProfile(currentImageOnly
-        ? QStringLiteral("GraphicsEngine::saveCurrentImage")
-        : QStringLiteral("GraphicsEngine::saveCurrentData"));
     GraphicsSaveSnapshot snapshot;
     if (!currentImageOnly)
     {
         GraphicsSaveProfiler::StageTimer stage("snapshot.frame");
         snapshot = saveSnapshotForSave();
     }
-    {
-        GraphicsSaveProfiler::StageTimer stage("snapshot.image");
-        if (currentImageOnly || (m_displayMode != GraphicsDisplayMode::Surface3D
-            && m_displayMode != GraphicsDisplayMode::PointCloud3D))
-        {
-            snapshot.image = m_imageBackend->saveImageSource();
-        }
-    }
-    if (!snapshot.hasFrame() && !snapshot.image.isValid())
-    {
-        return;
-    }
-
-    GraphicsSaveFormatPlan::Prepared prepared;
-    {
-        GraphicsSaveProfiler::StageTimer stage("prepare.plan");
-        prepared = currentImageOnly
-            ? m_files->prepareSave(
-                  GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, snapshot)
-            : m_files->prepareSave(
-                  m_displayMode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
-    }
-
-    QString selectedFilter;
-    QString selectedPath;
-    // The dialog runs a nested event loop in which this viewer can be closed;
-    // the captured snapshot is then dropped without touching the engine.
-    const QPointer<GraphicsViewer> self(this);
-    {
-        GraphicsSaveProfiler::StageTimer stage("dialog");
-        selectedPath = GraphicsEngineFileDialog::saveFileName(
-            this,
-            currentImageOnly ? tr("Save current image") : tr("Save data"),
-            QDir::current().filePath(QStringLiteral("untitled.%1").arg(prepared.defaultExtension)),
-            prepared.filters.join(QStringLiteral(";;")),
-            &selectedFilter);
-    }
-    if (!self || selectedPath.isEmpty())
-    {
-        return;
-    }
-    saveProfile.setDestination(selectedPath);
-    const QString resultSummary = saveResultSummary(snapshot, selectedPath);
-
-    GraphicsSaveFormatPlan::Request request;
-    request.plan = std::move(prepared);
-    request.snapshot = std::move(snapshot);
-    request.destination = selectedPath;
-    request.selectedFilter = selectedFilter;
-
-    GraphicsSaveCoordinator::Submission submission;
-    {
-        GraphicsSaveProfiler::StageTimer stage("write.submit");
-        submission = m_saveCoordinator->submit(std::move(request));
-    }
-    if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Accepted)
-    {
-        // A save is not a long task: the viewer stays interactive, and the
-        // snapshot is immutable, so clearing or replacing the frame from here
-        // on does not change what the worker writes.
-        m_saveResultSummary = resultSummary;
-        m_saveDestination = selectedPath;
-        m_chrome->setSaveInProgress(true);
-        m_saveOverlayText = tr("Saving %1…").arg(QFileInfo(selectedPath).fileName());
-        syncViewportOverlayMessage();
-        emit saveStarted(submission.jobId, selectedPath);
-        return;
-    }
-    if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Busy)
-    {
-        // The UI cannot start a second save; a programmatic re-entry simply returns.
-        return;
-    }
-}
-
-void GraphicsViewer::handleSaveFinished(
-    const quint64 jobId, const QString& filePath, const bool success, const QString& error)
-{
-    // Report the result before presenting it. A saveFinished consumer may close
-    // this viewer, so the engine is not used after the signal.
-    const QPointer<GraphicsViewer> self(this);
-    m_chrome->setSaveInProgress(false);
-    m_saveOverlayText.clear();
-    syncViewportOverlayMessage();
-    refreshStatusBar();
-    const QString summary = m_saveResultSummary;
-    m_saveResultSummary.clear();
-    // Validation failures finish without a published path; the message and log
-    // still name the destination the user chose in the dialog.
-    const QString destination = filePath.isEmpty() ? m_saveDestination : filePath;
-    m_saveDestination.clear();
-    if (success)
-    {
-        qInfo().noquote() << QStringLiteral("[GraphicsEngine] Data saved: %1%2")
-            .arg(destination, summary.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(summary));
-    }
-    else
-    {
-        qWarning().noquote() << QStringLiteral("[GraphicsEngine] Save failed: %1 (%2)")
-            .arg(destination, error);
-    }
-    emit saveFinished(jobId, filePath, success, error);
-    if (!self)
-    {
-        return;
-    }
-    if (!success)
-    {
-        GraphicsEngineMessageBox::saveFailed(this, destination, error);
-        if (!self) return;
-        // Keep a short error marker in the viewport bubble after the dialog.
-        m_viewportMessageText = tr("Save failed: %1").arg(QFileInfo(destination).fileName());
-        m_viewportMessageKind = ViewportMessageKind::Error;
-        syncViewportOverlayMessage();
-    }
+    GraphicsSaveProfiler::StageTimer stage("snapshot.image");
+    if (currentImageOnly || !isThreeDimensionalMode()) snapshot.image = m_imageBackend->saveImageSource();
+    return snapshot;
 }
 
 std::uint64_t GraphicsViewer::advanceMeasurementGeneration(const QString& sourceId)

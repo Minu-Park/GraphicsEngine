@@ -16,6 +16,7 @@
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsFileDialog.h"
+#include "engine/GraphicsViewerFileOperations.h"
 #include "engine/GraphicsMessageBox.h"
 #include <QLayout>
 #include <cstring>
@@ -985,7 +986,7 @@ private slots:
         path = directory.filePath(QStringLiteral("image.") + extension);
         saveFinished.clear();
         engine.saveCurrentImage();
-        QVERIFY(engine.m_saveCoordinator->isBusy());
+        QVERIFY(engine.m_fileOperations->isSaving());
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
         const QImage imageSaved = GraphicsInputFileLoader::loadImage(path);
@@ -1194,7 +1195,7 @@ private slots:
 
         QSignalSpy saveFinished(&engine, &GraphicsViewer::saveFinished);
         engine.saveCurrentData();
-        QVERIFY(engine.m_saveCoordinator->isBusy());
+        QVERIFY(engine.m_fileOperations->isSaving());
         auto* overlay = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
         auto* overlayText = engine.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* spinner = engine.findChild<QWidget*>(QStringLiteral("EngineViewportOverlaySpinner"));
@@ -1223,7 +1224,7 @@ private slots:
         QVERIFY(saveAction->isEnabled());
         QVERIFY(QFile::exists(directory.filePath(QStringLiteral("first.png"))));
         QVERIFY(!QFile::exists(busyPath));
-        QVERIFY(!engine.m_saveCoordinator->isBusy());
+        QVERIFY(!engine.m_fileOperations->isSaving());
     }
 
     void saveIsNotALongTaskAndCompletesOnce()
@@ -1371,7 +1372,7 @@ private slots:
                  QStringLiteral("Save failed: %1").arg(QFileInfo(destination).fileName()));
         QCOMPARE(overlay->property("messageKind").toString(), QStringLiteral("error"));
         QVERIFY(saveAction->isEnabled());
-        QVERIFY(!engine.m_saveCoordinator->isBusy());
+        QVERIFY(!engine.m_fileOperations->isSaving());
     }
 
     void saveFormatValidationFailureStillNamesDestination()
@@ -1570,7 +1571,7 @@ private slots:
 
         QSignalSpy saveFinished(&engine, &GraphicsViewer::saveFinished);
         engine.saveCurrentData();
-        QVERIFY(engine.m_saveCoordinator->isBusy());
+        QVERIFY(engine.m_fileOperations->isSaving());
         changeScene();
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
@@ -1587,7 +1588,7 @@ private slots:
         path = directory.filePath(QStringLiteral("requested.gfd"));
         saveFinished.clear();
         engine.saveCurrentData();
-        QVERIFY(engine.m_saveCoordinator->isBusy());
+        QVERIFY(engine.m_fileOperations->isSaving());
         changeScene();
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
@@ -1627,7 +1628,7 @@ private slots:
         int completionCount = 0;
         connect(engine.get(), &GraphicsViewer::saveFinished, this, [&]() { ++completionCount; });
         engine->saveCurrentData();
-        QVERIFY(engine->m_saveCoordinator->isBusy());
+        QVERIFY(engine->m_fileOperations->isSaving());
 
         // Destruction waits for the accepted save, so the file is complete as
         // soon as the engine is gone and no completion is presented afterwards.
@@ -1801,8 +1802,37 @@ private slots:
         }, {}});
         const auto reset = qScopeGuard([] { GraphicsEngineFileDialog::setPresenter({}); });
 
-        engine->openFileFromDialog();
+        engine->m_fileOperations->openFromDialog();
         QVERIFY(engine == nullptr);
+        QCoreApplication::sendPostedEvents();
+        QTest::qWait(50);
+    }
+
+    void closingViewerFromLoadingSignalDropsWaitingOpen_data()
+    {
+        QTest::addColumn<bool>("whenFinished");
+        QTest::newRow("loading started") << false;
+        QTest::newRow("loading finished") << true;
+    }
+
+    void closingViewerFromLoadingSignalDropsWaitingOpen()
+    {
+        QFETCH(bool, whenFinished);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("source.png"));
+        QImage source(8, 8, QImage::Format_RGB888);
+        source.fill(Qt::green);
+        QVERIFY(source.save(path));
+
+        auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
+        const auto close = [&engine]() { engine.reset(); };
+        if (whenFinished) connect(engine.get(), &GraphicsViewer::longTaskFinished, this, close);
+        else connect(engine.get(), &GraphicsViewer::longTaskStarted, this, close);
+        engine->loadFile(path);
+        // The second Open obsoletes the first and waits while it decodes.
+        if (whenFinished) engine->loadFile(path);
+        QTRY_VERIFY(engine == nullptr);
         QCoreApplication::sendPostedEvents();
         QTest::qWait(50);
     }
@@ -11725,7 +11755,7 @@ void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
         viewer.loadFile(path);
         ++opens;
         QTRY_COMPARE(finished.size(), opens);
-        QTRY_VERIFY(!viewer.m_openDecoding);
+        QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
     }
     // An unsupported extension refuses before any decode starts.
     viewer.loadFile(directory.filePath(QStringLiteral("scene.pg3d")));
@@ -11780,7 +11810,7 @@ void GraphicsEngineFrameRoutingTests::overlappingOpenAndClearFenceOldDecode()
     viewer.loadFile(second);
     viewer.loadFile(third);
     QTRY_COMPARE(displayed.size(), 1);
-    QTRY_VERIFY(!viewer.m_openDecoding);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
     QCOMPARE(displayed.size(), 1);
     QVERIFY(activeRoot(viewer).hasImage());
     QCOMPARE(activeRoot(viewer).images().front().payload.width, 12);
@@ -11788,7 +11818,7 @@ void GraphicsEngineFrameRoutingTests::overlappingOpenAndClearFenceOldDecode()
     // A clear fences a decode that is still running: its result is discarded and nothing reappears.
     viewer.loadFile(first);
     viewer.clearData();
-    QTRY_VERIFY(!viewer.m_openDecoding);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
     QCOMPARE(displayed.size(), 1);
     QVERIFY(!activeRoot(viewer).isValid());
 }
