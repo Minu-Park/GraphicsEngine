@@ -25,7 +25,9 @@
  * it must be self-contained: captured by value, touching no widget or
  * engine state. A callback may destroy the owner (and therefore this
  * pipeline) while it runs; the pipeline copies each callback before calling
- * it and never touches itself afterwards without a QPointer guard.
+ * it and never touches itself afterwards without a QPointer guard. A
+ * callback may also submit or cancel again: every conversion revision still
+ * settles exactly once and at most one build runs.
  */
 
 #include "engine/GraphicsAllocation.h"
@@ -232,6 +234,8 @@ public:
      * Submits one build: stamps its generation, shows the long-task
      * indicator through the callback, then either parks it as the one
      * pending build (discarding a replaced pending request) or starts it.
+     * Returns false when a callback destroyed the pipeline, or submitted or
+     * cancelled again; the request is settled in the latter two cases.
      */
     bool submit(DerivedBuildRequest request);
     /**
@@ -262,6 +266,8 @@ public:
 
 private:
     void startBuild(DerivedBuildRequest request);
+    /** Settles a request that a callback of its own submit() made outdated. */
+    void refuseOutdated(const DerivedBuildRequest& request);
     void onBuildFinished();
     void releaseCompletions();
 
@@ -269,6 +275,8 @@ private:
     std::optional<DerivedBuildRequest> m_pending;
     DerivedBuildKind m_runningKind = DerivedBuildKind::PointCloud;
     std::uint64_t m_generation = 0;
+    /** Generation of the latest submit; tells a newer submit from a cancel. */
+    std::uint64_t m_submittedGeneration = 0;
     std::deque<std::function<void()>> m_completions;
     bool m_running = false;
     bool m_cancelled = false;

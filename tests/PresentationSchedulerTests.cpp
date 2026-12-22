@@ -408,18 +408,39 @@ struct DerivedHarness
     int statusRefreshes = 0;
     int completionsRun = 0;
     bool destroyPipelineOnDeliver = false;
+    /** One-shot re-entry hooks: each runs once inside the named callback. */
+    std::function<void()> onDiscard;
+    std::function<void()> onDeliver;
+    std::function<void()> onPrepare;
+    std::function<void()> onTaskBegin;
+    std::function<void()> onTaskEnd;
     std::unique_ptr<DerivedBuildPipeline> pipeline;
+
+    static void runOnce(std::function<void()>& hook)
+    {
+        if (const auto run = std::exchange(hook, nullptr)) run();
+    }
+
+    /** How often this conversion revision was settled, by install or discard. */
+    [[nodiscard]] int settlements(const std::uint64_t revision) const
+    {
+        const auto discarded = std::count_if(discards.begin(), discards.end(),
+            [revision](const DiscardRecord& record) { return record.first == revision; });
+        return static_cast<int>(discarded + std::count(installed.begin(), installed.end(), revision));
+    }
 
     void makePipeline(std::function<DerivedBuildResult(const DerivedBuildRequest&, const std::atomic<bool>&)> build)
     {
         pipeline = std::make_unique<DerivedBuildPipeline>(DerivedBuildPipeline::Callbacks{
             [this](const std::uint64_t revision, const DerivedBuildDiscardOutcome outcome) {
                 discards.emplace_back(revision, outcome);
+                runOnce(onDiscard);
             },
             [this](DerivedBuildFinished finished) { return deliver(std::move(finished)); },
             [this](const graphics::presentation::DerivedBuildFence& fence, DerivedBuildKind) {
                 graphics::presentation::DerivedBuildPreparation preparation;
                 preparation.forActiveTab = fence.tabId.isEmpty() || fence.tabId == activeTabId;
+                runOnce(onPrepare);
                 return preparation;
             },
             std::move(build),
@@ -430,12 +451,14 @@ struct DerivedHarness
                     {
                         taskActive = true;
                         ++taskBegins;
+                        runOnce(onTaskBegin);
                     }
                 }
                 else if (taskActive)
                 {
                     taskActive = false;
                     ++taskEnds;
+                    runOnce(onTaskEnd);
                 }
             },
             [this]() { ++statusRefreshes; }});
@@ -444,6 +467,7 @@ struct DerivedHarness
     DerivedBuildDelivery deliver(DerivedBuildFinished finished)
     {
         delivered.push_back(finished);
+        runOnce(onDeliver);
         if (destroyPipelineOnDeliver)
         {
             destroyPipelineOnDeliver = false;
@@ -1059,6 +1083,135 @@ private slots:
         QCOMPARE(harness.taskEnds, 1);
         QCOMPARE(harness.completionsRun, 0);
         QCOMPARE(harness.statusRefreshes, 0);
+    }
+
+    // A callback may submit or cancel again: every revision settles exactly once and one build runs.
+    void derivedSubmitWhileDeliveringSupersedesPending()
+    {
+        auto gate = std::make_shared<DerivedGate>();
+        gate->blockBudget.store(1);
+        DerivedHarness harness;
+        harness.makePipeline(gatedDerivedBuilder(gate));
+        auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
+        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
+        harness.parkCompletion();
+        harness.onDeliver = [&harness]() { QVERIFY(harness.pipeline->submit(makeDerivedRequest(103))); };
+
+        gate->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 1, 5000);
+        QCOMPARE(harness.installed, std::vector<std::uint64_t>{103});
+        const std::vector<DerivedHarness::DiscardRecord> expected{
+            {102, DerivedBuildDiscardOutcome::Superseded},
+            {101, DerivedBuildDiscardOutcome::StaleDiscarded}};
+        QVERIFY(harness.discards == expected);
+        QCOMPARE(gate->invocations.load(), 2);
+        QCOMPARE(harness.taskEnds, 1);
+        QVERIFY(!harness.pipeline->inFlight());
+    }
+
+    void derivedSubmitWhileEndingTaskKeepsCompletionsParked()
+    {
+        auto gate = std::make_shared<DerivedGate>();
+        gate->blockBudget.store(1);
+        DerivedHarness harness;
+        harness.makePipeline(gatedDerivedBuilder(gate));
+        auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
+        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        int completionsAtInstall = -1;
+        harness.pipeline->parkCompletion([&]() { completionsAtInstall = static_cast<int>(harness.installed.size()); });
+        harness.onTaskEnd = [&harness]() { QVERIFY(harness.pipeline->submit(makeDerivedRequest(102))); };
+
+        gate->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(completionsAtInstall >= 0, 5000);
+        // The parked completion waits for the build that the signal handler started.
+        QCOMPARE(completionsAtInstall, 2);
+        QCOMPARE(harness.installed, (std::vector<std::uint64_t>{101, 102}));
+        QVERIFY(harness.discards.empty());
+        QCOMPARE(harness.taskBegins, 2);
+        QCOMPARE(harness.taskEnds, 2);
+        QVERIFY(!harness.pipeline->inFlight());
+    }
+
+    void derivedSubmitWhileReplacingPendingKeepsNewest()
+    {
+        auto gate = std::make_shared<DerivedGate>();
+        gate->blockBudget.store(1);
+        DerivedHarness harness;
+        harness.makePipeline(gatedDerivedBuilder(gate));
+        auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
+        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
+        harness.onDiscard = [&harness]() { QVERIFY(harness.pipeline->submit(makeDerivedRequest(104))); };
+        QVERIFY(!harness.pipeline->submit(makeDerivedRequest(103)));
+
+        gate->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QCOMPARE(harness.installed, std::vector<std::uint64_t>{104});
+        const std::vector<DerivedHarness::DiscardRecord> expected{
+            {102, DerivedBuildDiscardOutcome::Superseded},
+            {103, DerivedBuildDiscardOutcome::Superseded},
+            {101, DerivedBuildDiscardOutcome::StaleDiscarded}};
+        QVERIFY(harness.discards == expected);
+        QCOMPARE(harness.taskEnds, 1);
+    }
+
+    void derivedCancelWhileBeginningTaskStartsNothing()
+    {
+        auto gate = std::make_shared<DerivedGate>();
+        DerivedHarness harness;
+        harness.makePipeline(gatedDerivedBuilder(gate));
+        harness.onTaskBegin = [&harness]() { harness.pipeline->cancel(); };
+        QVERIFY(!harness.pipeline->submit(makeDerivedRequest(101)));
+
+        QVERIFY(!harness.pipeline->inFlight());
+        const std::vector<DerivedHarness::DiscardRecord> expected{{101, DerivedBuildDiscardOutcome::Cancelled}};
+        QVERIFY(harness.discards == expected);
+        // No build will finish, so the refused submit itself ends the indicator.
+        QCOMPARE(harness.taskEnds, 1);
+        QVERIFY(!harness.taskActive);
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QCOMPARE(harness.installed, std::vector<std::uint64_t>{102});
+        QCOMPARE(gate->invocations.load(), 1);
+    }
+
+    void derivedReentryWhilePreparingNextSettlesPendingOnce_data()
+    {
+        QTest::addColumn<bool>("submitAgain");
+        QTest::newRow("cancel") << false;
+        QTest::newRow("submit") << true;
+    }
+
+    void derivedReentryWhilePreparingNextSettlesPendingOnce()
+    {
+        QFETCH(const bool, submitAgain);
+        auto gate = std::make_shared<DerivedGate>();
+        gate->blockBudget.store(1);
+        DerivedHarness harness;
+        harness.makePipeline(gatedDerivedBuilder(gate));
+        auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
+        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
+        harness.parkCompletion();
+        harness.onPrepare = [&harness, submitAgain]() {
+            if (submitAgain) QVERIFY(harness.pipeline->submit(makeDerivedRequest(103)));
+            else harness.pipeline->cancel();
+        };
+
+        gate->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 1, 5000);
+        QCOMPARE(harness.settlements(101), 1);
+        QCOMPARE(harness.settlements(102), 1);
+        QCOMPARE(harness.settlements(103), submitAgain ? 1 : 0);
+        QCOMPARE(gate->invocations.load(), submitAgain ? 2 : 1);
+        QCOMPARE(harness.installed, submitAgain ? std::vector<std::uint64_t>{103} : std::vector<std::uint64_t>{});
+        QCOMPARE(harness.taskEnds, 1);
+        QVERIFY(!harness.pipeline->inFlight());
     }
 };
 

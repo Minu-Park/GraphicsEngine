@@ -92,7 +92,9 @@ DerivedBuildPipeline::~DerivedBuildPipeline()
 
 bool DerivedBuildPipeline::submit(DerivedBuildRequest request)
 {
-    request.generation = ++m_generation;
+    const std::uint64_t generation = ++m_generation;
+    request.generation = generation;
+    m_submittedGeneration = generation;
     const QPointer<DerivedBuildPipeline> self(this);
     if (m_callbacks.longTask)
     {
@@ -102,28 +104,62 @@ bool DerivedBuildPipeline::submit(DerivedBuildRequest request)
         {
             return false;
         }
+        if (generation != m_generation)
+        {
+            refuseOutdated(request);
+            return false;
+        }
+    }
+    // A pending build is replaced also when none runs: that is a submit from
+    // a callback of onBuildFinished(), before the pending build started.
+    if (m_pending)
+    {
+        auto replaced = std::move(*m_pending);
+        m_pending.reset();
+        if (m_callbacks.discardConversion)
+        {
+            auto discard = m_callbacks.discardConversion;
+            discard(replaced.conversionRevision, DerivedBuildDiscardOutcome::Superseded);
+            if (!self)
+            {
+                return false;
+            }
+            if (generation != m_generation)
+            {
+                refuseOutdated(request);
+                return false;
+            }
+        }
     }
     if (m_running)
     {
-        if (m_pending)
-        {
-            auto replaced = std::move(*m_pending);
-            m_pending.reset();
-            if (m_callbacks.discardConversion)
-            {
-                auto discard = m_callbacks.discardConversion;
-                discard(replaced.conversionRevision, DerivedBuildDiscardOutcome::Superseded);
-                if (!self)
-                {
-                    return false;
-                }
-            }
-        }
         m_pending = std::move(request);
         return true;
     }
     startBuild(std::move(request));
     return true;
+}
+
+void DerivedBuildPipeline::refuseOutdated(const DerivedBuildRequest& request)
+{
+    const QPointer<DerivedBuildPipeline> self(this);
+    if (m_callbacks.discardConversion)
+    {
+        auto discard = m_callbacks.discardConversion;
+        discard(request.conversionRevision,
+                request.generation == m_submittedGeneration ? DerivedBuildDiscardOutcome::Cancelled
+                                                            : DerivedBuildDiscardOutcome::Superseded);
+        if (!self)
+        {
+            return;
+        }
+    }
+    // With a build in flight its finish ends the indicator; otherwise nothing would.
+    if (!inFlight() && m_callbacks.longTask)
+    {
+        auto longTask = m_callbacks.longTask;
+        longTask(false, request.kind);
+    }
 }
 
 void DerivedBuildPipeline::cancel()
@@ -288,74 +324,72 @@ void DerivedBuildPipeline::onBuildFinished()
             << generation << "currentGeneration=" << m_generation;
     }
 
-    if (m_pending)
+    // Every callback may submit or cancel again. A build started that way owns
+    // the rest: its finish starts the pending build, ends the indicator and
+    // releases the completions.
+    const QPointer<DerivedBuildPipeline> self(this);
+    bool refresh = delivery.current;
+    while (m_pending && !m_running)
     {
+        // The request stays pending while the owner decides, so that a submit
+        // or cancel from the callback settles it like any other pending one.
+        const std::uint64_t pendingGeneration = m_pending->generation;
+        DerivedBuildPreparation preparation;
+        preparation.forActiveTab = true;
+        if (m_callbacks.prepareNext)
+        {
+            auto prepare = m_callbacks.prepareNext;
+            const DerivedBuildFence fence = m_pending->fence;
+            preparation = prepare(fence, m_pending->kind);
+            if (!self)
+            {
+                return;
+            }
+            if (!m_pending || m_pending->generation != pendingGeneration)
+            {
+                continue;
+            }
+        }
         auto next = std::move(*m_pending);
         m_pending.reset();
-        DerivedBuildPreparation preparation;
+        if (preparation.forActiveTab)
         {
-            const QPointer<DerivedBuildPipeline> self(this);
-            if (m_callbacks.prepareNext)
+            if (next.kind == DerivedBuildKind::Surface)
             {
-                auto prepare = m_callbacks.prepareNext;
-                preparation = prepare(next.fence, next.kind);
+                next.topology = std::move(preparation.topology);
             }
-            else
-            {
-                preparation.forActiveTab = true;
-            }
+            startBuild(std::move(next));
+            return;
+        }
+        refresh = false;
+        if (m_callbacks.discardConversion)
+        {
+            auto discard = m_callbacks.discardConversion;
+            discard(next.conversionRevision, DerivedBuildDiscardOutcome::Cancelled);
             if (!self)
             {
                 return;
             }
         }
-        if (!preparation.forActiveTab)
-        {
-            const QPointer<DerivedBuildPipeline> self(this);
-            if (m_callbacks.discardConversion)
-            {
-                auto discard = m_callbacks.discardConversion;
-                discard(next.conversionRevision, DerivedBuildDiscardOutcome::Cancelled);
-                if (!self)
-                {
-                    return;
-                }
-            }
-            if (m_callbacks.longTask)
-            {
-                auto longTask = m_callbacks.longTask;
-                longTask(false, next.kind);
-                if (!self)
-                {
-                    return;
-                }
-            }
-            releaseCompletions();
-            return;
-        }
-        if (next.kind == DerivedBuildKind::Surface)
-        {
-            next.topology = std::move(preparation.topology);
-        }
-        startBuild(std::move(next));
+    }
+    if (m_running)
+    {
         return;
     }
 
+    if (m_callbacks.longTask)
     {
-        const QPointer<DerivedBuildPipeline> self(this);
-        if (m_callbacks.longTask)
+        auto longTask = m_callbacks.longTask;
+        longTask(false, kind);
+        if (!self || m_running)
         {
-            auto longTask = m_callbacks.longTask;
-            longTask(false, kind);
-            if (!self)
-            {
-                return;
-            }
+            return;
         }
     }
-    const QPointer<DerivedBuildPipeline> self(this);
     releaseCompletions();
-    if (self && delivery.current && m_callbacks.refreshStatus)
+    // A completion may start a new build. The result applied above is still what is displayed then,
+    // so the status refresh stays valid.
+    if (self && refresh && m_callbacks.refreshStatus)
     {
         auto refreshStatus = m_callbacks.refreshStatus;
         refreshStatus();
