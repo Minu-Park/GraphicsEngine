@@ -44,7 +44,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
 endif()
 
 if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-    install(FILES src/data/GraphicsRangeGeometry.h
+    install(FILES src/data/GraphicsRangeGeometry.h src/data/GraphicsReferencePlane.h
         DESTINATION include/GraphicsEngine/data COMPONENT RangeGeometrySDK)
     install(TARGETS GraphicsEngineRangeGeometry EXPORT GraphicsEngineRangeGeometryTargets
         ARCHIVE DESTINATION lib COMPONENT RangeGeometrySDK)

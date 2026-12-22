@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GraphicsEngineExport.h"
+#include "data/GraphicsReferencePlane.h"
 
 /**
  * @file VtkViewBackend.h
@@ -97,6 +98,7 @@ public:
     bool setCameraState(const GraphicsCameraState& state);
     /** @brief Applies existing camera rotation and dolly paths; GUI thread only. */
     void adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor);
+    bool setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane);
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
 
