@@ -17530,18 +17530,24 @@ void GraphicsEngineFrameRoutingTests::f4TabActionButtonsLogicalMetricsAtEffectiv
 void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlement_data()
 {
     QTest::addColumn<bool>("selectOnRelease");
-    QTest::addColumn<bool>("commitAfterRelease");
-    QTest::newRow("select on press") << false << false;
-    QTest::newRow("select on release") << true << false;
-    QTest::newRow("commit before settlement") << false << true;
-    QTest::newRow("select on release, commit before settlement") << true << true;
+    QTest::addColumn<QString>("interruption");
+    for (const bool onRelease : {false, true})
+    {
+        const QByteArray style = onRelease ? "select on release" : "select on press";
+        // Each interruption synchronizes the strip while the drag or its settlement is open.
+        for (const char* const interruption : {"none", "sync while dragging", "sync after release",
+                                               "activate another tab after release"})
+        {
+            QTest::newRow((style + ", " + interruption).constData()) << onRelease << QString::fromLatin1(interruption);
+        }
+    }
 }
 
 void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlement()
 {
     // The macOS style selects a tab on release, inside QTabBar::mouseReleaseEvent and thus before
-    // the queued drag settlement. Neither that activation nor a commit in between may rebuild the
-    // strip in its old order.
+    // the queued drag settlement. Neither that activation nor another strip synchronization before
+    // the settlement may restore the old order or drop the user's selection.
     class SelectOnReleaseStyle final : public QProxyStyle
     {
     public:
@@ -17557,7 +17563,7 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
         bool m_onRelease;
     };
     QFETCH(const bool, selectOnRelease);
-    QFETCH(const bool, commitAfterRelease);
+    QFETCH(const QString, interruption);
     const auto frame = [] {
         F2bFrameSpec spec;
         spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
@@ -17583,6 +17589,10 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
                           Qt::NoModifier);
         QCoreApplication::sendEvent(bar, &event);
     };
+    // Synchronizes the strip like a source that becomes displayable, without changing any tab.
+    const auto syncStrip = [&engine] {
+        engine.m_imageBackend->setHostManaged(true);
+    };
     const QStringList before = order();
     QCOMPARE(bar->currentIndex(), 0);
 
@@ -17594,15 +17604,28 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
         mouse(QEvent::MouseMove, from + QPoint(qRound((to.x() - from.x()) * step), 0), Qt::LeftButton);
     const QStringList moved{before[2], before[0], before[1]};
     QCOMPARE(order(), moved);
+    if (interruption == QLatin1String("sync while dragging")) syncStrip();
     mouse(QEvent::MouseButtonRelease, to, Qt::NoButton);
-    if (commitAfterRelease) QVERIFY(engine.setFrame(frame()).admitted());
+    QString expectedActive = before[2];
+    if (interruption == QLatin1String("sync after release")) syncStrip();
+    if (interruption == QLatin1String("activate another tab after release"))
+    {
+        // The later request wins over the tab that the drag selected.
+        expectedActive = before[1];
+        engine.activateLogicalTab(expectedActive);
+    }
     QCoreApplication::processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QCoreApplication::processEvents();
 
     QCOMPARE(order(), moved);
-    QCOMPARE(bar->currentIndex(), 0);
-    QCOMPARE(engine.m_activeView.activeTabId, before[2]);
+    QCOMPARE(engine.m_activeView.activeTabId, expectedActive);
+    QCOMPARE(bar->tabData(bar->currentIndex()).toString(), expectedActive);
+    // The settlement ended the deferral: a later selection activates its tab at once.
+    const int other = bar->currentIndex() == 0 ? 1 : 0;
+    const QString otherTabId = bar->tabData(other).toString();
+    bar->setCurrentIndex(other);
+    QCOMPARE(engine.m_activeView.activeTabId, otherTabId);
     // The new order is the stored one, not only the bar's own.
     QVERIFY(engine.setFrame(frame()).admitted());
     QCoreApplication::processEvents();
