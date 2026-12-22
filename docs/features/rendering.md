@@ -4,6 +4,9 @@
 
 Organized picks retain a row and column across grid-size changes; a cropped or invalid sample hides the marker until it returns. In the native Viewer, a click marks the exact selected source point, not the cursor position. The contrast marker does not intercept input and follows the last submitted camera through orbit, zoom and resize. The marker and readout follow the picked original row and column of the same Range resource only on submission. A queued frame does not change them; an invalid or cropped sample hides the marker and is unavailable until that sample returns. A different Range resource clears the previous selection. Direct cloud, mesh and scalar-image selections do not follow unrelated frames. A range-derived cloud maps compact point IDs in both directions with the same renderer-independent, checked row-prefix and renderable-sample predicate as its geometry. The lookup borrows the original immutable range and does not need another per-point ID array. `SurfaceRenderPath::rangeGridSize()` exposes the current grid dimensions for this lookup. Range2D FirstFrame ranges pin the first valid observations, matching the 3D policy. Range-derived point-cloud auxiliary scalars use the independent Intensity/Confidence validity predicates, with invalid samples represented as NaN for coloring while their valid geometry is retained.
 
+The native Surface and Point Cloud readout includes the selected Range sample's original
+RGB triplet when that frame carries RGB, not the rendered pixel color.
+
 A caller can construct an oriented plane with `GraphicsReferencePlane::fromPointAndNormal(pointMm, normal)`
 and call `GraphicsViewer::setRangeInspectionReferencePlane(plane)` after a calibrated Range pick in the
 native Viewer (Surface or Point Cloud). Deviation is the perpendicular distance in millimetres, positive
