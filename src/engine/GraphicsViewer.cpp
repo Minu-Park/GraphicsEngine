@@ -262,9 +262,7 @@ struct FileLoadResult
 
 [[nodiscard]] View3DBackend* createView3DBackend(QWidget* parent)
 {
-#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     GraphicsViewer::installDefaultSurfaceFormat();
-#endif
     return new View3DBackend(parent);
 }
 
@@ -284,17 +282,6 @@ struct GraphicsViewer::LivePresentationWork
     std::shared_ptr<LiveBarrierState> barrier;
 };
 
-#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-// Defined in graphics/vtk/VtkSurfaceFormat.cpp, compiled only when the VTK
-// renderer is built. Declared here so this translation unit includes no
-// VTK-side header.
-namespace ge::vtk_surface_format
-{
-void configureDefaultSurfaceFormat();
-void installDefaultSurfaceFormat();
-} // namespace ge::vtk_surface_format
-#endif
-
 bool GraphicsViewer::requiresOpenGLWidgetComposition()
 {
     return configuredGraphicsViewerBackend() == GraphicsViewerBackend::Vtk;
@@ -302,18 +289,12 @@ bool GraphicsViewer::requiresOpenGLWidgetComposition()
 
 void GraphicsViewer::configureDefaultSurfaceFormat()
 {
-#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    if (!requiresOpenGLWidgetComposition()) return;
-    ge::vtk_surface_format::configureDefaultSurfaceFormat();
-#endif
+    configureGraphicsViewerSurfaceFormat();
 }
 
 void GraphicsViewer::installDefaultSurfaceFormat()
 {
-#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    if (!requiresOpenGLWidgetComposition()) return;
-    ge::vtk_surface_format::installDefaultSurfaceFormat();
-#endif
+    installGraphicsViewerSurfaceFormat();
 }
 
 GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* parent)

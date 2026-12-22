@@ -1,5 +1,9 @@
 #include "GraphicsViewerBackendSelection.h"
 
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+#include "graphics/vtk/VtkSurfaceFormat.h"
+#endif
+
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
 #include <QByteArray>
 #include <QDebug>
@@ -27,5 +31,21 @@ GraphicsViewerBackend configuredGraphicsViewerBackend()
     return GraphicsViewerBackend::Rhi;
 #else
     return GraphicsViewerBackend::Vtk;
+#endif
+}
+
+void configureGraphicsViewerSurfaceFormat()
+{
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+    if (configuredGraphicsViewerBackend() == GraphicsViewerBackend::Vtk)
+        ge::vtk_surface_format::configureDefaultSurfaceFormat();
+#endif
+}
+
+void installGraphicsViewerSurfaceFormat()
+{
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
+    if (configuredGraphicsViewerBackend() == GraphicsViewerBackend::Vtk)
+        ge::vtk_surface_format::installDefaultSurfaceFormat();
 #endif
 }
