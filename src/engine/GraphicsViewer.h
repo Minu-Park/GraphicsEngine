@@ -108,7 +108,11 @@ struct GraphicsRangeProjectionSource
 
 namespace graphics::presentation
 {
+class DerivedBuildPipeline;
+enum class DerivedBuildKind;
 class PresentationScheduler;
+struct DerivedBuildDelivery;
+struct DerivedBuildFinished;
 struct PresentationItem;
 struct PresentationRequest;
 struct PresentationDocumentRoot;
@@ -405,7 +409,7 @@ public:
     void setSteppedRoute(GraphicsSourceBinding source, const GraphicsPresentationRouteToken& token, bool active);
 #ifdef GRAPHICSENGINE_TESTING
     /** Test-only: true while a range-derived 3D build has not been rendered yet. */
-    [[nodiscard]] bool derivedBuildInFlightForTest() const { return derivedBuildInFlight(); }
+    [[nodiscard]] bool derivedBuildInFlightForTest() const;
 #endif
     /** @brief Captures the exact page or backend, view generation and conversion serial of a committed resource. GUI thread only. */
     [[nodiscard]] std::optional<GraphicsPresentationTarget> presentationTarget(
@@ -1215,44 +1219,6 @@ private:
     /** Shared admission for the public ingress and the private document ingress. */
     GraphicsSubmitResult submitRequest(graphics::presentation::PresentationRequest&& request);
 
-    enum class DerivedGeometryKind { PointCloud, Surface };
-
-    /** One CPU-derived geometry request; shared source and topology are immutable. */
-    struct DerivedGeometryRequest
-    {
-        std::shared_ptr<const RangeFrame> source;
-        std::uint64_t generation = 0;
-        DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
-        std::shared_ptr<GraphicsViewerRangeTopology> topology;
-        std::uint64_t conversionRevision = 0;
-        /** Owning logical tab fence; a build for an outgoing/mode-switched tab is discarded. */
-        QString tabId;
-        std::uint64_t tabGeneration = 0;
-        std::uint64_t hostBindingGeneration = 0;
-        GraphicsSourceBinding sourceBinding;
-        std::uint64_t sourceRevision = 0;
-    };
-
-    /** Output of a derived geometry build, produced on a worker thread. */
-    struct DerivedGeometryResult
-    {
-        PointCloudData cloud;
-        GraphicsFrameError cloudError = GraphicsFrameError::None;
-        std::shared_ptr<GraphicsViewerPreparedRange> surface;
-        /** Worker-packed RHI payload; null unless the RHI backend packed this build. */
-        std::shared_ptr<GraphicsViewerPreparedDrawPayload> drawPayload;
-        DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
-        std::vector<std::size_t> rowPointStarts;
-        std::shared_ptr<const RangeFrame> source;
-        std::uint64_t generation = 0;
-        std::uint64_t conversionRevision = 0;
-        QString tabId;
-        std::uint64_t tabGeneration = 0;
-        std::uint64_t hostBindingGeneration = 0;
-        GraphicsSourceBinding sourceBinding;
-        std::uint64_t sourceRevision = 0;
-    };
-
     /**
      * @brief Fixes the palette and background of the 2D work surface to white.
      *
@@ -1267,20 +1233,18 @@ private:
      * @brief Schedules the derived point cloud for the active RangeFrame.
      * @return False when the active scene cannot derive a point cloud.
      * @note The build runs off the GUI thread; the result is applied later by
-     *       handleDerivedBuildFinished() only if it is still current.
+     *       the derived build pipeline only if it is still current.
      */
     bool applyPointCloudFromRangeFrame();
-    /** Schedules CPU range derivation on the shared single-job worker. */
-    bool applyDerivedRange(DerivedGeometryKind kind);
-    void startDerivedBuild(DerivedGeometryRequest request);
-    void handleDerivedBuildFinished();
+    /** Schedules CPU range derivation on the derived build pipeline. */
+    bool applyDerivedRange(graphics::presentation::DerivedBuildKind kind);
+    /** Applies one finished derived result: currency decision, topology cache and install. */
+    graphics::presentation::DerivedBuildDelivery applyDerivedBuildResult(
+        graphics::presentation::DerivedBuildFinished finished);
     /** Drops the pending build and makes any running build stale. */
     void cancelDerivedBuild();
     /** @brief Drops queued and running derived builds of a hidden viewer and marks a reveal refresh. */
     void deferDerivedBuildsWhileHidden();
-    [[nodiscard]] bool derivedBuildInFlight() const;
-    /** Hands parked completions to the current backend once no build is in flight. */
-    void releaseDerivedBuildCompletions();
 
     void presentPointCloud(const PointCloudData& cloud, bool notifyTask = true);
     void presentPointCloud(PointCloudData&& cloud, bool notifyTask = true);
@@ -1858,26 +1822,18 @@ private:
     const GraphicsViewerFileService* const m_files;
     std::unique_ptr<GraphicsSaveCoordinator> m_saveCoordinator;
 
-    // Range-derived Surface/PointCloud builds: one running job, one pending slot.
-    // A build applies only while its generation is current; the previously
-    // displayed geometry stays visible until then.
-    std::optional<DerivedGeometryRequest> m_pendingDerivedBuild;
-    DerivedGeometryKind m_runningDerivedKind = DerivedGeometryKind::PointCloud;
+    // Range-derived Surface/PointCloud builds: the pipeline owns the worker,
+    // the running and pending slots, the generation counter and the parked
+    // completions. A build applies only while its generation is current; the
+    // previously displayed geometry stays visible until then. Declared where
+    // the former build members were: the destructor body cancels through it,
+    // and its own destructor then stops and joins the worker without
+    // delivering anything afterwards.
+    std::unique_ptr<graphics::presentation::DerivedBuildPipeline> m_derivedBuildPipeline;
     std::shared_ptr<GraphicsViewerRangeTopology> m_cachedSurfaceTopology;
-    std::uint64_t m_derivedBuildGeneration = 0;
-    /** Live pacing observations parked until the latest derived geometry is rendered. */
-    std::deque<std::function<void()>> m_derivedBuildCompletions;
     /** Source grid of the derived geometry currently in the 3D view, or null. */
     std::shared_ptr<const RangeFrame> m_displayedDerivedSource;
     bool m_derivedBuildTaskActive = false;
-    /** True from dispatch until the finished handler runs on the GUI thread. */
-    bool m_derivedBuildRunning = false;
-    bool m_derivedBuildCancelled = false;
-    std::shared_ptr<std::atomic<bool>> m_derivedBuildCancellation;
-    // Declared last among build members: destroyed first, so no finished
-    // signal reaches the engine; the pool destructor then waits for the job.
-    QThreadPool m_derivedBuildPool;
-    QFutureWatcher<DerivedGeometryResult> m_derivedBuildWatcher;
 
     /** Latest Open request: at most one decoding operation and one replaceable pending request. */
     struct PendingOpen

@@ -718,6 +718,8 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/presentation/PresentationByteLedger.h
     src/engine/presentation/LivePresentationCycle.cpp
     src/engine/presentation/LivePresentationCycle.h
+    src/engine/presentation/DerivedBuildPipeline.cpp
+    src/engine/presentation/DerivedBuildPipeline.h
     src/engine/GraphicsSceneTypes.h
     src/engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.cpp
     src/engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h
