@@ -50,7 +50,7 @@ across filter updates, inactive-source forwarding (`setImage`/`setRangeFrame`), 
 different source's image page. `syncActiveViewProjection` and
 `clearActiveViewProjection` own root, slot and cohort selection projection updates, while
 primary commit/reset paths and derived-geometry completion (`applyDerivedRange`,
-`handleDerivedBuildFinished`) update derived point/triangle counts and transient
+`applyDerivedBuildResult`) update derived point/triangle counts and transient
 live-mesh/pixel-text mirrors in `ActiveViewProjection`.
 
 
