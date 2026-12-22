@@ -29,6 +29,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <tuple>
 #include <vector>
 
@@ -1206,6 +1207,310 @@ private slots:
         QCOMPARE(after->viewAngle, before->viewAngle);
         const auto coverage = paintedSamples(native->grabFramebuffer());
         QVERIFY2(coverage > baseline, qPrintable(QStringLiteral("Perspective dolly coverage: %1 vs %2").arg(coverage).arg(baseline)));
+    }
+
+    void perspectiveNearPlanePreservesNearSurfaceAndPick_data()
+    {
+        QTest::addColumn<float>("gap");
+        QTest::addColumn<bool>("farFirst");
+        for (const float gap : {1.f, .02f})
+            for (const bool farFirst : {true, false})
+                QTest::newRow(qPrintable(QStringLiteral("gap %1 farFirst %2").arg(gap).arg(farFirst))) << gap << farFirst;
+    }
+
+    void perspectiveNearPlanePreservesNearSurfaceAndPick()
+    {
+        QFETCH(float, gap);
+        QFETCH(bool, farFirst);
+        const auto makeFrame = [gap, farFirst]() {
+            GraphicsFrameBuilder builder;
+            SurfaceMeshData mesh;
+            mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+            std::vector<float> xyz;
+            std::vector<std::uint8_t> rgb;
+            std::vector<std::uint32_t> triangles;
+            const auto addQuad = [&](float z, const std::array<std::uint8_t,3>& color) {
+                const auto base = std::uint32_t(xyz.size() / 3U);
+                for (const auto& corner : std::array<std::array<float,2>,4>{{{-50,-50},{50,-50},{-50,50},{50,50}}}) {
+                    xyz.insert(xyz.end(), {corner[0], corner[1], z});
+                    rgb.insert(rgb.end(), color.begin(), color.end());
+                }
+                triangles.insert(triangles.end(), {base, base + 1, base + 2, base + 1, base + 3, base + 2});
+            };
+            // The green quad behind the eye after dollying makes the eye
+            // land inside the content bounds, where the fitted near plane
+            // would otherwise collapse to the absolute minimum.
+            if (farFirst) {
+                addQuad(-20.f - gap, {0,0,255});
+                addQuad(-20.f, {255,0,0});
+            } else {
+                addQuad(-20.f, {255,0,0});
+                addQuad(-20.f - gap, {0,0,255});
+            }
+            addQuad(50.f, {0,255,0});
+            auto points = builder.adopt(std::move(xyz));
+            auto colors = builder.adopt(std::move(rgb));
+            auto faces = builder.adopt(std::move(triangles));
+            if (!points || !colors || !faces) return GraphicsFrame{};
+            mesh.xyz = std::move(points).value();
+            mesh.rgb = std::move(colors).value();
+            mesh.triangles = std::move(faces).value();
+            builder.addSurface("primary", std::move(mesh));
+            builder.content().surfaces.back().initialView = InitialView3D{{0,0,-1},{0,1,0},1.0,false};
+            auto frame = std::move(builder).publish();
+            return frame ? std::move(frame).value() : GraphicsFrame{};
+        };
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        if (!native) QSKIP("The perspective depth contract is specific to the RHI viewer");
+        QVERIFY(readout);
+        auto appearance = viewer.surfaceRenderOptions();
+        appearance.colorMode = ColorMode::Original;
+        viewer.setSurfaceRenderOptions(appearance);
+        QCOMPARE(viewer.setFrame(makeFrame()).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D.has_value(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+
+        // Dolly the eye into the content bounds (still in front of the
+        // green quad), refitting the depth planes on every step.
+        QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
+        const QPoint center{native->width()/2, native->height()/2};
+        for (int step = 0; step < 16; ++step) {
+            QWheelEvent wheel(center,native->mapToGlobal(center),{},QPoint(0,120),Qt::NoButton,
+                              Qt::NoModifier,Qt::NoScrollPhase,false);
+            QCoreApplication::sendEvent(native,&wheel);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto camera = viewer.viewState().camera3D;
+        QVERIFY(camera && !camera->parallelProjection);
+        QVERIFY2(camera->position[2] > -20. && camera->position[2] < 50.,
+                 qPrintable(QStringLiteral("Eye z %1 must be inside the content bounds").arg(camera->position[2])));
+        qInfo() << "Inside-bounds eye z" << camera->position[2]
+                << "near/far" << camera->clippingRange[0] << camera->clippingRange[1];
+        const auto centerIsNearRed = [&]() {
+            const auto image = native->grabFramebuffer();
+            if (image.isNull()) return false;
+            const auto color = image.pixelColor(image.width()/2,image.height()/2);
+            return color.red() > color.blue() + 30 && color.red() > color.green() + 30;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(centerIsNearRed(),3000);
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,center);
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Z -20.000 mm")),2000);
+
+        // An explicit clipping range is applied exactly as set; refitting
+        // happens only on depth motion or a bounds change.
+        auto explicitCamera = *camera;
+        explicitCamera.clippingRange = {.001,500.};
+        QVERIFY(viewer.set3DCamera(explicitCamera));
+        QCOMPARE(viewer.viewState().camera3D->clippingRange, explicitCamera.clippingRange);
+    }
+
+    void microscopicContentFitsViewport_data()
+    {
+        QTest::addColumn<double>("halfExtent");
+        QTest::addColumn<bool>("parallel");
+        for (const double half : {10., 1., .1, .01})
+            for (const bool parallel : {true, false})
+                QTest::newRow(qPrintable(QStringLiteral("half %1 parallel %2").arg(half).arg(parallel))) << half << parallel;
+    }
+
+    void microscopicContentFitsViewport()
+    {
+        QFETCH(double, halfExtent);
+        QFETCH(bool, parallel);
+        const auto half = float(halfExtent);
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        auto xyz = builder.adopt(std::vector<float>{-half,-half,0, half,-half,0, -half,half,0, half,half,0});
+        auto faces = builder.adopt(std::vector<std::uint32_t>{0,1,2,1,3,2});
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{220,30,30,220,30,30,220,30,30,220,30,30});
+        QVERIFY(xyz && faces && rgb);
+        mesh.xyz = std::move(xyz).value();
+        mesh.triangles = std::move(faces).value();
+        mesh.rgb = std::move(rgb).value();
+        builder.addSurface("primary", std::move(mesh));
+        builder.content().surfaces.back().initialView = InitialView3D{{0,0,-1},{0,1,0},1.0,parallel};
+        auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        if (!native) QSKIP("The tiny-fit contract is specific to the RHI viewer");
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D.has_value(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+
+        // Independent oracle: the painted quad's bounding box as a fraction
+        // of the framebuffer height, not the production fit formula.
+        const auto heightFraction = [&]() {
+            const auto image = native->grabFramebuffer();
+            if (image.isNull()) return 0.;
+            const auto background = image.pixel(1,1);
+            int top = image.height(), bottom = -1;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    if (image.pixel(x,y) != background) {
+                        top = std::min(top,y);
+                        bottom = std::max(bottom,y);
+                    }
+            return bottom >= top ? double(bottom - top + 1) / image.height() : 0.;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(heightFraction() > .30,2500);
+        const auto fraction = heightFraction();
+        QVERIFY2(fraction < .95, qPrintable(QStringLiteral("Tiny quad overfills the viewport: %1").arg(fraction)));
+        const auto camera = *viewer.viewState().camera3D;
+        QCOMPARE(camera.parallelProjection, parallel);
+        if (parallel) {
+            const double aspect = std::max(double(native->width()) / native->height(), .1);
+            const double scale = double(half);
+            const double expected = 1.25 * std::max(scale / aspect, scale);
+            QVERIFY2(std::abs(camera.parallelScale - expected) <= 1.e-6 * expected,
+                     qPrintable(QStringLiteral("parallelScale %1 expected %2").arg(camera.parallelScale).arg(expected)));
+        } else {
+            const double distance = std::hypot(camera.position[0]-camera.focalPoint[0],
+                                               camera.position[1]-camera.focalPoint[1],
+                                               camera.position[2]-camera.focalPoint[2]);
+            const double halfHeight = distance * std::tan(camera.viewAngle * 0.008726646259971648);
+            const double visible = double(half) / halfHeight;
+            QVERIFY2(visible > .30 && visible < .80,
+                     qPrintable(QStringLiteral("Perspective fit fraction %1").arg(visible)));
+        }
+        qInfo() << "Fit half" << halfExtent << "parallel" << parallel << "painted height fraction" << fraction;
+    }
+
+    void singlePointGetsFallbackCamera()
+    {
+        GraphicsFrameBuilder builder;
+        PointCloudData cloud;
+        cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        auto xyz = builder.adopt(std::vector<float>{3,4,5});
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{220,30,30});
+        QVERIFY(xyz && rgb);
+        cloud.xyz = std::move(xyz).value();
+        cloud.rgb = std::move(rgb).value();
+        builder.addPointCloud("primary", std::move(cloud));
+        auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        if (!native) QSKIP("The fallback-fit contract is specific to the RHI viewer");
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D.has_value(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+        const auto camera = *viewer.viewState().camera3D;
+        // No extent: the fallback half-extent is 1, as before this change.
+        QCOMPARE(camera.parallelScale, 1.25);
+        QVERIFY(camera.clippingRange[0] >= 1.e-6 && camera.clippingRange[1] > camera.clippingRange[0]);
+    }
+
+    void unusableViewHintsStillFormCamera_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("valid custom look") << 0;
+        QTest::newRow("nonfinite look") << 1;
+        QTest::newRow("zero look") << 2;
+        QTest::newRow("nonfinite up") << 3;
+        QTest::newRow("zero up") << 4;
+        QTest::newRow("parallel up") << 5;
+        QTest::newRow("antiparallel up") << 6;
+        QTest::newRow("nonfinite distance scale") << 7;
+        QTest::newRow("tiny look") << 8;
+        QTest::newRow("huge up") << 9;
+    }
+
+    void unusableViewHintsStillFormCamera()
+    {
+        QFETCH(int, kind);
+        InitialView3D hint{{0,0,-1},{0,1,0},1.0,true};
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        if (kind == 0) hint.lookDirection = {.6,0,-.8};
+        else if (kind == 1) hint.lookDirection = {nan,0,-1};
+        else if (kind == 2) hint.lookDirection = {0,0,0};
+        else if (kind == 3) hint.viewUp = {0,inf,0};
+        else if (kind == 4) hint.viewUp = {0,0,0};
+        else if (kind == 5) hint.viewUp = {0,0,-2};
+        else if (kind == 6) hint.viewUp = {0,0,2};
+        else if (kind == 7) hint.distanceScale = nan;
+        else if (kind == 8) hint.lookDirection = {1.e-120,0,0};
+        else if (kind == 9) hint.viewUp = {0,1.e150,0};
+
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        auto xyz = builder.adopt(std::vector<float>{-2,-2,0, 2,-2,0, -2,2,0, 2,2,0});
+        auto faces = builder.adopt(std::vector<std::uint32_t>{0,1,2,1,3,2});
+        auto rgb = builder.adopt(std::vector<std::uint8_t>{220,30,30,220,30,30,220,30,30,220,30,30});
+        QVERIFY(xyz && faces && rgb);
+        mesh.xyz = std::move(xyz).value();
+        mesh.triangles = std::move(faces).value();
+        mesh.rgb = std::move(rgb).value();
+        builder.addSurface("primary", std::move(mesh));
+        builder.content().surfaces.back().initialView = hint;
+        auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        if (!native) QSKIP("The view-hint contract is specific to the RHI viewer");
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D.has_value(),2500);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),2500);
+        QTRY_VERIFY_WITH_TIMEOUT(paintedSamples(native->grabFramebuffer()) > 50,2500);
+
+        const auto camera = *viewer.viewState().camera3D;
+        const auto length = [](const std::array<double,3>& v) {
+            return std::hypot(v[0],v[1],v[2]);
+        };
+        const std::array<double,3> view{camera.focalPoint[0]-camera.position[0],
+                                        camera.focalPoint[1]-camera.position[1],
+                                        camera.focalPoint[2]-camera.position[2]};
+        const auto up = camera.viewUp;
+        const double cross = length({view[1]/length(view)*up[2]/length(up) - view[2]/length(view)*up[1]/length(up),
+                                     view[2]/length(view)*up[0]/length(up) - view[0]/length(view)*up[2]/length(up),
+                                     view[0]/length(view)*up[1]/length(up) - view[1]/length(view)*up[0]/length(up)});
+        QVERIFY2(cross > 1.e-8, "The formed camera must have a non-parallel view up");
+        const std::array<double,3> defaultUp{0,1,0};
+        if (kind == 0 || kind == 7) {
+            // Valid hints (and a sanitized distance scale) keep the fitted
+            // eye position exactly: span 2 fitted at four times the span.
+            const std::array<double,3> look = kind == 0 ? std::array<double,3>{.6,0,-.8}
+                                                        : std::array<double,3>{0,0,-1};
+            for (int axis = 0; axis < 3; ++axis)
+                QVERIFY2(std::abs(camera.position[axis] + 8. * look[axis]) < 1.e-9,
+                         qPrintable(QStringLiteral("axis %1 position %2").arg(axis).arg(camera.position[axis])));
+            QCOMPARE(camera.viewUp, defaultUp);
+        } else if (kind == 1 || kind == 2 || kind == 8) {
+            // Only the unusable look direction is replaced by the default.
+            for (int axis = 0; axis < 3; ++axis)
+                QVERIFY2(std::abs(camera.position[axis] - (axis == 2 ? 8. : 0.)) < 1.e-9,
+                         qPrintable(QStringLiteral("axis %1 position %2").arg(axis).arg(camera.position[axis])));
+            QCOMPARE(camera.viewUp, defaultUp);
+        }
     }
 
     void surfaceBackfaceCullingKeepsTheVisibleOriginalSample_data()

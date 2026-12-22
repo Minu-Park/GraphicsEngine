@@ -65,6 +65,48 @@ QVector3D vector(const std::array<double,3>& x)
 {
     return {float(x[0]),float(x[1]),float(x[2])};
 }
+
+// Smallest nonzero fitted extent. This is ten times the 1e-6 minima that
+// DrawCore::setCamera accepts for parallelScale and the near plane, so a
+// microscopic fit stays accepted without an extent-dependent 1.0 floor.
+constexpr double minimumFitExtent = 1.e-5;
+// Perspective depth precision needs a bounded far/near ratio; 0.001 is the
+// ratio used for depth buffers of 24 bits or more.
+constexpr double perspectiveNearFarRatio = .001;
+
+double vectorLength(const std::array<double,3>& value)
+{
+    return std::hypot(value[0], value[1], value[2]);
+}
+
+bool usableDirection(const std::array<double,3>& value)
+{
+    // The length envelope matches graphicsCameraStateIsValid, whose limits
+    // DrawCore applies before accepting a camera.
+    const double length = vectorLength(value);
+    return std::isfinite(length) && length >= 1.e-100 && length <= 1.e100;
+}
+
+double normalizedCrossLength(const std::array<double,3>& first,
+                             const std::array<double,3>& second)
+{
+    const double firstLength = vectorLength(first), secondLength = vectorLength(second);
+    const std::array<double,3> cross{
+        first[1] / firstLength * (second[2] / secondLength)
+            - first[2] / firstLength * (second[1] / secondLength),
+        first[2] / firstLength * (second[0] / secondLength)
+            - first[0] / firstLength * (second[2] / secondLength),
+        first[0] / firstLength * (second[1] / secondLength)
+            - first[1] / firstLength * (second[0] / secondLength)};
+    return vectorLength(cross);
+}
+
+std::array<double,3> replacementViewUp(const std::array<double,3>& lookDirection)
+{
+    for (const auto& candidate : std::array<std::array<double,3>,3>{{{0,1,0},{1,0,0},{0,0,1}}})
+        if (normalizedCrossLength(lookDirection, candidate) > 1.e-8) return candidate;
+    return {0,1,0};
+}
 }
 
 RhiViewerWidget::RhiViewerWidget(QWidget* parent) : QRhiWidget(parent)
@@ -182,15 +224,29 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
 {
     GraphicsCameraState camera;
     camera.focalPoint = m_center;
-    const double span = std::max({m_halfExtent[0], m_halfExtent[1], m_halfExtent[2], 1.0});
+    const double largestHalfExtent = std::max({m_halfExtent[0], m_halfExtent[1], m_halfExtent[2]});
+    // Fit the real extent. The former 1.0 half-extent floor left sub-mm
+    // content invisible; keep 1.0 only as the no-extent fallback so a
+    // single point keeps its previous camera.
+    const double extentFloor = largestHalfExtent > 0 ? minimumFitExtent : 1.0;
+    const double span = std::max(largestHalfExtent, extentFloor);
     const double aspect = height() > 0 ? std::max(double(width()) / height(), .1) : 1.0;
-    camera.parallelScale = 1.25 * std::max({m_halfExtent[0] / aspect,m_halfExtent[1],m_halfExtent[2],1.0});
+    camera.parallelScale = 1.25 * std::max({m_halfExtent[0] / aspect,m_halfExtent[1],m_halfExtent[2],extentFloor});
     const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
+    // Replace only an unusable part of the hint. Valid values are used
+    // exactly as given; the cross threshold matches the camera validity
+    // check in DrawCore.
+    std::array<double,3> lookDirection = hint.lookDirection;
+    if (!usableDirection(lookDirection)) lookDirection = {0,0,-1};
+    std::array<double,3> viewUp = hint.viewUp;
+    if (!usableDirection(viewUp) || normalizedCrossLength(lookDirection, viewUp) <= 1.e-8)
+        viewUp = replacementViewUp(lookDirection);
+    const double distanceScale = std::isfinite(hint.distanceScale) ? hint.distanceScale : 1.0;
     // A file-view reset keeps the projection already established for this grid,
     // even if the other 3D display mode offers a different resource hint.
     camera.parallelProjection = m_preserveHint && m_established
         ? m_established->parallelProjection : hint.parallelProjection;
-    camera.viewUp = hint.viewUp;
+    camera.viewUp = viewUp;
     double fittedDistance = span * 4.0;
     if (!camera.parallelProjection) {
         // Fit the bounding sphere to the narrower field of view. As the
@@ -200,8 +256,8 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
         const double radius = std::hypot(m_halfExtent[0], m_halfExtent[1], m_halfExtent[2]);
         fittedDistance = std::max(fittedDistance, 1.1 * radius / std::sin(halfFov));
     }
-    const double distance = std::max(hint.distanceScale, 1.0) * fittedDistance;
-    for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * hint.lookDirection[n];
+    const double distance = std::max(distanceScale, 1.0) * fittedDistance;
+    for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * lookDirection[n];
     camera.clippingRange = {.01, (distance + span * 3.0)};
     return withContentClipping(camera);
 }
@@ -227,10 +283,19 @@ GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState cam
     // Entirely behind the eye: leave a valid projection that clips it out.
     if (!std::isfinite(nearest) || !std::isfinite(farthest) || farthest <= minimumNear)
         return camera;
-    const double padding = std::max({1.e-5, radius * .02,
-        std::abs(farthest) * (8.0 * std::numeric_limits<float>::epsilon())});
-    const double nearPlane = std::max(minimumNear, nearest - padding);
+    // Relative padding only: an absolute term would dominate the whole
+    // depth range of microscopic scenes. The float-epsilon term keeps the
+    // planes distinct in Float32 when the content is flat along the view.
+    const double padding = std::max(radius * .02,
+        std::abs(farthest) * (8.0 * std::numeric_limits<float>::epsilon()));
     const double farPlane = std::min(maximumFar, farthest + padding);
+    double nearPlane = std::max(minimumNear, nearest - padding);
+    if (!camera.parallelProjection)
+        // Perspective depth resolution collapses when the eye is inside the
+        // bounds and the near plane falls to minimumNear. Bound the ratio
+        // instead; a content-derived plane already beyond the bound is
+        // unchanged, and the linear parallel depth needs no such bound.
+        nearPlane = std::max(nearPlane, farPlane * perspectiveNearFarRatio);
     if (farPlane > nearPlane && static_cast<float>(farPlane) > static_cast<float>(nearPlane))
         camera.clippingRange = {nearPlane, farPlane};
     return camera;
