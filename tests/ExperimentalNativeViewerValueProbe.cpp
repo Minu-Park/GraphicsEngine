@@ -43,7 +43,7 @@ namespace
 QObject* viewer3DBackend(const GraphicsViewer& viewer)
 {
     for (auto* child : viewer.findChildren<QObject*>())
-        if (child->inherits("VtkViewBackend")) return child;
+        if (child->inherits("View3DBackend")) return child;
     return nullptr;
 }
 

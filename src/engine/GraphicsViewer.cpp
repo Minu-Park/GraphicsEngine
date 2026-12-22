@@ -9,7 +9,7 @@
 #include "engine/backends/GraphicsViewerBackendSelection.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
-#include "engine/backends/VtkViewBackend.h"
+#include "engine/backends/View3DBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/chrome/GraphicsEngineFrame.h"
 #include "graphics/ViewportOverlay.h"
@@ -266,12 +266,12 @@ struct FileLoadResult
     return mesh != nullptr;
 }
 
-[[nodiscard]] VtkViewBackend* createVtkBackend(QWidget* parent)
+[[nodiscard]] View3DBackend* createView3DBackend(QWidget* parent)
 {
 #if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     GraphicsViewer::installDefaultSurfaceFormat();
 #endif
-    return new VtkViewBackend(parent);
+    return new View3DBackend(parent);
 }
 
 }
@@ -330,7 +330,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     , m_frameContext(frameContext)
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new MultiSourceImageBackend(this))
-    , m_vtkBackend(createVtkBackend(this))
+    , m_view3DBackend(createView3DBackend(this))
     , m_analysisPanelManager(new AnalysisPanelManager(this, this))
     , m_statusRefreshTimer(new QTimer(this))
     , m_files(configuredGraphicsViewerFileService())
@@ -364,7 +364,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     m_imageBackend->setHostManaged(true);
     // A new viewer is hidden: 2D pages keep their payloads without converting until it is shown.
     m_imageBackend->setPresentationSuspended(true);
-    m_vtkBackend->setPaintCounters(m_paintCounters);
+    m_view3DBackend->setPaintCounters(m_paintCounters);
     m_settingsPanel = new GraphicsSettingsPanel(m_displayOptions,
                                                  rangeDisplayOptions(),
                                                  surfaceRenderOptions(),
@@ -380,7 +380,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     m_viewSplitter = frame.viewSplitter;
     m_contentSplitter = frame.contentSplitter;
     m_stackedLayout->addWidget(m_imageBackend);
-    m_stackedLayout->addWidget(m_vtkBackend);
+    m_stackedLayout->addWidget(m_view3DBackend);
     // One status bubble over every backend: pointer readout plus engine
     // messages (save progress, info, errors) share the viewport corner.
     m_viewportOverlay = new GraphicsViewportOverlay(m_backendHost);
@@ -747,20 +747,20 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             &GraphicsEngineChrome::analysisPanelVisibilityRequested,
             m_analysisPanelManager,
             &AnalysisPanelManager::setPanelVisible);
-    connect(m_vtkBackend, &VtkViewBackend::hoverInfoChanged, this, [this](const QString& text)
+    connect(m_view3DBackend, &View3DBackend::hoverInfoChanged, this, [this](const QString& text)
     {
         if (isThreeDimensionalMode())
         {
             setPointerStatusText(text);
         }
     });
-    connect(m_vtkBackend, &VtkViewBackend::renderFinished, this, [this]()
+    connect(m_view3DBackend, &View3DBackend::renderFinished, this, [this]()
     {
-        if (m_pendingVtkRenderTasks <= 0)
+        if (m_pendingView3DRenderTasks <= 0)
         {
             return;
         }
-        --m_pendingVtkRenderTasks;
+        --m_pendingView3DRenderTasks;
         endLongTask();
     });
     // One worker keeps at most one derived build running (D4); the builder
@@ -841,7 +841,7 @@ GraphicsViewer::~GraphicsViewer()
             }
         }
     }
-    m_vtkBackend->cancelTargetObservations();
+    m_view3DBackend->cancelTargetObservations();
     m_imageBackend->cancelTargetObservations();
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
@@ -1444,7 +1444,7 @@ bool GraphicsViewer::applyDerivedRange(const DerivedGeometryKind kind)
         return false;
     }
 
-    const std::uint64_t conversionRevision = submitVtkConversionForResource();
+    const std::uint64_t conversionRevision = submitView3DConversionForResource();
     DerivedGeometryRequest request{currentFrameView().rangeFrame, ++m_derivedBuildGeneration,
                                    kind, m_cachedSurfaceTopology, conversionRevision};
     if (const PageEntry* entry = activeTabEntry())
@@ -1472,7 +1472,7 @@ bool GraphicsViewer::applyDerivedRange(const DerivedGeometryKind kind)
         // stays at one running and one pending build.
         if (m_pendingDerivedBuild.has_value())
         {
-            m_vtkBackend->discardConversion(m_pendingDerivedBuild->conversionRevision);
+            m_view3DBackend->discardConversion(m_pendingDerivedBuild->conversionRevision);
         }
         m_pendingDerivedBuild = std::move(request);
         return true;
@@ -1588,21 +1588,21 @@ void GraphicsViewer::handleDerivedBuildFinished()
         if (result.kind == DerivedGeometryKind::Surface && result.surface)
         {
             m_displayedDerivedSource = result.source;
-            m_vtkBackend->setInitialViewHint(m_activeView.surfaceInitialView);
-            beginVtkRenderTask(tr("Displaying surface..."));
-            m_vtkBackend->setNextRangeInspectionResource(inspectionResource);
-            m_vtkBackend->setPreparedRange(
+            m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
+            beginView3DRenderTask(tr("Displaying surface..."));
+            m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
+            m_view3DBackend->setPreparedRange(
                 std::move(*result.surface), std::move(result.source), result.conversionRevision);
         }
         else if (result.cloud.isValid())
         {
             m_activeView.pointCloudPointCount = result.cloud.xyz.size() / 3U;
             m_displayedDerivedSource = result.source;
-            m_vtkBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
-            beginVtkRenderTask(tr("Displaying point cloud..."));
+            m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
+            beginView3DRenderTask(tr("Displaying point cloud..."));
             // The source grid lets a 3D pick follow its row/column across frames.
-            m_vtkBackend->setNextRangeInspectionResource(inspectionResource);
-            m_vtkBackend->setPointCloud(
+            m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
+            m_view3DBackend->setPointCloud(
                 std::move(result.cloud),
                 std::move(result.source),
                 std::move(result.rowPointStarts),
@@ -1610,7 +1610,7 @@ void GraphicsViewer::handleDerivedBuildFinished()
         }
         else
         {
-            m_vtkBackend->discardConversion(
+            m_view3DBackend->discardConversion(
                 result.conversionRevision,
                 graphics::PresentationPaintCounters::ContributionOutcome::StaleDiscarded);
             // A failed newest build must not leave older geometry presented as current.
@@ -1618,13 +1618,13 @@ void GraphicsViewer::handleDerivedBuildFinished()
                 << result.generation << "frameError=" << static_cast<int>(result.cloudError);
             m_activeView.pointCloudPointCount = 0;
             m_displayedDerivedSource.reset();
-            m_vtkBackend->clearData();
+            m_view3DBackend->clearData();
         }
     }
 
     if (!current)
     {
-        m_vtkBackend->discardConversion(
+        m_view3DBackend->discardConversion(
             result.conversionRevision,
             cancelledRunning
                 ? graphics::PresentationPaintCounters::ContributionOutcome::Cancelled
@@ -1640,7 +1640,7 @@ void GraphicsViewer::handleDerivedBuildFinished()
         const bool pendingForActiveTab = next.tabId.isEmpty() || next.tabId == m_activeView.activeTabId;
         if (!pendingForActiveTab)
         {
-            m_vtkBackend->discardConversion(
+            m_view3DBackend->discardConversion(
                 next.conversionRevision,
                 graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
             if (m_derivedBuildTaskActive)
@@ -1681,7 +1681,7 @@ void GraphicsViewer::cancelDerivedBuild()
     ++m_derivedBuildGeneration;
     if (m_pendingDerivedBuild)
     {
-        m_vtkBackend->discardConversion(
+        m_view3DBackend->discardConversion(
             m_pendingDerivedBuild->conversionRevision,
             graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
         qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-geometry reason=clear-mode-change-or-shutdown generation="
@@ -1708,7 +1708,7 @@ void GraphicsViewer::deferDerivedBuildsWhileHidden()
     ++m_derivedBuildGeneration;
     if (m_pendingDerivedBuild)
     {
-        m_vtkBackend->discardConversion(
+        m_view3DBackend->discardConversion(
             m_pendingDerivedBuild->conversionRevision,
             graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
         qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-geometry reason=viewer-hidden generation="
@@ -1738,48 +1738,48 @@ void GraphicsViewer::presentPointCloud(const PointCloudData& cloud, const bool n
 {
     if (notifyTask)
     {
-        beginVtkRenderTask(tr("Displaying point cloud..."));
+        beginView3DRenderTask(tr("Displaying point cloud..."));
     }
-    m_vtkBackend->setPointCloud(cloud, submitVtkConversionForResource());
+    m_view3DBackend->setPointCloud(cloud, submitView3DConversionForResource());
 }
 
 void GraphicsViewer::presentPointCloud(PointCloudData&& cloud, const bool notifyTask)
 {
     if (notifyTask)
     {
-        beginVtkRenderTask(tr("Displaying point cloud..."));
+        beginView3DRenderTask(tr("Displaying point cloud..."));
     }
-    m_vtkBackend->setPointCloud(
-        std::move(cloud), submitVtkConversionForResource());
+    m_view3DBackend->setPointCloud(
+        std::move(cloud), submitView3DConversionForResource());
 }
 
 void GraphicsViewer::presentSurfaceMesh(const SurfaceMeshData& mesh, const bool notifyTask)
 {
     if (notifyTask)
     {
-        beginVtkRenderTask(tr("Displaying surface mesh..."));
+        beginView3DRenderTask(tr("Displaying surface mesh..."));
     }
-    m_vtkBackend->setSurfaceMesh(mesh, submitVtkConversionForResource());
+    m_view3DBackend->setSurfaceMesh(mesh, submitView3DConversionForResource());
 }
 
 void GraphicsViewer::presentSurfaceMesh(SurfaceMeshData&& mesh, const bool notifyTask)
 {
     if (notifyTask)
     {
-        beginVtkRenderTask(tr("Displaying surface mesh..."));
+        beginView3DRenderTask(tr("Displaying surface mesh..."));
     }
-    m_vtkBackend->setSurfaceMesh(
-        std::move(mesh), submitVtkConversionForResource());
+    m_view3DBackend->setSurfaceMesh(
+        std::move(mesh), submitView3DConversionForResource());
 }
 
-void GraphicsViewer::beginVtkRenderTask(const QString& text)
+void GraphicsViewer::beginView3DRenderTask(const QString& text)
 {
-    if (m_pendingVtkRenderTasks > 0)
+    if (m_pendingView3DRenderTasks > 0)
     {
         return;
     }
 
-    m_pendingVtkRenderTasks = 1;
+    m_pendingView3DRenderTasks = 1;
     beginLongTask(text);
 }
 
@@ -3266,7 +3266,7 @@ void GraphicsViewer::syncActiveTabState(bool presentationCustomized)
 void GraphicsViewer::saveActiveTabCameraState()
 {
     if (m_activeView.activeTabId.isEmpty() || m_activeView.activeSlot >= m_sourceState.sourceSlots.size()
-        || !isThreeDimensionalMode() || m_vtkBackend == nullptr)
+        || !isThreeDimensionalMode() || m_view3DBackend == nullptr)
     {
         return;
     }
@@ -3276,12 +3276,12 @@ void GraphicsViewer::saveActiveTabCameraState()
     {
         return;
     }
-    if (const auto camera = m_vtkBackend->cameraState())
+    if (const auto camera = m_view3DBackend->cameraState())
     {
         entry->saved3DCamera = camera;
     }
-    entry->saved3DInitialView = m_vtkBackend->establishedView();
-    entry->saved3DScreenProjection = m_vtkBackend->screenProjection();
+    entry->saved3DInitialView = m_view3DBackend->establishedView();
+    entry->saved3DScreenProjection = m_view3DBackend->screenProjection();
 }
 
 void GraphicsViewer::loadTabState(PageEntry& entry)
@@ -6458,7 +6458,7 @@ bool GraphicsViewer::attachDataTabAt(DetachedDataTab&& detached, std::optional<q
         }
     }
     // Activate and load the tab on this host (2D viewport state lives in the moved
-    // page; saved 3D camera/appearance binds to this host's preinitialized VTK backend).
+    // page; saved 3D camera/appearance binds to this host's preinitialized 3D backend).
     if (m_effectiveSourceLayout == GraphicsSourceLayout::Grid)
     {
         evaluateGridAfterTopology();
@@ -7520,8 +7520,8 @@ std::optional<GraphicsPresentationTarget> GraphicsViewer::presentationTarget(
     }
     else
     {
-        target.m_kind = GraphicsPresentationTarget::Kind::Vtk;
-        target.m_serial = m_vtkBackend->targetSerial();
+        target.m_kind = GraphicsPresentationTarget::Kind::View3D;
+        target.m_serial = m_view3DBackend->targetSerial();
     }
     return target;
 }
@@ -7570,7 +7570,7 @@ bool GraphicsViewer::observePresentation(const GraphicsSourceRevision revision,
     if (target.m_kind == GraphicsPresentationTarget::Kind::Image)
         m_imageBackend->observeTarget(target.m_pageId, target.m_serial, std::move(adapter));
     else
-        m_vtkBackend->observeTarget(target.m_serial, std::move(adapter));
+        m_view3DBackend->observeTarget(target.m_serial, std::move(adapter));
     return true;
 }
 
@@ -9476,7 +9476,7 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
     {
         return false;
     }
-    m_vtkBackend->clearData();
+    m_view3DBackend->clearData();
     if (!self)
     {
         return false;
@@ -9536,7 +9536,7 @@ GraphicsViewState GraphicsViewer::viewState() const
         state.viewport2D = m_imageBackend->widget()->viewportState();
     }
     if (isThreeDimensionalMode())
-        state.camera3D = m_vtkBackend->cameraState();
+        state.camera3D = m_view3DBackend->cameraState();
     return state;
 }
 
@@ -9618,7 +9618,7 @@ bool GraphicsViewer::adjust3DCamera(double azimuthDegrees, double elevationDegre
         || !graphicsCameraDollyFactorIsValid(dollyFactor)) return false;
     const auto camera = viewState().camera3D;
     if (!camera || !graphicsCameraDollyIsValid(*camera, dollyFactor)) return false;
-    m_vtkBackend->adjustCamera(azimuthDegrees, elevationDegrees, dollyFactor);
+    m_view3DBackend->adjustCamera(azimuthDegrees, elevationDegrees, dollyFactor);
     return true;
 }
 
@@ -9631,13 +9631,13 @@ bool GraphicsViewer::set2DCenter(double x, double y)
 bool GraphicsViewer::set3DCamera(const GraphicsCameraState& state)
 {
     if (QThread::currentThread() != thread() || !viewState().camera3D || !graphicsCameraStateIsValid(state)) return false;
-    return m_vtkBackend->setCameraState(state);
+    return m_view3DBackend->setCameraState(state);
 }
 
 bool GraphicsViewer::setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane)
 {
     if (QThread::currentThread() != thread() || (plane && !isThreeDimensionalMode())) return false;
-    return m_vtkBackend->setRangeInspectionReferencePlane(std::move(plane));
+    return m_view3DBackend->setRangeInspectionReferencePlane(std::move(plane));
 }
 
 bool GraphicsViewer::setActive2DSource(const QString& pageId)
@@ -9690,7 +9690,7 @@ void GraphicsViewer::resetView()
     logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
     if (isThreeDimensionalMode())
     {
-        m_vtkBackend->resetView();
+        m_view3DBackend->resetView();
     }
     else
     {
@@ -9858,8 +9858,8 @@ void GraphicsViewer::applyRenderOptions()
     {
         m_imageBackend->setRangeDisplayOptions(rangeDisplayOptions());
     }
-    m_vtkBackend->setSurfaceRenderOptions(surfaceRenderOptions());
-    m_vtkBackend->setPointCloudRenderOptions(pointCloudRenderOptions());
+    m_view3DBackend->setSurfaceRenderOptions(surfaceRenderOptions());
+    m_view3DBackend->setPointCloudRenderOptions(pointCloudRenderOptions());
 }
 GraphicsDisplayMode GraphicsViewer::displayMode() const noexcept
 {
@@ -9902,7 +9902,7 @@ void GraphicsViewer::commitDisplayMode(const GraphicsDisplayMode mode)
         // Only the outgoing tab's generation advances; sibling tabs keep valid targets.
         const QString outgoingTabId = m_activeView.activeTabId;
         bumpActiveTabGeneration();
-        m_vtkBackend->cancelTargetObservations();
+        m_view3DBackend->cancelTargetObservations();
         if (!outgoingTabId.isEmpty())
         {
             m_imageBackend->cancelTargetObservations(outgoingTabId);
@@ -9998,11 +9998,11 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
     // neutral hint such as the struct default `{0,1,0}` instead inverts both axes,
     // which needs a 180-degree correction. Once content is present, use its
     // established camera basis: a mode's different hint does not replace that camera.
-    auto hint = m_vtkBackend->establishedView();
+    auto hint = m_view3DBackend->establishedView();
     if (!hint.has_value())
         hint = m_displayMode == GraphicsDisplayMode::PointCloud3D
             ? pointCloudHintForActiveResource() : surfaceHintForActiveResource();
-    if (!hint.has_value()) hint = m_vtkBackend->currentCameraView();
+    if (!hint.has_value()) hint = m_view3DBackend->currentCameraView();
 
     // The projection belongs to the source grid, not to a display mode: the
     // derived Surface3D and derived PointCloud3D are two views of one grid.
@@ -10170,7 +10170,7 @@ void GraphicsViewer::reserveContributionBuffers()
 {
     const std::size_t count = m_paintCounters->slotCount();
     m_imageBackend->reserveContributionSlots(count);
-    m_vtkBackend->reserveContributionSlots(count);
+    m_view3DBackend->reserveContributionSlots(count);
 }
 
 std::size_t GraphicsViewer::active3DSourceSlot()
@@ -10183,12 +10183,12 @@ std::size_t GraphicsViewer::active3DSourceSlot()
     return producerSlotOf(m_sourceState.sourceSlots[slot]);
 }
 
-std::uint64_t GraphicsViewer::submitVtkConversionForResource()
+std::uint64_t GraphicsViewer::submitView3DConversionForResource()
 {
     const std::size_t slot = active3DSourceSlot();
     reserveContributionBuffers();
-    const std::uint64_t revision = m_vtkBackend->allocateConversionRevision();
-    m_vtkBackend->submitConversion(revision, slot);
+    const std::uint64_t revision = m_view3DBackend->allocateConversionRevision();
+    m_view3DBackend->submitConversion(revision, slot);
     return revision;
 }
 
@@ -10211,7 +10211,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
     // survival immediately after each such call, before the next member
     // access or argument evaluation on `this`.
     if (!self || !imageBackendGuard) return;
-    m_vtkBackend->setPreserveCameraOnHintChange(m_activeView.root->metadata().loadedFromFile);
+    m_view3DBackend->setPreserveCameraOnHintChange(m_activeView.root->metadata().loadedFromFile);
     m_imageBackend->setPresentationEnabled(isTwoDimensionalMode()
         || m_effectiveSourceLayout == GraphicsSourceLayout::Grid);
     if (!self || !imageBackendGuard) return;
@@ -10219,7 +10219,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
     const bool rangeSurface = surfaceSource == SurfaceDisplaySource::RangeFrame;
     // Resolve against the established camera before replacing the displayed payload.
-    if (render) m_vtkBackend->setScreenProjection(resolveScreenProjection());
+    if (render) m_view3DBackend->setScreenProjection(resolveScreenProjection());
     const bool rangeCloud = m_displayMode == GraphicsDisplayMode::PointCloud3D
         && !m_activeView.pointCloudData && currentFrameView().canDerivePointCloud();
     const auto kind = rangeSurface ? DerivedGeometryKind::Surface : DerivedGeometryKind::PointCloud;
@@ -10292,14 +10292,14 @@ void GraphicsViewer::applyVisibleBackendPayload()
 
     case GraphicsDisplayMode::Surface3D:
     {
-        m_stackedLayout->setCurrentWidget(m_vtkBackend);
+        m_stackedLayout->setCurrentWidget(m_view3DBackend);
         if (!self || !imageBackendGuard) return;
         if (surfaceSource == SurfaceDisplaySource::ScalarImage)
         {
             m_imageBackend->setActiveSource(activeImagePageId());
             // `setActiveSource()` may have drained a callback that destroyed
             // this viewer, or cleared the scene while keeping it alive: never
-            // touch the VTK backend or the native image before re-verifying
+            // touch the 3D backend or the native image before re-verifying
             // both (`currentFrameView()` itself dereferences the root, so the
             // root check must short-circuit first).
             if (!self || !imageBackendGuard) return;
@@ -10307,7 +10307,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         }
         if (surfaceSource == SurfaceDisplaySource::None)
         {
-            m_vtkBackend->clearData();
+            m_view3DBackend->clearData();
         }
         else if (!render)
         {
@@ -10315,40 +10315,40 @@ void GraphicsViewer::applyVisibleBackendPayload()
         }
         else if (surfaceSource == SurfaceDisplaySource::ScalarImage)
         {
-            m_vtkBackend->setInitialViewHint(std::nullopt);
+            m_view3DBackend->setInitialViewHint(std::nullopt);
             if (!self) return;
-            beginVtkRenderTask(tr("Building image surface..."));
+            beginView3DRenderTask(tr("Building image surface..."));
             if (!self) return;
             if (m_activeView.root == nullptr || !currentFrameView().hasValidImage()) return;
-            m_vtkBackend->setScalarImage(
+            m_view3DBackend->setScalarImage(
                 *currentFrameView().nativeImage,
-                submitVtkConversionForResource());
+                submitView3DConversionForResource());
         }
         else if (surfaceSource == SurfaceDisplaySource::SurfaceMesh)
         {
             if (hasSurfaceMeshData(m_activeView.surfaceMeshData))
             {
-                m_vtkBackend->setInitialViewHint(m_activeView.surfaceInitialView);
+                m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
                 presentSurfaceMesh(*m_activeView.surfaceMeshData);
             }
             else if (!m_activeView.hasLiveSurfaceMeshData)
             {
-                m_vtkBackend->clearData();
+                m_view3DBackend->clearData();
             }
         }
         else if (surfaceSource == SurfaceDisplaySource::RangeFrame)
         {
-            m_vtkBackend->setInitialViewHint(m_activeView.surfaceInitialView);
+            m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
             applyDerivedRange(DerivedGeometryKind::Surface);
         }
         break;
     }
 
     case GraphicsDisplayMode::PointCloud3D:
-        m_stackedLayout->setCurrentWidget(m_vtkBackend);
+        m_stackedLayout->setCurrentWidget(m_view3DBackend);
         if (m_activeView.pointCloudData == nullptr && !currentFrameView().canDerivePointCloud())
         {
-            m_vtkBackend->clearData();
+            m_view3DBackend->clearData();
         }
         else if (!render)
         {
@@ -10356,7 +10356,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         }
         else if (m_activeView.pointCloudData != nullptr)
         {
-            m_vtkBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
+            m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
             presentPointCloud(*m_activeView.pointCloudData);
         }
         else
@@ -10375,7 +10375,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
     {
         const GraphicsCameraState camera = *m_pendingTabCameraRestore;
         m_pendingTabCameraRestore.reset();
-        (void)m_vtkBackend->setCameraState(camera);
+        (void)m_view3DBackend->setCameraState(camera);
     }
     m_tabModePendingPayload = false;
 }
@@ -10429,14 +10429,14 @@ void GraphicsViewer::rebuildToolBar()
     else if (isThreeDimensionalMode())
     {
         activeViewActions = {
-            m_vtkBackend->actionZoomIn(),
-            m_vtkBackend->actionZoomOut(),
-            m_vtkBackend->actionResetView(),
-            m_vtkBackend->actionRotationSeparator(),
-            m_vtkBackend->actionRotateLeft(),
-            m_vtkBackend->actionRotateRight(),
-            m_vtkBackend->actionRotateUp(),
-            m_vtkBackend->actionRotateDown()
+            m_view3DBackend->actionZoomIn(),
+            m_view3DBackend->actionZoomOut(),
+            m_view3DBackend->actionResetView(),
+            m_view3DBackend->actionRotationSeparator(),
+            m_view3DBackend->actionRotateLeft(),
+            m_view3DBackend->actionRotateRight(),
+            m_view3DBackend->actionRotateUp(),
+            m_view3DBackend->actionRotateDown()
         };
     }
 
@@ -10692,7 +10692,7 @@ QString GraphicsViewer::statusSummaryText() const
             .arg(m_activeView.surfaceMeshTriangleCount);
     }
 
-    return m_vtkBackend->statusSummary();
+    return m_view3DBackend->statusSummary();
 }
 
 QString GraphicsViewer::colorViewText() const
@@ -12526,7 +12526,7 @@ void GraphicsViewer::setDiagnosticsEnabled(bool enabled)
         m_liveAnalysisRequests = m_liveAnalysisSkipped = 0;
     }
     m_diagnosticsEnabled = enabled;
-    m_vtkBackend->setDiagnosticsEnabled(enabled);
+    m_view3DBackend->setDiagnosticsEnabled(enabled);
     m_imageBackend->setDiagnosticsEnabled(enabled);
 }
 
@@ -12545,7 +12545,7 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
     if (m_activeView.surfaceMeshData) GraphicsDiagnosticBuffers::addSurface(buffers.spans, *m_activeView.surfaceMeshData, false);
     if (m_displayedDerivedSource) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_displayedDerivedSource, false);
 
-    m_vtkBackend->appendDiagnosticBuffers(buffers);
+    m_view3DBackend->appendDiagnosticBuffers(buffers);
     const auto totals = buffers.totals();
     QJsonArray dimensions;
     for (const auto& image : m_activeView.root->images())
@@ -12561,7 +12561,7 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
             {"pointClouds", static_cast<qint64>(m_activeView.root->pointClouds().size())},
             {"surfaces", static_cast<qint64>(m_activeView.root->surfaces().size())}}}, {"applyCpuWall", m_diagnosticApply.json()},
         {"imageConversionCpuWall", m_imageBackend->diagnosticTiming()},
-        {"vtkRenderCpuWall", m_vtkBackend->diagnosticRenderTiming()},
+        {"vtkRenderCpuWall", m_view3DBackend->diagnosticRenderTiming()},
         {"liveAnalysisCpuWall", m_diagnosticLiveAnalysis.json()},
         {"liveAnalysisGuiWall", m_diagnosticLiveAnalysisGui.json()},
         {"livePresentationWall", m_diagnosticLivePresentation.json()},

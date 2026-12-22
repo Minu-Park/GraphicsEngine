@@ -1,6 +1,6 @@
 #include <QEventLoop>
 #include <QTimer>
-#include "engine/backends/VtkViewBackend.h"
+#include "engine/backends/View3DBackend.h"
 #include "backend/GraphicsEngine.h"
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsViewer.h"
@@ -2369,7 +2369,7 @@ private slots:
 
     void toolbarRotationUsesDisplayedDirections()
     {
-        VtkViewBackend backend;
+        View3DBackend backend;
         backend.setRangeFrame(makeRange());
         auto* view = backend.findChild<VtkViewWidget*>();
         QVERIFY(view);
@@ -6193,14 +6193,14 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
     };
     auto* vtk = engine.findChild<VtkViewWidget*>();
     QVERIFY(vtk);
-    const std::uint64_t serialBefore = engine.m_vtkBackend->targetSerial();
+    const std::uint64_t serialBefore = engine.m_view3DBackend->targetSerial();
     engine.setFrame(cloudFrame(10.0F));
     QVERIFY(submitFrame(engine, FrameInput{cloudFrame(20.0F)}, Lane::Configured));
     QTRY_COMPARE(activeRoot(engine).pointClouds().front().payload.xyz[0], 20.0F);
     engine.setFrame(cloudFrame(30.0F));
     // Mode resolution follows the committed scene while hidden; the VTK build does not.
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
-    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore);
+    QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore);
     QVERIFY(engine.m_hiddenRenderPending);
     QVERIFY(!vtk->currentPolyData() || vtk->currentPolyData()->GetNumberOfPoints() == 0);
 
@@ -6208,14 +6208,14 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
     QTRY_VERIFY(!engine.m_hiddenRenderPending);
     QTRY_VERIFY(vtk->currentPolyData() != nullptr && vtk->currentPolyData()->GetNumberOfPoints() == 3);
     QCOMPARE(vtk->currentPolyData()->GetBounds()[0], 30.0);
-    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 1U);
+    QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 1U);
     // Hiding and showing again without a new commit does not rebuild the geometry.
     host.conceal();
     QTRY_VERIFY(!engine.isVisible());
     host.reveal();
     QTRY_VERIFY(engine.isVisible());
     QCoreApplication::processEvents();
-    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 1U);
+    QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 1U);
 
     // An explicit view query on a hidden viewer renders the deferred latest state once, so camera
     // commands act on the committed geometry; the later reveal does not build it again.
@@ -6223,15 +6223,15 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
     QTRY_VERIFY(!engine.isVisible());
     engine.setFrame(cloudFrame(40.0F));
     QVERIFY(engine.m_hiddenRenderPending);
-    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 1U);
+    QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 1U);
     QVERIFY(engine.viewState().camera3D.has_value());
     QVERIFY(!engine.m_hiddenRenderPending);
-    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 2U);
+    QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 2U);
     QCOMPARE(vtk->currentPolyData()->GetBounds()[0], 40.0);
     host.reveal();
     QTRY_VERIFY(engine.isVisible());
     QCoreApplication::processEvents();
-    QCOMPARE(engine.m_vtkBackend->targetSerial(), serialBefore + 2U);
+    QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 2U);
 }
 
 // #783: a derived range build that is running or queued when the viewer hides is neither
@@ -8462,7 +8462,7 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     QVERIFY(QTest::qWaitForWindowExposed(&engine));
     engine.setFrame(finiteFrame);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-    auto* backend = engine.findChild<VtkViewBackend*>(); QVERIFY(backend);
+    auto* backend = engine.findChild<View3DBackend*>(); QVERIFY(backend);
     auto* widget = engine.findChild<VtkViewWidget*>(); QVERIFY(widget);
     const QString success = QStringLiteral("%1x%1 (X/Y pixels, Z value)").arg(side);
     QCOMPARE(backend->statusSummary(), success);
@@ -12040,11 +12040,11 @@ void GraphicsEngineFrameRoutingTests::switchingBackendCancelsTarget()
     viewer.show();
     QVERIFY(QTest::qWaitForWindowExposed(&viewer));
     QVERIFY(viewer.setFrame(singleImageFrame("image", solidTestImage(16, 16, 20))).admitted());
-    viewer.m_vtkBackend->show();
-    const auto serial = viewer.m_vtkBackend->allocateConversionRevision();
-    viewer.m_vtkBackend->submitConversion(serial, 0U);
+    viewer.m_view3DBackend->show();
+    const auto serial = viewer.m_view3DBackend->allocateConversionRevision();
+    viewer.m_view3DBackend->submitConversion(serial, 0U);
     std::optional<State> result;
-    viewer.m_vtkBackend->observeTarget(serial, [&](State state) { result = state; });
+    viewer.m_view3DBackend->observeTarget(serial, [&](State state) { result = state; });
     viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QTRY_VERIFY(result.has_value());
     QCOMPARE(*result, State::Cancelled);
@@ -12057,11 +12057,11 @@ void GraphicsEngineFrameRoutingTests::targetCallbackMayDestroyViewer()
     viewer->show();
     QVERIFY(QTest::qWaitForWindowExposed(viewer));
     QVERIFY(viewer->setFrame(singleImageFrame("image", solidTestImage(16, 16, 20))).admitted());
-    viewer->m_vtkBackend->show();
-    const auto serial = viewer->m_vtkBackend->allocateConversionRevision();
-    viewer->m_vtkBackend->submitConversion(serial, 0U);
+    viewer->m_view3DBackend->show();
+    const auto serial = viewer->m_view3DBackend->allocateConversionRevision();
+    viewer->m_view3DBackend->submitConversion(serial, 0U);
     bool called = false;
-    viewer->m_vtkBackend->observeTarget(serial, [&](State state) {
+    viewer->m_view3DBackend->observeTarget(serial, [&](State state) {
         called = state == State::Cancelled;
         delete viewer.data();
     });
@@ -12152,8 +12152,8 @@ void GraphicsEngineFrameRoutingTests::scalarSurfaceActiveSourceCallbackDestroysV
 {
     // #867 P0: in the Surface3D + ScalarImage branch of
     // `applyVisibleBackendPayload()`, `setActiveSource()` synchronously runs
-    // callbacks before the branch touches `m_vtkBackend` /
-    // `beginVtkRenderTask()` / `*currentFrameView().nativeImage`. A callback
+    // callbacks before the branch touches `m_view3DBackend` /
+    // `beginView3DRenderTask()` / `*currentFrameView().nativeImage`. A callback
     // that destroys the heap viewer must stop the branch at that call.
     QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
     viewer->resize(800, 600);
@@ -12208,11 +12208,11 @@ void GraphicsEngineFrameRoutingTests::viewerDestructionCancelsTargetObserver()
     auto* viewer = new GraphicsViewer(GraphicsFrameContext::local());
     viewer->show();
     QVERIFY(QTest::qWaitForWindowExposed(viewer));
-    viewer->m_vtkBackend->show();
-    const auto serial = viewer->m_vtkBackend->allocateConversionRevision();
-    viewer->m_vtkBackend->submitConversion(serial, 0U);
+    viewer->m_view3DBackend->show();
+    const auto serial = viewer->m_view3DBackend->allocateConversionRevision();
+    viewer->m_view3DBackend->submitConversion(serial, 0U);
     std::optional<State> result;
-    viewer->m_vtkBackend->observeTarget(serial, [&](State state) { result = state; });
+    viewer->m_view3DBackend->observeTarget(serial, [&](State state) { result = state; });
     delete viewer;
     QTRY_VERIFY(result.has_value());
     QCOMPARE(*result, State::Cancelled);
@@ -12807,7 +12807,7 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
     }
 
     // Lossless 3D-active transfer: camera/appearance bind to the destination
-    // host's preinitialized VTK backend and survive edits + Attach Back.
+    // host's preinitialized 3D backend and survive edits + Attach Back.
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
@@ -12815,7 +12815,7 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
         QVERIFY(QTest::qWaitForWindowExposed(&detached));
-        QVERIFY(detached.m_vtkBackend != nullptr);
+        QVERIFY(detached.m_view3DBackend != nullptr);
 
         F2bFrameSpec spec;
         spec.ranges = {{"range.a", "g1"}};
@@ -12836,13 +12836,13 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
 
         auto detachedTab = engine.takeDataTab(tabC1);
         QVERIFY(detachedTab.has_value());
-        auto* const detachedVtkBefore = detached.m_vtkBackend;
+        auto* const detachedView3DBefore = detached.m_view3DBackend;
         QVERIFY(detached.attachDataTab(std::move(*detachedTab)));
         QCOMPARE(detached.displayMode(), GraphicsDisplayMode::PointCloud3D);
         QTRY_VERIFY(f3CameraMatches(detached.viewState().camera3D, cameraBefore));
         QCOMPARE(detached.pointCloudRenderOptions().pointSize, 7.0);
-        // The destination host kept its single preinitialized VTK backend.
-        QCOMPARE(detached.m_vtkBackend, detachedVtkBefore);
+        // The destination host kept its single preinitialized 3D backend.
+        QCOMPARE(detached.m_view3DBackend, detachedView3DBefore);
 
         QTRY_VERIFY(detached.viewState().camera3D.has_value());
         QVERIFY(detached.adjust3DCamera(-15.0, 10.0, 1.2));

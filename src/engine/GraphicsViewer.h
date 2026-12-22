@@ -12,7 +12,7 @@ struct GraphicsSaveSnapshot;
  * @brief Public QWidget API for multimodal 2D/3D visualization.
  *
  * Stores external input as scene state and routes Image2D/Range2D to the 2D
- * backend, while Surface3D/PointCloud3D go to the VTK backend.
+ * backend, while Surface3D/PointCloud3D go to the 3D backend.
  */
 
 #include "GraphicsPresentation.h"
@@ -72,7 +72,7 @@ struct GraphicsViewerFileService;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
 class PlotViewWidget;
-class VtkViewBackend;
+class View3DBackend;
 class ImageViewWidget;
 
 namespace graphics
@@ -132,7 +132,7 @@ public:
 
 private:
     friend class GraphicsViewer;
-    enum class Kind { Image, Vtk };
+    enum class Kind { Image, View3D };
     Kind m_kind = Kind::Image;
     QString m_pageId;
     std::uint64_t m_serial = 0;
@@ -142,7 +142,7 @@ private:
 /**
  * @brief Top-level widget for multimodal 2D and 3D visualization.
  *
- * @details Combines the lightweight image backend and the VTK 3D backend under
+ * @details Combines the lightweight image backend and the 3D backend under
  *          one shared chrome and exposes only a sensor-neutral public API.
  *
  * @par Destroying the viewer from a callback
@@ -741,7 +741,7 @@ private:
      * (`page.<slot>.<serial>`), created once when the tab first appears and never reused;
      * it never encodes the resource ID or the shape of the source, so it survives every
      * revision of that resource. Image/Range tabs also own a 2D backend page; 3D tabs
-     * carry saved 3D presentation state and bind to the host's single VTK backend.
+     * carry saved 3D presentation state and bind to the host's single 3D backend.
      */
     struct PageEntry
     {
@@ -1048,7 +1048,7 @@ private:
      * @brief Attaches a detached tab to this host (Detach onto a Detached GV, or Attach Back).
      * @details Binds a Detached GV to the tab's Authoritative Source Owner, installs the
      * mirrored source slot with the exact shared root, reparents the 2D page, binds saved
-     * 3D state to this host's preinitialized VTK backend, and reprojects the tab's analysis
+     * 3D state to this host's preinitialized 3D backend, and reprojects the tab's analysis
      * results and Live bindings into this host's panel without copying payloads.
      */
     bool attachDataTab(DetachedDataTab&& detached);
@@ -1283,7 +1283,7 @@ private:
     void presentSurfaceMesh(const SurfaceMeshData& mesh, bool notifyTask = true);
     void presentSurfaceMesh(SurfaceMeshData&& mesh, bool notifyTask = true);
     /** Starts an explicit presentation task; geometry-file loads use their own token. */
-    void beginVtkRenderTask(const QString& text);
+    void beginView3DRenderTask(const QString& text);
     void beginLongTask(const QString& text);
     void endLongTask();
     /** @brief Resolves the active viewport overlay message by priority without clobbering concurrent states. */
@@ -1357,7 +1357,7 @@ private:
         return m_displayMode == GraphicsDisplayMode::Image2D
             || m_displayMode == GraphicsDisplayMode::Range2D;
     }
-    /** True when the display mode is rendered by the 3D VTK backend. */
+    /** True when the display mode is rendered by the 3D backend. */
     [[nodiscard]] bool isThreeDimensionalMode() const noexcept
     {
         return m_displayMode == GraphicsDisplayMode::Surface3D
@@ -1575,7 +1575,7 @@ private:
     std::size_t resolveProducerSlot(const std::string& sourceId);
     void reserveContributionBuffers();
     [[nodiscard]] std::size_t active3DSourceSlot();
-    [[nodiscard]] std::uint64_t submitVtkConversionForResource();
+    [[nodiscard]] std::uint64_t submitView3DConversionForResource();
 
     /**
      * Authoritative Source Owner state: the committed source topology, roots, revisions,
@@ -1749,7 +1749,7 @@ private:
     QSplitter* m_viewSplitter = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;
     MultiSourceImageBackend* m_imageBackend = nullptr;
-    VtkViewBackend* m_vtkBackend = nullptr;
+    View3DBackend* m_view3DBackend = nullptr;
     AnalysisPanelManager* m_analysisPanelManager = nullptr;
     AnalysisResultStore m_analysisResultStore;
     QHash<QUuid, quint64> m_pendingAnalysisPresentations;
@@ -1889,7 +1889,7 @@ private:
     QString m_saveOverlayText;
     QString m_viewportMessageText;
     ViewportMessageKind m_viewportMessageKind = ViewportMessageKind::Info;
-    int m_pendingVtkRenderTasks = 0;
+    int m_pendingView3DRenderTasks = 0;
     /** Single-worker save admission; owns the immutable request until completion. */
     const GraphicsViewerFileService* const m_files;
     std::unique_ptr<GraphicsSaveCoordinator> m_saveCoordinator;

@@ -727,8 +727,8 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/range/GeometryRangeBuilder.h
     src/engine/backends/GraphicsViewerBackendSelection.cpp
     src/engine/backends/GraphicsViewerBackendSelection.h
-    src/engine/backends/VtkViewBackend.cpp
-    src/engine/backends/VtkViewBackend.h
+    src/engine/backends/View3DBackend.cpp
+    src/engine/backends/View3DBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
     src/engine/io/GraphicsFileSaveResult.h
     src/engine/io/GraphicsFileIOUtilities.h

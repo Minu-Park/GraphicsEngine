@@ -4,10 +4,11 @@
 #include "data/GraphicsReferencePlane.h"
 
 /**
- * @file VtkViewBackend.h
- * @brief 3D VTK backend adapter for GraphicsViewer.
+ * @file View3DBackend.h
+ * @brief 3D backend adapter for GraphicsViewer.
  *
- * Forwards Surface3D and PointCloud3D payloads to VtkViewWidget.
+ * Hosts the selected 3D renderer (VTK or RHI) and forwards Surface3D and
+ * PointCloud3D payloads to it.
  * This backend does not process 2D image sequences.
  */
 
@@ -32,7 +33,7 @@ struct GraphicsDiagnosticBuffers;
 struct GraphicsViewerPreparedRange;
 class QAction;
 
-class GRAPHICSENGINE_EXPORT VtkViewBackend final : public QWidget
+class GRAPHICSENGINE_EXPORT View3DBackend final : public QWidget
 {
     Q_OBJECT
 
@@ -44,7 +45,7 @@ public:
     /** @brief Appends owned renderer CPU buffer spans without copying payloads. */
     void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
 
-    explicit VtkViewBackend(QWidget* parent = nullptr);
+    explicit View3DBackend(QWidget* parent = nullptr);
 
     void setRangeFrame(const RangeFrame& frame, std::uint64_t conversionRevision = 0);
     /** Binds prepared organized Surface arrays on the GUI thread. */
@@ -65,7 +66,7 @@ public:
                        std::uint64_t conversionRevision = 0);
     void setSurfaceMesh(const SurfaceMeshData& mesh, std::uint64_t conversionRevision = 0);
     void setSurfaceMesh(SurfaceMeshData&& mesh, std::uint64_t conversionRevision = 0);
-    /** Completes after the next VTK render has returned. */
+    /** Completes after the next 3D render has returned. */
     void whenPresented(std::function<void()> completion);
     [[nodiscard]] std::uint64_t targetSerial() const noexcept { return m_targetSerial; }
     void observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer);
@@ -92,9 +93,9 @@ public:
     [[nodiscard]] const GraphicsScreenProjection::Transform& screenProjection() const noexcept;
     void clearData();
     void resetView();
-    /** @brief Copies the active camera without sharing VTK objects or geometry. */
+    /** @brief Copies the active camera without sharing renderer objects or geometry. */
     [[nodiscard]] std::optional<GraphicsCameraState> cameraState() const;
-    /** @brief Assigns a validated complete camera through the owning VTK widget. */
+    /** @brief Assigns a validated complete camera through the owning 3D renderer. */
     bool setCameraState(const GraphicsCameraState& state);
     /** @brief Applies existing camera rotation and dolly paths; GUI thread only. */
     void adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor);

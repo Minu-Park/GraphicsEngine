@@ -37,7 +37,7 @@ producer-owned SDK buffer
     -> GraphicsEngine presentation ingress
     -> one GraphicsFrame state
        |-- ImageViewBackend / MultiSourceImageBackend
-       |-- VtkViewBackend
+       |-- View3DBackend
        `-- AnalysisPanelManager
 ```
 
