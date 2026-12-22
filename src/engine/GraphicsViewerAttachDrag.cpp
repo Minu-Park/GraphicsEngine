@@ -47,14 +47,12 @@ GraphicsViewer* GraphicsViewer::attachDragEligibleOwner(const QString& tabId)
     {
         return nullptr;
     }
-    if (owner->m_viewportOnly || owner->m_effectiveSourceLayout != GraphicsSourceLayout::Tabs)
+    if (owner->m_viewportOnly || owner->m_tabLayout.isGrid())
     {
         return nullptr;
     }
     // The reservation/anchor must still name this host for this exact tab.
-    const auto reserved = owner->m_detachedTabBindings.constFind(tabId);
-    if (reserved == owner->m_detachedTabBindings.cend()
-        || owner->m_detachedTabHosts.value(tabId).data() != this)
+    if (owner->m_detachedTabs.hostOf(tabId) != this)
     {
         return nullptr;
     }

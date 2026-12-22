@@ -10,10 +10,14 @@ representatives are retained or explicitly revoked when their group loses its
 last Image/Range member or the resource changes kind or group, and every remaining
 surviving PointCloud/Surface is classified as a sole-of-kind non-anchor cohort
 representative or materialized as a new independent tab. Mode switches never
-create or remove tabs. The unified attached-tab strip counts only tabs attached
+create or remove tabs. The tab and slot records and these rules are the internal
+`src/engine/source/SourceTabs.h`, which knows no widgets or hosts;
+`GraphicsViewer::reconcileSourcePages` applies their result to the 2D pages and
+to tabs held by Detached GVs. The unified attached-tab strip counts only tabs attached
 to this host: zero or one attached tab hides the strip with zero reserved height,
 and two or more show it in Tabs mode even while the active tab is in a 3D mode.
-Strip order is host-owned logical state (`m_userTabOrder` in `GraphicsViewer`):
+Strip order, Grid claims and the wanted and effective layout are host-owned
+logical state in the internal `TabLayout` (`src/engine/source/TabLayout.h`):
 tabs pinned by a user drag keep that relative order across revisions, mode
 switches and inactive-buffer release, globally across source slots, and Grid
 claims are computed in that effective order; tabs without a user position
@@ -42,7 +46,7 @@ Viewer. `finishAttachDrag` clears the ghost before handing off to
 the original-index rollback and the final `detachedViewEmptied` notification.
 The drag code does not own the source or transfer token.
 Grid participation is a deterministic two-pass claim over attached tabs
-(`recomputeGridClaims`): Image/Range-anchored tabs claim their own anchor first,
+(`TabLayout::recomputeClaims`): Image/Range-anchored tabs claim their own anchor first,
 then 3D-anchored tabs in stable strip order claim at most one unclaimed cohort
 2D target (Image2D before Range2D); genuinely 3D-only tabs never participate, and
 `sourceLayoutAvailable` requires at least two claimed cells. Tab-local mode,
@@ -91,8 +95,9 @@ barrier targets without cancelling a still-valid authoritative ticket, and cance
 its derived 3D build. A Detached GV binds to its Authoritative Source Owner
 through `m_authoritativeOwner` and consumes the owner's exact shared roots,
 `AnalysisResultStore` and single Live transaction (no second ingress, queue,
-allocator, result store or worker pool); the owner tracks `m_detachedHosts`,
-`m_detachedTabHosts` and `m_detachedTabBindings` so reconciliation never recreates
+allocator, result store or worker pool); the owner records its Detached GVs and
+the tabs that left it in the internal `DetachedTabs`
+(`src/engine/source/DetachedTabs.h`), so reconciliation never recreates
 a detached tab on the originating host, withdrawal or kind change retires it on
 its host through the two-phase retirement, and Attach Back re-inserts it against
 the owner's current slot root, appended at the end of the owner's strip user
@@ -110,8 +115,8 @@ exact shared root to every Detached GV hosting a tab of the committed source
 (`applyAuthoritativeRevisionToDetachedHost`) regardless of the originating host's
 visibility, and `forwardSourcePagePayloads` resolves pages by anchor identity so
 detached resources are skipped locally without index assumptions. While a tab is
-between hosts, its `DetachedTabRecord` reservation (binding, anchor kind and
-resource ID) stays on the Authoritative Source Owner, so a same-anchor commit
+between hosts, its reservation in `DetachedTabs` (binding, anchor kind and
+resource ID, without a host) stays on the Authoritative Source Owner, so a same-anchor commit
 classifies it as live instead of recreating a duplicate tab; on attach, a
 revision committed during transit is forwarded as the latest payload onto the
 attached page (`forwardPayloadToSinglePage`) while the reservation is verified
@@ -256,6 +261,6 @@ multiple resources of one source). `clearData`, `setSources`
 re-registration and originating-host destruction retire mirrored tabs cleanly on
 every registered Detached GV. A single-tab Detached GV shows full chrome with a
 hidden strip at zero height, and the originating host's strip and two-pass Grid
-claims are recomputed on detach and attach (`recomputeGridClaims`), including a
+claims are recomputed on detach and attach (`TabLayout::recomputeClaims`), including a
 3D tab temporarily claiming a detached 2D anchor and yielding it on Attach Back
 without mutating its saved tab state.

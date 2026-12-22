@@ -1910,7 +1910,7 @@ private slots:
         if (!binding.has_value() || binding->slot >= viewer.m_sourceState.sourceSlots.size()) return {};
         const auto& slot = viewer.m_sourceState.sourceSlots[binding->slot];
         if (resourceId.isEmpty()) return slot.pages.empty() ? QString() : slot.pages.front().pageId;
-        return viewer.pageIdOf(slot, QStringView(resourceId));
+        return pageIdOf(slot, QStringView(resourceId));
     }
 
     // Measure rows name the page's source: the region carries an opaque page ID that is never shown.
@@ -3273,6 +3273,7 @@ private slots:
     void dynamicSourceRemoveCancelsOnlyItsSourceAndRetiresViews();
     void setSourceTitleRenamesAttachedAndDetachedTabs();
     void sourceViewsClosedOnlyAfterLastUserClose();
+    void detachedTabRecordsFollowTheirHostAndSource();
     void closingActiveSinglePageSourceFallsBackToRemainingTab();
     void sourceScopedViewStateHostAndActivation();
     void sourceScopedAnalysisQueriesIsolateLiveSources();
@@ -10532,7 +10533,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     };
     const auto claimIs = [](GraphicsViewer& viewer, const QString& tabId, bool isRange,
                             const std::string& resourceId) {
-        const auto claim = viewer.claimForTab(tabId);
+        const auto claim = viewer.m_tabLayout.claimForTab(tabId);
         return claim != nullptr && claim->target.isRange == isRange
             && claim->target.resourceId == resourceId;
     };
@@ -10571,12 +10572,12 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     const QString tabA = tabIdOf(engine, "range.a");
 
     // Pass 1 claims B/D/A; Pass 2 deduplicates C1/C2 (both candidates claimed).
-    QCOMPARE(engine.m_gridEligibleCount, 3);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{3});
     QVERIFY(claimIs(engine, tabB, false, "image.b"));
     QVERIFY(claimIs(engine, tabD, false, "image.d"));
     QVERIFY(claimIs(engine, tabA, true, "range.a"));
-    QVERIFY(engine.claimForTab(tabC1) == nullptr);
-    QVERIFY(engine.claimForTab(tabC2) == nullptr);
+    QVERIFY(engine.m_tabLayout.claimForTab(tabC1) == nullptr);
+    QVERIFY(engine.m_tabLayout.claimForTab(tabC2) == nullptr);
     QVERIFY(engine.viewState().sourceLayoutAvailable);
 
     // Save C1's 3D presentation, then enter Grid from B's compatible selection.
@@ -10604,18 +10605,18 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     F2bFrameSpec withoutB = full;
     withoutB.images = {{"image.d", "", ""}};
     QVERIFY(engine.setFrame(f2bFrame(withoutB)).admitted());
-    QCOMPARE(engine.m_gridEligibleCount, 2);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{2});
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
     QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "image.d"));
-    QVERIFY(engine.claimForTab(tabC1) == nullptr);
+    QVERIFY(engine.m_tabLayout.claimForTab(tabC1) == nullptr);
 
     // Withdraw D: eligible 2 -> 1 falls back to Tabs (preference preserved).
     F2bFrameSpec withoutBD = withoutB;
     withoutBD.images.clear();
     QVERIFY(engine.setFrame(f2bFrame(withoutBD)).admitted());
-    QCOMPARE(engine.m_gridEligibleCount, 1);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{1});
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Grid);
     QVERIFY(!engine.viewState().sourceLayoutAvailable);
     QCOMPARE(engine.m_activeView.activeTabId, tabIdOf(engine, "range.a"));
     QVERIFY(controls->isVisible());
@@ -10624,7 +10625,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     F2bFrameSpec cloudsAgain = withoutBD;
     cloudsAgain.ranges.clear();
     QVERIFY(engine.setFrame(f2bFrame(cloudsAgain)).admitted());
-    QCOMPARE(engine.m_gridEligibleCount, 0);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{0});
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
     QCOMPARE(engine.m_activeView.activeTabId, tabC1);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
@@ -10632,7 +10633,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     // Full topology returns: selection (C1 3D) is incompatible, so effective
     // presentation stays Tabs despite the stored Grid preference.
     QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
-    QCOMPARE(engine.m_gridEligibleCount, 3);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{3});
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
     QCOMPARE(engine.m_activeView.activeTabId, tabC1);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
@@ -10737,12 +10738,12 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     // Detach Range A's tab from this host (#844 seam): Pass 2 gives the first
     // eligible 3D tab in strip order (C1) the Range A Grid cell; C2 deduplicates.
     QVERIFY(engine.retireClosedIndependentTab(tabA));
-    QCOMPARE(engine.m_gridEligibleCount, 2);
-    const auto claimC1 = engine.claimForTab(tabC1);
+    QCOMPARE(engine.m_tabLayout.claims().size(), std::size_t{2});
+    const auto claimC1 = engine.m_tabLayout.claimForTab(tabC1);
     QVERIFY(claimC1 != nullptr && claimC1->target.isRange
             && claimC1->target.resourceId == "range.a");
-    QVERIFY(engine.claimForTab(tabC2) == nullptr);
-    const auto claimB = engine.claimForTab(tabB);
+    QVERIFY(engine.m_tabLayout.claimForTab(tabC2) == nullptr);
+    const auto claimB = engine.m_tabLayout.claimForTab(tabB);
     QVERIFY(claimB != nullptr && !claimB->target.isRange
             && claimB->target.resourceId == "image.b");
 
@@ -10769,21 +10770,21 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     QVERIFY(engine.roiRecords(tabC1).has_value());
     QVERIFY(!engine.roiRecords(tabB).has_value());
 
-    const std::map<QString, GraphicsViewer::GridClaim> claimsBeforeSelection = engine.m_gridClaimsByTab;
+    const std::vector<GraphicsViewer::GridClaim> claimsBeforeSelection = engine.m_tabLayout.claims();
 
     // Selecting non-participating C2's explicit 3D resource exits effective
     // Grid to Tabs for the exact resource, without writing the preference,
     // stealing a cell, or mutating C2's saved state.
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Grid);
     QCOMPARE(engine.m_activeView.activeTabId, tabC2);
     QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("cloud.c2"));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
-    QCOMPARE(engine.m_gridClaimsByTab.size(), claimsBeforeSelection.size());
-    for (const auto& [tabId, claim] : claimsBeforeSelection)
+    QCOMPARE(engine.m_tabLayout.claims().size(), claimsBeforeSelection.size());
+    for (const GraphicsViewer::GridClaim& claim : claimsBeforeSelection)
     {
-        const auto current = engine.claimForTab(tabId);
+        const auto current = engine.m_tabLayout.claimForTab(claim.tabId);
         QVERIFY(current != nullptr && current->target == claim.target);
     }
     QCOMPARE(entryOf(engine, tabC2)->displayMode, GraphicsDisplayMode::PointCloud3D);
@@ -10793,7 +10794,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     // while C2's selected representation remains incompatible.
     QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Grid);
     QCOMPARE(engine.m_activeView.activeTabId, tabC2);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
 
@@ -10804,13 +10805,13 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
 
     // Explicit Tabs persists across compatible selections and revisions.
     QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Tabs);
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
     QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
     QVERIFY(engine.setFrame(f2bFrame(full)).admitted());
     QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
-    QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Tabs);
+    QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Tabs);
 
     // Explicit Grid from an incompatible (C1 3D) selection enters Grid by
     // picking a compatible cell without mutating C1's saved Tabs state.
@@ -10855,8 +10856,8 @@ void GraphicsEngineFrameRoutingTests::f2UnsupportedModeRequestLeavesGridUntouche
     const auto assertGridUntouched = [&] {
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
         QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
-        QCOMPARE(engine.m_sourceLayoutPreference, GraphicsSourceLayout::Grid);
-        QCOMPARE(engine.m_effectiveSourceLayout, GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_tabLayout.preference(), GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_tabLayout.effective(), GraphicsSourceLayout::Grid);
         QCOMPARE(backend->sourceLayout(), GraphicsSourceLayout::Grid);
         QCOMPARE(activeResourceId(engine), QStringLiteral("image.1"));
         const auto resource = engine.activeFrameResource();
@@ -13424,8 +13425,8 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
         QVERIFY(restoredRois.has_value() && restoredRois->size() == 1);
         QCOMPARE(restoredRois->front().id, roi.record->id);
         QVERIFY(!engine.isDetachedHost());
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
     }
 
     // Lossless 3D-active transfer: camera/appearance bind to the destination
@@ -13557,26 +13558,26 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
         QVERIFY(c1Before != nullptr);
         const auto c1Camera = c1Before->saved3DCamera;
         QVERIFY(c1Camera.has_value());
-        const auto claimA = engine.claimForTab(tabA);
+        const auto claimA = engine.m_tabLayout.claimForTab(tabA);
         QVERIFY(claimA != nullptr && claimA->target.isRange && claimA->target.resourceId == "range.a");
-        QVERIFY(engine.claimForTab(tabC1) == nullptr);
+        QVERIFY(engine.m_tabLayout.claimForTab(tabC1) == nullptr);
 
         auto detachedTab = engine.takeDataTab(tabA);
         QVERIFY(detachedTab.has_value());
-        const auto claimC1AfterDetach = engine.claimForTab(tabC1);
+        const auto claimC1AfterDetach = engine.m_tabLayout.claimForTab(tabC1);
         QVERIFY(claimC1AfterDetach != nullptr && claimC1AfterDetach->target.isRange
                 && claimC1AfterDetach->target.resourceId == "range.a");
         QVERIFY(detached.attachDataTab(std::move(*detachedTab)));
-        const auto claimC1OnDetachedHost = engine.claimForTab(tabC1);
+        const auto claimC1OnDetachedHost = engine.m_tabLayout.claimForTab(tabC1);
         QVERIFY(claimC1OnDetachedHost != nullptr && claimC1OnDetachedHost->target.isRange);
 
         auto backTab = detached.takeDataTab(tabA);
         QVERIFY(backTab.has_value());
         QVERIFY(engine.attachDataTab(std::move(*backTab)));
-        const auto claimARestored = engine.claimForTab(tabA);
+        const auto claimARestored = engine.m_tabLayout.claimForTab(tabA);
         QVERIFY(claimARestored != nullptr && claimARestored->target.isRange
                 && claimARestored->target.resourceId == "range.a");
-        QVERIFY(engine.claimForTab(tabC1) == nullptr);
+        QVERIFY(engine.m_tabLayout.claimForTab(tabC1) == nullptr);
         const auto* c1After = f3EntryOf(engine, tabC1);
         QVERIFY(c1After != nullptr);
         QCOMPARE(c1After->displayMode, GraphicsDisplayMode::PointCloud3D);
@@ -13760,8 +13761,8 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
         QVERIFY(detached.attachDataTab(std::move(*detachedTab)));
         QVERIFY(detached.retireClosedIndependentTab(tabA));
         QCOMPARE(detached.attachedTabCount(), 0);
-        QVERIFY(!engine.m_detachedTabHosts.contains(tabA));
-        QVERIFY(!engine.m_detachedTabBindings.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.hostOf(tabA) == nullptr);
+        QVERIFY(!engine.m_detachedTabs.contains(tabA));
         QVERIFY(engine.analysisResult(resultA->resultId) != nullptr);
         QVERIFY(engine.m_analysisPanelManager->hasResultView(resultA->resultId));
         const auto& ownerSlot = engine.m_sourceState.sourceSlots.front();
@@ -13959,8 +13960,8 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         engine.clearData();
         QCOMPARE(detached.attachedTabCount(), 0);
         QVERIFY(f3EntryOf(detached, tabA) == nullptr);
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QVERIFY(engine.analysisResult(resultA->resultId) != nullptr);
         QVERIFY(engine.setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
         QCOMPARE(engine.attachedTabCount(), 2);
@@ -13983,8 +13984,8 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         QVERIFY(engine.setSources({{0U, "x", "X"}}));
         QVERIFY(!detached.isDetachedHost());
         QCOMPARE(detached.attachedTabCount(), 0);
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QCoreApplication::processEvents();
     }
     {
@@ -14000,10 +14001,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         auto detachedTab = engine.takeDataTab(tabA);
         QVERIFY(detachedTab.has_value());
         QVERIFY(detached->attachDataTab(std::move(*detachedTab)));
-        QCOMPARE(engine.m_detachedTabHosts.size(), 1);
+        QCOMPARE(engine.m_detachedTabs.hostedTabs().size(), 1);
         delete detached;
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QVERIFY(engine.setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
         const QString recreatedA = f3TabIdOf(engine, "range.a");
         QVERIFY(!recreatedA.isEmpty() && recreatedA != tabA);
@@ -14194,10 +14195,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         QTRY_VERIFY(f3EntryOf(detached, tabA) == nullptr);
         QVERIFY(f3EntryOf(detached, tabB) != nullptr);
         QCOMPARE(detached.attachedTabCount(), 1);
-        QVERIFY(!engine.m_detachedTabHosts.contains(tabA));
-        QVERIFY(engine.m_detachedTabHosts.contains(tabB));
-        QVERIFY(!engine.m_detachedTabBindings.contains(tabA));
-        QVERIFY(engine.m_detachedTabBindings.contains(tabB));
+        QVERIFY(engine.m_detachedTabs.hostOf(tabA) == nullptr);
+        QVERIFY(engine.m_detachedTabs.hostOf(tabB) != nullptr);
+        QVERIFY(!engine.m_detachedTabs.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.contains(tabB));
     }
 
     // Review hardening: abandoning a DetachedDataTab, and a rejected attach,
@@ -14212,10 +14213,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         {
             auto abandoned = engine.takeDataTab(tabA);
             QVERIFY(abandoned.has_value());
-            QVERIFY(engine.m_detachedTabBindings.contains(tabA));
+            QVERIFY(engine.m_detachedTabs.contains(tabA));
             QVERIFY(engine.hasDetachedTabsForSlot(engine.m_sourceState.sourceSlots.front()));
         }
-        QVERIFY(!engine.m_detachedTabBindings.contains(tabA));
+        QVERIFY(!engine.m_detachedTabs.contains(tabA));
         QVERIFY(!engine.hasDetachedTabsForSlot(engine.m_sourceState.sourceSlots.front()));
         QCOMPARE(engine.attachedTabCount(), 1);
     }
@@ -14237,7 +14238,7 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         QVERIFY(!detached.attachDataTab(std::move(*detachedTab)));
         QVERIFY(!detached.isDetachedHost());
         detachedTab.reset();
-        QVERIFY(!engine.m_detachedTabBindings.contains(tabA));
+        QVERIFY(!engine.m_detachedTabs.contains(tabA));
         QVERIFY(!engine.hasDetachedTabsForSlot(engine.m_sourceState.sourceSlots.front()));
     }
 }
@@ -14287,8 +14288,8 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
         auto detachedTab = engine.takeDataTab(tabA);
         QVERIFY(detachedTab.has_value());
         QCOMPARE(engine.attachedTabCount(), 1);
-        QVERIFY(engine.m_detachedTabBindings.contains(tabA));
-        QVERIFY(!engine.m_detachedTabHosts.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.hostOf(tabA) == nullptr);
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(42.0F, 42)).admitted());
         QCOMPARE(engine.attachedTabCount(), 1);
@@ -14345,8 +14346,8 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
         QVERIFY(backTab.has_value());
         QCOMPARE(detached.attachedTabCount(), 0);
         QCOMPARE(engine.attachedTabCount(), 1);
-        QVERIFY(engine.m_detachedTabBindings.contains(tabA));
-        QVERIFY(!engine.m_detachedTabHosts.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.hostOf(tabA) == nullptr);
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(77.0F, 77)).admitted());
         QCOMPARE(engine.attachedTabCount(), 1);
@@ -14388,14 +14389,14 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
         imageOnly.images = {{"image.b", "", ""}};
         QVERIFY(engine.setFrame(f2bFrame(imageOnly)).admitted());
         QCOMPARE(engine.attachedTabCount(), 1);
-        QVERIFY(!engine.m_detachedTabBindings.contains(tabA));
+        QVERIFY(!engine.m_detachedTabs.contains(tabA));
 
         QVERIFY(!engine.attachDataTab(std::move(*backTab)));
         backTab.reset();
         QCOMPARE(engine.attachedTabCount(), 1);
         QCOMPARE(detached.attachedTabCount(), 0);
-        QVERIFY(!engine.m_detachedTabBindings.contains(tabA));
-        QVERIFY(!engine.m_detachedTabHosts.contains(tabA));
+        QVERIFY(!engine.m_detachedTabs.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.hostOf(tabA) == nullptr);
     }
 
     // clearData while Detach is in transit drops the reservation, so the
@@ -14413,10 +14414,10 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
         QVERIFY(!tabA.isEmpty());
         auto detachedTab = engine.takeDataTab(tabA);
         QVERIFY(detachedTab.has_value());
-        QVERIFY(engine.m_detachedTabBindings.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.contains(tabA));
 
         engine.clearData();
-        QVERIFY(!engine.m_detachedTabBindings.contains(tabA));
+        QVERIFY(!engine.m_detachedTabs.contains(tabA));
         QVERIFY(!detached.attachDataTab(std::move(*detachedTab)));
         detachedTab.reset();
         QVERIFY(!detached.isDetachedHost());
@@ -14557,8 +14558,8 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
         QCOMPARE(cancelledCount, 1);
         QVERIFY(!dest.isDetachedHost());
         QCOMPARE(dest.attachedTabCount(), 0);
-        QVERIFY(!origin.m_detachedTabBindings.contains(tabId));
-        QVERIFY(!origin.m_detachedTabHosts.contains(tabId));
+        QVERIFY(!origin.m_detachedTabs.contains(tabId));
+        QVERIFY(origin.m_detachedTabs.hostOf(tabId) == nullptr);
         inTransit.reset();
         // Destination rolled back detached role and remains a usable standalone viewer.
         QVERIFY(dest.setFrame(f3RangeImageFrame(12.0F, 12)).admitted());
@@ -14603,8 +14604,8 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
         QCOMPARE(cancelledCount, 1);
         QVERIFY(!dest.isDetachedHost());
         QCOMPARE(dest.attachedTabCount(), 0);
-        QVERIFY(origin.m_detachedTabBindings.isEmpty());
-        QVERIFY(origin.m_detachedTabHosts.isEmpty());
+        QVERIFY(!origin.m_detachedTabs.hasTabs());
+        QVERIFY(origin.m_detachedTabs.hostedTabs().isEmpty());
         inTransit.reset();
     }
 
@@ -14689,8 +14690,8 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         auto taken = engine.takeDataTab(tabA);
         QVERIFY(acted);
         QVERIFY(!taken.has_value());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
         QCOMPARE(engine.attachedTabCount(), 0);
     }
 
@@ -14711,7 +14712,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         auto taken = engine.takeDataTab(tabA);
         QVERIFY(acted);
         QVERIFY(!taken.has_value());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QCOMPARE(engine.attachedTabCount(), 0);
         // The replacement topology is intact and usable with fresh tab identities.
         QVERIFY(setFrameForSource(engine, "cam.x", "Camera X", f3RangeImageFrame(20.0F, 20)));
@@ -14745,7 +14746,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QCOMPARE(engine.attachedTabCount(), 1);
         QCOMPARE(engine.m_activeView.activeTabId, tabB);
         QVERIFY(tabIdOf(engine, "range.a").isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.contains(tabA));
         QVERIFY(detached.attachDataTab(std::move(*taken)));
         QCOMPARE(detached.attachedTabCount(), 1);
         QCOMPARE(engine.attachedTabCount(), 1);
@@ -14776,7 +14777,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         auto taken = engine.takeDataTab(tabA);
         QVERIFY(acted);
         QVERIFY(!taken.has_value());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QVERIFY(tabIdOf(engine, "range.a").isEmpty());
         QCOMPARE(engine.attachedTabCount(), 1);
     }
@@ -14802,8 +14803,8 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         auto taken = engine.takeDataTab(tabA);
         QVERIFY(acted);
         QVERIFY(!taken.has_value());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
         QCOMPARE(engine.attachedTabCount(), 2);
         int rangeAEntries = 0;
         const GraphicsViewer::PageEntry* newRangeA = nullptr;
@@ -15009,7 +15010,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QVERIFY(taken.has_value());
         QVERIFY(closeCallbackFired);
         QVERIFY(!engine.m_analysisPanelManager->hasResultView(resultAId));
-        QVERIFY(engine.m_detachedTabBindings.contains(tabA));
+        QVERIFY(engine.m_detachedTabs.contains(tabA));
 
         bool acted = false;
         connect(detached.m_analysisPanelManager, &AnalysisPanelManager::resultPresented, &detached,
@@ -15022,7 +15023,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QVERIFY(acted);
         QCOMPARE(detached.attachedTabCount(), 0);
         QVERIFY(detached.tabEntryFor(tabA) == nullptr);
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QVERIFY(engine.analysisResult(resultAId) != nullptr);
     }
 
@@ -15056,8 +15057,8 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QVERIFY(acted);
         QCOMPARE(detached.attachedTabCount(), 0);
         QVERIFY(detached.tabEntryFor(tabA) == nullptr);
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
     }
 
     // 7c. Reentrant callback during anchor withdrawal: the owner's resultPresented
@@ -15104,8 +15105,8 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QVERIFY(engine.setFrame(f2bFrame(imageOnly)).admitted());
         QTRY_VERIFY(acted);
         QVERIFY(detachedGuard == nullptr);
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QCOMPARE(engine.attachedTabCount(), 0);
         QVERIFY(engine.analysisResult(resultAId) != nullptr);
     }
@@ -15184,8 +15185,8 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QVERIFY(engine.tabEntryFor(tabA) == nullptr);
         QVERIFY(engine.tabEntryFor(tabB) != nullptr);
         QCOMPARE(engine.attachedTabCount(), 1);
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
         QVERIFY(!engine.m_imageBackend->hasSourcePage(tabA));
         // Future commit recreates range.a cleanly with a fresh tabId.
         F2bFrameSpec spec;
@@ -15221,8 +15222,8 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QVERIFY(detached.tabEntryFor(tabA) == nullptr);
         QVERIFY(!detached.isDetachedHost());
         QVERIFY(!detached.m_detachedHostRole.load(std::memory_order_acquire));
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         F2bFrameSpec spec;
         spec.ranges = {{"range.a", ""}};
         spec.images = {{"image.b", "", ""}};
@@ -15259,7 +15260,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         const QString replacementA = tabIdOf(engine, "range.a");
         QVERIFY(!replacementA.isEmpty() && replacementA != tabA);
         QCOMPARE(engine.attachedTabCount(), 2);
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QVERIFY(engine.m_imageBackend->hasSourcePage(replacementA));
     }
 
@@ -15309,8 +15310,8 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QCOMPARE(detached.attachedTabCount(), 0);
         QVERIFY(detached.tabEntryFor(tabA) == nullptr);
         QVERIFY(!detached.m_imageBackend->hasSourcePage(tabA));
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
         QVERIFY(engine.tabEntryFor(tabB) != nullptr);
         // Clean recovery on the owner: a fresh commit recreates range.a.
         F2bFrameSpec spec;
@@ -15320,8 +15321,8 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         const QString recreatedA = tabIdOf(engine, "range.a");
         QVERIFY(!recreatedA.isEmpty() && recreatedA != tabA);
         QCOMPARE(engine.attachedTabCount(), 2);
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
     }
 }
 
@@ -15369,7 +15370,7 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
         QVERIFY(engine.canUserDetachDataTab(tabB));
 
         QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
-        QCOMPARE(engine.m_effectiveSourceLayout, GraphicsSourceLayout::Grid);
+        QCOMPARE(engine.m_tabLayout.effective(), GraphicsSourceLayout::Grid);
         QVERIFY(!engine.canUserDetachDataTab(tabA));
         QVERIFY(!engine.takeDataTabForUserAction(tabA).has_value());
         QCOMPARE(engine.attachedTabCount(), 2);
@@ -16482,8 +16483,8 @@ void GraphicsEngineFrameRoutingTests::f4CloseReentrancyDuringWithdrawal()
         QVERIFY(detachedGuard == nullptr);
         QCOMPARE(origin.attachedTabCount(), 1);
         QCOMPARE(tabIdOf(origin, "image.b"), tabB);
-        QVERIFY(origin.m_detachedTabHosts.isEmpty());
-        QVERIFY(origin.m_detachedTabBindings.isEmpty());
+        QVERIFY(origin.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!origin.m_detachedTabs.hasTabs());
         QVERIFY(hasFence(origin, binding, GraphicsViewer::DataTabAnchorKind::Range, "range.a"));
         QVERIFY(origin.setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
         const QString recreatedA = tabIdOf(origin, "range.a");
@@ -17066,8 +17067,8 @@ void GraphicsEngineFrameRoutingTests::f4OwnerCommitWithdrawalCallbackCallerLiven
                 [&acted, &phaseAInside, origin, tabA, action]() {
                     if (acted) return;
                     acted = true;
-                    phaseAInside = !origin->m_detachedTabHosts.contains(tabA)
-                        && !origin->m_detachedTabBindings.contains(tabA);
+                    phaseAInside = origin->m_detachedTabs.hostOf(tabA) == nullptr
+                        && !origin->m_detachedTabs.contains(tabA);
                     if (action == 0)
                     {
                         delete origin;
@@ -17594,7 +17595,7 @@ void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
         QVERIFY(tabB.has_value());
         QVERIFY(hostB.attachDataTab(std::move(*tabB)));
         QVERIFY(hostA.isDetachedHost() && hostB.isDetachedHost());
-        QCOMPARE(engine.m_detachedHosts.size(), qsizetype(2));
+        QCOMPARE(engine.m_detachedTabs.hosts().size(), qsizetype(2));
         bool acted = false;
         const auto clearOnce = [&acted, &engine]() {
             if (acted) return;
@@ -17611,9 +17612,9 @@ void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
         QVERIFY(!hostB.isDetachedHost());
         QCOMPARE(hostA.attachedTabCount(), 0);
         QCOMPARE(hostB.attachedTabCount(), 0);
-        QVERIFY(engine.m_detachedHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabHosts.isEmpty());
-        QVERIFY(engine.m_detachedTabBindings.isEmpty());
+        QVERIFY(engine.m_detachedTabs.hosts().isEmpty());
+        QVERIFY(engine.m_detachedTabs.hostedTabs().isEmpty());
+        QVERIFY(!engine.m_detachedTabs.hasTabs());
     }
 }
 
@@ -18353,7 +18354,7 @@ void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMu
         QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
         settle();
         QStringList gridOrder;
-        for (const auto& claim : engine.m_gridClaimsInStripOrder)
+        for (const auto& claim : engine.m_tabLayout.claims())
             gridOrder.push_back(claim.tabId);
         QCOMPARE(gridOrder, reordered);
         QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Tabs));
@@ -18778,7 +18779,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachBackAppendsEndAndCloseRecreateOrde
         QCOMPARE(after.last(), detachTabId);
         // Grid claims follow the resulting strip order.
         QStringList gridOrder;
-        for (const auto& claim : engine.m_gridClaimsInStripOrder)
+        for (const auto& claim : engine.m_tabLayout.claims())
             gridOrder.push_back(claim.tabId);
         QCOMPARE(gridOrder, after);
     }
@@ -19828,6 +19829,49 @@ void GraphicsEngineFrameRoutingTests::setSourceTitleRenamesAttachedAndDetachedTa
         }
     }
     QVERIFY(sawNewRange);
+}
+
+void GraphicsEngineFrameRoutingTests::detachedTabRecordsFollowTheirHostAndSource()
+{
+    using namespace graphics::source;
+    const TabAnchor image{{0, 1}, DataTabAnchorKind::Image, "image"};
+    const TabAnchor range{{0, 1}, DataTabAnchorKind::Range, "range"};
+    const TabAnchor other{{1, 1}, DataTabAnchorKind::Image, "image"};
+    const QString a = QStringLiteral("a"), b = QStringLiteral("b"), c = QStringLiteral("c"), d = QStringLiteral("d");
+    GraphicsViewer first(GraphicsFrameContext::local());
+    GraphicsViewer second(GraphicsFrameContext::local());
+    DetachedTabs tabs;
+    tabs.addHost(&first);
+    tabs.addHost(&second);
+    tabs.addHost(&first);
+    QCOMPARE(tabs.hosts().size(), qsizetype(2));
+    tabs.record(a, image, &first);
+    tabs.record(b, range, &first);
+    tabs.record(c, other, &second);
+    tabs.record(d, image, nullptr);
+
+    // Two tabs of one source in one viewer make it one destination.
+    QCOMPARE(tabs.hostsOf(image.binding), QVector<QPointer<GraphicsViewer>>{&first});
+    QCOMPARE(tabs.tabsOf(image.binding).size(), qsizetype(3));
+    QCOMPARE(tabs.hostedTabs().size(), qsizetype(3));
+    QCOMPARE(tabs.sourceOf(c), std::make_optional(other.binding));
+    QVERIFY(tabs.contains(d) && tabs.hostOf(d) == nullptr);
+
+    // A handle matches only the exact record it made.
+    QVERIFY(tabs.isRecordedFor(a, image));
+    QVERIFY(!tabs.isRecordedFor(a, range));
+    QVERIFY(!tabs.isRecordedFor(a, other));
+    QVERIFY(!tabs.isRecordedFor(QStringLiteral("unknown"), image));
+
+    // A viewer takes its tabs with it; a tab that is moving stays.
+    tabs.removeHost(&first);
+    QVERIFY(!tabs.contains(a) && !tabs.contains(b));
+    QVERIFY(tabs.contains(c) && tabs.contains(d));
+    tabs.removeSource(image.binding);
+    QVERIFY(!tabs.hasTabsOf(image.binding));
+    QVERIFY(tabs.hasTabsOf(other.binding));
+    QCOMPARE(tabs.takeHosts(), QVector<QPointer<GraphicsViewer>>{&second});
+    QVERIFY(tabs.isEmpty());
 }
 
 void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
