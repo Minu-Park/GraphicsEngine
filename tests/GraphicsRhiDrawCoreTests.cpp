@@ -395,7 +395,11 @@ bool drawPayloadsEquivalent(const ge::rhi::DrawPayload& a, const ge::rhi::DrawPa
     if (!a.source || !b.source) return fail("source presence");
     const auto* sourceA = std::get_if<ge::rhi::OrganizedSource>(&*a.source);
     const auto* sourceB = std::get_if<ge::rhi::OrganizedSource>(&*b.source);
-    if (!sourceA || !sourceB) return fail("organized source");
+    if (a.source->index() != b.source->index()) return fail("source kind");
+    if (!sourceA) {
+        const auto origin = [](const auto& source) { return source.renderOrigin; };
+        return std::visit(origin, *a.source) == std::visit(origin, *b.source) || fail("render origin");
+    }
     if (sourceA->range.get() != sourceB->range.get()) return fail("source range identity");
     if (sourceA->renderOrigin != sourceB->renderOrigin) return fail("render origin");
     if (std::holds_alternative<ge::rhi::OrganizedSource::RowStarts>(sourceA->identity)
@@ -1164,6 +1168,50 @@ private slots:
         }
     }
 
+
+    // Directly supplied geometry: the worker payload equals the synchronous one, shares the
+    // frame's samples for picking, and an earlier cancellation leaves nothing to install.
+    void directWorkerPackingMatchesSynchronousPayloadAndCancels()
+    {
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        mesh.coordinateUnit = GraphicsLengthUnit::Micrometer;
+        mesh.xyz = own<float>(builder, {-5,-5,1, 5,-5,2, 5,5,3, -5,5,4});
+        mesh.triangles = own<std::uint32_t>(builder, {0, 1, 2, 0, 2, 3});
+        mesh.scalars = own<float>(builder, {7,8,9,10});
+        PointCloudData cloud;
+        cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = mesh.xyz;
+        cloud.rgb = own<std::uint8_t>(builder, {1,2,3, 4,5,6, 7,8,9, 10,11,12});
+        GraphicsImage image;
+        image.pixels = own<std::uint8_t>(builder, {1,2,3, 4,5,6, 7,8,9});
+        image.width = image.height = image.stride = 3;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        QVERIFY(mesh.isValid() && cloud.isValid() && image.isValid());
+
+        const auto check = [](const auto& geometry, const std::optional<ge::rhi::DrawPayload>& expected,
+                              const std::size_t points, const std::size_t triangles) {
+            std::atomic<bool> stop{false};
+            const auto holder = packDirectDraw(geometry, &stop);
+            QVERIFY(expected && holder && holder->isDrawable());
+            QCOMPARE(holder->pointCount, points);
+            QCOMPARE(holder->triangleCount, triangles);
+            QString why;
+            QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
+            stop = true;
+            const auto cancelled = packDirectDraw(geometry, &stop);
+            QVERIFY(cancelled && !cancelled->isDrawable());
+            QCOMPARE(cancelled->pointCount, std::size_t(0));
+        };
+        check(mesh, ge::rhi::makeDrawPayload(mesh, 77), 4, 2);
+        check(cloud, ge::rhi::makeDrawPayload(cloud, 77), 4, 0);
+        check(image, ge::rhi::makeScalarImagePayload(image, 77), 0, 0);
+        const auto packed = packDirectDraw(mesh, nullptr);
+        const auto& source = std::get<ge::rhi::GeometryVertexSource>(*packed->payload->source);
+        QCOMPARE(source.xyz.data(), mesh.xyz.data());
+        QCOMPARE(source.scalar.data(), mesh.scalars.data());
+        QCOMPARE(source.revision, kGraphicsViewerDeferredDrawRevision);
+    }
 
     void workerPackingObservesCancellation()
     {

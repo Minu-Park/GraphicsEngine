@@ -281,12 +281,13 @@ std::array<double, 3> geometryOrigin(const GraphicsSpan<float>& xyz, GraphicsLen
 
 } // namespace
 
-std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::uint64_t revision)
+std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::uint64_t revision,
+    const std::atomic<bool>* cancelled)
 {
     if (!points.isValid()) return std::nullopt;
     const auto origin = revision ? geometryOrigin(points.xyz, points.coordinateUnit) : std::array<double, 3>{};
     if (!validOrigin(origin)) return std::nullopt;
-    auto out = packVertexSpan(points.xyz, points.rgb, points.coordinateUnit, origin);
+    auto out = packVertexSpan(points.xyz, points.rgb, points.coordinateUnit, origin, cancelled);
     if (out && revision) out->source = GeometryVertexSource{
         points.xyz, points.rgb, {}, points.coordinateUnit, revision, origin};
     return out;
@@ -320,18 +321,19 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, Organiz
     return result;
 }
 
-std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uint64_t revision)
+std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uint64_t revision,
+    const std::atomic<bool>* cancelled)
 {
     if (!mesh.isValid() || mesh.triangles.size() > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t))
         return std::nullopt;
     const auto origin = revision ? geometryOrigin(mesh.xyz, mesh.coordinateUnit) : std::array<double, 3>{};
     if (!validOrigin(origin)) return std::nullopt;
-    auto out = packVertexSpan(mesh.xyz, mesh.rgb, mesh.coordinateUnit, origin);
+    auto out = packVertexSpan(mesh.xyz, mesh.rgb, mesh.coordinateUnit, origin, cancelled);
     if (!out) return std::nullopt;
     out->indices.assign(mesh.triangles.data(), mesh.triangles.data() + mesh.triangles.size());
     if (revision) out->source = GeometryVertexSource{
         mesh.xyz, mesh.rgb, mesh.scalars, mesh.coordinateUnit, revision, origin};
-    accumulateSurfaceNormals(*out);
+    if (!accumulateSurfaceNormals(*out, cancelled)) return std::nullopt;
     return out;
 }
 
@@ -384,9 +386,13 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
     return out;
 }
 
-std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint64_t revision)
+std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint64_t revision,
+    const std::atomic<bool>* cancelled)
 {
-    auto topology = GraphicsGeometryDetail::prepareScalarImageSurface(image);
+    const auto stopped = [cancelled] {
+        return cancelled && cancelled->load(std::memory_order_relaxed);
+    };
+    auto topology = GraphicsGeometryDetail::prepareScalarImageSurface(image, cancelled);
     if (!revision || !topology || topology->samples.empty()
         || topology->samples.size() > (std::numeric_limits<quint32>::max)() / sizeof(Vertex))
         return std::nullopt;
@@ -399,6 +405,7 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
     float low = 0.f, high = 0.f;
     bool firstVertex = true;
     for (std::size_t i = 0; i < out.vertices.size(); ++i) {
+        if ((i & 65535U) == 0 && stopped()) return std::nullopt;
         const auto pixel = topology->pixel(image, i);
         if (!pixel) return std::nullopt;
         const double z = pixel->value - origin[2];
@@ -419,23 +426,26 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
         }
         firstVertex = false;
     }
+    if (stopped()) return std::nullopt;
     for (auto& vertex : out.vertices) {
         const auto color = sampleRainbow(low < high
             ? (double(vertex.position[2]) - low) / (double(high) - low) : .5);
         for (std::size_t axis = 0; axis < 3; ++axis) vertex.color[axis] = float(color[axis]);
         vertex.color[3] = 1.f;
     }
+    if (stopped()) return std::nullopt;
     std::size_t triangleCount = 0;
     topology->visitTriangles([&](auto, auto, auto) { ++triangleCount; });
     if (!triangleCount || triangleCount > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t) / 3U)
         return std::nullopt;
+    if (stopped()) return std::nullopt;
     out.indices.reserve(triangleCount * 3U);
     topology->visitTriangles([&](auto a, auto b, auto c) {
         out.indices.insert(out.indices.end(), {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b),
                                                static_cast<std::uint32_t>(c)});
     });
 
-    accumulateSurfaceNormals(out);
+    if (!accumulateSurfaceNormals(out, cancelled)) return std::nullopt;
     out.source = ScalarImageSource{std::move(image),std::move(*topology),revision,origin};
     return out;
 }

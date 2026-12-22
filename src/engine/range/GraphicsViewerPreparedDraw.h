@@ -25,9 +25,12 @@ struct GraphicsViewerPreparedDrawPayload
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
     std::optional<ge::rhi::DrawPayload> payload;
 #endif
-    /** Organized-cloud point count captured before the cloud spans were
-     *  released; zero for a surface payload and for an invalid cloud. */
+    /** Point count of a cloud or a directly supplied mesh. An organized cloud
+     *  keeps it also when packing failed, because its spans were released;
+     *  zero for a derived surface and for an invalid cloud. */
     std::size_t pointCount = 0;
+    /** Triangle count of a directly supplied mesh, otherwise zero. */
+    std::size_t triangleCount = 0;
 
     /** False when packing failed; installing such a payload clears the view. */
     [[nodiscard]] bool isDrawable() const noexcept
@@ -86,6 +89,39 @@ inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
         holder->payload = std::nullopt;
     }
     cloud = PointCloudData{};
+    return holder;
+}
+
+// Packs geometry that a frame supplies directly on the calling (worker)
+// thread. The payload shares the frame's immutable samples for picking. The
+// counts stay zero when packing fails, so the view is cleared.
+[[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
+    const PointCloudData& cloud, const std::atomic<bool>* cancelled)
+{
+    auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
+    holder->payload = ge::rhi::makeDrawPayload(cloud, kGraphicsViewerDeferredDrawRevision, cancelled);
+    if (holder->payload) holder->pointCount = cloud.xyz.size() / 3U;
+    return holder;
+}
+
+[[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
+    const SurfaceMeshData& mesh, const std::atomic<bool>* cancelled)
+{
+    auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
+    holder->payload = ge::rhi::makeDrawPayload(mesh, kGraphicsViewerDeferredDrawRevision, cancelled);
+    if (holder->payload)
+    {
+        holder->pointCount = mesh.xyz.size() / 3U;
+        holder->triangleCount = mesh.triangles.size() / 3U;
+    }
+    return holder;
+}
+
+[[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
+    const GraphicsImage& image, const std::atomic<bool>* cancelled)
+{
+    auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
+    holder->payload = ge::rhi::makeScalarImagePayload(image, kGraphicsViewerDeferredDrawRevision, cancelled);
     return holder;
 }
 #endif

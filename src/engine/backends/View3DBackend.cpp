@@ -388,6 +388,32 @@ void View3DBackend::setPointCloudPayload(
     }
 }
 
+void View3DBackend::setSurfaceMeshPayload(
+    std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload, const std::uint64_t conversionRevision)
+{
+    const std::size_t pointCount = payload ? payload->pointCount : 0;
+    const std::size_t triangleCount = payload ? payload->triangleCount : 0;
+    const bool visible = withRenderer(m_widget, [&](auto& view) {
+        return installPreparedDraw(view, payload, conversionRevision);
+    });
+    m_statusIsPointCloud = false;
+    m_statusPointCount = 0;
+    m_statusSummary = visible ? tr("%1 pts / %2 tris").arg(pointCount).arg(triangleCount) : tr("No 3D frame");
+}
+
+void View3DBackend::setScalarImagePayload(
+    const QSize extent, std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
+    const std::uint64_t conversionRevision)
+{
+    const bool visible = withRenderer(m_widget, [&](auto& view) {
+        return installPreparedDraw(view, payload, conversionRevision);
+    });
+    m_statusIsPointCloud = false;
+    m_statusSummary = visible
+        ? tr("%1x%2 (X/Y pixels, Z value)").arg(extent.width()).arg(extent.height())
+        : tr("No 3D frame");
+}
+
 void View3DBackend::setSurfaceMesh(
     const SurfaceMeshData& mesh, const std::uint64_t conversionRevision)
 {

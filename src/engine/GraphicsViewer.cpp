@@ -365,10 +365,13 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
               {
                   if (active)
                   {
-                      if (!m_derivedBuildTaskActive && m_displayedDerivedSource == nullptr)
+                      if (!m_derivedBuildTaskActive && m_displayedDerivedSource == nullptr
+                          && !m_directGeometryDisplayed)
                       {
+                          using Kind = graphics::presentation::DerivedBuildKind;
                           m_derivedBuildTaskActive = true;
-                          beginLongTask(kind == graphics::presentation::DerivedBuildKind::Surface
+                          beginLongTask(kind == Kind::DirectScalarImage ? tr("Building image surface...")
+                                        : kind == Kind::Surface || kind == Kind::DirectSurfaceMesh
                                             ? tr("Building surface...")
                                             : tr("Building point cloud..."));
                       }
@@ -1483,18 +1486,88 @@ bool GraphicsViewer::applyDerivedRange(const graphics::presentation::DerivedBuil
         return false;
     }
 
+    graphics::presentation::DerivedBuildRequest request;
+    request.source = currentFrameView().rangeFrame;
+    request.topology = m_cachedSurfaceTopology;
+    request.kind = kind;
+    return submitDerivedBuild(std::move(request));
+}
+
+bool GraphicsViewer::submitDirectGeometry(const graphics::presentation::DerivedBuildKind kind)
+{
+    graphics::presentation::DerivedBuildRequest request;
+    request.direct = activeDirectGeometry(kind);
+    request.kind = kind;
+    return submitDerivedBuild(std::move(request));
+}
+
+std::optional<graphics::presentation::DerivedBuildKind> GraphicsViewer::activeDerivedBuildKind() const
+{
+    using Kind = graphics::presentation::DerivedBuildKind;
+    const bool packsDirect = packsDirectGeometryOnWorker();
+    if (m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    {
+        if (m_activeView.pointCloudData)
+        {
+            return packsDirect ? std::optional(Kind::DirectPointCloud) : std::nullopt;
+        }
+        return currentFrameView().canDerivePointCloud() ? std::optional(Kind::PointCloud) : std::nullopt;
+    }
+    if (m_displayMode != GraphicsDisplayMode::Surface3D)
+    {
+        return std::nullopt;
+    }
+    switch (resolveSurfaceDisplaySource())
+    {
+    case SurfaceDisplaySource::RangeFrame:
+        return Kind::Surface;
+    case SurfaceDisplaySource::SurfaceMesh:
+        return packsDirect && m_activeView.surfaceMeshData ? std::optional(Kind::DirectSurfaceMesh) : std::nullopt;
+    case SurfaceDisplaySource::ScalarImage:
+        return packsDirect ? std::optional(Kind::DirectScalarImage) : std::nullopt;
+    case SurfaceDisplaySource::None:
+        break;
+    }
+    return std::nullopt;
+}
+
+graphics::presentation::DirectGeometry GraphicsViewer::activeDirectGeometry(
+    const graphics::presentation::DerivedBuildKind kind) const
+{
+    using Kind = graphics::presentation::DerivedBuildKind;
+    switch (kind)
+    {
+    case Kind::DirectPointCloud:
+        return {m_activeView.pointCloudData};
+    case Kind::DirectSurfaceMesh:
+        return {m_activeView.surfaceMeshData};
+    case Kind::DirectScalarImage:
+        // Aliases the image inside the current frame, as the range resource does.
+        for (const auto& image : m_activeView.root->images())
+        {
+            if (QStringView(m_activeView.activeImageResourceId)
+                    .compare(QUtf8StringView(image.descriptor.id.data(), image.descriptor.id.size())) == 0)
+            {
+                return {std::shared_ptr<const GraphicsImage>(m_activeView.root, &image.payload)};
+            }
+        }
+        break;
+    case Kind::PointCloud:
+    case Kind::Surface:
+        break;
+    }
+    return {};
+}
+
+bool GraphicsViewer::submitDerivedBuild(graphics::presentation::DerivedBuildRequest request)
+{
     // First free the tracking entry of the build that this one replaces; otherwise the renderer
     // would drop the running build, whose result may still be displayed.
     if (!m_derivedBuildPipeline->supersedePending())
     {
         return false;
     }
-    const std::uint64_t conversionRevision = submitView3DConversionForResource();
-    graphics::presentation::DerivedBuildRequest request;
-    request.source = currentFrameView().rangeFrame;
-    request.topology = m_cachedSurfaceTopology;
-    request.kind = kind;
-    request.conversionRevision = conversionRevision;
+    request.conversionRevision = submitView3DConversionForResource();
     if (const PageEntry* entry = activeTabEntry())
     {
         request.fence.tabId = entry->pageId;
@@ -1541,13 +1614,12 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
         return slot.binding.slot == result.fence.sourceSlot
             && slot.binding.incarnation == result.fence.sourceIncarnation;
     }();
-    const bool displayedKind = tabCurrent
-        && (result.kind == graphics::presentation::DerivedBuildKind::Surface
-            ? m_displayMode == GraphicsDisplayMode::Surface3D
-                && resolveSurfaceDisplaySource() == SurfaceDisplaySource::RangeFrame
-            : m_displayMode == GraphicsDisplayMode::PointCloud3D && m_activeView.pointCloudData == nullptr);
+    const bool displayedKind = tabCurrent && activeDerivedBuildKind() == result.kind;
+    const bool sameContent = !result.direct.isEmpty()
+        ? result.direct == activeDirectGeometry(result.kind)
+        : result.source == currentFrameView().rangeFrame;
     const bool newest = displayedKind && result.generation == m_derivedBuildPipeline->generation()
-        && result.source == currentFrameView().rangeFrame
+        && sameContent
         && (result.fence.tabId.isEmpty()
             || m_sourceState.sourceSlots[m_activeView.activeSlot].revision == result.fence.sourceRevision);
     // A newer frame of the same tab waits, but this geometry is still newer than what is on screen.
@@ -1567,7 +1639,12 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
     {
         const QString inspectionResource = activeRangePageId();
         const auto cameraBefore = m_view3DBackend->cameraState();
-        if (result.kind == graphics::presentation::DerivedBuildKind::Surface && result.surface)
+        if (!result.direct.isEmpty() && result.drawPayload && result.drawPayload->isDrawable())
+        {
+            showDirectGeometry(std::move(result));
+            if (!self) return {true, true};
+        }
+        else if (result.kind == graphics::presentation::DerivedBuildKind::Surface && result.surface)
         {
             m_displayedDerivedSource = result.source;
             m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
@@ -1632,12 +1709,44 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
                 << result.generation << "frameError=" << static_cast<int>(result.cloudError);
             m_activeView.pointCloudPointCount = 0;
             m_displayedDerivedSource.reset();
+            m_directGeometryDisplayed = false;
             m_view3DBackend->clearData();
         }
         if (self) completeDerivedViewReset(result.generation, cameraBefore);
         return {true, true};
     }
     return {false, false};
+}
+
+void GraphicsViewer::showDirectGeometry(graphics::presentation::DerivedBuildResult result)
+{
+    using Kind = graphics::presentation::DerivedBuildKind;
+    const QPointer<GraphicsViewer> self(this);
+    m_displayedDerivedSource.reset();
+    m_directGeometryDisplayed = true;
+    m_view3DBackend->setInitialViewHint(
+        result.kind == Kind::DirectPointCloud ? m_activeView.pointCloudInitialView
+        : result.kind == Kind::DirectSurfaceMesh ? m_activeView.surfaceInitialView
+                                                 : std::nullopt);
+    if (!self) return;
+    beginView3DRenderTask(result.kind == Kind::DirectPointCloud ? tr("Displaying point cloud...")
+                          : result.kind == Kind::DirectSurfaceMesh ? tr("Displaying surface mesh...")
+                                                                   : tr("Displaying surface..."));
+    if (!self) return;
+    if (result.kind == Kind::DirectPointCloud)
+    {
+        m_view3DBackend->setPointCloudPayload(std::move(result.drawPayload), result.conversionRevision);
+    }
+    else if (result.kind == Kind::DirectSurfaceMesh)
+    {
+        m_view3DBackend->setSurfaceMeshPayload(std::move(result.drawPayload), result.conversionRevision);
+    }
+    else
+    {
+        const auto image = std::get<std::shared_ptr<const GraphicsImage>>(result.direct.value);
+        m_view3DBackend->setScalarImagePayload(
+            QSize(image->width, image->height), std::move(result.drawPayload), result.conversionRevision);
+    }
 }
 
 void GraphicsViewer::completeDerivedViewReset(
@@ -1653,7 +1762,8 @@ void GraphicsViewer::completeDerivedViewReset(
         return;
     }
     const QPointer<GraphicsViewer> self(this);
-    m_view3DBackend->resetView();
+    if (m_derivedViewReset->restored) (void)m_view3DBackend->setCameraState(*m_derivedViewReset->restored);
+    else m_view3DBackend->resetView();
     if (!self)
     {
         return;
@@ -1681,6 +1791,7 @@ void GraphicsViewer::cancelDerivedBuild()
     }
     m_cachedSurfaceTopology.reset();
     m_displayedDerivedSource.reset();
+    m_directGeometryDisplayed = false;
 }
 
 void GraphicsViewer::deferDerivedBuildsWhileHidden()
@@ -9345,6 +9456,7 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
     }
     ++m_viewGeneration;
     m_pendingTabCameraRestore.reset();
+    m_derivedViewReset.reset();
     clearActiveViewProjection();
     if (!self)
     {
@@ -9572,7 +9684,7 @@ void GraphicsViewer::resetView()
         if (m_derivedBuildPipeline->inFlight())
         {
             m_derivedViewReset = DerivedViewReset{m_activeView.activeTabId, m_derivedBuildPipeline->generation(),
-                                                  m_view3DBackend->cameraState()};
+                                                  m_view3DBackend->cameraState(), std::nullopt};
         }
     }
     else
@@ -10104,15 +10216,10 @@ void GraphicsViewer::applyVisibleBackendPayload()
     if (!self || !imageBackendGuard) return;
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
-    const bool rangeSurface = surfaceSource == SurfaceDisplaySource::RangeFrame;
     // Resolve against the established camera before replacing the displayed payload.
     if (render) m_view3DBackend->setScreenProjection(resolveScreenProjection());
-    const bool rangeCloud = m_displayMode == GraphicsDisplayMode::PointCloud3D
-        && !m_activeView.pointCloudData && currentFrameView().canDerivePointCloud();
-    const auto kind = rangeSurface ? graphics::presentation::DerivedBuildKind::Surface
-                                   : graphics::presentation::DerivedBuildKind::PointCloud;
-    if ((!rangeSurface && !rangeCloud)
-        || (m_derivedBuildPipeline->isRunning() && m_derivedBuildPipeline->runningKind() != kind))
+    const auto buildKind = activeDerivedBuildKind();
+    if (!buildKind || (m_derivedBuildPipeline->isRunning() && m_derivedBuildPipeline->runningKind() != *buildKind))
         cancelDerivedBuild();
     if (!self || !imageBackendGuard) return;
 
@@ -10206,6 +10313,12 @@ void GraphicsViewer::applyVisibleBackendPayload()
         {
             m_view3DBackend->setInitialViewHint(std::nullopt);
             if (!self) return;
+            if (buildKind == graphics::presentation::DerivedBuildKind::DirectScalarImage)
+            {
+                submitDirectGeometry(*buildKind);
+                if (!self || !imageBackendGuard) return;
+                break;
+            }
             beginView3DRenderTask(tr("Building image surface..."));
             if (!self) return;
             if (m_activeView.root == nullptr || !currentFrameView().hasValidImage()) return;
@@ -10218,7 +10331,8 @@ void GraphicsViewer::applyVisibleBackendPayload()
             if (hasSurfaceMeshData(m_activeView.surfaceMeshData))
             {
                 m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
-                presentSurfaceMesh(*m_activeView.surfaceMeshData);
+                if (buildKind) submitDirectGeometry(*buildKind);
+                else presentSurfaceMesh(*m_activeView.surfaceMeshData);
             }
             else if (!m_activeView.hasLiveSurfaceMeshData)
             {
@@ -10246,7 +10360,8 @@ void GraphicsViewer::applyVisibleBackendPayload()
         else if (m_activeView.pointCloudData != nullptr)
         {
             m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
-            presentPointCloud(*m_activeView.pointCloudData);
+            if (buildKind) submitDirectGeometry(*buildKind);
+            else presentPointCloud(*m_activeView.pointCloudData);
         }
         else
         {
@@ -10265,6 +10380,13 @@ void GraphicsViewer::applyVisibleBackendPayload()
         const GraphicsCameraState camera = *m_pendingTabCameraRestore;
         m_pendingTabCameraRestore.reset();
         (void)m_view3DBackend->setCameraState(camera);
+        if (!self) return;
+        // The tab's own geometry may still be built; its first install must not change this camera.
+        if (m_derivedBuildPipeline->inFlight())
+        {
+            m_derivedViewReset = DerivedViewReset{m_activeView.activeTabId, m_derivedBuildPipeline->generation(),
+                                                  m_view3DBackend->cameraState(), camera};
+        }
     }
     m_tabModePendingPayload = false;
 }

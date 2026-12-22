@@ -113,6 +113,9 @@ enum class DerivedBuildKind;
 class PresentationScheduler;
 struct DerivedBuildDelivery;
 struct DerivedBuildFinished;
+struct DerivedBuildRequest;
+struct DerivedBuildResult;
+struct DirectGeometry;
 struct PresentationItem;
 struct PresentationRequest;
 struct PresentationDocumentRoot;
@@ -1240,6 +1243,15 @@ private:
     bool applyPointCloudFromRangeFrame();
     /** Schedules CPU range derivation on the derived build pipeline. */
     bool applyDerivedRange(graphics::presentation::DerivedBuildKind kind);
+    /** Schedules packing of directly supplied geometry; only for the RHI backend. */
+    bool submitDirectGeometry(graphics::presentation::DerivedBuildKind kind);
+    /** Stamps the current tab, source and conversion revision and submits the build. */
+    bool submitDerivedBuild(graphics::presentation::DerivedBuildRequest request);
+    /** Build that the current mode and content need, or empty when the GUI thread presents them. */
+    [[nodiscard]] std::optional<graphics::presentation::DerivedBuildKind> activeDerivedBuildKind() const;
+    [[nodiscard]] graphics::presentation::DirectGeometry activeDirectGeometry(
+        graphics::presentation::DerivedBuildKind kind) const;
+    void showDirectGeometry(graphics::presentation::DerivedBuildResult result);
     /** Applies one finished derived result: currency decision, topology cache and install. */
     graphics::presentation::DerivedBuildDelivery applyDerivedBuildResult(
         graphics::presentation::DerivedBuildFinished finished);
@@ -1837,16 +1849,20 @@ private:
     /** Source grid of the derived geometry currently in the 3D view, or null. */
     std::shared_ptr<const RangeFrame> m_displayedDerivedSource;
     bool m_derivedBuildTaskActive = false;
-    /** A view reset made while a build was in flight; the build's result is fitted as well. */
+    /** A view reset or tab camera restore made while a build was in flight; it also applies to the result. */
     struct DerivedViewReset
     {
         QString tabId;
         /** Newest build at the reset; the reset ends once that build, or a later one, is shown. */
         std::uint64_t generation = 0;
-        /** Camera the reset left; any later camera change cancels it. */
+        /** Camera that is on screen since then; any later camera change cancels it. */
         std::optional<GraphicsCameraState> camera;
+        /** Saved tab camera to restore, or empty for a view reset. */
+        std::optional<GraphicsCameraState> restored;
     };
     std::optional<DerivedViewReset> m_derivedViewReset;
+    /** Directly supplied geometry packed by the worker is on screen. */
+    bool m_directGeometryDisplayed = false;
 
     /** Latest Open request: at most one decoding operation and one replaceable pending request. */
     struct PendingOpen

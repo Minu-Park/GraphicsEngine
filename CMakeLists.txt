@@ -1204,6 +1204,17 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         )
         graphicsengine_add_qtest(GraphicsEngineFrameRoutingTests)
         graphicsengine_set_test_runtime(GraphicsEngineFrameRoutingTests)
+        if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+            # The rest of this suite inspects VTK objects; these cases apply to the RHI Viewer.
+            add_test(NAME GraphicsEngineRhiDerivedBuildTests COMMAND GraphicsEngineFrameRoutingTests
+                directGeometryIsPackedByTheWorkerForRhi directBuildFollowsItsOwnContent
+                directBuildKeepsTheRestoredTabCamera derivedBuildSurvivesPresentationChange
+                viewResetDuringDerivedBuildFitsItsResult supersededDerivedBuildIsShownWhileNewerWaits
+                supersededDerivedBuildIsDroppedAfterInvalidation)
+            graphicsengine_set_test_runtime(GraphicsEngineRhiDerivedBuildTests)
+            set_property(TEST GraphicsEngineRhiDerivedBuildTests APPEND PROPERTY
+                ENVIRONMENT "GRAPHICSENGINE_VIEWER_BACKEND=rhi")
+        endif()
     endif()
 
     qt_add_executable(GraphicsEnginePresentationSchedulerTests

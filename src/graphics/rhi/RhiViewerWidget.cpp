@@ -156,10 +156,9 @@ bool RhiViewerWidget::installPreparedDrawPayload(std::optional<DrawPayload> payl
     auto scope = std::exchange(m_nextRangeInspectionResource, {});
     const bool visible = payload.has_value();
     if (visible && payload->source) {
-        if (auto* source = std::get_if<OrganizedSource>(&*payload->source)) {
-            source->revision = m_internalRevision;
+        std::visit([this](auto& source) { source.revision = m_internalRevision; }, *payload->source);
+        if (auto* source = std::get_if<OrganizedSource>(&*payload->source))
             source->inspectionResource = std::move(scope);
-        }
     }
     present(std::move(payload), revision);
     return visible;
