@@ -30,6 +30,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include "engine/backends/MultiSourceImageBackend.h"
+#include "engine/presentation/LivePresentationCycle.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/ScreenProjection.h"
 
@@ -432,7 +433,7 @@ public:
      */
     void setLiveAnalysisMaxHz(int maxHz);
     /** @brief Returns the configured automatic Live calculation cap. */
-    [[nodiscard]] int liveAnalysisMaxHz() const noexcept { return m_liveAnalysisMaxHz; }
+    [[nodiscard]] int liveAnalysisMaxHz() const noexcept { return m_livePresentationCycle.maxHz(); }
     /** @brief Copies source-qualified plot/Measure binding state; GUI thread only. IDs survive Live refresh, not removal. */
     [[nodiscard]] QJsonArray liveAnalysisBindings() const;
     /** @brief Copies live-binding state whose owning tab belongs to `binding`, across attached and detached hosts. GUI thread only. */
@@ -1761,7 +1762,6 @@ private:
     // stay on this host object; only their per-source epoch state moved into
     // AuthoritativeSourceState.
     QVector<LiveAnalysisBinding> m_liveAnalysisBindings;
-    int m_liveAnalysisMaxHz = 0;
     struct LiveCalculation
     {
         QUuid bindingId;
@@ -1786,36 +1786,8 @@ private:
         /** Presentation Host owning the binding and its plot/Measure views (F3 multi-host). */
         QPointer<GraphicsViewer> owningHost;
     };
-    /** Exact pending post-commit barrier target, qualified by its owning logical tab. */
-    struct LiveBarrierKey
-    {
-        QString tabId;
-        std::uint64_t tabGeneration = 0;
-        std::uint64_t hostBindingGeneration = 0;
-        QString targetIdentity;
-        [[nodiscard]] friend bool operator==(const LiveBarrierKey& left, const LiveBarrierKey& right)
-        {
-            return left.tabId == right.tabId && left.tabGeneration == right.tabGeneration
-                && left.hostBindingGeneration == right.hostBindingGeneration
-                && left.targetIdentity == right.targetIdentity;
-        }
-        [[nodiscard]] friend bool operator<(const LiveBarrierKey& left, const LiveBarrierKey& right)
-        {
-            if (left.tabId != right.tabId) return left.tabId < right.tabId;
-            if (left.tabGeneration != right.tabGeneration) return left.tabGeneration < right.tabGeneration;
-            if (left.hostBindingGeneration != right.hostBindingGeneration)
-                return left.hostBindingGeneration < right.hostBindingGeneration;
-            return left.targetIdentity < right.targetIdentity;
-        }
-    };
-    /** Registration-complete gate for the post-commit multi-target pacing barrier. */
-    struct LiveBarrierState
-    {
-        bool registrationComplete = false;
-        bool settled = false;
-        std::set<LiveBarrierKey> pending;
-    };
-    struct LivePresentationWork;
+    /** Exact pending post-commit barrier target; key owned by the Live cycle. */
+    using LiveBarrierKey = graphics::presentation::LivePresentationCycle::BarrierKey;
     /** @brief Starts paired Live presentation; only Live work uses a worker. */
     bool startLivePresentation(SchedulerItem& item);
     void calculateLivePresentation();
@@ -1842,27 +1814,16 @@ private:
     [[nodiscard]] std::vector<std::tuple<LiveBarrierKey, GraphicsPresentationTarget, QPointer<GraphicsViewer>>>
         liveBarrierTargets(const GraphicsSourceRevision& committed,
                            const std::shared_ptr<const GraphicsFrame>& root) const;
-    /** @brief Settles one barrier target idempotently; resumes only once registration completed. */
-    void settleLiveBarrierTarget(const std::shared_ptr<LiveBarrierState>& barrier, std::uint64_t serial,
-                                 const LiveBarrierKey& key);
     /** @brief Settles only one tab's pending barrier targets (switch, hide-all, retirement). */
     void settleLiveBarrierTargetsForTab(const QString& tabId);
-    /** @brief Starts the adaptive resume slack once the barrier is complete, empty and unsettled. */
-    void maybeResumeLiveBarrier(const std::shared_ptr<LiveBarrierState>& barrier, std::uint64_t serial);
-    /** @brief Releases the active cycle, then wakes bounded ingress. */
-    void finishLivePresentation(bool accepted);
-    std::unique_ptr<LivePresentationWork> m_livePresentationWork;
-    std::uint64_t m_livePresentationEpoch = 0;
-    std::uint64_t m_livePresentationRevision = 0;
-    std::uint64_t m_livePresentationSerial = 0;
-    bool m_livePresentationCommitting = false;
     std::shared_ptr<const GraphicsPresentationRouteState> m_applyingRoute;
-    QTimer* m_livePresentationResumeTimer = nullptr;
-    GraphicsDiagnosticTiming m_diagnosticLivePresentation;
-    qint64 m_livePresentationLastCostUs = 0;
-    int m_livePresentationDelayMs = 0;
-    QThreadPool m_liveAnalysisPool;
-    QFutureWatcher<QVector<LiveCalculation>> m_liveAnalysisWatcher;
+    /**
+     * Live presentation cycle owner. Declared where the former Live members
+     * were: the destructor body stops it and joins its pool before the
+     * scheduler member (declared last) is destroyed, and its own teardown
+     * invokes no callback into this viewer.
+     */
+    graphics::presentation::LivePresentationCycle m_livePresentationCycle;
     struct ViewRateSample
     {
         qint64 timeMs = 0;

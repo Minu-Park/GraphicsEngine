@@ -3306,7 +3306,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPaire
     }
     else input.onApplied = observe;
     QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
-    QTRY_VERIFY(!observations.empty() && !engine.m_livePresentationWork);
+    QTRY_VERIFY(!observations.empty() && !engine.m_livePresentationCycle.isActive());
     QCOMPARE(observations.size(), std::size_t(1));
     QCOMPARE(observations.front().mean, 99.0);
     QCOMPARE(observations.front().displayed, observations.front().current);
@@ -3384,7 +3384,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(0));
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(99));
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3));
     engine.setDiagnosticsEnabled(false);
     engine.setDiagnosticsEnabled(true);
@@ -3417,7 +3417,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
         QTest::qWait(1);
     }
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(999));
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     const auto durationMs = elapsed.elapsed();
     heartbeat.stop();
     const quint64 upperBound = 3 * (1 + (durationMs * 20) / 1000);
@@ -3524,8 +3524,8 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     };
     QVERIFY(submit(frame(128, 11)));
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(11));
-    QTRY_VERIFY(!engine.m_livePresentationWork);
-    const auto smallCost = engine.m_livePresentationLastCostUs;
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
+    const auto smallCost = engine.m_livePresentationCycle.lastCostUs();
 
     auto heavy = frame(4096, 40);
     QElapsedTimer clock;
@@ -3540,15 +3540,15 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
         const auto now = clock.elapsed();
         maxGap = std::max(maxGap, now - previous);
         previous = now;
-        if (engine.m_liveAnalysisWatcher.isRunning()) ++whileComputing;
+        if (engine.m_livePresentationCycle.analysisWatcher().isRunning()) ++whileComputing;
     });
     heartbeat.start();
     QVERIFY(submit(std::move(heavy)));
     QTRY_COMPARE_WITH_TIMEOUT(activeRoot(engine).metadata().frameIndex, std::uint64_t(40), 15000);
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     heartbeat.stop();
-    const auto largeCost = engine.m_livePresentationLastCostUs;
-    const auto largeSlack = engine.m_livePresentationDelayMs;
+    const auto largeCost = engine.m_livePresentationCycle.lastCostUs();
+    const auto largeSlack = engine.m_livePresentationCycle.resumeDelayMs();
     QVERIFY(whileComputing > 0);
     QVERIFY(largeCost > smallCost);
     QCOMPARE(largeSlack, int(std::max<qint64>(2, (largeCost + 3999) / 4000)));
@@ -3561,10 +3561,10 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     const auto syncWallMs = sync.elapsed();
     QVERIFY(submit(frame(128, 42)));
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(42));
-    QTRY_VERIFY(!engine.m_livePresentationWork);
-    QVERIFY(engine.m_livePresentationDelayMs < largeSlack);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
+    QVERIFY(engine.m_livePresentationCycle.resumeDelayMs() < largeSlack);
     qInfo() << "Adaptive workload smallCostUs" << smallCost << "largeCostUs" << largeCost
-            << "largeSlackMs" << largeSlack << "recoveredSlackMs" << engine.m_livePresentationDelayMs
+            << "largeSlackMs" << largeSlack << "recoveredSlackMs" << engine.m_livePresentationCycle.resumeDelayMs()
             << "workerHeartbeats" << whileComputing << "heartbeatMaxGapMs" << maxGap
             << "synchronousGuiWallMs" << syncWallMs;
 }
@@ -3594,7 +3594,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
         return input;
     };
     // Occupy the only worker until the engine has retained the old paired display.
-    AnalysisPoolGate pairingGate(engine.m_liveAnalysisPool);
+    AnalysisPoolGate pairingGate(engine.m_livePresentationCycle.analysisPool());
     QVERIFY(pairingGate.waitForEntry());
     std::atomic<bool> done{false}, accepted{false};
     bool pairObserved = false;
@@ -3618,7 +3618,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
         engine.beginPresentationShutdown();
         producer.join();
     });
-    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+    QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
     QVERIFY(!done.load());
     QCOMPARE(plot->analysisData().statistics.front().mean, 10.0);
     QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(0));
@@ -3631,7 +3631,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
     QElapsedTimer observedWork;
     observedWork.start();
     QTRY_VERIFY(observedWork.elapsed() >= 120);
-    QVERIFY(engine.m_livePresentationWork);
+    QVERIFY(engine.m_livePresentationCycle.isActive());
     pairingGate.release();
     QTRY_VERIFY(pairObserved);
     QTRY_VERIFY(done.load());
@@ -3639,19 +3639,19 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
     // Design (P6 run 2, terminal event and exact-target pacing): `Applied` is reported at the commit,
     // and the Live pairing then waits for the exact target receipt of that commit before it ends. The
     // removed Strict waiter used to hold the producer until the paint, which this assertion relied on.
-    QTRY_VERIFY(!engine.m_livePresentationWork);
-    QVERIFY(engine.m_livePresentationDelayMs >= 30);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
+    QVERIFY(engine.m_livePresentationCycle.resumeDelayMs() >= 30);
     QCOMPARE(plot->analysisData().series.front().y.size(), 16);
 
     // A clear with claimed analysis queued cannot restore the old source or publish its result.
-    AnalysisPoolGate clearGate(engine.m_liveAnalysisPool);
+    AnalysisPoolGate clearGate(engine.m_livePresentationCycle.analysisPool());
     QVERIFY(clearGate.waitForEntry());
     QVERIFY(submitFrame(engine, incoming(), Lane::Configured));
-    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+    QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
     const auto displayed = engine.m_liveAnalysisBindings.front().displayedGeneration;
     engine.clearData();
     clearGate.release();
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     QVERIFY(!activeRoot(engine).isValid());
     QCOMPARE(engine.m_liveAnalysisBindings.front().displayedGeneration, displayed);
     QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(1));
@@ -3666,7 +3666,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
     closing->showAnalysisFromRequest(request);
     QTRY_COMPARE(closing->m_liveAnalysisBindings.size(), 1);
     closing->handleLivePlotModeRequested(closing->m_liveAnalysisBindings.front().plot, true);
-    AnalysisPoolGate closingGate(closing->m_liveAnalysisPool);
+    AnalysisPoolGate closingGate(closing->m_livePresentationCycle.analysisPool());
     QVERIFY(closingGate.waitForEntry());
     auto closingFrame = incoming();
     closingFrame.onTerminal = [&](GraphicsFrameOutcome outcome)
@@ -3684,7 +3684,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
         if (closing) closing->beginPresentationShutdown();
         closingProducer.join();
     });
-    QTRY_VERIFY(closing->m_livePresentationWork != nullptr);
+    QTRY_VERIFY(closing->m_livePresentationCycle.isActive());
     QCOMPARE(closingTerminals.load(), 0U);
     closingGate.release(); // Teardown waits for the analysis pool; do not pump GUI events here.
     closing.reset();
@@ -3716,9 +3716,9 @@ void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesReten
 
     // Deterministically keep the Live job queued so the engine is destroyed
     // while startLivePresentation still owns an analysis retention.
-    engine->m_liveAnalysisPool.setMaxThreadCount(1);
+    engine->m_livePresentationCycle.analysisPool().setMaxThreadCount(1);
     {
-        AnalysisPoolGate gate(engine->m_liveAnalysisPool);
+        AnalysisPoolGate gate(engine->m_livePresentationCycle.analysisPool());
         QVERIFY(gate.waitForEntry());
         FrameInput input;
         input.payload = buildFrame([&](GraphicsFrameBuilder& builder) {
@@ -3727,7 +3727,7 @@ void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesReten
         });
         input.onTerminal = [&outcomes](GraphicsFrameOutcome outcome) { outcomes.push_back(outcome); };
         QVERIFY(submitFrame(*engine, std::move(input), Lane::Configured));
-        QTRY_VERIFY(engine->m_livePresentationWork != nullptr);
+        QTRY_VERIFY(engine->m_livePresentationCycle.isActive());
         QVERIFY(outcomes.empty());
     }
 
@@ -3768,7 +3768,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
     QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 2);
     for (auto& binding : engine.m_liveAnalysisBindings)
         engine.handleLivePlotModeRequested(binding.plot, true);
-    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    auto blocker = QtConcurrent::run(&engine.m_livePresentationCycle.analysisPool(), [] { QThread::msleep(100); });
     QStringList order;
     const auto submit = [&](const char* source, int value)
     {
@@ -3785,19 +3785,19 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
         return submitFrame(engine, std::move(input), Lane::Configured);
     };
     QVERIFY(submit("a", 11));
-    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+    QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
     QVERIFY(submit("b", 22));
     QVERIFY(submit("a", 33));
     QVERIFY(submit("a", 44));
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(2));
     QTRY_COMPARE(order.size(), 3);
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     QCOMPARE(order, QStringList({"a11", "b22", "a44"}));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1));
     for (const auto& binding : engine.m_liveAnalysisBindings)
         QCOMPARE(binding.plot->analysisData().statistics.front().mean, binding.sourceId == pageOf(engine, "a") ? 44.0 : 22.0);
 
-    blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    blocker = QtConcurrent::run(&engine.m_livePresentationCycle.analysisPool(), [] { QThread::msleep(100); });
     std::atomic<bool> orderedDone{false};
     std::thread orderedProducer([&]()
     {
@@ -3812,12 +3812,12 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
         orderedDone = true;
     });
     auto orderedJoin = qScopeGuard([&] { engine.beginPresentationShutdown(); orderedProducer.join(); });
-    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+    QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
     QTRY_VERIFY(orderedDone.load()); // The Ordered slot is occupied while the worker runs.
     QVERIFY(submit("b", 66));
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(2));
     QTRY_COMPARE(order.size(), 6);
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     QCOMPARE(order.mid(3), QStringList({"a55", "b66", "a77"}));
 }
 
@@ -3865,12 +3865,12 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndepende
         if (binding.sourceId == b) binding.refreshPending = true;
     bool applied = false;
     input.onApplied = [&] { applied = true; };
-    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    auto blocker = QtConcurrent::run(&engine.m_livePresentationCycle.analysisPool(), [] { QThread::msleep(100); });
     QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
-    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+    QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
     QVERIFY(!applied);
     QTRY_VERIFY(applied);
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     QCOMPARE(engine.measurementGeneration(b), retainedGeneration);
     for (const auto& binding : engine.m_liveAnalysisBindings) {
         QCOMPARE(binding.displayedGeneration, engine.measurementGeneration(binding.sourceId));
@@ -4702,7 +4702,7 @@ void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransitio
     QTRY_COMPARE(viewer.m_liveAnalysisBindings.size(), 1);
     viewer.handleLivePlotModeRequested(viewer.m_liveAnalysisBindings.front().plot, true);
     QSemaphore entered, release;
-    auto blocker = QtConcurrent::run(&viewer.m_liveAnalysisPool, [&] { entered.release(); release.acquire(); });
+    auto blocker = QtConcurrent::run(&viewer.m_livePresentationCycle.analysisPool(), [&] { entered.release(); release.acquire(); });
     auto unblock = qScopeGuard([&] { release.release(); blocker.waitForFinished(); });
     QVERIFY(entered.tryAcquire(1, 5000));
     int callbacks = 0;
@@ -4710,11 +4710,11 @@ void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransitio
     frame.payload = makeFrame(20);
     frame.onApplied = [&] { ++callbacks; };
     QVERIFY(submitFrame(viewer, std::move(frame), Lane::Configured));
-    QTRY_VERIFY(viewer.m_livePresentationWork != nullptr);
+    QTRY_VERIFY(viewer.m_livePresentationCycle.isActive());
     QVERIFY(viewer.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
     release.release();
     QTRY_COMPARE(callbacks, 1);
-    QTRY_VERIFY(!viewer.m_livePresentationWork);
+    QTRY_VERIFY(!viewer.m_livePresentationCycle.isActive());
     QCOMPARE(activeRoot(viewer).metadata().frameIndex, std::uint64_t(20));
     QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::Surface3D);
 }
@@ -5097,7 +5097,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
         engine->showAnalysisFromRequest(request);
         QTRY_COMPARE(engine->m_liveAnalysisBindings.size(), 1);
         engine->handleLivePlotModeRequested(engine->m_liveAnalysisBindings.front().plot, true);
-        blocker = QtConcurrent::run(&engine->m_liveAnalysisPool, [] { QThread::msleep(100); });
+        blocker = QtConcurrent::run(&engine->m_livePresentationCycle.analysisPool(), [] { QThread::msleep(100); });
     }
     std::atomic<bool> done{false}, accepted{true};
     bool guiApplied = false;
@@ -5142,7 +5142,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
     if (!action.endsWith("hook-clear")) QVERIFY(!accepted.load());
     if (engine)
     {
-        QTRY_VERIFY(!engine->m_livePresentationWork);
+        QTRY_VERIFY(!engine->m_livePresentationCycle.isActive());
         QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(0));
         QVERIFY(accountsEveryInput(engine->presentationStats()));
         if (action != "shutdown") QVERIFY(!activeRoot(*engine).isValid());
@@ -5343,12 +5343,12 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
     // LatestOnly inputs are admitted.
     QElapsedTimer fence;
     fence.start();
-    while (engine.m_livePresentationWork == nullptr && fence.elapsed() < 2000)
+    while (!engine.m_livePresentationCycle.isActive() && fence.elapsed() < 2000)
     {
         QCoreApplication::sendPostedEvents(&engine);
         QTest::qSleep(1);
     }
-    QVERIFY(engine.m_livePresentationWork != nullptr);
+    QVERIFY(engine.m_livePresentationCycle.isActive());
 
     QVERIFY(submitFrame(engine,
         presentation(21U, [&applied]() { applied.push_back(21U); }),
@@ -5356,7 +5356,7 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
     QVERIFY(submitFrame(engine,
         presentation(22U, [&applied]() { applied.push_back(22U); }),
         Lane::Configured));
-    QVERIFY(engine.m_livePresentationWork != nullptr);
+    QVERIFY(engine.m_livePresentationCycle.isActive());
     QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1U));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
 
@@ -6312,7 +6312,7 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefersLiveAnalysisUntilReveal(
     const auto mean = [&]() { return plot->analysisData().statistics.front().mean; };
 
     // 1. Hidden while the paired analysis runs: the still-valid ticket commits with its own result.
-    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(120); });
+    auto blocker = QtConcurrent::run(&engine.m_livePresentationCycle.analysisPool(), [] { QThread::msleep(120); });
     std::atomic<bool> done{false};
     std::atomic<int> outcome{-1};
     FrameInput paired;
@@ -6320,14 +6320,14 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefersLiveAnalysisUntilReveal(
     paired.onTerminal = [&](GraphicsFrameOutcome value) { outcome = int(value); done = true; };
     std::thread producer([&]() { (void)submitFrame(engine, std::move(paired), Lane::Ordered); });
     auto join = qScopeGuard([&] { engine.beginPresentationShutdown(); if (producer.joinable()) producer.join(); });
-    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+    QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
     host.conceal();
     QVERIFY(!engine.isVisible());
     QTRY_VERIFY(done.load());
     QCOMPARE(outcome.load(), int(GraphicsFrameOutcome::Applied));
     QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(99U));
     QCOMPARE(mean(), 99.0);
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     producer.join();
 
     // 2. Hidden commits leave automatic Live analysis pending instead of computing it per frame.
@@ -6377,8 +6377,8 @@ void GraphicsEngineFrameRoutingTests::hideReleasesLivePacingAfterCommit()
     QVERIFY(submitFrame(engine, std::move(paced), Lane::Configured));
     QTRY_COMPARE(applied.load(), 1);
     QTest::qWait(50);
-    QVERIFY(engine.m_livePresentationWork != nullptr);
-    QVERIFY(!engine.m_livePresentationResumeTimer->isActive());
+    QVERIFY(engine.m_livePresentationCycle.isActive());
+    QVERIFY(!engine.m_livePresentationCycle.resumeTimer()->isActive());
 
     // The next frame is admitted but waits behind the paced commit.
     QVERIFY(submitFrame(engine, FrameInput{grayFrame(78, 78U)}, Lane::Configured));
@@ -6386,7 +6386,7 @@ void GraphicsEngineFrameRoutingTests::hideReleasesLivePacingAfterCommit()
     QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(77U));
 
     host.conceal();
-    QVERIFY(!engine.m_livePresentationWork);
+    QVERIFY(!engine.m_livePresentationCycle.isActive());
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(78U));
     QCOMPARE(applied.load(), 1);
     engine.setUpdatesEnabled(true);
@@ -7746,7 +7746,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
     // Hold the worker so the close occurs after old binding IDs have been captured.
     QSemaphore workerEntered;
     QSemaphore unblockWorker;
-    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [&] {
+    auto blocker = QtConcurrent::run(&engine.m_livePresentationCycle.analysisPool(), [&] {
         workerEntered.release();
         unblockWorker.acquire();
     });
@@ -7760,7 +7760,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
     input.payload = frame(50);
     input.onApplied = [&] { applied = true; };
     QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
-    QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+    QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
     QVERIFY(!applied);
     if (closeRegion) manager->closeRegion(results[removedResult]->region.key());
     else QVERIFY(engine.closeAnalysisResultViews(results[removedResult]->resultId));
@@ -7768,7 +7768,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
     QCOMPARE(table->rowCount(), 6);
     unblockWorker.release();
     QTRY_VERIFY(applied);
-    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     QCOMPARE(engine.m_liveAnalysisBindings.size(), 6);
     for (int field = 0; field < 3; ++field)
         QVERIFY(!engine.setLiveAnalysisBinding(before[removedResult * 3 + field].bindingId, true));
@@ -10534,7 +10534,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
         QCOMPARE(engine.tabLengthDisplayUnit(tabA), GraphicsLengthDisplayUnit::Micrometer);
         QCOMPARE(engine.tabLengthDisplayUnit(tabB), GraphicsLengthDisplayUnit::Millimeter);
 
-        AnalysisPoolGate gate(engine.m_liveAnalysisPool);
+        AnalysisPoolGate gate(engine.m_livePresentationCycle.analysisPool());
         QVERIFY(gate.waitForEntry());
         const std::uint64_t revisionBefore = slot.revision;
         int terminals = 0;
@@ -10551,7 +10551,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
             ++terminals;
         };
         QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
-        QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+        QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
         // Edit tab A's ROI and unit while its calculation is in flight.
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
         {
@@ -10566,7 +10566,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
         engine.setDisplayOptions(optionsA2);
         gate.release();
         QTRY_COMPARE(terminals, 1);
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         QCOMPARE(lastOutcome, GraphicsFrameOutcome::Applied);
         QVERIFY(freshBatchAtApplied);
         QCOMPARE(slot.revision, revisionBefore + 1);
@@ -10622,7 +10622,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
         };
         QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
         QTRY_COMPARE(terminals, 1);
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         QVERIFY(batchAtApplied);
         const int indexA = bindingIndexFor(engine, tabA);
         const int indexB = bindingIndexFor(engine, tabB);
@@ -10678,7 +10678,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
             item.request.frame = GraphicsFrame{};
         };
 #endif
-        AnalysisPoolGate gate(engine.m_liveAnalysisPool);
+        AnalysisPoolGate gate(engine.m_livePresentationCycle.analysisPool());
         QVERIFY(gate.waitForEntry());
         int terminals = 0;
         GraphicsFrameOutcome lastOutcome = GraphicsFrameOutcome::Applied;
@@ -10689,7 +10689,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
             ++terminals;
         };
         QVERIFY(submitFrame(engine, std::move(input), Lane::Configured));
-        QTRY_VERIFY(engine.m_livePresentationWork != nullptr);
+        QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
         // A newer A request races the old job; its pending state must survive.
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
         {
@@ -10704,7 +10704,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
         gate.release();
         QTRY_COMPARE(terminals, 1);
         QCOMPARE(lastOutcome, GraphicsFrameOutcome::Cancelled);
-        QVERIFY(!engine.m_livePresentationWork);
+        QVERIFY(!engine.m_livePresentationCycle.isActive());
         const int indexA = bindingIndexFor(engine, tabA);
         const int indexB = bindingIndexFor(engine, tabB);
         QVERIFY(engine.m_liveAnalysisBindings[indexA].live);
@@ -10870,7 +10870,7 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
                 && engine.m_liveAnalysisBindings[index].displayedGeneration
                     == engine.measurementGeneration(tabB);
             aPendingAtApplied = engine.presentationStats().painted == paintedBefore
-                && engine.m_livePresentationWork != nullptr;
+                && engine.m_livePresentationCycle.isActive();
         };
         input.onTerminal = [&](GraphicsFrameOutcome outcome) {
             QCOMPARE(outcome, GraphicsFrameOutcome::Applied);
@@ -10881,7 +10881,7 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
         QVERIFY(bPublishedAtApplied);
         QVERIFY(aPendingAtApplied);
         QCOMPARE(slot.revision, revisionBefore + 1);
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         QVERIFY(engine.presentationStats().painted > paintedBefore);
         // Resumed exactly once: the next commit applies.
         QVERIFY(engine.setFrame(f2cRangeImageFrame(30.0F, 30, 512)).admitted());
@@ -10924,7 +10924,7 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
         QCOMPARE(engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabB)]
                      .plot->analysisData().statistics.front().mean, 20.0);
         // No deadlock: the empty barrier settles and resumes ingress once.
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         FrameInput next;
         next.sourceId = "b";
         next.payload = singleImageFrame("image.c", other);
@@ -10986,10 +10986,10 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
         bool prematureResume = false;
         QElapsedTimer clock;
         clock.start();
-        while (clock.elapsed() < 8000 && engine.m_livePresentationWork)
+        while (clock.elapsed() < 8000 && engine.m_livePresentationCycle.isActive())
         {
             QCoreApplication::processEvents();
-            if (!engine.m_livePresentationWork && !paintedA.has_value())
+            if (!engine.m_livePresentationCycle.isActive() && !paintedA.has_value())
             {
                 prematureResume = true;
                 break;
@@ -10997,14 +10997,14 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
             QTest::qWait(1);
         }
         QVERIFY(!prematureResume);
-        if (engine.m_livePresentationWork)
+        if (engine.m_livePresentationCycle.isActive())
         {
             // Host hide during the post-commit wait settles the remaining
             // target and resumes ingress exactly once.
             engine.hide();
             QCoreApplication::processEvents();
         }
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         QCOMPARE(terminals, 1);
         engine.show();
         QVERIFY(QTest::qWaitForWindowExposed(&engine));
@@ -11017,7 +11017,7 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
         };
         QVERIFY(submitFrame(engine, std::move(next), Lane::Configured));
         QTRY_COMPARE(nextTerminals, 1);
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         QCOMPARE(engine.m_liveAnalysisBindings[bindingIndexFor(engine, tabA)]
                      .plot->analysisData().statistics.front().mean, 37.5);
     }
@@ -13239,7 +13239,7 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         const auto detachedRoot = detached.m_sourceState.sourceSlots.front().root;
         QVERIFY(ownerRoot != nullptr && detachedRoot != nullptr && ownerRoot.get() == detachedRoot.get());
         QTRY_VERIFY(detached.presentationStats().painted > detachedPaintedBefore);
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         engine.show();
     }
 
@@ -13286,11 +13286,11 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         QTest::qWait(50);
         // The Originating GV target settled synchronously during registration,
         // but the scheduler stays paused for the Detached GV target.
-        QVERIFY(engine.m_livePresentationWork != nullptr);
+        QVERIFY(engine.m_livePresentationCycle.isActive());
         QCOMPARE(plotMean(engine, tabB), 20.0);
 
         detached.hide();
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         QCOMPARE(terminals, 1);
         detached.show();
         detached.setUpdatesEnabled(true);
@@ -13306,7 +13306,7 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         QVERIFY(submitFrame(engine, std::move(next), Lane::Configured));
         QTRY_COMPARE(nextTerminals, 1);
         QTRY_COMPARE(plotMean(engine, tabB), 30.0);
-        QTRY_VERIFY(!engine.m_livePresentationWork);
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     }
 
     // Authoritative teardown: clearData, topology re-registration, Detached GV
@@ -16587,7 +16587,7 @@ void GraphicsEngineFrameRoutingTests::f4DetachedDestructionBarrierSettlementOwne
     QCoreApplication::processEvents();
     QTest::qWait(50);
     // The Detached GV barrier target is still pending on the owner.
-    QVERIFY(origin->m_livePresentationWork != nullptr);
+    QVERIFY(origin->m_livePresentationCycle.isActive());
     // Queue one more frame so the settlement resume has an eligible wake to post.
     FrameInput queuedNext;
     queuedNext.payload = f3RangeImageFrame(30.0F, 30);
@@ -17115,7 +17115,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
         engine->showAnalysisFromRequest(request);
         QTRY_COMPARE(engine->m_liveAnalysisBindings.size(), 1);
         engine->handleLivePlotModeRequested(engine->m_liveAnalysisBindings.front().plot, true);
-        engine->m_liveAnalysisPool.setMaxThreadCount(1);
+        engine->m_livePresentationCycle.analysisPool().setMaxThreadCount(1);
         const QPointer<GraphicsViewer> guard(engine.get());
         bool acted = false;
         connect(engine.get(), &GraphicsViewer::primaryFrameCommitted, engine.get(), [&acted, &engine]() {
@@ -17125,7 +17125,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
         });
         std::vector<GraphicsFrameOutcome> outcomes;
         {
-            AnalysisPoolGate gate(engine->m_liveAnalysisPool);
+            AnalysisPoolGate gate(engine->m_livePresentationCycle.analysisPool());
             QVERIFY(gate.waitForEntry());
             QVERIFY(submitTracked(*engine,
                                   buildFrame([&](GraphicsFrameBuilder& builder) {
@@ -17133,7 +17133,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
                                       builder.content().metadata.frameIndex = 1U;
                                   }),
                                   Lane::Configured, outcomes));
-            QTRY_VERIFY(engine->m_livePresentationWork != nullptr);
+            QTRY_VERIFY(engine->m_livePresentationCycle.isActive());
             QVERIFY(outcomes.empty());
         }
         QTRY_VERIFY(acted);
