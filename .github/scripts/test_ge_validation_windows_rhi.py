@@ -14,58 +14,65 @@ SPEC.loader.exec_module(rhi)
 
 
 class WindowsRhiProofTests(unittest.TestCase):
-    xml = '<testsuites><testsuite><testcase name="GeNativeViewerValueProbe"/></testsuite></testsuites>'
+    xml = "<testsuites><testsuite>" + "".join(
+        f'<testcase name="{name}"/>' for name in rhi.TESTS) + "</testsuite></testsuites>"
 
     @classmethod
-    def report(cls):
-        return "\n".join((
-            "Config: Using QtTest library 6.12.0, Qt 6.12.0 (x86_64)",
-            "QINFO  : ExperimentalNativeViewerValueProbe::startupSelectorPinsOneProductBackend() "
-            "One actual Viewer backend for this process: RHI",
-            "QDEBUG : ExperimentalNativeViewerValueProbe::startupSelectorPinsOneProductBackend() "
-            "qt.rhi.general: Adapter 0: 'Microsoft Basic Render Driver' (vendor 0x1414 device 0x8C flags 0x2)",
-            "QDEBUG : ExperimentalNativeViewerValueProbe::startupSelectorPinsOneProductBackend() "
-            "qt.rhi.general:   using this adapter",
-            *("PASS   : ExperimentalNativeViewerValueProbe::" + row for row in rhi.REQUIRED_WITNESSES),
-            "Totals: 16 passed, 0 failed, 0 skipped, 0 blacklisted, 3000ms",
-        ))
+    def texts(cls):
+        reports = {}
+        for name, (test_class, identity, witnesses) in rhi.TESTS.items():
+            row = f"{test_class}::firstRow()"
+            reports[name] = "\n".join((
+                "Config: Using QtTest library 6.12.0, Qt 6.12.0 (x86_64)",
+                f"QINFO  : {row} {identity}",
+                f"QDEBUG : {row} qt.rhi.general: Adapter 0: 'Microsoft Basic Render Driver' "
+                "(vendor 0x1414 device 0x8C flags 0x2)",
+                f"QDEBUG : {row} qt.rhi.general:   using this adapter",
+                *(f"PASS   : {test_class}::{witness}" for witness in witnesses),
+                f"Totals: {len(witnesses) + 2} passed, 0 failed, 0 skipped, 0 blacklisted, 3000ms",
+            ))
+        return reports
+
+    def assert_each_report_refused(self, error, change):
+        for name in rhi.TESTS:
+            texts = self.texts()
+            changed = change(texts[name])
+            self.assertNotEqual(changed, texts[name])
+            with self.subTest(test=name), self.assertRaisesRegex(ValueError, error):
+                rhi.verify_report(self.xml, {**texts, name: changed})
 
     def test_exact_pass_with_selected_software_adapter(self):
-        self.assertEqual(rhi.verify_report(self.xml, self.report()), "Microsoft Basic Render Driver")
+        self.assertEqual(rhi.verify_report(self.xml, self.texts()), "Microsoft Basic Render Driver")
 
     def test_reject_missing_failed_skipped_or_other_ctest(self):
-        for result in ("<failure/>", "<skipped/>", "<error/>"):
-            with self.subTest(result=result):
-                with self.assertRaisesRegex(ValueError, "CTest"):
-                    rhi.verify_report(self.xml.replace("/>", f">{result}</testcase>"), self.report())
-        with self.assertRaisesRegex(ValueError, "CTest"):
-            rhi.verify_report(self.xml.replace(rhi.TEST, "OtherProbe"), self.report())
+        for name in rhi.TESTS:
+            case = f'<testcase name="{name}"/>'
+            for result in ("<failure/>", "<skipped/>", "<error/>"):
+                with self.subTest(test=name, result=result), self.assertRaisesRegex(ValueError, "CTest"):
+                    rhi.verify_report(self.xml.replace(case, case.replace("/>", f">{result}</testcase>")),
+                                      self.texts())
+            for replacement in ("", case * 2, case.replace(name, "OtherProbe")):
+                with self.subTest(test=name, replacement=replacement), self.assertRaisesRegex(ValueError, "CTest"):
+                    rhi.verify_report(self.xml.replace(case, replacement), self.texts())
 
-    def test_reject_wrong_qt_or_viewer_backend(self):
-        for original, replacement in (
-            ("Qt 6.12.0", "Qt 6.11.3"),
-            ("QtTest library 6.12.0", "QtTest library 6.11.3"),
-            ("process: RHI", "process: VTK"),
-        ):
-            with self.subTest(replacement=replacement):
-                with self.assertRaisesRegex(ValueError, "identity"):
-                    rhi.verify_report(self.xml, self.report().replace(original, replacement))
+    def test_reject_wrong_qt_or_renderer(self):
+        self.assert_each_report_refused("identity", lambda text: text.replace("Qt 6.12.0", "Qt 6.11.3"))
+        self.assert_each_report_refused(
+            "identity", lambda text: text.replace("QtTest library 6.12.0", "QtTest library 6.11.3"))
+        self.assert_each_report_refused(
+            "identity", lambda text: text.replace("process: RHI", "process: VTK").replace(
+                "backend D3D11", "backend Vulkan"))
 
     def test_reject_missing_witness_and_nonzero_qtest_skips(self):
-        with self.assertRaisesRegex(ValueError, "perspectiveDolly"):
-            rhi.verify_report(self.xml, self.report().replace("perspectiveDolly", "missingDolly"))
-        with self.assertRaisesRegex(ValueError, "fewer rows"):
-            rhi.verify_report(self.xml, self.report().replace("0 skipped", "1 skipped"))
+        self.assert_each_report_refused("witness", lambda text: text.replace("PASS   :", "XPASS  :", 1))
+        self.assert_each_report_refused("fewer rows", lambda text: text.replace("0 skipped", "1 skipped"))
 
     def test_reject_enumerated_only_software_or_other_selected_adapter(self):
-        with self.assertRaisesRegex(ValueError, "WARP"):
-            rhi.verify_report(self.xml, self.report().replace("using this adapter", "not selected"))
-        for original, replacement in (("flags 0x2", "flags 0x0"), ("vendor 0x1414", "vendor 0x10DE")):
-            with self.subTest(replacement=replacement):
-                with self.assertRaisesRegex(ValueError, "WARP"):
-                    rhi.verify_report(self.xml, self.report().replace(original, replacement))
-        with self.assertRaisesRegex(ValueError, "WARP"):
-            rhi.verify_report(self.xml, self.report() + "\nQDEBUG: qt.rhi.general: using this adapter\n")
+        self.assert_each_report_refused("WARP", lambda text: text.replace("using this adapter", "not selected"))
+        self.assert_each_report_refused("WARP", lambda text: text.replace("flags 0x2", "flags 0x0"))
+        self.assert_each_report_refused("WARP", lambda text: text.replace("vendor 0x1414", "vendor 0x10DE"))
+        self.assert_each_report_refused(
+            "WARP", lambda text: text + "\nQDEBUG: qt.rhi.general: using this adapter\n")
 
 
 class WindowsRhiRuntimeTests(unittest.TestCase):
@@ -73,8 +80,9 @@ class WindowsRhiRuntimeTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.build = root / "build"
         self.build.mkdir()
-        self.executable = self.build / f"{rhi.TEST}.exe"
-        self.executable.touch()
+        self.executables = [self.build / f"{name}.exe" for name in rhi.TESTS]
+        for executable in self.executables:
+            executable.touch()
         self.qt = root / "pinned"
         (self.qt / "bin").mkdir(parents=True)
         for name in rhi.PROBE_RUNTIME:
@@ -87,7 +95,7 @@ class WindowsRhiRuntimeTests(unittest.TestCase):
         (self.qt / "bin" / "unrelated.dll").touch()
         rhi.stage_probe_runtime(self.build, self.qt)
         self.assertEqual({p.name for p in self.build.iterdir()},
-                         {self.executable.name, *rhi.PROBE_RUNTIME})
+                         {*(p.name for p in self.executables), *rhi.PROBE_RUNTIME})
         for name in rhi.PROBE_RUNTIME:
             self.assertEqual((self.build / name).read_bytes(), (self.qt / "bin" / name).read_bytes())
         self.assertEqual((legacy / "Qt6Core.dll").read_bytes(), b"legacy Qt")
@@ -97,14 +105,21 @@ class WindowsRhiRuntimeTests(unittest.TestCase):
         missing.unlink()
         with self.assertRaisesRegex(ValueError, "Missing pinned RHI probe runtime"):
             rhi.stage_probe_runtime(self.build, self.qt)
-        self.assertEqual(list(self.build.iterdir()), [self.executable])
+        self.assertEqual(set(self.build.iterdir()), set(self.executables))
+
+    def test_every_test_executable_is_required(self):
+        for executable in self.executables:
+            executable.unlink()
+            with self.subTest(executable=executable.name), self.assertRaisesRegex(ValueError, "executable"):
+                rhi.stage_probe_runtime(self.build, self.qt)
+            executable.touch()
 
     def test_existing_dll_is_not_overwritten(self):
         existing = self.build / rhi.PROBE_RUNTIME[-1]
         shutil.copyfile(self.qt / "bin" / existing.name, existing)
         with self.assertRaisesRegex(ValueError, "Refusing to replace"):
             rhi.stage_probe_runtime(self.build, self.qt)
-        self.assertEqual({p.name for p in self.build.iterdir()}, {self.executable.name, existing.name})
+        self.assertEqual({p.name for p in self.build.iterdir()}, {*(p.name for p in self.executables), existing.name})
 
 
 class WindowsRhiTreeTests(unittest.TestCase):

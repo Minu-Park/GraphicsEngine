@@ -124,7 +124,9 @@ the same admitted squash tree, and the existing locked VTK/TIFF file I/O depende
 The probe loads Qt from the pinned kit beside its executable, even when CTest prepends
 the bundled file I/O runtime directory, which also contains an older Qt.
 The actual product Viewer must pass its display probe on explicitly selected D3D11 WARP,
-with no skipped or missing rendering, picking, or file-provider witnesses. The rechecked
+with no skipped or missing rendering, picking, or file-provider witnesses.
+`GraphicsRhiDrawCoreTests` must pass on the same adapter; it draws offscreen through the
+production draw core and covers picking, depth, device reset and worker vertex packing. The rechecked
 base, head, and tree are recorded in the step result. Hosted WARP is software rasterization
 using D3D11, not a hardware GPU result or a replacement for native-device qualification.
 Earlier successful v4 runs can still verify their original scope, but only a run that

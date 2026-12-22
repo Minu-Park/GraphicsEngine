@@ -1,4 +1,4 @@
-"""Run the admitted Windows RHI Viewer with bundled I/O and explicit D3D11 WARP."""
+"""Run the admitted Windows RHI Viewer and draw core with explicit D3D11 WARP."""
 
 import argparse
 import hashlib
@@ -28,27 +28,40 @@ QT_ARCHIVES = (
      "067506b5424849133fb4291737da010ff336be91195fd6299f47096fbf413a50"),
 )
 
-TEST = "GeNativeViewerValueProbe"
+PROBE = "GeNativeViewerValueProbe"
+DRAW_CORE = "GraphicsRhiDrawCoreTests"
 PROBE_RUNTIME = (
     "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Concurrent.dll", "Qt6Test.dll",
     "d3dcompiler_47.dll",
 )
-REQUIRED_WITNESSES = (
-    "startupSelectorPinsOneProductBackend()",
-    "fileCapabilityControlsTheActualViewerOpenAndSave()",
-    "scalarImageReadsTheActuallySubmittedFrame(parallel)",
-    "scalarImageReadsTheActuallySubmittedFrame(perspective)",
-    "derivedRangeReadsOriginalCalibrationAndRejectsAMaskedHole(parallel)",
-    "derivedRangeReadsOriginalCalibrationAndRejectsAMaskedHole(perspective)",
-    "refitsClipDepthWithoutChangingTheCurrentPose()",
-    "largeRangeOffsetsPreserveLocalGeometryAndExactSamples(surface)",
-    "largeRangeOffsetsPreserveLocalGeometryAndExactSamples(point-cloud)",
-    "orbitRefitsClipDepthForAFlatRange(first-frame)",
-    "orbitRefitsClipDepthForAFlatRange(after-live-bounds-change)",
-    "perspectiveDollyRefitsClipDepthAfterAnExplicitCamera()",
-    "directGeometryPicksFrontOriginalVertex(point cloud)",
-    "directGeometryPicksFrontOriginalVertex(triangle mesh)",
-)
+# CTest name -> QtTest class, line that names the tested renderer, rows that must pass.
+TESTS = {
+    PROBE: ("ExperimentalNativeViewerValueProbe", "One actual Viewer backend for this process: RHI", (
+        "startupSelectorPinsOneProductBackend()",
+        "fileCapabilityControlsTheActualViewerOpenAndSave()",
+        "scalarImageReadsTheActuallySubmittedFrame(parallel)",
+        "scalarImageReadsTheActuallySubmittedFrame(perspective)",
+        "derivedRangeReadsOriginalCalibrationAndRejectsAMaskedHole(parallel)",
+        "derivedRangeReadsOriginalCalibrationAndRejectsAMaskedHole(perspective)",
+        "refitsClipDepthWithoutChangingTheCurrentPose()",
+        "largeRangeOffsetsPreserveLocalGeometryAndExactSamples(surface)",
+        "largeRangeOffsetsPreserveLocalGeometryAndExactSamples(point-cloud)",
+        "orbitRefitsClipDepthForAFlatRange(first-frame)",
+        "orbitRefitsClipDepthForAFlatRange(after-live-bounds-change)",
+        "perspectiveDollyRefitsClipDepthAfterAnExplicitCamera()",
+        "directGeometryPicksFrontOriginalVertex(point cloud)",
+        "directGeometryPicksFrontOriginalVertex(triangle mesh)",
+    )),
+    DRAW_CORE: ("GraphicsRhiDrawCoreTests", "GraphicsRhiDrawCoreTests backend D3D11", (
+        "meshVertexPickReturnsOriginalSample()",
+        "pointCloudPickReturnsOriginalSample()",
+        "calibratedRangeSurfacePickReturnsOriginalSample()",
+        "scalarImagePickReturnsOriginalPixel()",
+        "stagedFrameIsNotPickableUntilSubmitted()",
+        "resetGraphicsOnNewDeviceRedrawsWithoutResubmitting()",
+        "workerPackingObservesCancellation()",
+    )),
+}
 ADAPTER = re.compile(
     r"^.*qt\.rhi\.general: Adapter \d+: '([^'\r\n]+)' "
     r"\(vendor 0x([0-9a-f]+) device 0x[0-9a-f]+ flags 0x([0-9a-f]+)\)\r?\n"
@@ -109,10 +122,11 @@ def install_qt(work):
 
 def stage_probe_runtime(build, qt):
     # CTest prepends the VTK runtime directory, which also contains a different
-    # Qt. Give this one fresh executable app-local copies from the pinned kit;
+    # Qt. Give the fresh executables app-local copies from the pinned kit;
     # Windows resolves those before PATH without changing other CTest launches.
-    if not (build / f"{TEST}.exe").is_file():
-        raise ValueError(f"Missing Windows RHI probe executable in {build}")
+    for name in TESTS:
+        if not (build / f"{name}.exe").is_file():
+            raise ValueError(f"Missing Windows RHI test executable in {build}: {name}")
     for name in PROBE_RUNTIME:
         if (build / name).exists() or (build / name).is_symlink():
             raise ValueError(f"Refusing to replace an existing RHI probe runtime: {name}")
@@ -122,22 +136,25 @@ def stage_probe_runtime(build, qt):
         shutil.copyfile(qt / "bin" / name, build / name)
 
 
-def verify_report(xml, text):
+def verify_report(xml, texts):
     tests = list(ET.fromstring(xml).iter("testcase"))
-    if ([case.get("name") for case in tests] != [TEST]
+    if (sorted(case.get("name") for case in tests) != sorted(TESTS)
             or any(case.find(tag) is not None for case in tests for tag in ("failure", "error", "skipped"))):
         raise ValueError("Missing or unsuccessful actual Windows RHI CTest")
+    return ", ".join(sorted(set().union(*(verify_text(name, texts[name]) for name in TESTS))))
+
+
+def verify_text(name, text):
+    test_class, identity, witnesses = TESTS[name]
     qt = re.escape(QT_VERSION)
     config = rf"^Config: Using QtTest library {qt}, Qt {qt}(?:[ \t]|$)"
-    if (not re.search(config, text, re.MULTILINE)
-            or "One actual Viewer backend for this process: RHI" not in text):
-        raise ValueError("Missing pinned Qt or production RHI identity")
+    if not re.search(config, text, re.MULTILINE) or identity not in text:
+        raise ValueError(f"Missing pinned Qt or production RHI identity: {name}")
     totals = re.findall(r"^Totals: (\d+) passed, 0 failed, 0 skipped", text, re.MULTILINE)
-    if len(totals) != 1 or int(totals[0]) < len(REQUIRED_WITNESSES) + 2:
-        raise ValueError("Windows RHI probe failed, skipped or ran fewer rows than required")
-    for witness in REQUIRED_WITNESSES:
-        if not re.search(r"^PASS\s*: ExperimentalNativeViewerValueProbe::" +
-                         re.escape(witness) + r"\s*$", text, re.MULTILINE):
+    if len(totals) != 1 or int(totals[0]) < len(witnesses) + 2:
+        raise ValueError(f"{name} failed, skipped or ran fewer rows than required")
+    for witness in witnesses:
+        if not re.search(rf"^PASS\s*: {test_class}::" + re.escape(witness) + r"\s*$", text, re.MULTILINE):
             raise ValueError(f"Missing passing Windows RHI witness: {witness}")
     selected = ADAPTER.findall(text)
     selected_count = len(re.findall(r"^.*qt\.rhi\.general:\s+using this adapter\s*$",
@@ -145,8 +162,8 @@ def verify_report(xml, text):
     if (not selected or len(selected) != selected_count or
             any(int(vendor, 16) != 0x1414 or not (int(flags, 16) & 0x2)
                 for _, vendor, flags in selected)):
-        raise ValueError("Expected explicitly selected Microsoft D3D11 software adapter (WARP)")
-    return ", ".join(sorted({name for name, _, _ in selected}))
+        raise ValueError(f"Expected explicitly selected Microsoft D3D11 software adapter (WARP): {name}")
+    return {adapter for adapter, _, _ in selected}
 
 
 def main():
@@ -176,6 +193,7 @@ def main():
     env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt / "plugins" / "platforms")
     env["QT_LOGGING_RULES"] = "qt.rhi.general.debug=true"
     env["QSG_RHI_PREFER_SOFTWARE_RENDERER"] = "1"
+    env["GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE"] = "1"
     env.pop("QT_D3D_ADAPTER_INDEX", None)
     run("cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release", "-DCMAKE_CXX_COMPILER=cl",
@@ -188,13 +206,14 @@ def main():
         "-DGRAPHICSENGINE_BUILD_SHARED=ON", "-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=OFF",
         "-DGRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=ON", "-DGRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER=ON",
         "-DGRAPHICSENGINE_BUILD_TESTS=ON", "-DGRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY=ON", env=env)
-    run("cmake", "--build", build, "--target", TEST, "--parallel", "2", env=env)
+    run("cmake", "--build", build, "--target", *TESTS, "--parallel", "2", env=env)
     stage_probe_runtime(build, qt)
     report = work / "native-display.xml"
-    run("ctest", "--test-dir", build, "-L", "native-display", "--no-tests=error",
+    run("ctest", "--test-dir", build, "-R", f"^({'|'.join(TESTS)})$", "--no-tests=error",
         "--output-on-failure", "--output-junit", report, env=env)
-    text = (build / "Testing" / "QtTest" / f"{TEST}.txt").read_text(encoding="utf-8")
-    adapter = verify_report(report.read_text(encoding="utf-8"), text)
+    texts = {name: (build / "Testing" / "QtTest" / f"{name}.txt").read_text(encoding="utf-8")
+             for name in TESTS}
+    adapter = verify_report(report.read_text(encoding="utf-8"), texts)
     result = (
         f"Windows RHI PASS: Qt {QT_VERSION}, D3D11 WARP ({adapter}), VTK file I/O bundled; "
         f"base {args.base}, head {args.head}, tree {args.tree}. "
