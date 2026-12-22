@@ -112,24 +112,14 @@ bool DerivedBuildPipeline::submit(DerivedBuildRequest request)
     }
     // A pending build is replaced also when none runs: that is a submit from
     // a callback of onBuildFinished(), before the pending build started.
-    if (m_pending)
+    if (!supersedePending())
     {
-        auto replaced = std::move(*m_pending);
-        m_pending.reset();
-        if (m_callbacks.discardConversion)
-        {
-            auto discard = m_callbacks.discardConversion;
-            discard(replaced.conversionRevision, DerivedBuildDiscardOutcome::Superseded);
-            if (!self)
-            {
-                return false;
-            }
-            if (generation != m_generation)
-            {
-                refuseOutdated(request);
-                return false;
-            }
-        }
+        return false;
+    }
+    if (generation != m_generation)
+    {
+        refuseOutdated(request);
+        return false;
     }
     if (m_running)
     {
@@ -138,6 +128,23 @@ bool DerivedBuildPipeline::submit(DerivedBuildRequest request)
     }
     startBuild(std::move(request));
     return true;
+}
+
+bool DerivedBuildPipeline::supersedePending()
+{
+    if (!m_pending)
+    {
+        return true;
+    }
+    const auto replaced = std::move(*m_pending);
+    m_pending.reset();
+    const QPointer<DerivedBuildPipeline> self(this);
+    if (m_callbacks.discardConversion)
+    {
+        auto discard = m_callbacks.discardConversion;
+        discard(replaced.conversionRevision, DerivedBuildDiscardOutcome::Superseded);
+    }
+    return !self.isNull();
 }
 
 void DerivedBuildPipeline::refuseOutdated(const DerivedBuildRequest& request)
@@ -359,6 +366,19 @@ void DerivedBuildPipeline::onBuildFinished()
                 next.topology = std::move(preparation.topology);
             }
             startBuild(std::move(next));
+            // A superseded result that the owner still displayed ends the
+            // indicator and refreshes the status now: in a continuous stream
+            // the pipeline may never become idle.
+            if (delivery.current && m_callbacks.longTask)
+            {
+                auto longTask = m_callbacks.longTask;
+                longTask(false, kind);
+            }
+            if (self && delivery.current && m_callbacks.refreshStatus)
+            {
+                auto refreshStatus = m_callbacks.refreshStatus;
+                refreshStatus();
+            }
             return;
         }
         refresh = false;

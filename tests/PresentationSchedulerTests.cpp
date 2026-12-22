@@ -408,6 +408,8 @@ struct DerivedHarness
     int statusRefreshes = 0;
     int completionsRun = 0;
     bool destroyPipelineOnDeliver = false;
+    /** Display a finished build although a newer one of the same tab waits, as the viewer does. */
+    bool showSuperseded = false;
     /** One-shot re-entry hooks: each runs once inside the named callback. */
     std::function<void()> onDiscard;
     std::function<void()> onDeliver;
@@ -474,7 +476,9 @@ struct DerivedHarness
             pipeline.reset();
             return {true, true};
         }
-        if (pipeline == nullptr || finished.result.generation != pipeline->generation())
+        const bool superseded = showSuperseded && pipeline != nullptr && !finished.cancelled
+            && pipeline->hasPendingForTab(finished.result.fence.tabId);
+        if (pipeline == nullptr || (finished.result.generation != pipeline->generation() && !superseded))
         {
             return {false, false};
         }
@@ -894,6 +898,74 @@ private slots:
         QCOMPARE(harness.taskEnds, 1);
         QCOMPARE(harness.statusRefreshes, 1);
         QVERIFY(!harness.pipeline->inFlight());
+    }
+
+    void derivedDisplayedSupersededResultEndsIndicatorBeforeNextFinishes()
+    {
+        auto gate = std::make_shared<DerivedGate>();
+        gate->blockBudget.store(2);
+        DerivedHarness harness;
+        harness.showSuperseded = true;
+        harness.makePipeline(gatedDerivedBuilder(gate));
+        auto unblock = qScopeGuard([gate]() { gate->release.release(2); });
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
+        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
+        harness.parkCompletion();
+
+        gate->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(gate->enteredCount.load() == 2, 5000);
+        QCOMPARE(harness.installed, std::vector<std::uint64_t>({101}));
+        QVERIFY(harness.discards.empty());
+        QCOMPARE(harness.taskEnds, 1);
+        QCOMPARE(harness.statusRefreshes, 1);
+        // Pacing observers still wait for the newest build.
+        QCOMPARE(harness.completionsRun, 0);
+        QVERIFY(harness.pipeline->isRunning());
+
+        gate->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QCOMPARE(harness.installed, std::vector<std::uint64_t>({101, 102}));
+        QVERIFY(harness.discards.empty());
+        QCOMPARE(harness.statusRefreshes, 2);
+        QCOMPARE(harness.completionsRun, 1);
+    }
+
+    void derivedSupersedePendingKeepsRunningBuild()
+    {
+        auto gate = std::make_shared<DerivedGate>();
+        gate->blockBudget.store(1);
+        DerivedHarness harness;
+        harness.showSuperseded = true;
+        harness.makePipeline(gatedDerivedBuilder(gate));
+        auto unblock = qScopeGuard([gate]() { gate->release.release(2); });
+        QVERIFY(harness.pipeline->supersedePending());
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
+        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
+
+        QVERIFY(harness.pipeline->supersedePending());
+        const std::vector<DerivedHarness::DiscardRecord> replaced{
+            {102, DerivedBuildDiscardOutcome::Superseded}};
+        QVERIFY(harness.discards == replaced);
+        QVERIFY(!harness.pipeline->hasPending());
+        QVERIFY(harness.pipeline->isRunning());
+        QVERIFY(!harness.pipeline->cancellationForTest()->load());
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(103)));
+
+        gate->release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QCOMPARE(harness.installed, std::vector<std::uint64_t>({101, 103}));
+        QVERIFY(harness.discards == replaced);
+
+        // The settlement may destroy the pipeline; the caller must learn it.
+        gate->blockBudget.store(1);
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(104)));
+        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(harness.pipeline->submit(makeDerivedRequest(105)));
+        harness.onDiscard = [&]() { gate->release.release(); harness.pipeline.reset(); };
+        auto* const pipeline = harness.pipeline.get();
+        QVERIFY(!pipeline->supersedePending());
     }
 
     void derivedCancelWithRunningAndPending()

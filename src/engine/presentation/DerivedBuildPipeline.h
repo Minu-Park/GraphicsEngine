@@ -163,6 +163,7 @@ struct DerivedBuildFinished
  */
 struct DerivedBuildDelivery
 {
+    /** The owner applied this result, or reported the newest build as failed. */
     bool current = false;
     bool settled = false;
 };
@@ -238,6 +239,15 @@ public:
      * cancelled again; the request is settled in the latter two cases.
      */
     bool submit(DerivedBuildRequest request);
+    /**
+     * Drops the pending build (settled as superseded) ahead of a newer
+     * submit(); a running build continues. The owner calls this before it
+     * registers the newer conversion revision: the renderer tracks only two
+     * unfinished revisions, and the running one must stay among them, because
+     * its result may still be displayed. Returns false when the settlement
+     * callback destroyed the pipeline.
+     */
+    bool supersedePending();
     /**
      * Drops the pending build (settled as cancelled) and makes any running
      * build stale and stopped. The generation always advances.

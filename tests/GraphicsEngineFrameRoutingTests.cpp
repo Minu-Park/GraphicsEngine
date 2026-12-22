@@ -3090,6 +3090,10 @@ private slots:
     void derivedModesShareOneWorkerAndLatestPending();
     void derivedRangeBuildsOffGuiThread_data();
     void derivedRangeBuildsOffGuiThread();
+    void supersededDerivedBuildIsShownWhileNewerWaits_data();
+    void supersededDerivedBuildIsShownWhileNewerWaits();
+    void supersededDerivedBuildIsDroppedAfterInvalidation_data();
+    void supersededDerivedBuildIsDroppedAfterInvalidation();
     void derivedPointCloudUsesRangeViewHint();
     void derivedRangeBuildSurvivesClearAndDestruction_data();
     void derivedRangeBuildSurvivesClearAndDestruction();
@@ -7532,7 +7536,6 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
 
     // Large frames keep the next build running while a newer frame arrives.
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 10.0F)));
-    const RangeFrame* const superseded = &activeRoot(engine).ranges().front().payload;
     QCOMPARE(engine.m_displayedDerivedSource.get(), first);
     QVERIFY(engine.m_derivedBuildPipeline->isRunning());
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 20.0F)));
@@ -7545,11 +7548,171 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
     while (engine.m_derivedBuildPipeline->inFlight() && timeout.elapsed() < 10000)
     {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-        QVERIFY(engine.m_displayedDerivedSource.get() != superseded);
     }
     QVERIFY(!engine.m_derivedBuildPipeline->inFlight());
     QCOMPARE(engine.m_displayedDerivedSource.get(), latest);
     QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("2000x1500") : QStringLiteral("3000000 pts"));
+}
+
+void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsShownWhileNewerWaits_data()
+{
+    QTest::addColumn<bool>("surface");
+    QTest::addColumn<bool>("firstContent");
+    QTest::newRow("PointCloud, first content") << false << true;
+    QTest::newRow("PointCloud, replaces content") << false << false;
+    QTest::newRow("Surface, first content") << true << true;
+    QTest::newRow("Surface, replaces content") << true << false;
+}
+
+// Frames that arrive faster than they build must not freeze the view.
+void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsShownWhileNewerWaits()
+{
+    QFETCH(bool, surface);
+    QFETCH(bool, firstContent);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    const auto displayed = [&engine] { return engine.m_displayedDerivedSource.get(); };
+    const auto submit = [&engine](const int width) {
+        engine.setFrame(rangeFrameWith(makeRangeGrid(width, 16, 0.0F)));
+        return engine.currentFrameView().rangeFrame.get();
+    };
+    submit(8);
+    AnalysisPoolGate initial(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(initial.waitForEntry());
+    QVERIFY(engine.setDisplayModeInternal(
+        surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D, true));
+    if (!firstContent)
+    {
+        initial.release();
+        QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QVERIFY(displayed() != nullptr);
+    }
+    else
+    {
+        engine.cancelDerivedBuild();
+        initial.release();
+        QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QVERIFY(displayed() == nullptr);
+    }
+    const RangeFrame* const before = displayed();
+    engine.resetPresentationStats();
+
+    // The pool runs its jobs in order: gate, first build, second gate, then the build that waits.
+    AnalysisPoolGate beforeFirst(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(beforeFirst.waitForEntry());
+    const RangeFrame* const first = submit(20);
+    // Newer frames must not evict the running build from the renderer's contribution tracking.
+    using State = graphics::SourceContributionTracker::TargetState;
+    std::optional<State> firstState;
+    engine.m_view3DBackend->observeTarget(engine.m_view3DBackend->targetSerial(),
+                                          [&firstState](const State state) { firstState = state; });
+    AnalysisPoolGate beforeNewest(engine.m_derivedBuildPipeline->poolForTest());
+    submit(30);
+    const RangeFrame* const newest = submit(40);
+    QCOMPARE(displayed(), before);
+    QCOMPARE(engine.m_derivedBuildTaskActive, firstContent);
+    QCoreApplication::processEvents();
+    QVERIFY(!firstState.has_value());
+    const auto snapshot = engine.activeSourceSnapshot();
+    const auto key = engine.activeFrameResource();
+    QVERIFY(snapshot.has_value() && key.has_value());
+    bool newestCompleted = false;
+    engine.observeCommitted(snapshot->revision, *key, [&newestCompleted] { newestCompleted = true; });
+
+    beforeFirst.release();
+    QVERIFY(beforeNewest.waitForEntry());
+    QTRY_COMPARE(displayed(), first);
+    QVERIFY(engine.m_derivedBuildPipeline->isRunning());
+    QVERIFY(!engine.m_derivedBuildTaskActive);
+    QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("20x16") : QStringLiteral("320 pts"));
+    // Showing the older frame completes nothing for the newest one.
+    QCoreApplication::processEvents();
+    QVERIFY(!newestCompleted);
+
+    beforeNewest.release();
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(displayed(), newest);
+    QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("40x16") : QStringLiteral("640 pts"));
+}
+
+void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvalidation_data()
+{
+    QTest::addColumn<QString>("invalidation");
+    QTest::addColumn<bool>("built"); // The worker finished, but the GUI thread has not seen it yet.
+    QTest::newRow("clear, waiting") << QStringLiteral("clear") << false;
+    QTest::newRow("clear, built") << QStringLiteral("clear") << true;
+    QTest::newRow("mode change and back, waiting") << QStringLiteral("mode") << false;
+    QTest::newRow("mode change and back, built") << QStringLiteral("mode") << true;
+    QTest::newRow("hide and show, waiting") << QStringLiteral("hide") << false;
+    QTest::newRow("hide and show, built") << QStringLiteral("hide") << true;
+    QTest::newRow("no geometry") << QStringLiteral("no geometry") << false;
+}
+
+void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvalidation()
+{
+    QFETCH(QString, invalidation);
+    QFETCH(bool, built);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    const auto submit = [&engine](RangeFrame range) {
+        engine.setFrame(rangeFrameWith(std::move(range)));
+        return engine.currentFrameView().rangeFrame.get();
+    };
+    submit(makeRangeGrid(8, 16, 0.0F));
+    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    const RangeFrame* const before = engine.m_displayedDerivedSource.get();
+    QVERIFY(before != nullptr);
+
+    AnalysisPoolGate beforeFirst(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(beforeFirst.waitForEntry());
+    // Every sample is invalid, so this build produces no geometry.
+    const bool noGeometry = invalidation == QLatin1String("no geometry");
+    const RangeFrame* const outdated =
+        submit(makeRangeGrid(20, 16, noGeometry ? std::numeric_limits<float>::quiet_NaN() : 0.0F));
+    AnalysisPoolGate beforeNewest(engine.m_derivedBuildPipeline->poolForTest());
+    if (built)
+    {
+        beforeFirst.release();
+        QVERIFY(beforeNewest.waitForEntry());
+        QVERIFY(engine.m_derivedBuildPipeline->isRunning());
+    }
+    if (invalidation == QLatin1String("clear"))
+    {
+        engine.clearData();
+    }
+    else if (invalidation == QLatin1String("mode"))
+    {
+        QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Range2D, true));
+        QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    }
+    else if (invalidation == QLatin1String("hide"))
+    {
+        engine.hide();
+        engine.show();
+    }
+    const RangeFrame* const newest = submit(makeRangeGrid(40, 16, 0.0F));
+    if (engine.displayMode() != GraphicsDisplayMode::Surface3D)
+        QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    QVERIFY(engine.m_derivedBuildPipeline->hasPending());
+    const RangeFrame* const kept = engine.m_displayedDerivedSource.get();
+    QVERIFY(kept == nullptr || kept == before);
+
+    if (!built)
+    {
+        beforeFirst.release();
+        QVERIFY(beforeNewest.waitForEntry());
+    }
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->hasPending());
+    QVERIFY(engine.m_displayedDerivedSource.get() != outdated);
+    QCOMPARE(engine.m_displayedDerivedSource.get(), kept);
+    beforeNewest.release();
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(engine.m_displayedDerivedSource.get(), newest);
 }
 
 // GE-46: a range-derived cloud uses the range resource's view hint.
