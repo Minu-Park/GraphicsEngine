@@ -5,6 +5,10 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- The opt-in native 3D Viewer marks the original point selected by a click.
+  The marker moves with the submitted view and follows the selected Range row
+  and column across live frames, hiding when that sample is unavailable.
+
 - The opt-in native Viewer can report signed deviation from a caller-supplied reference plane for a picked calibrated Range sample. The plane is evaluated against the original coordinates of each submitted frame, in millimetres.
   The native viewport can also define and orient a plane by picking three calibrated Range samples from one displayed frame.
 

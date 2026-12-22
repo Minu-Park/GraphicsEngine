@@ -162,6 +162,7 @@ public:
     // Top-left logical widget coordinates. A staged camera or frame is not
     // pickable; the last submitted viewport matrix and source are one pair.
     [[nodiscard]] std::optional<InspectionSample> inspect(QPointF, QSize logicalSize) const;
+    [[nodiscard]] std::optional<QPointF> submittedMarkerPosition(const InspectionSample&, QSize logicalSize) const;
     [[nodiscard]] RangePickUpdate followRangePick(const RangePickAnchor&) const;
     [[nodiscard]] std::optional<SubmittedCalibratedRange> submittedCalibratedRange() const;
     [[nodiscard]] std::uint64_t submittedInspectionRevision() const;
