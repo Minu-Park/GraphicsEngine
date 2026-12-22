@@ -72,7 +72,7 @@ public:
     [[nodiscard]] bool isDecoding() const noexcept { return m_decoding; }
 
     /**
-     * Serial of the newest Open or scene reset. A decode started under an older serial is discarded.
+     * Serial of the newest Open or scene reset. An Open requested under an older serial is discarded.
      * A document commit resets the scene as its own step: it restores the serial it started with, so
      * that an Open requested meanwhile stays the newest one.
      */
@@ -93,6 +93,8 @@ private:
     {
         QString path;
         bool offerRangeProjection = false;
+        /** Serial of this request; a clear or a newer request obsoletes it while it waits. */
+        std::uint64_t serial = 0;
     };
 
     void beginDecode(const QString& filePath, bool offerRangeProjection);
