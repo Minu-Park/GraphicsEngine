@@ -140,14 +140,17 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
 // Pack the accepted GE data in millimetres without changing its source.
 // RGB remains original; numeric-only data uses the shared Rainbow ramp.
 // An optional revision retains the exact original views for native inspection.
-[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const PointCloudData&, std::uint64_t revision = 0);
+[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const PointCloudData&, std::uint64_t revision = 0,
+    const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(
     const PointCloudData&, OrganizedSource, const std::atomic<bool>* cancelled = nullptr);
-[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData&, std::uint64_t revision = 0);
+[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData&, std::uint64_t revision = 0,
+    const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface&,
     std::shared_ptr<const RangeFrame>, std::uint64_t revision,
     const std::atomic<bool>* cancelled = nullptr);
-[[nodiscard]] std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage, std::uint64_t revision);
+[[nodiscard]] std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage, std::uint64_t revision,
+    const std::atomic<bool>* cancelled = nullptr);
 
 inline const QColor clearColor{22, 26, 33};
 

@@ -20,6 +20,7 @@
 #include <QString>
 #include <QJsonObject>
 #include <QImage>
+#include <QSize>
 #include <QWidget>
 
 #include <cstdint>
@@ -74,6 +75,11 @@ public:
     /** Installs an organized PointCloud payload packed on the derived worker. */
     void setPointCloudPayload(std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
                               std::uint64_t conversionRevision = 0);
+    /** Installs a directly supplied mesh or image surface packed on the derived worker. */
+    void setSurfaceMeshPayload(std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
+                               std::uint64_t conversionRevision = 0);
+    void setScalarImagePayload(QSize extent, std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
+                               std::uint64_t conversionRevision = 0);
     void setSurfaceMesh(const SurfaceMeshData& mesh, std::uint64_t conversionRevision = 0);
     void setSurfaceMesh(SurfaceMeshData&& mesh, std::uint64_t conversionRevision = 0);
     /** Completes after the next 3D render has returned. */

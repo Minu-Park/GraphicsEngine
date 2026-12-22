@@ -32,6 +32,7 @@
 
 #include "engine/GraphicsAllocation.h"
 #include "graphics/data/GraphicsData.h"
+#include "engine/GraphicsImage.h"
 
 #include <QFutureWatcher>
 #include <QObject>
@@ -43,6 +44,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <variant>
 #include <vector>
 
 struct GraphicsViewerPreparedDrawPayload;
@@ -53,11 +55,30 @@ class GraphicsFrameContext;
 namespace graphics::presentation
 {
 
-/** Derived geometry flavour of one build. */
+/** Geometry flavour of one build. */
 enum class DerivedBuildKind
 {
+    /** Derived from the request's range frame. */
     PointCloud,
-    Surface
+    Surface,
+    /** Supplied directly by the frame; the build only packs it for the RHI renderer. */
+    DirectPointCloud,
+    DirectSurfaceMesh,
+    DirectScalarImage
+};
+
+/** Immutable geometry that a frame supplies directly; empty for a range-derived build. */
+struct DirectGeometry
+{
+    std::variant<std::monostate, std::shared_ptr<const PointCloudData>, std::shared_ptr<const SurfaceMeshData>,
+                 std::shared_ptr<const GraphicsImage>> value;
+
+    [[nodiscard]] bool isEmpty() const noexcept { return value.index() == 0; }
+    /** True for the same resource of the same frame, not for equal samples. */
+    [[nodiscard]] friend bool operator==(const DirectGeometry& left, const DirectGeometry& right)
+    {
+        return left.value == right.value;
+    }
 };
 
 /** Settlement outcome of a conversion revision that never reaches the renderer. */
@@ -95,6 +116,8 @@ struct DerivedBuildFence
 struct DerivedBuildRequest
 {
     std::shared_ptr<const RangeFrame> source;
+    /** Set instead of `source` for the Direct kinds. */
+    DirectGeometry direct;
     std::shared_ptr<GraphicsViewerRangeTopology> topology;
     DerivedBuildKind kind = DerivedBuildKind::PointCloud;
     std::uint64_t conversionRevision = 0;
@@ -126,6 +149,7 @@ struct DerivedBuildResult
     std::shared_ptr<GraphicsViewerPreparedDrawPayload> drawPayload;
     std::vector<std::size_t> rowPointStarts;
     std::shared_ptr<const RangeFrame> source;
+    DirectGeometry direct;
     DerivedBuildKind kind = DerivedBuildKind::PointCloud;
     std::uint64_t generation = 0;
     std::uint64_t conversionRevision = 0;

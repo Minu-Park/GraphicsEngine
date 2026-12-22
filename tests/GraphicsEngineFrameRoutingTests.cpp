@@ -664,6 +664,75 @@ GraphicsFrame rangeFrameWith(RangeFrame range)
     });
 }
 
+/**
+ * Geometry that a frame supplies directly: a mesh, a cloud or a scalar image of width x 16.
+ * With `overflow` its extent does not fit Float32, so the RHI renderer cannot pack it.
+ */
+GraphicsFrame directFrame(const QString& kind, const int width, const bool overflow = false)
+{
+    return buildFrame([&](GraphicsFrameBuilder& builder) {
+        constexpr int height = 16;
+        std::vector<float> xyz;
+        std::vector<std::uint32_t> triangles;
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                constexpr float limit = std::numeric_limits<float>::max();
+                const float z = !overflow ? static_cast<float>(x % 3) : x % 3 == 0 ? -limit : limit;
+                xyz.insert(xyz.end(), {static_cast<float>(x), static_cast<float>(y), z});
+                if (x + 1 == width || y + 1 == height) continue;
+                const auto index = static_cast<std::uint32_t>(y * width + x);
+                const auto below = index + static_cast<std::uint32_t>(width);
+                triangles.insert(triangles.end(), {index, index + 1U, below});
+            }
+        if (kind == QLatin1String("mesh"))
+        {
+            SurfaceMeshData mesh;
+            mesh.xyz = builder.adopt(std::move(xyz)).value();
+            mesh.triangles = builder.adopt(std::move(triangles)).value();
+            builder.addSurface("content", std::move(mesh), "Content");
+        }
+        else if (kind == QLatin1String("cloud"))
+        {
+            PointCloudData cloud;
+            cloud.xyz = builder.adopt(std::move(xyz)).value();
+            builder.addPointCloud("content", std::move(cloud), "Content");
+        }
+        else
+        {
+            std::vector<float> samples;
+            for (std::size_t i = 2; i < xyz.size(); i += 3) samples.push_back(xyz[i]);
+            auto region = builder.reserve<std::uint8_t>(samples.size() * sizeof(float), alignof(float)).value();
+            std::memcpy(region.data(), samples.data(), samples.size() * sizeof(float));
+            GraphicsImage image;
+            image.pixels = builder.seal(std::move(region));
+            image.width = width;
+            image.height = height;
+            image.stride = width * static_cast<int>(sizeof(float));
+            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+            builder.addImage("content", image);
+        }
+    });
+}
+
+QString directSummary(const QString& kind, const int width)
+{
+    if (kind == QLatin1String("mesh"))
+        return QStringLiteral("%1 pts / %2 tris").arg(width * 16).arg((width - 1) * 15);
+    if (kind == QLatin1String("cloud")) return QStringLiteral("%1 pts").arg(width * 16);
+    return QStringLiteral("%1x16 (X/Y pixels, Z value)").arg(width);
+}
+
+GraphicsDisplayMode directMode(const QString& kind)
+{
+    return kind == QLatin1String("cloud") ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D;
+}
+
+bool usesRhiViewer(const GraphicsViewer& engine)
+{
+    return engine.findChild<QWidget*>(QStringLiteral("GraphicsNativeRhiView")) != nullptr;
+}
+
 PointCloudData makeCloud(GraphicsFrameBuilder& builder)
 {
     PointCloudData cloud;
@@ -3097,6 +3166,11 @@ private slots:
     void supersededDerivedBuildIsDroppedAfterInvalidation_data();
     void supersededDerivedBuildIsDroppedAfterInvalidation();
     void derivedPointCloudUsesRangeViewHint();
+    void directGeometryIsPackedByTheWorkerForRhi_data();
+    void directGeometryIsPackedByTheWorkerForRhi();
+    void directBuildFollowsItsOwnContent_data();
+    void directBuildFollowsItsOwnContent();
+    void directBuildKeepsTheRestoredTabCamera();
     void derivedBuildSurvivesPresentationChange_data();
     void derivedBuildSurvivesPresentationChange();
     void viewResetDuringDerivedBuildFitsItsResult_data();
@@ -7732,6 +7806,209 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvali
     QCOMPARE(engine.m_displayedDerivedSource.get(), newest);
 }
 
+void GraphicsEngineFrameRoutingTests::directGeometryIsPackedByTheWorkerForRhi_data()
+{
+    QTest::addColumn<QString>("kind");
+    for (const char* kind : {"mesh", "cloud", "image"}) QTest::newRow(kind) << QString::fromLatin1(kind);
+}
+
+// Directly supplied geometry: the RHI Viewer packs it on the derived worker, the VTK Viewer
+// presents it before setFrame() returns.
+void GraphicsEngineFrameRoutingTests::directGeometryIsPackedByTheWorkerForRhi()
+{
+    QFETCH(QString, kind);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    const auto displayed = [&engine] { return engine.m_view3DBackend->statusSummary(); };
+    engine.setFrame(directFrame(kind, 8));
+    QVERIFY(engine.setDisplayModeInternal(directMode(kind), true));
+    if (!usesRhiViewer(engine))
+    {
+        QVERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QCOMPARE(displayed(), directSummary(kind, 8));
+        engine.setFrame(directFrame(kind, 20));
+        QVERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QCOMPARE(displayed(), directSummary(kind, 20));
+        return;
+    }
+    QVERIFY(engine.m_derivedBuildPipeline->inFlight());
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(displayed(), directSummary(kind, 8));
+    QVERIFY(engine.viewState().camera3D.has_value());
+    const auto* native = engine.findChild<QWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+    const auto staged = [native] { return native->property("stagedInspectionRevision").toULongLong(); };
+    const auto firstStaged = staged();
+    QVERIFY(firstStaged > 0);
+
+    // The pool runs its jobs in order: gate, first build, second gate, then the build that waits.
+    AnalysisPoolGate beforeFirst(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(beforeFirst.waitForEntry());
+    engine.setFrame(directFrame(kind, 20));
+    using State = graphics::SourceContributionTracker::TargetState;
+    std::optional<State> firstState;
+    engine.m_view3DBackend->observeTarget(engine.m_view3DBackend->targetSerial(),
+                                          [&firstState](const State state) { firstState = state; });
+    AnalysisPoolGate beforeNewest(engine.m_derivedBuildPipeline->poolForTest());
+    engine.setFrame(directFrame(kind, 30));
+    engine.setFrame(directFrame(kind, 40));
+    QCOMPARE(displayed(), directSummary(kind, 8));
+    QVERIFY(!engine.m_derivedBuildTaskActive); // Replacing shown content raises no indicator.
+    QCoreApplication::processEvents();
+    QVERIFY(!firstState.has_value());
+    const auto snapshot = engine.activeSourceSnapshot();
+    const auto key = engine.activeFrameResource();
+    QVERIFY(snapshot.has_value() && key.has_value());
+    bool newestCompleted = false;
+    engine.observeCommitted(snapshot->revision, *key, [&newestCompleted] { newestCompleted = true; });
+
+    // A finished frame is shown although a newer one waits, and completes nothing for that one.
+    beforeFirst.release();
+    QVERIFY(beforeNewest.waitForEntry());
+    QTRY_COMPARE(displayed(), directSummary(kind, 20));
+    QVERIFY(staged() > firstStaged); // Picks tell this geometry from the previous one.
+    QVERIFY(engine.m_derivedBuildPipeline->isRunning());
+    QCoreApplication::processEvents();
+    QVERIFY(!newestCompleted);
+
+    beforeNewest.release();
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(displayed(), directSummary(kind, 40));
+    QTRY_VERIFY(newestCompleted);
+}
+
+void GraphicsEngineFrameRoutingTests::directBuildFollowsItsOwnContent_data()
+{
+    QTest::addColumn<QString>("kind");
+    QTest::addColumn<QString>("change");
+    for (const char* kind : {"mesh", "cloud", "image"})
+        for (const char* change : {"clear", "mode", "range", "invalid", "hide", "reset"})
+            QTest::addRow("%s, %s", kind, change) << QString::fromLatin1(kind) << QString::fromLatin1(change);
+}
+
+// A running build must never show geometry that the Viewer has left, and must not get lost.
+void GraphicsEngineFrameRoutingTests::directBuildFollowsItsOwnContent()
+{
+    QFETCH(QString, kind);
+    QFETCH(QString, change);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    if (!usesRhiViewer(engine)) QSKIP("Only the RHI Viewer builds direct geometry on the worker.");
+    const auto displayed = [&engine] { return engine.m_view3DBackend->statusSummary(); };
+    engine.setFrame(directFrame(kind, 8));
+    QVERIFY(engine.setDisplayModeInternal(directMode(kind), true));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+
+    QStringList shown;
+    const auto installed = connect(engine.m_view3DBackend, &View3DBackend::renderFinished, &engine,
+                                   [&] { shown.append(displayed()); });
+    AnalysisPoolGate gate(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(gate.waitForEntry());
+    engine.setFrame(directFrame(kind, 20));
+    const auto stop = engine.m_derivedBuildPipeline->cancellationForTest();
+    QVERIFY(stop && !stop->load());
+    QString expected = directSummary(kind, 20);
+    bool cancelled = true;
+    if (change == QLatin1String("clear"))
+    {
+        engine.clearData();
+        expected = QStringLiteral("No 3D frame");
+    }
+    else if (change == QLatin1String("mode"))
+    {
+        const auto other = kind == QLatin1String("image") ? GraphicsDisplayMode::Image2D : GraphicsDisplayMode::Range2D;
+        engine.setFrame(buildFrame([&](GraphicsFrameBuilder& builder) {
+            if (kind == QLatin1String("image"))
+            {
+                builder.addImage("content", directFrame(kind, 30).images().front().payload);
+                return;
+            }
+            builder.addRange("range", makeRangeGrid(builder, 30, 16, 0.0F), "Range");
+        }));
+        QVERIFY(engine.setDisplayModeInternal(other, true));
+        expected = directSummary(kind, 8); // Left as it was: a 2D mode does not touch the 3D view.
+    }
+    else if (change == QLatin1String("range"))
+    {
+        // The next frame carries a range instead, so the same 3D mode needs another kind of build.
+        engine.setFrame(rangeFrameWith(makeRangeGrid(30, 16, 0.0F)));
+        QVERIFY(engine.setDisplayModeInternal(directMode(kind), true));
+        expected = kind == QLatin1String("cloud") ? QStringLiteral("480 pts") : QStringLiteral("30x16");
+    }
+    else if (change == QLatin1String("invalid"))
+    {
+        // The newest frame decides: older geometry must not stay on screen as if it were current.
+        engine.setFrame(directFrame(kind, 30, true));
+        expected = QStringLiteral("No 3D frame");
+        cancelled = false;
+    }
+    else if (change == QLatin1String("hide"))
+    {
+        engine.hide();
+        engine.show();
+    }
+    else
+    {
+        engine.requestViewReset();
+        cancelled = false;
+    }
+    QCOMPARE(stop->load(), cancelled);
+    gate.release();
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(displayed(), expected);
+    disconnect(installed);
+    if (cancelled && change != QLatin1String("hide")) QVERIFY(!shown.contains(directSummary(kind, 20)));
+    if (change == QLatin1String("reset"))
+    {
+        const auto camera = engine.viewState().camera3D;
+        engine.requestViewReset();
+        const auto fitted = engine.viewState().camera3D;
+        QVERIFY(camera.has_value() && fitted.has_value());
+        QVERIFY(camera->position == fitted->position && camera->focalPoint == fitted->focalPoint);
+    }
+
+    // The next frame is unaffected.
+    if (change == QLatin1String("clear") || change == QLatin1String("range") || change == QLatin1String("mode")) return;
+    engine.setFrame(directFrame(kind, 12));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(displayed(), directSummary(kind, 12));
+}
+
+// The tab's own geometry arrives after its saved camera, also into a view that was empty.
+void GraphicsEngineFrameRoutingTests::directBuildKeepsTheRestoredTabCamera()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    engine.setFrame(buildFrame([](GraphicsFrameBuilder& builder) {
+        builder.addSurface("mesh", directFrame(QStringLiteral("mesh"), 20).surfaces().front().payload, "Mesh");
+        QImage pixels(4, 4, QImage::Format_Grayscale8);
+        pixels.fill(10);
+        builder.addImage("image", graphicsImageFromQImage(builder, pixels).value(), "Image");
+    }));
+    QVERIFY(selectResourceById(engine, QStringLiteral("mesh")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+    QTRY_VERIFY(!engine.derivedBuildInFlightForTest());
+    QVERIFY(engine.adjust3DCamera(25.0, 15.0, 1.5));
+    const auto saved = engine.viewState().camera3D;
+    QVERIFY(saved.has_value());
+    QVERIFY(selectResourceById(engine, QStringLiteral("image")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    engine.m_view3DBackend->clearData();
+
+    QVERIFY(selectResourceById(engine, QStringLiteral("mesh")));
+    QTRY_VERIFY(!engine.derivedBuildInFlightForTest());
+    const auto restored = engine.viewState().camera3D;
+    QVERIFY(restored.has_value());
+    QVERIFY(restored->position == saved->position && restored->focalPoint == saved->focalPoint);
+    QCOMPARE(restored->parallelScale, saved->parallelScale);
+    QCOMPARE(restored->clippingRange, saved->clippingRange);
+}
+
 void GraphicsEngineFrameRoutingTests::derivedBuildSurvivesPresentationChange_data()
 {
     QTest::addColumn<QString>("change");
@@ -10274,6 +10551,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
     // Save C1's 3D presentation, then enter Grid from B's compatible selection.
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QTRY_VERIFY(!engine.derivedBuildInFlightForTest()); // The RHI Viewer packs the cloud on its worker.
     QVERIFY(engine.adjust3DCamera(-10.0, 8.0, 1.0));
     QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
     const auto* c1Entry = entryOf(engine, tabC1);
@@ -10419,6 +10697,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
     const QString tabB = tabIdOf(engine, "image.b");
     const QString tabA = tabIdOf(engine, "range.a");
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c2")));
+    QTRY_VERIFY(!engine.derivedBuildInFlightForTest()); // The RHI Viewer packs the cloud on its worker.
     QVERIFY(engine.adjust3DCamera(12.0, -6.0, 1.0));
     QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
     const std::optional<GraphicsCameraState> c2Camera = entryOf(engine, tabC2)->saved3DCamera;
@@ -13198,7 +13477,8 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
         QVERIFY(!tabA.isEmpty() && !tabC1.isEmpty());
         QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c1")));
         QTRY_VERIFY(engine.viewState().camera3D.has_value());
-        QVERIFY(engine.adjust3DCamera(12.0, -6.0, 1.0));
+        QTRY_VERIFY(!engine.derivedBuildInFlightForTest()); // The RHI Viewer packs the cloud on its worker.
+    QVERIFY(engine.adjust3DCamera(12.0, -6.0, 1.0));
         QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
         const auto* c1Before = f3EntryOf(engine, tabC1);
         QVERIFY(c1Before != nullptr);

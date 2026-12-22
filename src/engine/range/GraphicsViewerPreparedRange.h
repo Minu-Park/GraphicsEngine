@@ -129,3 +129,24 @@ struct GraphicsViewerPreparedRange
     return nullptr;
 #endif
 }
+
+/** True when the configured renderer takes directly supplied geometry packed by the worker. */
+[[nodiscard]] inline bool packsDirectGeometryOnWorker()
+{
+    return configuredGraphicsViewerBackend() == GraphicsViewerBackend::Rhi;
+}
+
+// Packs a directly supplied cloud, mesh or image surface for the configured
+// backend on the calling (worker) thread. Returns null when the configured
+// backend is not RHI; the VTK renderer binds such data on the GUI thread.
+template<class Geometry>
+[[nodiscard]] std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectForConfiguredBackend(
+    const Geometry& geometry, const std::atomic<bool>* cancelled)
+{
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+    if (packsDirectGeometryOnWorker()) return packDirectDraw(geometry, cancelled);
+#endif
+    (void)geometry;
+    (void)cancelled;
+    return nullptr;
+}

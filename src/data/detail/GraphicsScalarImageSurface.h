@@ -3,6 +3,7 @@
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "engine/GraphicsImageScalar.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -59,7 +60,8 @@ struct ScalarImageSurface
 };
 
 template<class Index = std::int64_t>
-[[nodiscard]] std::optional<ScalarImageSurface<Index>> prepareScalarImageSurface(const GraphicsImage& image)
+[[nodiscard]] std::optional<ScalarImageSurface<Index>> prepareScalarImageSurface(
+    const GraphicsImage& image, const std::atomic<bool>* cancelled = nullptr)
 {
     if (!graphicsImageCanFormSurface(image)) return std::nullopt;
 
@@ -70,6 +72,7 @@ template<class Index = std::int64_t>
     result.pointIds.resize(count, Index{-1});
     result.samples.reserve(count);
     for (int y = 0; y < image.height; ++y) {
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) return std::nullopt;
         for (int x = 0; x < image.width; ++x) {
             const auto sample = static_cast<std::size_t>(y) * image.width + x;
             if (std::isfinite(graphicsImageScalarAt(image, x, y))) {

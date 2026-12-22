@@ -8,6 +8,9 @@
 #include <QPointer>
 #include <QtConcurrent>
 
+#include <type_traits>
+#include <variant>
+
 namespace graphics::presentation
 {
 
@@ -30,6 +33,18 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
             result.drawPayload = packSurfaceForConfiguredBackend(*prepared, request.source, cancelled);
             result.surface = std::move(prepared);
         }
+    }
+    else if (!request.direct.isEmpty())
+    {
+        std::visit(
+            [&](const auto& geometry)
+            {
+                if constexpr (!std::is_same_v<std::decay_t<decltype(geometry)>, std::monostate>)
+                {
+                    if (geometry) result.drawPayload = packDirectForConfiguredBackend(*geometry, cancelled);
+                }
+            },
+            request.direct.value);
     }
     else
     {
@@ -60,6 +75,7 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
         }
     }
     result.source = request.source;
+    result.direct = request.direct;
     result.generation = request.generation;
     result.conversionRevision = request.conversionRevision;
     result.fence = request.fence;
@@ -278,6 +294,7 @@ void DerivedBuildPipeline::startBuild(DerivedBuildRequest request)
             }
             result.kind = request.kind;
             result.source = request.source;
+            result.direct = request.direct;
             result.generation = request.generation;
             result.conversionRevision = request.conversionRevision;
             result.fence = request.fence;
