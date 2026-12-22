@@ -1,5 +1,6 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsFileDialog.h"
+#include "graphics/rhi/RhiViewerWidget.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsImageWriter.h"
@@ -16,6 +17,9 @@
 #include <QMenu>
 #include <QTemporaryDir>
 #include <QToolBar>
+#include <QVBoxLayout>
+#include <QWindow>
+#include <QUuid>
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QRhiWidget>
@@ -178,6 +182,87 @@ GraphicsFrame overlappingGeometry(bool mesh, bool second, MeshFixture fixture = 
     }
     auto frame = std::move(builder).publish();
     return frame ? std::move(frame).value() : GraphicsFrame{};
+}
+
+GraphicsFrame liveMonoFrame(std::uint64_t index, std::uint8_t value)
+{
+    GraphicsFrameBuilder builder;
+    constexpr int extent = 64;
+    const std::vector<std::uint8_t> samples(extent * extent, value);
+    GraphicsImageWriterSource input;
+    input.data = samples.data();
+    input.size = samples.size();
+    input.width = input.height = extent;
+    input.stride = extent;
+    input.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    auto image = writeGraphicsImage(builder, input);
+    if (!image.isValid()) return {};
+    builder.addImage("primary", std::move(image));
+    builder.content().metadata.frameIndex = index;
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
+}
+
+// Shows `cover` fully over `host` and reports whether the platform stably
+// reports the host window as unexposed. Some sessions only start reporting
+// occlusion after a first cover cycle, so the first call warms up once; a
+// transient unexposed reading is not enough (rechecked after 300 ms).
+bool showCoverWindow(QWidget& host, QWidget& cover)
+{
+    static bool warmedUp = false;
+    cover.setWindowFlags(Qt::WindowStaysOnTopHint);
+    cover.setAttribute(Qt::WA_ShowWithoutActivating);
+    cover.setGeometry(host.geometry().adjusted(-60, -60, 60, 60));
+    if (!warmedUp)
+    {
+        warmedUp = true;
+        cover.show();
+        QTest::qWait(800);
+        cover.hide();
+        QTest::qWait(200);
+    }
+    cover.show();
+    cover.activateWindow();
+    host.lower();
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 2500)
+    {
+        if (host.windowHandle() && !host.windowHandle()->isExposed())
+        {
+            QTest::qWait(300);
+            return host.windowHandle() && !host.windowHandle()->isExposed();
+        }
+        QTest::qWait(50);
+    }
+    return false;
+}
+
+// Direct RHI widget content for the presentation-completion contract tests.
+PointCloudData directPointCloud(float halfExtent)
+{
+    GraphicsFrameBuilder builder;
+    std::vector<float> xyz;
+    std::vector<std::uint8_t> rgb;
+    constexpr int extent = 11;
+    for (int y = 0; y < extent; ++y)
+        for (int x = 0; x < extent; ++x)
+        {
+            xyz.push_back(-halfExtent + 2.f * halfExtent * float(x) / float(extent - 1));
+            xyz.push_back(-halfExtent + 2.f * halfExtent * float(y) / float(extent - 1));
+            xyz.push_back(0.f);
+            rgb.insert(rgb.end(), {201, 30, 10});
+        }
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+    auto adoptedXyz = builder.adopt(std::move(xyz));
+    auto adoptedRgb = builder.adopt(std::move(rgb));
+    if (adoptedXyz && adoptedRgb)
+    {
+        cloud.xyz = std::move(adoptedXyz).value();
+        cloud.rgb = std::move(adoptedRgb).value();
+    }
+    return cloud;
 }
 
 }
@@ -2428,6 +2513,861 @@ private slots:
         QCOMPARE(values.last().at(0).toString(),original);
         qInfo() << "Native point opacity (1 / 0.5 / 0):"
                 << front.name() << blended.name() << hidden.pixelColor(px,py).name();
+    }
+
+    void rhiNormalDrawReportsRendered3DExactlyOnce()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+
+        const auto rev = widget.allocateConversionRevision();
+        widget.submitConversion(rev, slot);
+        widget.setPointCloud(directPointCloud(10.f), rev);
+        std::optional<State> state;
+        int callbacks = 0;
+        widget.observeTarget(rev, [&](State result) { ++callbacks; state = result; });
+        bool waiter = false;
+        widget.whenRendered([&] { waiter = true; });
+
+        QTRY_VERIFY_WITH_TIMEOUT(callbacks == 1 && waiter, 2500);
+        QCOMPARE(*state, State::Rendered3D);
+        QVERIFY(!finished.isEmpty());
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+        widget.update();
+        QTest::qWait(300);
+        QCOMPARE(callbacks, 1);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+        QVERIFY(paintedSamples(widget.grabFramebuffer()) > 0);
+    }
+
+    void rhiDegenerateViewHintSettlesPresentation()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        // Look direction parallel to view-up: this must settle, whether the
+        // draw fails (Cancelled) or a fallback camera renders it (Rendered3D).
+        widget.setInitialViewHint(InitialView3D{{0, 1, 0}, {0, 1, 0}, 1., true});
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+
+        const auto rev = widget.allocateConversionRevision();
+        widget.submitConversion(rev, slot);
+        widget.setPointCloud(directPointCloud(10.f), rev);
+        std::optional<State> state;
+        widget.observeTarget(rev, [&](State result) { state = result; });
+        bool waiter = false;
+        widget.whenRendered([&] { waiter = true; });
+
+        QTRY_VERIFY_WITH_TIMEOUT(state.has_value() && waiter, 2500);
+        qInfo() << "Degenerate view hint settled as" << int(*state)
+                << "renderFinished count" << finished.size()
+                << "renderedFrames" << counters->renderedFrames();
+        QVERIFY(!finished.isEmpty());
+        QVERIFY(*state == State::Cancelled || *state == State::Rendered3D);
+        QCOMPARE(counters->renderedFrames(),
+                 *state == State::Rendered3D ? std::uint64_t{1} : std::uint64_t{0});
+    }
+
+    void rhiUnusableBackendSettlesAsCancelled()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+#if defined(Q_OS_MACOS)
+        widget.setApi(QRhiWidget::Api::Vulkan);
+#elif defined(Q_OS_WIN)
+        widget.setApi(QRhiWidget::Api::Metal);
+#else
+        widget.setApi(QRhiWidget::Api::Direct3D11);
+#endif
+        widget.show();
+        QTest::qWait(200);
+        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+
+        const auto rev = widget.allocateConversionRevision();
+        widget.submitConversion(rev, slot);
+        widget.setPointCloud(directPointCloud(10.f), rev);
+        std::optional<State> state;
+        widget.observeTarget(rev, [&](State result) { state = result; });
+        bool waiter = false;
+        widget.whenRendered([&] { waiter = true; });
+
+        QTRY_VERIFY_WITH_TIMEOUT(state.has_value() && waiter, 2500);
+        qInfo() << "Unusable backend settled as" << int(*state)
+                << "renderFinished count" << finished.size();
+        QCOMPARE(*state, State::Cancelled);
+        QVERIFY(!finished.isEmpty());
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{0});
+    }
+
+    void rhiMinimizedWindowSettlesAndRestoreDrawsNewestContent()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        const auto sourceRendered = [&]() {
+            std::vector<graphics::PresentationPaintCounters::SourceSnapshot> snap;
+            counters->snapshotSources(snap);
+            return snap.size() > slot ? snap[slot].rendered : std::uint64_t{999999};
+        };
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+        const auto presentCloud = [&](float half) {
+            const auto rev = widget.allocateConversionRevision();
+            widget.submitConversion(rev, slot);
+            widget.setPointCloud(directPointCloud(half), rev);
+            return rev;
+        };
+
+        const auto first = presentCloud(10.f);
+        std::optional<State> firstState;
+        widget.observeTarget(first, [&](State result) { firstState = result; });
+        QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value(), 2500);
+        QCOMPARE(*firstState, State::Rendered3D);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+        const int finishedAfterFirst = finished.size();
+
+        widget.showMinimized();
+        QTRY_VERIFY_WITH_TIMEOUT(widget.windowHandle() != nullptr
+                                 && (widget.windowHandle()->windowState() & Qt::WindowMinimized) == Qt::WindowMinimized,
+                                 2500);
+        qInfo() << "Minimized widget: isVisible" << widget.isVisible()
+                << "exposed" << widget.windowHandle()->isExposed()
+                << "visibility" << int(widget.windowHandle()->visibility());
+        QTRY_VERIFY_WITH_TIMEOUT(!widget.windowHandle()->isExposed(), 2500);
+        qInfo() << "Minimized widget after wait: isVisible" << widget.isVisible()
+                << "exposed" << widget.windowHandle()->isExposed()
+                << "visibility" << int(widget.windowHandle()->visibility())
+                << "windowState" << int(widget.windowHandle()->windowState());
+
+        const auto second = presentCloud(9.f);
+        std::optional<State> secondState;
+        widget.observeTarget(second, [&](State result) { secondState = result; });
+        bool secondWaiter = false;
+        widget.whenRendered([&] { secondWaiter = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(secondState.has_value() && secondWaiter, 2500);
+        qInfo() << "Minimized second revision settled as" << int(*secondState)
+                << "renderFinished count" << finished.size();
+        QCOMPARE(*secondState, State::SkippedHidden);
+        QVERIFY(finished.size() > finishedAfterFirst);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+
+        const auto third = presentCloud(8.f);
+        std::optional<State> thirdState;
+        widget.observeTarget(third, [&](State result) { thirdState = result; });
+        bool thirdWaiter = false;
+        widget.whenRendered([&] { thirdWaiter = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(thirdState.has_value() && thirdWaiter, 2500);
+        QCOMPARE(*thirdState, State::SkippedHidden);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+        const auto staged = widget.stagedInspectionRevision();
+        QVERIFY(staged != 0);
+
+        widget.showNormal();
+        widget.activateWindow();
+        {
+            QElapsedTimer timer;
+            timer.start();
+            bool exposed = false;
+            while (timer.elapsed() < 2500)
+            {
+                exposed = widget.windowHandle() && widget.windowHandle()->isExposed();
+                if (exposed) break;
+                QTest::qWait(50);
+            }
+            if (!exposed)
+                QSKIP("Deminiaturized window does not become exposed in this session");
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(widget.submittedInspectionRevision(), staged, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(sourceRendered() == 2, 2500);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{2});
+        QTest::qWait(300);
+        QCOMPARE(sourceRendered(), std::uint64_t{2});
+        QVERIFY(paintedSamples(widget.grabFramebuffer()) > 0);
+    }
+
+    void rhiHideAfterRequestSettles()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+        const auto presentCloud = [&](float half) {
+            const auto rev = widget.allocateConversionRevision();
+            widget.submitConversion(rev, slot);
+            widget.setPointCloud(directPointCloud(half), rev);
+            return rev;
+        };
+
+        const auto first = presentCloud(10.f);
+        std::optional<State> firstState;
+        widget.observeTarget(first, [&](State result) { firstState = result; });
+        bool firstWaiter = false;
+        widget.whenRendered([&] { firstWaiter = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value() && firstWaiter, 2500);
+        QCOMPARE(*firstState, State::Rendered3D);
+        const int finishedAfterFirst = finished.size();
+
+        const auto second = presentCloud(9.f);
+        std::optional<State> secondState;
+        widget.observeTarget(second, [&](State result) { secondState = result; });
+        bool secondWaiter = false;
+        widget.whenRendered([&] { secondWaiter = true; });
+        widget.hide();
+
+        QTRY_VERIFY_WITH_TIMEOUT(secondState.has_value() && secondWaiter, 2500);
+        qInfo() << "Hidden second revision settled as" << int(*secondState);
+        QCOMPARE(*secondState, State::SkippedHidden);
+        QVERIFY(finished.size() > finishedAfterFirst);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+
+        const auto staged = widget.stagedInspectionRevision();
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QTRY_COMPARE_WITH_TIMEOUT(widget.submittedInspectionRevision(), staged, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(counters->renderedFrames() == 2, 2500);
+    }
+
+    void rhiDestroyFromRenderFinishedCallbackIsSafe()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+
+        // Normal submission: deleting the widget from a renderFinished
+        // listener must not let the emitter touch the freed widget afterwards.
+        {
+            auto* widget = new ge::rhi::RhiViewerWidget;
+            widget->setPaintCounters(counters);
+            widget->setAttribute(Qt::WA_ShowWithoutActivating);
+            widget->resize(320, 240);
+            widget->show();
+            QVERIFY(QTest::qWaitForWindowExposed(widget));
+            const auto first = widget->allocateConversionRevision();
+            widget->submitConversion(first, slot);
+            widget->setPointCloud(directPointCloud(10.f), first);
+            std::optional<State> firstState;
+            widget->observeTarget(first, [&](State result) { firstState = result; });
+            QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value(), 2500);
+            QCOMPARE(*firstState, State::Rendered3D);
+
+            bool destroyed = false;
+            bool waiterRan = false;
+            connect(widget, &ge::rhi::RhiViewerWidget::renderFinished, widget,
+                    [&widget, &destroyed] {
+                        if (widget != nullptr)
+                        {
+                            destroyed = true;
+                            delete widget;
+                            widget = nullptr;
+                        }
+                    });
+            const auto second = widget->allocateConversionRevision();
+            widget->submitConversion(second, slot);
+            widget->setPointCloud(directPointCloud(9.f), second);
+            widget->whenRendered([&] { waiterRan = true; });
+            QTRY_VERIFY_WITH_TIMEOUT(destroyed, 2500);
+            QVERIFY(widget == nullptr);
+            QTest::qWait(200);
+            qInfo() << "Destroy from renderFinished (normal): waiter ran" << waiterRan;
+        }
+
+        // Failed-draw settlement: the same deletion must be safe on the
+        // queued settle path, which also emits renderFinished.
+        {
+            auto* widget = new ge::rhi::RhiViewerWidget;
+            widget->setPaintCounters(counters);
+            widget->setAttribute(Qt::WA_ShowWithoutActivating);
+            widget->resize(320, 240);
+            widget->setInitialViewHint(InitialView3D{{0, 1, 0}, {0, 1, 0}, 1., true});
+            widget->show();
+            QVERIFY(QTest::qWaitForWindowExposed(widget));
+            bool destroyed = false;
+            bool waiterRan = false;
+            connect(widget, &ge::rhi::RhiViewerWidget::renderFinished, widget,
+                    [&widget, &destroyed] {
+                        if (widget != nullptr)
+                        {
+                            destroyed = true;
+                            delete widget;
+                            widget = nullptr;
+                        }
+                    });
+            const auto rev = widget->allocateConversionRevision();
+            widget->submitConversion(rev, slot);
+            widget->setPointCloud(directPointCloud(10.f), rev);
+            widget->whenRendered([&] { waiterRan = true; });
+            QTRY_VERIFY_WITH_TIMEOUT(destroyed, 2500);
+            QVERIFY(widget == nullptr);
+            QTest::qWait(200);
+            qInfo() << "Destroy from renderFinished (failed draw): waiter ran" << waiterRan;
+        }
+    }
+
+    void liveStreamFinishesWhileMinimizedAndAfterRestore()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740, 520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+        if (native == nullptr) QSKIP("The Live minimized-window test requires the RHI backend");
+#endif
+        QVERIFY(native);
+
+        int applied = 0;
+        const auto submit = [&](std::uint64_t index, std::uint8_t value) {
+            GraphicsSubmitOptions options;
+            options.onOutcome = [&applied](const GraphicsFrameEvent& event) {
+                if (event.outcome == GraphicsFrameOutcome::Applied) ++applied;
+            };
+            return viewer.setFrame(liveMonoFrame(index, value), options).status;
+        };
+        const auto committedIndex = [&]() {
+            const auto snapshot = viewer.activeSourceSnapshot();
+            return snapshot && snapshot->root ? snapshot->root->metadata().frameIndex
+                                              : std::uint64_t{0};
+        };
+
+        QCOMPARE(submit(0, 10), GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible()
+                                 && native->property("submittedInspectionRevision").toULongLong(),
+                                 5000);
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.center = QPointF(31.5, 31.5);
+        request.region.width = request.region.height = 64;
+        QVERIFY(viewer.requestAnalysis(request, true) != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer.liveAnalysisBindings().isEmpty(), 2500);
+        const auto bindings = viewer.liveAnalysisBindings();
+        const QUuid bindingId =
+            QUuid::fromString(bindings.at(0).toObject().value(QStringLiteral("bindingId")).toString());
+        QVERIFY(!bindingId.isNull());
+        QVERIFY(viewer.setLiveAnalysisBinding(bindingId, true));
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible()
+                                 && native->property("submittedInspectionRevision").toULongLong(),
+                                 5000);
+
+        QCOMPARE(submit(1, 20), GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(applied >= 2 && committedIndex() >= 1, 5000);
+        qInfo() << "Live stream before minimize: applied" << applied
+                << "committed frame" << committedIndex();
+
+        viewer.showMinimized();
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.windowHandle() != nullptr
+                                 && (viewer.windowHandle()->windowState() & Qt::WindowMinimized) == Qt::WindowMinimized,
+                                 2500);
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer.windowHandle()->isExposed(), 2500);
+        qInfo() << "Minimized viewer: isVisible" << viewer.isVisible()
+                << "exposed" << viewer.windowHandle()->isExposed();
+        for (std::uint64_t index = 2; index <= 7; ++index)
+        {
+            QCOMPARE(submit(index, static_cast<std::uint8_t>(10 + index)),
+                     GraphicsSubmitStatus::Accepted);
+            QTest::qWait(100);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(committedIndex() >= 6, 5000);
+        qInfo() << "Live stream while minimized: applied" << applied
+                << "committed frame" << committedIndex();
+
+        viewer.showNormal();
+        viewer.activateWindow();
+        {
+            QElapsedTimer timer;
+            timer.start();
+            bool exposed = false;
+            while (timer.elapsed() < 2500)
+            {
+                exposed = viewer.windowHandle() && viewer.windowHandle()->isExposed();
+                if (exposed) break;
+                QTest::qWait(50);
+            }
+            if (!exposed)
+                QSKIP("Deminiaturized window does not become exposed in this session");
+        }
+        const auto restoredRevision = native->property("stagedInspectionRevision").toULongLong();
+        QCOMPARE(submit(8, 90), GraphicsSubmitStatus::Accepted);
+        QCOMPARE(submit(9, 99), GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(committedIndex() >= 9, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            native->property("submittedInspectionRevision").toULongLong() >= restoredRevision
+                && native->property("submittedInspectionRevision").toULongLong() != 0,
+            5000);
+        qInfo() << "Live stream after restore: applied" << applied
+                << "committed frame" << committedIndex();
+    }
+
+    void rhiEmbeddedWidgetSettlesWhileMinimized()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        const auto sourceRendered = [&]() {
+            std::vector<graphics::PresentationPaintCounters::SourceSnapshot> snap;
+            counters->snapshotSources(snap);
+            return snap.size() > slot ? snap[slot].rendered : std::uint64_t{999999};
+        };
+        const auto waitUntilExposed = [](const QWidget& host, bool exposed) {
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 2500)
+            {
+                if (host.windowHandle() && host.windowHandle()->isExposed() == exposed) return true;
+                QTest::qWait(50);
+            }
+            return false;
+        };
+
+        QWidget top;
+        top.setAttribute(Qt::WA_ShowWithoutActivating);
+        auto* layout = new QVBoxLayout(&top);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto* widget = new ge::rhi::RhiViewerWidget(&top);
+        widget->setPaintCounters(counters);
+        layout->addWidget(widget);
+        top.setGeometry(300, 300, 300, 300);
+        top.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&top));
+        QVERIFY(widget->windowHandle() == nullptr);
+        qInfo() << "Embedded widget: windowHandle null" << (widget->windowHandle() == nullptr)
+                << "visible" << widget->isVisible()
+                << "top exposed" << top.windowHandle()->isExposed();
+        QSignalSpy finished(widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+        const auto presentCloud = [&](float half) {
+            const auto rev = widget->allocateConversionRevision();
+            widget->submitConversion(rev, slot);
+            widget->setPointCloud(directPointCloud(half), rev);
+            return rev;
+        };
+
+        const auto first = presentCloud(10.f);
+        std::optional<State> firstState;
+        widget->observeTarget(first, [&](State result) { firstState = result; });
+        QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value(), 2500);
+        QCOMPARE(*firstState, State::Rendered3D);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+        const int finishedAfterFirst = finished.size();
+
+        top.showMinimized();
+        QTRY_VERIFY_WITH_TIMEOUT(top.windowHandle() != nullptr
+                                 && (top.windowHandle()->windowState() & Qt::WindowMinimized) == Qt::WindowMinimized,
+                                 2500);
+        QVERIFY(waitUntilExposed(top, false));
+        const auto second = presentCloud(9.f);
+        std::optional<State> secondState;
+        widget->observeTarget(second, [&](State result) { secondState = result; });
+        bool secondWaiter = false;
+        widget->whenRendered([&] { secondWaiter = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(secondState.has_value() && secondWaiter, 2500);
+        qInfo() << "Minimized embedded second revision settled as" << int(*secondState);
+        QCOMPARE(*secondState, State::SkippedHidden);
+        QVERIFY(finished.size() > finishedAfterFirst);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+
+        const auto third = presentCloud(8.f);
+        std::optional<State> thirdState;
+        widget->observeTarget(third, [&](State result) { thirdState = result; });
+        bool thirdWaiter = false;
+        widget->whenRendered([&] { thirdWaiter = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(thirdState.has_value() && thirdWaiter, 2500);
+        QCOMPARE(*thirdState, State::SkippedHidden);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+        const auto staged = widget->stagedInspectionRevision();
+        QVERIFY(staged != 0);
+
+        top.showNormal();
+        top.activateWindow();
+        if (!waitUntilExposed(top, true))
+            QSKIP("Deminiaturized window does not become exposed in this session");
+        QTRY_COMPARE_WITH_TIMEOUT(widget->submittedInspectionRevision(), staged, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(sourceRendered() == 2, 2500);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{2});
+        QTest::qWait(300);
+        QCOMPARE(sourceRendered(), std::uint64_t{2});
+        QVERIFY(paintedSamples(widget->grabFramebuffer()) > 0);
+    }
+
+    void rhiEmbeddedWidgetSettlesWhileCovered()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        const auto sourceRendered = [&]() {
+            std::vector<graphics::PresentationPaintCounters::SourceSnapshot> snap;
+            counters->snapshotSources(snap);
+            return snap.size() > slot ? snap[slot].rendered : std::uint64_t{999999};
+        };
+        const auto waitUntilExposed = [](const QWidget& host, bool exposed) {
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 2500)
+            {
+                if (host.windowHandle() && host.windowHandle()->isExposed() == exposed) return true;
+                QTest::qWait(50);
+            }
+            return false;
+        };
+
+        QWidget top;
+        top.setAttribute(Qt::WA_ShowWithoutActivating);
+        auto* layout = new QVBoxLayout(&top);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto* widget = new ge::rhi::RhiViewerWidget(&top);
+        widget->setPaintCounters(counters);
+        layout->addWidget(widget);
+        top.setGeometry(300, 300, 300, 300);
+        top.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&top));
+        QVERIFY(widget->windowHandle() == nullptr);
+        QSignalSpy finished(widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+        const auto presentCloud = [&](float half) {
+            const auto rev = widget->allocateConversionRevision();
+            widget->submitConversion(rev, slot);
+            widget->setPointCloud(directPointCloud(half), rev);
+            return rev;
+        };
+
+        const auto first = presentCloud(10.f);
+        std::optional<State> firstState;
+        widget->observeTarget(first, [&](State result) { firstState = result; });
+        QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value(), 2500);
+        QCOMPARE(*firstState, State::Rendered3D);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+        const int finishedAfterFirst = finished.size();
+
+        QWidget cover;
+        if (!showCoverWindow(top, cover))
+            QSKIP("Platform does not stably report a fully covered window as unexposed in this session");
+        if (top.windowHandle()->isExposed())
+            QSKIP("Platform does not sustain occlusion of the covered window in this session");
+        qInfo() << "Covered embedded widget: top exposed" << top.windowHandle()->isExposed()
+                << "widget visible" << widget->isVisible();
+        const auto second = presentCloud(9.f);
+        std::optional<State> secondState;
+        widget->observeTarget(second, [&](State result) { secondState = result; });
+        bool secondWaiter = false;
+        widget->whenRendered([&] { secondWaiter = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(secondState.has_value() && secondWaiter, 2500);
+        qInfo() << "Covered second revision settled as" << int(*secondState);
+        QCOMPARE(*secondState, State::SkippedHidden);
+        QVERIFY(finished.size() > finishedAfterFirst);
+
+        const auto third = presentCloud(8.f);
+        std::optional<State> thirdState;
+        widget->observeTarget(third, [&](State result) { thirdState = result; });
+        bool thirdWaiter = false;
+        widget->whenRendered([&] { thirdWaiter = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(thirdState.has_value() && thirdWaiter, 2500);
+        QCOMPARE(*thirdState, State::SkippedHidden);
+        const auto staged = widget->stagedInspectionRevision();
+        QVERIFY(staged != 0);
+        // A covered frame may still be submitted internally if exposure
+        // flips back before its paint; count contributions relatively and
+        // require exactly-once stability after the restore draw below.
+        const auto slotBeforeUncover = sourceRendered();
+
+        cover.hide();
+        top.raise();
+        QVERIFY(waitUntilExposed(top, true));
+        QTRY_COMPARE_WITH_TIMEOUT(widget->submittedInspectionRevision(), staged, 5000);
+        QTest::qWait(300);
+        const auto slotAfterUncover = sourceRendered();
+        QVERIFY(slotAfterUncover == slotBeforeUncover || slotAfterUncover == slotBeforeUncover + 1);
+        QVERIFY(slotAfterUncover >= 2);
+        widget->update();
+        QTest::qWait(300);
+        QCOMPARE(sourceRendered(), slotAfterUncover);
+        QVERIFY(paintedSamples(widget->grabFramebuffer()) > 0);
+
+        // A request made before coverage settles from the exposure loss
+        // itself; hold the paint so no racing paint can settle it first.
+        widget->setUpdatesEnabled(false);
+        const auto slotBeforeFourth = sourceRendered();
+        const auto fourth = presentCloud(7.f);
+        std::optional<State> fourthState;
+        widget->observeTarget(fourth, [&](State result) { fourthState = result; });
+        bool fourthWaiter = false;
+        widget->whenRendered([&] { fourthWaiter = true; });
+        if (!showCoverWindow(top, cover))
+            QSKIP("Platform does not stably report a fully covered window as unexposed in this session");
+        QTRY_VERIFY_WITH_TIMEOUT(fourthState.has_value() && fourthWaiter, 2500);
+        qInfo() << "Request pending before coverage settled as" << int(*fourthState);
+        QCOMPARE(*fourthState, State::SkippedHidden);
+        QCOMPARE(sourceRendered(), slotBeforeFourth);
+        const auto stagedFourth = widget->stagedInspectionRevision();
+
+        cover.hide();
+        top.raise();
+        QVERIFY(waitUntilExposed(top, true));
+        widget->setUpdatesEnabled(true);
+        QTRY_COMPARE_WITH_TIMEOUT(widget->submittedInspectionRevision(), stagedFourth, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(sourceRendered() == slotBeforeFourth + 1, 2500);
+    }
+
+    void rhiReparentedAncestorSettlesInSecondWindow()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        const auto sourceRendered = [&]() {
+            std::vector<graphics::PresentationPaintCounters::SourceSnapshot> snap;
+            counters->snapshotSources(snap);
+            return snap.size() > slot ? snap[slot].rendered : std::uint64_t{999999};
+        };
+        const auto waitUntilExposed = [](const QWidget& host, bool exposed) {
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 2500)
+            {
+                if (host.windowHandle() && host.windowHandle()->isExposed() == exposed) return true;
+                QTest::qWait(50);
+            }
+            return false;
+        };
+
+        QWidget top1;
+        top1.setAttribute(Qt::WA_ShowWithoutActivating);
+        auto* layout1 = new QVBoxLayout(&top1);
+        layout1->setContentsMargins(0, 0, 0, 0);
+        auto* ancestor = new QWidget(&top1);
+        auto* ancestorLayout = new QVBoxLayout(ancestor);
+        ancestorLayout->setContentsMargins(0, 0, 0, 0);
+        auto* widget = new ge::rhi::RhiViewerWidget(ancestor);
+        widget->setPaintCounters(counters);
+        ancestorLayout->addWidget(widget);
+        layout1->addWidget(ancestor);
+        top1.resize(400, 300);
+        top1.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&top1));
+        QSignalSpy finished(widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+        const auto presentCloud = [&](float half) {
+            const auto rev = widget->allocateConversionRevision();
+            widget->submitConversion(rev, slot);
+            widget->setPointCloud(directPointCloud(half), rev);
+            return rev;
+        };
+
+        const auto first = presentCloud(10.f);
+        std::optional<State> firstState;
+        widget->observeTarget(first, [&](State result) { firstState = result; });
+        QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value(), 2500);
+        QCOMPARE(*firstState, State::Rendered3D);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+
+        QWidget top2;
+        top2.setAttribute(Qt::WA_ShowWithoutActivating);
+        auto* layout2 = new QVBoxLayout(&top2);
+        layout2->setContentsMargins(0, 0, 0, 0);
+        layout2->addWidget(ancestor);
+        top2.resize(400, 300);
+        top2.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&top2));
+        QTRY_VERIFY_WITH_TIMEOUT(widget->isVisible(), 2500);
+
+        const auto second = presentCloud(9.f);
+        std::optional<State> secondState;
+        widget->observeTarget(second, [&](State result) { secondState = result; });
+        QTRY_VERIFY_WITH_TIMEOUT(secondState.has_value(), 2500);
+        QCOMPARE(*secondState, State::Rendered3D);
+        QCOMPARE(sourceRendered(), std::uint64_t{2});
+
+        // Request the next frame, then minimize the second window before the
+        // event loop can draw it. The new top-level window's state change
+        // must settle the request.
+        const auto third = presentCloud(8.f);
+        std::optional<State> thirdState;
+        widget->observeTarget(third, [&](State result) { thirdState = result; });
+        bool thirdWaiter = false;
+        widget->whenRendered([&] { thirdWaiter = true; });
+        // Hold the paint so the window-state change (not a racing paint)
+        // settles it.
+        widget->setUpdatesEnabled(false);
+        top2.showMinimized();
+        QTRY_VERIFY_WITH_TIMEOUT(top2.windowHandle() != nullptr
+                                 && (top2.windowHandle()->windowState() & Qt::WindowMinimized) == Qt::WindowMinimized,
+                                 2500);
+        QVERIFY(waitUntilExposed(top2, false));
+        QTRY_VERIFY_WITH_TIMEOUT(thirdState.has_value() && thirdWaiter, 2500);
+        qInfo() << "Reparented widget in minimized second window settled as" << int(*thirdState);
+        QCOMPARE(*thirdState, State::SkippedHidden);
+        QCOMPARE(sourceRendered(), std::uint64_t{2});
+        const auto staged = widget->stagedInspectionRevision();
+
+        top2.showNormal();
+        top2.activateWindow();
+        if (!waitUntilExposed(top2, true))
+            QSKIP("Deminiaturized window does not become exposed in this session");
+        widget->setUpdatesEnabled(true);
+        QTRY_COMPARE_WITH_TIMEOUT(widget->submittedInspectionRevision(), staged, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(sourceRendered() == 3, 2500);
+    }
+
+    void rhiSecondObserverAfterFailedDrawSettles()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        widget.setInitialViewHint(InitialView3D{{0, 1, 0}, {0, 1, 0}, 1., true});
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QVERIFY(finished.isValid());
+
+        const auto rev = widget.allocateConversionRevision();
+        widget.submitConversion(rev, slot);
+        widget.setPointCloud(directPointCloud(10.f), rev);
+        std::optional<State> firstState;
+        widget.observeTarget(rev, [&](State result) { firstState = result; });
+        bool firstWaiter = false;
+        widget.whenRendered([&] { firstWaiter = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(firstState.has_value() && firstWaiter, 2500);
+        QCOMPARE(*firstState, State::Cancelled);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{0});
+
+        std::optional<State> secondState;
+        int secondCallbacks = 0;
+        widget.observeTarget(rev, [&](State result) { ++secondCallbacks; secondState = result; });
+        QTRY_VERIFY_WITH_TIMEOUT(secondState.has_value(), 2500);
+        qInfo() << "Second observer after failed settle settled as" << int(*secondState)
+                << "callbacks" << secondCallbacks << "renderFinished" << finished.size();
+        QCOMPARE(*secondState, State::Cancelled);
+        QCOMPARE(secondCallbacks, 1);
+        const int finishedAfterSecond = finished.size();
+        QTest::qWait(400);
+        QCOMPARE(secondCallbacks, 1);
+        QCOMPARE(finished.size(), finishedAfterSecond);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{0});
+    }
+
+    void liveStreamFinishesWhileCoveredAndAfterUncover()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740, 520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
+        if (native == nullptr) QSKIP("The Live covered-window test requires the RHI backend");
+#endif
+        QVERIFY(native);
+
+        int applied = 0;
+        const auto submit = [&](std::uint64_t index, std::uint8_t value) {
+            GraphicsSubmitOptions options;
+            options.onOutcome = [&applied](const GraphicsFrameEvent& event) {
+                if (event.outcome == GraphicsFrameOutcome::Applied) ++applied;
+            };
+            return viewer.setFrame(liveMonoFrame(index, value), options).status;
+        };
+        const auto committedIndex = [&]() {
+            const auto snapshot = viewer.activeSourceSnapshot();
+            return snapshot && snapshot->root ? snapshot->root->metadata().frameIndex
+                                              : std::uint64_t{0};
+        };
+
+        QCOMPARE(submit(0, 10), GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible()
+                                 && native->property("submittedInspectionRevision").toULongLong(),
+                                 5000);
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.center = QPointF(31.5, 31.5);
+        request.region.width = request.region.height = 64;
+        QVERIFY(viewer.requestAnalysis(request, true) != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!viewer.liveAnalysisBindings().isEmpty(), 2500);
+        const auto bindings = viewer.liveAnalysisBindings();
+        const QUuid bindingId =
+            QUuid::fromString(bindings.at(0).toObject().value(QStringLiteral("bindingId")).toString());
+        QVERIFY(!bindingId.isNull());
+        QVERIFY(viewer.setLiveAnalysisBinding(bindingId, true));
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible()
+                                 && native->property("submittedInspectionRevision").toULongLong(),
+                                 5000);
+
+        QCOMPARE(submit(1, 20), GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(applied >= 2 && committedIndex() >= 1, 5000);
+        qInfo() << "Live stream before cover: applied" << applied
+                << "committed frame" << committedIndex();
+
+        QWidget cover;
+        if (!showCoverWindow(viewer, cover))
+            QSKIP("Platform does not stably report a fully covered window as unexposed in this session");
+        QTest::qWait(1000);
+        if (viewer.windowHandle() && viewer.windowHandle()->isExposed())
+            QSKIP("Platform does not sustain occlusion of the covered window in this session");
+        qInfo() << "Covered viewer: isVisible" << viewer.isVisible()
+                << "native visible" << native->isVisible()
+                << "native windowHandle null" << (native->windowHandle() == nullptr);
+        for (std::uint64_t index = 2; index <= 7; ++index)
+        {
+            QCOMPARE(submit(index, static_cast<std::uint8_t>(10 + index)),
+                     GraphicsSubmitStatus::Accepted);
+            QTest::qWait(100);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(committedIndex() >= 6, 5000);
+        qInfo() << "Live stream while covered: applied" << applied
+                << "committed frame" << committedIndex();
+
+        cover.hide();
+        viewer.raise();
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.windowHandle() && viewer.windowHandle()->isExposed(), 2500);
+        QCOMPARE(submit(8, 90), GraphicsSubmitStatus::Accepted);
+        QCOMPARE(submit(9, 99), GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(committedIndex() >= 9, 5000);
+        qInfo() << "Live stream after uncover: applied" << applied
+                << "committed frame" << committedIndex();
     }
 
 };

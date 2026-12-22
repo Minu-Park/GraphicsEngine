@@ -465,6 +465,72 @@ public:
         m_invalidatedThrough = m_nextRevision;
     }
 
+    /**
+     * Settles only the observers still Pending for the current pending or
+     * painting revision. The revision and its contribution slots stay in
+     * place, so a later successful paint or render still completes the
+     * source contribution exactly once; observers registered afterwards for
+     * the same revision remain Pending until that draw (or a later settle).
+     * Allocation-free, like the paint/render completion callbacks.
+     */
+    [[nodiscard]] std::size_t settlePendingObservers(const TargetState state) noexcept
+    {
+        if (state == TargetState::Pending) return 0U;
+        const std::uint64_t painting = m_paintingRevision;
+        const std::uint64_t pending = m_pendingRevision;
+        if (painting == 0U && pending == 0U) return 0U;
+        std::size_t settled = 0;
+        m_observers.forEach([painting, pending, state, &settled](Observer& observer)
+        {
+            if (observer.result == TargetState::Pending
+                && (observer.revision == painting || observer.revision == pending))
+            {
+                observer.result = state;
+                ++settled;
+            }
+        });
+        return settled;
+    }
+
+    /**
+     * Returns an encoded-but-never-submitted painting revision to pending so
+     * the next successful draw completes it once. When a newer revision is
+     * already pending, the painting revision is superseded instead: its
+     * observers settle as Superseded and its slots are noted superseded.
+     * Allocation-free.
+     */
+    void requeuePaintingRevision(PresentationPaintCounters* counters = nullptr) noexcept
+    {
+        if (m_paintingRevision == 0U) return;
+        if (m_pendingRevision != 0U)
+        {
+            finish(m_paintingRevision, TargetState::Superseded);
+            if (counters != nullptr)
+            {
+                for (const std::size_t slotIndex : m_painting)
+                {
+                    counters->noteSourceSuperseded(slotIndex);
+                }
+            }
+            m_painting.clear();
+            m_paintingRevision = 0U;
+            return;
+        }
+        m_pending.swap(m_painting);
+        m_pendingRevision = m_paintingRevision;
+        m_paintingRevision = 0U;
+        m_painting.clear();
+    }
+
+    [[nodiscard]] bool hasCurrentRevision() const noexcept
+    {
+        return m_pendingRevision != 0U || m_paintingRevision != 0U;
+    }
+    [[nodiscard]] std::uint64_t currentRevision() const noexcept
+    {
+        return m_pendingRevision != 0U ? m_pendingRevision : m_paintingRevision;
+    }
+
     /** Bounded per-surface status for an exact conversion revision. GUI thread only. */
     [[nodiscard]] TargetState targetState(const std::uint64_t revision) const noexcept
     {

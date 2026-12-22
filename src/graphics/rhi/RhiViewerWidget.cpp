@@ -5,10 +5,16 @@
 #include <QAction>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QEvent>
+#include <QHideEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QResizeEvent>
+#include <QShowEvent>
+#include <QTimer>
 #include <QWheelEvent>
+#include <QWindow>
 #include <QQuaternion>
 #include <rhi/qrhi.h>
 
@@ -114,6 +120,12 @@ RhiViewerWidget::RhiViewerWidget(QWidget* parent) : QRhiWidget(parent)
     setObjectName(QStringLiteral("GraphicsNativeRhiView"));
     setApi(requestedApi);
     connect(this, &QRhiWidget::frameSubmitted, this, &RhiViewerWidget::finishSubmission);
+    connect(this, &QRhiWidget::renderFailed, this, [this] {
+        // The encoded frame will never be submitted; settle it from the
+        // queued call instead of emitting completion inside the failure.
+        m_encoded = false;
+        noteRenderFailure();
+    });
 }
 
 void RhiViewerWidget::setScalarImage(const GraphicsImage& image, const std::uint64_t revision)
@@ -188,6 +200,12 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
     m_core.setPayload(std::move(*payload));
     m_contributions.installRevision(revision, m_counters.get());
     m_installedRevision = revision;
+    // Installed content supersedes any earlier failed attempt; its render
+    // (and failure, if any) is still to come.
+    m_drawFailed = false;
+    m_failedRevision = 0;
+    m_renderFinishedOwed = true;
+    trackTopLevelWindow();
     if (first || !m_camera) resetCamera();
     else if (boundsChanged) {
         // An explicit clip still applies to the geometry it was set on.
@@ -321,6 +339,10 @@ bool RhiViewerWidget::setCameraState(const GraphicsCameraState& camera)
 {
     if (!m_core.setCamera(camera)) return false;
     m_camera = camera;
+    // A new attempt is scheduled below, so an earlier failure no longer
+    // decides the pending observers.
+    m_drawFailed = false;
+    m_failedRevision = 0;
     update();
     return true;
 }
@@ -420,12 +442,6 @@ void RhiViewerWidget::updatePickMarker()
     if (!m_pickMarker) m_pickMarker = new PickMarker(this);
     m_pickMarker->move(at->toPoint() - QPoint(PickMarker::halfSize, PickMarker::halfSize));
     m_pickMarker->show();
-}
-
-void RhiViewerWidget::resizeEvent(QResizeEvent* event)
-{
-    QRhiWidget::resizeEvent(event);
-    updatePickMarker();
 }
 
 QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) const
@@ -643,8 +659,18 @@ void RhiViewerWidget::mouseReleaseEvent(QMouseEvent* event)
 void RhiViewerWidget::render(QRhiCommandBuffer* commands)
 {
     auto* device = rhi();
-    if (!device || device->backend() != expectedBackend || !commands || !renderTarget()) return;
-    if (!m_core.draw(*device, *renderTarget(), *commands, size())) return;
+    if (!device || device->backend() != expectedBackend || !commands || !renderTarget())
+    {
+        noteRenderFailure();
+        return;
+    }
+    if (!m_core.draw(*device, *renderTarget(), *commands, size()))
+    {
+        noteRenderFailure();
+        return;
+    }
+    m_drawFailed = false;
+    m_failedRevision = 0;
     m_encoded = true;
     m_encodedSize = size();
     if (m_installedRevision != m_encodedRevision) {
@@ -657,6 +683,18 @@ void RhiViewerWidget::render(QRhiCommandBuffer* commands)
 void RhiViewerWidget::finishSubmission()
 {
     if (!std::exchange(m_encoded, false)) return;
+    if (!canRenderNow())
+    {
+        // QRhi submitted to a backing store the user cannot see (the window
+        // is covered, minimized or the widget hidden at submission). Do not
+        // publish or count it: the queued settle keeps the revision pending
+        // for the next exposed draw, which completes it exactly once.
+        queueUnpresentedSettle();
+        return;
+    }
+    m_drawFailed = false;
+    m_failedRevision = 0;
+    m_renderFinishedOwed = false;
     const auto previousInspection = m_core.submittedInspectionRevision();
     m_core.didSubmit();
     m_submittedSize = m_encodedSize;
@@ -713,6 +751,163 @@ void RhiViewerWidget::releaseResources()
     m_core.resetGraphics();
     m_submittedSize = {};
     updatePickMarker();
+    // An encoded frame can no longer be submitted. Keep its revision for
+    // the next draw and let the queued settle release its observers.
+    m_contributions.requeuePaintingRevision(m_counters.get());
+    if (m_contributions.hasCurrentRevision() || !m_waiters.empty()) noteRenderFailure();
+}
+
+QWindow* RhiViewerWidget::resolveTopLevelWindowHandle() const
+{
+    // An embedded widget has no window handle of its own; the handle that
+    // governs exposure and minimization is the top-level widget's.
+    auto* top = window();
+    return top != nullptr ? top->windowHandle() : nullptr;
+}
+
+bool RhiViewerWidget::canRenderNow() const
+{
+    if (!isVisible() || size().isEmpty()) return false;
+    if (auto* handle = resolveTopLevelWindowHandle())
+    {
+        if ((handle->windowState() & Qt::WindowMinimized) == Qt::WindowMinimized) return false;
+        const auto visibility = handle->visibility();
+        if (visibility == QWindow::Visibility::Hidden
+            || visibility == QWindow::Visibility::Minimized)
+        {
+            return false;
+        }
+        if (!handle->isExposed()) return false;
+    }
+    else if (auto* top = window(); top != this && !top->isVisible())
+    {
+        return false;
+    }
+    return true;
+}
+
+void RhiViewerWidget::trackTopLevelWindow()
+{
+    QWindow* handle = resolveTopLevelWindowHandle();
+    if (handle == m_window) return;
+    if (m_window)
+    {
+        disconnect(m_window.data(), nullptr, this, nullptr);
+        m_window->removeEventFilter(this);
+    }
+    m_window = handle;
+    if (handle != nullptr)
+    {
+        connect(handle, &QWindow::visibilityChanged, this,
+                [this](QWindow::Visibility) { onTopLevelWindowChanged(); });
+        connect(handle, &QWindow::windowStateChanged, this,
+                [this](Qt::WindowStates) { onTopLevelWindowChanged(); });
+        // Occlusion changes exposure without a visibility or window-state
+        // signal; the filter only observes and never consumes the event.
+        handle->installEventFilter(this);
+    }
+}
+
+bool RhiViewerWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_window.data() && event->type() == QEvent::Expose)
+        onTopLevelWindowChanged();
+    return QRhiWidget::eventFilter(watched, event);
+}
+
+void RhiViewerWidget::onTopLevelWindowChanged()
+{
+    if (!canRenderNow()) queueUnpresentedSettle();
+    else update();
+}
+
+void RhiViewerWidget::queueUnpresentedSettle()
+{
+    if (m_settleQueued) return;
+    m_settleQueued = true;
+    // Queued, never from inside render(): callbacks may destroy the widget.
+    QTimer::singleShot(0, this, [this] { settleUnpresented(); });
+}
+
+void RhiViewerWidget::noteRenderFailure()
+{
+    m_drawFailed = true;
+    m_failedRevision = m_contributions.currentRevision();
+    queueUnpresentedSettle();
+}
+
+void RhiViewerWidget::settleUnpresented()
+{
+    m_settleQueued = false;
+    if (!canRenderNow())
+    {
+        m_encoded = false;
+        m_drawFailed = false;
+        m_failedRevision = 0;
+        settleCurrentPresentation(graphics::SourceContributionTracker::TargetState::SkippedHidden);
+        return;
+    }
+    if (m_encoded) return; // frameSubmitted or renderFailed will follow
+    if (m_drawFailed && m_failedRevision == m_contributions.currentRevision())
+    {
+        m_drawFailed = false;
+        m_failedRevision = 0;
+        settleCurrentPresentation(graphics::SourceContributionTracker::TargetState::Cancelled);
+        return;
+    }
+    // Stale trigger (restored window, superseded failure): attempt the
+    // current content once; a fresh failure queues its own settle above.
+    m_drawFailed = false;
+    m_failedRevision = 0;
+    update();
+}
+
+void RhiViewerWidget::settleCurrentPresentation(
+    const graphics::SourceContributionTracker::TargetState state)
+{
+    const std::size_t settled = m_contributions.settlePendingObservers(state);
+    m_contributions.requeuePaintingRevision(m_counters.get());
+    m_encoded = false;
+    m_newContent = false;
+    m_encodedRevision = 0;
+    const bool emitFinished = settled > 0 || !m_waiters.empty() || m_renderFinishedOwed;
+    m_renderFinishedOwed = false;
+    flushTargetObservations();
+    if (!emitFinished) return;
+    QPointer<RhiViewerWidget> self(this);
+    emit renderFinished();
+    if (self) drainPresentationCompletions(m_waiters);
+}
+
+void RhiViewerWidget::hideEvent(QHideEvent* event)
+{
+    QRhiWidget::hideEvent(event);
+    queueUnpresentedSettle();
+}
+
+void RhiViewerWidget::showEvent(QShowEvent* event)
+{
+    QRhiWidget::showEvent(event);
+    trackTopLevelWindow();
+    if (canRenderNow()) update();
+}
+
+void RhiViewerWidget::resizeEvent(QResizeEvent* event)
+{
+    QRhiWidget::resizeEvent(event);
+    // Layout-driven reparenting (docking) reaches descendants as resizes.
+    trackTopLevelWindow();
+    updatePickMarker();
+}
+
+void RhiViewerWidget::changeEvent(QEvent* event)
+{
+    QRhiWidget::changeEvent(event);
+    if (event->type() == QEvent::ParentChange || event->type() == QEvent::WindowStateChange)
+    {
+        trackTopLevelWindow();
+        onTopLevelWindowChanged();
+    }
 }
 
 void RhiViewerWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
@@ -737,8 +932,28 @@ void RhiViewerWidget::discardConversion(std::uint64_t revision,
 void RhiViewerWidget::observeTarget(std::uint64_t revision, graphics::SourceContributionTracker::TargetObserver observer)
 {
     if (!observer) return;
+    trackTopLevelWindow();
+    const bool hidden = !canRenderNow();
     m_contributions.observe(PresentationTargetDispatcher::instance().makeObserver(revision, std::move(observer)),
-                            !isVisible());
+                            hidden);
+    if (!hidden && revision != 0 && m_drawFailed && m_failedRevision == revision)
+    {
+        // The current revision already failed to draw; do not leave this
+        // observer pending until some unrelated repaint.
+        static_cast<void>(m_contributions.settlePendingObservers(
+            graphics::SourceContributionTracker::TargetState::Cancelled));
+    }
+    else if (!hidden && revision != 0 && !m_encoded
+             && revision == m_contributions.currentRevision()
+             && m_contributions.targetState(revision)
+                    == graphics::SourceContributionTracker::TargetState::Pending)
+    {
+        // Still pending for the current revision with no attempt in flight
+        // (an earlier attempt may already have settled): schedule one
+        // attempt, which settles through the normal success or queued
+        // failure path. A permanent failure settles without re-scheduling.
+        update();
+    }
     flushTargetObservations();
 }
 void RhiViewerWidget::cancelTargetObservations()
@@ -754,9 +969,11 @@ void RhiViewerWidget::flushTargetObservations()
 void RhiViewerWidget::whenRendered(std::function<void()> completion)
 {
     if (!completion) return;
+    trackTopLevelWindow();
     if (!isVisible()) { completion(); return; }
     m_waiters.push_back(std::move(completion));
     update();
+    if (!canRenderNow()) queueUnpresentedSettle();
 }
 
 void RhiViewerWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)

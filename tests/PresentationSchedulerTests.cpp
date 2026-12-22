@@ -287,6 +287,7 @@ private slots:
     void paintCountersStayStableAndReset();
     void targetRevisionTracksExactPaint();
     void targetReceiptEnqueueDoesNotAllocate();
+    void targetSettlePreservesRevisionAndContribution();
     void sharedStoragePendingAndCurrentNotDoubleSubtracted();
     void ticketOrderFifoAmongWaiters();
     void configEpochAdmissionImmediate();
@@ -1933,6 +1934,92 @@ void PresentationSchedulerTests::targetRevisionTracksExactPaint()
     target.completePaint(nullptr, true);
     QCOMPARE(target.targetState(second), State::Painted2D);
     QCOMPARE(target.targetState(first), State::StaleTarget);
+}
+
+void PresentationSchedulerTests::targetSettlePreservesRevisionAndContribution()
+{
+    using Tracker = graphics::SourceContributionTracker;
+    using State = Tracker::TargetState;
+    graphics::PresentationPaintCounters counters;
+    const std::size_t slot = counters.ensureSlot("source");
+    Tracker tracker;
+    tracker.reserveSlots(1);
+    const auto slotSnapshot = [&]() {
+        std::vector<graphics::PresentationPaintCounters::SourceSnapshot> snap;
+        counters.snapshotSources(snap);
+        return snap.at(slot);
+    };
+    const auto observe = [&](const std::uint64_t revision) {
+        Tracker::ObserverBatch batch;
+        batch.push_back(Tracker::Observer{revision, State::Pending, [](State) {}});
+        tracker.observe(std::move(batch));
+    };
+
+    // A pending revision settled without drawing stays pending for a later
+    // draw, which still completes its contribution exactly once.
+    const auto first = tracker.allocateRevision();
+    tracker.submitConversion(first, slot, &counters);
+    tracker.installRevision(first, &counters);
+    observe(first);
+    QCOMPARE(tracker.settlePendingObservers(State::SkippedHidden), std::size_t{1});
+    QCOMPARE(tracker.targetState(first), State::Pending);
+    auto firstCompleted = tracker.takeCompleted();
+    QVERIFY(!firstCompleted.empty());
+    QCOMPARE(firstCompleted.front().result, State::SkippedHidden);
+    tracker.beginPaintOrRender();
+    tracker.completeRender(&counters, true);
+    QCOMPARE(tracker.targetState(first), State::Rendered3D);
+    QCOMPARE(slotSnapshot().rendered, std::uint64_t{1});
+
+    // A painting revision whose submission never happens is requeued.
+    const auto second = tracker.allocateRevision();
+    tracker.submitConversion(second, slot, &counters);
+    tracker.installRevision(second, &counters);
+    observe(second);
+    tracker.beginPaintOrRender();
+    QCOMPARE(tracker.settlePendingObservers(State::Cancelled), std::size_t{1});
+    tracker.requeuePaintingRevision(&counters);
+    QCOMPARE(tracker.targetState(second), State::Pending);
+    QCOMPARE(slotSnapshot().rendered, std::uint64_t{1});
+    tracker.beginPaintOrRender();
+    tracker.completeRender(&counters, true);
+    QCOMPARE(tracker.targetState(second), State::Rendered3D);
+    QCOMPARE(slotSnapshot().rendered, std::uint64_t{2});
+
+    // A painting revision superseded by a newer pending revision settles as
+    // Superseded (slots noted once); the newer revision stays pending.
+    const auto third = tracker.allocateRevision();
+    const auto fourth = tracker.allocateRevision();
+    tracker.submitConversion(third, slot, &counters);
+    tracker.installRevision(third, &counters);
+    observe(third);
+    tracker.beginPaintOrRender();
+    tracker.submitConversion(fourth, slot, &counters);
+    tracker.installRevision(fourth, &counters);
+    observe(fourth);
+    QCOMPARE(tracker.settlePendingObservers(State::SkippedHidden), std::size_t{2});
+    tracker.requeuePaintingRevision(&counters);
+    QCOMPARE(tracker.targetState(third), State::Superseded);
+    QCOMPARE(tracker.targetState(fourth), State::Pending);
+    QCOMPARE(slotSnapshot().superseded, std::uint64_t{1});
+    tracker.beginPaintOrRender();
+    tracker.completeRender(&counters, true);
+    QCOMPARE(slotSnapshot().rendered, std::uint64_t{3});
+
+    // Settling and requeueing stay allocation-free on the warmed path.
+    const auto fifth = tracker.allocateRevision();
+    tracker.submitConversion(fifth, slot, &counters);
+    tracker.installRevision(fifth, &counters);
+    observe(fifth);
+    allocationCount = 0;
+    countAllocations = true;
+    const auto settledCount = tracker.settlePendingObservers(State::Cancelled);
+    tracker.requeuePaintingRevision(&counters);
+    auto settledBatch = tracker.takeCompleted();
+    countAllocations = false;
+    QCOMPARE(settledCount, std::size_t{1});
+    QCOMPARE(allocationCount, std::size_t{0});
+    QVERIFY(!settledBatch.empty());
 }
 
 void PresentationSchedulerTests::waiterWakesOnClear()
