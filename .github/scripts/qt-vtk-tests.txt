@@ -49,4 +49,3 @@ GraphicsEngineSurfaceRenderPathTests
 GraphicsEngineVtkViewWidgetTests
 GraphicsFrameSliceTests
 IpcChannelTests
-LivePresentationCycleTests

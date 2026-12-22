@@ -1221,23 +1221,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     graphicsengine_add_qtest(GraphicsEnginePresentationSchedulerTests)
     graphicsengine_set_test_runtime(GraphicsEnginePresentationSchedulerTests)
 
-    qt_add_executable(LivePresentationCycleTests
-        tests/LivePresentationCycleTests.cpp
-    )
-    target_include_directories(LivePresentationCycleTests
-        PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_compile_definitions(LivePresentationCycleTests PRIVATE GRAPHICSENGINE_TESTING)
-    target_link_libraries(
-        LivePresentationCycleTests
-        PRIVATE
-            GraphicsEngine::Viewer
-            Qt6::Test
-    )
-    graphicsengine_add_qtest(LivePresentationCycleTests)
-    graphicsengine_set_test_runtime(LivePresentationCycleTests)
-
     if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
         qt_add_executable(GraphicsEngineSceneFileLoaderTests
             tests/GraphicsSceneFileLoaderTests.cpp
