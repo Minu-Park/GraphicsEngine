@@ -33,6 +33,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/range/GeometryRangeBuilder.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/presentation/LivePresentationCycle.h"
+#include "engine/source/SourceTabs.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/ScreenProjection.h"
 
@@ -733,86 +734,9 @@ private:
      *  without touching members or mutating the newer configuration (liveness is not validity). */
     bool resetScenePayload(bool preserveDynamic = false);
 
-    /** Anchor kind of one logical data tab; identity is (binding, anchorKind, resourceId). */
-    enum class DataTabAnchorKind
-    {
-        Image,
-        Range,
-        PointCloud,
-        Surface
-    };
-
-    /**
-     * One materialized logical data tab of one source. The page ID is the opaque tab ID
-     * (`page.<slot>.<serial>`), created once when the tab first appears and never reused;
-     * it never encodes the resource ID or the shape of the source, so it survives every
-     * revision of that resource. Image/Range tabs also own a 2D backend page; 3D tabs
-     * carry saved 3D presentation state and bind to the host's single 3D backend.
-     */
-    struct PageEntry
-    {
-        QString pageId;
-        QString title;
-        std::string resourceId;
-        std::string displayName;
-        std::string groupId;
-        DataTabAnchorKind anchorKind = DataTabAnchorKind::Image;
-        bool range = false;
-        /** Authoritative source revision forwarded to this page by its latest commit. */
-        std::uint64_t committedRevision = 0;
-        std::uint64_t tabGeneration = 0;
-        /** Fences derived 3D builds; unlike tabGeneration, a view reset or unit change keeps it. */
-        std::uint64_t geometryGeneration = 0;
-        std::uint64_t hostBindingGeneration = 0;
-        /** Viewer-local monotonic fence mirrored into GraphicsPresentationTarget::m_viewGeneration. */
-        std::uint64_t targetFenceToken = 0;
-        GraphicsDisplayMode displayMode = GraphicsDisplayMode::Image2D;
-        std::optional<GraphicsDisplayMode> tabModePreference;
-        RangeFrameChannel activeChannel = RangeFrameChannel::Range;
-        /** True once a settings edit targeted this tab; uncustomized tabs follow the host seed. */
-        bool presentationCustomized = false;
-        GraphicsDisplayOptions visualOptions;
-        RangeImageDisplayOptions rangeDisplayOptions;
-        SurfaceAppearance surfaceAppearance;
-        PointCloudAppearance pointCloudAppearance;
-        std::optional<GraphicsCameraState> saved3DCamera;
-        std::optional<InitialView3D> saved3DInitialView;
-        std::optional<GraphicsScreenProjection::Transform> saved3DScreenProjection;
-        /** Resolved cohort binding of this tab inside its source root. */
-        std::string imageResourceId;
-        std::string rangeResourceId;
-        std::string pointCloudResourceId;
-        std::string surfaceResourceId;
-    };
-
-    /** One GUI-owned source: binding, descriptor, committed root and installed pages. Slot 0 is the implicit source. */
-    struct SourceSlot
-    {
-        GraphicsSourceBinding binding;
-        GraphicsSourceDescriptor descriptor;
-        QString id;
-        QString title;
-        /** False for a retired dynamic slot kept as an inactive placeholder. */
-        bool active = true;
-        /** True for a source added and retired through addSource()/removeSource(). */
-        bool dynamic = false;
-        std::uint64_t revision = 0;
-        std::shared_ptr<const GraphicsFrame> root;
-        std::size_t producerSlot = static_cast<std::size_t>(-1);
-        /** Tabs of this source's current root, in image, range, point-cloud, surface order. */
-        std::vector<PageEntry> pages;
-        /**
-         * Retained non-anchor cohort representatives keyed by (groupId, anchor-kind value):
-         * sole-of-kind 3D resources bound into a 2D tab's cohort without their own tab.
-         */
-        std::map<std::pair<std::string, int>, std::string> cohortRepresentatives;
-        /** (anchor-kind value, resourceId) roles of independently materialized tabs closed by the user,
-         *  mapped to the latest scheduler admission sequence at close time: only a commit whose
-         *  admission sequence is newer may recreate the tab (#844 close/commit ordering fence). */
-        std::map<std::pair<int, std::string>, std::uint64_t> closedIndependentRoles;
-        /** Tab pre-registered by the topology for the source's first page; consumed when that page appears. */
-        QString reservedPageId;
-    };
+    using DataTabAnchorKind = graphics::source::DataTabAnchorKind;
+    using PageEntry = graphics::source::PageEntry;
+    using SourceSlot = graphics::source::SourceSlot;
 
     /**
      * @brief One logical data tab detached from its departing Presentation Host (#854 F3).
@@ -855,9 +779,6 @@ private:
     [[nodiscard]] std::size_t activeRegisteredSourceCount() const noexcept;
     /** First live detached view hosting a tab of `binding`, or null. */
     [[nodiscard]] GraphicsViewer* detachedHostForBinding(GraphicsSourceBinding binding) const noexcept;
-    /** Page ID of one resource of one source, or empty when no page is installed; never allocates. */
-    [[nodiscard]] QString pageIdOf(const SourceSlot& slot, QStringView resourceId) const;
-    [[nodiscard]] QString pageIdOf(const SourceSlot& slot, const std::string& resourceId) const;
     /** Creates the next never-reused page ID of one source (cold path: page creation only). */
     [[nodiscard]] QString newPageId(const SourceSlot& slot);
     /** Display title of one page (cold path: page creation and topology change only). */
@@ -977,18 +898,9 @@ private:
      * the claiming (or first) cell without mutating the displaced tab's state.
      */
     void evaluateGridAfterTopology();
-    /** Finds a tab entry by opaque tab ID inside one slot, or null. */
-    [[nodiscard]] static PageEntry* findTabEntry(SourceSlot& slot, const QString& tabId) noexcept;
-    [[nodiscard]] static const PageEntry* findTabEntry(const SourceSlot& slot, const QString& tabId) noexcept;
-    /**
-     * Resolves the tab owning a resource selection: the exact anchor tab, or for a
-     * non-anchor cohort representative the tab whose resolved cohort binds it.
-     * Returns the tab ID (empty when none) and the effective resource ID to activate.
-     */
+    /** Resolves the tab and resource to activate for a selection, preferring the active tab. */
     [[nodiscard]] std::pair<QString, QString> resolveTabForResource(const SourceSlot& slot,
                                                                     const QString& resourceId) const;
-    /** Resolves one tab's cohort resource IDs inside its slot root (anchor-pinned, rep-aware). */
-    [[nodiscard]] std::array<std::string, 4> resolveTabCohort(const SourceSlot& slot, const PageEntry& tab) const;
     /**
      * Retires one live independent tab through the existing two-phase page retirement and
      * records its independent materialization role (#844 seam; no Close UI in F2).

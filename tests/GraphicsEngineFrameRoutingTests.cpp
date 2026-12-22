@@ -1910,7 +1910,7 @@ private slots:
         if (!binding.has_value() || binding->slot >= viewer.m_sourceState.sourceSlots.size()) return {};
         const auto& slot = viewer.m_sourceState.sourceSlots[binding->slot];
         if (resourceId.isEmpty()) return slot.pages.empty() ? QString() : slot.pages.front().pageId;
-        return viewer.pageIdOf(slot, QStringView(resourceId));
+        return pageIdOf(slot, QStringView(resourceId));
     }
 
     // Measure rows name the page's source: the region carries an opaque page ID that is never shown.

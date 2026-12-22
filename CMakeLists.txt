@@ -774,6 +774,8 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisResultFactory.h
     src/engine/analysis/AnalysisPanelManager.cpp
     src/engine/analysis/AnalysisPanelManager.h
+    src/engine/source/SourceTabs.cpp
+    src/engine/source/SourceTabs.h
     src/engine/analysis/LiveAnalysisBindings.cpp
     src/engine/analysis/LiveAnalysisBindings.h
     src/engine/analysis/AnalysisResult.h
@@ -1465,6 +1467,12 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         graphicsengine_add_qtest(GraphicsEngineSurfaceRenderPathTests)
         graphicsengine_set_test_runtime(GraphicsEngineSurfaceRenderPathTests)
     endif()
+
+    qt_add_executable(GraphicsEngineSourceTabsTests tests/SourceTabsTests.cpp)
+    target_include_directories(GraphicsEngineSourceTabsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(GraphicsEngineSourceTabsTests PRIVATE GraphicsEngine::Viewer Qt6::Test)
+    graphicsengine_add_qtest(GraphicsEngineSourceTabsTests)
+    graphicsengine_set_test_runtime(GraphicsEngineSourceTabsTests)
 
     qt_add_executable(GraphicsEngineAnalysisIdentityTests
         tests/AnalysisIdentityTests.cpp

@@ -10,7 +10,10 @@ representatives are retained or explicitly revoked when their group loses its
 last Image/Range member or the resource changes kind or group, and every remaining
 surviving PointCloud/Surface is classified as a sole-of-kind non-anchor cohort
 representative or materialized as a new independent tab. Mode switches never
-create or remove tabs. The unified attached-tab strip counts only tabs attached
+create or remove tabs. The tab and slot records and these rules are the internal
+`src/engine/source/SourceTabs.h`, which knows no widgets or hosts;
+`GraphicsViewer::reconcileSourcePages` applies their result to the 2D pages and
+to tabs held by Detached GVs. The unified attached-tab strip counts only tabs attached
 to this host: zero or one attached tab hides the strip with zero reserved height,
 and two or more show it in Tabs mode even while the active tab is in a 3D mode.
 Strip order is host-owned logical state (`m_userTabOrder` in `GraphicsViewer`):
