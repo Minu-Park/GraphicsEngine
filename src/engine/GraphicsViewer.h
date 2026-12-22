@@ -33,6 +33,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/range/GeometryRangeBuilder.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/presentation/LivePresentationCycle.h"
+#include "engine/source/DetachedTabs.h"
 #include "engine/source/SourceTabs.h"
 #include "engine/source/TabLayout.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -768,6 +769,12 @@ private:
         DetachedDataTab(DetachedDataTab&& other) noexcept;
         DetachedDataTab& operator=(DetachedDataTab&& other) noexcept;
 
+        /** What the held tab shows; matches the owner's reservation while this handle is current. */
+        [[nodiscard]] graphics::source::TabAnchor anchor() const
+        {
+            return {sourceBinding, tabEntry.anchorKind, tabEntry.resourceId};
+        }
+
     private:
         /** Clears an orphaned owner binding when this held tab was never attached. */
         void releaseAbandonedTab() noexcept;
@@ -882,7 +889,7 @@ private:
     [[nodiscard]] bool hasDetachedTabsForSlot(const SourceSlot& slot) const noexcept;
     /** Removes one detached host and its tab tracking from the Authoritative Source Owner. */
     void unregisterDetachedHost(GraphicsViewer* host) noexcept;
-    /** Registers one host in `m_detachedHosts` exactly once. */
+    /** Registers one Detached GV exactly once. */
     void registerDetachedHost(GraphicsViewer* host);
     /**
      * @brief Detaches one attached tab intact for transfer to another Presentation Host.
@@ -1425,21 +1432,8 @@ private:
      * result store or Live worker pool.
      */
     QPointer<GraphicsViewer> m_authoritativeOwner;
-    QVector<QPointer<GraphicsViewer>> m_detachedHosts;
-    QHash<QString, QPointer<GraphicsViewer>> m_detachedTabHosts;
-    /**
-     * @brief Authoritative reservation of one detached or in-transit tab.
-     * @details Stored on the Authoritative Source Owner for the whole detach/attach
-     * transit (including while no host owns the tab in `m_detachedTabHosts`), so a
-     * same-anchor commit can never recreate the tab on the originating host.
-     */
-    struct DetachedTabRecord
-    {
-        GraphicsSourceBinding binding;
-        DataTabAnchorKind anchorKind = DataTabAnchorKind::Image;
-        std::string resourceId;
-    };
-    QHash<QString, DetachedTabRecord> m_detachedTabBindings;
+    /** Detached GVs of this Originating GV and the tabs that left it. */
+    graphics::source::DetachedTabs m_detachedTabs;
     /** True while this viewer is a Detached GV: producer ingress is refused at admission. */
     std::atomic<bool> m_detachedHostRole{false};
     /** Host opt-in placement for GE-created detached views (#844); empty disables per-tab Detach/Close. */

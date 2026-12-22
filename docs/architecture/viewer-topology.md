@@ -95,8 +95,9 @@ barrier targets without cancelling a still-valid authoritative ticket, and cance
 its derived 3D build. A Detached GV binds to its Authoritative Source Owner
 through `m_authoritativeOwner` and consumes the owner's exact shared roots,
 `AnalysisResultStore` and single Live transaction (no second ingress, queue,
-allocator, result store or worker pool); the owner tracks `m_detachedHosts`,
-`m_detachedTabHosts` and `m_detachedTabBindings` so reconciliation never recreates
+allocator, result store or worker pool); the owner records its Detached GVs and
+the tabs that left it in the internal `DetachedTabs`
+(`src/engine/source/DetachedTabs.h`), so reconciliation never recreates
 a detached tab on the originating host, withdrawal or kind change retires it on
 its host through the two-phase retirement, and Attach Back re-inserts it against
 the owner's current slot root, appended at the end of the owner's strip user
@@ -114,8 +115,8 @@ exact shared root to every Detached GV hosting a tab of the committed source
 (`applyAuthoritativeRevisionToDetachedHost`) regardless of the originating host's
 visibility, and `forwardSourcePagePayloads` resolves pages by anchor identity so
 detached resources are skipped locally without index assumptions. While a tab is
-between hosts, its `DetachedTabRecord` reservation (binding, anchor kind and
-resource ID) stays on the Authoritative Source Owner, so a same-anchor commit
+between hosts, its reservation in `DetachedTabs` (binding, anchor kind and
+resource ID, without a host) stays on the Authoritative Source Owner, so a same-anchor commit
 classifies it as live instead of recreating a duplicate tab; on attach, a
 revision committed during transit is forwarded as the latest payload onto the
 attached page (`forwardPayloadToSinglePage`) while the reservation is verified
