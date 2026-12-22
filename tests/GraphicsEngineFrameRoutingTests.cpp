@@ -80,6 +80,7 @@
 #include <vtkVersion.h>
 #include "engine/GraphicsPresentationConfig.h"
 #include "engine/presentation/PresentationScheduler.h"
+#include <QProxyStyle>
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -1393,7 +1394,8 @@ private slots:
         }
         QVERIFY(logged.contains(path));
         QVERIFY(logged.endsWith(QStringLiteral("(GFD)")));
-        QVERIFY(!logged.contains(QStringLiteral("MP")));
+        // Only the text after the path: a random directory name may contain the letters.
+        QVERIFY(!logged.mid(logged.indexOf(path) + path.size()).contains(QStringLiteral("MP")));
     }
 
     void saveImageSummaryKeepsSourceMegapixels()
@@ -3090,6 +3092,10 @@ private slots:
     void derivedModesShareOneWorkerAndLatestPending();
     void derivedRangeBuildsOffGuiThread_data();
     void derivedRangeBuildsOffGuiThread();
+    void supersededDerivedBuildIsShownWhileNewerWaits_data();
+    void supersededDerivedBuildIsShownWhileNewerWaits();
+    void supersededDerivedBuildIsDroppedAfterInvalidation_data();
+    void supersededDerivedBuildIsDroppedAfterInvalidation();
     void derivedPointCloudUsesRangeViewHint();
     void derivedBuildSurvivesPresentationChange_data();
     void derivedBuildSurvivesPresentationChange();
@@ -3153,6 +3159,8 @@ private slots:
     void f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack();
     void f4TabActionButtonsLogicalMetricsAtEffectiveDpr();
     void f4TabStripReorderPersistenceModesGridAndMultiSource();
+    void f4TabReorderSurvivesReleaseBeforeSettlement_data();
+    void f4TabReorderSurvivesReleaseBeforeSettlement();
     void f4AttachBackAppendsEndAndCloseRecreateOrdering();
     void f4DragAttachIntoOriginStripIndexGhostAndRejection();
     void f4TabDragOutDetachCancelAndBoundary();
@@ -3368,6 +3376,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     const auto staticGeneration = engine.m_liveAnalysisBindings.back().displayedGeneration;
     const auto history = engine.analysisResults();
     engine.setDiagnosticsEnabled(true);
+    QList<int> applied;
     const auto submit = [&](int index, int value)
     {
         FrameInput input;
@@ -3375,8 +3384,9 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
             builder.revise(frame(value));
             builder.content().metadata.frameIndex = index;
         });
-        input.onApplied = [&engine, value]()
+        input.onApplied = [&engine, &applied, index, value]()
         {
+            applied.push_back(index);
             for (const auto& binding : engine.m_liveAnalysisBindings)
                 if (binding.live && binding.plot)
                     QCOMPARE(binding.plot->analysisData().statistics.front().mean, double(value));
@@ -3391,24 +3401,34 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(99));
     QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3));
+
+    // While the analysis worker is parked, the GUI thread keeps admitting frames: it neither
+    // calculates them itself nor queues them. Releasing the worker presents at most the frame whose
+    // calculation was already waiting for it, then the latest one.
+    {
+        AnalysisPoolGate gate(engine.m_livePresentationCycle.analysisPool());
+        QVERIFY(gate.waitForEntry());
+        applied.clear();
+        for (int index = 1000; index < 1010; ++index)
+        {
+            QVERIFY(submit(index, 42 + index % 10));
+            QCoreApplication::processEvents();
+            QVERIFY(engine.presentationStats().queueDepth <= std::uint64_t(1));
+        }
+        QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
+        QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3));
+        QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(99));
+        gate.release();
+        QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1009));
+        QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
+        QVERIFY(applied == QList<int>({1009}) || applied == QList<int>({1000, 1009}));
+        QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3 + 3 * applied.size()));
+    }
     engine.setDiagnosticsEnabled(false);
     engine.setDiagnosticsEnabled(true);
 
     QElapsedTimer elapsed;
     elapsed.start();
-    qint64 lastHeartbeat = 0, maxHeartbeatGap = 0;
-    int heartbeatCount = 0;
-    QTimer heartbeat;
-    heartbeat.setTimerType(Qt::PreciseTimer);
-    heartbeat.setInterval(5);
-    connect(&heartbeat, &QTimer::timeout, [&]()
-    {
-        const auto now = elapsed.elapsed();
-        maxHeartbeatGap = std::max(maxHeartbeatGap, now - lastHeartbeat);
-        lastHeartbeat = now;
-        ++heartbeatCount;
-    });
-    heartbeat.start();
     // Submit a nominal 1 kHz stream, catching up if the event loop slips.
     int submitted = 0;
     while (submitted < 1000)
@@ -3424,7 +3444,6 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QTRY_COMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(999));
     QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     const auto durationMs = elapsed.elapsed();
-    heartbeat.stop();
     const quint64 upperBound = 3 * (1 + (durationMs * 20) / 1000);
     QVERIFY(engine.m_diagnosticLiveAnalysis.count <= upperBound);
     QVERIFY(engine.m_diagnosticLiveAnalysis.count > 0);
@@ -3435,8 +3454,6 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QCOMPARE(diagnostics["liveAnalysis"].toObject()["pending"].toInt(), 0);
     QCOMPARE(diagnostics["liveAnalysisCpuWall"].toObject()["samples"].toString().toULongLong(),
              engine.m_diagnosticLiveAnalysis.count);
-    QVERIFY(heartbeatCount > 20);
-    QVERIFY2(maxHeartbeatGap < 250, "Small synthetic Live workload must keep servicing GUI events");
     for (int index = 0; index < 3; ++index)
     {
         const auto& binding = engine.m_liveAnalysisBindings[index];
@@ -3457,7 +3474,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
         QCOMPARE(engine.analysisResults()[index].get(), history[index].get());
     qInfo() << "Live workload" << refreshCap << "durationMs" << durationMs
             << "calculations" << engine.m_diagnosticLiveAnalysis.count << "coalesced"
-            << engine.presentationStats().coalesced << "heartbeatMaxGapMs" << maxHeartbeatGap;
+            << engine.presentationStats().coalesced;
 
     // Pending work must be discarded when a binding becomes Static or its source is cleared.
     QVERIFY(submit(1001, 77));
@@ -7536,7 +7553,6 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
 
     // Large frames keep the next build running while a newer frame arrives.
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 10.0F)));
-    const RangeFrame* const superseded = &activeRoot(engine).ranges().front().payload;
     QCOMPARE(engine.m_displayedDerivedSource.get(), first);
     QVERIFY(engine.m_derivedBuildPipeline->isRunning());
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 20.0F)));
@@ -7549,11 +7565,171 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
     while (engine.m_derivedBuildPipeline->inFlight() && timeout.elapsed() < 10000)
     {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-        QVERIFY(engine.m_displayedDerivedSource.get() != superseded);
     }
     QVERIFY(!engine.m_derivedBuildPipeline->inFlight());
     QCOMPARE(engine.m_displayedDerivedSource.get(), latest);
     QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("2000x1500") : QStringLiteral("3000000 pts"));
+}
+
+void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsShownWhileNewerWaits_data()
+{
+    QTest::addColumn<bool>("surface");
+    QTest::addColumn<bool>("firstContent");
+    QTest::newRow("PointCloud, first content") << false << true;
+    QTest::newRow("PointCloud, replaces content") << false << false;
+    QTest::newRow("Surface, first content") << true << true;
+    QTest::newRow("Surface, replaces content") << true << false;
+}
+
+// Frames that arrive faster than they build must not freeze the view.
+void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsShownWhileNewerWaits()
+{
+    QFETCH(bool, surface);
+    QFETCH(bool, firstContent);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    const auto displayed = [&engine] { return engine.m_displayedDerivedSource.get(); };
+    const auto submit = [&engine](const int width) {
+        engine.setFrame(rangeFrameWith(makeRangeGrid(width, 16, 0.0F)));
+        return engine.currentFrameView().rangeFrame.get();
+    };
+    submit(8);
+    AnalysisPoolGate initial(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(initial.waitForEntry());
+    QVERIFY(engine.setDisplayModeInternal(
+        surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D, true));
+    if (!firstContent)
+    {
+        initial.release();
+        QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QVERIFY(displayed() != nullptr);
+    }
+    else
+    {
+        engine.cancelDerivedBuild();
+        initial.release();
+        QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QVERIFY(displayed() == nullptr);
+    }
+    const RangeFrame* const before = displayed();
+    engine.resetPresentationStats();
+
+    // The pool runs its jobs in order: gate, first build, second gate, then the build that waits.
+    AnalysisPoolGate beforeFirst(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(beforeFirst.waitForEntry());
+    const RangeFrame* const first = submit(20);
+    // Newer frames must not evict the running build from the renderer's contribution tracking.
+    using State = graphics::SourceContributionTracker::TargetState;
+    std::optional<State> firstState;
+    engine.m_view3DBackend->observeTarget(engine.m_view3DBackend->targetSerial(),
+                                          [&firstState](const State state) { firstState = state; });
+    AnalysisPoolGate beforeNewest(engine.m_derivedBuildPipeline->poolForTest());
+    submit(30);
+    const RangeFrame* const newest = submit(40);
+    QCOMPARE(displayed(), before);
+    QCOMPARE(engine.m_derivedBuildTaskActive, firstContent);
+    QCoreApplication::processEvents();
+    QVERIFY(!firstState.has_value());
+    const auto snapshot = engine.activeSourceSnapshot();
+    const auto key = engine.activeFrameResource();
+    QVERIFY(snapshot.has_value() && key.has_value());
+    bool newestCompleted = false;
+    engine.observeCommitted(snapshot->revision, *key, [&newestCompleted] { newestCompleted = true; });
+
+    beforeFirst.release();
+    QVERIFY(beforeNewest.waitForEntry());
+    QTRY_COMPARE(displayed(), first);
+    QVERIFY(engine.m_derivedBuildPipeline->isRunning());
+    QVERIFY(!engine.m_derivedBuildTaskActive);
+    QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("20x16") : QStringLiteral("320 pts"));
+    // Showing the older frame completes nothing for the newest one.
+    QCoreApplication::processEvents();
+    QVERIFY(!newestCompleted);
+
+    beforeNewest.release();
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(displayed(), newest);
+    QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("40x16") : QStringLiteral("640 pts"));
+}
+
+void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvalidation_data()
+{
+    QTest::addColumn<QString>("invalidation");
+    QTest::addColumn<bool>("built"); // The worker finished, but the GUI thread has not seen it yet.
+    QTest::newRow("clear, waiting") << QStringLiteral("clear") << false;
+    QTest::newRow("clear, built") << QStringLiteral("clear") << true;
+    QTest::newRow("mode change and back, waiting") << QStringLiteral("mode") << false;
+    QTest::newRow("mode change and back, built") << QStringLiteral("mode") << true;
+    QTest::newRow("hide and show, waiting") << QStringLiteral("hide") << false;
+    QTest::newRow("hide and show, built") << QStringLiteral("hide") << true;
+    QTest::newRow("no geometry") << QStringLiteral("no geometry") << false;
+}
+
+void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvalidation()
+{
+    QFETCH(QString, invalidation);
+    QFETCH(bool, built);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    const auto submit = [&engine](RangeFrame range) {
+        engine.setFrame(rangeFrameWith(std::move(range)));
+        return engine.currentFrameView().rangeFrame.get();
+    };
+    submit(makeRangeGrid(8, 16, 0.0F));
+    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    const RangeFrame* const before = engine.m_displayedDerivedSource.get();
+    QVERIFY(before != nullptr);
+
+    AnalysisPoolGate beforeFirst(engine.m_derivedBuildPipeline->poolForTest());
+    QVERIFY(beforeFirst.waitForEntry());
+    // Every sample is invalid, so this build produces no geometry.
+    const bool noGeometry = invalidation == QLatin1String("no geometry");
+    const RangeFrame* const outdated =
+        submit(makeRangeGrid(20, 16, noGeometry ? std::numeric_limits<float>::quiet_NaN() : 0.0F));
+    AnalysisPoolGate beforeNewest(engine.m_derivedBuildPipeline->poolForTest());
+    if (built)
+    {
+        beforeFirst.release();
+        QVERIFY(beforeNewest.waitForEntry());
+        QVERIFY(engine.m_derivedBuildPipeline->isRunning());
+    }
+    if (invalidation == QLatin1String("clear"))
+    {
+        engine.clearData();
+    }
+    else if (invalidation == QLatin1String("mode"))
+    {
+        QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Range2D, true));
+        QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    }
+    else if (invalidation == QLatin1String("hide"))
+    {
+        engine.hide();
+        engine.show();
+    }
+    const RangeFrame* const newest = submit(makeRangeGrid(40, 16, 0.0F));
+    if (engine.displayMode() != GraphicsDisplayMode::Surface3D)
+        QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    QVERIFY(engine.m_derivedBuildPipeline->hasPending());
+    const RangeFrame* const kept = engine.m_displayedDerivedSource.get();
+    QVERIFY(kept == nullptr || kept == before);
+
+    if (!built)
+    {
+        beforeFirst.release();
+        QVERIFY(beforeNewest.waitForEntry());
+    }
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->hasPending());
+    QVERIFY(engine.m_displayedDerivedSource.get() != outdated);
+    QCOMPARE(engine.m_displayedDerivedSource.get(), kept);
+    beforeNewest.release();
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(engine.m_displayedDerivedSource.get(), newest);
 }
 
 void GraphicsEngineFrameRoutingTests::derivedBuildSurvivesPresentationChange_data()
@@ -13982,6 +14158,8 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
     const auto* detachedEntry = f3EntryOf(detached, tabA);
     QVERIFY(detachedEntry != nullptr);
     QCOMPARE(detachedEntry->committedRevision, engine.m_sourceState.sourceSlots.front().revision);
+    QTRY_VERIFY(detached.m_imageBackend->saveImageSource().rangeFrame != nullptr
+                && detached.m_imageBackend->saveImageSource().rangeFrame->zValues.data()[0] == 55.0F);
     const auto saveSource = detached.m_imageBackend->saveImageSource();
     QVERIFY(saveSource.rangeFrame != nullptr);
     QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 55.0F);
@@ -17616,6 +17794,112 @@ void GraphicsEngineFrameRoutingTests::f4TabActionButtonsLogicalMetricsAtEffectiv
         QVERIFY2(tabBar->grab().save(path), qPrintable(QStringLiteral("failed to save %1").arg(path)));
         qInfo("f4 DPR evidence grab: %s", qPrintable(path));
     }
+}
+
+void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlement_data()
+{
+    QTest::addColumn<bool>("selectOnRelease");
+    QTest::addColumn<QString>("interruption");
+    for (const bool onRelease : {false, true})
+    {
+        const QByteArray style = onRelease ? "select on release" : "select on press";
+        // Each interruption synchronizes the strip while the drag or its settlement is open.
+        for (const char* const interruption : {"none", "sync while dragging", "sync after release",
+                                               "activate another tab after release"})
+        {
+            QTest::newRow((style + ", " + interruption).constData()) << onRelease << QString::fromLatin1(interruption);
+        }
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlement()
+{
+    // The macOS style selects a tab on release, inside QTabBar::mouseReleaseEvent and thus before
+    // the queued drag settlement. Neither that activation nor another strip synchronization before
+    // the settlement may restore the old order or drop the user's selection.
+    class SelectOnReleaseStyle final : public QProxyStyle
+    {
+    public:
+        explicit SelectOnReleaseStyle(const bool onRelease) : m_onRelease(onRelease) {}
+        int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
+                      QStyleHintReturn* data) const override
+        {
+            if (hint == SH_TabBar_SelectMouseType)
+                return m_onRelease ? QEvent::MouseButtonRelease : QEvent::MouseButtonPress;
+            return QProxyStyle::styleHint(hint, option, widget, data);
+        }
+    private:
+        bool m_onRelease;
+    };
+    QFETCH(const bool, selectOnRelease);
+    QFETCH(const QString, interruption);
+    const auto frame = [] {
+        F2bFrameSpec spec;
+        spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
+        return f2bFrame(spec);
+    };
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(engine.setFrame(frame()).admitted());
+    auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+    QVERIFY(bar != nullptr && bar->isMovable());
+    QCOMPARE(bar->count(), 3);
+    SelectOnReleaseStyle style(selectOnRelease);
+    bar->setStyle(&style);
+    const auto restoreStyle = qScopeGuard([bar] { bar->setStyle(nullptr); });
+    const auto order = [bar] {
+        QStringList ids;
+        for (int index = 0; index < bar->count(); ++index) ids.push_back(bar->tabData(index).toString());
+        return ids;
+    };
+    const auto mouse = [bar](const QEvent::Type type, const QPoint& pos, const Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(pos), QPointF(bar->mapToGlobal(pos)), Qt::LeftButton, buttons,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(bar, &event);
+    };
+    // Synchronizes the strip like a source that becomes displayable, without changing any tab.
+    const auto syncStrip = [&engine] {
+        engine.m_imageBackend->setHostManaged(true);
+    };
+    const QStringList before = order();
+    QCOMPARE(bar->currentIndex(), 0);
+
+    // Drag the inactive last tab onto the first one. Its leading edge stays inside the bar: QTabBar
+    // finds no tab to swap with beyond the edge, whatever width the platform font gives the tabs.
+    const QPoint from = bar->tabRect(2).center();
+    const QPoint to = from - QPoint(bar->tabRect(2).left() - bar->tabRect(0).left() - 1, 0);
+    mouse(QEvent::MouseButtonPress, from, Qt::LeftButton);
+    for (const double step : {0.34, 0.67, 1.0})
+        mouse(QEvent::MouseMove, from + QPoint(qRound((to.x() - from.x()) * step), 0), Qt::LeftButton);
+    const QStringList moved{before[2], before[0], before[1]};
+    QCOMPARE(order(), moved);
+    if (interruption == QLatin1String("sync while dragging")) syncStrip();
+    mouse(QEvent::MouseButtonRelease, to, Qt::NoButton);
+    QString expectedActive = before[2];
+    if (interruption == QLatin1String("sync after release")) syncStrip();
+    if (interruption == QLatin1String("activate another tab after release"))
+    {
+        // The later request wins over the tab that the drag selected.
+        expectedActive = before[1];
+        engine.activateLogicalTab(expectedActive);
+    }
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+
+    QCOMPARE(order(), moved);
+    QCOMPARE(engine.m_activeView.activeTabId, expectedActive);
+    QCOMPARE(bar->tabData(bar->currentIndex()).toString(), expectedActive);
+    // The settlement ended the deferral: a later selection activates its tab at once.
+    const int other = bar->currentIndex() == 0 ? 1 : 0;
+    const QString otherTabId = bar->tabData(other).toString();
+    bar->setCurrentIndex(other);
+    QCOMPARE(engine.m_activeView.activeTabId, otherTabId);
+    // The new order is the stored one, not only the bar's own.
+    QVERIFY(engine.setFrame(frame()).admitted());
+    QCoreApplication::processEvents();
+    QCOMPARE(order(), moved);
 }
 
 void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMultiSource()

@@ -491,11 +491,13 @@ private:
     QString m_dragTabId;
     QPoint m_dragPressPos;
     bool m_tabDragActive = false;
+    /** From the drag's release until its queued settlement runs; activation and the stored order still wait. */
+    bool m_tabDragSettling = false;
     /** The drag ended before its release (cancel, lost release, deactivation); a late bar release only restores. */
     bool m_tabDragEndedEarly = false;
     bool m_tabDragOutside = false;
     std::uint64_t m_tabDragGeneration = 0;
-    /** Host-managed tab pressed during a movable-strip drag; activation is deferred to release settlement. */
+    /** Host-managed tab the user selected during a movable-strip drag; activation is deferred to release settlement. */
     QString m_pendingActivatedTabId;
     /** True while the application-wide drag-cancel observer is installed (only during a strip drag). */
     bool m_tabDragCancelObserver = false;

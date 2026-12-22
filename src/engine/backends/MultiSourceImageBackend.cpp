@@ -198,11 +198,14 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
         {
             return;
         }
-        if (m_hostManaged && m_tabDragActive)
+        if (m_hostManaged && (m_tabDragActive || m_tabDragSettling))
         {
             // Defer heavy activation (e.g. presenting a large point cloud)
             // until release settlement: emitting synchronously here would
             // stall inside QTabBar::mousePressEvent and swallow the drag.
+            // Styles that select on release (macOS) report the new current tab
+            // from QTabBar::mouseReleaseEvent, after the drag ended; activating
+            // then would rebuild the strip before its new order is stored.
             m_pendingActivatedTabId = tabId;
         }
         else if (m_hostManaged)
@@ -1004,6 +1007,11 @@ void MultiSourceImageBackend::setAttachedTabs(const QVector<AttachedTab>& tabs, 
     }
     if (changed)
     {
+        if (m_activeAttachedTabId != activeTabId)
+        {
+            // The host activated a tab after the user's deferred selection; the later request wins.
+            m_pendingActivatedTabId.clear();
+        }
         m_attachedTabs = tabs;
         m_activeAttachedTabId = activeTabId;
         syncAttachedTabStripSelectors();
@@ -1225,10 +1233,12 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
 {
     // Fast path: the bar already shows the attached set — tearing the tabs
     // down would wipe QTabBar's pressed/drag state when this runs reentrantly
-    // from a press-driven activation inside QTabBar::mousePressEvent. During
-    // a strip drag the same set in a moved order is kept in place and only
-    // the current index/layout check are synced; without a drag a differing
-    // order falls through to the full rebuild below (logical restore).
+    // from a press-driven activation inside QTabBar::mousePressEvent. From
+    // the press until the release has settled, the same set in a moved order
+    // is kept in place and only the current index/layout check are synced;
+    // without a drag a differing order falls through to the full rebuild
+    // below (logical restore).
+    const bool dragUnsettled = m_tabDragActive || m_tabDragSettling;
     if (!m_attachGhostActive && m_tabBar != nullptr
         && m_tabBar->count() == m_attachedTabs.size())
     {
@@ -1243,7 +1253,7 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
             }
         }
         bool sameSetDuringDrag = false;
-        if (!exactMatch && m_tabDragActive)
+        if (!exactMatch && dragUnsettled)
         {
             sameSetDuringDrag = true;
             QStringList matchedTabIds;
@@ -1274,10 +1284,13 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
         }
         if (exactMatch || sameSetDuringDrag)
         {
+            // A selection that waits for the settlement stays the shown one.
+            const QString currentTabId = dragUnsettled && !m_pendingActivatedTabId.isEmpty()
+                ? m_pendingActivatedTabId : m_activeAttachedTabId;
             int activeBarIndex = -1;
             for (int index = 0; index < m_tabBar->count(); ++index)
             {
-                if (m_tabBar->tabData(index).toString() == m_activeAttachedTabId)
+                if (m_tabBar->tabData(index).toString() == currentTabId)
                 {
                     activeBarIndex = index;
                     break;
@@ -1297,7 +1310,7 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
                 }
                 m_sourceLayoutAction->setChecked(m_sourceLayout == GraphicsSourceLayout::Grid);
             }
-            if (!m_tabDragActive)
+            if (!dragUnsettled)
             {
                 refreshAttachedTabActionButtons();
             }
@@ -1719,6 +1732,7 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
             {
                 const auto* mouse = static_cast<const QMouseEvent*>(event);
                 m_tabDragActive = false;
+                m_tabDragSettling = false;
                 m_tabDragEndedEarly = false;
                 m_tabDragOutside = false;
                 m_dragTabId.clear();
@@ -1766,22 +1780,33 @@ bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
                 const QPoint releasePos = watchedIsTabBar ? mouse->position().toPoint()
                     : m_tabBar->mapFromGlobal(mouse->globalPosition().toPoint());
                 const QString draggedTabId = m_dragTabId;
-                const QString pendingActivatedTabId = m_pendingActivatedTabId;
                 const bool draggedOut = outsideDetachZone(releasePos)
                     && (releasePos - m_dragPressPos).manhattanLength() > QApplication::startDragDistance();
                 const std::uint64_t dragGen = m_tabDragGeneration;
                 m_tabDragActive = false;
                 m_tabDragOutside = false;
                 m_dragTabId.clear();
-                m_pendingActivatedTabId.clear();
                 setTabDragCancelObserver(false);
-                if (mouse->button() == Qt::LeftButton && !draggedTabId.isEmpty())
+                m_tabDragSettling = mouse->button() == Qt::LeftButton && !draggedTabId.isEmpty();
+                if (!m_tabDragSettling)
+                {
+                    m_pendingActivatedTabId.clear();
+                }
+                else
                 {
                     const QPointer<MultiSourceImageBackend> self(this);
-                    QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, pendingActivatedTabId, dragGen]() {
+                    QMetaObject::invokeMethod(this, [self, draggedTabId, draggedOut, dragGen]() {
                         if (self == nullptr)
                         {
                             return;
+                        }
+                        // Ends the deferral and takes the selection of this drag; a newer
+                        // drag keeps its own.
+                        QString pendingActivatedTabId;
+                        if (self->m_tabDragGeneration == dragGen)
+                        {
+                            self->m_tabDragSettling = false;
+                            pendingActivatedTabId = std::exchange(self->m_pendingActivatedTabId, QString());
                         }
                         if (draggedOut)
                         {
@@ -1924,6 +1949,7 @@ void MultiSourceImageBackend::endTabDragWithoutSettling()
     // release on the bar stores nothing.
     ++m_tabDragGeneration;
     m_tabDragActive = false;
+    m_tabDragSettling = false;
     m_tabDragOutside = false;
     m_dragTabId.clear();
     m_pendingActivatedTabId.clear();

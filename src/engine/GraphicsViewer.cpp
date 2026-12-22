@@ -1483,6 +1483,12 @@ bool GraphicsViewer::applyDerivedRange(const graphics::presentation::DerivedBuil
         return false;
     }
 
+    // First free the tracking entry of the build that this one replaces; otherwise the renderer
+    // would drop the running build, whose result may still be displayed.
+    if (!m_derivedBuildPipeline->supersedePending())
+    {
+        return false;
+    }
     const std::uint64_t conversionRevision = submitView3DConversionForResource();
     graphics::presentation::DerivedBuildRequest request;
     request.source = currentFrameView().rangeFrame;
@@ -1533,15 +1539,25 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
         }
         const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
         return slot.binding.slot == result.fence.sourceSlot
-            && slot.binding.incarnation == result.fence.sourceIncarnation
-            && slot.revision == result.fence.sourceRevision;
+            && slot.binding.incarnation == result.fence.sourceIncarnation;
     }();
-    const bool current = tabCurrent && result.generation == m_derivedBuildPipeline->generation()
-        && result.source == currentFrameView().rangeFrame
+    const bool displayedKind = tabCurrent
         && (result.kind == graphics::presentation::DerivedBuildKind::Surface
             ? m_displayMode == GraphicsDisplayMode::Surface3D
                 && resolveSurfaceDisplaySource() == SurfaceDisplaySource::RangeFrame
             : m_displayMode == GraphicsDisplayMode::PointCloud3D && m_activeView.pointCloudData == nullptr);
+    const bool newest = displayedKind && result.generation == m_derivedBuildPipeline->generation()
+        && result.source == currentFrameView().rangeFrame
+        && (result.fence.tabId.isEmpty()
+            || m_sourceState.sourceSlots[m_activeView.activeSlot].revision == result.fence.sourceRevision);
+    // A newer frame of the same tab waits, but this geometry is still newer than what is on screen.
+    // Showing it keeps the view moving when frames arrive faster than they build. One without
+    // geometry is dropped instead, so it never clears the view ahead of the newer build.
+    const bool superseded = displayedKind && !newest && !finished.cancelled
+        && m_derivedBuildPipeline->hasPendingForTab(result.fence.tabId)
+        && (result.drawPayload ? result.drawPayload->isDrawable()
+                               : result.surface ? !result.surface->isEmpty() : result.cloud.isValid());
+    const bool current = newest || superseded;
     if (result.surface && m_displayMode == GraphicsDisplayMode::Surface3D) {
         auto topology = result.surface->topology();
         if (!m_cachedSurfaceTopology || m_cachedSurfaceTopology->value != topology.value)
