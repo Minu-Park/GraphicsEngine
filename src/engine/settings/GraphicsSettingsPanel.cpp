@@ -380,21 +380,13 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
     closeButton->setObjectName(QStringLiteral("GraphicsSettingsPanelCloseButton"));
     closeButton->setAutoRaise(true);
     closeButton->setFocusPolicy(Qt::NoFocus);
-    QIcon closeIcon;
-    closeIcon.addFile(QStringLiteral(":/DesignSystem/icon/close-window-outline-48.png"),
-                      QSize(16, 16),
-                      QIcon::Normal,
-                      QIcon::Off);
-    closeIcon.addFile(QStringLiteral(":/DesignSystem/icon/close-window-rounded-48.png"),
-                      QSize(16, 16),
-                      QIcon::Active,
-                      QIcon::Off);
+    const QIcon closeIcon(QStringLiteral(":/DesignSystem/icon/close-window-48.png"));
     closeButton->setIcon(closeIcon);
     if (closeIcon.isNull())
     {
         closeButton->setText(QStringLiteral("×"));
     }
-    closeButton->setIconSize(QSize(16, 16));
+    closeButton->setIconSize(QSize(12, 12));
     closeButton->setToolTip(tr("Close settings"));
     headerLayout->addWidget(closeButton);
     connect(closeButton, &QToolButton::clicked, this, &GraphicsSettingsPanel::closeRequested);
