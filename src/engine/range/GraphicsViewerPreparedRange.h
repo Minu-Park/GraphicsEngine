@@ -5,7 +5,7 @@
 #include "engine/backends/GraphicsViewerBackendSelection.h"
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
 #include "data/detail/GraphicsPreparedRangeSurface.h"
-#include "graphics/rhi/RhiDrawCore.h"
+#include "engine/range/GraphicsViewerPreparedDraw.h"
 #endif
 #if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
 #include "graphics/vtk/surface/RangeSurfaceGeometry.h"
@@ -82,58 +82,7 @@ struct GraphicsViewerPreparedRange
     }
 };
 
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-// A payload packed on the derived worker. The revision is a placeholder:
-// the widget stamps its real inspection revision and resource on the GUI
-// thread when the payload is installed, exactly as the synchronous setters do.
-inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
-
-struct GraphicsViewerPreparedDrawPayload
-{
-    std::optional<ge::rhi::DrawPayload> payload;
-};
-
-struct GraphicsViewerPreparedPointCloudDraw
-{
-    std::optional<ge::rhi::DrawPayload> payload;
-};
-
-// Packs the range Surface payload on the calling (worker) thread and releases
-// the prepared arrays that only packing reads; the shared topology stays for
-// picking and the topology cache.
-[[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedRangeDrawPayload(
-    GraphicsViewerPreparedRange& geometry, std::shared_ptr<const RangeFrame> source,
-    const std::atomic<bool>* cancelled)
-{
-    auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    using Native = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
-    if (auto* native = std::get_if<Native>(&geometry.value)) {
-        holder->payload = ge::rhi::makeDrawPayload(
-            *native, std::move(source), kGraphicsViewerDeferredDrawRevision, cancelled);
-        std::vector<float>{}.swap(native->xyz);
-        std::vector<float>{}.swap(native->heights);
-        std::vector<float>{}.swap(native->intensity);
-        std::vector<float>{}.swap(native->confidence);
-        std::vector<std::uint8_t>{}.swap(native->rgb);
-    }
-    return holder;
-}
-
-// Packs the organized PointCloud payload on the calling (worker) thread and
-// releases the cloud spans that only packing reads.
-[[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedPointCloudDraw> packPreparedPointCloudDraw(
-    PointCloudData& cloud, std::shared_ptr<const RangeFrame> source,
-    std::vector<std::size_t>&& rowPointStarts, const std::atomic<bool>* cancelled)
-{
-    auto holder = std::make_shared<GraphicsViewerPreparedPointCloudDraw>();
-    holder->payload = ge::rhi::makeDrawPayload(cloud,
-        ge::rhi::OrganizedSource{std::move(source), std::move(rowPointStarts),
-            kGraphicsViewerDeferredDrawRevision, {}, {}},
-        cancelled);
-    cloud = PointCloudData{};
-    return holder;
-}
-#else
+#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) && !defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
 struct GraphicsViewerPreparedDrawPayload
 {
 };

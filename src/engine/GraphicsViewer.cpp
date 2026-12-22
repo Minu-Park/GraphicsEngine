@@ -1485,8 +1485,16 @@ void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
                     {
                         // Pack on this worker while the geometry arrays are
                         // still needed; packing releases them right away.
-                        result.drawPayload = packPreparedRangeDrawPayload(
-                            *prepared, request.source, cancellation.get());
+                        using Native = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
+                        if (auto* native = std::get_if<Native>(&prepared->value))
+                        {
+                            result.drawPayload = packPreparedRangeDrawPayload(
+                                *native, request.source, cancellation.get());
+                        }
+                        else
+                        {
+                            result.drawPayload = std::make_shared<GraphicsViewerPreparedDrawPayload>();
+                        }
                     }
 #else
                     (void)packForRhi;
