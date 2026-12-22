@@ -6,11 +6,13 @@
 #include "engine/GraphicsViewer.h"
 
 #include <QAction>
+#include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
 #include <QImageReader>
+#include <QMenu>
 #include <QTemporaryDir>
 #include <QToolBar>
 #include <QMouseEvent>
@@ -1422,6 +1424,153 @@ private slots:
             QVERIFY(!viewer.setRangeInspectionReferencePlane(plane));
         }
         viewer.clearData();
+    }
+
+
+    void selectsOrientedPlaneFromThreeDisplayedRangePicks_data()
+    {
+        QTest::addColumn<bool>("cloud");
+        QTest::newRow("surface") << false;
+        QTest::newRow("cloud") << true;
+    }
+
+    void selectsOrientedPlaneFromThreeDisplayedRangePicks()
+    {
+        QFETCH(bool,cloud);
+        const auto frameFor = [](float peak, GraphicsLengthUnit unit=GraphicsLengthUnit::Millimeter) {
+            GraphicsFrameBuilder builder;
+            RangeFrame range;
+            range.width=range.height=5;
+            range.lengthUnit=unit;
+            range.xOffset=range.yOffset=-2.;
+            std::vector<float> depth(25,0.f);
+            depth[18]=peak; // (x,y)=(1,1), held off the reference plane.
+            std::vector<std::uint8_t> mask(25,1);
+            mask[12]=0; // (0,0) is invisible to the picker.
+            auto z=builder.adopt(std::move(depth));
+            auto valid=builder.adopt(std::move(mask));
+            if (!z || !valid) return GraphicsFrame{};
+            range.zValues=std::move(z).value();
+            range.validMask=std::move(valid).value();
+            builder.addRange("primary",std::move(range));
+            auto frame=std::move(builder).publish();
+            return frame ? std::move(frame).value() : GraphicsFrame{};
+        };
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native=viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* readout=viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        auto* backend=viewer3DBackend(viewer);
+        QVERIFY(native && readout && backend);
+        QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(values.isValid());
+        QCOMPARE(viewer.setFrame(frameFor(.25f)).status,GraphicsSubmitStatus::Accepted);
+        if (cloud) {
+            PointCloudRenderOptions appearance;
+            appearance.pointSize=11.;
+            viewer.setPointCloudRenderOptions(appearance);
+        }
+        viewer.setDisplayMode(cloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
+        GraphicsCameraState camera;
+        camera.parallelProjection=true;
+        camera.parallelScale=3.;
+        camera.position={0,0,20};
+        camera.focalPoint={0,0,0};
+        camera.viewUp={0,1,0};
+        camera.clippingRange={.1,200};
+        QSignalSpy rendered(native,&QRhiWidget::frameSubmitted);
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),2500);
+        QVERIFY(!native->grabFramebuffer().isNull());
+
+        const auto screen = [&](int x, int y) {
+            const double pixels=native->height()/6.;
+            return QPoint(qRound(native->width()*.5 + pixels*x),
+                          qRound(native->height()*.5 - pixels*y));
+        };
+        const auto click = [&](int x,int y) {
+            // For Surface, aim just inside the filled cell away from the central hole.
+            // The cursor still maps to the original corner, not an interpolated height.
+            const auto offset=(x || y) ? QPoint(x<0 ? -3 : 3, y<0 ? 3 : -3) : QPoint{};
+            QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,screen(x,y)+offset);
+        };
+        const auto rightClick = [&] {
+            const auto at=screen(0,0);
+            QContextMenuEvent event(QContextMenuEvent::Mouse,at,native->mapToGlobal(at));
+            QCoreApplication::sendEvent(native,&event);
+        };
+        const auto choose = [&](const QString& name) {
+            rightClick();
+            auto* menu=native->findChild<QMenu*>(QStringLiteral("GraphicsRangeReferenceMenu"));
+            if (!menu || !menu->isVisible()) return false;
+            auto* action=menu->findChild<QAction*>(name);
+            if (!action || !action->isEnabled() || !action->isVisible()) return false;
+            QTest::mouseClick(menu,Qt::LeftButton,Qt::NoModifier,menu->actionGeometry(action).center());
+            return !menu->isVisible();
+        };
+        const auto select=QStringLiteral("GraphicsRangeSelectReferencePlane");
+        const auto clear=QStringLiteral("GraphicsRangeClearReferencePlane");
+        const auto cancel=QStringLiteral("GraphicsRangeCancelReferencePlane");
+        const auto last = [&] { return values.isEmpty() ? QString{} : values.last().at(0).toString(); };
+        const auto progress = [](int point) { return QStringLiteral("Select reference point %1 of 3").arg(point); };
+
+        QVERIFY(choose(select));
+        QVERIFY(last().contains(progress(1)));
+        click(0,0);
+        QVERIFY(last().contains(progress(1)) && last().contains(QStringLiteral("visible, calibrated")));
+        click(-1,-1); // A
+        QVERIFY2(last().contains(progress(2)),qPrintable(last()));
+        click(-1,-1); // Same A cannot count twice.
+        QVERIFY(last().contains(progress(2)) && last().contains(QStringLiteral("different sample")));
+        click(0,-1); // B
+        QVERIFY2(last().contains(progress(3)),qPrintable(last()));
+        click(1,-1); // Collinear with A and B.
+        QVERIFY2(last().contains(progress(3)) && last().contains(QStringLiteral("do not form a plane")),
+                 qPrintable(last()));
+        click(-1,0); // C, makes +Z the positive side.
+        click(1,1);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
+            QStringLiteral("Sample 18  X 1.000  Y 1.000 (mm)  Z 0.250 mm  Plane deviation +0.25 mm"),2000);
+
+        QVERIFY(choose(select));
+        click(-1,-1);
+        QVERIFY(last().contains(progress(2)));
+        const auto a=native->property("submittedInspectionRevision").toULongLong();
+        native->setUpdatesEnabled(false);
+        QCOMPARE(viewer.setFrame(frameFor(.5f)).status,GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong()>a,5000);
+        const auto b=native->property("stagedInspectionRevision").toULongLong();
+        QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),a);
+        click(0,-1); // A and B still come from the same displayed frame.
+        QVERIFY(last().contains(progress(3)));
+        native->setUpdatesEnabled(true);
+        QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
+        QVERIFY(last().contains(QStringLiteral("Frame changed")));
+        click(1,1);
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Plane deviation +0.5 mm")),2000);
+
+        QVERIFY(choose(select)); // Reverse click order, invert the side/sign.
+        click(-1,-1);
+        click(-1,0);
+        click(0,-1);
+        click(1,1);
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Plane deviation -0.5 mm")),2000);
+        QVERIFY(choose(select)); // Cancelling a partial replacement preserves that plane.
+        click(-1,-1);
+        QVERIFY(choose(cancel));
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Plane deviation -0.5 mm")),2000);
+        QVERIFY(choose(clear));
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),QStringLiteral("Sample 18  X 1.000  Y 1.000 (mm)  Z 0.500 mm"),2000);
+
+        QCOMPARE(viewer.setFrame(frameFor(.5f,GraphicsLengthUnit::Unspecified)).status,GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>b,5000);
+        rightClick();
+        QVERIFY(!native->findChild<QMenu*>(QStringLiteral("GraphicsRangeReferenceMenu"))->isVisible());
     }
 
 

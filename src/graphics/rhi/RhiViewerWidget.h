@@ -10,6 +10,9 @@
 #include <deque>
 
 struct GraphicsDiagnosticBuffers;
+class QAction;
+class QContextMenuEvent;
+class QMenu;
 class QMouseEvent;
 class QWheelEvent;
 
@@ -81,6 +84,7 @@ signals:
 protected:
     void render(QRhiCommandBuffer*) override;
     void releaseResources() override;
+    void contextMenuEvent(QContextMenuEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
     void mouseReleaseEvent(QMouseEvent*) override;
@@ -90,6 +94,10 @@ private:
     void present(std::optional<DrawPayload>, std::uint64_t revision);
     void finishSubmission();
     void reportInspection(const QString&);
+    void beginPlaneSelection();
+    void cancelPlaneSelection();
+    void collectPlanePoint(const std::optional<InspectionSample>&);
+    void reportPlaneProgress(const QString& reason = {});
     [[nodiscard]] QString rangeInspectionText(const PickedRangeSample&) const;
     void panCamera(double dx, double dy);
     void setCameraAfterDepthMotion(GraphicsCameraState);
@@ -133,6 +141,17 @@ private:
         GraphicsReferencePlane plane;
     };
     std::optional<RangeReference> m_rangeReference;
+    struct PlaneSelection
+    {
+        SubmittedCalibratedRange source;
+        std::array<std::array<double, 3>, 2> points{};
+        std::size_t count = 0;
+    };
+    std::optional<PlaneSelection> m_planeSelection;
+    QMenu* m_planeMenu = nullptr;
+    QAction* m_startPlane = nullptr;
+    QAction* m_cancelPlane = nullptr;
+    QAction* m_clearPlane = nullptr;
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_cloudOptions;
     std::shared_ptr<graphics::PresentationPaintCounters> m_counters;

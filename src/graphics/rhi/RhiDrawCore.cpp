@@ -637,6 +637,15 @@ void DrawCore::didSubmit()
     m_submitted = m_encoded;
 }
 
+std::optional<SubmittedCalibratedRange> DrawCore::submittedCalibratedRange() const
+{
+    if (!m_submitted) return std::nullopt;
+    const auto* source = std::get_if<OrganizedSource>(&*m_submitted->payload->source);
+    if (!source || source->inspectionResource.isEmpty() || source->range->usesPixelGridXY()
+        || source->range->lengthUnit == GraphicsLengthUnit::Unspecified) return std::nullopt;
+    return SubmittedCalibratedRange{source->inspectionResource, source->revision};
+}
+
 std::uint64_t DrawCore::submittedInspectionRevision() const
 {
     return m_submitted ? std::visit([](const auto& source) { return source.revision; },

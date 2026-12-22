@@ -15,6 +15,14 @@ inherit it. Pass `std::nullopt` to clear the reference. Legacy VTK and 2D views 
 standard renderer selection and file I/O are unchanged. The calculation itself is renderer-independent,
 available from the RangeGeometry SDK, and requires no Qt or VTK.
 
+In the native 3D viewport, right-click **Set reference plane from 3 points**, then left-click three
+visible calibrated Range samples on one displayed frame. The order sets the sign via the right-hand
+rule from first-to-second towards first-to-third; reversing the last two points reverses the sign.
+Masked, repeated, and collinear picks do not advance the selection. If a different frame submits before
+the third point, start again (pause a live source to collect all three points). A previous plane remains
+active until a replacement is complete or you choose **Clear reference plane**. **Cancel plane selection**
+discards only the partial replacement. This does not fit an entire surface or hold a frame in memory.
+
 
 `VtkViewBackend` and `VtkViewWidget` own VTK renderers, actors, interaction, reset-view state, and completion. `RangeFrameGeometryBuilder`, `RangeSurfaceGeometry`, `SurfaceRenderPath`, and `PointCloudRenderPath` derive backend-native geometry from `RangeFrame` predicates (`hasPhysicalXY`, `hasUniformPhysicalXY`, `canDerivePointCloud`, `canDeriveSurface`). Both render paths share Rainbow lookup and Fixed/FirstFrame/per-frame range policy in `graphics/vtk/VtkScalarColorMapping.h`. CPU Surface preparation observes finite scalar ranges in cancellable chunks through the common `GraphicsFiniteRange.h` scan; GUI binding consumes those observations without another full-grid scan. `SurfaceRenderPath` keeps VTK's automatic vertex-buffer shift/scale; `PointCloudRenderPath` applies it only while `PointCloudRenderOptions::recenterCoordinates` is on, and rebinds its owned coordinates on each switch because VTK keeps a buffer's last shift/scale after the method is disabled. A `PixelGrid` `RangeFrame` is a Range2D source and a Surface3D height map via `heightMapXAt`/`heightMapYAt` (column/row + physical Z); `xScale` is not a pixel pitch. Range2D hover and analysis use physical X/Y when `hasPhysicalXY()` is true (UniformPhysical or ExplicitXY). Pixel aspect still uses UniformPhysical pitch only. Derived point-cloud views from UniformPhysical/ExplicitXY stay in the current renderer revision; they are not written back into `GraphicsFrame`. Physical sample coordinates are `physicalXAt` / `physicalYAt` / `physicalZAt`.
 

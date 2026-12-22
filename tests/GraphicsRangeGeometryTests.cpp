@@ -83,6 +83,30 @@ void signedReferencePlaneDistanceUsesCalibratedMillimetres()
         {origin[0], std::numeric_limits<double>::quiet_NaN(), 3.}, {0, 0, 1}));
 }
 
+void orientedReferencePlaneFromThreeSamples()
+{
+    const std::array<double, 3> origin{1'000'000., -2'000'000., 3.};
+    const std::array<double, 3> b{origin[0] + 1., origin[1], origin[2]};
+    const std::array<double, 3> c{origin[0], origin[1] + 3., origin[2] + 4.};
+    const std::array<double, 3> probe{origin[0], origin[1] - 4., origin[2] + 3.};
+    const auto close = [](std::optional<double> value, double expected) {
+        return value && std::abs(*value - expected) < 1e-12;
+    };
+    const auto forward = GraphicsReferencePlane::fromThreePoints(origin, b, c);
+    const auto reverse = GraphicsReferencePlane::fromThreePoints(origin, c, b);
+    assert(forward && reverse);
+    assert(close(forward->signedDistanceMm(probe), 5.) && close(reverse->signedDistanceMm(probe), -5.));
+    assert(close(forward->signedDistanceMm(origin), 0.) && close(forward->signedDistanceMm(b), 0.)
+        && close(forward->signedDistanceMm(c), 0.));
+    assert(!GraphicsReferencePlane::fromThreePoints(origin, origin, c));
+    assert(!GraphicsReferencePlane::fromThreePoints(origin, b, b));
+    assert(!GraphicsReferencePlane::fromThreePoints(origin, b, {origin[0] + 2., origin[1], origin[2]}));
+    assert(!GraphicsReferencePlane::fromThreePoints({}, {1.,0.,0.}, {1.,1e-17,0.}));
+    assert(!GraphicsReferencePlane::fromThreePoints({}, {1.,0.,0.},
+        {0.,std::numeric_limits<double>::infinity(),0.}));
+    assert(GraphicsReferencePlane::fromThreePoints({}, {1e-300,0.,0.}, {0.,1e300,0.}));
+}
+
 void calibratedGeometryAndLifetime()
 {
     GraphicsAllocationLifeRef sourceLife;
@@ -562,6 +586,7 @@ void rejectsPointProjectionAndReleasesReservations()
 int main()
 {
     signedReferencePlaneDistanceUsesCalibratedMillimetres();
+    orientedReferencePlaneFromThreeSamples();
     calibratedGeometryAndLifetime();
     cellPerimeterTriangulatesEveryValidityMask();
     centerHoleKeepsCompactSurfaceTriangles();
