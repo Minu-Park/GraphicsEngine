@@ -238,6 +238,18 @@ bool showCoverWindow(QWidget& host, QWidget& cover)
     return false;
 }
 
+// Selects an API the widget does not accept on this platform, so every draw fails.
+void useUnusableBackend(QRhiWidget& widget)
+{
+#if defined(Q_OS_MACOS)
+    widget.setApi(QRhiWidget::Api::Vulkan);
+#elif defined(Q_OS_WIN)
+    widget.setApi(QRhiWidget::Api::Metal);
+#else
+    widget.setApi(QRhiWidget::Api::Direct3D11);
+#endif
+}
+
 // Direct RHI widget content for the presentation-completion contract tests.
 PointCloudData directPointCloud(float halfExtent)
 {
@@ -2593,13 +2605,7 @@ private slots:
         widget.setPaintCounters(counters);
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
-#if defined(Q_OS_MACOS)
-        widget.setApi(QRhiWidget::Api::Vulkan);
-#elif defined(Q_OS_WIN)
-        widget.setApi(QRhiWidget::Api::Metal);
-#else
-        widget.setApi(QRhiWidget::Api::Direct3D11);
-#endif
+        useUnusableBackend(widget);
         widget.show();
         QTest::qWait(200);
         QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
@@ -2813,7 +2819,7 @@ private slots:
             widget->setPaintCounters(counters);
             widget->setAttribute(Qt::WA_ShowWithoutActivating);
             widget->resize(320, 240);
-            widget->setInitialViewHint(InitialView3D{{0, 1, 0}, {0, 1, 0}, 1., true});
+            useUnusableBackend(*widget);
             widget->show();
             QVERIFY(QTest::qWaitForWindowExposed(widget));
             bool destroyed = false;
@@ -3254,7 +3260,7 @@ private slots:
         widget.setPaintCounters(counters);
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
-        widget.setInitialViewHint(InitialView3D{{0, 1, 0}, {0, 1, 0}, 1., true});
+        useUnusableBackend(widget);
         widget.show();
         QVERIFY(QTest::qWaitForWindowExposed(&widget));
         QSignalSpy finished(&widget, &ge::rhi::RhiViewerWidget::renderFinished);
