@@ -361,15 +361,18 @@ class StatusTests(unittest.TestCase):
         self.jobs_metadata = {"total_count": 2, "jobs": [plan, verdict]}
         return {**ENV, "GE_STATUS_RESULT": result}
 
-    def test_previous_main_retires_own_pending_with_a_non_green_terminal_status(self):
-        for result, state, label in (
-            ("success", "error", "Finished"), ("failure", "failure", "Failed"), ("cancelled", "error", "Cancelled"),
+    def test_previous_main_retires_own_pending_with_its_display_only_terminal_status(self):
+        # Only a pass is green; it names the tested base and is not merge evidence.
+        for result, state, description in (
+            ("success", "success", "Passed on previous main; merge tool rechecks"),
+            ("failure", "failure", "Failed on previous main; revalidate"),
+            ("cancelled", "error", "Cancelled on previous main; revalidate"),
         ):
             with self.subTest(result=result):
                 self.assertTrue(status.publish(self.previous_main(result)))
                 self.assertEqual(self.posts[-1], {
                     "context": BUILD_CONTEXT, "state": state,
-                    "description": f"{label} on previous main; {'recheck' if result == 'success' else 'revalidate'} (base {BASE[:12]})",
+                    "description": f"{description} (base {BASE[:12]})",
                     "target_url": status.RUN_URL + "121",
                 })
         self.assertEqual(len(self.posts), 3)
@@ -379,18 +382,22 @@ class StatusTests(unittest.TestCase):
         self.pr["base"]["sha"] = BASE
         self.changes_after_history = lambda: self.pr["base"].update(sha=OTHER)
         self.assertTrue(status.publish(env))
-        self.assertEqual(self.posts[0]["state"], "error")
+        self.assertEqual(self.posts[0]["state"], "success")
 
     def test_previous_main_detects_base_moving_while_normal_result_is_being_published(self):
-        env = self.previous_main()
-        self.pr["base"]["sha"] = self.main = BASE
-        def move_main():
-            self.pr["base"]["sha"] = self.main = OTHER
-        self.changes_after_history = move_main
-        self.assertTrue(status.publish(env))
-        self.assertEqual(len(self.posts), 1)
-        self.assertIn("previous main", self.posts[0]["description"])
-        self.assertEqual(self.posts[0]["state"], "error")
+        for result, state in (("success", "success"), ("failure", "failure"), ("cancelled", "error")):
+            with self.subTest(result=result):
+                self.posts.clear()
+                env = self.previous_main(result)
+                self.pr["base"]["sha"] = self.main = BASE
+                def move_main():
+                    self.pr["base"]["sha"] = self.main = OTHER
+                self.changes_after_history = move_main
+                self.assertTrue(status.publish(env))
+                self.assertEqual(len(self.posts), 1)
+                self.assertIn("previous main", self.posts[0]["description"])
+                self.assertIn(f"(base {BASE[:12]})", self.posts[0]["description"])
+                self.assertEqual(self.posts[0]["state"], state)
 
     def test_previous_main_only_retires_latest_pending_for_its_own_verified_run(self):
         variants = [
