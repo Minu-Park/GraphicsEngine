@@ -48,7 +48,16 @@ an ROI, unit or Live edit is discarded instead of being recalculated while hidde
 `Applied`, `presented`, `primaryFrameCommitted` and `fileFrameDisplayed` report
 data commits, not paint; exact paint and render outcomes stay with
 `presentationTarget()` and `observePresentation()`, which report `SkippedHidden`
-for a hidden target.
+for a hidden target. The native RHI widget settles every pending observer,
+waiter and expected `renderFinished` exactly once on the GUI thread, without a
+timeout: `Rendered3D` only for a submitted frame, `Cancelled` when the draw
+fails, the backend is unusable or rendering fails, and `SkippedHidden` when the
+widget is hidden or its top-level window is minimized or unexposed. A frame
+that was encoded but never submitted is `Superseded` once newer content
+replaces it. Settling does not discard the content revision: the latest payload
+is drawn when the window is restored or the draw becomes possible, and its
+source contribution completes exactly once then. `Cancelled` and
+`SkippedHidden` release the Live barrier like any other settled target.
 
 Settings controls and consumer setters share one settings snapshot
 application; unchanged color policies do not reset FirstFrame ranges or rescan

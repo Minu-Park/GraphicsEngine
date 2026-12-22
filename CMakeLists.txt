@@ -756,6 +756,10 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
 )
 
 add_library(GraphicsEngine::Viewer ALIAS GraphicsViewer)
+target_compile_definitions(GraphicsViewer PRIVATE
+    GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 # These private components contribute objects to the existing Viewer binary.
 # They are not separate runtime packages or new SDKs.
 function(graphicsengine_viewer_object target)
@@ -1009,6 +1013,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
 
     if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
         qt_add_executable(GeNativeViewerValueProbe tests/ExperimentalNativeViewerValueProbe.cpp)
+        target_compile_definitions(GeNativeViewerValueProbe PRIVATE
+            GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+            GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+            GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH})
         target_link_libraries(GeNativeViewerValueProbe PRIVATE GraphicsEngine::Viewer Qt6::Test)
         if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
             target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_DUAL_VIEWER)
@@ -1131,7 +1139,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
-        target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_TESTING)
+        target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_TESTING
+            GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+            GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+            GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH})
         if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
             target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
         endif()
@@ -1176,6 +1187,11 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
+        target_compile_definitions(GraphicsEngineSceneFileLoaderTests PRIVATE
+            GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+            GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+            GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+            GFD_V2_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-v2-scene.gfd")
         target_link_libraries(
             GraphicsEngineSceneFileLoaderTests
             PRIVATE

@@ -6,16 +6,20 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QJsonObject>
+#include <QPointer>
 #include <QRhiWidget>
 #include <deque>
 
 struct GraphicsDiagnosticBuffers;
 class QAction;
 class QContextMenuEvent;
+class QHideEvent;
 class QMenu;
 class QMouseEvent;
 class QResizeEvent;
+class QShowEvent;
 class QWheelEvent;
+class QWindow;
 
 namespace ge::rhi
 {
@@ -85,16 +89,30 @@ signals:
 protected:
     void render(QRhiCommandBuffer*) override;
     void releaseResources() override;
-    void resizeEvent(QResizeEvent*) override;
     void contextMenuEvent(QContextMenuEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
     void mouseReleaseEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
+    void hideEvent(QHideEvent*) override;
+    void showEvent(QShowEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void changeEvent(QEvent*) override;
+    bool eventFilter(QObject*, QEvent*) override;
 
 private:
     void present(std::optional<DrawPayload>, std::uint64_t revision);
     void finishSubmission();
+    [[nodiscard]] bool canRenderNow() const;
+    [[nodiscard]] QWindow* resolveTopLevelWindowHandle() const;
+    void trackTopLevelWindow();
+    void onTopLevelWindowChanged();
+    void queueUnpresentedSettle();
+    void settleUnpresented();
+    void settleCurrentPresentation(graphics::SourceContributionTracker::TargetState state);
+    void noteRenderFailure();
+    void abandonEncodedFrame();
+    void requeueUnsubmittedRevision();
     void reportInspection(const QString&);
     void updatePickMarker();
     void beginPlaneSelection();
@@ -132,6 +150,11 @@ private:
     bool m_hasTriangles = false;
     bool m_encoded = false;
     bool m_newContent = false;
+    bool m_drawFailed = false;
+    bool m_settleQueued = false;
+    bool m_renderFinishedOwed = false;
+    std::uint64_t m_failedRevision = 0;
+    QPointer<QWindow> m_window;
     bool m_inspection = true;
     bool m_diagnostics = false;
     bool m_preserveHint = false;

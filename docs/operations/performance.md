@@ -187,7 +187,7 @@ Per-source observations use producer identities, not resource or page ids. A rev
 | Viewport, display, camera and selection controls | `viewportOnlyHidesChromeWhileEngineHidden`, `publicPageStateAndCommandsFollowModeFilter`, `sourceGridTransformCoversUniformExplicitAndDegenerateGrids` |
 | Analysis and Live controls | `analysisResultRetainsSnapshotAfterReplacementAndClear`, `livePresentationCallbackRunsOnceAfterPairedCommit` |
 | Save and export | `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown`, `activeSaveKeepsRequestedFrameAcrossSceneChanges`, `saveDispatchesToWorkerAndIgnoresConcurrentRequest`, `singleResourceSavePinsSelectionAtClick`, `dataSaveDoesNotCaptureViewport`, `GraphicsEngineSaveFormatPlanTests::gfdSaveWritesEverySourceOfTheScene` |
-| GFD scene file | `GraphicsEngineSceneFileLoaderTests::multiSourceGfdRoundTripsOriginalIdentities`, `previousGfdSchemaVersionIsRefusedWithReason` |
+| GFD scene file | `GraphicsEngineSceneFileLoaderTests::multiSourceGfdRoundTripsOriginalIdentities`, `gfdForeignVersionIsRefusedWithReason`, `gfdCoordinateUnitsRoundTripThroughFileAndBorrowedBuffer`, `gfdVersion2GoldenSceneLoadsLiteralContent` |
 | Status bar mode widgets | `modeChromeReflectsScalarCapabilityAndClearsStaleChoices`, `GraphicsEngineChromeStatusTests::modeWidgetVisibilityIgnoresUpdateOrder` |
 
 ### Continuous native ingress comparison

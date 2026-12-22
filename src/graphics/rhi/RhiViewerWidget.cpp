@@ -5,10 +5,16 @@
 #include <QAction>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QEvent>
+#include <QHideEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QResizeEvent>
+#include <QShowEvent>
+#include <QTimer>
 #include <QWheelEvent>
+#include <QWindow>
 #include <QQuaternion>
 #include <rhi/qrhi.h>
 
@@ -65,6 +71,48 @@ QVector3D vector(const std::array<double,3>& x)
 {
     return {float(x[0]),float(x[1]),float(x[2])};
 }
+
+// Smallest nonzero fitted extent. This is ten times the 1e-6 minima that
+// DrawCore::setCamera accepts for parallelScale and the near plane, so a
+// microscopic fit stays accepted without an extent-dependent 1.0 floor.
+constexpr double minimumFitExtent = 1.e-5;
+// Perspective depth precision needs a bounded far/near ratio; 0.001 is the
+// ratio used for depth buffers of 24 bits or more.
+constexpr double perspectiveNearFarRatio = .001;
+
+double vectorLength(const std::array<double,3>& value)
+{
+    return std::hypot(value[0], value[1], value[2]);
+}
+
+bool usableDirection(const std::array<double,3>& value)
+{
+    // The length envelope matches graphicsCameraStateIsValid, whose limits
+    // DrawCore applies before accepting a camera.
+    const double length = vectorLength(value);
+    return std::isfinite(length) && length >= 1.e-100 && length <= 1.e100;
+}
+
+double normalizedCrossLength(const std::array<double,3>& first,
+                             const std::array<double,3>& second)
+{
+    const double firstLength = vectorLength(first), secondLength = vectorLength(second);
+    const std::array<double,3> cross{
+        first[1] / firstLength * (second[2] / secondLength)
+            - first[2] / firstLength * (second[1] / secondLength),
+        first[2] / firstLength * (second[0] / secondLength)
+            - first[0] / firstLength * (second[2] / secondLength),
+        first[0] / firstLength * (second[1] / secondLength)
+            - first[1] / firstLength * (second[0] / secondLength)};
+    return vectorLength(cross);
+}
+
+std::array<double,3> replacementViewUp(const std::array<double,3>& lookDirection)
+{
+    for (const auto& candidate : std::array<std::array<double,3>,3>{{{0,1,0},{1,0,0},{0,0,1}}})
+        if (normalizedCrossLength(lookDirection, candidate) > 1.e-8) return candidate;
+    return {0,1,0};
+}
 }
 
 RhiViewerWidget::RhiViewerWidget(QWidget* parent) : QRhiWidget(parent)
@@ -72,6 +120,12 @@ RhiViewerWidget::RhiViewerWidget(QWidget* parent) : QRhiWidget(parent)
     setObjectName(QStringLiteral("GraphicsNativeRhiView"));
     setApi(requestedApi);
     connect(this, &QRhiWidget::frameSubmitted, this, &RhiViewerWidget::finishSubmission);
+    connect(this, &QRhiWidget::renderFailed, this, [this] {
+        // The encoded frame will never be submitted; settle it from the
+        // queued call instead of emitting completion inside the failure.
+        abandonEncodedFrame();
+        noteRenderFailure();
+    });
 }
 
 void RhiViewerWidget::setScalarImage(const GraphicsImage& image, const std::uint64_t revision)
@@ -146,6 +200,12 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
     m_core.setPayload(std::move(*payload));
     m_contributions.installRevision(revision, m_counters.get());
     m_installedRevision = revision;
+    // Installed content supersedes any earlier failed attempt; its render
+    // (and failure, if any) is still to come.
+    m_drawFailed = false;
+    m_failedRevision = 0;
+    m_renderFinishedOwed = true;
+    trackTopLevelWindow();
     if (first || !m_camera) resetCamera();
     else if (boundsChanged) {
         // An explicit clip still applies to the geometry it was set on.
@@ -154,6 +214,9 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
         if (camera.clippingRange != m_camera->clippingRange) setCameraState(camera);
     }
     update();
+    // An already hidden or unexposed target gets no draw and no further
+    // window event, so nothing else would finish this content.
+    if (!canRenderNow()) queueUnpresentedSettle();
 }
 
 void RhiViewerWidget::clearData()
@@ -182,15 +245,31 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
 {
     GraphicsCameraState camera;
     camera.focalPoint = m_center;
-    const double span = std::max({m_halfExtent[0], m_halfExtent[1], m_halfExtent[2], 1.0});
+    const double largestHalfExtent = std::max({m_halfExtent[0], m_halfExtent[1], m_halfExtent[2]});
+    // Fit the real extent. The former 1.0 half-extent floor left sub-mm
+    // content invisible; keep 1.0 only as the no-extent fallback so a
+    // single point keeps its previous camera.
+    const double extentFloor = largestHalfExtent > 0 ? minimumFitExtent : 1.0;
+    const double span = std::max(largestHalfExtent, extentFloor);
     const double aspect = height() > 0 ? std::max(double(width()) / height(), .1) : 1.0;
-    camera.parallelScale = 1.25 * std::max({m_halfExtent[0] / aspect,m_halfExtent[1],m_halfExtent[2],1.0});
+    camera.parallelScale = 1.25 * std::max({m_halfExtent[0] / aspect,m_halfExtent[1],m_halfExtent[2],extentFloor});
     const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
+    // Replace only an unusable part of the hint; the cross threshold matches
+    // the camera validity check in DrawCore. The look length is not a
+    // distance: distanceScale owns that, as in the VTK Viewer.
+    std::array<double,3> lookDirection = hint.lookDirection;
+    if (!usableDirection(lookDirection)) lookDirection = {0,0,-1};
+    const double lookLength = vectorLength(lookDirection);
+    for (double& component : lookDirection) component /= lookLength;
+    std::array<double,3> viewUp = hint.viewUp;
+    if (!usableDirection(viewUp) || normalizedCrossLength(lookDirection, viewUp) <= 1.e-8)
+        viewUp = replacementViewUp(lookDirection);
+    const double distanceScale = std::isfinite(hint.distanceScale) ? hint.distanceScale : 1.0;
     // A file-view reset keeps the projection already established for this grid,
     // even if the other 3D display mode offers a different resource hint.
     camera.parallelProjection = m_preserveHint && m_established
         ? m_established->parallelProjection : hint.parallelProjection;
-    camera.viewUp = hint.viewUp;
+    camera.viewUp = viewUp;
     double fittedDistance = span * 4.0;
     if (!camera.parallelProjection) {
         // Fit the bounding sphere to the narrower field of view. As the
@@ -200,8 +279,8 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
         const double radius = std::hypot(m_halfExtent[0], m_halfExtent[1], m_halfExtent[2]);
         fittedDistance = std::max(fittedDistance, 1.1 * radius / std::sin(halfFov));
     }
-    const double distance = std::max(hint.distanceScale, 1.0) * fittedDistance;
-    for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * hint.lookDirection[n];
+    const double distance = std::max(distanceScale, 1.0) * fittedDistance;
+    for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * lookDirection[n];
     camera.clippingRange = {.01, (distance + span * 3.0)};
     return withContentClipping(camera);
 }
@@ -227,10 +306,35 @@ GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState cam
     // Entirely behind the eye: leave a valid projection that clips it out.
     if (!std::isfinite(nearest) || !std::isfinite(farthest) || farthest <= minimumNear)
         return camera;
-    const double padding = std::max({1.e-5, radius * .02,
-        std::abs(farthest) * (8.0 * std::numeric_limits<float>::epsilon())});
-    const double nearPlane = std::max(minimumNear, nearest - padding);
+    // Relative padding only: an absolute term would dominate the whole
+    // depth range of microscopic scenes. The float-epsilon term keeps the
+    // planes distinct in Float32 when the content is flat along the view.
+    const double padding = std::max(radius * .02,
+        std::abs(farthest) * (8.0 * std::numeric_limits<float>::epsilon()));
     const double farPlane = std::min(maximumFar, farthest + padding);
+    double nearPlane = std::max(minimumNear, nearest - padding);
+    if (!camera.parallelProjection) {
+        // Perspective depth resolution collapses when the near plane falls
+        // to minimumNear. Bound the ratio instead; a content-derived plane
+        // already beyond the bound is unchanged, and the linear parallel
+        // depth needs no such bound.
+        double nearFloor = farPlane * perspectiveNearFarRatio;
+        // An eye outside the bounds must not lose content in front of it.
+        // Visible content is no closer than the bounds, so its depth is at
+        // least that distance times the cosine of the widest view ray. This
+        // also holds when wide bounds extend behind the eye. Half of the
+        // depth leaves room for Float32 vertices and a later resize.
+        std::array<double,3> outside{};
+        for (int axis = 0; axis < 3; ++axis)
+            outside[axis] = std::max(0.0,
+                std::abs(camera.position[axis] - m_center[axis]) - m_halfExtent[axis]);
+        const double aspect = height() > 0 ? double(width()) / height() : 1.0;
+        const double slope = std::tan(camera.viewAngle * 0.008726646259971648);
+        const double visibleDepth = std::max(nearest,
+            vectorLength(outside) / std::hypot(1.0, slope, slope * aspect));
+        if (visibleDepth > minimumNear) nearFloor = std::min(nearFloor, visibleDepth * .5);
+        nearPlane = std::max(nearPlane, nearFloor);
+    }
     if (farPlane > nearPlane && static_cast<float>(farPlane) > static_cast<float>(nearPlane))
         camera.clippingRange = {nearPlane, farPlane};
     return camera;
@@ -256,6 +360,10 @@ bool RhiViewerWidget::setCameraState(const GraphicsCameraState& camera)
 {
     if (!m_core.setCamera(camera)) return false;
     m_camera = camera;
+    // A new attempt is scheduled below, so an earlier failure no longer
+    // decides the pending observers.
+    m_drawFailed = false;
+    m_failedRevision = 0;
     update();
     return true;
 }
@@ -355,12 +463,6 @@ void RhiViewerWidget::updatePickMarker()
     if (!m_pickMarker) m_pickMarker = new PickMarker(this);
     m_pickMarker->move(at->toPoint() - QPoint(PickMarker::halfSize, PickMarker::halfSize));
     m_pickMarker->show();
-}
-
-void RhiViewerWidget::resizeEvent(QResizeEvent* event)
-{
-    QRhiWidget::resizeEvent(event);
-    updatePickMarker();
 }
 
 QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) const
@@ -578,11 +680,25 @@ void RhiViewerWidget::mouseReleaseEvent(QMouseEvent* event)
 void RhiViewerWidget::render(QRhiCommandBuffer* commands)
 {
     auto* device = rhi();
-    if (!device || device->backend() != expectedBackend || !commands || !renderTarget()) return;
-    if (!m_core.draw(*device, *renderTarget(), *commands, size())) return;
+    if (!device || device->backend() != expectedBackend || !commands || !renderTarget())
+    {
+        noteRenderFailure();
+        return;
+    }
+    if (!m_core.draw(*device, *renderTarget(), *commands, size()))
+    {
+        noteRenderFailure();
+        return;
+    }
+    m_drawFailed = false;
+    m_failedRevision = 0;
     m_encoded = true;
     m_encodedSize = size();
     if (m_installedRevision != m_encodedRevision) {
+        // An earlier frame may have been encoded without a submission, for
+        // example by an offscreen grab. Settle its revision before the new
+        // content takes its place.
+        requeueUnsubmittedRevision();
         m_contributions.beginPaintOrRender();
         m_encodedRevision = m_installedRevision;
         m_newContent = true;
@@ -592,6 +708,19 @@ void RhiViewerWidget::render(QRhiCommandBuffer* commands)
 void RhiViewerWidget::finishSubmission()
 {
     if (!std::exchange(m_encoded, false)) return;
+    if (!canRenderNow())
+    {
+        // QRhi submitted to a backing store the user cannot see (the window
+        // is covered, minimized or the widget hidden at submission). Do not
+        // publish or count it: the queued settle keeps the revision pending
+        // for the next exposed draw, which completes it exactly once.
+        abandonEncodedFrame();
+        queueUnpresentedSettle();
+        return;
+    }
+    m_drawFailed = false;
+    m_failedRevision = 0;
+    m_renderFinishedOwed = false;
     const auto previousInspection = m_core.submittedInspectionRevision();
     m_core.didSubmit();
     m_submittedSize = m_encodedSize;
@@ -643,11 +772,183 @@ void RhiViewerWidget::finishSubmission()
 
 void RhiViewerWidget::releaseResources()
 {
-    m_encoded = m_newContent = false;
-    m_encodedRevision = 0U;
     m_core.resetGraphics();
     m_submittedSize = {};
     updatePickMarker();
+    // An encoded frame can no longer be submitted. The queued settle
+    // releases its observers.
+    abandonEncodedFrame();
+    if (m_contributions.hasCurrentRevision() || !m_waiters.empty()) noteRenderFailure();
+}
+
+QWindow* RhiViewerWidget::resolveTopLevelWindowHandle() const
+{
+    // An embedded widget has no window handle of its own; the handle that
+    // governs exposure and minimization is the top-level widget's.
+    auto* top = window();
+    return top != nullptr ? top->windowHandle() : nullptr;
+}
+
+bool RhiViewerWidget::canRenderNow() const
+{
+    if (!isVisible() || size().isEmpty()) return false;
+    if (auto* handle = resolveTopLevelWindowHandle())
+    {
+        if ((handle->windowState() & Qt::WindowMinimized) == Qt::WindowMinimized) return false;
+        const auto visibility = handle->visibility();
+        if (visibility == QWindow::Visibility::Hidden
+            || visibility == QWindow::Visibility::Minimized)
+        {
+            return false;
+        }
+        if (!handle->isExposed()) return false;
+    }
+    else if (auto* top = window(); top != this && !top->isVisible())
+    {
+        return false;
+    }
+    return true;
+}
+
+void RhiViewerWidget::trackTopLevelWindow()
+{
+    QWindow* handle = resolveTopLevelWindowHandle();
+    if (handle == m_window) return;
+    if (m_window)
+    {
+        disconnect(m_window.data(), nullptr, this, nullptr);
+        m_window->removeEventFilter(this);
+    }
+    m_window = handle;
+    if (handle != nullptr)
+    {
+        connect(handle, &QWindow::visibilityChanged, this,
+                [this](QWindow::Visibility) { onTopLevelWindowChanged(); });
+        connect(handle, &QWindow::windowStateChanged, this,
+                [this](Qt::WindowStates) { onTopLevelWindowChanged(); });
+        // Occlusion changes exposure without a visibility or window-state
+        // signal; the filter only observes and never consumes the event.
+        handle->installEventFilter(this);
+    }
+}
+
+bool RhiViewerWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_window.data() && event->type() == QEvent::Expose)
+        onTopLevelWindowChanged();
+    return QRhiWidget::eventFilter(watched, event);
+}
+
+void RhiViewerWidget::onTopLevelWindowChanged()
+{
+    if (!canRenderNow()) queueUnpresentedSettle();
+    else update();
+}
+
+void RhiViewerWidget::queueUnpresentedSettle()
+{
+    if (m_settleQueued) return;
+    m_settleQueued = true;
+    // Queued, never from inside render(): callbacks may destroy the widget.
+    QTimer::singleShot(0, this, [this] { settleUnpresented(); });
+}
+
+void RhiViewerWidget::noteRenderFailure()
+{
+    m_drawFailed = true;
+    m_failedRevision = m_contributions.currentRevision();
+    queueUnpresentedSettle();
+}
+
+void RhiViewerWidget::abandonEncodedFrame()
+{
+    // Keep the revision for the next draw. When newer content is already
+    // installed, the abandoned revision settles as Superseded now, before a
+    // draw of the newer one could overwrite it.
+    m_encoded = m_newContent = false;
+    m_encodedRevision = 0;
+    requeueUnsubmittedRevision();
+    flushTargetObservations();
+}
+
+void RhiViewerWidget::requeueUnsubmittedRevision()
+{
+    m_contributions.requeuePaintingRevision(m_counters.get());
+    // clearData() cannot cancel a revision that is already encoded. Once its
+    // frame is abandoned there is nothing left to draw for it.
+    if (m_installedRevision == 0)
+        m_contributions.clearPending(m_counters.get(),
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+}
+
+void RhiViewerWidget::settleUnpresented()
+{
+    m_settleQueued = false;
+    if (!canRenderNow())
+    {
+        m_drawFailed = false;
+        m_failedRevision = 0;
+        settleCurrentPresentation(graphics::SourceContributionTracker::TargetState::SkippedHidden);
+        return;
+    }
+    if (m_encoded) return; // frameSubmitted or renderFailed will follow
+    if (m_drawFailed && m_failedRevision == m_contributions.currentRevision())
+    {
+        m_drawFailed = false;
+        m_failedRevision = 0;
+        settleCurrentPresentation(graphics::SourceContributionTracker::TargetState::Cancelled);
+        return;
+    }
+    // Stale trigger (restored window, superseded failure): attempt the
+    // current content once; a fresh failure queues its own settle above.
+    m_drawFailed = false;
+    m_failedRevision = 0;
+    update();
+}
+
+void RhiViewerWidget::settleCurrentPresentation(
+    const graphics::SourceContributionTracker::TargetState state)
+{
+    abandonEncodedFrame();
+    const std::size_t settled = m_contributions.settlePendingObservers(state);
+    const bool emitFinished = settled > 0 || !m_waiters.empty() || m_renderFinishedOwed;
+    m_renderFinishedOwed = false;
+    flushTargetObservations();
+    if (!emitFinished) return;
+    QPointer<RhiViewerWidget> self(this);
+    emit renderFinished();
+    if (self) drainPresentationCompletions(m_waiters);
+}
+
+void RhiViewerWidget::hideEvent(QHideEvent* event)
+{
+    QRhiWidget::hideEvent(event);
+    queueUnpresentedSettle();
+}
+
+void RhiViewerWidget::showEvent(QShowEvent* event)
+{
+    QRhiWidget::showEvent(event);
+    trackTopLevelWindow();
+    if (canRenderNow()) update();
+}
+
+void RhiViewerWidget::resizeEvent(QResizeEvent* event)
+{
+    QRhiWidget::resizeEvent(event);
+    // Layout-driven reparenting (docking) reaches descendants as resizes.
+    trackTopLevelWindow();
+    updatePickMarker();
+}
+
+void RhiViewerWidget::changeEvent(QEvent* event)
+{
+    QRhiWidget::changeEvent(event);
+    if (event->type() == QEvent::ParentChange || event->type() == QEvent::WindowStateChange)
+    {
+        trackTopLevelWindow();
+        onTopLevelWindowChanged();
+    }
 }
 
 void RhiViewerWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
@@ -672,8 +973,28 @@ void RhiViewerWidget::discardConversion(std::uint64_t revision,
 void RhiViewerWidget::observeTarget(std::uint64_t revision, graphics::SourceContributionTracker::TargetObserver observer)
 {
     if (!observer) return;
+    trackTopLevelWindow();
+    const bool hidden = !canRenderNow();
     m_contributions.observe(PresentationTargetDispatcher::instance().makeObserver(revision, std::move(observer)),
-                            !isVisible());
+                            hidden);
+    if (!hidden && revision != 0 && m_drawFailed && m_failedRevision == revision)
+    {
+        // The current revision already failed to draw; do not leave this
+        // observer pending until some unrelated repaint.
+        static_cast<void>(m_contributions.settlePendingObservers(
+            graphics::SourceContributionTracker::TargetState::Cancelled));
+    }
+    else if (!hidden && revision != 0 && !m_encoded
+             && revision == m_contributions.currentRevision()
+             && m_contributions.targetState(revision)
+                    == graphics::SourceContributionTracker::TargetState::Pending)
+    {
+        // Still pending for the current revision with no attempt in flight
+        // (an earlier attempt may already have settled): schedule one
+        // attempt, which settles through the normal success or queued
+        // failure path. A permanent failure settles without re-scheduling.
+        update();
+    }
     flushTargetObservations();
 }
 void RhiViewerWidget::cancelTargetObservations()
@@ -689,9 +1010,11 @@ void RhiViewerWidget::flushTargetObservations()
 void RhiViewerWidget::whenRendered(std::function<void()> completion)
 {
     if (!completion) return;
+    trackTopLevelWindow();
     if (!isVisible()) { completion(); return; }
     m_waiters.push_back(std::move(completion));
     update();
+    if (!canRenderNow()) queueUnpresentedSettle();
 }
 
 void RhiViewerWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
