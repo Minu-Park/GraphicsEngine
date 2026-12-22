@@ -2107,6 +2107,38 @@ private slots:
     }
 
 
+    void preparedInstallUsesCarriedBounds()
+    {
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("carried-bounds");
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+        // Every vertex sits at (2,2,2); a rescan in present() would centre the
+        // camera there, while the carried bounds centre it at (2,4,10).
+        ge::rhi::DrawPayload payload;
+        payload.vertices.resize(4);
+        for (auto& vertex : payload.vertices) {
+            vertex.position[0] = 2.f;
+            vertex.position[1] = 2.f;
+            vertex.position[2] = 2.f;
+            vertex.color[3] = 1.f;
+        }
+        payload.boundsMinimum = {-4.0, -2.0, 0.0};
+        payload.boundsMaximum = {8.0, 10.0, 20.0};
+        const auto revision = widget.allocateConversionRevision();
+        widget.submitConversion(revision, slot);
+        QVERIFY(widget.installPreparedDrawPayload(std::move(payload), revision));
+        const auto camera = widget.cameraState();
+        QVERIFY(camera);
+        const std::array<double, 3> expectedFocal{2.0, 4.0, 10.0};
+        QVERIFY(camera->focalPoint == expectedFocal);
+    }
+
     void selectsOrientedPlaneFromThreeDisplayedRangePicks_data()
     {
         QTest::addColumn<bool>("cloud");

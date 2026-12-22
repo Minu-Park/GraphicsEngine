@@ -3,6 +3,7 @@
 // Private to the Viewer worker and its 3D adapter. The concrete layout stays
 // out of GraphicsViewer.h so its interface does not vary with the renderer.
 #include "engine/backends/GraphicsViewerBackendSelection.h"
+#include "engine/range/GraphicsViewerPreparedDraw.h"
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #endif
@@ -10,7 +11,13 @@
 #include "graphics/vtk/surface/RangeSurfaceGeometry.h"
 #endif
 
+#include <atomic>
+#include <cassert>
+#include <memory>
+#include <optional>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
 using GraphicsViewerRangeStorage = std::variant<RangeSurfaceGeometry, GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry>;
@@ -74,3 +81,43 @@ struct GraphicsViewerPreparedRange
         return std::nullopt;
     }
 };
+
+// Packs the prepared Surface for the configured backend on the calling
+// (worker) thread. Returns null when the configured backend is not RHI, so
+// the VTK geometry flows to its renderer untouched.
+[[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packSurfaceForConfiguredBackend(
+    GraphicsViewerPreparedRange& prepared, std::shared_ptr<const RangeFrame> source,
+    const std::atomic<bool>* cancelled)
+{
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+    if (configuredGraphicsViewerBackend() != GraphicsViewerBackend::Rhi) return nullptr;
+    using Native = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
+    auto* native = std::get_if<Native>(&prepared.value);
+    assert(native != nullptr); // build() above returns the native variant in RHI mode.
+    return packPreparedRangeDrawPayload(*native, std::move(source), cancelled);
+#else
+    (void)prepared;
+    (void)source;
+    (void)cancelled;
+    return nullptr;
+#endif
+}
+
+// Packs the organized PointCloud for the configured backend on the calling
+// (worker) thread. Returns null when the configured backend is not RHI,
+// leaving the cloud and its row starts for the VTK renderer.
+[[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPointCloudForConfiguredBackend(
+    PointCloudData& cloud, std::shared_ptr<const RangeFrame> source,
+    std::vector<std::size_t>&& rowPointStarts, const std::atomic<bool>* cancelled)
+{
+#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+    if (configuredGraphicsViewerBackend() != GraphicsViewerBackend::Rhi) return nullptr;
+    return packPreparedPointCloudDraw(cloud, std::move(source), std::move(rowPointStarts), cancelled);
+#else
+    (void)cloud;
+    (void)source;
+    (void)rowPointStarts;
+    (void)cancelled;
+    return nullptr;
+#endif
+}
