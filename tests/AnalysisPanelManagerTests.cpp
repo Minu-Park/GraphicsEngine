@@ -1,6 +1,9 @@
+#include "engine/GraphicsFrameBuilder.h"
+#include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/AnalysisPanelComposition.h"
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/analysis/AnalysisResultFactory.h"
+#include "engine/analysis/LiveAnalysisBindings.h"
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 
@@ -12,6 +15,7 @@
 #include <QDateTime>
 #include <QFontMetricsF>
 #include <QHeaderView>
+#include <QImage>
 #include <QLabel>
 #include <QLayout>
 #include <QMenu>
@@ -26,6 +30,89 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
+
+namespace
+{
+/** One image page whose measured value the test sets; stands in for the owning viewer. */
+struct LiveBindingFixture
+{
+    QWidget host;
+    AnalysisPanelManager panel{&host};
+    std::shared_ptr<const GraphicsFrame> frame = image();
+    QVector<AnalysisRegion> regions{region()};
+    double mean = 1.0;
+    std::string field = "gray";
+    bool fail = false;
+    int calculations = 0;
+    LiveAnalysisBindings bindings{LiveAnalysisBindings::Callbacks{
+        [this](const QString& sourceId, QString* const resourceId)
+        {
+            if (sourceId != QStringLiteral("page")) return std::shared_ptr<const GraphicsFrame>{};
+            *resourceId = QStringLiteral("image");
+            return frame;
+        },
+        [this](const QString&) { return regions; },
+        [this](const QString& sourceId, const AnalysisSourceKind kind, const std::optional<RangeFrameChannel> channel)
+        { return MeasurementSnapshot::fromGraphicsFrame(frame, "image", kind, sourceId, channel); },
+        [this](const MeasurementSnapshot&, AnalysisRequest& request)
+        {
+            ++calculations;
+            if (fail) throw std::runtime_error("source cannot be measured");
+            return data(request, mean, field);
+        },
+        []() { return false; },
+        [](LiveAnalysisBindings::Diagnostic, quint64) {}}, panel};
+
+    static std::shared_ptr<const GraphicsFrame> image()
+    {
+        QImage pixels(4, 2, QImage::Format_Grayscale8);
+        pixels.fill(7);
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        builder.addImage("image", graphicsImageFromQImage(builder, pixels).value());
+        return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
+    }
+
+    static AnalysisRegion region()
+    {
+        AnalysisRegion region;
+        region.id = 3;
+        region.width = 2.0;
+        region.height = 2.0;
+        region.sourceId = QStringLiteral("page");
+        return region;
+    }
+
+    static AnalysisDataset data(const AnalysisRequest& request, const double mean, const std::string& field = "gray")
+    {
+        AnalysisDataset data;
+        data.mode = request.mode;
+        data.region = request.region;
+        AnalysisStatistics statistics;
+        statistics.field.id = field;
+        statistics.count = 1;
+        statistics.mean = mean;
+        data.statistics.push_back(statistics);
+        return data;
+    }
+
+    static AnalysisResult result(const AnalysisMode mode, const double mean = 0.0)
+    {
+        AnalysisRequest request;
+        request.mode = mode;
+        request.region = region();
+        MeasurementSnapshot snapshot;
+        snapshot.sourceId = QStringLiteral("page");
+        return AnalysisResultFactory::fromDataset(data(request, mean), request, snapshot);
+    }
+
+    static double shownMean(const PlotViewWidget& plot) { return plot.analysisData().statistics.front().mean; }
+    static QCheckBox* toggle(const PlotViewWidget& plot)
+    {
+        return plot.findChild<QCheckBox*>(QStringLiteral("PlotViewLiveToggle"));
+    }
+};
+}
 
 class AnalysisPanelManagerTests final : public QObject
 {
@@ -1240,6 +1327,208 @@ private slots:
             QVERIFY2(table->columnWidth(column) >= widenedWidths[index],
                      qPrintable(trackedHeaders[index]));
         }
+    }
+
+    void livePlotFollowsItsSource()
+    {
+        LiveBindingFixture fixture;
+        PlotViewWidget plot;
+        fixture.bindings.bindPlot(plot, fixture.result(AnalysisMode::Histogram));
+        QCOMPARE(fixture.bindings.size(), qsizetype(1));
+        LiveAnalysisBinding& binding = fixture.bindings.front();
+        QVERIFY(fixture.toggle(plot)->isEnabled());
+        QVERIFY(!fixture.bindings.anyLive());
+
+        // A static view ignores new frames.
+        fixture.bindings.requestRefresh(QStringLiteral("page"));
+        fixture.bindings.flushPending();
+        QCOMPARE(fixture.calculations, 0);
+
+        fixture.bindings.setLive(binding, true);
+        QVERIFY(fixture.toggle(plot)->isChecked());
+        QCOMPARE(fixture.shownMean(plot), 1.0);
+        QCOMPARE(fixture.calculations, 1);
+
+        // Several frames before one refresh are measured once; other sources are not.
+        fixture.mean = 2.0;
+        fixture.bindings.requestRefresh(QStringLiteral("other"));
+        QCOMPARE(fixture.bindings.pendingCount(), 0);
+        fixture.bindings.requestRefresh(QStringLiteral("page"));
+        fixture.bindings.requestRefresh(QStringLiteral("page"));
+        QCOMPARE(fixture.bindings.pendingCount(), 1);
+        fixture.bindings.flushPending();
+        QCOMPARE(fixture.calculations, 2);
+        QCOMPARE(fixture.shownMean(plot), 2.0);
+
+        // A failed calculation keeps the data and the Live state.
+        fixture.fail = true;
+        fixture.mean = 3.0;
+        fixture.bindings.recalculate(binding);
+        QCOMPARE(fixture.shownMean(plot), 2.0);
+        QVERIFY(binding.live);
+
+        // Another field must not replace the one the plot shows.
+        fixture.fail = false;
+        fixture.field = "red";
+        fixture.bindings.recalculate(binding);
+        QCOMPARE(fixture.shownMean(plot), 2.0);
+        QVERIFY(!binding.live);
+        QVERIFY(!fixture.toggle(plot)->isEnabled());
+    }
+
+    void liveBindingBecomesStaleWithItsSourceOrRegion_data()
+    {
+        QTest::addColumn<QString>("change");
+        for (const char* const change : {"source", "registration", "region"})
+            QTest::newRow(change) << QString::fromLatin1(change);
+    }
+
+    void liveBindingBecomesStaleWithItsSourceOrRegion()
+    {
+        QFETCH(QString, change);
+        LiveBindingFixture fixture;
+        PlotViewWidget plot;
+        fixture.bindings.bindPlot(plot, fixture.result(AnalysisMode::Histogram));
+        fixture.bindings.setLive(fixture.bindings.front(), true);
+        const AnalysisResult measuredBefore = fixture.result(AnalysisMode::Histogram);
+        fixture.bindings.recordResult(measuredBefore);
+
+        const auto invalidate = [&]()
+        {
+            if (change == QLatin1String("source")) fixture.bindings.invalidateSource(QStringLiteral(" page "));
+            else if (change == QLatin1String("registration")) fixture.bindings.invalidateRegistration();
+            else fixture.bindings.removeRegion(fixture.region().key());
+        };
+        invalidate();
+        // The source and region still exist, so only the epoch can tell that they were replaced.
+        QVERIFY(!fixture.bindings.isCurrent(fixture.bindings.front()));
+        QVERIFY(!fixture.bindings.front().live);
+        QVERIFY(!fixture.toggle(plot)->isEnabled());
+
+        // A result measured before the change is presented after it.
+        PlotViewWidget latePlot;
+        fixture.bindings.bindPlot(latePlot, measuredBefore);
+        QVERIFY(!fixture.bindings.isAvailable(fixture.bindings.back()));
+        // A result measured after it is current again.
+        PlotViewWidget newPlot;
+        const AnalysisResult measuredAfter = fixture.result(AnalysisMode::Histogram);
+        fixture.bindings.recordResult(measuredAfter);
+        fixture.bindings.bindPlot(newPlot, measuredAfter);
+        QVERIFY(fixture.bindings.isAvailable(fixture.bindings.back()));
+    }
+
+    void replacedRegistrationStalesResultsWithoutBindings()
+    {
+        // No binding exists yet, so only the registration epoch marks the waiting result.
+        LiveBindingFixture fixture;
+        const AnalysisResult waiting = fixture.result(AnalysisMode::Histogram);
+        fixture.bindings.recordResult(waiting);
+        fixture.bindings.invalidateRegistration();
+        PlotViewWidget plot;
+        fixture.bindings.bindPlot(plot, waiting);
+        QVERIFY(!fixture.bindings.isAvailable(fixture.bindings.front()));
+    }
+
+    void liveBindingFollowsItsRegion()
+    {
+        LiveBindingFixture fixture;
+        PlotViewWidget plot;
+        fixture.bindings.bindPlot(plot, fixture.result(AnalysisMode::Histogram));
+        fixture.bindings.setLive(fixture.bindings.front(), true);
+        const std::uint64_t generation = fixture.bindings.front().requestGeneration;
+
+        AnalysisRegion other = fixture.region();
+        other.id = 4;
+        fixture.bindings.changeRegion(other);
+        QCOMPARE(fixture.bindings.front().requestGeneration, generation);
+
+        fixture.regions.front().width = 4.0;
+        fixture.bindings.changeRegion(fixture.regions.front());
+        // In-flight work for the previous region is fenced by the request generation.
+        QCOMPARE(fixture.bindings.front().requestGeneration, generation + 1);
+        QCOMPARE(fixture.bindings.front().displayedRequest.region.width, 4.0);
+        QCOMPARE(fixture.calculations, 2);
+
+        fixture.regions.clear();
+        fixture.bindings.refreshAvailability();
+        QVERIFY(!fixture.bindings.front().live);
+    }
+
+    void liveStatisticsFollowTheirRows()
+    {
+        LiveBindingFixture fixture;
+        connect(&fixture.panel, &AnalysisPanelManager::statisticsResultAppended, &fixture.bindings,
+                [&fixture](const int row, const AnalysisResultPtr& result)
+                { fixture.bindings.bindStatistics(row, *result); });
+        for (const double mean : {10.0, 20.0})
+            fixture.panel.show(std::make_shared<const AnalysisResult>(fixture.result(AnalysisMode::Measure, mean)));
+        QCOMPARE(fixture.bindings.size(), qsizetype(2));
+        LiveAnalysisBinding* const second = fixture.bindings.findStatisticsRow(1);
+        QVERIFY(second != nullptr);
+        const QUuid secondId = second->bindingId;
+        fixture.bindings.setLive(*second, true);
+        QCOMPARE(fixture.calculations, 1);
+
+        // The first row goes away: its binding too, and the other one keeps its identity.
+        fixture.bindings.reindexStatistics({{second->statisticsEntryId, 0}});
+        QCOMPARE(fixture.bindings.size(), qsizetype(1));
+        QCOMPARE(fixture.bindings.findStatisticsRow(0)->bindingId, secondId);
+        QVERIFY(fixture.bindings.front().live);
+
+        fixture.bindings.clear();
+        QVERIFY(fixture.bindings.isEmpty());
+    }
+
+    void liveBindingMovesToAnotherHost()
+    {
+        LiveBindingFixture origin;
+        PlotViewWidget liveView;
+        PlotViewWidget staticView;
+        origin.bindings.bindPlot(liveView, origin.result(AnalysisMode::Histogram));
+        origin.bindings.bindPlot(staticView, origin.result(AnalysisMode::LineProfile));
+        origin.bindings.setLive(origin.bindings.front(), true);
+        const auto captured = origin.bindings.capture(QStringLiteral("page"));
+        QCOMPARE(captured.size(), qsizetype(2));
+        QVERIFY(origin.bindings.capture(QStringLiteral("other")).isEmpty());
+
+        // The new host presents the views in another order and has its own epochs.
+        LiveBindingFixture target;
+        target.mean = 5.0;
+        target.bindings.invalidateSource(QStringLiteral("page"));
+        PlotViewWidget movedStatic;
+        PlotViewWidget movedLive;
+        target.bindings.bindPlot(movedStatic, target.result(AnalysisMode::LineProfile));
+        target.bindings.bindPlot(movedLive, target.result(AnalysisMode::Histogram));
+        target.bindings.restore(QStringLiteral("page"), captured);
+        const LiveAnalysisBinding* const moved = target.bindings.find(captured.front().bindingId);
+        QVERIFY(moved != nullptr);
+        QCOMPARE(moved->plot.data(), &movedLive);
+        QVERIFY(moved->live);
+        QCOMPARE(moved->requestGeneration, captured.front().requestGeneration);
+        QVERIFY(!target.bindings.findPlot(&movedStatic)->live);
+        QCOMPARE(target.calculations, 1);
+        QCOMPARE(target.shownMean(movedLive), 5.0);
+    }
+
+    void closedPlotDropsItsBinding()
+    {
+        LiveBindingFixture fixture;
+        PlotViewWidget kept;
+        auto closed = std::make_unique<PlotViewWidget>();
+        fixture.bindings.bindPlot(*closed, fixture.result(AnalysisMode::Histogram));
+        fixture.bindings.bindPlot(kept, fixture.result(AnalysisMode::Histogram));
+        // Presenting again in the same view does not add a second binding.
+        fixture.bindings.bindPlot(kept, fixture.result(AnalysisMode::Histogram));
+        QCOMPARE(fixture.bindings.size(), qsizetype(2));
+        closed.reset();
+        QCOMPARE(fixture.bindings.size(), qsizetype(1));
+        QCOMPARE(fixture.bindings.front().plot.data(), &kept);
+        QJsonArray shown;
+        fixture.bindings.appendJson(shown);
+        QCOMPARE(shown.size(), 1);
+        const QSet<QString> otherPages{QStringLiteral("other")};
+        fixture.bindings.appendJson(shown, &otherPages);
+        QCOMPARE(shown.size(), 1);
     }
 
 };

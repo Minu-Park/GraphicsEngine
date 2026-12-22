@@ -772,6 +772,8 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisResultFactory.h
     src/engine/analysis/AnalysisPanelManager.cpp
     src/engine/analysis/AnalysisPanelManager.h
+    src/engine/analysis/LiveAnalysisBindings.cpp
+    src/engine/analysis/LiveAnalysisBindings.h
     src/engine/analysis/AnalysisResult.h
     src/engine/analysis/AnalysisResultStore.h
     src/engine/analysis/AnalysisTypes.h

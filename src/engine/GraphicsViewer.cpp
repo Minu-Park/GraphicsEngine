@@ -305,6 +305,25 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     , m_imageBackend(new MultiSourceImageBackend(this))
     , m_view3DBackend(createView3DBackend(this))
     , m_analysisPanelManager(new AnalysisPanelManager(this, this))
+    , m_liveAnalysisBindings(LiveAnalysisBindings::Callbacks{
+          [this](const QString& sourceId, QString* const resourceId) { return liveSourceFrame(sourceId, resourceId); },
+          [this](const QString& sourceId) { return m_imageBackend->analysisRegions(sourceId); },
+          [this](const QString& sourceId, const AnalysisSourceKind kind,
+                 const std::optional<RangeFrameChannel> rangeChannel)
+          { return captureLiveSnapshot(sourceId, kind, rangeChannel); },
+          [this](const MeasurementSnapshot& snapshot, AnalysisRequest& request)
+          { return calculateAnalysisDataset(snapshot, request, {}, true); },
+          [this]() { return m_diagnosticsEnabled; },
+          [this](const LiveAnalysisBindings::Diagnostic event, const quint64 wallUs)
+          {
+              switch (event)
+              {
+              case LiveAnalysisBindings::Diagnostic::Calculated: m_diagnosticLiveAnalysis.add(wallUs); break;
+              case LiveAnalysisBindings::Diagnostic::Applied: m_diagnosticLiveAnalysisGui.add(wallUs); break;
+              case LiveAnalysisBindings::Diagnostic::Requested: ++m_liveAnalysisRequests; break;
+              case LiveAnalysisBindings::Diagnostic::Skipped: ++m_liveAnalysisSkipped; break;
+              }
+          }}, *m_analysisPanelManager)
     , m_livePresentationCycle(graphics::presentation::LivePresentationCycle::Callbacks{
           [this]()
           {
@@ -314,16 +333,9 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
           [this]() { m_presentationScheduler->resume(); },
           [this]()
           {
-              for (const GraphicsViewer* const host : liveParticipantHosts())
-              {
-                  if (std::any_of(host->m_liveAnalysisBindings.cbegin(),
-                                  host->m_liveAnalysisBindings.cend(),
-                                  [](const LiveAnalysisBinding& binding) { return binding.live; }))
-                  {
-                      return true;
-                  }
-              }
-              return false;
+              const QVector<GraphicsViewer*> hosts = liveParticipantHosts();
+              return std::any_of(hosts.cbegin(), hosts.cend(), [](const GraphicsViewer* const host)
+                                 { return host->m_liveAnalysisBindings.anyLive(); });
           },
           [this](std::any result)
           {
@@ -580,7 +592,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                 }
                 updateModeActions();
                 refreshStatusBar();
-                refreshLiveAnalysisAvailability();
+                m_liveAnalysisBindings.refreshAvailability();
             }
             return;
         }
@@ -633,7 +645,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
         setPointerStatusText(QString());
         updateModeActions();
         refreshStatusBar();
-        refreshLiveAnalysisAvailability();
+        m_liveAnalysisBindings.refreshAvailability();
     });
     connect(m_imageBackend,
             &MultiSourceImageBackend::analysisRegionChanged,
@@ -703,51 +715,12 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                 {
                     return;
                 }
-                const AnalysisDataset& data = *result->dataset;
-                const QString sourceId = AnalysisSourceResolver::canonicalSourceId(result->source.sourceId);
-                const auto epochIt = m_sourceState.queuedResultEpochs.find(result->resultId);
-                const LiveBindingEpochs epochs = epochIt == m_sourceState.queuedResultEpochs.end()
-                    ? LiveBindingEpochs{sourceId,
-                                        m_sourceState.liveSourceEpochs.value(sourceId, 0),
-                                        m_sourceState.liveRegionEpochs.value(result->region.key(), 0),
-                                        m_sourceState.liveSourceRegistryEpoch}
-                    : epochIt.value();
-                if (epochIt != m_sourceState.queuedResultEpochs.end()) m_sourceState.queuedResultEpochs.erase(epochIt);
-                for (int index = 0; index < data.statistics.size(); ++index)
-                {
-                    LiveAnalysisBinding binding;
-                    binding.request = result->request;
-                    binding.displayedRequest = result->request;
-                    binding.sourceId = sourceId;
-                    binding.sourceKind = result->source.kind;
-                    binding.rangeChannel = result->source.rangeChannel;
-                    binding.fieldId = QString::fromStdString(data.statistics[index].field.id);
-                    binding.fieldIds = result->source.fieldIds;
-                    binding.statisticsRow = firstRow + index;
-                    binding.statisticsEntryId = m_analysisPanelManager->statisticsEntryIdAt(binding.statisticsRow);
-                    binding.displayedGeneration = result->source.generation;
-                    binding.sourceEpoch = epochs.sourceEpoch;
-                    binding.regionEpoch = epochs.regionEpoch;
-                    binding.sourceRegistryEpoch = epochs.sourceRegistryEpoch;
-                    m_liveAnalysisBindings.push_back(std::move(binding));
-                }
-                m_analysisPanelManager->setStatisticsLiveControlsVisible(true);
-                refreshLiveAnalysisAvailability();
+                m_liveAnalysisBindings.bindStatistics(firstRow, *result);
             });
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::statisticsRowsReindexed,
             this,
-            [this](const QHash<QUuid, int>& rows)
-            {
-                for (auto it = m_liveAnalysisBindings.begin(); it != m_liveAnalysisBindings.end();)
-                {
-                    if (it->statisticsRow < 0) { ++it; continue; }
-                    const auto row = rows.constFind(it->statisticsEntryId);
-                    if (row == rows.cend()) it = m_liveAnalysisBindings.erase(it);
-                    else { it->statisticsRow = row.value(); ++it; }
-                }
-                refreshLiveAnalysisAvailability();
-            });
+            [this](const QHash<QUuid, int>& rows) { m_liveAnalysisBindings.reindexStatistics(rows); });
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::resultPresented,
             this,
@@ -900,18 +873,7 @@ GraphicsViewer::~GraphicsViewer()
         return m_activeIngressCalls == 0U;
     });
 
-    // QWidget tears down its children after this derived destructor body and
-    // member teardown, before QObject performs its final disconnection pass.
-    // Disconnect those callbacks now so they cannot mutate the already
-    // destroyed m_liveAnalysisBindings vector during base-class destruction.
     lock.unlock();
-    for (const LiveAnalysisBinding& binding : std::as_const(m_liveAnalysisBindings))
-    {
-        if (binding.plotDestroyedConnection)
-        {
-            QObject::disconnect(binding.plotDestroyedConnection);
-        }
-    }
     // Stops the resume timer, disconnects the finished callback and joins
     // the pool, so no paired commit will run into the dying viewer.
     if (auto claimed = m_livePresentationCycle.stopForTeardown())
@@ -928,7 +890,6 @@ GraphicsViewer::~GraphicsViewer()
         SchedulerItem claimedItem = std::move(claimed->item);
         deliverOutcome(claimedItem, GraphicsFrameOutcome::Cancelled);
     }
-    m_liveAnalysisBindings.clear();
 }
 
 bool GraphicsViewer::enterIngressCall(const bool workerCall) const
@@ -2285,19 +2246,7 @@ bool GraphicsViewer::replaceTopology(const std::vector<GraphicsSourceDescriptor>
     // during this operation bumps it, and this stale outer operation must then abort
     // without overwriting the newer configuration.
     const std::uint64_t entryGeneration = m_presentationGeneration;
-    if (m_sourceState.liveSourceRegistryEpoch < (std::numeric_limits<std::uint64_t>::max)())
-    {
-        ++m_sourceState.liveSourceRegistryEpoch;
-    }
-    QSet<QString> registeredEpochs;
-    for (const LiveAnalysisBinding& binding : std::as_const(m_liveAnalysisBindings))
-    {
-        if (registeredEpochs.contains(binding.sourceId)) continue;
-        registeredEpochs.insert(binding.sourceId);
-        std::uint64_t& epoch = m_sourceState.liveSourceEpochs[binding.sourceId];
-        if (epoch < (std::numeric_limits<std::uint64_t>::max)()) ++epoch;
-    }
-    refreshLiveAnalysisAvailability();
+    m_liveAnalysisBindings.invalidateRegistration();
     if (!self || m_presentationGeneration != entryGeneration)
     {
         return false;
@@ -2615,7 +2564,7 @@ bool GraphicsViewer::removeSource(const GraphicsSourceBinding binding)
     }
     for (const QString& pageId : attachedPageIds)
     {
-        invalidateLiveSource(pageId);
+        m_liveAnalysisBindings.invalidateSource(pageId);
         if (!self)
         {
             return true;
@@ -2623,7 +2572,7 @@ bool GraphicsViewer::removeSource(const GraphicsSourceBinding binding)
     }
     for (const DetachedClose& detached : detachedTabs)
     {
-        invalidateLiveSource(detached.tabId);
+        m_liveAnalysisBindings.invalidateSource(detached.tabId);
         if (!self)
         {
             return true;
@@ -2631,7 +2580,7 @@ bool GraphicsViewer::removeSource(const GraphicsSourceBinding binding)
     }
     if (!removedId.isEmpty())
     {
-        invalidateLiveSource(removedId);
+        m_liveAnalysisBindings.invalidateSource(removedId);
         if (!self)
         {
             return true;
@@ -4259,7 +4208,7 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
         m_activeView.activeTabId.clear();
         m_pendingTabCameraRestore.reset();
     }
-    invalidateLiveSource(tabId);
+    m_liveAnalysisBindings.invalidateSource(tabId);
     if (!self)
     {
         return true;
@@ -4504,27 +4453,17 @@ QVector<GraphicsViewer*> GraphicsViewer::liveParticipantHosts() noexcept
     return hosts;
 }
 
-GraphicsViewer::LiveAnalysisBinding* GraphicsViewer::findLiveBinding(const QUuid& bindingId,
-                                                                     GraphicsViewer** const owningHost) noexcept
+LiveAnalysisBinding* GraphicsViewer::findLiveBinding(const QUuid& bindingId, GraphicsViewer** const owningHost) noexcept
 {
     for (GraphicsViewer* const host : liveParticipantHosts())
     {
-        for (LiveAnalysisBinding& binding : host->m_liveAnalysisBindings)
+        if (LiveAnalysisBinding* const binding = host->m_liveAnalysisBindings.find(bindingId))
         {
-            if (binding.bindingId == bindingId)
-            {
-                if (owningHost != nullptr)
-                {
-                    *owningHost = host;
-                }
-                return &binding;
-            }
+            if (owningHost != nullptr) *owningHost = host;
+            return binding;
         }
     }
-    if (owningHost != nullptr)
-    {
-        *owningHost = nullptr;
-    }
+    if (owningHost != nullptr) *owningHost = nullptr;
     return nullptr;
 }
 
@@ -4563,7 +4502,7 @@ void GraphicsViewer::flushLiveAnalysisAcrossHosts()
 
 void GraphicsViewer::refreshLiveAnalysisAvailabilityAcrossHosts()
 {
-    refreshLiveAnalysisAvailability();
+    m_liveAnalysisBindings.refreshAvailability();
     if (isDetachedHost())
     {
         return;
@@ -4573,7 +4512,7 @@ void GraphicsViewer::refreshLiveAnalysisAvailabilityAcrossHosts()
     {
         if (host != nullptr)
         {
-            host->refreshLiveAnalysisAvailability();
+            host->m_liveAnalysisBindings.refreshAvailability();
         }
     }
 }
@@ -4601,34 +4540,6 @@ void GraphicsViewer::cancelDerivedBuildForTab(const QString& tabId)
     if (pendingMatches || runningActiveTab)
     {
         cancelDerivedBuild();
-    }
-}
-
-void GraphicsViewer::restoreLivePlotResultIds(const QString& tabId)
-{
-    const QVector<AnalysisResultPtr> stored = analysisStore().results();
-    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
-    {
-        if (AnalysisSourceResolver::canonicalSourceId(binding.sourceId) != tabId
-            || binding.statisticsRow >= 0 || binding.plot == nullptr)
-        {
-            continue;
-        }
-        const AnalysisResultPtr* match = nullptr;
-        for (const AnalysisResultPtr& candidate : stored)
-        {
-            if (candidate != nullptr
-                && AnalysisSourceResolver::canonicalSourceId(candidate->source.sourceId) == tabId
-                && candidate->request.mode == binding.request.mode
-                && candidate->region.key() == binding.request.region.key())
-            {
-                match = &candidate;
-            }
-        }
-        if (match != nullptr)
-        {
-            binding.plot->setAnalysisResultId((*match)->resultId);
-        }
     }
 }
 
@@ -4873,7 +4784,7 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
     for (const PageEntry& entry : std::as_const(slot->pages))
     {
         (void)advanceMeasurementGeneration(entry.pageId);
-        refreshLiveAnalysisForSource(entry.pageId);
+        m_liveAnalysisBindings.requestRefresh(entry.pageId);
         if (!self)
         {
             return;
@@ -5071,7 +4982,7 @@ bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
     }
     // Historical records fall back to the Authoritative Source Owner (queued, so a
     // withdrawal raised inside its commit never reenters presentation mid-transaction).
-    restoreLivePlotResultIds(tabId);
+    m_liveAnalysisBindings.restorePlotResultIds(tabId, analysisStore().results());
     const QVector<QUuid> drainedPending = drainPendingAnalysisPresentationsForSource(tabId);
 
     // Phase B: guarded settlement. Every step below may run external callbacks that
@@ -5095,7 +5006,7 @@ bool GraphicsViewer::retireMirroredTabForWithdrawal(const QString& tabId)
     {
         return true;
     }
-    invalidateLiveSource(tabId);
+    m_liveAnalysisBindings.invalidateSource(tabId);
     if (!self)
     {
         return true;
@@ -5197,7 +5108,7 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
     const std::string resourceId = foundEntry->resourceId;
     const bool wasActive = m_activeView.hasActiveSource
         && m_activeView.activeSlot == binding.slot && m_activeView.activeTabId == tabId;
-    restoreLivePlotResultIds(tabId);
+    m_liveAnalysisBindings.restorePlotResultIds(tabId, analysisStore().results());
     const QVector<QUuid> drainedPending = drainPendingAnalysisPresentationsForSource(tabId);
     const auto position = std::find_if(foundSlot->pages.begin(), foundSlot->pages.end(),
                                        [&tabId](const PageEntry& candidate) { return candidate.pageId == tabId; });
@@ -5224,7 +5135,7 @@ bool GraphicsViewer::retireDetachedClosedTab(const QString& tabId)
         m_activeView.activeTabId.clear();
         m_pendingTabCameraRestore.reset();
     }
-    invalidateLiveSource(tabId);
+    m_liveAnalysisBindings.invalidateSource(tabId);
     if (!self)
     {
         return true;
@@ -5374,76 +5285,6 @@ GraphicsViewer::SourceSlot* GraphicsViewer::ensureMirroredSlot(const GraphicsSou
     }
     slot.producerSlot = resolveProducerSlot(descriptor.id);
     return &slot;
-}
-
-void GraphicsViewer::installTransferredLiveBindings(
-    const QString& tabId,
-    QVector<DetachedDataTab::TransferredLiveBinding>&& captured)
-{
-    if (captured.isEmpty())
-    {
-        return;
-    }
-    const QPointer<GraphicsViewer> self(this);
-    std::vector<bool> used(captured.size(), false);
-    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
-    {
-        if (AnalysisSourceResolver::canonicalSourceId(binding.sourceId) != tabId)
-        {
-            continue;
-        }
-        const bool statistics = binding.statisticsRow >= 0;
-        std::size_t match = captured.size();
-        for (std::size_t index = 0; index < captured.size(); ++index)
-        {
-            if (used[index] || captured[index].statistics != statistics
-                || captured[index].mode != binding.request.mode
-                || !(captured[index].regionKey == binding.request.region.key()))
-            {
-                continue;
-            }
-            if (statistics && !captured[index].fieldId.isEmpty()
-                && captured[index].fieldId != binding.fieldId)
-            {
-                continue;
-            }
-            match = index;
-            break;
-        }
-        if (match == captured.size())
-        {
-            continue;
-        }
-        used[match] = true;
-        const DetachedDataTab::TransferredLiveBinding& transferred = captured[match];
-        binding.bindingId = transferred.bindingId;
-        binding.live = transferred.live;
-        binding.requestGeneration = transferred.requestGeneration;
-        binding.sourceEpoch = m_sourceState.liveSourceEpochs.value(tabId, 0);
-        binding.regionEpoch = m_sourceState.liveRegionEpochs.value(binding.request.region.key(), 0);
-        binding.sourceRegistryEpoch = m_sourceState.liveSourceRegistryEpoch;
-        if (!self)
-        {
-            return;
-        }
-    }
-    refreshLiveAnalysisAvailability();
-    if (!self)
-    {
-        return;
-    }
-    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
-    {
-        if (AnalysisSourceResolver::canonicalSourceId(binding.sourceId) == tabId && binding.live
-            && liveBindingAvailable(binding))
-        {
-            recalculateLiveBinding(binding);
-            if (!self)
-            {
-                return;
-            }
-        }
-    }
 }
 
 GraphicsViewer::DetachedDataTab::~DetachedDataTab()
@@ -5885,26 +5726,10 @@ std::optional<GraphicsViewer::DetachedDataTab> GraphicsViewer::takeDataTab(const
     detached.sourceRevision = sourceRevision;
 
     // Capture Live-binding metadata before closing views erases the bindings.
-    for (const LiveAnalysisBinding& liveBinding : std::as_const(m_liveAnalysisBindings))
-    {
-        if (AnalysisSourceResolver::canonicalSourceId(liveBinding.sourceId) != tabId)
-        {
-            continue;
-        }
-        DetachedDataTab::TransferredLiveBinding transferred;
-        transferred.bindingId = liveBinding.bindingId;
-        transferred.live = liveBinding.live;
-        transferred.statistics = liveBinding.statisticsRow >= 0;
-        transferred.mode = liveBinding.request.mode;
-        transferred.regionKey = liveBinding.request.region.key();
-        transferred.fieldId = liveBinding.fieldId;
-        transferred.fieldIds = liveBinding.fieldIds;
-        transferred.requestGeneration = liveBinding.requestGeneration;
-        detached.liveBindings.push_back(std::move(transferred));
-    }
+    detached.liveBindings = m_liveAnalysisBindings.capture(tabId);
     const QVector<QUuid> drainedPending = drainPendingAnalysisPresentationsForSource(tabId);
     detached.openAnalysisResultIds = drainedPending;
-    restoreLivePlotResultIds(tabId);
+    m_liveAnalysisBindings.restorePlotResultIds(tabId, analysisStore().results());
 
     // Detach logical state NOW, before any callback-producing settlement step.
     const auto position = std::find_if(foundSlot->pages.begin(), foundSlot->pages.end(),
@@ -6569,14 +6394,14 @@ bool GraphicsViewer::attachDataTabAt(DetachedDataTab&& detached, std::optional<q
             }
         }
     }
-    installTransferredLiveBindings(tabId, std::move(detached.liveBindings));
+    m_liveAnalysisBindings.restore(tabId, detached.liveBindings);
     if (!tabSurvived())
     {
         return false;
     }
     if (revisionAdvanced)
     {
-        refreshLiveAnalysisForSource(tabId);
+        m_liveAnalysisBindings.requestRefresh(tabId);
         if (!tabSurvived())
         {
             return false;
@@ -7417,7 +7242,7 @@ std::optional<bool> GraphicsViewer::commitAuthoritativeSourceFrame(SourceSlot& s
     const std::vector<QString> removedPages = m_sourceState.removedPages;
     for (const QString& page : removedPages)
     {
-        invalidateLiveSource(page);
+        m_liveAnalysisBindings.invalidateSource(page);
         if (!self || slotFor(binding) == nullptr)
         {
             return std::nullopt;
@@ -7955,7 +7780,7 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
             break;
         }
         const QString pageId = currentSlot->pages[pageIndex++].pageId;
-        refreshLiveAnalysisForSource(pageId);
+        m_liveAnalysisBindings.requestRefresh(pageId);
         if (!self)
         {
             return false;
@@ -8031,7 +7856,7 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         }
         for (const QString& pageId : pageIds)
         {
-            invalidateLiveSource(pageId);
+            m_liveAnalysisBindings.invalidateSource(pageId);
             if (!self)
             {
                 return false;
@@ -8178,7 +8003,7 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
         }
         for (const QString& pageId : pageIds)
         {
-            refreshLiveAnalysisForSource(pageId);
+            m_liveAnalysisBindings.requestRefresh(pageId);
             if (!self)
             {
                 return false;
@@ -8503,7 +8328,7 @@ QVector<GraphicsViewer::LiveCalculation> GraphicsViewer::liveCalculationsForFram
         }
         for (const auto& binding : host->m_liveAnalysisBindings)
         {
-            if (!binding.live || !host->liveBindingAvailable(binding)) continue;
+            if (!binding.live || !host->m_liveAnalysisBindings.isAvailable(binding)) continue;
             QString resourceId;
             const auto matches = [this, &hostSlot, &binding](const QString& id, const std::size_t count)
             {
@@ -8641,9 +8466,7 @@ bool GraphicsViewer::liveJobCurrent(const LiveCalculation& job, const LiveAnalys
         || binding.requestGeneration != job.requestGeneration
         || binding.sourceEpoch != job.sourceEpoch
         || binding.sourceRegistryEpoch != job.sourceRegistryEpoch
-        || binding.sourceEpoch != host->m_sourceState.liveSourceEpochs.value(binding.sourceId, 0)
-        || binding.regionEpoch != host->m_sourceState.liveRegionEpochs.value(binding.request.region.key(), 0)
-        || binding.sourceRegistryEpoch != host->m_sourceState.liveSourceRegistryEpoch)
+        || !host->m_liveAnalysisBindings.isCurrent(binding))
     {
         return false;
     }
@@ -8904,13 +8727,13 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
             continue;
         }
         binding->refreshPending = false;
-        if (!binding->live || !owningHost->liveBindingAvailable(*binding))
+        if (!binding->live || !owningHost->m_liveAnalysisBindings.isAvailable(*binding))
         {
             if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
             continue;
         }
         if (job.data && applied)
-            owningHost->applyLiveAnalysisDataset(*binding, job.request, *job.data,
+            owningHost->m_liveAnalysisBindings.apply(*binding, job.request, *job.data,
                                                  owningHost->measurementGeneration(binding->sourceId));
         else
         {
@@ -8947,8 +8770,8 @@ void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> 
             LiveAnalysisBinding* const binding = findLiveBinding(job.bindingId, &owningHost);
             if (binding == nullptr || owningHost == nullptr || !binding->refreshPending) continue;
             binding->refreshPending = false;
-            if (binding->live && owningHost->liveBindingAvailable(*binding))
-                owningHost->recalculateLiveBinding(*binding);
+            if (binding->live && owningHost->m_liveAnalysisBindings.isAvailable(*binding))
+                owningHost->m_liveAnalysisBindings.recalculate(*binding);
             else if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
             if (!self) return;
         }
@@ -9243,7 +9066,7 @@ void GraphicsViewer::clearData()
         if (!invalidatedSources.contains(binding.sourceId))
         {
             invalidatedSources.insert(binding.sourceId);
-            invalidateLiveSource(binding.sourceId);
+            m_liveAnalysisBindings.invalidateSource(binding.sourceId);
             if (!self || m_presentationGeneration != generation)
             {
                 return;
@@ -11156,10 +10979,11 @@ AnalysisDataset GraphicsViewer::calculateSnapshotAnalysisDataset(
     throw std::runtime_error("The captured source payload is not valid for analysis.");
 }
 
-std::shared_ptr<const GraphicsFrame> GraphicsViewer::liveSourceFrame(const QString& sourceId) const noexcept
+std::shared_ptr<const GraphicsFrame> GraphicsViewer::liveSourceFrame(const QString& sourceId,
+                                                                    QString* const resourceId) const noexcept
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
-    if (auto root = rootOfPage(canonicalSource)) return root;
+    if (auto root = rootOfPage(canonicalSource, resourceId)) return root;
     // The default analysis source names the single displayed image or range of the active root.
     return canonicalSource == QStringLiteral("__default__") ? m_activeView.root : nullptr;
 }
@@ -11177,8 +11001,7 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
     QString pageResourceId;
-    std::shared_ptr<const GraphicsFrame> frame = rootOfPage(canonicalSource, &pageResourceId);
-    if (frame == nullptr && canonicalSource == QStringLiteral("__default__")) frame = m_activeView.root;
+    const std::shared_ptr<const GraphicsFrame> frame = liveSourceFrame(canonicalSource, &pageResourceId);
     if (frame == nullptr)
     {
         return std::nullopt;
@@ -11236,49 +11059,6 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
     return snapshot;
 }
 
-bool GraphicsViewer::liveBindingAvailable(const LiveAnalysisBinding& binding) const
-{
-    if (binding.fieldUnavailable
-        || binding.sourceRegistryEpoch != m_sourceState.liveSourceRegistryEpoch
-        || binding.sourceEpoch != m_sourceState.liveSourceEpochs.value(binding.sourceId, 0)
-        || binding.regionEpoch != m_sourceState.liveRegionEpochs.value(binding.request.region.key(), 0))
-    {
-        return false;
-    }
-    if (binding.request.region.id != 0)
-    {
-        const QVector<AnalysisRegion> regions = m_imageBackend->analysisRegions(binding.sourceId);
-        if (std::none_of(regions.cbegin(), regions.cend(), [&binding](const AnalysisRegion& region)
-                         { return region.id == binding.request.region.id; }))
-        {
-            return false;
-        }
-    }
-    QString pageResourceId;
-    std::shared_ptr<const GraphicsFrame> frame = rootOfPage(binding.sourceId, &pageResourceId);
-    if (frame == nullptr && binding.sourceId == QStringLiteral("__default__")) frame = m_activeView.root;
-    if (frame == nullptr)
-    {
-        return false;
-    }
-    if (binding.sourceKind == AnalysisSourceKind::Image)
-    {
-        return std::any_of(frame->images().cbegin(), frame->images().cend(), [&binding, &pageResourceId, frame](const GraphicsImageResource& resource)
-        {
-            return resource.payload.isValid()
-                && ((!pageResourceId.isEmpty() && QString::fromStdString(resource.descriptor.id) == pageResourceId)
-                    || (binding.sourceId == QStringLiteral("__default__") && frame->images().size() == 1));
-        });
-    }
-    return binding.rangeChannel.has_value()
-        && std::any_of(frame->ranges().cbegin(), frame->ranges().cend(), [&binding, &pageResourceId, frame](const GraphicsRangeResource& resource)
-        {
-            return ((!pageResourceId.isEmpty() && QString::fromStdString(resource.descriptor.id) == pageResourceId)
-                    || (binding.sourceId == QStringLiteral("__default__") && frame->ranges().size() == 1))
-                && rangeFrameHasChannel(resource.payload, *binding.rangeChannel);
-        });
-}
-
 void GraphicsViewer::handleAnalysisPresented(AnalysisResultPtr result, QWidget* view)
 {
     m_livePresentationCycle.invalidateForRequestEdit();
@@ -11292,106 +11072,37 @@ void GraphicsViewer::handleAnalysisPresented(AnalysisResultPtr result, QWidget* 
         return;
     }
 
-    auto existing = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
-                                 [plot](const LiveAnalysisBinding& binding)
-                                 { return binding.plot == plot; });
-    if (existing == m_liveAnalysisBindings.end())
-    {
-        LiveAnalysisBinding binding;
-        binding.plot = plot;
-        m_liveAnalysisBindings.push_back(std::move(binding));
-        existing = std::prev(m_liveAnalysisBindings.end());
-        existing->plotDestroyedConnection = connect(plot, &QObject::destroyed, this, [this, plot]()
-        {
-            m_liveAnalysisBindings.erase(
-                std::remove_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
-                               [plot](const LiveAnalysisBinding& binding)
-                               { return binding.statisticsRow < 0 && (binding.plot.isNull() || binding.plot.data() == plot); }),
-                m_liveAnalysisBindings.end());
-        });
-    }
-    existing->request = result->request;
-    existing->displayedRequest = result->request;
-    existing->sourceId = AnalysisSourceResolver::canonicalSourceId(result->source.sourceId);
-    existing->sourceKind = result->source.kind;
-    existing->rangeChannel = result->source.rangeChannel;
-    existing->fieldIds = result->dataset != nullptr
-        ? analysisFieldIds(*result->dataset) : QVector<QString>{};
-    existing->statisticsRow = -1;
-    const auto epochIt = m_sourceState.queuedResultEpochs.find(result->resultId);
-    const LiveBindingEpochs epochs = epochIt == m_sourceState.queuedResultEpochs.end()
-        ? LiveBindingEpochs{existing->sourceId,
-                            m_sourceState.liveSourceEpochs.value(existing->sourceId, 0),
-                            m_sourceState.liveRegionEpochs.value(result->region.key(), 0),
-                            m_sourceState.liveSourceRegistryEpoch}
-        : epochIt.value();
-    if (epochIt != m_sourceState.queuedResultEpochs.end()) m_sourceState.queuedResultEpochs.erase(epochIt);
-    existing->sourceEpoch = epochs.sourceEpoch;
-    existing->regionEpoch = epochs.regionEpoch;
-    existing->sourceRegistryEpoch = epochs.sourceRegistryEpoch;
-    existing->displayedGeneration = result->source.generation;
-    existing->fieldUnavailable = false;
-    ++existing->requestGeneration;
-    plot->setLiveControlVisible(true);
-    plot->setLiveControlState(existing->live, liveBindingAvailable(*existing));
+    m_liveAnalysisBindings.bindPlot(*plot, *result);
 }
 
 void GraphicsViewer::handleLivePlotModeRequested(PlotViewWidget* const plot, const bool live)
 {
-    auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
-                           [plot](const LiveAnalysisBinding& binding) { return binding.plot == plot; });
-    if (it == m_liveAnalysisBindings.end() || !liveBindingAvailable(*it))
+    const LiveAnalysisBinding* const binding = m_liveAnalysisBindings.findPlot(plot);
+    if (binding == nullptr) return;
+    if (!m_liveAnalysisBindings.isAvailable(*binding))
     {
-        if (plot != nullptr && it != m_liveAnalysisBindings.end())
-        {
-            plot->setLiveControlState(false, false);
-        }
+        if (plot != nullptr) plot->setLiveControlState(false, false);
         return;
     }
-    setLiveAnalysisBinding(it->bindingId, live);
+    setLiveAnalysisBinding(binding->bindingId, live);
 }
 
 void GraphicsViewer::handleLiveStatisticsModeRequested(const int row, const bool live)
 {
-    auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
-                           [row](const LiveAnalysisBinding& binding)
-                           { return binding.statisticsRow == row; });
-    if (it == m_liveAnalysisBindings.end() || !liveBindingAvailable(*it))
+    const LiveAnalysisBinding* const binding = m_liveAnalysisBindings.findStatisticsRow(row);
+    if (binding == nullptr || !m_liveAnalysisBindings.isAvailable(*binding))
     {
         m_analysisPanelManager->setStatisticsLiveModeState(row, false, false);
         return;
     }
-    setLiveAnalysisBinding(it->bindingId, live);
-}
-
-QJsonObject GraphicsViewer::liveAnalysisBindingJson(const LiveAnalysisBinding& binding) const
-{
-    const auto mode = binding.statisticsRow >= 0 ? QStringLiteral("measure")
-        : binding.request.mode == AnalysisMode::Histogram ? QStringLiteral("histogram")
-        : binding.request.mode == AnalysisMode::ProjectionProfile ? QStringLiteral("projection") : QStringLiteral("line-profile");
-    QJsonArray fields;
-    if (binding.statisticsRow >= 0) fields.append(binding.fieldId);
-    else for (const auto& field : binding.fieldIds) fields.append(field);
-    const bool available = liveBindingAvailable(binding);
-    return QJsonObject{{"bindingId", binding.bindingId.toString(QUuid::WithoutBraces)},
-        {"kind", binding.statisticsRow >= 0 ? "measure-row" : "plot"}, {"mode", mode},
-        {"sourceId", binding.sourceId}, {"sourceKind", binding.sourceKind == AnalysisSourceKind::Image ? "image" : "range"},
-        {"rangeChannel", binding.rangeChannel ? QJsonValue(*binding.rangeChannel == RangeFrameChannel::Range ? "range"
-            : *binding.rangeChannel == RangeFrameChannel::Intensity ? "intensity" : "confidence") : QJsonValue(QJsonValue::Null)},
-        {"roiId", QString::number(binding.request.region.id)}, {"fieldIds", fields},
-        {"live", binding.live && available}, {"available", available},
-        {"displayedGeneration", QString::number(binding.displayedGeneration)}, {"refreshPending", binding.refreshPending}};
+    setLiveAnalysisBinding(binding->bindingId, live);
 }
 
 QJsonArray GraphicsViewer::liveAnalysisBindings() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     QJsonArray copied;
-    for (const auto& binding : m_liveAnalysisBindings)
-    {
-        if (binding.statisticsRow < 0 && binding.plot.isNull()) continue;
-        copied.append(liveAnalysisBindingJson(binding));
-    }
+    m_liveAnalysisBindings.appendJson(copied);
     return copied;
 }
 
@@ -11417,24 +11128,12 @@ QJsonArray GraphicsViewer::liveAnalysisBindingsForSource(const GraphicsSourceBin
         tabIds.insert(pageId);
     }
     QJsonArray copied;
-    auto collectHost = [&](const GraphicsViewer* host) {
-        if (host == nullptr)
-        {
-            return;
-        }
-        for (const LiveAnalysisBinding& liveBinding : host->m_liveAnalysisBindings)
-        {
-            if (liveBinding.statisticsRow < 0 && liveBinding.plot.isNull()) continue;
-            if (!tabIds.contains(AnalysisSourceResolver::canonicalSourceId(liveBinding.sourceId))) continue;
-            copied.append(host->liveAnalysisBindingJson(liveBinding));
-        }
-    };
-    collectHost(this);
+    m_liveAnalysisBindings.appendJson(copied, &tabIds);
     for (const QPointer<GraphicsViewer>& host : m_detachedHosts)
     {
         if (host != nullptr && host.data() != this)
         {
-            collectHost(host.data());
+            host->m_liveAnalysisBindings.appendJson(copied, &tabIds);
         }
     }
     return copied;
@@ -11452,14 +11151,12 @@ bool GraphicsViewer::setLiveAnalysisBinding(const QUuid& bindingId, const bool l
             it = owner->findLiveBinding(bindingId, &owningHost);
         }
     }
-    if (it == nullptr || owningHost == nullptr || !owningHost->liveBindingAvailable(*it)) return false;
+    if (it == nullptr || owningHost == nullptr) return false;
+    LiveAnalysisBindings& bindings = owningHost->m_liveAnalysisBindings;
+    if (!bindings.isAvailable(*it)) return false;
     owningHost->m_livePresentationCycle.invalidateForRequestEdit();
-    ++it->requestGeneration;
-    it->live = live;
-    if (it->plot) it->plot->setLiveControlState(live, true);
-    else if (it->statisticsRow >= 0) owningHost->m_analysisPanelManager->setStatisticsLiveModeState(it->statisticsRow, live, true);
-    if (live) owningHost->recalculateLiveBinding(*it);
-    return !live || (it->live && owningHost->liveBindingAvailable(*it));
+    bindings.setLive(*it, live);
+    return !live || (it->live && bindings.isAvailable(*it));
 }
 
 void GraphicsViewer::handleHistogramBinSettingsRequested(
@@ -11468,9 +11165,8 @@ void GraphicsViewer::handleHistogramBinSettingsRequested(
     AnalysisRequest request)
 {
     m_livePresentationCycle.invalidateForRequestEdit();
-    auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
-                           [plot](const LiveAnalysisBinding& binding) { return binding.plot == plot; });
-    if (it == m_liveAnalysisBindings.end())
+    LiveAnalysisBinding* const it = m_liveAnalysisBindings.findPlot(plot);
+    if (it == nullptr)
     {
         recalculateHistogramFromPlot(resultId, std::move(request));
         return;
@@ -11482,13 +11178,13 @@ void GraphicsViewer::handleHistogramBinSettingsRequested(
     {
         it->request = std::move(request);
         ++it->requestGeneration;
-        recalculateLiveBinding(*it);
+        m_liveAnalysisBindings.recalculate(*it);
         return;
     }
 
     if (!resultId.isNull())
     {
-        if (!liveBindingAvailable(*it))
+        if (!m_liveAnalysisBindings.isAvailable(*it))
         {
             plot->setLiveControlState(false, false);
             return;
@@ -11501,9 +11197,7 @@ void GraphicsViewer::handleHistogramBinSettingsRequested(
 
     const auto snapshot = captureLiveSnapshot(it->sourceId, it->sourceKind, it->rangeChannel);
     if (!snapshot.has_value() || snapshot->generation != it->displayedGeneration
-        || it->regionEpoch != m_sourceState.liveRegionEpochs.value(it->request.region.key(), 0)
-        || it->sourceEpoch != m_sourceState.liveSourceEpochs.value(it->sourceId, 0)
-        || it->sourceRegistryEpoch != m_sourceState.liveSourceRegistryEpoch)
+        || !m_liveAnalysisBindings.isCurrent(*it))
     {
         AnalysisResult stale = AnalysisResultFactory::error(
             request,
@@ -11553,76 +11247,13 @@ void GraphicsViewer::handleHistogramBinSettingsRequested(
 void GraphicsViewer::handleLiveRegionChanged(AnalysisRegion region)
 {
     m_livePresentationCycle.invalidateForRequestEdit();
-    const AnalysisRegionKey key = region.key();
-    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
-    {
-        if (binding.request.region.key() != key
-            || binding.regionEpoch != m_sourceState.liveRegionEpochs.value(key, 0))
-        {
-            continue;
-        }
-        binding.request.region = region;
-        ++binding.requestGeneration;
-        if (binding.live)
-        {
-            recalculateLiveBinding(binding);
-        }
-        else if (binding.plot != nullptr)
-        {
-            binding.plot->setLiveControlState(false, liveBindingAvailable(binding));
-        }
-        else if (binding.statisticsRow >= 0)
-        {
-            m_analysisPanelManager->setStatisticsLiveModeState(
-                binding.statisticsRow, false, liveBindingAvailable(binding));
-        }
-    }
+    m_liveAnalysisBindings.changeRegion(region);
 }
 
 void GraphicsViewer::handleLiveRegionRemoved(const AnalysisRegionKey& regionKey)
 {
     m_livePresentationCycle.invalidateForRequestEdit();
-    std::uint64_t& epoch = m_sourceState.liveRegionEpochs[regionKey];
-    if (epoch < (std::numeric_limits<std::uint64_t>::max)())
-    {
-        ++epoch;
-    }
-    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
-    {
-        if (binding.request.region.key() != regionKey)
-        {
-            continue;
-        }
-        binding.live = false;
-        ++binding.requestGeneration;
-        if (binding.plot != nullptr)
-        {
-            binding.plot->setLiveControlState(false, false);
-        }
-        else if (binding.statisticsRow >= 0)
-        {
-            m_analysisPanelManager->setStatisticsLiveModeState(
-                binding.statisticsRow, false, false);
-        }
-    }
-}
-
-void GraphicsViewer::refreshLiveAnalysisForSource(const QString& sourceId)
-{
-    const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
-    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
-    {
-        if (binding.sourceId == canonicalSource && binding.live)
-        {
-            if (m_diagnosticsEnabled)
-            {
-                ++m_liveAnalysisRequests;
-            }
-            binding.refreshPending = true;
-        }
-    }
-    refreshLiveAnalysisAvailability();
-
+    m_liveAnalysisBindings.removeRegion(regionKey);
 }
 
 void GraphicsViewer::setLiveAnalysisMaxHz(int maxHz)
@@ -11635,190 +11266,14 @@ void GraphicsViewer::flushLiveAnalysis()
 {
     // Automatic Live analysis follows what the viewer renders. While hidden, bindings keep
     // refreshPending and showEvent() recalculates them once on the latest committed data.
-    if (!isVisible())
-    {
-        refreshLiveAnalysisAvailability();
-        return;
-    }
-    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
-    {
-        if (!binding.refreshPending) continue;
-        binding.refreshPending = false;
-        if (binding.live && liveBindingAvailable(binding)) recalculateLiveBinding(binding);
-        else if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
-    }
-    refreshLiveAnalysisAvailability();
-}
-
-void GraphicsViewer::refreshLiveAnalysisAvailability()
-{
-    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
-    {
-        const bool available = liveBindingAvailable(binding);
-        if (!available)
-        {
-            binding.live = false;
-        }
-        if (binding.plot != nullptr)
-        {
-            binding.plot->setLiveControlState(binding.live && available, available);
-        }
-        else if (binding.statisticsRow >= 0)
-        {
-            m_analysisPanelManager->setStatisticsLiveModeState(
-                binding.statisticsRow, binding.live && available, available);
-        }
-    }
+    if (isVisible()) m_liveAnalysisBindings.flushPending();
+    else m_liveAnalysisBindings.refreshAvailability();
 }
 
 void GraphicsViewer::clearLiveAnalysisBindings()
 {
     m_livePresentationCycle.invalidateForRequestEdit();
     m_liveAnalysisBindings.clear();
-    m_sourceState.liveRegionEpochs.clear();
-    m_sourceState.liveSourceEpochs.clear();
-    m_sourceState.queuedResultEpochs.clear();
-    m_analysisPanelManager->setStatisticsLiveControlsVisible(false);
-}
-
-void GraphicsViewer::invalidateLiveSource(const QString& sourceId)
-{
-    std::uint64_t& epoch = m_sourceState.liveSourceEpochs[AnalysisSourceResolver::canonicalSourceId(sourceId)];
-    if (epoch < (std::numeric_limits<std::uint64_t>::max)())
-    {
-        ++epoch;
-    }
-    refreshLiveAnalysisAvailability();
-}
-
-void GraphicsViewer::recalculateLiveBinding(LiveAnalysisBinding& binding)
-{
-    if (!binding.live || !liveBindingAvailable(binding))
-    {
-        refreshLiveAnalysisAvailability();
-        return;
-    }
-    QElapsedTimer liveTimer;
-    if (m_diagnosticsEnabled) liveTimer.start();
-    const auto recordLiveTiming = qScopeGuard([this, &liveTimer]()
-    {
-        if (liveTimer.isValid()) m_diagnosticLiveAnalysis.add(liveTimer.nsecsElapsed() / 1000);
-    });
-    auto snapshot = captureLiveSnapshot(binding.sourceId, binding.sourceKind, binding.rangeChannel);
-    if (!snapshot.has_value())
-    {
-        refreshLiveAnalysisAvailability();
-        return;
-    }
-    AnalysisRequest request = binding.request;
-    request.sourceKind = binding.sourceKind;
-    request.rangeChannel = binding.rangeChannel;
-    request.region.sourceId = binding.sourceId;
-    if (request.region.id == 0 && request.region.shape == AnalysisRegionShape::Rectangle)
-    {
-        const int width = snapshot->nativeImage.has_value() ? snapshot->nativeImage->width
-            : (snapshot->rangeFrame ? snapshot->rangeFrame->width : 0);
-        const int height = snapshot->nativeImage.has_value() ? snapshot->nativeImage->height
-            : (snapshot->rangeFrame ? snapshot->rangeFrame->height : 0);
-        if (width > 0 && height > 0)
-        {
-            request.region.center = QPointF((static_cast<double>(width) - 1.0) / 2.0,
-                                            (static_cast<double>(height) - 1.0) / 2.0);
-            request.region.width = static_cast<double>(width);
-            request.region.height = static_cast<double>(height);
-            request.region.angle = 0.0;
-        }
-    }
-    if (request.region.id != 0)
-    {
-        const QVector<AnalysisRegion> regions = m_imageBackend->analysisRegions(binding.sourceId);
-        const auto region = std::find_if(regions.cbegin(), regions.cend(), [&request](const AnalysisRegion& candidate)
-                                         { return candidate.id == request.region.id; });
-        if (region == regions.cend())
-        {
-            refreshLiveAnalysisAvailability();
-            return;
-        }
-        request.region = *region;
-        request.region.sourceId = binding.sourceId;
-    }
-    try
-    {
-        AnalysisDataset analysisData = calculateAnalysisDataset(*snapshot, request, {}, true);
-        if (liveTimer.isValid())
-        {
-            m_diagnosticLiveAnalysis.add(liveTimer.nsecsElapsed() / 1000);
-            liveTimer.invalidate();
-        }
-        applyLiveAnalysisDataset(binding, std::move(request), std::move(analysisData), snapshot->generation);
-    }
-    catch (const std::exception&)
-    {
-        // A live view keeps its last valid data until its source can be measured again.
-    }
-    catch (...)
-    {
-        // Keep accepted-frame presentation free of per-frame error tabs and log spam.
-    }
-}
-
-void GraphicsViewer::applyLiveAnalysisDataset(LiveAnalysisBinding& binding,
-    AnalysisRequest request, AnalysisDataset analysisData, const std::uint64_t generation)
-{
-    QElapsedTimer elapsed;
-    if (m_diagnosticsEnabled) elapsed.start();
-    const auto timing = qScopeGuard([this, &elapsed]()
-    { if (elapsed.isValid()) m_diagnosticLiveAnalysisGui.add(elapsed.nsecsElapsed() / 1000); });
-    if (binding.statisticsRow >= 0)
-    {
-        if (m_analysisPanelManager->statisticsEntryIdAt(binding.statisticsRow) != binding.statisticsEntryId)
-            return;
-        const auto statistic = std::find_if(analysisData.statistics.cbegin(), analysisData.statistics.cend(),
-                                            [&binding](const AnalysisStatistics& value)
-                                            { return QString::fromStdString(value.field.id) == binding.fieldId; });
-        if (statistic == analysisData.statistics.cend())
-        {
-            if (analysisFieldIds(analysisData).isEmpty()) return;
-            binding.fieldUnavailable = true;
-            binding.live = false;
-            m_analysisPanelManager->setStatisticsLiveModeState(
-                binding.statisticsRow, false, false);
-            refreshLiveAnalysisAvailability();
-            return;
-        }
-        analysisData.statistics = {*statistic};
-        analysisData.resultTime = QDateTime::currentDateTime();
-        if (!m_analysisPanelManager->updateStatisticsEntryAt(
-                binding.statisticsRow, binding.statisticsEntryId, analysisData)) return;
-        binding.request = request;
-        binding.displayedRequest = request;
-        binding.displayedGeneration = generation;
-    }
-    else if (binding.plot != nullptr)
-    {
-        const QVector<QString> currentFieldIds = analysisFieldIds(analysisData);
-        QVector<QString> expectedFieldIds = binding.fieldIds;
-        std::sort(expectedFieldIds.begin(), expectedFieldIds.end());
-        if (!currentFieldIds.isEmpty() && !expectedFieldIds.isEmpty()
-            && currentFieldIds != expectedFieldIds)
-        {
-            binding.fieldUnavailable = true;
-            binding.live = false;
-            binding.plot->setLiveControlState(false, false);
-            refreshLiveAnalysisAvailability();
-            return;
-        }
-        binding.plot->refreshAnalysisDataset(analysisData);
-        binding.plot->setAnalysisRequest(request);
-        binding.plot->setAnalysisResultId({});
-        if (expectedFieldIds.isEmpty() && !currentFieldIds.isEmpty())
-        {
-            binding.fieldIds = currentFieldIds;
-        }
-        binding.request = request;
-        binding.displayedRequest = request;
-        binding.displayedGeneration = generation;
-    }
 }
 
 void GraphicsViewer::showAnalysisFromRequest(AnalysisRequest request)
@@ -12223,19 +11678,12 @@ AnalysisResultPtr GraphicsViewer::queueAnalysisResult(AnalysisResult result, boo
         stampLiveSourceBinding(result);
     }
     const auto published = analysisStore().append(std::move(result));
-    const QString sourceId = AnalysisSourceResolver::canonicalSourceId(published->source.sourceId);
-    const LiveBindingEpochs epochs{
-        sourceId, m_sourceState.liveSourceEpochs.value(sourceId, 0),
-        m_sourceState.liveRegionEpochs.value(published->region.key(), 0), m_sourceState.liveSourceRegistryEpoch};
-    m_sourceState.queuedResultEpochs.insert(published->resultId, epochs);
+    m_liveAnalysisBindings.recordResult(*published);
     if (isDetachedHost())
     {
         if (GraphicsViewer* const owner = m_authoritativeOwner.data(); owner != nullptr && owner != this)
         {
-            owner->m_sourceState.queuedResultEpochs.insert(published->resultId, {
-                sourceId, owner->m_sourceState.liveSourceEpochs.value(sourceId, 0),
-                owner->m_sourceState.liveRegionEpochs.value(published->region.key(), 0),
-                owner->m_sourceState.liveSourceRegistryEpoch});
+            owner->m_liveAnalysisBindings.recordResult(*published);
         }
     }
     if (present) queueAnalysisPresentation(published);
@@ -12304,14 +11752,12 @@ void GraphicsViewer::queueAnalysisPresentation(AnalysisResultPtr published)
 
 void GraphicsViewer::updateLineProfileFromAnalysis(PlotViewWidget* const source, const QLine line)
 {
-    const auto liveBinding = std::find_if(
-        m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
-        [source](const LiveAnalysisBinding& binding) { return binding.plot == source; });
-    if (liveBinding != m_liveAnalysisBindings.end())
+    const LiveAnalysisBinding* const liveBinding = m_liveAnalysisBindings.findPlot(source);
+    if (liveBinding != nullptr)
     {
         if (liveBinding->live)
         {
-            if (liveBindingAvailable(*liveBinding) && liveBinding->request.region.id != 0)
+            if (m_liveAnalysisBindings.isAvailable(*liveBinding) && liveBinding->request.region.id != 0)
             {
                 // The native source-qualified geometry signal refreshes this binding
                 // in place; do not resolve against whichever source is active now.
@@ -12328,7 +11774,7 @@ void GraphicsViewer::updateLineProfileFromAnalysis(PlotViewWidget* const source,
         request.region.sourceId = liveBinding->sourceId;
         request.region.shape = AnalysisRegionShape::Line;
         request.region.line = line;
-        const auto snapshot = liveBindingAvailable(*liveBinding)
+        const auto snapshot = m_liveAnalysisBindings.isAvailable(*liveBinding)
             ? captureLiveSnapshot(liveBinding->sourceId, liveBinding->sourceKind, liveBinding->rangeChannel)
             : std::optional<MeasurementSnapshot>{};
         if (!snapshot.has_value() || snapshot->generation != liveBinding->displayedGeneration)
@@ -12586,8 +12032,7 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
             {"coalescedFrames", QString::number(presentationStats().coalesced >= m_liveFrameCoalescedBaseline
                 ? presentationStats().coalesced - m_liveFrameCoalescedBaseline : 0)},
             {"skipped", QString::number(m_liveAnalysisSkipped)},
-            {"pending", static_cast<int>(std::count_if(m_liveAnalysisBindings.cbegin(), m_liveAnalysisBindings.cend(),
-                [](const LiveAnalysisBinding& binding) { return binding.refreshPending; }))}}},
+            {"pending", m_liveAnalysisBindings.pendingCount()}}},
         {"sourcePayloadBytes", QString::number(totals.sourceBytes)},
         {"derivedExclusivePayloadBytes", QString::number(totals.derivedExclusiveBytes)},
         {"observedPayloadBytes", QString::number(totals.totalBytes)},

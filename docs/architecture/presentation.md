@@ -133,10 +133,16 @@ timer owned by the internal `LivePresentationCycle`
 (`src/engine/presentation/LivePresentationCycle.h`, which also owns the
 cycle work and counters, the analysis pool/watcher, the last cost and slack,
 the rate cap and the cycle diagnostic timing) resumes the scheduler exactly
-once when the last pending target settles. `GraphicsViewer` keeps the Live
-bindings, barrier-target construction and the commit orchestration, and
+once when the last pending target settles. `GraphicsViewer` keeps job
+collection, barrier-target construction and the commit orchestration, and
 reaches the cycle through its pause/resume, any-Live-binding and
-calculation-finished callbacks.
+calculation-finished callbacks. The internal `LiveAnalysisBindings`
+(`src/engine/analysis/LiveAnalysisBindings.h`) owns the bindings of one
+viewer: the source, region and registration epochs that decide whether a
+binding still matches what it was measured from, its Live control, and its
+recalculation in place. It reads source data, regions and calculation
+results through callbacks and knows no slots, tabs or hosts; traversal
+across Detached GVs stays in `GraphicsViewer`.
 The actual presentation rate follows the complete measured processing wall time.
 UI slack is 25% of that time (rounded up), with a minimum of 2 ms. This is scheduling
 headroom, not an input-latency guarantee. Turning off all Live outputs resumes the
