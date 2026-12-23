@@ -510,8 +510,8 @@ void publishedFrameOutlivesBuilder()
         GraphicsFrameMetadata meta;
         meta.sourceName = "sensor";
         meta.frameIndex = 99U;
-        builder.setMetadata(meta)
-               .addImage("img", makeMonoImage(builder, 2, 2, 55U));
+        builder.metadata() = meta;
+        builder.addImage("img", makeMonoImage(builder, 2, 2, 55U));
         kept = std::move(builder).publish().value();
     }
     assert(kept.isValid());
@@ -758,7 +758,7 @@ struct SteadyProducer
         rangeTemplate.zValues = {};
 
         metadata.frameIndex = index;
-        builder.setMetadata(metadata);
+        builder.metadata() = metadata;
         return std::move(builder).publish().value();
     }
 };
@@ -944,7 +944,7 @@ void recycledContentCarriesNoStaleState()
         metadata.frameIndex = 41U;
         metadata.loadedFromFile = true;
         metadata.primaryFileComponent = GraphicsFrameComponent::Range;
-        builder.setMetadata(metadata);
+        builder.metadata() = metadata;
         GraphicsFrame stale = std::move(builder).publish().value();
         assert(stale.isValid() && stale.pointClouds().size() == 1U);
         slotContent = &stale.metadata();

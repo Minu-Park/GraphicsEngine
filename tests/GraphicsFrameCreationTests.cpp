@@ -449,6 +449,36 @@ void aWarmStreamAllocatesNoBookkeeping()
     assert(allocations == 0U);
 }
 
+void metadataIsFilledInSteps()
+{
+    HostSource host;
+    for (int frame = 0; frame < 2; ++frame)
+    {
+        GraphicsFrameBuilder builder(host);
+        // The recycled content of the previous frame leaves nothing behind.
+        assert(builder.metadata().sourceName.empty() && builder.metadata().frameId.empty());
+        assert(builder.metadata().frameIndex == 0U && builder.metadata().attributes.empty());
+
+        builder.metadata().sourceName = "camera";
+        auto range = builder.addRange("range", 1, 1);
+        builder.metadata().frameId = std::to_string(frame);
+        range.z()[0] = 1.0F; // obtains the memory of the host
+        builder.metadata().frameIndex = 7U;
+        builder.metadata().attributes.setInteger("tag", 3);
+
+        const GraphicsFrame result = published(builder);
+        assert(result.metadata().sourceName == "camera");
+        assert(result.metadata().frameId == std::to_string(frame) && result.metadata().frameIndex == 7U);
+        assert(result.metadata().attributes.size() == 1U);
+    }
+    assert(host.pool->stats().createdSlots == 1U);
+
+    // Metadata alone is not a frame.
+    GraphicsFrameBuilder empty;
+    empty.metadata().frameId = "1";
+    assert(!empty.publish());
+}
+
 void aSourceWithoutAPoolStillWorks()
 {
     class Plain final : public GraphicsFrameContextSource
@@ -481,6 +511,7 @@ int main()
     reservedMemoryIsDescribedLater();
     manyResourcesFit();
     aWarmStreamAllocatesNoBookkeeping();
+    metadataIsFilledInSteps();
     aSourceWithoutAPoolStillWorks();
     return 0;
 }

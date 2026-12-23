@@ -354,7 +354,7 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& 
     } while(true);
     meta.cohortId = group;
     meta.primaryFileComponent = GraphicsFrameComponent::Image;
-    builder.setMetadata(std::move(meta));
+    builder.metadata() = std::move(meta);
     auto published = std::move(builder).publish();
     if (!published) {
         return GraphicsFrameFileLoadResult::frameFailure(
@@ -779,7 +779,7 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
     builder.addImage("image",std::move(native),"Image");
     GraphicsFrameMetadata meta = GraphicsFileIO::metadataForPath(filePath);
     meta.primaryFileComponent = GraphicsFrameComponent::Image;
-    builder.setMetadata(std::move(meta));
+    builder.metadata() = std::move(meta);
     auto published = std::move(builder).publish();
     if (!published) {
         return GraphicsFrameFileLoadResult::frameFailure(

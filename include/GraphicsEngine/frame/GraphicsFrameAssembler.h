@@ -268,7 +268,7 @@ public:
     }
 
     /**
-     * The add*() calls and setMetadata() assign into the recycled content (see
+     * The add*() calls assign into the recycled content (see
      * GraphicsFrameContent::addImage()), so strings and payload descriptors that
      * the caller keeps across frames cost no allocation once the pool is warm.
      * An rvalue payload hands its span references to the content; a const one
@@ -334,11 +334,8 @@ public:
         return *this;
     }
 
-    GraphicsFrameAssembler& setMetadata(const GraphicsFrameMetadata& value)
-    {
-        ensureContent().setMetadata(value);
-        return *this;
-    }
+    /** Metadata of this in-progress transaction. */
+    [[nodiscard]] GraphicsFrameMetadata& metadata() { return ensureContent().metadata; }
 
     /** Publishes once; the write regions and content() must not be used afterwards. */
     [[nodiscard]] GraphicsResult<GraphicsFrame> publish()

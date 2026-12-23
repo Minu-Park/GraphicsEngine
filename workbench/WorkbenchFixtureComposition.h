@@ -47,7 +47,7 @@ namespace ge::workbench {
     metadata.frameId = kCompositeFrameId;
     metadata.frameIndex = sequence + 1U;
     GraphicsFrameAssembler builder(context);
-    builder.setMetadata(metadata);
+    builder.metadata() = metadata;
     builder.addImage(kImageResourceId, std::move(image).value(), "Image Composite");
     return std::move(builder).publish();
 }

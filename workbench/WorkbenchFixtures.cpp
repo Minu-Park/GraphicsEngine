@@ -37,8 +37,8 @@ GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision, GraphicsFrameCon
     image.bitsPerPixel = 8;
     image.frameSequence = revision;
     image.pixels = builder.seal(std::move(pixels).value());
-    builder.setMetadata({"Synthetic workbench", "workbench", kImageResourceId, revision, false,
-                         GraphicsFrameComponent::None});
+    builder.metadata() = {"Synthetic workbench", "workbench", kImageResourceId, revision, false,
+                         GraphicsFrameComponent::None};
     builder.addImage(kImageResourceId, std::move(image), "Padded Mono8");
     return std::move(builder).publish();
 }
@@ -77,8 +77,8 @@ GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision, GraphicsFrameCon
     range.zOffset = -500.0;
     range.zValues = builder.seal(std::move(z).value());
     range.validMask = builder.seal(std::move(mask).value());
-    builder.setMetadata({"Synthetic workbench", "workbench", kRangeResourceId, revision, false,
-                         GraphicsFrameComponent::None});
+    builder.metadata() = {"Synthetic workbench", "workbench", kRangeResourceId, revision, false,
+                         GraphicsFrameComponent::None};
     builder.addRange(kRangeResourceId, std::move(range), "Calibrated height map");
     return std::move(builder).publish();
 }
