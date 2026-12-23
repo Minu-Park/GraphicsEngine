@@ -124,8 +124,8 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::YCbCr422, QImage::Format_RGBA8888, H::YCbCr, 2}, // YCbCr 422 CbYCrY 8
     {D::Rgba32View, QImage::Format_RGBA8888, H::PackedRgb8, 1}, // RGBA 32
     {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 30
-    {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGB 48
-    {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // BGR 48
+    {D::InterleavedRgb, QImage::Format_RGB888, H::Rgb16, 1}, // RGB 48
+    {D::InterleavedRgb, QImage::Format_RGB888, H::Rgb16, 1}, // BGR 48
     {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 10 Packed
     {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // RGB 12 Packed
     {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 14 Packed
@@ -135,12 +135,12 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 10 Packed
     {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 12 Packed
     {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 14 Packed
-    {D::InterleavedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 64
+    {D::InterleavedRgb, QImage::Format_RGBA8888, H::Rgb16, 1}, // RGBA 64
     {D::InterleavedRgb, QImage::Format_RGBA8888, H::PackedRgb8, 1}, // BGRA 32
     {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 10 Packed
     {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 12 Packed
     {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 14 Packed
-    {D::InterleavedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 64
+    {D::InterleavedRgb, QImage::Format_RGBA8888, H::Rgb16, 1}, // BGRA 64
     {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 32
     {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 10 Packed
     {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 12 Packed
