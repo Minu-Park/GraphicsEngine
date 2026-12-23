@@ -1374,7 +1374,7 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
         const auto finish = [&](auto& builder, RangeFrame& range) {
             range.intensityField = intensityField;
             metadata.frameIndex = ++frameIndex;
-            builder.setMetadata(metadata);
+            builder.metadata() = metadata;
             auto published = builder.publish();
             if (!published) return false;
             const GraphicsFrame& frame = published.value();

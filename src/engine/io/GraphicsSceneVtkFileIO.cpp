@@ -711,7 +711,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                            GraphicsSceneFileKind::DepthRaster);
     }
     builder.addRange("range", std::move(frame), "Range");
-    builder.setMetadata(GraphicsFileIO::metadataForPath(filePath));
+    builder.metadata() = GraphicsFileIO::metadataForPath(filePath);
     builder.content().metadata.frameId = builder.content().ranges.front().payload.frameId;
     auto published = std::move(builder).publish();
     if (!published)

@@ -370,7 +370,7 @@ void runManagedSteadyFrameZeroAllocTests()
         builder.content().ranges.back().payload.intensityField = intensityField;
 
         metadata.frameIndex = ++frameIndex;
-        builder.setMetadata(metadata);
+        builder.metadata() = metadata;
         GraphicsFrame frame = std::move(builder).publish().value();
         assert(frame.isValid() && frame.metadata().frameIndex == frameIndex);
         assert(frame.ranges()[0].payload.intensityField.id == intensityField.id);

@@ -300,11 +300,8 @@ public:
         return commit(bytes) ? const_cast<std::uint8_t*>(m_reservedMemory.data()) : nullptr;
     }
 
-    GraphicsFrameBuilder& setMetadata(const GraphicsFrameMetadata& value)
-    {
-        m_assembler.setMetadata(value);
-        return *this;
-    }
+    /** Identity and attributes of the whole frame, valid until publish(). A new frame has none. */
+    [[nodiscard]] GraphicsFrameMetadata& metadata() { return m_assembler.metadata(); }
 
     /**
      * Returns the immutable frame, or the first error of this builder. A builder publishes

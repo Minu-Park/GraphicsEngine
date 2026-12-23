@@ -342,7 +342,7 @@ void roundTripImage() {
 
     InitialView3D view{{0.1, 0.2, 0.3}, {0.0, 1.0, 0.0}, 2.5, true};
     GraphicsFrameMetadata meta{"src-\xED\x95\x9C\xEA\xB8\x80", "cohort-\xC2\xB5m", "frame-1", 42ULL, true, GraphicsFrameComponent::Image};
-    srcBuilder.setMetadata(meta);
+    srcBuilder.metadata() = meta;
     srcBuilder.content().images.push_back({{"img-0", "Image 0", "grp", "", GraphicsImageRegistration::Unregistered, ""}, img, view});
     auto srcFrame = std::move(srcBuilder).publish();
     assert(srcFrame);
@@ -459,7 +459,7 @@ void roundTripMixedOverlapping() {
     mesh.rgb = sharedRgb;
     mesh.scalarFields.push_back({"s0", sharedScalars, {"s0", "S0", "", MeasurementValueDomain::Native, MeasurementSampleKind::Point, 0}});
 
-    srcBuilder.setMetadata({"mix", "c", "f", 9ULL, false, GraphicsFrameComponent::All});
+    srcBuilder.metadata() = {"mix", "c", "f", 9ULL, false, GraphicsFrameComponent::All};
     srcBuilder.content().images.push_back({{"img", "Img", "g", "rng", GraphicsImageRegistration::RegisteredToRange, ""}, img, std::nullopt});
     srcBuilder.content().ranges.push_back({{"rng", "Rng", "g", "", GraphicsImageRegistration::Unspecified, ""}, rng, std::nullopt});
     srcBuilder.content().pointClouds.push_back({{"pc", "PC", "g", "", GraphicsImageRegistration::Unspecified, "rng"}, cloud, std::nullopt});
@@ -675,7 +675,7 @@ void malformedInputs() {
         }};
         for (const auto& bytes : badUtf8) {
             GraphicsFrameAssembler ub;
-            ub.setMetadata({std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()), "", "", 0, false, GraphicsFrameComponent::None});
+            ub.metadata().sourceName.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             ub.addImage("i", img);
             const auto wire = encodeFrame(std::move(ub).publish().value(), arena);
             expectInvalid(wire);
@@ -773,7 +773,7 @@ void pooledDecodeWithLongNamesAllocatesNothing() {
     GraphicsFrameMetadata metadata;
     metadata.sourceName = "wire.zero-alloc.decoded-source-name";
     metadata.frameId = "wire.zero-alloc.frame-identifier";
-    srcBuilder.setMetadata(metadata);
+    srcBuilder.metadata() = metadata;
     const auto wire = encodeFrame(std::move(srcBuilder).publish().value(), arena);
 
     // Each decoded frame is released before the next one, so one recycled slot serves every decode.

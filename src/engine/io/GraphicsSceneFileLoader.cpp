@@ -30,7 +30,7 @@ using GraphicsLoadFormatPlan::Route;
 
 void setFrameMetadata(GraphicsFrameAssembler& builder, const QString& path)
 {
-    builder.setMetadata(GraphicsFileIO::metadataForPath(path));
+    builder.metadata() = GraphicsFileIO::metadataForPath(path);
 }
 
 GraphicsFrameFileLoadResult finishPointCloudLoad(

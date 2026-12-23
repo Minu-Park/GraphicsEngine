@@ -361,7 +361,7 @@ private:
  * revision and are never written back into this frame. The RangeFrame
  * remains the source of truth for those derived views.
  *
- * Content is recycled: the add*() calls and setMetadata() copy-assign into
+ * Content is recycled: the add*() calls and assigned metadata reuse the
  * elements and strings kept from earlier frames, and reset() returns the
  * content to its empty state without releasing that capacity.
  */
@@ -631,12 +631,6 @@ public:
     }
 
     /** Copy-assigns @p value, reusing the metadata string capacity of this content. */
-    GraphicsFrameContent& setMetadata(const GraphicsFrameMetadata& value)
-    {
-        metadata = value;
-        return *this;
-    }
-
     /** Drops every resource, span reference, and metadata value while keeping element and string capacity. */
     void reset() noexcept
     {

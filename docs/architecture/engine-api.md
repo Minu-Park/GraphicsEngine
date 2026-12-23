@@ -123,6 +123,7 @@ builder.addImage("image", {pixels, width, height, GraphicsImagePixelFormat::Mono
 auto range = builder.addRange("range", width, height, GraphicsRangeChannel::ValidMask);
 range->zScale = 0.01;
 range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
+builder.metadata().frameId = "1042";      // describes the whole frame
 if (range)                                // false when the memory was refused
     decode(packet, range.z(), range.validMask());
 
@@ -134,6 +135,8 @@ auto frame = builder.publish();           // the frame, or the first error
   plugin therefore no longer calculates sizes and offsets.
 - **`add*()` returns the resource.** It gives write access to the samples and, with `->`,
   to the same members that a reader sees. A channel that was not requested is null.
+- **`metadata()` returns the metadata of the whole frame.** It can be filled in several
+  steps: a host may set the source name before a producer sets the frame number.
 - **An image source is read when the memory is obtained**, so it must stay valid until
   `publish()` returns. `bytes` limits what is read: missing bytes become zero. The source
   also states byte order, bit shift and narrowing to 8 bits. Without a data pointer the
