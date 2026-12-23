@@ -475,7 +475,19 @@ class VerdictTests(unittest.TestCase):
             self.assertIn("working-directory: candidate", lane)
             self.assertIn("working-directory: trusted", lane)
             self.assertIn('validate_pr.py --materialize ../candidate', lane)
-            self.assertNotIn("continue-on-error", lane)
+            header, _, steps_block = lane.partition("\n    steps:\n")
+            self.assertTrue(steps_block, f"{path.name} missing steps")
+            self.assertNotIn("continue-on-error", header)
+            steps = re.split(r"(?m)^      - name: ", steps_block)[1:]
+            self.assertGreaterEqual(len(steps), 3, f"{path.name} missing expected steps")
+            for step in steps:
+                if "continue-on-error" in step:
+                    # Only the optional read-only compiler cache restore step may
+                    # fall back on cache service or archive errors; never a build,
+                    # checkout, materialization or verification step.
+                    self.assertIn("uses: actions/cache/restore@", step)
+                    self.assertNotIn("actions/cache/save@", step)
+                    self.assertNotRegex(step, r"(?m)^        run:")
         self.assertGreater(lines.index(proof), lines.index("      - name: Require all planned validation lanes"))
         self.assertEqual(lines[lines.index(proof) + 1].strip(), "run: 'true'")
         for obsolete in ("Verified owner approval", "GE Owner Validation", "review_record", "ADMISSION"):

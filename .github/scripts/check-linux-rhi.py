@@ -13,6 +13,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compiler_cache as cache
 import rhi_lane as lane
 
 ROOT = lane.REPO_ROOT
@@ -230,7 +231,7 @@ def main():
         registry = json.loads(lane.run(
             "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
         registered = lane.check_registry(registry, EXPECTED)
-        lane.run("cmake", "--build", build, "--parallel", "2", env=env)
+        lane.run("cmake", "--build", build, "--parallel", str(cache.build_parallelism()), env=env)
         # Before the build the registry holds no program path that exists, so read it again.
         registry = json.loads(lane.run(
             "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
