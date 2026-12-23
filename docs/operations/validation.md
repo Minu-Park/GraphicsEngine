@@ -35,7 +35,6 @@ deadline. Run the ordinary test suite separately to check native shared-allocati
 process behavior with the normal backing store.
 
 
-<a id="native-opengl-vtk-tests-explicit-opt-in"></a>
 ### Native RHI display probe and draw-core tests (explicit opt-in)
 
 The RHI Viewer is the only 3D renderer. `GeNativeViewerValueProbe` drives the
