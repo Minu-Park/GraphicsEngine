@@ -141,6 +141,27 @@ void calibratedDepthAndIndependentAuxiliaryMasks()
     assert(!absent.plan.valid);
 }
 
+void rangeHistogramKeepsNanometrePitchAtOffset()
+{
+    GraphicsFrameBuilder builder;
+    RangeFrame frame;
+    frame.width = 2;
+    frame.height = 1;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.xScale = 1.0;
+    frame.yScale = 1.0;
+    frame.zOffset = 1000.0;
+    frame.zScale = 1.0e-6;
+    frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    const auto histogram = GraphicsCpu::histogramRectangle(
+        frame, RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, {},
+        HistogramBinMode::FixedCount, 2).value();
+    assert(histogram.statistics.total == 2 && histogram.statistics.count == 2);
+    assert(histogram.plan.valid && histogram.plan.observedDomain);
+    assert(std::abs(histogram.plan.minimum - 1000.0) < 1e-12);
+    assert(histogram.plan.edge(histogram.plan.bins) >= 1000.000001 - 1e-12);
+    assert(histogram.binCounts == std::vector<std::uint64_t>({1, 1}));
+}
 } // namespace
 
 int main()
@@ -148,4 +169,5 @@ int main()
     clippedAndDeclaredCodeHistogram();
     observedWideAndFloatHistograms();
     calibratedDepthAndIndependentAuxiliaryMasks();
+    rangeHistogramKeepsNanometrePitchAtOffset();
 }

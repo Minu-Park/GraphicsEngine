@@ -14,8 +14,10 @@
 #include <QDir>
 #include <QImage>
 #include <QPainter>
+#include <QSet>
 #include <QtTest/QtTest>
 
+#include <cmath>
 #include <limits>
 
 namespace
@@ -941,6 +943,48 @@ private slots:
         QVERIFY(!widget.m_manualYRangeActive);
     }
 
+    void plotValuesKeepTinyAndOffsetPrecision()
+    {
+        PlotViewWidget widget;
+        const QString tiny = widget.formatAxisValue(1.0e-9);
+        const QString nearbyTiny = widget.formatAxisValue(1.4e-9);
+        QVERIFY(tiny != nearbyTiny);
+        QVERIFY(tiny != QStringLiteral("0.000000"));
+        QVERIFY(widget.formatAxisValue(1.4e-6) != widget.formatAxisValue(1.0e-6));
+        const QString offset = widget.formatAxisValue(1000.000001);
+        QVERIFY2(offset.contains(QStringLiteral("1000.000001")), qPrintable(offset));
+        const QString large = widget.formatAxisValue(2000000.0);
+        const QString largeSpan = widget.formatAxisValue(2000000.00001);
+        QVERIFY(large != largeSpan);
+        QVERIFY2(largeSpan.contains(QStringLiteral("2000000.00001")), qPrintable(largeSpan));
+    }
+
+    void narrowAxisRangesAtOffsetKeepSpanAndDistinctTicks()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series;
+        series.name = QStringLiteral("s");
+        series.x = {2.0e6, 2.0e6 + 1.0e-5};
+        series.y = {2.0e6, 2.0e6 + 1.0e-6};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        const PlotViewWidget::AxisRange range = widget.axisRange();
+        QVERIFY(std::abs((range.maxY - range.minY) - 1.0e-6) < 1.0e-9);
+        QVERIFY(widget.formatAxisValue(range.minX) != widget.formatAxisValue(range.maxX));
+        const auto ticks = widget.yAxisTicks(range);
+        QVERIFY(ticks.offset != 0.0);
+        QCOMPARE(ticks.labels.size(), 6);
+        QCOMPARE(QSet<QString>(ticks.labels.begin(), ticks.labels.end()).size(), 6);
+        const QString annotation = widget.inspectXAnnotation(2.0e6 + 1.0e-5);
+        QVERIFY2(annotation.contains(QStringLiteral("2000000.00001")), qPrintable(annotation));
+
+        const auto fallback = widget.yAxisTicks({0, 2, 2.0, 2.0004, true});
+        QCOMPARE(fallback.offset, 2.0);
+        QCOMPARE(QSet<QString>(fallback.labels.begin(), fallback.labels.end()).size(), 6);
+    }
+
     void yTicksShareScientificScaleAndFiveGridDivisions()
     {
         PlotViewWidget widget;
@@ -1843,6 +1887,63 @@ private slots:
         QCOMPARE(maximumSpinBox->value(), 3.0);
     }
 
+    void manualYPopupKeepsNarrowRangeAtOffset()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.region.shape = AnalysisRegionShape::Line;
+        data.region.line = QLine(0, 0, 1, 0);
+        AnalysisSeries series;
+        series.name = QStringLiteral("s");
+        series.x = {0.0, 1.0};
+        series.y = {1000.0, 1000.000001};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        widget.show();
+        QTest::qWait(10);
+        widget.toggleYRangePopup();
+        auto* const mode = widget.findChild<QComboBox*>(
+            QStringLiteral("PlotViewYRangeModeComboBox"));
+        auto* const minimum = widget.findChild<QDoubleSpinBox*>(
+            QStringLiteral("PlotViewYRangeMinimumSpinBox"));
+        auto* const maximum = widget.findChild<QDoubleSpinBox*>(
+            QStringLiteral("PlotViewYRangeMaximumSpinBox"));
+        QVERIFY(mode != nullptr && minimum != nullptr && maximum != nullptr);
+        QVERIFY(minimum->value() < maximum->value());
+        QVERIFY2(minimum->decimals() >= 6, qPrintable(QString::number(minimum->decimals())));
+        mode->setCurrentIndex(1);
+        const PlotViewSettings settings = widget.viewSettings();
+        QVERIFY2(settings.manualY, "Manual Y range lost a 1 nm span at a 1 m offset");
+        QVERIFY(std::abs((settings.maximum - settings.minimum) - 1.0e-6) < 1.0e-12);
+    }
+
+    void histogramBinWidthSpinboxKeepsTinyWidth()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Histogram;
+        data.xUnit = GraphicsLengthUnit::Millimeter;
+        data.hasXRange = true;
+        data.minX = 0.0;
+        data.maxX = 2.0e-7;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.x = {0.0, 1.0e-7};
+        series.y = {1.0, 1.0};
+        series.binEdges = {0.0, 1.0e-7, 2.0e-7};
+        series.binCounts = {1U, 1U};
+        series.hasExactBins = true;
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        auto* const width = widget.findChild<QDoubleSpinBox*>(
+            QStringLiteral("PlotViewHistogramBinWidthSpinBox"));
+        QVERIFY(width != nullptr);
+        QVERIFY2(width->decimals() >= 7, qPrintable(QString::number(width->decimals())));
+        QVERIFY(std::abs(width->value() - 1.0e-7) < 1.0e-12);
+    }
+
     void endpointAxisLabelsStayInsideThePlotSpan()
     {
         PlotViewWidget widget;
@@ -2192,6 +2293,50 @@ private slots:
         widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Automatic);
         QVERIFY(widget.m_data.series.constData() == data.series.constData());
         QCOMPARE(widget.analysisData().series.constFirst().y, series.y);
+    }
+
+    void lengthUnitChangeRefreshKeepsZoomAndManualYRange()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.region.shape = AnalysisRegionShape::Line;
+        data.region.id = 1;
+        data.region.line = QLine(0, 0, 2, 0);
+        data.xUnit = GraphicsLengthUnit::Millimeter;
+        data.yUnit = GraphicsLengthUnit::Millimeter;
+        data.xField = {"range.path-distance", "Distance from start", "mm",
+                       MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 0};
+        data.yField = {"range", "Range", "mm",
+                       MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 0};
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.field = data.yField;
+        series.x = {0.0, 0.001, 0.002};
+        series.y = {1.0, 1.001, 1.002};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        QVERIFY(widget.setViewSettings({0, true, 1.0005, 1.0015}));
+        widget.setViewRange({0.0005, 0.0015, 1.0005, 1.0015, true});
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Nanometer);
+        QVERIFY(widget.viewSettings().manualY);
+
+        AnalysisDataset refreshed = data;
+        refreshed.xUnit = GraphicsLengthUnit::Nanometer;
+        refreshed.yUnit = GraphicsLengthUnit::Nanometer;
+        refreshed.xField.unitSymbol = "nm";
+        refreshed.yField.unitSymbol = "nm";
+        refreshed.series.front().field = refreshed.yField;
+        for (double& value : refreshed.series.front().x) value *= 1.0e6;
+        for (double& value : refreshed.series.front().y) value *= 1.0e6;
+        widget.refreshAnalysisDataset(refreshed);
+        const PlotViewSettings settings = widget.viewSettings();
+        QVERIFY2(settings.manualY, "A Live refresh after a unit change discarded the manual Y range");
+        QVERIFY(std::abs(settings.minimum - 1000500.0) < 1e-6);
+        QVERIFY(std::abs(settings.maximum - 1001500.0) < 1e-6);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(std::abs(widget.axisRange().minX - 500.0) < 1e-6);
+        QVERIFY(std::abs(widget.axisRange().maxX - 1500.0) < 1e-6);
     }
 
     void lengthUnitChangeConvertsZoomAndManualYRange()

@@ -295,6 +295,110 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
     return label;
 }
 
+/**
+ * @brief Formats a readout, tooltip, comparison or endpoint value.
+ *
+ * Ordinary values keep the established fixed-place style. Very small
+ * magnitudes use scientific notation, and large values whose ordinary
+ * four-place precision would erase a non-zero fraction retain enough
+ * significant digits to distinguish a nanometre step at a large offset.
+ */
+[[nodiscard]] QString formatAdaptiveValue(const double value)
+{
+    if (!std::isfinite(value))
+    {
+        return QString::number(value);
+    }
+    const double magnitude = std::abs(value);
+    if (magnitude > 0.0 && magnitude < 1.0e-5)
+    {
+        return QString::number(value, 'g', 6);
+    }
+    const int adaptiveDecimals = magnitude >= 1000.0 ? 0
+        : magnitude >= 100.0 ? 1
+        : magnitude >= 10.0 ? 2
+        : magnitude >= 1.0 ? 3
+        : magnitude >= 0.1 ? 4
+        : magnitude >= 0.01 ? 5
+        : 6;
+    constexpr int kMinimumPrecision = 4;
+    int precision = std::max(adaptiveDecimals, kMinimumPrecision);
+    if (magnitude >= 1000.0 && std::trunc(value) != value
+        && std::abs(value - std::round(value))
+               < 0.5 * std::pow(10.0, -precision))
+    {
+        const int exponent = static_cast<int>(std::floor(std::log10(magnitude)));
+        precision = std::max(precision, std::max(0, 14 - exponent));
+    }
+    QString formatted = QString::number(value, 'f', precision);
+    const int decimalPoint = formatted.indexOf(QLatin1Char('.'));
+    while (decimalPoint >= 0
+           && formatted.endsWith(QLatin1Char('0'))
+           && formatted.size() - decimalPoint - 1 > adaptiveDecimals)
+    {
+        formatted.chop(1);
+    }
+    if (decimalPoint >= 0 && adaptiveDecimals == 0 && formatted.endsWith(QLatin1Char('.')))
+    {
+        formatted.chop(1);
+    }
+    return formatted;
+}
+
+/** @brief Chooses decimal places that can represent a span without collapsing distinct bounds. */
+[[nodiscard]] int precisionForSpan(const double span, const int minimumDecimals)
+{
+    if (!std::isfinite(span) || span <= 0.0)
+    {
+        return minimumDecimals;
+    }
+    const int needed = static_cast<int>(std::ceil(-std::log10(span))) + 1;
+    return std::clamp(std::max(minimumDecimals, needed), minimumDecimals, 15);
+}
+
+/** @brief Chooses decimal places for a positive width or resolution value. */
+[[nodiscard]] int precisionForMagnitude(const double value, const int minimumDecimals)
+{
+    if (!std::isfinite(value) || value <= 0.0)
+    {
+        return minimumDecimals;
+    }
+    const int needed = static_cast<int>(std::ceil(-std::log10(value)));
+    return std::clamp(std::max(minimumDecimals, needed), minimumDecimals, 15);
+}
+
+[[nodiscard]] bool sameAnalysisDomain(const AnalysisDataset& left, const AnalysisDataset& right)
+{
+    bool same = left.mode == right.mode
+        && left.region.key() == right.region.key()
+        && left.region.shape == right.region.shape
+        && left.xUnit == right.xUnit && left.yUnit == right.yUnit
+        && left.xLabel == right.xLabel && left.yLabel == right.yLabel
+        && sameMeasurementNumericIdentity(left.xField, right.xField)
+        && sameMeasurementNumericIdentity(left.yField, right.yField)
+        && sameMeasurementNumericIdentity(left.projectionYField, right.projectionYField);
+    if (same && right.mode == AnalysisMode::Histogram)
+    {
+        return sameHistogramFields(left, right);
+    }
+    if (same)
+    {
+        same = left.series.size() == right.series.size();
+        for (int index = 0; same && index < right.series.size(); ++index)
+        {
+            same = sameMeasurementNumericIdentity(left.series.at(index).field,
+                                                  right.series[index].field)
+                && left.series.at(index).role == right.series[index].role;
+        }
+    }
+    return same;
+}
+
+[[nodiscard]] QString physicalTooltipNumber(const double value)
+{
+    return std::isfinite(value) ? QString::number(value, 'g', 15) : QString::number(value);
+}
+
 [[nodiscard]] QString physicalEndpointTooltip(
     const QString& pointName,
     const std::optional<QPointF>& point,
@@ -310,14 +414,14 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
     {
         return QObject::tr("%1 physical endpoint: X %2, Y %3. Pixel coordinates remain editable.")
             .arg(pointName,
-                 QString::number(point->x(), 'g', 8),
-                 QString::number(point->y(), 'g', 8));
+                 physicalTooltipNumber(point->x()),
+                 physicalTooltipNumber(point->y()));
     }
     return QObject::tr("%1 physical endpoint: X %2 %3, Y %4 %3. Pixel coordinates remain editable.")
         .arg(pointName,
-             QString::number(point->x(), 'g', 8),
+             physicalTooltipNumber(point->x()),
              symbol,
-             QString::number(point->y(), 'g', 8));
+             physicalTooltipNumber(point->y()));
 }
 
 /**
@@ -735,29 +839,12 @@ AnalysisDataset PlotViewWidget::analysisData() const
 
 void PlotViewWidget::refreshAnalysisDataset(const AnalysisDataset& analysisData)
 {
-    bool sameDomain = m_sourceData.mode == analysisData.mode
-        && m_sourceData.region.key() == analysisData.region.key()
-        && m_sourceData.region.shape == analysisData.region.shape
-        && m_sourceData.xUnit == analysisData.xUnit && m_sourceData.yUnit == analysisData.yUnit
-        && m_sourceData.xLabel == analysisData.xLabel && m_sourceData.yLabel == analysisData.yLabel
-        && sameMeasurementNumericIdentity(m_sourceData.xField, analysisData.xField)
-        && sameMeasurementNumericIdentity(m_sourceData.yField, analysisData.yField)
-        && sameMeasurementNumericIdentity(m_sourceData.projectionYField, analysisData.projectionYField);
-    if (sameDomain && analysisData.mode == AnalysisMode::Histogram)
-    {
-        sameDomain = sameHistogramFields(m_sourceData, analysisData);
-    }
-    else if (sameDomain)
-    {
-        sameDomain = m_sourceData.series.size() == analysisData.series.size();
-        for (int index = 0; sameDomain && index < analysisData.series.size(); ++index)
-        {
-            sameDomain = sameMeasurementNumericIdentity(m_sourceData.series.at(index).field,
-                                              analysisData.series[index].field)
-                && m_sourceData.series.at(index).role == analysisData.series[index].role;
-        }
-    }
-    if (!sameDomain)
+    // A Live recalculation after a display-unit change returns the same domain
+    // expressed in the new display unit. Accept either the native-unit dataset
+    // or the already-displayed one without discarding the user's zoom and Y range.
+    const bool sameSourceDomain = sameAnalysisDomain(m_sourceData, analysisData);
+    const bool sameDisplayDomain = !sameSourceDomain && sameAnalysisDomain(m_data, analysisData);
+    if (!sameSourceDomain && !sameDisplayDomain)
     {
         m_viewRangeActive = false;
         m_manualYRangeActive = false;
@@ -862,44 +949,71 @@ void PlotViewWidget::rebuildDisplayedData()
 
     if (m_sourceData.xUnit.has_value())
     {
+        const GraphicsLengthUnit sourceUnit = *m_sourceData.xUnit;
         const GraphicsLengthUnit targetUnit = resolveGraphicsLengthUnit(
-            m_lengthDisplayUnit,
-            *m_sourceData.xUnit);
-        if (targetUnit != *m_sourceData.xUnit)
+            m_lengthDisplayUnit, sourceUnit);
+        if (targetUnit != sourceUnit)
         {
             for (AnalysisSeries& series : m_data.series)
             {
                 for (double& value : series.x)
                 {
-                    value = convertGraphicsLength(value, *m_sourceData.xUnit, targetUnit);
+                    value = convertGraphicsLength(value, sourceUnit, targetUnit);
                 }
                 for (double& edge : series.binEdges)
                 {
-                    edge = convertGraphicsLength(edge, *m_sourceData.xUnit, targetUnit);
+                    edge = convertGraphicsLength(edge, sourceUnit, targetUnit);
                 }
             }
             if (m_sourceData.hasXRange)
             {
-                m_data.minX = convertGraphicsLength(m_sourceData.minX, *m_sourceData.xUnit, targetUnit);
-                m_data.maxX = convertGraphicsLength(m_sourceData.maxX, *m_sourceData.xUnit, targetUnit);
+                m_data.minX = convertGraphicsLength(m_sourceData.minX, sourceUnit, targetUnit);
+                m_data.maxX = convertGraphicsLength(m_sourceData.maxX, sourceUnit, targetUnit);
             }
+        }
+        const std::string oldSymbol = graphicsLengthUnitSymbol(sourceUnit);
+        const std::string newSymbol = graphicsLengthUnitSymbol(targetUnit);
+        if (oldSymbol != newSymbol)
+        {
+            const auto updateFieldSymbol = [&](MeasurementFieldDescriptor& field)
+            {
+                if (field.unitSymbol == oldSymbol) field.unitSymbol = newSymbol;
+            };
+            updateFieldSymbol(m_data.xField);
+            updateFieldSymbol(m_data.projectionYField);
+            for (AnalysisStatistics& statistic : m_data.statistics)
+                updateFieldSymbol(statistic.field);
         }
         m_data.xUnit = targetUnit;
     }
 
     if (m_sourceData.yUnit.has_value())
     {
+        const GraphicsLengthUnit sourceUnit = *m_sourceData.yUnit;
         const GraphicsLengthUnit targetUnit = resolveGraphicsLengthUnit(
-            m_lengthDisplayUnit,
-            *m_sourceData.yUnit);
-        if (targetUnit != *m_sourceData.yUnit)
+            m_lengthDisplayUnit, sourceUnit);
+        if (targetUnit != sourceUnit)
         {
             for (AnalysisSeries& series : m_data.series)
             {
                 for (double& value : series.y)
                 {
-                    value = convertGraphicsLength(value, *m_sourceData.yUnit, targetUnit);
+                    value = convertGraphicsLength(value, sourceUnit, targetUnit);
                 }
+            }
+        }
+        const std::string oldSymbol = graphicsLengthUnitSymbol(sourceUnit);
+        const std::string newSymbol = graphicsLengthUnitSymbol(targetUnit);
+        if (oldSymbol != newSymbol)
+        {
+            if (m_data.yField.unitSymbol == oldSymbol) m_data.yField.unitSymbol = newSymbol;
+            for (AnalysisSeries& series : m_data.series)
+            {
+                if (series.field.unitSymbol == oldSymbol) series.field.unitSymbol = newSymbol;
+            }
+            for (AnalysisStatistics& statistic : m_data.statistics)
+            {
+                if (statistic.field.unitSymbol == oldSymbol) statistic.field.unitSymbol = newSymbol;
             }
         }
         m_data.yUnit = targetUnit;
@@ -1229,11 +1343,11 @@ PlotViewWidget::AxisRange PlotViewWidget::dataAxisRange() const
         range.minY = std::min(0.0, range.minY);
         range.maxY = std::max(0.0, range.maxY);
     }
-    if (qFuzzyCompare(range.minX, range.maxX))
+    if (!(range.maxX > range.minX))
     {
         range.maxX = range.minX + 1.0;
     }
-    if (qFuzzyCompare(range.minY, range.maxY))
+    if (!(range.maxY > range.minY))
     {
         range.maxY = range.minY + 1.0;
     }
@@ -1358,29 +1472,7 @@ double PlotViewWidget::plotToY(const double plotY, const QRectF& plot, const Axi
 
 QString PlotViewWidget::formatAxisValue(const double value) const
 {
-    const double magnitude = std::abs(value);
-    const int adaptiveDecimals = magnitude >= 1000.0 ? 0
-        : magnitude >= 100.0 ? 1
-        : magnitude >= 10.0 ? 2
-        : magnitude >= 1.0 ? 3
-        : magnitude >= 0.1 ? 4
-        : magnitude >= 0.01 ? 5
-        : 6;
-    constexpr int kMinimumPrecision = 4;
-    const int precision = std::max(adaptiveDecimals, kMinimumPrecision);
-    QString formatted = QString::number(value, 'f', precision);
-    const int decimalPoint = formatted.indexOf(QLatin1Char('.'));
-    while (decimalPoint >= 0
-           && formatted.endsWith(QLatin1Char('0'))
-           && formatted.size() - decimalPoint - 1 > adaptiveDecimals)
-    {
-        formatted.chop(1);
-    }
-    if (decimalPoint >= 0 && adaptiveDecimals == 0 && formatted.endsWith(QLatin1Char('.')))
-    {
-        formatted.chop(1);
-    }
-    return formatted;
+    return formatAdaptiveValue(value);
 }
 
 QString PlotViewWidget::formatSourceCodeValue(const double value) const
@@ -1450,42 +1542,61 @@ QString PlotViewWidget::formatYAxisTick(double value, int exponent, double offse
 
 PlotViewWidget::YAxisTicks PlotViewWidget::yAxisTicks(const AxisRange& range) const
 {
-    YAxisTicks ticks;
     const double magnitude = std::max(std::abs(range.minY), std::abs(range.maxY));
     const double span = range.maxY - range.minY;
+    const auto build = [&](const double offset)
+    {
+        YAxisTicks ticks;
+        ticks.offset = offset;
+        const double scaleMagnitude = ticks.offset != 0.0 ? span : magnitude;
+        if (scaleMagnitude > 0.0 && std::isfinite(scaleMagnitude))
+        {
+            const int exponent = std::clamp(int(std::floor(std::log10(scaleMagnitude))), -308, 308);
+            if (exponent >= 4 || exponent <= -3) ticks.exponent = exponent;
+        }
+        if (ticks.exponent != 0)
+        {
+            const QString superscripts = QString::fromUtf8("⁰¹²³⁴⁵⁶⁷⁸⁹");
+            QString power;
+            for (QChar c : QString::number(ticks.exponent))
+                power += c == QLatin1Char('-') ? QChar(0x207b) : superscripts.at(c.digitValue());
+            ticks.scaleLabel = QString::fromUtf8("×10") + power;
+        }
+        if (ticks.offset != 0.0)
+        {
+            if (!ticks.scaleLabel.isEmpty()) ticks.scaleLabel += QLatin1Char(' ');
+            ticks.scaleLabel += (ticks.offset < 0.0 ? QStringLiteral("- ") : QStringLiteral("+ "))
+                + QString::number(std::abs(ticks.offset), 'g', 17);
+        }
+        for (int i = 0; i <= kGridLineCount + 1; ++i)
+        {
+            const double fraction = double(i) / double(kGridLineCount + 1);
+            const double value = i == 0 ? range.minY : i == kGridLineCount + 1 ? range.maxY
+                : (1.0 - fraction) * range.minY + fraction * range.maxY;
+            ticks.values.append(value);
+            ticks.labels.append(formatYAxisTick(value, ticks.exponent, ticks.offset));
+        }
+        return ticks;
+    };
+    const auto labelsAreDistinct = [](const QStringList& labels)
+    {
+        for (int i = 0; i < labels.size(); ++i)
+            for (int j = i + 1; j < labels.size(); ++j)
+                if (labels.at(i) == labels.at(j)) return false;
+        return true;
+    };
+
     // A shared additive offset preserves distinct ticks when a small interval lies
     // on a large baseline, as with a tightly bounded physical measurement.
-    if (std::isfinite(span) && span > 0.0 && magnitude > 0.0 && span < magnitude * 1e-4)
-        ticks.offset = range.minY;
-    const double scaleMagnitude = ticks.offset != 0.0 ? span : magnitude;
-    if (scaleMagnitude > 0.0 && std::isfinite(scaleMagnitude))
+    const bool narrow = std::isfinite(span) && span > 0.0 && magnitude > 0.0
+        && span < magnitude * 1e-4;
+    YAxisTicks ticks = build(narrow ? range.minY : 0.0);
+    if (labelsAreDistinct(ticks.labels) || ticks.offset == range.minY)
     {
-        const int exponent = std::clamp(int(std::floor(std::log10(scaleMagnitude))), -308, 308);
-        if (exponent >= 4 || exponent <= -3) ticks.exponent = exponent;
+        return ticks;
     }
-    if (ticks.exponent != 0)
-    {
-        const QString superscripts = QString::fromUtf8("⁰¹²³⁴⁵⁶⁷⁸⁹");
-        QString power;
-        for (QChar c : QString::number(ticks.exponent))
-            power += c == QLatin1Char('-') ? QChar(0x207b) : superscripts.at(c.digitValue());
-        ticks.scaleLabel = QString::fromUtf8("×10") + power;
-    }
-    if (ticks.offset != 0.0)
-    {
-        if (!ticks.scaleLabel.isEmpty()) ticks.scaleLabel += QLatin1Char(' ');
-        ticks.scaleLabel += (ticks.offset < 0.0 ? QStringLiteral("- ") : QStringLiteral("+ "))
-            + QString::number(std::abs(ticks.offset), 'g', 17);
-    }
-    for (int i = 0; i <= kGridLineCount + 1; ++i)
-    {
-        const double fraction = double(i) / double(kGridLineCount + 1);
-        const double value = i == 0 ? range.minY : i == kGridLineCount + 1 ? range.maxY
-            : (1.0 - fraction) * range.minY + fraction * range.maxY;
-        ticks.values.append(value);
-        ticks.labels.append(formatYAxisTick(value, ticks.exponent, ticks.offset));
-    }
-    return ticks;
+    const YAxisTicks offsetTicks = build(range.minY);
+    return labelsAreDistinct(offsetTicks.labels) ? offsetTicks : ticks;
 }
 
 QString PlotViewWidget::formatYValue(const double value) const
@@ -2017,6 +2128,7 @@ void PlotViewWidget::updateHistogramBinPopupControls()
     }
     if (std::isfinite(binWidth) && binWidth > 0.0)
     {
+        m_histogramBinWidthSpinBox->setDecimals(precisionForMagnitude(binWidth, 6));
         m_histogramBinWidthSpinBox->setValue(binWidth);
     }
 
@@ -2117,6 +2229,9 @@ void PlotViewWidget::updateYRangePopupControls()
     m_yRangeModeComboBox->setCurrentIndex(m_manualYRangeActive ? 1 : 0);
     if (std::isfinite(minimum) && std::isfinite(maximum))
     {
+        const int decimals = precisionForSpan(maximum - minimum, 3);
+        m_yRangeMinimumSpinBox->setDecimals(decimals);
+        m_yRangeMaximumSpinBox->setDecimals(decimals);
         m_yRangeMinimumSpinBox->setValue(minimum);
         m_yRangeMaximumSpinBox->setValue(maximum);
     }

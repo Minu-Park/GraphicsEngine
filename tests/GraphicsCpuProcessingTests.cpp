@@ -413,6 +413,44 @@ void failCompositionWithoutAllocatingOrMutatingInputs()
     assert(engine.stats().managedBytes == 0);
     assert(mono.data()[0] == 1 && mono.data()[mono.stride + 1] == 4);
 }
+
+void measureLargeOffsetTinyRangeAndTightRectangle()
+{
+    GraphicsFrameBuilder builder;
+    RangeFrame frame;
+    frame.width = 2;
+    frame.height = 1;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.xScale = 1.0;
+    frame.yScale = 1.0;
+    frame.zOffset = 1000.0;
+    frame.zScale = 1.0e-6;
+    frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    const GraphicsCpu::RectangleRoi all{0.5, 0.0, 2.0, 1.0, 0.0};
+    const auto millimeters = GraphicsCpu::measureRectangle(
+        frame, RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, all).value();
+    assert(millimeters.count == 2);
+    assert(std::abs(millimeters.minimum - 1000.0) < 1e-12);
+    assert(std::abs(millimeters.maximum - 1000.000001) < 1e-12);
+    assert(std::abs((millimeters.mean - 1000.0) - 0.0000005) < 1e-12);
+    const auto nanometers = GraphicsCpu::measureRectangle(
+        frame, RangeFrameChannel::Range, GraphicsLengthUnit::Nanometer, all).value();
+    assert(std::abs(nanometers.minimum - 1.0e9) < 1e-6);
+    assert(std::abs(nanometers.maximum - (1.0e9 + 1.0)) < 1e-6);
+
+    // A tiny ROI over a large image keeps the exact source sample at its edge
+    // and finds no samples outside the image.
+    std::vector<std::uint8_t> pattern(64U * 32U);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 64; ++x)
+            pattern[static_cast<std::size_t>(y) * 64U + static_cast<std::size_t>(x)]
+                = static_cast<std::uint8_t>((x + y) & 0xff);
+    const auto large = image<std::uint8_t>(GraphicsImagePixelFormat::Mono8, 64, 32, 64, pattern);
+    const auto corner = GraphicsCpu::measureRectangle(large, {63.0, 31.0, 1.0, 1.0, 0.0}).value();
+    assert(corner.count == 1 && corner.mean == ((63 + 31) & 0xff));
+    const auto outside = GraphicsCpu::measureRectangle(large, {200.0, 200.0, 1.0, 1.0, 0.0}).value();
+    assert(outside.total == 0 && outside.count == 0);
+}
 }
 
 void testUnpackImageCodes();
@@ -429,5 +467,6 @@ int main()
     measureCalibratedRangeFields();
     composeCroppedOverlapAndLifetime();
     failCompositionWithoutAllocatingOrMutatingInputs();
+    measureLargeOffsetTinyRangeAndTightRectangle();
     testUnpackImageCodes();
 }

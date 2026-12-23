@@ -143,6 +143,26 @@ void addFloatArray(vtkPointData* pointData,
 }
 
 template <typename Values>
+void addDoubleArray(vtkPointData* pointData,
+                    const char* name,
+                    const Values& values)
+{
+    if (!pointData || values.empty())
+    {
+        return;
+    }
+    auto array = vtkSmartPointer<vtkDoubleArray>::New();
+    array->SetName(name);
+    array->SetNumberOfComponents(1);
+    array->SetNumberOfTuples(static_cast<vtkIdType>(values.size()));
+    for (std::size_t index = 0; index < values.size(); ++index)
+    {
+        array->SetValue(static_cast<vtkIdType>(index), values[index]);
+    }
+    pointData->AddArray(array);
+}
+
+template <typename Values>
 void addByteArray(vtkPointData* pointData,
                   const char* name,
                   const Values& values)
@@ -225,13 +245,14 @@ void addRangePointData(vtkPointData* pointData,
 {
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
-    std::vector<float> worldZ(count, std::numeric_limits<float>::quiet_NaN());
+    std::vector<double> worldZ(count, std::numeric_limits<double>::quiet_NaN());
     for (std::size_t index = 0; index < count; ++index)
     {
-        worldZ[index] = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
+        worldZ[index] = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
+            frame, index, GraphicsLengthUnit::Millimeter);
     }
     addFloatArray(pointData, "Range", frame.zValues);
-    addFloatArray(pointData, "Z", worldZ);
+    addDoubleArray(pointData, "Z", worldZ);
     addByteArray(pointData, "ValidMask", frame.validMask);
     addFloatArray(pointData, "Intensity", frame.intensity);
     addFloatArray(pointData, "Confidence", frame.confidence);

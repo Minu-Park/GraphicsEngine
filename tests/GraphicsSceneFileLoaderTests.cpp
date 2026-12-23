@@ -2873,6 +2873,14 @@ void GraphicsSceneFileLoaderTests::rangeExportsKeepNanometresFarFromTheOrigin()
         grid->GetOutput()->GetPoint(samples[point], position.data());
         checkPoint(point, position);
     }
+    vtkDataArray* const zArray = grid->GetOutput()->GetPointData()->GetArray("Z");
+    QVERIFY(zArray != nullptr && zArray->IsA("vtkDoubleArray"));
+    QCOMPARE(zArray->GetNumberOfTuples(), vtkIdType(6));
+    for (std::size_t sample = 0; sample < 6U; ++sample)
+    {
+        QVERIFY(std::abs(zArray->GetTuple1(static_cast<vtkIdType>(sample))
+                         - (50.0 + 1.e-6 * static_cast<double>(sample))) < 1.e-12);
+    }
 
     // The origin 100.000001 mm is not a Float32 value either.
     range.xOffset = 100.000001;
