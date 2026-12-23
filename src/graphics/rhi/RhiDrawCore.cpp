@@ -628,9 +628,7 @@ bool DrawCore::ensureBuffers(Scene& scene)
     if (!vertices->create()) return false;
     std::unique_ptr<QRhiBuffer> indices;
     if (scene.indexed()) {
-        // Also a vertex buffer, so that draw() can bind it before it is complete.
-        indices.reset(m_rhi->newBuffer(QRhiBuffer::Immutable,
-            QRhiBuffer::IndexBuffer | QRhiBuffer::VertexBuffer, quint32(ibytes)));
+        indices.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, quint32(ibytes)));
         if (!indices->create()) return false;
     }
     scene.vertices = std::move(vertices);
@@ -753,9 +751,8 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     if (m_upload && !completes) {
         // QRhi on Metal writes a static buffer only when it is bound. Without
         // this, every piece would be written in the frame that first draws it.
-        const std::array<QRhiCommandBuffer::VertexInput,2> pending{{
-            {m_upload->vertices.get(),0}, {m_upload->indices.get(),0}}};
-        commands.setVertexInput(0,m_upload->indexed() ? 2 : 1,pending.data());
+        const QRhiCommandBuffer::VertexInput pending(m_upload->vertices.get(),0);
+        commands.setVertexInput(0,1,&pending,m_upload->indices.get(),0,QRhiCommandBuffer::IndexUInt32);
     }
     if (!drawn) {
         commands.endPass();
