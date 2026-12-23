@@ -85,6 +85,13 @@ struct ScalarChannel
 {
     ScalarFieldSource source{};
     std::vector<float> values;
+    // Values are stored relative to this source value so a Float32 GPU
+    // upload keeps differences at a large offset. Ranges stay absolute.
+    double origin = 0.0;
+    // True when origin is the minimum of a Fixed range, otherwise it is the
+    // minimum finite source value (or the midpoint for a span wider than
+    // Float32).
+    bool fixedOrigin = false;
     // Of the finite values; without one the channel has no range.
     bool hasRange = false;
     double minimum = 0.0;
