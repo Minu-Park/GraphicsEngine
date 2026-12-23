@@ -518,8 +518,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_main_cache_warm_workflow_is_trusted_main_only_and_matches_cache_key(self):
         text = (HERE.parent / "workflows" / "main-cache-warm.yml").read_text(encoding="utf-8")
-        self.assertIn("branches: [main]", text)
-        self.assertNotIn("pull_request", text)
+        self.assertIn("\non:\n  workflow_dispatch: {}\n", text)
+        self.assertNotRegex(text, r"(?m)^  (?:push|pull_request|pull_request_target|schedule):")
         self.assertIn("github.repository == 'Minu-Park/GraphicsEngine'", text)
         self.assertIn("github.ref == 'refs/heads/main'", text)
         self.assertIn("toJSON(github.event.repository.private) == 'false'", text)

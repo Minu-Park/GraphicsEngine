@@ -1,14 +1,6 @@
 name: GE main compiler cache warm
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
-      - 'RELEASE_NOTE.md'
-      - 'AGENTS.md'
-      - 'MEMORY.md'
   workflow_dispatch: {}
 
 permissions:
