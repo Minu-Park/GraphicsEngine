@@ -1,6 +1,8 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsFileDialog.h"
 #include "graphics/rhi/RhiViewerWidget.h"
+#include "engine/range/RangeFrameGeometryBuilder.h"
+#include "engine/GraphicsDiagnosticBuffers.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsImageWriter.h"
@@ -80,6 +82,79 @@ std::optional<QPointF> markerCenter(const QImage& image, QSize logicalSize)
         return std::nullopt;
     return QPointF((bounds.x()+bounds.width()*.5)*logicalSize.width()/image.width(),
                    (bounds.y()+bounds.height()*.5)*logicalSize.height()/image.height());
+}
+
+/** Projects one world point with the widget's public camera and screen projection. */
+std::array<double, 2> projectedDisplayPoint(const ge::rhi::RhiViewerWidget& view,
+                                            const double x, const double y, const double z)
+{
+    const auto camera = view.cameraState();
+    if (!camera || view.width() <= 0 || view.height() <= 0) return {qQNaN(), qQNaN()};
+    std::array<double, 3> direction{};
+    for (int axis = 0; axis < 3; ++axis) direction[axis] = camera->focalPoint[axis] - camera->position[axis];
+    const auto basis = GraphicsScreenProjection::cameraBasis(direction, camera->viewUp);
+    if (!basis.valid) return {qQNaN(), qQNaN()};
+    const std::array<double, 3> offset{x - camera->position[0], y - camera->position[1], z - camera->position[2]};
+    const auto dot = [](const std::array<double, 3>& left, const std::array<double, 3>& right) {
+        return left[0] * right[0] + left[1] * right[1] + left[2] * right[2];
+    };
+    const double aspect = double(view.width()) / double(view.height());
+    double ndcX = 0.0, ndcY = 0.0;
+    if (camera->parallelProjection) {
+        ndcX = dot(offset, basis.right) / (camera->parallelScale * aspect);
+        ndcY = dot(offset, basis.up) / camera->parallelScale;
+    } else {
+        const double length = std::sqrt(dot(direction, direction));
+        if (!(length > 0.0)) return {qQNaN(), qQNaN()};
+        std::array<double, 3> unit{};
+        for (int axis = 0; axis < 3; ++axis) unit[axis] = direction[axis] / length;
+        const double depth = dot(offset, unit);
+        if (!(depth > 0.0)) return {qQNaN(), qQNaN()};
+        const double halfAngleTan = std::tan(camera->viewAngle * 0.008726646259971648);
+        ndcX = dot(offset, basis.right) / (depth * halfAngleTan * aspect);
+        ndcY = dot(offset, basis.up) / (depth * halfAngleTan);
+    }
+    const auto matrix = GraphicsScreenProjection::normalizedDeviceMatrix(
+        view.screenProjection(), view.width(), view.height());
+    const double screenX = matrix[0] * ndcX + matrix[1] * ndcY;
+    const double screenY = matrix[4] * ndcX + matrix[5] * ndcY;
+    return {(screenX + 1.0) * view.width() * 0.5, (screenY + 1.0) * view.height() * 0.5};
+}
+
+double cameraDistance(const GraphicsCameraState& camera)
+{
+    return std::hypot(camera.position[0] - camera.focalPoint[0],
+                      camera.position[1] - camera.focalPoint[1],
+                      camera.position[2] - camera.focalPoint[2]);
+}
+
+std::array<double, 3> cameraDirection(const GraphicsCameraState& camera)
+{
+    std::array<double, 3> direction{};
+    for (int axis = 0; axis < 3; ++axis) direction[axis] = camera.focalPoint[axis] - camera.position[axis];
+    const double length = std::hypot(direction[0], direction[1], direction[2]);
+    for (double& value : direction) value = length > 0.0 ? value / length : 0.0;
+    return direction;
+}
+
+GraphicsFrame explicitRangeFrame(std::vector<float> xs, std::vector<float> ys, std::vector<float> zs)
+{
+    GraphicsFrameBuilder builder;
+    RangeFrame range;
+    range.width = 2;
+    range.height = static_cast<int>(zs.size() / 2U);
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    auto x = builder.adopt(std::move(xs));
+    auto y = builder.adopt(std::move(ys));
+    auto z = builder.adopt(std::move(zs));
+    if (!x || !y || !z) return {};
+    range.xValues = std::move(x).value();
+    range.yValues = std::move(y).value();
+    range.zValues = std::move(z).value();
+    builder.addRange("primary", std::move(range));
+    auto frame = std::move(builder).publish();
+    return frame ? std::move(frame).value() : GraphicsFrame{};
 }
 
 GraphicsFrame scalarFrame(std::uint32_t first)
@@ -353,6 +428,638 @@ private slots:
         QVERIFY2(native, qPrintable(QStringLiteral("The native display probe cannot use QPA %1").arg(platform)));
     }
 
+    void appearanceContractsRejectBeforeMutation()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        SurfaceRenderOptions surface;
+        surface.opacity = 0;
+        surface.edgeColor = {0, 1, 0.5};
+        widget.setSurfaceRenderOptions(surface);
+        QVERIFY(widget.surfaceRenderOptions() == surface);
+        auto invalidSurface = surface;
+        invalidSurface.edgeColor[0] = 1.01;
+        widget.setSurfaceRenderOptions(invalidSurface);
+        QVERIFY(widget.surfaceRenderOptions() == surface);
+        invalidSurface = surface;
+        invalidSurface.opacity = std::numeric_limits<double>::quiet_NaN();
+        widget.setSurfaceRenderOptions(invalidSurface);
+        QVERIFY(widget.surfaceRenderOptions() == surface);
+        PointCloudRenderOptions points;
+        points.pointSize = 100;
+        widget.setPointCloudRenderOptions(points);
+        QVERIFY(widget.pointCloudRenderOptions() == points);
+        for (const double size : {0.999, 100.001, std::numeric_limits<double>::quiet_NaN()}) {
+            auto invalidPoints = points;
+            invalidPoints.pointSize = size;
+            widget.setPointCloudRenderOptions(invalidPoints);
+            QVERIFY(widget.pointCloudRenderOptions() == points);
+        }
+    }
+
+    void cameraAdjustmentLimitsRejectBeforeMutation()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        InitialView3D hint;
+        hint.parallelProjection = false;
+        widget.setInitialViewHint(hint);
+        widget.setPointCloud(directPointCloud(5.f), 1);
+        const auto initial = widget.cameraState();
+        QVERIFY(initial);
+        for (const double invalid : {-361.0, 361.0, std::numeric_limits<double>::quiet_NaN(),
+                                     std::numeric_limits<double>::infinity()}) {
+            widget.rotateCamera(invalid, 0);
+            QCOMPARE(widget.cameraState()->position, initial->position);
+            widget.rotateCamera(0, invalid);
+            QCOMPARE(widget.cameraState()->position, initial->position);
+            QCOMPARE(widget.cameraState()->viewUp, initial->viewUp);
+        }
+        for (const double invalid : {0.009, 100.001, std::numeric_limits<double>::quiet_NaN(),
+                                     std::numeric_limits<double>::infinity()}) {
+            widget.zoomCamera(invalid);
+            QCOMPARE(widget.cameraState()->position, initial->position);
+            QCOMPARE(widget.cameraState()->parallelScale, initial->parallelScale);
+        }
+        for (const double factor : {0.01, 100.0}) {
+            QVERIFY(widget.setCameraState(*initial));
+            widget.zoomCamera(factor);
+            const auto after = widget.cameraState();
+            QVERIFY(after);
+            QVERIFY(graphicsCameraStateIsValid(*after));
+            QVERIFY(after->position != initial->position);
+        }
+    }
+
+    void diagnosticsFollowRetainedPayloads()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        const auto samples = [&widget]() {
+            return widget.diagnosticRenderTiming().value(QStringLiteral("samples")).toString().toULongLong();
+        };
+        widget.setDiagnosticsEnabled(true);
+        auto revision = widget.allocateConversionRevision();
+        widget.setPointCloud(directPointCloud(5.f), revision);
+        QTRY_VERIFY_WITH_TIMEOUT(paintedSamples(widget.grabFramebuffer()) > 0, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(samples() > 0, 3000);
+        const auto recorded = samples();
+        GraphicsDiagnosticBuffers buffers;
+        widget.appendDiagnosticBuffers(buffers);
+        const auto totals = buffers.totals();
+        QVERIFY(totals.sourceBytes > 0);
+        QVERIFY(totals.derivedExclusiveBytes > 0);
+        QVERIFY(totals.reservedVectorCapacityBytes >= totals.derivedExclusiveBytes);
+
+        widget.setDiagnosticsEnabled(false);
+        revision = widget.allocateConversionRevision();
+        widget.setPointCloud(directPointCloud(4.f), revision);
+        QTRY_VERIFY_WITH_TIMEOUT(paintedSamples(widget.grabFramebuffer()) > 0, 5000);
+        QCoreApplication::processEvents();
+        QCOMPARE(samples(), recorded);
+        widget.setDiagnosticsEnabled(true);
+        QCOMPARE(samples(), std::uint64_t(0U));
+
+        widget.clearData();
+        GraphicsDiagnosticBuffers cleared;
+        widget.appendDiagnosticBuffers(cleared);
+        QCOMPARE(cleared.totals().totalBytes, std::uint64_t(0U));
+    }
+
+    void resetPreservesInitialHintDistance()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        InitialView3D hint;
+        hint.distanceScale = 1.15;
+        widget.setInitialViewHint(hint);
+        widget.setPreserveCameraOnHintChange(true);
+        widget.setPointCloud(directPointCloud(5.f), 1);
+        const auto initial = widget.cameraState();
+        QVERIFY(initial);
+        const double initialDistance = cameraDistance(*initial);
+        widget.rotateCamera(25, 12);
+        widget.zoomCamera(2);
+        widget.resetCamera();
+        const auto reset = widget.cameraState();
+        QVERIFY(reset);
+        QVERIFY(std::abs(cameraDistance(*reset) - initialDistance) < 1e-8);
+    }
+
+    void unusableHintDistanceKeepsTheFittedDistance_data()
+    {
+        QTest::addColumn<double>("scale");
+        QTest::addColumn<double>("expectedScale");
+        QTest::newRow("valid") << 2.5 << 2.5;
+        QTest::newRow("large but usable") << 1.0e9 << 1.0e9;
+        QTest::newRow("beyond the camera range") << 1.0e20 << 1.0;
+        QTest::newRow("overflows when multiplied") << (std::numeric_limits<double>::max)() << 1.0;
+        QTest::newRow("infinite") << std::numeric_limits<double>::infinity() << 1.0;
+        QTest::newRow("not a number") << std::numeric_limits<double>::quiet_NaN() << 1.0;
+    }
+
+    void unusableHintDistanceKeepsTheFittedDistance()
+    {
+        QFETCH(double, scale);
+        QFETCH(double, expectedScale);
+        const auto distanceFor = [](const double distanceScale) {
+            ge::rhi::RhiViewerWidget widget;
+            widget.resize(640, 480);
+            InitialView3D hint;
+            hint.distanceScale = distanceScale;
+            widget.setInitialViewHint(hint);
+            widget.setPointCloud(directPointCloud(5.f), 1);
+            const auto camera = widget.cameraState();
+            return camera ? cameraDistance(*camera) : 0.0;
+        };
+        const double fitted = distanceFor(1.0);
+        QVERIFY(fitted > 0.0);
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        InitialView3D hint;
+        hint.distanceScale = scale;
+        widget.setInitialViewHint(hint);
+        widget.setPointCloud(directPointCloud(5.f), 1);
+        const auto camera = widget.cameraState();
+        QVERIFY(camera);
+        const double distance = cameraDistance(*camera);
+        QVERIFY2(std::abs(distance / fitted - expectedScale) < 1.0e-6 * expectedScale,
+                 qPrintable(QStringLiteral("distance %1, fitted %2").arg(distance).arg(fitted)));
+        widget.resetCamera();
+        const auto afterReset = widget.cameraState();
+        QVERIFY(afterReset);
+        QVERIFY2(std::abs(cameraDistance(*afterReset) / fitted - expectedScale) < 1.0e-6 * expectedScale,
+                 qPrintable(QStringLiteral("distance after reset %1").arg(cameraDistance(*afterReset))));
+    }
+
+    void resetRestoresCapturedCameraState()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        widget.setPointCloud(directPointCloud(5.f), 1);
+        const auto initial = widget.cameraState();
+        QVERIFY(initial);
+        widget.rotateCamera(37, 23);
+        widget.zoomCamera(1.4);
+        widget.resetCamera();
+        const auto restored = widget.cameraState();
+        QVERIFY(restored);
+        QCOMPARE(restored->position, initial->position);
+        QCOMPARE(restored->focalPoint, initial->focalPoint);
+        QCOMPARE(restored->viewUp, initial->viewUp);
+        QCOMPARE(restored->viewAngle, initial->viewAngle);
+        QCOMPARE(restored->parallelScale, initial->parallelScale);
+        QCOMPARE(restored->parallelProjection, initial->parallelProjection);
+        QCOMPARE(restored->clippingRange, initial->clippingRange);
+        QCOMPARE(restored->windowCenter, (std::array<double, 2>{0.0, 0.0}));
+        QCOMPARE(restored->viewShear, (std::array<double, 3>{0.0, 0.0, 0.0}));
+    }
+
+    void resetFitsChangedGeometry_data()
+    {
+        QTest::addColumn<bool>("pointCloud");
+        QTest::newRow("surface") << false;
+        QTest::newRow("point cloud") << true;
+    }
+
+    void resetFitsChangedGeometry()
+    {
+        QFETCH(bool, pointCloud);
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        std::uint64_t revision = 0;
+        const auto present = [&](const GraphicsFrame& frame) {
+            const auto range = frame.ranges().front().payload;
+            if (pointCloud) {
+                GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                std::vector<std::size_t> rows;
+                auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &rows);
+                QVERIFY(cloud);
+                widget.setPointCloud(std::move(cloud).value(), std::make_shared<const RangeFrame>(range),
+                                     std::move(rows), ++revision);
+            } else {
+                widget.setRangeFrame(RangeFrame(range), ++revision);
+            }
+        };
+        const GraphicsFrame first = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3});
+        const GraphicsFrame second = explicitRangeFrame({8, 8.5, 8, 8.5}, {-5, -5, -4.5, -4.5}, {0, 1, 2, 3});
+        QVERIFY(first.isValid() && second.isValid());
+        present(first);
+        const auto initial = widget.cameraState();
+        QVERIFY(initial);
+        const auto direction = cameraDirection(*initial);
+        present(second);
+        widget.rotateCamera(37, 23);
+        widget.zoomCamera(2);
+        widget.resetCamera();
+        const auto fitted = widget.cameraState();
+        QVERIFY(fitted);
+        const std::array<double, 3> center{8.25, -4.75, 1.5};
+        QCOMPARE(fitted->focalPoint, center);
+        const auto resetDirection = cameraDirection(*fitted);
+        for (int axis = 0; axis < 3; ++axis)
+            QVERIFY2(std::abs(resetDirection[axis] - direction[axis]) < 1e-9,
+                     qPrintable(QStringLiteral("direction axis %1").arg(axis)));
+        const auto position = fitted->position;
+        widget.resetCamera();
+        QCOMPARE(widget.cameraState()->position, position);
+    }
+
+    void screenProjectionChangeKeepsCameraUntilReset()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        widget.setRangeFrame(RangeFrame(explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3}).ranges().front().payload), 1);
+        widget.rotateCamera(37, 23);
+        widget.zoomCamera(1.4);
+        const auto tilted = widget.cameraState();
+        QVERIFY(tilted);
+        widget.setScreenProjection({90.0, true});
+        const auto afterProjection = widget.cameraState();
+        QVERIFY(afterProjection);
+        QCOMPARE(afterProjection->position, tilted->position);
+        QCOMPARE(afterProjection->focalPoint, tilted->focalPoint);
+        QCOMPARE(afterProjection->viewUp, tilted->viewUp);
+        QCOMPARE(afterProjection->parallelScale, tilted->parallelScale);
+        widget.resetCamera();
+        const auto reset = widget.cameraState();
+        QVERIFY(reset);
+        QVERIFY(reset->position != tilted->position);
+        widget.setScreenProjection({});
+        widget.resetCamera();
+        const auto resetUntransformed = widget.cameraState();
+        QVERIFY(resetUntransformed);
+        QCOMPARE(resetUntransformed->position, reset->position);
+        QCOMPARE(resetUntransformed->viewUp, reset->viewUp);
+    }
+
+    void cameraStateRoundTripKeepsDisplayedOrientation_data()
+    {
+        QTest::addColumn<double>("rotation");
+        QTest::addColumn<bool>("reflected");
+        QTest::newRow("plain") << 0.0 << false;
+        QTest::newRow("reflected") << 0.0 << true;
+        QTest::newRow("rotated reflected") << 90.0 << true;
+    }
+
+    void cameraStateRoundTripKeepsDisplayedOrientation()
+    {
+        QFETCH(double, rotation);
+        QFETCH(bool, reflected);
+        const GraphicsScreenProjection::Transform projection{rotation, reflected};
+        const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3});
+        const auto present = [&](ge::rhi::RhiViewerWidget& widget) {
+            widget.resize(640, 480);
+            widget.setScreenProjection(projection);
+            widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        };
+        const std::array<std::array<double, 3>, 2> samples{{{0.0, 0.0, 0.0}, {0.5, 0.4, 0.0}}};
+        ge::rhi::RhiViewerWidget source;
+        present(source);
+        source.rotateCamera(28, 14);
+        source.zoomCamera(1.6);
+        const auto captured = source.cameraState();
+        QVERIFY(captured);
+        const auto expected = std::array{projectedDisplayPoint(source, samples[0][0], samples[0][1], samples[0][2]),
+                                         projectedDisplayPoint(source, samples[1][0], samples[1][1], samples[1][2])};
+        if (reflected) {
+            ge::rhi::RhiViewerWidget unprojected;
+            unprojected.resize(640, 480);
+            unprojected.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+            QVERIFY(unprojected.setCameraState(*captured));
+            const auto plain = projectedDisplayPoint(unprojected, samples[1][0], samples[1][1], samples[1][2]);
+            QVERIFY2(std::abs(plain[1] - expected[1][1]) > 1.0,
+                     "a reflected view must not coincide with the unprojected view");
+        }
+        ge::rhi::RhiViewerWidget restored;
+        present(restored);
+        QVERIFY(restored.setCameraState(*captured));
+        QCOMPARE(restored.cameraState()->position, captured->position);
+        QCOMPARE(restored.cameraState()->viewUp, captured->viewUp);
+        QCOMPARE(restored.screenProjection().rotationDegrees, rotation);
+        QCOMPARE(restored.screenProjection().reflected, reflected);
+        const auto actual = std::array{projectedDisplayPoint(restored, samples[0][0], samples[0][1], samples[0][2]),
+                                       projectedDisplayPoint(restored, samples[1][0], samples[1][1], samples[1][2])};
+        for (std::size_t index = 0; index < expected.size(); ++index)
+            QVERIFY2(std::abs(actual[index][0] - expected[index][0]) < 1e-6
+                         && std::abs(actual[index][1] - expected[index][1]) < 1e-6,
+                     qPrintable(QStringLiteral("rotation=%1 reflected=%2 sample=%3")
+                                    .arg(rotation).arg(reflected).arg(index)));
+    }
+
+    void screenRotationIsIsometricOnAnyViewport_data()
+    {
+        QTest::addColumn<int>("width");
+        QTest::addColumn<int>("height");
+        QTest::addColumn<double>("rotation");
+        QTest::addColumn<bool>("reflected");
+        for (const auto& size : {std::pair{640, 480}, std::pair{1280, 800},
+                                 std::pair{1920, 480}, std::pair{300, 900},
+                                 std::pair{480, 480}}) {
+            const QByteArray label = QByteArray::number(size.first) + 'x' + QByteArray::number(size.second);
+            QTest::newRow(qPrintable(label + " rot0")) << size.first << size.second << 0.0 << false;
+            QTest::newRow(qPrintable(label + " rot30")) << size.first << size.second << 30.0 << false;
+            QTest::newRow(qPrintable(label + " rot90")) << size.first << size.second << 90.0 << false;
+            QTest::newRow(qPrintable(label + " rot-25 refl")) << size.first << size.second << -25.0 << true;
+            QTest::newRow(qPrintable(label + " rot30 refl")) << size.first << size.second << 30.0 << true;
+        }
+    }
+
+    void screenRotationIsIsometricOnAnyViewport()
+    {
+        QFETCH(int, width);
+        QFETCH(int, height);
+        QFETCH(double, rotation);
+        QFETCH(bool, reflected);
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(width, height);
+        const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 0, 0, 0});
+        widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        widget.setScreenProjection({rotation, reflected});
+        const auto project = [&widget](const double x, const double y) {
+            return projectedDisplayPoint(widget, x, y, 0.0);
+        };
+        const auto origin = project(0.0, 0.0);
+        const auto column = project(1.0, 0.0);
+        const auto row = project(0.0, 1.0);
+        const double columnX = column[0] - origin[0], columnY = column[1] - origin[1];
+        const double rowX = row[0] - origin[0], rowY = row[1] - origin[1];
+        const double columnLength = std::hypot(columnX, columnY);
+        const double rowLength = std::hypot(rowX, rowY);
+        QVERIFY(columnLength > 0.0 && rowLength > 0.0);
+        const double cosine = std::clamp((columnX * rowX + columnY * rowY) / (columnLength * rowLength),
+                                         -1.0, 1.0);
+        const double orthogonality = std::acos(cosine) * 180.0 / 3.14159265358979323846;
+        QVERIFY2(std::abs(orthogonality - 90.0) < 1e-6,
+                 qPrintable(QStringLiteral("%1x%2 rotation=%3 reflected=%4 orthogonality=%5")
+                                .arg(width).arg(height).arg(rotation).arg(reflected).arg(orthogonality)));
+        QVERIFY2(std::abs(columnLength / rowLength - 1.0) < 1e-6,
+                 qPrintable(QStringLiteral("%1x%2 rotation=%3 reflected=%4 length ratio=%5")
+                                .arg(width).arg(height).arg(rotation).arg(reflected)
+                                .arg(columnLength / rowLength)));
+    }
+
+    void clearDataDropsProjection()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        widget.setScreenProjection({0.0, true});
+        const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3});
+        widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        QCOMPARE(widget.screenProjection().reflected, true);
+        QVERIFY(widget.cameraState());
+        widget.clearData();
+        QCOMPARE(widget.screenProjection().reflected, false);
+        QCOMPARE(widget.screenProjection().rotationDegrees, 0.0);
+        QVERIFY(!widget.cameraState());
+        QVERIFY(!widget.hasTriangles());
+        QCOMPARE(widget.stagedInspectionRevision(), std::uint64_t(0U));
+        widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 2);
+        ge::rhi::RhiViewerWidget reference;
+        reference.resize(640, 480);
+        reference.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        QCOMPARE(widget.cameraState()->focalPoint, reference.cameraState()->focalPoint);
+        for (const auto& point : {std::array{0.0, 0.0, 0.0}, std::array{1.0, 1.0, 3.0}}) {
+            const auto actual = projectedDisplayPoint(widget, point[0], point[1], point[2]);
+            const auto expected = projectedDisplayPoint(reference, point[0], point[1], point[2]);
+            QVERIFY(std::abs(actual[0] - expected[0]) < 1e-6
+                    && std::abs(actual[1] - expected[1]) < 1e-6);
+        }
+    }
+
+    void screenProjectionRebuildsForResize()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 0, 0, 0});
+        widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        widget.setScreenProjection({30.0, false});
+        const auto orthogonality = [&widget] {
+            const auto origin = projectedDisplayPoint(widget, 0.0, 0.0, 0.0);
+            const auto column = projectedDisplayPoint(widget, 1.0, 0.0, 0.0);
+            const auto row = projectedDisplayPoint(widget, 0.0, 1.0, 0.0);
+            const double columnX = column[0] - origin[0], columnY = column[1] - origin[1];
+            const double rowX = row[0] - origin[0], rowY = row[1] - origin[1];
+            const double lengths = std::hypot(columnX, columnY) * std::hypot(rowX, rowY);
+            if (lengths <= 0.0) return 180.0;
+            return std::acos(std::clamp((columnX * rowX + columnY * rowY) / lengths, -1.0, 1.0))
+                * 180.0 / 3.14159265358979323846;
+        };
+        QVERIFY(std::abs(orthogonality() - 90.0) < 1e-6);
+        widget.resize(1920, 480);
+        QVERIFY2(std::abs(orthogonality() - 90.0) < 1e-6,
+                 qPrintable(QStringLiteral("orthogonality after resize = %1").arg(orthogonality())));
+        widget.setScreenProjection({30.0, false});
+        QVERIFY2(std::abs(orthogonality() - 90.0) < 1e-6,
+                 qPrintable(QStringLiteral("orthogonality after re-apply = %1").arg(orthogonality())));
+    }
+
+    void surfaceAndPointCloudShareProjectionAndCamera()
+    {
+        const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3});
+        for (const bool reflected : {false, true}) {
+            ge::rhi::RhiViewerWidget widget;
+            widget.resize(640, 480);
+            widget.setScreenProjection({0.0, reflected});
+            widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+            const auto surfaceCamera = widget.cameraState();
+            QVERIFY(surfaceCamera);
+            const auto sample = projectedDisplayPoint(widget, 1.0, 1.0, 3.0);
+            const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
+            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            std::vector<std::size_t> rows;
+            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows);
+            QVERIFY(cloud);
+            widget.setPointCloud(std::move(cloud).value(), range, std::move(rows), 2);
+            QCOMPARE(widget.screenProjection().reflected, reflected);
+            const auto cloudCamera = widget.cameraState();
+            QVERIFY(cloudCamera);
+            QCOMPARE(cloudCamera->position, surfaceCamera->position);
+            QCOMPARE(cloudCamera->viewUp, surfaceCamera->viewUp);
+            const auto cloudDisplay = projectedDisplayPoint(widget, 1.0, 1.0, 3.0);
+            QVERIFY(std::abs(cloudDisplay[0] - sample[0]) < 1e-6
+                    && std::abs(cloudDisplay[1] - sample[1]) < 1e-6);
+            widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 3);
+            QCOMPARE(widget.screenProjection().reflected, reflected);
+            QCOMPARE(widget.cameraState()->position, surfaceCamera->position);
+        }
+    }
+
+    void actorSwitchKeepsHintProjection()
+    {
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        InitialView3D hint;
+        hint.parallelProjection = true;
+        widget.setInitialViewHint(hint);
+        widget.setRangeFrame(RangeFrame(explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3}).ranges().front().payload), 1);
+        QVERIFY(widget.cameraState()->parallelProjection);
+        widget.setPointCloud(directPointCloud(0.5f, 2), 2);
+        QVERIFY(widget.cameraState()->parallelProjection);
+    }
+
+    void fileHintSurvivesModeSwitchUntilClear()
+    {
+        const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3});
+        QVERIFY(frame.isValid());
+        const auto grid = frame.ranges().front().payload;
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(640, 480);
+        widget.setPreserveCameraOnHintChange(true);
+        InitialView3D first;
+        first.lookDirection = {0, 0, -1};
+        first.viewUp = {0, 1, 0};
+        first.parallelProjection = true;
+        InitialView3D second;
+        second.lookDirection = {0, 0, 1};
+        second.viewUp = {0, -1, 0};
+        second.parallelProjection = false;
+        widget.setInitialViewHint(first);
+        widget.setRangeFrame(RangeFrame(grid), 1);
+        const auto initial = widget.cameraState();
+        QVERIFY(initial && initial->parallelProjection);
+        const auto direction = cameraDirection(*initial);
+        QVERIFY(direction[2] < -0.99);
+        widget.setInitialViewHint(second);
+        widget.setRangeFrame(RangeFrame(grid), 2);
+        const auto switched = widget.cameraState();
+        QVERIFY(switched && switched->parallelProjection);
+        QCOMPARE(switched->position, initial->position);
+        QCOMPARE(switched->viewUp, initial->viewUp);
+        widget.resetCamera();
+        const auto reset = widget.cameraState();
+        QVERIFY(reset && reset->parallelProjection);
+        const auto resetDirection = cameraDirection(*reset);
+        for (int axis = 0; axis < 3; ++axis)
+            QVERIFY(std::abs(resetDirection[axis] - direction[axis]) < 1e-9);
+        widget.clearData();
+        widget.setInitialViewHint(second);
+        widget.setRangeFrame(RangeFrame(grid), 3);
+        const auto afterClear = widget.cameraState();
+        QVERIFY(afterClear && !afterClear->parallelProjection);
+        const auto clearDirection = cameraDirection(*afterClear);
+        QVERIFY(clearDirection[2] > 0.99);
+    }
+
+    void nativeDragMovesNearFaceAlongPointer_data()
+    {
+        QTest::addColumn<double>("rotation");
+        QTest::addColumn<bool>("reflected");
+        QTest::addColumn<double>("dx");
+        QTest::addColumn<double>("dy");
+        QTest::newRow("plain down") << 0.0 << false << 0.0 << -40.0;
+        QTest::newRow("plain up") << 0.0 << false << 0.0 << 40.0;
+        QTest::newRow("plain right") << 0.0 << false << 40.0 << 0.0;
+        QTest::newRow("plain left") << 0.0 << false << -40.0 << 0.0;
+        QTest::newRow("reflected down") << 0.0 << true << 0.0 << -40.0;
+        QTest::newRow("reflected up") << 0.0 << true << 0.0 << 40.0;
+        QTest::newRow("reflected right") << 0.0 << true << 40.0 << 0.0;
+        QTest::newRow("reflected left") << 0.0 << true << -40.0 << 0.0;
+        QTest::newRow("180 reflected down") << 180.0 << true << 0.0 << -40.0;
+        QTest::newRow("180 reflected right") << 180.0 << true << 40.0 << 0.0;
+        QTest::newRow("rotated 35 down") << 35.0 << false << 0.0 << -40.0;
+        QTest::newRow("rotated 35 right") << 35.0 << false << 40.0 << 0.0;
+        QTest::newRow("rotated -25 reflected down") << -25.0 << true << 0.0 << -40.0;
+    }
+
+    void nativeDragMovesNearFaceAlongPointer()
+    {
+        QFETCH(double, rotation);
+        QFETCH(bool, reflected);
+        QFETCH(double, dx);
+        QFETCH(double, dy);
+        const int width = 640, height = 480;
+        GraphicsFrameBuilder builder;
+        std::vector<float> xyz;
+        for (const float z : {0.6F, -0.6F})
+            for (const float x : {-0.5F, 0.5F})
+                for (const float y : {-0.5F, 0.5F})
+                    xyz.insert(xyz.end(), {x, y, z});
+        auto xyzSpan = builder.adopt(std::move(xyz));
+        QVERIFY(xyzSpan);
+        PointCloudData cloud;
+        cloud.xyz = std::move(xyzSpan).value();
+        const auto drag = [&](ge::rhi::RhiViewerWidget& widget, const double displayX, const double displayY) {
+            const QPointF start(width / 2.0, height / 2.0);
+            const QPointF end = start + QPointF(displayX, -displayY);
+            const QPointF global = widget.mapToGlobal(start.toPoint());
+            QMouseEvent press(QEvent::MouseButtonPress, start, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent move(QEvent::MouseMove, end, widget.mapToGlobal(end.toPoint()),
+                             Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, end, widget.mapToGlobal(end.toPoint()),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&widget, &press);
+            QCoreApplication::sendEvent(&widget, &move);
+            QCoreApplication::sendEvent(&widget, &release);
+        };
+        const auto samplePoints = [](const PointCloudData& source) {
+            std::array<std::array<double, 3>, 8> points{};
+            for (std::size_t index = 0; index < points.size(); ++index)
+                for (int axis = 0; axis < 3; ++axis)
+                    points[index][axis] = source.xyz[index * 3U + std::size_t(axis)];
+            return points;
+        };
+        const auto points = samplePoints(cloud);
+
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(width, height);
+        widget.setScreenProjection({rotation, reflected});
+        widget.setPointCloud(PointCloudData(cloud), 1);
+        QVERIFY(widget.cameraState());
+        std::array<std::array<double, 2>, 8> before{};
+        for (std::size_t index = 0; index < points.size(); ++index)
+            before[index] = projectedDisplayPoint(widget, points[index][0], points[index][1], points[index][2]);
+        drag(widget, dx, dy);
+        std::array<std::array<double, 2>, 8> after{};
+        for (std::size_t index = 0; index < points.size(); ++index)
+            after[index] = projectedDisplayPoint(widget, points[index][0], points[index][1], points[index][2]);
+        const auto worstDeviation = [](const std::array<std::array<double, 2>, 8>& start,
+                                       const std::array<std::array<double, 2>, 8>& end,
+                                       const std::array<double, 2>& dragVector) {
+            double worst = 0.0;
+            for (std::size_t index = 0; index < 4; ++index) {
+                const double movedX = end[index][0] - start[index][0];
+                const double movedY = end[index][1] - start[index][1];
+                const double movedLength = std::hypot(movedX, movedY);
+                const double dragLength = std::hypot(dragVector[0], dragVector[1]);
+                Q_ASSERT(movedLength > 1.0e-9);
+                const double cosine = std::clamp((movedX * dragVector[0] + movedY * dragVector[1])
+                                                / (movedLength * dragLength), -1.0, 1.0);
+                worst = std::max(worst, std::acos(cosine) * 180.0 / 3.14159265358979323846);
+            }
+            return worst;
+        };
+        int following = 0;
+        for (std::size_t index = 0; index < 4; ++index) {
+            if ((after[index][0] - before[index][0]) * dx + (after[index][1] - before[index][1]) * dy > 0.0)
+                ++following;
+        }
+        QVERIFY2(following == 4,
+                 qPrintable(QStringLiteral("rotation=%1 reflected=%2 drag=(%3,%4) near-face corners following=%5/4")
+                     .arg(rotation).arg(reflected).arg(dx).arg(dy).arg(following)));
+        const double applied = worstDeviation(before, after, {dx, dy});
+        const auto untransformed = GraphicsScreenProjection::displayedDeltaToUntransformed({rotation, reflected}, dx, dy);
+
+        ge::rhi::RhiViewerWidget plain;
+        plain.resize(width, height);
+        plain.setScreenProjection({});
+        plain.setPointCloud(PointCloudData(cloud), 1);
+        QVERIFY(plain.cameraState());
+        std::array<std::array<double, 2>, 8> plainBefore{};
+        for (std::size_t index = 0; index < points.size(); ++index)
+            plainBefore[index] = projectedDisplayPoint(plain, points[index][0], points[index][1], points[index][2]);
+        drag(plain, untransformed.x, untransformed.y);
+        std::array<std::array<double, 2>, 8> plainAfter{};
+        for (std::size_t index = 0; index < points.size(); ++index)
+            plainAfter[index] = projectedDisplayPoint(plain, points[index][0], points[index][1], points[index][2]);
+        const double reference = worstDeviation(plainBefore, plainAfter, {untransformed.x, untransformed.y});
+        QVERIFY2(std::abs(applied - reference) < 0.5,
+                 qPrintable(QStringLiteral("rotation=%1 reflected=%2 deviation=%3 reference=%4")
+                     .arg(rotation).arg(reflected).arg(applied).arg(reference)));
+    }
+
     void resourceInitialProjectionControlsDepthAndWheel_data()
     {
         QTest::addColumn<bool>("parallel");
@@ -394,7 +1101,7 @@ private slots:
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && viewer.viewState().camera3D.has_value(),5000);
-        if (native) QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
         const auto capture = [&]() {
             return native->grabFramebuffer();
         };
@@ -418,9 +1125,9 @@ private slots:
         const auto before = *viewer.viewState().camera3D;
         bool touchesEdge = false;
         const auto area = squares(&touchesEdge);
-        if (native && narrow) QVERIFY2(!touchesEdge,"The perspective fit must keep both squares inside a narrow canvas.");
+        if (narrow) QVERIFY2(!touchesEdge,"The perspective fit must keep both squares inside a narrow canvas.");
         const auto ratio = double(area[0]) / area[1];
-        qInfo() << "Initial resource projection:" << (native ? "RHI" : "VTK")
+        qInfo() << "Initial resource projection:" << "RHI"
                 << "parallel requested/actual" << parallel << before.parallelProjection
                 << "near/far square pixel ratio" << ratio;
         QVERIFY2(parallel ? std::abs(ratio-1.) < .10 : ratio > 1.20,
@@ -461,12 +1168,6 @@ private slots:
         QCOMPARE(viewer.setFrame(rangeFrame(350.f,101,11.f)).status,GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
-        const auto vtkWidgets = [](const GraphicsViewer& host) {
-            int count = 0;
-            for (const auto* child : host.findChildren<QWidget*>()) count += child->inherits("VtkViewWidget");
-            return count;
-        };
-        QCOMPARE(vtkWidgets(viewer), 0);
         QVERIFY(native != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
 
@@ -478,7 +1179,6 @@ private slots:
         });
         qputenv("GRAPHICSENGINE_VIEWER_BACKEND", "vtk");
         GraphicsViewer second(context);
-        QCOMPARE(vtkWidgets(second), 0);
         QVERIFY(second.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView")) != nullptr);
         qInfo() << "One actual Viewer backend for this process:" << "RHI";
     }
@@ -698,8 +1398,6 @@ private slots:
         auto* backend = viewer3DBackend(viewer);
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         QVERIFY(native && backend && readout);
-        for (const auto* child : viewer.findChildren<QWidget*>())
-            QVERIFY2(!child->inherits("VtkViewWidget"), "Native experimental build created a hidden legacy renderer");
         QCOMPARE(viewer.setFrame(scalarFrame(4294967295U)).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
@@ -928,7 +1626,7 @@ private slots:
         QCOMPARE(origin.setFrame(cornerlessRangeFrame(8)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(origin.presentationStats().rendered > originRendered,5000);
         QTRY_VERIFY_WITH_TIMEOUT(shows(originCanvas,8),5000);
-        qInfo() << "Detach, new frame and Attach Back drawn by" << (originCanvas.rhi ? "RHI" : "VTK");
+        qInfo() << "Detach, new frame and Attach Back drawn by" << "RHI";
     }
 
     void cameraGesturesMatchTrackballDirection_data()
@@ -999,9 +1697,7 @@ private slots:
         const auto capture = [&]() -> QImage {
             return native->grabFramebuffer();
         };
-        if (native) {
-            QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
-        }
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
         GraphicsCameraState camera;
         camera.parallelProjection = gesture != 4;
         camera.parallelScale = 1.5;
@@ -1047,7 +1743,7 @@ private slots:
         const bool horizontal = gesture == 0 || gesture == 2;
         // Programmatic elevation is already expressed in camera space.
         const double expectedSign = horizontal || (reflected && gesture != 5) ? -direction : direction;
-        qInfo() << "CAMERA_TRACKBALL" << (native ? "RHI" : "VTK")
+        qInfo() << "CAMERA_TRACKBALL" << "RHI"
                 << QTest::currentDataTag() << "eye" << eye[0] << eye[1] << eye[2]
                 << "focus" << focus[0] << focus[1] << focus[2];
         if (gesture <= 1 || gesture == 5) {
@@ -1497,7 +2193,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
-        if (!native) QSKIP("The perspective depth contract is specific to the RHI viewer");
+        QVERIFY(native);
         QVERIFY(readout);
         auto appearance = viewer.surfaceRenderOptions();
         appearance.colorMode = ColorMode::Original;
@@ -1649,7 +2345,7 @@ private slots:
         viewer.show();
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
-        if (!native) QSKIP("The tiny-fit contract is specific to the RHI viewer");
+        QVERIFY(native);
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D.has_value(),5000);
@@ -1726,7 +2422,7 @@ private slots:
         viewer.show();
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
-        if (!native) QSKIP("The nanometre camera contract is specific to the RHI viewer");
+        QVERIFY(native);
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         QVERIFY(readout);
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
@@ -1814,7 +2510,7 @@ private slots:
         viewer.show();
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
-        if (!native) QSKIP("The fallback-fit contract is specific to the RHI viewer");
+        QVERIFY(native);
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D.has_value(),5000);
@@ -1886,7 +2582,7 @@ private slots:
         viewer.show();
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
-        if (!native) QSKIP("The view-hint contract is specific to the RHI viewer");
+        QVERIFY(native);
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D.has_value(),2500);
@@ -2533,7 +3229,7 @@ private slots:
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && viewer.viewState().camera3D.has_value(),5000);
-        if (native) QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
 
         GraphicsCameraState camera;
         camera.parallelProjection = true;
@@ -2561,16 +3257,6 @@ private slots:
             return count;
         };
         QTRY_VERIFY_WITH_TIMEOUT(redPixels()>100,2000);
-        if (!native) {
-            // Reference the legacy visibility contract. Its different
-            // point-proximity picker is not the native face-hit oracle.
-            sidebar->setValue(0.);
-            QTRY_COMPARE_WITH_TIMEOUT(redPixels(),0,2000);
-            sidebar->setValue(1.);
-            QTRY_VERIFY_WITH_TIMEOUT(redPixels()>100,2000);
-            qInfo() << "VTK Surface opacity 1/0/1: pixels restored";
-            return;
-        }
         const QPoint hit = canvas->rect().center() + QPoint(4,-4);
         QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,hit);
         const auto picked = readout->text();
@@ -2608,7 +3294,6 @@ private slots:
     // The color settings of the Viewer reach the drawing, for the shown frame and for a new one.
     void displaySettingsRecolorTheScene()
     {
-        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") QSKIP("RHI colors only");
         QFETCH(bool,cloud);
         GraphicsViewer viewer(GraphicsFrameContext::local());
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);

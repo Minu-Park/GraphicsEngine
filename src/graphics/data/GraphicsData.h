@@ -24,7 +24,7 @@
  *
  * @details
  * Sensor-specific formats are normalized to RangeFrame before they reach the
- * renderer or VtkViewWidget.
+ * renderer.
  * `lengthUnit` identifies the adapter-native unit; render paths convert to
  * their required coordinate unit explicitly and numeric presentation may
  * select millimeters or micrometers.

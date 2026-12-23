@@ -5,6 +5,8 @@
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/presentation/DerivedBuildPipeline.h"
+#include "engine/range/GraphicsViewerPreparedRange.h"
+#include "engine/range/GraphicsViewerPreparedDraw.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsSaveCoordinator.h"
@@ -480,6 +482,14 @@ std::mutex dropLogMutex;
 QStringList dropLogs;
 std::mutex saveLogMutex;
 QStringList saveLogs;
+struct ViewerMessageCallbackContext
+{
+    GraphicsViewer* viewer = nullptr;
+    bool clear = false;
+    bool fired = false;
+    View3DBackend* orphanBackend = nullptr;
+};
+ViewerMessageCallbackContext* activeViewerMessageCallback = nullptr;
 template <typename T>
 GraphicsSpan<T> copySpan(GraphicsFrameBuilder& builder, std::initializer_list<T> values)
 {
@@ -2431,7 +2441,12 @@ private slots:
     void toolbarRotationUsesDisplayedDirections()
     {
         View3DBackend backend;
-        backend.setRangeFrame(makeRange());
+        const auto source = std::make_shared<const RangeFrame>(makeRange());
+        auto prepared = GraphicsViewerPreparedRange::build(*source, {}, nullptr);
+        QVERIFY(prepared);
+        const auto extent = prepared->extent();
+        auto holder = packPreparedRangeDrawPayload(prepared->value, source, {}, nullptr);
+        QVERIFY(backend.setPreparedRangePayload(extent, std::move(holder), 1));
         auto* view = rhiView(backend);
         QVERIFY(view);
         QVERIFY(view->cameraState().has_value());
@@ -3083,6 +3098,7 @@ private slots:
         QVERIFY(activeResourceId(engine).isEmpty());
         QVERIFY(engine.viewState().activeResourceId.empty());
     }
+    void failedPreparedPayloadCallbackMayDestroyOrClearViewer();
     void deferredGuiOrderedCancelsSafely_data();
     void deferredGuiOrderedCancelsSafely();
     void liveAdaptivePresentationKeepsUiResponsive();
@@ -3316,6 +3332,86 @@ private slots:
 private:
     void useCapacityOne(GraphicsViewer& engine);
 };
+
+void GraphicsEngineFrameRoutingTests::failedPreparedPayloadCallbackMayDestroyOrClearViewer()
+{
+    using Kind = graphics::presentation::DerivedBuildKind;
+    for (const Kind kind : {Kind::Surface, Kind::PointCloud})
+    {
+        for (const bool clearOnly : {false, true})
+        {
+            auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+            engine->resize(640, 480);
+            engine->show();
+            QVERIFY(QTest::qWaitForWindowExposed(engine));
+            QVERIFY(engine->setFrame(rangeFrameWith(makeRange())).admitted());
+            engine->setDisplayMode(kind == Kind::Surface ? GraphicsDisplayMode::Surface3D
+                                                         : GraphicsDisplayMode::PointCloud3D);
+            QTRY_VERIFY(!engine->m_derivedBuildPipeline->inFlight());
+            const auto source = engine->currentFrameView().rangeFrame;
+            QVERIFY(source);
+            auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
+            holder->failure = GraphicsViewerDrawFailure::TooLarge;
+            graphics::presentation::DerivedBuildFinished finished;
+            auto& result = finished.result;
+            result.kind = kind;
+            result.source = source;
+            result.drawPayload = holder;
+            if (kind == Kind::Surface)
+            {
+                auto prepared = GraphicsViewerPreparedRange::build(*source, {}, nullptr);
+                QVERIFY(prepared);
+                result.surface = std::make_shared<GraphicsViewerPreparedRange>(std::move(*prepared));
+            }
+            else
+            {
+                holder->pointCount = 1;
+            }
+            result.generation = engine->m_derivedBuildPipeline->generation();
+            ViewerMessageCallbackContext context;
+            context.viewer = engine;
+            context.clear = clearOnly;
+            activeViewerMessageCallback = &context;
+            const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& text) {
+                auto* active = activeViewerMessageCallback;
+                if (active == nullptr || active->fired
+                    || !text.contains(QStringLiteral("outcome=not-rendered stage=3d-view")))
+                    return;
+                active->fired = true;
+                if (active->clear)
+                {
+                    active->viewer->clearData();
+                    return;
+                }
+                active->orphanBackend = active->viewer->findChild<View3DBackend*>();
+                if (active->orphanBackend != nullptr)
+                    active->orphanBackend->setParent(nullptr);
+                delete active->viewer;
+                active->viewer = nullptr;
+            });
+            const auto restore = qScopeGuard([previous] {
+                qInstallMessageHandler(previous);
+                activeViewerMessageCallback = nullptr;
+            });
+            const QPointer<GraphicsViewer> guard(engine);
+            (void)engine->applyDerivedBuildResult(std::move(finished));
+            QVERIFY(context.fired);
+            if (clearOnly)
+            {
+                QVERIFY(guard);
+                QVERIFY(!engine->currentFrameView().hasValidRangeFrame());
+                delete engine;
+            }
+            else
+            {
+                QVERIFY(guard.isNull());
+                QVERIFY(context.orphanBackend != nullptr);
+            }
+            delete context.orphanBackend;
+            context.orphanBackend = nullptr;
+        }
+    }
+}
 
 void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPairedCommit_data()
 {

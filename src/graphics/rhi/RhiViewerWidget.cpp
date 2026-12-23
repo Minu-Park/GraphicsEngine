@@ -200,6 +200,12 @@ void RhiViewerWidget::setPointCloud(PointCloudData&& points, const std::uint64_t
     present(makeDrawPayload(points, ++m_internalRevision), revision);
 }
 
+void RhiViewerWidget::setInitialViewHint(std::optional<InitialView3D> hint)
+{
+    if (m_preserveHint && m_established) return;
+    m_hint = std::move(hint);
+}
+
 void RhiViewerWidget::setPointCloud(PointCloudData&& points, std::shared_ptr<const RangeFrame> source,
                                    std::vector<std::size_t> rows, const std::uint64_t revision)
 {

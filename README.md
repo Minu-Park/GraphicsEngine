@@ -1,6 +1,6 @@
 # GraphicsEngine
 
-GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organized range frames, point clouds, surface meshes, analysis views, and VTK-backed 3D presentation.
+GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organized range frames, point clouds, surface meshes, analysis views, and RHI-backed 3D presentation.
 
 ## Capabilities
 
@@ -20,8 +20,8 @@ and the independent portable consumer. Both use real GraphicsEngine frame data a
 ## Requirements
 
 - CMake 3.21 or newer and a C++17 compiler.
-- Qt 6.4 or newer for the full visualization target, with Widgets, Xml, Concurrent, OpenGL, and OpenGLWidgets.
-- VTK with the Qt/OpenGL, data-model, rendering, and geometry/image I/O modules requested by `CMakeLists.txt`.
+- Qt 6.12 or newer for the full visualization target, with Widgets, Xml, Concurrent, GuiPrivate, and ShaderTools.
+- VTK file I/O modules (data-model, geometry/image I/O, XML/PLY) only when the optional VTK file codecs are enabled; the 3D Viewer itself needs no VTK or Qt OpenGL modules.
 - OpenMP C++ support for the full visualization target. The contracts target does not export OpenMP.
 - libtiff development files are required for TIFF loading and lossless TIFF saving.
   Set `GRAPHICSENGINE_TIFF_ROOT` or add the installation prefix to `CMAKE_PREFIX_PATH`.
@@ -35,7 +35,7 @@ add_subdirectory(path/to/GraphicsEngine GraphicsEngine-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 ```
 
-`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker (authenticated handshake, epochs, credits, publish, share and release) without a renderer. Fresh `DEFAULT` and `HEADLESS` builds use the same [native frame transport](docs/operations/build.md#select-native-frameplane-in-a-renderer-source-build). The Qt/VTK Viewer remains available in renderer builds.
+`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker (authenticated handshake, epochs, credits, publish, share and release) without a renderer. Fresh `DEFAULT` and `HEADLESS` builds use the same [native frame transport](docs/operations/build.md#select-native-frameplane-in-a-renderer-source-build). The RHI Viewer remains available in renderer builds.
 
 Consumers that only convert SDK payloads into neutral frame values can link `GraphicsEngine::Contracts` instead. It has no Qt, VTK, OpenGL, or OpenMP dependency. The full visualization target consumes the contracts target and retains the presentation dependencies.
 
@@ -88,9 +88,9 @@ Use different build directories and install prefixes for each composition.
 
 ### Mesh projection without Qt or VTK
 
-- `DEFAULT` supplies native frame IPC and, when enabled, the Qt/VTK Viewer.
+- `DEFAULT` supplies native frame IPC and the Qt/RHI Viewer.
   The Viewer uses the same C++ mesh projection as the HEADLESS SDK.
-  It still uses Qt and VTK for rendering.
+  VTK is linked only when the optional file codecs are enabled.
 - `WIRE` supplies only Contracts and FrameWire; it does not include mesh projection.
 - A fresh `HEADLESS` build includes the static MeshProjection SDK by default,
   without Qt, VTK or the Viewer. Set `GRAPHICSENGINE_BUILD_MESH_PROJECTION=OFF`
@@ -128,7 +128,7 @@ work path that does not yet exist:
 
     cmake -Dproducer=build/mesh-headless -Dwork=/path/to/unused-proof -P tests/InstalledMeshProjectionConsumer/run.cmake
 
-The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsViewer::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used. It also routes VTK diagnostics, including OpenGL context failures, to Qt warnings instead of VTK's interactive output window.
+The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. The RHI Viewer sets up its own rendering surface; no pre-window OpenGL surface format is required.
 
 ```cpp
 #include "engine/GraphicsFrameContext.h"
@@ -137,7 +137,6 @@ The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a st
 
 int main(int argc, char* argv[])
 {
-    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication app(argc, argv);
 
     // The viewer builds derived frames in the context it is given; there is no default context.
@@ -153,8 +152,8 @@ Live producers submit a `GraphicsFrame` through `GraphicsViewer::setFrame()` wit
 
 ## Current Performance Boundaries
 
-- The VTK/OpenGL child is preinitialized with every engine instance so a later 2D-to-3D switch does not create a native context during the visible transition; reuse that child rather than recreating it.
-- Surface conversion materializes the full organized `RangeFrame` grid in VTK so rendered geometry remains exact; peak-memory and apply-time measurement remain open performance work.
+- The RHI 3D child is preinitialized with every engine instance so a later 2D-to-3D switch does not create a native rendering context during the visible transition; reuse that child rather than recreating it.
+- Surface conversion materializes the full organized `RangeFrame` grid for 3D presentation so rendered geometry remains exact; peak-memory and apply-time measurement remain open performance work.
 - Several conversion/render loops use OpenMP without a module-owned concurrency budget.
 - Range analysis can copy and process a complete frame on the GUI thread.
 

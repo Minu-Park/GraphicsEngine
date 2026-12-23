@@ -1,6 +1,6 @@
 #include "View3DBackend.h"
 #include "engine/GraphicsImageScalar.h"
-#include "engine/range/GraphicsViewerPreparedRange.h"
+#include "engine/range/GraphicsViewerPreparedDraw.h"
 #include "graphics/rhi/RhiViewerWidget.h"
 #include "graphics/data/ScreenProjection.h"
 
@@ -95,32 +95,9 @@ View3DBackend::View3DBackend(QWidget* parent)
     });
 }
 
-void View3DBackend::setScalarImage(
-    const GraphicsImage& image, const std::uint64_t conversionRevision)
-{
-    if (!graphicsImageCanFormSurface(image)) { clearData(); return; }
-    m_widget->setScalarImage(image, conversionRevision);
-    const bool hasTriangles = m_widget->hasTriangles();
-    m_statusIsPointCloud = false;
-    m_statusSummary = hasTriangles
-        ? tr("%1x%2 (X/Y pixels, Z value)").arg(image.width).arg(image.height)
-        : tr("No 3D frame");
-}
-
 void View3DBackend::setNextRangeInspectionResource(QString resource)
 {
     m_widget->setNextRangeInspectionResource(std::move(resource));
-}
-
-void View3DBackend::setPreparedRange(
-    GraphicsViewerPreparedRange&& geometry, std::shared_ptr<const RangeFrame> source,
-    const std::uint64_t conversionRevision)
-{
-    const auto [width, height] = geometry.extent();
-    if (!width || !height) { clearData(); return; }
-    const bool visible = m_widget->setPreparedRange(geometry.value, std::move(source), conversionRevision);
-    m_statusIsPointCloud = false;
-    m_statusSummary = visible ? tr("%1x%2").arg(width).arg(height) : tr("No 3D frame");
 }
 
 bool View3DBackend::setPreparedRangePayload(
@@ -135,12 +112,6 @@ bool View3DBackend::setPreparedRangePayload(
     m_statusSummary = visible ? tr("%1x%2").arg(width).arg(height) : tr("No 3D frame");
     reportDrawFailure(failure);
     return visible;
-}
-
-void View3DBackend::setRangeFrame(
-    const RangeFrame& frame, const std::uint64_t conversionRevision)
-{
-    setRangeFrame(RangeFrame(frame), conversionRevision);
 }
 
 void View3DBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
@@ -195,82 +166,6 @@ void View3DBackend::whenPresented(std::function<void()> completion)
     m_widget->whenRendered(std::move(completion));
 }
 
-void View3DBackend::setRangeFrame(
-    RangeFrame&& frame, const std::uint64_t conversionRevision)
-{
-    if (!frame.isValid())
-    {
-        clearData();
-        return;
-    }
-
-    const int width = frame.width;
-    const int height = frame.height;
-    m_widget->setRangeFrame(std::move(frame), conversionRevision);
-    m_statusIsPointCloud = false;
-    m_statusSummary = tr("%1x%2")
-        .arg(width)
-        .arg(height);
-}
-
-void View3DBackend::setPointCloud(
-    const PointCloudData& cloud, const std::uint64_t conversionRevision)
-{
-    if (!cloud.isValid())
-    {
-        clearData();
-        return;
-    }
-
-    setPointCloud(PointCloudData(cloud), conversionRevision);
-}
-
-void View3DBackend::setPointCloud(
-    PointCloudData&& cloud, const std::uint64_t conversionRevision)
-{
-    if (!cloud.isValid())
-    {
-        clearData();
-        return;
-    }
-
-    // Point clouds bypass surface generation and go straight into the 3D point path.
-    const std::size_t pointCount = cloud.xyz.size() / 3U;
-    m_widget->setPointCloud(std::move(cloud), conversionRevision);
-
-    if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
-    {
-        m_statusSummary = tr("%1 pts")
-            .arg(pointCount);
-        m_statusPointCount = pointCount;
-        m_statusIsPointCloud = true;
-    }
-}
-
-void View3DBackend::setPointCloud(PointCloudData&& cloud,
-                                   std::shared_ptr<const RangeFrame> source,
-                                   std::vector<std::size_t> rowPointStarts,
-                                   const std::uint64_t conversionRevision)
-{
-    if (!cloud.isValid())
-    {
-        clearData();
-        return;
-    }
-
-    const std::size_t pointCount = cloud.xyz.size() / 3U;
-    m_widget->setPointCloud(
-        std::move(cloud), std::move(source), std::move(rowPointStarts), conversionRevision);
-
-    if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
-    {
-        m_statusSummary = tr("%1 pts")
-            .arg(pointCount);
-        m_statusPointCount = pointCount;
-        m_statusIsPointCloud = true;
-    }
-}
-
 void View3DBackend::setPointCloudPayload(
     std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
     const std::uint64_t conversionRevision)
@@ -315,37 +210,6 @@ void View3DBackend::setScalarImagePayload(
     reportDrawFailure(failure);
 }
 
-void View3DBackend::setSurfaceMesh(
-    const SurfaceMeshData& mesh, const std::uint64_t conversionRevision)
-{
-    if (!mesh.isValid())
-    {
-        clearData();
-        return;
-    }
-
-    setSurfaceMesh(SurfaceMeshData(mesh), conversionRevision);
-}
-
-void View3DBackend::setSurfaceMesh(
-    SurfaceMeshData&& mesh, const std::uint64_t conversionRevision)
-{
-    if (!mesh.isValid())
-    {
-        clearData();
-        return;
-    }
-
-    const std::size_t pointCount = mesh.xyz.size() / 3U;
-    const std::size_t triangleCount = mesh.triangles.size() / 3U;
-    m_widget->setSurfaceMesh(std::move(mesh), conversionRevision);
-    m_statusIsPointCloud = false;
-    m_statusPointCount = 0;
-    m_statusSummary = tr("%1 pts / %2 tris")
-        .arg(pointCount)
-        .arg(triangleCount);
-}
-
 void View3DBackend::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
     m_widget->setSurfaceRenderOptions(options);
@@ -368,10 +232,6 @@ const PointCloudRenderOptions& View3DBackend::pointCloudRenderOptions() const no
 
 void View3DBackend::setInitialViewHint(std::optional<InitialView3D> view)
 {
-    if (m_preserveCameraOnHintChange && m_widget->cameraState().has_value())
-    {
-        return;
-    }
     m_widget->setInitialViewHint(std::move(view));
 }
 
@@ -387,7 +247,6 @@ InitialView3D View3DBackend::currentCameraView() const
 
 void View3DBackend::setPreserveCameraOnHintChange(bool preserve) noexcept
 {
-    m_preserveCameraOnHintChange = preserve;
     m_widget->setPreserveCameraOnHintChange(preserve);
 }
 

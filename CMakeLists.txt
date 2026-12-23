@@ -177,9 +177,9 @@ function(graphicsengine_assert_qt_core_only target_name)
     graphicsengine_assert_target_dependencies("${target_name}" TRUE FALSE)
 endfunction()
 
-# Renderer-neutral sources must not include VTK/QVTK headers or anything under
-# graphics/vtk/. The engine/backends 3D adapter is the seam that may name the
-# concrete renderers; these owners stay renderer-neutral.
+# Renderer-neutral sources must not include VTK/QVTK headers. The
+# engine/backends 3D adapter is the seam that may name the concrete RHI
+# renderer; these owners stay renderer-neutral.
 function(graphicsengine_assert_neutral_includes_no_vtk)
     set(_guarded_files "")
     file(GLOB_RECURSE _rhi_files LIST_DIRECTORIES FALSE
@@ -1480,7 +1480,7 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     qt_add_executable(GraphicsEnginePresentationPerfTests tests/perf/GraphicsEnginePresentationPerfTests.cpp)
     target_include_directories(GraphicsEnginePresentationPerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(GraphicsEnginePresentationPerfTests PRIVATE GraphicsEngine::Viewer
-        Qt6::Widgets Qt6::OpenGLWidgets VTK::GUISupportQt VTK::RenderingOpenGL2 OpenMP::OpenMP_CXX)
+        Qt6::Widgets OpenMP::OpenMP_CXX)
     target_compile_definitions(GraphicsEnginePresentationPerfTests PRIVATE
         GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"
         GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
@@ -1489,10 +1489,10 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
         PRIVATE
             GraphicsEngine::Viewer
             Qt6::Widgets
-            VTK::CommonCore
-            VTK::CommonDataModel
-            VTK::RenderingCore
             OpenMP::OpenMP_CXX)
+    if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
+        target_link_libraries(GraphicsEnginePerfTests PRIVATE VTK::CommonCore VTK::CommonDataModel)
+    endif()
     target_compile_definitions(GraphicsEnginePerfTests
         PRIVATE
             GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"

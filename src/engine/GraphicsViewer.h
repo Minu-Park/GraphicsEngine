@@ -1303,6 +1303,8 @@ private:
      *          the active resource's hint before a camera has been established.
      */
     [[nodiscard]] GraphicsScreenProjection::Transform resolveScreenProjection() const;
+    /** Re-applies the source-grid projection to the 3D backend when a root is active. */
+    void updateScreenProjection();
     /**
      * @brief Returns the camera hint that the active 3D view will install.
      * @details Hints are per resource, and Surface3D and PointCloud3D can carry

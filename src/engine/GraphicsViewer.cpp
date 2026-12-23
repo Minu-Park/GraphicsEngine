@@ -1522,7 +1522,8 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             Q_ASSERT(result.drawPayload);
             m_view3DBackend->setPreparedRangePayload(
                 result.surface->extent(), std::move(result.drawPayload), result.conversionRevision);
-            m_view3DBackend->setScreenProjection(resolveScreenProjection());
+            if (!self) return {true, true};
+            updateScreenProjection();
         }
         else if (result.cloud.isValid()
                  || (result.drawPayload && result.drawPayload->pointCount > 0))
@@ -1545,7 +1546,8 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             m_view3DBackend->setPointCloudPayload(
                 std::move(result.drawPayload),
                 result.conversionRevision);
-            m_view3DBackend->setScreenProjection(resolveScreenProjection());
+            if (!self) return {true, true};
+            updateScreenProjection();
         }
         else
         {
@@ -1596,7 +1598,8 @@ void GraphicsViewer::showDirectGeometry(graphics::presentation::DerivedBuildResu
         m_view3DBackend->setScalarImagePayload(
             QSize(image->width, image->height), std::move(result.drawPayload), result.conversionRevision);
     }
-    m_view3DBackend->setScreenProjection(resolveScreenProjection());
+    if (!self) return;
+    updateScreenProjection();
 }
 
 void GraphicsViewer::completeDerivedViewReset(
@@ -8410,8 +8413,7 @@ void GraphicsViewer::resetView()
         const QPointer<GraphicsViewer> self(this);
         m_view3DBackend->resetView();
         if (!self) return;
-        if (m_activeView.root && m_view3DBackend->cameraState().has_value())
-            m_view3DBackend->setScreenProjection(resolveScreenProjection());
+        updateScreenProjection();
         // The geometry still being built was not on screen for this reset.
         m_derivedViewReset.reset();
         if (m_derivedBuildPipeline->inFlight())
@@ -8843,6 +8845,12 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
     return GraphicsScreenProjection::gridTransformThroughCamera(columnDirection, rowDirection, basis);
 }
 
+void GraphicsViewer::updateScreenProjection()
+{
+    if (!m_activeView.root) return;
+    m_view3DBackend->setScreenProjection(resolveScreenProjection());
+}
+
 const std::optional<InitialView3D>& GraphicsViewer::surfaceHintForActiveResource() const noexcept
 {
     return m_activeView.surfaceInitialView;
@@ -8951,7 +8959,11 @@ void GraphicsViewer::applyVisibleBackendPayload()
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
     // Resolve against the established camera before replacing the displayed payload.
-    if (render) m_view3DBackend->setScreenProjection(resolveScreenProjection());
+    if (render)
+    {
+        updateScreenProjection();
+        if (!self || !imageBackendGuard) return;
+    }
     const auto buildKind = activeDerivedBuildKind();
     if (!buildKind || (m_derivedBuildPipeline->isRunning() && m_derivedBuildPipeline->runningKind() != *buildKind))
         cancelDerivedBuild();
