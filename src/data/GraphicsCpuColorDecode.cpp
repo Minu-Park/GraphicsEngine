@@ -1,7 +1,7 @@
 #include "data/GraphicsCpuColorDecode.h"
 
 #include "data/detail/ColorDecodeRows.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <limits>
 #include <new>

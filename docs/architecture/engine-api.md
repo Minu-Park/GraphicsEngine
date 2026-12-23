@@ -403,7 +403,6 @@ session, lease and credit rules. Only the way a session is opened is new.
 | --- | --- |
 | `GraphicsProducer::importFrame()` after `registerProducer()` | `GraphicsEngine::importFrame()` |
 | `GraphicsProducer::context()` | `GraphicsFrameBuilder(GraphicsEngine&)` |
-| 18 installed headers under `engine/` and `graphics/data/` | `GraphicsEngine/GraphicsFrame.h` |
 | `reserve<T>()`, `seal()`, `copy()`, `adopt()`, `borrow()`, `slice()` and `content()` are public next to `add*()` and `publish()` | Internal |
 | `GraphicsRangeFrameWriter`, `writeGraphicsImage()`, `planGraphics*Write()`, `appendGraphicsAligned()` | Internal to the builder |
 | A producer can call `beginFrame(bytes)` with a size of its own | Only the builder calls it |
@@ -419,7 +418,6 @@ session, lease and credit rules. Only the way a session is opened is new.
 | FrameBridge offers refuse unshared storage | One copy into shared memory |
 | Only a process that the host started can connect | Any process of the same user can connect by name |
 | FramePlane has its own protocol number | Peers compare GraphicsEngine versions |
-| One installed package and SDK component per internal library, such as `GraphicsEngineFrameBridge` and `FrameBridgeSDK` | One `GraphicsEngine` package that holds only Contracts; everything else comes as source |
 
 ## Order and acceptance
 

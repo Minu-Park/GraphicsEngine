@@ -1,6 +1,6 @@
 #include "engine/presentation/DerivedBuildPipeline.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/range/GraphicsViewerPreparedRange.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 

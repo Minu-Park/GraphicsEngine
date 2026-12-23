@@ -4,7 +4,7 @@
  * @file ManagedArenaBlock.h
  * @brief Backend-private base class unifying heap and mapping-backed arena blocks.
  *
- * Not installed in EngineSDK. ManagedArena manages both ManagedAllocation
+ * ManagedArena manages both ManagedAllocation
  * (in-process heap) and GraphicsSharedAllocation (IPC mapping-backed) under
  * the same mutex, budget limits, writable tracking, and per-producer idle list
  * while keeping their idle reuse pools strictly segregated by BackingKind.
@@ -12,7 +12,7 @@
 
 #include "backend/GraphicsEngine.h"
 #include "GraphicsEngineBackendExport.h"
-#include "engine/GraphicsAllocation.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "backend/GraphicsMemoryBudget.h"
 
 #include <array>

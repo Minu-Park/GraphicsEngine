@@ -9,7 +9,7 @@
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #endif
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <cassert>
 #include <cmath>

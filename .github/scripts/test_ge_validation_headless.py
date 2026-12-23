@@ -21,8 +21,8 @@ class PortablePresetTests(unittest.TestCase):
 
         pattern = re.compile(preset("testPresets")["filter"]["include"]["name"])
         self.assertEqual([], [name for name in sorted(headless.EXPECTED_TESTS) if not pattern.search(name)])
-        # The command-line case runs the portable application itself, not a test executable.
-        targets = headless.EXPECTED_TESTS - {"GraphicsEngineWorkbenchPortableCliTests"}
+        # The command-line case runs the portable application itself, and the package test is a script.
+        targets = headless.EXPECTED_TESTS - {"GraphicsEngineWorkbenchPortableCliTests", headless.PACKAGE_TEST}
         self.assertEqual(set(), targets - set(preset("buildPresets")["targets"]))
 
 

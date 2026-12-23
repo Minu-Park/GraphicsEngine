@@ -1,5 +1,5 @@
 #include "engine/GraphicsViewer.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/MeasurementSnapshot.h"
 

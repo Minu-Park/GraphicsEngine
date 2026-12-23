@@ -12,9 +12,7 @@
 #undef NDEBUG
 #endif
 
-#include "engine/GraphicsFrameAdapter.h"
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsSourceDescriptor.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <array>
 #include <atomic>

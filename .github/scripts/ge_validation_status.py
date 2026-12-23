@@ -186,8 +186,35 @@ def latest_pending(head: str, base: str, run_id: int, context: str) -> dict | No
     return status
 
 
+def publish_pending_on_previous_main(env, number: int, head: str, base: str, run_id: int,
+                                     branch: str | None) -> bool:
+    """Show a run whose base stopped being the tip of main before its first status."""
+    pr = open_head(number, head)
+    if (pr is None or (branch is not None and pr["head"]["ref"] != branch) or
+            flow.remote_tip(pr["head"]["ref"]) != head):
+        return False
+    binding = {**pr, "base": {**pr["base"], "sha": base}}
+    run = flow.object_value(flow.api(f"actions/runs/{run_id}"), "previous-main status run")
+    if (run.get("id") != run_id or run.get("run_attempt") != 1 or
+            not flow.run_is_exact(run, binding, flow.official_workflow())):
+        raise flow.Refused("previous-main status does not bind to this official first-attempt run")
+    authorized_dispatcher(run, env)
+    # Runs on different bases have no common order, so an existing row always stays.
+    context = f"{BUILD_LABEL} / PR #{number}"
+    if any(row.get("context") == context for row in flow.pages(f"commits/{head}/statuses", query=("per_page=100",))):
+        return False
+    current = open_head(number, head)
+    if current is None or current["head"]["ref"] != pr["head"]["ref"]:
+        return False
+    state, description = STATES["pending"]
+    post_status(head, run_id, context, state, f"{description} (base {base[:12]})")
+    return True
+
+
 def publish_previous_main(env, number: int, head: str, base: str, run_id: int,
                           result: str, branch: str | None = None) -> bool:
+    if result == "pending":
+        return publish_pending_on_previous_main(env, number, head, base, run_id, branch)
     if result not in PREVIOUS_MAIN:
         return False
     pr = open_head(number, head)

@@ -37,96 +37,44 @@ target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 
 `GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker (authenticated handshake, epochs, credits, publish, share and release) without a renderer. Fresh `DEFAULT` and `HEADLESS` builds use the same [native frame transport](docs/operations/build.md#select-native-frameplane-in-a-renderer-source-build). The RHI Viewer remains available in renderer builds.
 
-Consumers that only convert SDK payloads into neutral frame values can link `GraphicsEngine::Contracts` instead. It has no Qt, VTK, OpenGL, or OpenMP dependency. The full visualization target consumes the contracts target and retains the presentation dependencies.
+### Frame types only
 
-A renderer-disabled build without tests or the benchmark does not need Qt or VTK:
+A consumer that only reads or creates frames, such as a device plugin, links `GraphicsEngine::Contracts` and includes one header. It needs no Qt, VTK, OpenMP or compiled GraphicsEngine library.
+
+```cpp
+#include <GraphicsEngine/GraphicsFrame.h>
+
+auto frame = GraphicsFrame::fromRange(z, width, height);
+```
+
+[Creating a frame](docs/architecture/engine-api.md#creating-a-frame) describes the types. The target comes from the source tree:
 
 ```cmake
 set(GRAPHICSENGINE_BUILD_RENDERER OFF CACHE BOOL "" FORCE)
-add_subdirectory(path/to/GraphicsEngine GraphicsEngine-contracts-build)
+add_subdirectory(path/to/GraphicsEngine GraphicsEngine-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Contracts)
 ```
 
-To build and install without Qt or VTK, configure in its own build directory:
+or from the installed package, which holds these headers and nothing else:
+
+```cmake
+find_package(GraphicsEngine CONFIG REQUIRED)
+target_link_libraries(consumer PRIVATE GraphicsEngine::Contracts)
+```
+
+[Install the frame types](docs/operations/build.md#install-the-frame-types) explains how to create the package.
+
+### Without Qt or VTK
+
+`HEADLESS` builds every part except the Viewer and needs neither Qt nor VTK:
 
     cmake -S . -B build-headless -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DGRAPHICSENGINE_BUILD_TESTS=ON
     cmake --build build-headless --config Release
     ctest --test-dir build-headless -C Release --output-on-failure
-    cmake --install build-headless --config Release --prefix <fresh-prefix>
 
-For single-config generators, also set `-DCMAKE_BUILD_TYPE=Release`.
-Use `find_package(GraphicsEngineEngine CONFIG REQUIRED)` and link
-`GraphicsEngine::Engine` to manage frame storage and producer lifetimes.
-`WIRE` is the smaller standalone profile if only the frame wire codec and
-contracts are needed; use `find_package(GraphicsEngineFrameWire CONFIG REQUIRED)`
-and link `GraphicsEngine::FrameWire`. `HEADLESS` includes these packages as well.
-For native range-to-point-cloud and range-to-surface conversion, use
-`find_package(GraphicsEngineRangeGeometry CONFIG REQUIRED)` and link
-`GraphicsEngine::RangeGeometry`. This static HEADLESS package depends only on
-Contracts, not Engine, Qt, VTK, or OpenMP. A component-only installation needs
-both `WireSDK` (which contains the matching Contracts) and `RangeGeometrySDK`
-in the same prefix.
-On Windows, Linux and desktop macOS, a fresh `HEADLESS` build enables the
-native IPC and source-build FramePlane targets unless
-`GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=OFF` is requested. For installed
-C++ transport clients, use:
-
-```cmake
-find_package(GraphicsEngineNativeIpc CONFIG REQUIRED)
-target_link_libraries(consumer PRIVATE GraphicsEngine::NativeIpc)
-```
-
-Include `<ipc/NativeIpcChannel.h>` and use `Ipc::native::IpcChannel`.
-This is the local-process transport, not an installed FramePlane SDK.
-See [the build guide](docs/operations/build.md#native-frame-plane)
-for installation, validation and migration boundaries.
-
-Neither standalone profile provides the Viewer. The same native transport is available in renderer builds.
-Use different build directories and install prefixes for each composition.
-
-<a id="optional-mesh-projection-without-qt"></a>
-
-### Mesh projection without Qt or VTK
-
-- `DEFAULT` supplies native frame IPC and the Qt/RHI Viewer.
-  The Viewer uses the same C++ mesh projection as the HEADLESS SDK.
-  VTK is linked only when the optional file codecs are enabled.
-- `WIRE` supplies only Contracts and FrameWire; it does not include mesh projection.
-- A fresh `HEADLESS` build includes the static MeshProjection SDK by default,
-  without Qt, VTK or the Viewer. Set `GRAPHICSENGINE_BUILD_MESH_PROJECTION=OFF`
-  to omit it.
-
-Configure in a fresh build directory and install the three components to the
-same prefix. No VTK SDK is needed:
-
-    cmake -G Ninja -S . -B build/mesh-headless -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_PROFILE=HEADLESS -DGRAPHICSENGINE_BUILD_RENDERER=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON -DCMAKE_DISABLE_FIND_PACKAGE_VTK=ON
-    cmake --build build/mesh-headless --target GraphicsEngineMeshProjection GraphicsEngineFrameWire
-    cmake --install build/mesh-headless --config Release --component WireSDK --prefix /path/to/mesh-sdk
-    cmake --install build/mesh-headless --config Release --component RangeGeometrySDK --prefix /path/to/mesh-sdk
-    cmake --install build/mesh-headless --config Release --component MeshProjectionSDK --prefix /path/to/mesh-sdk
-
-In a separate project, set `CMAKE_PREFIX_PATH` to the GE install prefix. The
-package finds the matching sibling RangeGeometry and Contracts packages:
-
-```cmake
-find_package(GraphicsEngineMeshProjection CONFIG REQUIRED)
-target_link_libraries(consumer PRIVATE GraphicsEngine::MeshProjection)
-```
-
-Use `<data/GraphicsMeshProjection.h>` and
-`GraphicsMeshProjection::project(builder, mesh, options)`. The rasterizer
-evaluates each triangle's projected grid bounding box, skips triangles with
-zero projected area, and includes samples whose three normalized barycentric
-coordinates are at least `-1e-12`, including outer edges and shared edges.
-Overlapping triangles select maximum depth for `Positive` and minimum depth
-for `Negative`. This rule replaces the former VTK ray tolerance, so boundary
-pixels can differ from earlier results. Mesh units are preserved; missed
-cells have NaN depth and zero validity.
-
-To install, relocate and run a separate SDK consumer, use a fresh absolute
-work path that does not yet exist:
-
-    cmake -Dproducer=build/mesh-headless -Dwork=/path/to/unused-proof -P tests/InstalledMeshProjectionConsumer/run.cmake
+For single-config generators, also set `-DCMAKE_BUILD_TYPE=Release`. Use a separate
+build directory for each profile. [Embedding](docs/operations/build.md#embed-a-headless-source-build)
+shows how another CMake project uses these targets.
 
 The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. The RHI Viewer sets up its own rendering surface; no pre-window OpenGL surface format is required.
 

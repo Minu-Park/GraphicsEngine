@@ -1,6 +1,6 @@
 #include "VtkPolyDataGeometry.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QFile>
 

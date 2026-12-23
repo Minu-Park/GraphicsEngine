@@ -20,7 +20,7 @@
  * API. It is used under the PresentationScheduler mutex.
  */
 
-#include "engine/GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <cstddef>
 #include <cstdint>

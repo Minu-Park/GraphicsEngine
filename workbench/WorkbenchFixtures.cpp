@@ -1,6 +1,6 @@
 #include "WorkbenchFixtures.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <cstdlib>

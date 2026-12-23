@@ -3,7 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuColorDecode.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <array>

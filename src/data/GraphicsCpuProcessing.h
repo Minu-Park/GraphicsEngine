@@ -1,10 +1,8 @@
 #pragma once
 
 #include "GraphicsEngineCpuExport.h"
-#include "engine/GraphicsFrameContext.h"
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/analysis/HistogramBinPlan.h"
-#include "graphics/data/GraphicsData.h"
 
 #include <cstdint>
 #include <optional>

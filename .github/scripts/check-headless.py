@@ -11,10 +11,16 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build" / "portable"
 NATIVE_FRAMEPLANE_TARGET = "GraphicsEngineNativeFramePlaneProcessTests"
-FRAMEBRIDGE_TARGET = "GraphicsEngineFrameBridge"
-FRAMEBRIDGE_TESTS = {"InstalledFrameBridgeConsumer", "InstalledFrameBridgeTransaction"}
-NATIVE_FRAMEPLANE_TESTS = {NATIVE_FRAMEPLANE_TARGET, "GraphicsEngineNativeFramePlaneReadWriteTest"}
-EXPECTED_TESTS = {
+FRAMEBRIDGE_TARGET = "GraphicsEngineFrameBridgeTests"
+PROCESS_TESTS = {
+    NATIVE_FRAMEPLANE_TARGET,
+    "GraphicsEngineNativeFramePlaneReadWriteTest",
+    FRAMEBRIDGE_TARGET,
+    "GraphicsEngineFrameBridgeTransactionTest",
+}
+# Installs the frame types and builds a separate consumer from the installed package.
+PACKAGE_TEST = "GraphicsEngineEmbeddedPluginSdkTest"
+EXPECTED_TESTS = {PACKAGE_TEST} | {
     f"GraphicsEngine{name}Tests"
     for name in (
         "WorkbenchPortable",
@@ -48,7 +54,6 @@ def check_configuration():
         "GRAPHICSENGINE_BUILD_RENDERER": "OFF",
         "GRAPHICSENGINE_BUILD_SHARED": "OFF",
         "GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE": "ON",
-        "GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK": "ON",
         "GRAPHICSENGINE_BUILD_TESTS": "ON",
         **{f"CMAKE_DISABLE_FIND_PACKAGE_{package}": "ON" for package in ("Qt5", "Qt6", "VTK")},
     }
@@ -86,7 +91,7 @@ def windows_imports(output):
     return sorted(set(libraries))
 
 
-def check_native_frameplane(proof, *, windows):
+def check_native_processes(proof, *, windows):
     if windows:
         # The static transport is linked into the one executable for parent and child.
         executable = BUILD / f"{NATIVE_FRAMEPLANE_TARGET}.exe"
@@ -94,65 +99,28 @@ def check_native_frameplane(proof, *, windows):
             ["dumpbin", "/NOLOGO", "/IMPORTS", str(executable)], cwd=ROOT, text=True,
         )
         print(f"Native FramePlane process test DLL imports (no Qt/VTK): {windows_imports(imports)}", flush=True)
-    report = proof / "native-frameplane.xml"
-    names = "|".join(sorted(NATIVE_FRAMEPLANE_TESTS))
+    report = proof / "native-processes.xml"
+    names = "|".join(sorted(PROCESS_TESTS))
     run(
         "ctest", "--test-dir", str(BUILD), "-R", f"^({names})$",
         "--no-tests=error", "--verbose", "--output-junit", str(report),
     )
-    check_results(report, NATIVE_FRAMEPLANE_TESTS)
-    print(f"Passed {len(NATIVE_FRAMEPLANE_TESTS)} required native FramePlane process tests", flush=True)
+    check_results(report, PROCESS_TESTS)
+    print(f"Passed {len(PROCESS_TESTS)} required native process tests", flush=True)
 
 
 def main():
     windows = os.name == "nt"
-    run(
-        "cmake", "--preset", "ge-portable", "-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON",
-        "-DGRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK=ON",
-    )
+    run("cmake", "--preset", "ge-portable", "-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON")
     check_configuration()
     run("cmake", "--build", "--preset", "ge-portable")
     run("cmake", "--build", "--preset", "ge-portable", "--target", NATIVE_FRAMEPLANE_TARGET, FRAMEBRIDGE_TARGET)
     with tempfile.TemporaryDirectory(prefix="ge-headless-") as temp:
-        # Windows TEMP can use an 8.3 alias while CMake reports the long path
-        # of the same installed library. Start with its physical spelling.
-        proof = Path(os.path.realpath(temp, strict=True))
+        proof = Path(temp)
         report = proof / "ctest.xml"
         run("ctest", "--preset", "ge-portable", "--no-tests=error", "--output-junit", str(report))
         check_results(report)
-        check_native_frameplane(proof, windows=windows)
-        run(
-            "cmake",
-            f"-Dproducer={BUILD.as_posix()}",
-            f"-Dwork={(proof / 'sdk').as_posix()}",
-            "-Dheadless=ON",
-            "-P",
-            "tests/InstalledHeadlessConsumer/run.cmake",
-        )
-        run(
-            "cmake",
-            f"-Dproducer={BUILD.as_posix()}",
-            f"-Dwork={(proof / 'range-geometry').as_posix()}",
-            "-P",
-            "tests/InstalledRangeGeometryConsumer/run.cmake",
-        )
-        run(
-            "cmake",
-            f"-Dproducer={BUILD.as_posix()}",
-            f"-Dwork={(proof / 'mesh-projection').as_posix()}",
-            "-P",
-            "tests/InstalledMeshProjectionConsumer/run.cmake",
-        )
-        framebridge_proof = proof / "framebridge"
-        run(
-            "cmake",
-            f"-Dproducer={BUILD.as_posix()}",
-            f"-Dwork={framebridge_proof.as_posix()}",
-            "-Dgenerator=Ninja",
-            "-P",
-            "tests/InstalledFrameBridgeConsumer/run.cmake",
-        )
-        check_results(framebridge_proof / "consumer.xml", FRAMEBRIDGE_TESTS)
+        check_native_processes(proof, windows=windows)
 
 
 if __name__ == "__main__":

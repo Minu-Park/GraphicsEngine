@@ -1,4 +1,4 @@
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsFileDialog.h"
 #include "graphics/rhi/RhiViewerWidget.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"

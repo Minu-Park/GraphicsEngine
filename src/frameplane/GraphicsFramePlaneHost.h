@@ -15,7 +15,7 @@
 
 #include "GraphicsEngineFramePlaneExport.h"
 #include "backend/GraphicsSharedBroker.h"
-#include "engine/GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "frameplane/GraphicsFramePlaneProtocol.h"
 #include "frameplane/GraphicsFramePlaneTypes.h"
 #include "frameplane/GraphicsPeerProcess.h"

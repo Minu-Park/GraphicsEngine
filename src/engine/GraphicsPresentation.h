@@ -11,8 +11,7 @@
  * GUI-thread marshalling and bounded ordered/latest admission.
  */
 
-#include "GraphicsFrame.h"
-#include "GraphicsSourceDescriptor.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <atomic>
 #include <cstdint>

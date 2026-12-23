@@ -27,7 +27,10 @@ The dispatcher and trusted hosted planner independently use
 `git merge-tree --write-tree` on that pair; conflicting, empty or moved
 inputs stop admission. The planner verifies the write-authorized dispatcher,
 not review text or review status, and determines scope from the verified
-combined tree.
+combined tree. A dispatch requires `main` at its tip. If `main` moves between the
+dispatch and the first step of the run, the run continues on the recorded base,
+provided that it is still in the history of `main`; the result then counts as a run on
+an earlier base, as described below.
 
 Each required native lane recomputes that same tree from the admitted
 immutable base and head. It materializes a local detached Git worktree,
@@ -98,7 +101,9 @@ trusted Plan/setup failure after successful binding to the current PR head
 and base. It does not represent a build failure or replace the build status.
 Stale or invalid bindings, unauthorized dispatches, and initial checkout
 failures are not published on the PR; see the Actions run for those details.
-A later successful Plan clears its earlier diagnostic. If `main` moves
+A later successful Plan clears its earlier diagnostic. A run whose base was already
+behind `main` before its pending status shows that status only when the PR has no build
+status yet. If `main` moves
 while validation is running, the final publisher can replace only that run's
 latest pending status on the unchanged open PR head. A previous-base pass is
 shown as a green **Passed on previous main; merge tool rechecks** status that
@@ -116,7 +121,7 @@ The validation workflow calls these platform lanes when required:
 
 | Workflow | Required coverage when affected |
 | --- | --- |
-| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDKs including VTK-free MeshProjection, and native FramePlane and FrameBridge process tests |
+| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, the installed frame types with a separate consumer, and native FramePlane and FrameBridge process tests |
 | [GE v2 Windows RHI checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows RHI-only tree: pinned Qt 6.12 on D3D11 WARP, full offscreen CTest, native-display probe, and Workbench pixels |
 
 The Viewer, its renderer and the Workbench are validated on Windows only. The hosted Linux coverage
@@ -155,10 +160,8 @@ discovery disabled. The two required parent/worker tests cover retained pixels
 after forced exit and a single ReadWrite peer that releases its targeted
 read-only offer, recovers its sole writer credit and publishes again before
 clean shutdown. On Windows the job also checks the test executable's ordinary
-and delay-load imports for Qt/VTK. The same build also opts into the static
-FrameBridge SDK and runs its existing relocated consumer checks with real
-parent/peer processes, including named routing and an atomic transaction.
-The regular portable preset and other SDK checks remain in place.
+and delay-load imports for Qt/VTK. The FrameBridge tests use real parent/peer
+processes as well, including named routing and an atomic transaction.
 
 The Windows RHI lane builds the full DEFAULT RHI renderer composition with tests enabled.
 It requires every test in the [required CTest list](../../.github/scripts/rhi-tests.txt),

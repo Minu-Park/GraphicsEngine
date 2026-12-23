@@ -3,7 +3,7 @@
 #include "detail/GraphicsObservedCancellation.h"
 #include "detail/GraphicsPointProjection.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <array>

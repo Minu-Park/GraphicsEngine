@@ -15,9 +15,7 @@
  * to the first range sample. Readers use the spans and must not assume offsets.
  */
 
-#include "engine/GraphicsFrameBuilder.h"
-#include "graphics/data/GraphicsData.h"
-#include "graphics/data/GraphicsRangeLayout.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <cstddef>
 #include <cstdint>

@@ -1,5 +1,4 @@
 # Exactly one source-built native transport, shared by the headless and renderer graphs.
-# Explicit public NativeIpc/FrameBridge package components remain HEADLESS-only.
 function(graphicsengine_add_native_transport)
     include(GenerateExportHeader)
     if(GRAPHICSENGINE_BUILD_SHARED)
@@ -20,22 +19,13 @@ function(graphicsengine_add_native_transport)
     generate_export_header(GraphicsEngineNativeIpc
         EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/native-ipc/GraphicsEngineNativeIpcExport.h")
     target_include_directories(GraphicsEngineNativeIpc PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/native-ipc>
-        $<INSTALL_INTERFACE:include/GraphicsEngine>)
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_BINARY_DIR}/native-ipc")
     set_target_properties(GraphicsEngineNativeIpc PROPERTIES
-        EXPORT_NAME NativeIpc VERSION ${PROJECT_VERSION}
+        VERSION ${PROJECT_VERSION}
         POSITION_INDEPENDENT_CODE ON
-        AUTOMOC OFF AUTORCC OFF AUTOUIC OFF
-        INTERFACE_GRAPHICSENGINE_IPC_ABI native)
-    set_property(TARGET GraphicsEngineNativeIpc APPEND PROPERTY
-        COMPATIBLE_INTERFACE_STRING GRAPHICSENGINE_IPC_ABI)
+        AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_compile_features(GraphicsEngineNativeIpc PUBLIC cxx_std_17)
-    if(APPLE)
-        set_property(TARGET GraphicsEngineNativeIpc PROPERTY INSTALL_RPATH "@loader_path")
-    elseif(UNIX)
-        set_property(TARGET GraphicsEngineNativeIpc PROPERTY INSTALL_RPATH "$ORIGIN")
-    endif()
     target_compile_definitions(GraphicsEngineNativeIpc PUBLIC
         GRAPHICSENGINE_NATIVE_BACKING GRAPHICSENGINE_NATIVE_IPC_TARGET)
     if(NOT GRAPHICSENGINE_BUILD_SHARED)
@@ -47,14 +37,9 @@ function(graphicsengine_add_native_transport)
         target_link_libraries(GraphicsEngineNativeIpc PRIVATE advapi32 bcrypt)
     endif()
     graphicsengine_assert_no_qt_or_vtk(GraphicsEngineNativeIpc)
-    if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-        include(cmake/GraphicsEngineInstallNativeIpc.cmake)
-    endif()
     graphicsengine_add_frame_plane()
-    if(GRAPHICSENGINE_BUILD_TESTS OR GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK)
-        include(cmake/GraphicsEngineFrameBridge.cmake)
-    endif()
     if(GRAPHICSENGINE_BUILD_TESTS)
+        include(cmake/GraphicsEngineFrameBridge.cmake)
         add_executable(GraphicsEngineNativeFramePlaneProcessTests
             tests/GraphicsNativeFramePlaneProcessTests.cpp)
         target_link_libraries(GraphicsEngineNativeFramePlaneProcessTests
@@ -66,6 +51,15 @@ function(graphicsengine_add_native_transport)
             COMMAND GraphicsEngineNativeFramePlaneProcessTests --read-write)
         set_tests_properties(GraphicsEngineNativeFramePlaneProcessTests
             GraphicsEngineNativeFramePlaneReadWriteTest PROPERTIES TIMEOUT 35)
+
+        add_executable(GraphicsEngineFrameBridgeTests tests/GraphicsFrameBridgeTests.cpp)
+        target_link_libraries(GraphicsEngineFrameBridgeTests PRIVATE GraphicsEngine::FrameBridge)
+        graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameBridgeTests)
+        add_test(NAME GraphicsEngineFrameBridgeTests COMMAND GraphicsEngineFrameBridgeTests)
+        add_test(NAME GraphicsEngineFrameBridgeTransactionTest
+            COMMAND GraphicsEngineFrameBridgeTests --transaction)
+        set_tests_properties(GraphicsEngineFrameBridgeTests GraphicsEngineFrameBridgeTransactionTest
+            PROPERTIES TIMEOUT 35)
     endif()
 endfunction()
 

@@ -5,8 +5,7 @@
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/GraphicsViewer.h"
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "graphics/image/LineProfileOverlayController.h"
 #include "graphics/image/ImageViewWidget.h"
 

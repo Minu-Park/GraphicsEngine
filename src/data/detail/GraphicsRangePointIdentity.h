@@ -1,6 +1,6 @@
 #pragma once
 
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <cstddef>

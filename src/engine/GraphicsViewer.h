@@ -20,7 +20,7 @@ struct GraphicsSaveSnapshot;
 #include "GraphicsPresentationConfig.h"
 #include "GraphicsViewerTypes.h"
 #include "GraphicsDiagnostics.h"
-#include "GraphicsFrameContext.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "GraphicsSceneTypes.h"
 #include "data/GraphicsReferencePlane.h"
 #include "engine/analysis/AnalysisResultStore.h"

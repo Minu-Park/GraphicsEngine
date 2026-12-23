@@ -1,7 +1,6 @@
 #pragma once
 
-#include "engine/GraphicsAllocation.h"
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 class GraphicsFrameBuilder;
 class QString;

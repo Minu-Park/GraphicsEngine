@@ -11,7 +11,7 @@
  * Writers pass const objects. The order is the stored order and cannot change after 1.0.0.
  */
 
-#include "engine/GraphicsCaptureInfo.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 namespace GraphicsCaptureFields
 {

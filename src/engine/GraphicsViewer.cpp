@@ -4,7 +4,7 @@
 #include "range/GraphicsViewerPreparedRange.h"
 #include "GraphicsDiagnosticBuffers.h"
 #include "GraphicsFrameAccounting.h"
-#include "GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/presentation/DerivedBuildPipeline.h"
 #include "engine/presentation/PresentationScheduler.h"
 

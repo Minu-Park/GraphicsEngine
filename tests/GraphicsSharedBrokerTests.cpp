@@ -3,8 +3,7 @@
 #include "backend/GraphicsOpenAddressedTable.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
-#include "engine/GraphicsFrame.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QtTest>
 

@@ -1,5 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/GraphicsSaveScratchAccounting.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/range/RangeFrameImageConverter.h"

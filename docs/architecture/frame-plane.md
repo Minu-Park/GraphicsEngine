@@ -6,9 +6,8 @@ For backing admission and pin/lease invariants see the [shared backing broker](f
 
 `GraphicsEngine::FramePlane` binds peer processes to `GraphicsSharedBroker`
 over the native local channel. DEFAULT and HEADLESS use the same backing,
-session implementation, invitation and wire formats. The native NativeIpc SDK
-installs the channel, not FramePlane; FramePlane stays source-only and
-FrameBridge is the narrow installed host/peer frame API. [Build the native
+session implementation, invitation and wire formats. FrameBridge is a narrow
+host/peer frame API on top of it. [Build the native
 transport](../operations/build.md#native-frame-plane) to exercise it without
 Qt, VTK or OpenGL. Process launch and supervision remain the consumer's
 responsibility. A peer can publish, read or do both under its admitted role.
@@ -63,30 +62,32 @@ responsibility. A peer can publish, read or do both under its admitted role.
 
 ## Internal native FrameBridge proof
 
-The internal FrameBridge attachment uses the composition's existing FramePlane host and is not installed. It does not create a second Engine or Broker. Its consuming header does not expose leases, native descriptors, or the Broker. A prepared invitation keeps its producer and owning composition alive until acceptance, which pins the spawned process before waiting for its handshake. The private surface admits Producer, targeted-only OfferedReader, and ReadWrite peers. A successful publication or offer is enqueue, not receipt. The offer entry only accepts existing broker-visible published frames; it does not materialize a copy. A callback's frame/correlation view is borrowed for that callback, and copying a frame retains its read-only backing. A peer drops owned frames and waits for its asynchronous end before destroying it. The Qt source interface, public SDKs, and normal build profiles are unchanged.
+The internal FrameBridge attachment uses the composition's existing FramePlane host. It does not create a second Engine or Broker. Its consuming header does not expose leases, native descriptors, or the Broker. A prepared invitation keeps its producer and owning composition alive until acceptance, which pins the spawned process before waiting for its handshake. The private surface admits Producer, targeted-only OfferedReader, and ReadWrite peers. A successful publication or offer is enqueue, not receipt. The offer entry only accepts existing broker-visible published frames; it does not materialize a copy. A callback's frame/correlation view is borrowed for that callback, and copying a frame retains its read-only backing. A peer drops owned frames and waits for its asynchronous end before destroying it.
 
-The existing hosted native `GraphicsEngineNativeFramePlaneProcessTests` entry runs the FrameBridge proof after the original Producer case. The FrameBridge proof can be run on its own with the executable's `--frame-bridge` option. The external `--peer <path>` option still runs only the original Producer case for compatibility. The FrameBridge proof runs two actual children under one producer and a single-backing budget. After the first child exits, the host keeps the original pixels through two references, then drops one. The successor's exact epoch reports a retained-backing Capacity decision before the final reference is released. That same successor then gets capacity on a bounded explicit re-request and publishes its own pixels. This does not assert that freeing a retired backing automatically wakes an already-waiting peer. This is a source-build lifecycle check, not an installed SDK or mixed-ABI claim.
+The existing hosted native `GraphicsEngineNativeFramePlaneProcessTests` entry runs the FrameBridge proof after the original Producer case. The FrameBridge proof can be run on its own with the executable's `--frame-bridge` option. The external `--peer <path>` option still runs only the original Producer case for compatibility. The FrameBridge proof runs two actual children under one producer and a single-backing budget. After the first child exits, the host keeps the original pixels through two references, then drops one. The successor's exact epoch reports a retained-backing Capacity decision before the final reference is released. That same successor then gets capacity on a bounded explicit re-request and publishes its own pixels. This does not assert that freeing a retired backing automatically wakes an already-waiting peer.
 
-The existing hosted native `GraphicsEngineNativeFramePlaneReadWriteTest` runs the facade's targeted reader and ReadWrite proof through one existing Host and Broker. A separate OfferedReader child connects before the writer publishes, receives no broadcast, and takes overlapping routed offers of the same backing and holds a copy of the first read-only view. The host sees a later offer release while the first offer is still live, then sends the final marker and observes every offer close exactly once. The ReadWrite child receives its own publication through a separate read-only mapping and reuses its one writer credit only after its reader and writer references drop. A fresh child reconnects as the same peer, gets a new epoch, and repeats the verified round trip with different pixels. These source-build proofs do not use an installed SDK.
+The existing hosted native `GraphicsEngineNativeFramePlaneReadWriteTest` runs the facade's targeted reader and ReadWrite proof through one existing Host and Broker. A separate OfferedReader child connects before the writer publishes, receives no broadcast, and takes overlapping routed offers of the same backing and holds a copy of the first read-only view. The host sees a later offer release while the first offer is still live, then sends the final marker and observes every offer close exactly once. The ReadWrite child receives its own publication through a separate read-only mapping and reuses its one writer credit only after its reader and writer references drop. A fresh child reconnects as the same peer, gets a new epoch, and repeats the verified round trip with different pixels.
 
-## Standalone FrameBridge SDK prototype
+## Standalone FrameBridge prototype
 
 [GraphicsBridge](engine-api.md#bridge) replaces this prototype. The text below describes the current code.
 
-The optional native `GraphicsEngine::FrameBridge` target installs a narrow
-frame/session facade on HEADLESS. Its public Host factory creates one owned
+The `GraphicsEngine::FrameBridge` target is a narrow frame/session facade that is
+built with the tests. `GraphicsEngineFrameBridgeTests` and
+`GraphicsEngineFrameBridgeTransactionTest` run it between a host and separate child
+processes. Its public Host factory creates one owned
 Engine, Broker and FramePlane host with an explicit positive fixed budget.
 Only its own producer registrations may open writer sessions. Keep the accepted
 writer session alive through peer exit; it retains that producer registration
 even if the caller drops the registration handle. An application
 that already owns a host continues to use the internal composition attachment;
-the SDK does not attach to an arbitrary Engine or create another authority on
-an existing Engine. The same FramePlane implementation remains an internal
-link/runtime dependency, and its C++ headers are not installed.
+the facade does not attach to an arbitrary Engine or create another authority on
+an existing Engine. The same FramePlane implementation is its private link
+dependency.
 
 Consumers launch and reap the process themselves and pass its PID to accept
 immediately after spawn. The Host pins that process before its handshake.
-Targeted offers only use existing broker-visible frames; the SDK does not
+Targeted offers only use existing broker-visible frames; the facade does not
 materialize an unshareable backing or guarantee automatic wake on retired
 capacity. Publication and offer success mean enqueue, not receipt. Peer/Host
 callbacks run on the IPC thread, with frame/correlation views borrowed for the

@@ -1,6 +1,0 @@
-@PACKAGE_INIT@
-include(CMakeFindDependencyMacro)
-find_dependency(GraphicsEngineRangeGeometry @PROJECT_VERSION@ EXACT CONFIG
-    PATHS "${CMAKE_CURRENT_LIST_DIR}/../GraphicsEngineRangeGeometry" NO_DEFAULT_PATH)
-include("${CMAKE_CURRENT_LIST_DIR}/GraphicsEngineMeshProjectionTargets.cmake")
-check_required_components(GraphicsEngineMeshProjection)

@@ -2,7 +2,7 @@
 
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "data/detail/GraphicsRangeSurfaceStorage.h"
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "graphics/data/GraphicsFiniteRange.h"
 
 #include <algorithm>

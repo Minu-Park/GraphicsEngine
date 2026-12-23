@@ -5,7 +5,7 @@
  * @brief Writes the full-resolution 2D image representation used by GraphicsViewer.
  */
 
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include <QImage>
 #include "engine/io/GraphicsFileSaveResult.h"
 

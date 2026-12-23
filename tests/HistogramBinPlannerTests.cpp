@@ -1,7 +1,6 @@
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/HistogramBinPlanner.h"
-#include "engine/GraphicsFrameBuilder.h"
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QImage>
 #include <QtTest/QtTest>

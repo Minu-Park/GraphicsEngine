@@ -1,0 +1,908 @@
+#pragma once
+
+/**
+ * @file GraphicsFrameTypes.h
+ * @brief GraphicsFrame and the resources that it holds.
+ */
+
+#include "GraphicsCaptureInfo.h"
+#include "GraphicsData.h"
+#include "GraphicsImage.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+enum class GraphicsImageRegistration : std::uint8_t
+{
+    Unspecified,
+    Unregistered,
+    RegisteredToRange,
+    RangeRegisteredToImage
+};
+
+enum class GraphicsFrameComponent : std::uint8_t
+{
+    None = 0U,
+    Image = 1U << 0U,
+    Range = 1U << 1U,
+    PointCloud = 1U << 2U,
+    Surface = 1U << 3U,
+    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
+};
+
+[[nodiscard]] constexpr GraphicsFrameComponent operator|(
+    const GraphicsFrameComponent lhs,
+    const GraphicsFrameComponent rhs) noexcept
+{
+    return static_cast<GraphicsFrameComponent>(
+        static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs));
+}
+
+[[nodiscard]] constexpr bool hasGraphicsFrameComponent(
+    const GraphicsFrameComponent value,
+    const GraphicsFrameComponent component) noexcept
+{
+    return (static_cast<std::uint8_t>(value) & static_cast<std::uint8_t>(component)) != 0U;
+}
+
+/** Optional producer request used by third-party adapters before assembly. */
+struct GraphicsFrameRequest
+{
+    GraphicsFrameComponent components = GraphicsFrameComponent::All;
+    bool includeRangeAuxiliaryChannels = true;
+    bool includePointCloudColors = true;
+};
+
+/** Metadata shared by all resources in a frame. */
+struct GraphicsFrameMetadata
+{
+    std::string sourceName;
+    std::string cohortId;
+    std::string frameId;
+    std::uint64_t frameIndex = 0;
+    // Runtime provenance set by file loaders. The scene codec preserves source metadata independently.
+    bool loadedFromFile = false;
+    /** Original component of a single-kind file import, before optional derived resources. */
+    GraphicsFrameComponent primaryFileComponent = GraphicsFrameComponent::None;
+    /** Values that belong to the whole frame rather than to the capture of one resource. */
+    GraphicsAttributeList attributes;
+};
+
+/** Stable, sensor-neutral identity, relationships and capture information of one frame resource. */
+struct GraphicsResourceDescriptor
+{
+    std::string id;
+    std::string displayName;
+    std::string groupId;
+    std::string registeredResourceId;
+    GraphicsImageRegistration registration = GraphicsImageRegistration::Unspecified;
+    // Direct 3D resource only: exact original XY grid, not a projected range.
+    std::string sourceGridResourceId;
+    GraphicsCaptureInfo capture;
+};
+
+/** One independently selectable resource owned by a GraphicsFrame revision. */
+template <typename Payload>
+struct GraphicsResource
+{
+    GraphicsResourceDescriptor descriptor;
+    Payload payload;
+    std::optional<InitialView3D> initialView;
+
+    [[nodiscard]] bool isValid() const
+    {
+        return !descriptor.id.empty() && payload.isValid();
+    }
+};
+
+using GraphicsImageResource = GraphicsResource<GraphicsImage>;
+using GraphicsRangeResource = GraphicsResource<RangeFrame>;
+using GraphicsPointCloudResource = GraphicsResource<PointCloudData>;
+using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
+
+class GraphicsFrameBuilder;
+struct GraphicsImageSource;
+
+/** Read-only, contiguous view over the resources of one kind in a frame. */
+template <typename T>
+class GraphicsResourceView final
+{
+public:
+    using value_type = T;
+    using const_iterator = const T*;
+    using iterator = const T*;
+
+    constexpr GraphicsResourceView() noexcept = default;
+    constexpr GraphicsResourceView(const T* const data, const std::size_t size) noexcept
+        : m_data(data)
+        , m_size(size)
+    {
+    }
+
+    [[nodiscard]] constexpr const T* data() const noexcept { return m_data; }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return m_size; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return m_size == 0U; }
+    [[nodiscard]] constexpr const T* begin() const noexcept { return m_data; }
+    [[nodiscard]] constexpr const T* end() const noexcept { return m_data + m_size; }
+    [[nodiscard]] constexpr const T* cbegin() const noexcept { return m_data; }
+    [[nodiscard]] constexpr const T* cend() const noexcept { return m_data + m_size; }
+    [[nodiscard]] constexpr const T& operator[](const std::size_t index) const noexcept { return m_data[index]; }
+    [[nodiscard]] constexpr const T& front() const noexcept { return m_data[0]; }
+    [[nodiscard]] constexpr const T& back() const noexcept { return m_data[m_size - 1U]; }
+
+private:
+    const T* m_data = nullptr;
+    std::size_t m_size = 0;
+};
+
+/**
+ * Resources of one kind in a GraphicsFrameContent, recycled by count.
+ *
+ * Only the first size() elements belong to the frame. Elements past size()
+ * stay constructed in their default state, so a later append assigns into
+ * them and reuses their string and vector capacity instead of allocating.
+ * clear() and shrinking assignments reset the dropped elements to default
+ * values, releasing every span they referenced, without destroying them.
+ * Storage grows only past the high-water mark.
+ */
+template <typename Payload>
+class GraphicsResourceList final
+{
+public:
+    using value_type = GraphicsResource<Payload>;
+    using iterator = value_type*;
+    using const_iterator = const value_type*;
+
+    GraphicsResourceList() = default;
+    GraphicsResourceList(const GraphicsResourceList& other) { assign(other.view()); }
+    GraphicsResourceList(GraphicsResourceList&& other) noexcept
+        : m_storage(std::move(other.m_storage))
+        , m_size(std::exchange(other.m_size, 0U))
+    {
+        other.m_storage.clear();
+    }
+    GraphicsResourceList& operator=(const GraphicsResourceList& other)
+    {
+        if (this != &other) assign(other.view());
+        return *this;
+    }
+    GraphicsResourceList& operator=(GraphicsResourceList&& other) noexcept
+    {
+        if (this != &other)
+        {
+            m_storage = std::move(other.m_storage);
+            m_size = std::exchange(other.m_size, 0U);
+            other.m_storage.clear();
+        }
+        return *this;
+    }
+    /** Copy-assigns @p resources element by element into the recycled storage. */
+    GraphicsResourceList& operator=(const GraphicsResourceView<value_type> resources)
+    {
+        assign(resources);
+        return *this;
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept { return m_size; }
+    [[nodiscard]] bool empty() const noexcept { return m_size == 0U; }
+    [[nodiscard]] value_type* data() noexcept { return m_storage.data(); }
+    [[nodiscard]] const value_type* data() const noexcept { return m_storage.data(); }
+    [[nodiscard]] value_type* begin() noexcept { return m_storage.data(); }
+    [[nodiscard]] value_type* end() noexcept { return m_storage.data() + m_size; }
+    [[nodiscard]] const value_type* begin() const noexcept { return m_storage.data(); }
+    [[nodiscard]] const value_type* end() const noexcept { return m_storage.data() + m_size; }
+    [[nodiscard]] const value_type* cbegin() const noexcept { return m_storage.data(); }
+    [[nodiscard]] const value_type* cend() const noexcept { return m_storage.data() + m_size; }
+    [[nodiscard]] value_type& operator[](const std::size_t index) noexcept { return m_storage[index]; }
+    [[nodiscard]] const value_type& operator[](const std::size_t index) const noexcept { return m_storage[index]; }
+    [[nodiscard]] value_type& front() noexcept { return m_storage[0]; }
+    [[nodiscard]] const value_type& front() const noexcept { return m_storage[0]; }
+    [[nodiscard]] value_type& back() noexcept { return m_storage[m_size - 1U]; }
+    [[nodiscard]] const value_type& back() const noexcept { return m_storage[m_size - 1U]; }
+
+    [[nodiscard]] GraphicsResourceView<value_type> view() const noexcept
+    {
+        return GraphicsResourceView<value_type>(m_storage.data(), m_size);
+    }
+    operator GraphicsResourceView<value_type>() const noexcept { return view(); }
+
+    /** Constructed elements kept for reuse: the high-water mark of size(). */
+    [[nodiscard]] std::size_t recycledCapacity() const noexcept { return m_storage.size(); }
+
+    /** Pre-constructs default elements so the first @p count appends reuse storage. */
+    void reserve(const std::size_t count)
+    {
+        if (count <= m_storage.size()) return;
+        m_storage.reserve(count);
+        m_storage.resize(count);
+    }
+
+    /** Copy-assigns @p value into the next recycled element, reusing its capacity. */
+    void push_back(const value_type& value)
+    {
+        appendWith([&value](value_type& target) { target = value; });
+    }
+
+    /**
+     * Takes over the span references of @p value and leaves it in its default
+     * state. A recycled element keeps its own string capacity: @p value is
+     * copy-assigned into it and then reset.
+     */
+    void push_back(value_type&& value)
+    {
+        if (m_size < m_storage.size())
+        {
+            push_back(static_cast<const value_type&>(value));
+            value = value_type{};
+            return;
+        }
+        m_storage.push_back(std::move(value));
+        ++m_size;
+    }
+
+    /**
+     * Appends the next element in its default state for in-place filling. Growing
+     * past the high-water mark invalidates references to other elements.
+     */
+    [[nodiscard]] value_type& appendRecycled()
+    {
+        if (m_size == m_storage.size()) m_storage.emplace_back();
+        return m_storage[m_size++];
+    }
+
+    /**
+     * Appends an element filled by @p fill. The fill runs before any storage
+     * growth, so its arguments may refer to elements of this list. A throwing
+     * fill leaves the list unchanged.
+     */
+    template <typename Fill>
+    value_type& appendWith(Fill&& fill)
+    {
+        if (m_size < m_storage.size())
+        {
+            value_type& target = m_storage[m_size];
+            try
+            {
+                fill(target);
+            }
+            catch (...)
+            {
+                resetElement(target);
+                throw;
+            }
+            ++m_size;
+            return target;
+        }
+        value_type fresh;
+        fill(fresh);
+        m_storage.push_back(std::move(fresh));
+        return m_storage[m_size++];
+    }
+
+    /** Resets every used element to its default state and keeps it for reuse. */
+    void clear() noexcept
+    {
+        for (std::size_t index = 0; index < m_size; ++index) resetElement(m_storage[index]);
+        m_size = 0U;
+    }
+
+private:
+    void assign(const GraphicsResourceView<value_type> resources)
+    {
+        // A view into this list never exceeds its storage, so aliasing never meets growth.
+        const std::size_t count = resources.size();
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            if (index < m_storage.size()) m_storage[index] = resources[index];
+            else m_storage.push_back(resources[index]);
+        }
+        for (std::size_t index = count; index < m_size; ++index) resetElement(m_storage[index]);
+        m_size = count;
+    }
+
+    /** Copy-assigns the default value: drops spans and views, clears strings, keeps capacity. */
+    static void resetElement(value_type& element) noexcept
+    {
+        static const value_type empty{};
+        element = empty;
+    }
+
+    std::vector<value_type> m_storage;
+    std::size_t m_size = 0;
+};
+
+/**
+ * Builder bookkeeping that rides in a recycled content slot so its capacity survives across frames:
+ * the reserved allocations of one transaction beyond the builder's inline records. It is not frame
+ * content: copying or assigning a content neither copies nor replaces it, and reset() empties it.
+ */
+class GraphicsReservedRecords final
+{
+public:
+    GraphicsReservedRecords() = default;
+    GraphicsReservedRecords(const GraphicsReservedRecords&) noexcept {}
+    GraphicsReservedRecords& operator=(const GraphicsReservedRecords&) noexcept { return *this; }
+
+    [[nodiscard]] bool contains(const GraphicsAllocation* const allocation) const noexcept
+    {
+        for (const GraphicsAllocationRef& existing : m_records)
+            if (existing.get() == allocation) return true;
+        return false;
+    }
+    void add(const GraphicsAllocationRef& allocation) { m_records.push_back(allocation); }
+    /** Drops the references and keeps the capacity. */
+    void clear() noexcept { m_records.clear(); }
+    [[nodiscard]] std::size_t capacity() const noexcept { return m_records.capacity(); }
+
+private:
+    std::vector<GraphicsAllocationRef> m_records;
+};
+
+/** Frame data added within a major version. Undefined, and never present, in the first release. */
+struct GraphicsFrameExtension;
+
+/**
+ * Editable resource and metadata staging struct for building a GraphicsFrame.
+ *
+ * Explicit point-cloud and surface resources are producer-owned
+ * components. Point clouds and surfaces derived from a RangeFrame are
+ * renderer caches for the current revision; they are discarded with that
+ * revision and are never written back into this frame. The RangeFrame
+ * remains the source of truth for those derived views.
+ *
+ * Content is recycled: the add*() calls and setMetadata() copy-assign into
+ * elements and strings kept from earlier frames, and reset() returns the
+ * content to its empty state without releasing that capacity.
+ */
+struct GraphicsFrameContent
+{
+    GraphicsResourceList<GraphicsImage> images;
+    GraphicsResourceList<RangeFrame> ranges;
+    GraphicsResourceList<PointCloudData> pointClouds;
+    GraphicsResourceList<SurfaceMeshData> surfaces;
+    GraphicsFrameMetadata metadata;
+    /** Builder bookkeeping, not content; see GraphicsReservedRecords. */
+    GraphicsReservedRecords reservedRecords;
+    /**
+     * Room for later data, because no member can be added within a major version. Code that does
+     * not know the type passes the pointer on and must not refuse the frame because of it.
+     */
+    std::shared_ptr<const GraphicsFrameExtension> extension;
+
+    [[nodiscard]] bool hasImage() const noexcept
+    {
+        return !images.empty();
+    }
+
+    [[nodiscard]] bool hasRangeFrame() const noexcept
+    {
+        return !ranges.empty();
+    }
+
+    [[nodiscard]] bool hasPointCloud() const noexcept
+    {
+        return !pointClouds.empty();
+    }
+
+    [[nodiscard]] bool hasSurfaceMesh() const noexcept
+    {
+        return !surfaces.empty();
+    }
+
+    [[nodiscard]] const GraphicsImageResource* firstImage() const noexcept
+    {
+        return images.empty() ? nullptr : &images.front();
+    }
+
+    [[nodiscard]] const GraphicsRangeResource* firstRange() const noexcept
+    {
+        return ranges.empty() ? nullptr : &ranges.front();
+    }
+
+    [[nodiscard]] const GraphicsPointCloudResource* firstPointCloud() const noexcept
+    {
+        return pointClouds.empty() ? nullptr : &pointClouds.front();
+    }
+
+    [[nodiscard]] const GraphicsSurfaceResource* firstSurface() const noexcept
+    {
+        return surfaces.empty() ? nullptr : &surfaces.front();
+    }
+
+    [[nodiscard]] bool isValid() const
+    {
+        return validationFailure().code == ValidationError::None;
+    }
+
+    /** @brief Formats diagnostics only after the allocation-free rule evaluation rejects a frame. */
+    [[nodiscard]] std::string validationFailureReason() const
+    {
+        const auto failure = validationFailure();
+        if (failure.code == ValidationError::None) return {};
+        const char* message = "";
+        switch (failure.code)
+        {
+        case ValidationError::None: break;
+        case ValidationError::EmptyId: message = " has an empty id"; break;
+        case ValidationError::InvalidPayload: message = " has an invalid payload"; break;
+        case ValidationError::DuplicateId: message = "duplicate resource id="; break;
+        case ValidationError::EmptyFrame: message = "frame has no resources"; break;
+        case ValidationError::UnsupportedRegistration: message = "unsupported registration on resource="; break;
+        case ValidationError::UnknownRegistration: message = "unknown registration"; break;
+        case ValidationError::UnexpectedTarget: message = "target without registration"; break;
+        case ValidationError::MissingTarget: message = "registration target missing"; break;
+        case ValidationError::RangeTargetNotFound: message = "range registration target not found="; break;
+        case ValidationError::InvalidSourceGrid: message = " has an invalid source grid relationship"; break;
+        case ValidationError::InvalidCapture: message = " has invalid capture information"; break;
+        case ValidationError::PoseOnPixelGrid: message = " has a pose but no physical X/Y coordinates"; break;
+        case ValidationError::InvalidFrameAttributes: message = "frame has invalid attributes"; break;
+        }
+        const std::string id = failure.descriptor ? failure.descriptor->id : std::string();
+        if (failure.kind)
+            return std::string(failure.kind) + " resource" + (id.empty() ? "" : "=" + id)
+                + message;
+        if (failure.imageRegistration)
+            return "image resource=" + id + ": " + message
+                + (failure.includeTarget ? failure.descriptor->registeredResourceId : "");
+        return std::string(message) + id;
+    }
+
+private:
+    enum class ValidationError : std::uint8_t
+    {
+        None, EmptyId, InvalidPayload, DuplicateId, EmptyFrame, UnsupportedRegistration,
+        UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound,
+        InvalidSourceGrid, InvalidCapture, PoseOnPixelGrid, InvalidFrameAttributes
+    };
+    struct ValidationFailure
+    {
+        ValidationError code = ValidationError::None;
+        const GraphicsResourceDescriptor* descriptor = nullptr;
+        const char* kind = nullptr;
+        bool imageRegistration = false;
+        bool includeTarget = false;
+    };
+
+    /** Resource counts are normally small; compare borrowed IDs without allocating or copying strings. */
+    [[nodiscard]] ValidationFailure validationFailure() const
+    {
+        const auto duplicateBefore = [this](const GraphicsResourceDescriptor& descriptor) {
+            bool found = false;
+            const auto scan = [&](const auto& resources) {
+                for (const auto& resource : resources) {
+                    if (&resource.descriptor == &descriptor) return true;
+                    if (resource.descriptor.id == descriptor.id) { found = true; return true; }
+                }
+                return false;
+            };
+            if (!scan(images) && !scan(ranges) && !scan(pointClouds)) scan(surfaces);
+            return found;
+        };
+        const auto inspect = [&](const auto& resources, const char* kind) -> ValidationFailure {
+            for (const auto& resource : resources) {
+                const auto& descriptor = resource.descriptor;
+                if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
+                if (!resource.isValid()) return {ValidationError::InvalidPayload, &descriptor, kind};
+                if (!descriptor.capture.isValid()) return {ValidationError::InvalidCapture, &descriptor, kind};
+                if (duplicateBefore(descriptor)) return {ValidationError::DuplicateId, &descriptor};
+            }
+            return {};
+        };
+        // Short circuit in resource order so invalid later resources cannot change the first diagnostic.
+        auto failure = inspect(images, "image"); if (failure.code != ValidationError::None) return failure;
+        failure = inspect(ranges, "range"); if (failure.code != ValidationError::None) return failure;
+        failure = inspect(pointClouds, "point-cloud"); if (failure.code != ValidationError::None) return failure;
+        failure = inspect(surfaces, "surface"); if (failure.code != ValidationError::None) return failure;
+        if (images.empty() && ranges.empty() && pointClouds.empty() && surfaces.empty())
+            return {ValidationError::EmptyFrame};
+        if (!metadata.attributes.isValid()) return {ValidationError::InvalidFrameAttributes};
+        for (const auto& range : ranges)
+            if (range.descriptor.capture.pose
+                && range.payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
+                return {ValidationError::PoseOnPixelGrid, &range.descriptor, "range"};
+        const auto unsupported = [](const auto& resources) -> ValidationFailure {
+            for (const auto& resource : resources)
+                if (!resource.descriptor.registeredResourceId.empty()
+                    || resource.descriptor.registration != GraphicsImageRegistration::Unspecified)
+                    return {ValidationError::UnsupportedRegistration, &resource.descriptor};
+            return {};
+        };
+        failure = unsupported(ranges); if (failure.code != ValidationError::None) return failure;
+        failure = unsupported(pointClouds); if (failure.code != ValidationError::None) return failure;
+        failure = unsupported(surfaces); if (failure.code != ValidationError::None) return failure;
+        const auto noGridReference = [](const auto& resources) -> ValidationFailure {
+            for (const auto& resource : resources)
+                if (!resource.descriptor.sourceGridResourceId.empty())
+                    return {ValidationError::InvalidSourceGrid, &resource.descriptor};
+            return {};
+        };
+        failure = noGridReference(images); if (failure.code != ValidationError::None) return failure;
+        failure = noGridReference(ranges); if (failure.code != ValidationError::None) return failure;
+        const auto inspectGridReference = [this](const auto& resources) -> ValidationFailure {
+            for (const auto& resource : resources) {
+                const auto& descriptor = resource.descriptor;
+                if (descriptor.sourceGridResourceId.empty()) continue;
+                const auto target = std::find_if(ranges.begin(), ranges.end(), [&](const auto& range) {
+                    return range.descriptor.id == descriptor.sourceGridResourceId;
+                });
+                if (target == ranges.end() || descriptor.groupId.empty()
+                    || target->descriptor.groupId != descriptor.groupId)
+                    return {ValidationError::InvalidSourceGrid, &descriptor};
+            }
+            return {};
+        };
+        failure = inspectGridReference(pointClouds); if (failure.code != ValidationError::None) return failure;
+        failure = inspectGridReference(surfaces); if (failure.code != ValidationError::None) return failure;
+        for (const auto& image : images) {
+            const auto& descriptor = image.descriptor;
+            if (static_cast<std::uint8_t>(descriptor.registration)
+                > static_cast<std::uint8_t>(GraphicsImageRegistration::RangeRegisteredToImage))
+                return {ValidationError::UnknownRegistration, &descriptor, nullptr, true};
+            const bool registered = descriptor.registration == GraphicsImageRegistration::RegisteredToRange
+                || descriptor.registration == GraphicsImageRegistration::RangeRegisteredToImage;
+            if (!registered && !descriptor.registeredResourceId.empty())
+                return {ValidationError::UnexpectedTarget, &descriptor, nullptr, true};
+            if (registered && descriptor.registeredResourceId.empty())
+                return {ValidationError::MissingTarget, &descriptor, nullptr, true};
+            if (registered && std::none_of(ranges.begin(), ranges.end(), [&](const auto& range) {
+                    return range.descriptor.id == descriptor.registeredResourceId;
+                })) return {ValidationError::RangeTargetNotFound, &descriptor, nullptr, true, true};
+        }
+        return {};
+    }
+
+public:
+    /**
+     * The add*() calls assign the strings and the payload into the next recycled
+     * element, reusing its string capacity, so names and payload descriptors cost
+     * no allocation once the content is warm. A const payload is copied and the
+     * caller keeps its span references. An rvalue payload hands its span
+     * references to the content and is left in its default state.
+     */
+    GraphicsFrameContent& addImage(const std::string_view id, const GraphicsImage& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        append(images, id, value, displayName, groupId, std::nullopt);
+        return *this;
+    }
+
+    GraphicsFrameContent& addImage(const std::string_view id, GraphicsImage&& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        append(images, id, std::move(value), displayName, groupId, std::nullopt);
+        return *this;
+    }
+
+    GraphicsFrameContent& addRange(const std::string_view id, const RangeFrame& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        append(ranges, id, value, displayName, groupId, std::nullopt);
+        return *this;
+    }
+
+    GraphicsFrameContent& addRange(const std::string_view id, RangeFrame&& value,
+                                   const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        append(ranges, id, std::move(value), displayName, groupId, std::nullopt);
+        return *this;
+    }
+
+    GraphicsFrameContent& addPointCloud(const std::string_view id, const PointCloudData& value,
+                                        const std::string_view displayName = {}, const std::string_view groupId = {},
+                                        const std::optional<InitialView3D>& initialView = {})
+    {
+        append(pointClouds, id, value, displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameContent& addPointCloud(const std::string_view id, PointCloudData&& value,
+                                        const std::string_view displayName = {}, const std::string_view groupId = {},
+                                        const std::optional<InitialView3D>& initialView = {})
+    {
+        append(pointClouds, id, std::move(value), displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameContent& addSurface(const std::string_view id, const SurfaceMeshData& value,
+                                     const std::string_view displayName = {}, const std::string_view groupId = {},
+                                     const std::optional<InitialView3D>& initialView = {})
+    {
+        append(surfaces, id, value, displayName, groupId, initialView);
+        return *this;
+    }
+
+    GraphicsFrameContent& addSurface(const std::string_view id, SurfaceMeshData&& value,
+                                     const std::string_view displayName = {}, const std::string_view groupId = {},
+                                     const std::optional<InitialView3D>& initialView = {})
+    {
+        append(surfaces, id, std::move(value), displayName, groupId, initialView);
+        return *this;
+    }
+
+    /** Copy-assigns @p value, reusing the metadata string capacity of this content. */
+    GraphicsFrameContent& setMetadata(const GraphicsFrameMetadata& value)
+    {
+        metadata = value;
+        return *this;
+    }
+
+    /** Drops every resource, span reference, and metadata value while keeping element and string capacity. */
+    void reset() noexcept
+    {
+        static const GraphicsFrameMetadata emptyMetadata{};
+        images.clear();
+        ranges.clear();
+        pointClouds.clear();
+        surfaces.clear();
+        metadata = emptyMetadata;
+        reservedRecords.clear();
+        extension.reset();
+    }
+
+private:
+    template <typename Payload, typename Value>
+    static void append(GraphicsResourceList<Payload>& resources, const std::string_view id, Value&& value,
+                       const std::string_view displayName, const std::string_view groupId,
+                       const std::optional<InitialView3D>& initialView)
+    {
+        resources.appendWith([&](GraphicsResource<Payload>& target) {
+            target.descriptor.id.assign(id.data(), id.size());
+            target.descriptor.displayName.assign(displayName.data(), displayName.size());
+            target.descriptor.groupId.assign(groupId.data(), groupId.size());
+            // Copy-assign even an rvalue so the recycled element keeps its string capacity.
+            target.payload = static_cast<const Payload&>(value);
+            if constexpr (!std::is_lvalue_reference_v<Value>) value = Payload{};
+            target.initialView = initialView;
+        });
+    }
+};
+
+/**
+ * @brief Immutable published handle for a complete GraphicsEngine frame.
+ *
+ * Copying a GraphicsFrame shares the underlying published GraphicsFrameContent
+ * without copying descriptors or sample spans. An empty (default-constructed)
+ * handle is not valid and reads as having no resources.
+ */
+class GraphicsFrame final
+{
+public:
+    GraphicsFrame() noexcept = default;
+
+    /**
+     * A frame with one resource, copied from samples that already exist. The resource is
+     * named "image", "range", "point-cloud" or "surface". GraphicsFrameBuilder.h defines
+     * these functions, and its class creates frames with more resources or channels.
+     */
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> fromImage(const GraphicsImageSource& source);
+    /** @p z holds `width * height` samples, row by row. */
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> fromRange(const float* z, int width, int height);
+    /** @p xyz holds three coordinates for each point. */
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> fromPointCloud(const float* xyz, std::size_t pointCount);
+    /** @p triangles holds three point indices for each triangle. */
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> fromSurface(
+        const float* xyz, std::size_t pointCount, const std::uint32_t* triangles, std::size_t triangleCount);
+
+    [[nodiscard]] GraphicsResourceView<GraphicsImageResource> images() const noexcept
+    {
+        return m_content ? m_content->images.view() : GraphicsResourceView<GraphicsImageResource>();
+    }
+
+    [[nodiscard]] GraphicsResourceView<GraphicsRangeResource> ranges() const noexcept
+    {
+        return m_content ? m_content->ranges.view() : GraphicsResourceView<GraphicsRangeResource>();
+    }
+
+    [[nodiscard]] GraphicsResourceView<GraphicsPointCloudResource> pointClouds() const noexcept
+    {
+        return m_content ? m_content->pointClouds.view() : GraphicsResourceView<GraphicsPointCloudResource>();
+    }
+
+    [[nodiscard]] GraphicsResourceView<GraphicsSurfaceResource> surfaces() const noexcept
+    {
+        return m_content ? m_content->surfaces.view() : GraphicsResourceView<GraphicsSurfaceResource>();
+    }
+
+    [[nodiscard]] const GraphicsFrameMetadata& metadata() const noexcept
+    {
+        static const GraphicsFrameMetadata empty;
+        return m_content ? m_content->metadata : empty;
+    }
+
+    [[nodiscard]] bool hasImage() const noexcept
+    {
+        return m_content && m_content->hasImage();
+    }
+
+    [[nodiscard]] bool hasRangeFrame() const noexcept
+    {
+        return m_content && m_content->hasRangeFrame();
+    }
+
+    [[nodiscard]] bool hasPointCloud() const noexcept
+    {
+        return m_content && m_content->hasPointCloud();
+    }
+
+    [[nodiscard]] bool hasSurfaceMesh() const noexcept
+    {
+        return m_content && m_content->hasSurfaceMesh();
+    }
+
+    [[nodiscard]] const GraphicsImageResource* firstImage() const noexcept
+    {
+        return m_content ? m_content->firstImage() : nullptr;
+    }
+
+    [[nodiscard]] const GraphicsRangeResource* firstRange() const noexcept
+    {
+        return m_content ? m_content->firstRange() : nullptr;
+    }
+
+    [[nodiscard]] const GraphicsPointCloudResource* firstPointCloud() const noexcept
+    {
+        return m_content ? m_content->firstPointCloud() : nullptr;
+    }
+
+    [[nodiscard]] const GraphicsSurfaceResource* firstSurface() const noexcept
+    {
+        return m_content ? m_content->firstSurface() : nullptr;
+    }
+
+    [[nodiscard]] bool isValid() const noexcept
+    {
+        return m_content && m_content->isValid();
+    }
+
+    [[nodiscard]] std::string validationFailureReason() const
+    {
+        if (!m_content) return "frame has no resources";
+        return m_content->validationFailureReason();
+    }
+
+private:
+    friend class GraphicsFrameBuilder;
+
+    explicit GraphicsFrame(std::shared_ptr<const GraphicsFrameContent> content) noexcept
+        : m_content(std::move(content))
+    {
+    }
+
+    std::shared_ptr<const GraphicsFrameContent> m_content;
+};
+
+namespace graphics_frame_detail
+{
+template <typename Span, typename Visitor>
+void visitSpan(Span& span, Visitor& visit) noexcept
+{
+    visit(span, alignof(typename std::remove_const_t<Span>::value_type), span.byteOffset());
+}
+
+/** One traversal shared by the const and the mutable overloads, so a new span field is listed once. */
+template <typename Range, typename Visitor>
+void forEachRangeSpan(Range& range, Visitor& visit) noexcept
+{
+    visitSpan(range.zValues, visit);
+    visitSpan(range.xValues, visit);
+    visitSpan(range.yValues, visit);
+    visitSpan(range.validMask, visit);
+    visitSpan(range.intensityValidMask, visit);
+    visitSpan(range.confidenceValidMask, visit);
+    visitSpan(range.intensity, visit);
+    visitSpan(range.confidence, visit);
+    visitSpan(range.rangeRaw, visit);
+    visitSpan(range.intensityRaw, visit);
+    visitSpan(range.confidenceRaw, visit);
+    visitSpan(range.rgb, visit);
+}
+
+template <typename Cloud, typename Visitor>
+void forEachCloudSpan(Cloud& cloud, Visitor& visit) noexcept
+{
+    visitSpan(cloud.xyz, visit);
+    visitSpan(cloud.rgb, visit);
+    for (auto& field : cloud.scalarFields)
+    {
+        visitSpan(field.values, visit);
+    }
+}
+
+template <typename Surface, typename Visitor>
+void forEachSurfaceSpan(Surface& surface, Visitor& visit) noexcept
+{
+    visitSpan(surface.xyz, visit);
+    visitSpan(surface.triangles, visit);
+    visitSpan(surface.scalars, visit);
+    visitSpan(surface.rgb, visit);
+    for (auto& field : surface.scalarFields)
+    {
+        visitSpan(field.values, visit);
+    }
+}
+
+template <typename Visitor>
+void forEachSpan(const RangeFrame& range, Visitor& visit) noexcept
+{
+    forEachRangeSpan(range, visit);
+}
+
+template <typename Visitor>
+void forEachSpan(const PointCloudData& cloud, Visitor& visit) noexcept
+{
+    forEachCloudSpan(cloud, visit);
+}
+
+template <typename Visitor>
+void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
+{
+    forEachSurfaceSpan(surface, visit);
+}
+
+template <typename Visitor>
+void forEachResourceSpan(const GraphicsResourceView<GraphicsImageResource> images,
+                         const GraphicsResourceView<GraphicsRangeResource> ranges,
+                         const GraphicsResourceView<GraphicsPointCloudResource> pointClouds,
+                         const GraphicsResourceView<GraphicsSurfaceResource> surfaces,
+                         Visitor& visit) noexcept
+{
+    for (const GraphicsImageResource& image : images)
+    {
+        visitSpan(image.payload.pixels, visit);
+    }
+    for (const GraphicsRangeResource& range : ranges)
+    {
+        forEachSpan(range.payload, visit);
+    }
+    for (const GraphicsPointCloudResource& cloud : pointClouds)
+    {
+        forEachSpan(cloud.payload, visit);
+    }
+    for (const GraphicsSurfaceResource& surface : surfaces)
+    {
+        forEachSpan(surface.payload, visit);
+    }
+}
+
+template <typename Visitor>
+void forEachSpan(const GraphicsFrameContent& content, Visitor& visit) noexcept
+{
+    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces, visit);
+}
+
+/** Visits every span of an in-progress content mutably; the visitor may replace a span in place. */
+template <typename Visitor>
+void forEachSpanMutable(GraphicsFrameContent& content, Visitor& visit) noexcept
+{
+    for (GraphicsImageResource& image : content.images)
+    {
+        visitSpan(image.payload.pixels, visit);
+    }
+    for (GraphicsRangeResource& range : content.ranges)
+    {
+        forEachRangeSpan(range.payload, visit);
+    }
+    for (GraphicsPointCloudResource& cloud : content.pointClouds)
+    {
+        forEachCloudSpan(cloud.payload, visit);
+    }
+    for (GraphicsSurfaceResource& surface : content.surfaces)
+    {
+        forEachSurfaceSpan(surface.payload, visit);
+    }
+}
+
+template <typename Visitor>
+void forEachSpan(const GraphicsFrame& frame, Visitor& visit) noexcept
+{
+    forEachResourceSpan(frame.images(), frame.ranges(), frame.pointClouds(), frame.surfaces(), visit);
+}
+} // namespace graphics_frame_detail

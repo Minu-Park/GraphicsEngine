@@ -1,6 +1,6 @@
 #include "engine/range/RangeFrameImageConverter.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/backends/ImageDisplayTransform.h"

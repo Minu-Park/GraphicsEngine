@@ -6,8 +6,7 @@
 #include "backend/GraphicsSharedBroker.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/ManagedArenaBlock.h"
-#include "engine/GraphicsFrame.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <array>

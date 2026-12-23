@@ -1,7 +1,7 @@
 #pragma once
 
 #include "data/GraphicsRangeGeometry.h"
-#include "engine/GraphicsWriteRegion.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <array>
 #include <optional>

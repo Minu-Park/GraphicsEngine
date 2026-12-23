@@ -1,6 +1,6 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "backend/GraphicsEngine.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImagePreview.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"

@@ -1,6 +1,6 @@
 #include "engine/analysis/LiveAnalysisBindings.h"
 
-#include "engine/GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
 #include "graphics/plot/PlotViewWidget.h"

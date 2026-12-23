@@ -4,7 +4,7 @@
 #include "GraphicsFileIOUtilities.h"
 #include "RangeCalibrationValidation.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/range/GeometryRangeBuilder.h"
 

@@ -15,7 +15,7 @@
 #include <limits>
 #include <map>
 #include "engine/io/GraphicsSceneFileIO.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsViewerFileOperations.h"
 #include "engine/GraphicsViewerFileService.h"

@@ -4,7 +4,7 @@
 #include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImageScalar.h"
 #include "engine/analysis/GraphicsStatisticsAccumulator.h"
 

@@ -5,10 +5,8 @@
  * @brief Defines the bounded source snapshot passed to analysis calculation.
  */
 
-#include "engine/GraphicsImage.h"
-#include "engine/GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/analysis/AnalysisTypes.h"
-#include "graphics/data/GraphicsData.h"
 
 #include <QDateTime>
 #include <QImage>

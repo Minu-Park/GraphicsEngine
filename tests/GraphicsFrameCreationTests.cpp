@@ -4,7 +4,7 @@
 #endif
 
 // The creation API must be complete behind this one header.
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <array>
 #include <cassert>

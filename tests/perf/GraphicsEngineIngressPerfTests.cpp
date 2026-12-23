@@ -2,7 +2,7 @@
  * @brief Private continuous native ingress measurement; no product policy changes.
  */
 #include "engine/GraphicsViewer.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QElapsedTimer>

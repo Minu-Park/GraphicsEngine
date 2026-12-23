@@ -1,4 +1,4 @@
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/AnalysisPanelComposition.h"
 #include "engine/analysis/AnalysisPanelManager.h"

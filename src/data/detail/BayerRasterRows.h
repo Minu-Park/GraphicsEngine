@@ -1,7 +1,7 @@
 #pragma once
 
 #include "data/detail/Bayer8RowDemosaic.h"
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <cstddef>

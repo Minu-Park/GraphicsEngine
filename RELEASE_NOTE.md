@@ -1,10 +1,9 @@
 # GraphicsEngine Release Note
 
-The current `v2.0.0` tag includes the Qt-free NativeIpc transport and optional
-FrameBridge SDK. See [source revisions and installation](docs/operations/build.md#standalone-native-framebridge-sdk).
-
 ## Unreleased
 
+- The frame types have one header, `GraphicsEngine/GraphicsFrame.h`, and one installed CMake package, `GraphicsEngine`, with the target `GraphicsEngine::Contracts`. The paths `engine/...` and `graphics/data/...` of these headers are gone. `GraphicsImageWriter.h` and `GraphicsRangeFrameWriter.h` are internal; `GraphicsFrameBuilder` does their work.
+- All other parts are delivered as source only. The packages `GraphicsEngineContracts`, `GraphicsEngineCpu`, `GraphicsEngineEngine`, `GraphicsEngineRenderInput`, `GraphicsEngineFrameWire`, `GraphicsEngineRangeGeometry`, `GraphicsEngineMeshProjection`, `GraphicsEngineNativeIpc` and `GraphicsEngineFrameBridge` and their install components are removed, together with the `WIRE` profile and the options `GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK` and `GRAPHICSENGINE_BUILD_MESH_PROJECTION`. `HEADLESS` always builds the mesh projection.
 - A frame can be created without knowing how its memory works. `GraphicsFrame::fromImage()`, `fromRange()`, `fromPointCloud()` and `fromSurface()` create one in a single call. `GraphicsFrameBuilder` takes shapes with `addImage()`, `addRange()`, `addPointCloud()` and `addSurface()`, returns each resource for filling, calculates the memory of the frame itself and reports the first error from `publish()`. It can be created directly on the frame source of a host. The existing functions still work.
 - Range analysis, line profiles, projections, hover and pixel readouts now calculate sample values, physical coordinates and unit conversion in double precision, so a 1 nm pitch stays readable and measurable far from the origin. VTI and VTS files store the `Z` array as Float64. A rectangle ROI reads only its own bounding box, with the same results.
 - A histogram of a signed 32-bit mono image that declares fewer source bits now covers the declared range instead of the full 32-bit range. The Measure table shows integer statistics without rounding.
@@ -15,8 +14,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 - The Viewer now draws 3D views with the RHI renderer only (Metal, Direct3D 11 or Vulkan) and needs Qt 6.12. The notes below on the 3D Viewer describe this renderer. The VTK/OpenGL 3D renderer, its build options and startup selector, and `PointCloudRenderOptions::recenterCoordinates` are removed together with `GraphicsViewer::requiresOpenGLWidgetComposition()`, `installDefaultSurfaceFormat()` and `configureDefaultSurfaceFormat()`; VTK remains only for the optional file I/O add-on (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`), and the diagnostics key `vtkRenderCpuWall` is now `renderCpuWall`.
 - The 3D Viewer now applies the color source, the scalar range modes, surface opacity, edges, wireframe, Flat and Gouraud shading, point lighting and spherical points. It previously ignored these settings. Changing one redraws without uploading the positions again.
 - The 3D Viewer draws the valid samples of a direct cloud or mesh that also holds non-finite positions, instead of showing nothing.
-- The installed frame headers are reduced to what a frame producer needs. `GraphicsFrameImport.h` is installed with the Engine component; `GraphicsFrameAccounting.h`, `GraphicsPresentation.h`, `GraphicsPresentationConfig.h` and `GraphicsRainbowRange.h` are no longer installed. `GraphicsSourceDescriptor` has its own header.
-- `engine/detail/GraphicsWriteLayout.h` and `appendAligned()` are replaced by `engine/GraphicsWriteLayout.h` and `appendGraphicsAligned()`.
+- `appendAligned()` is replaced by `appendGraphicsAligned()`.
 - `GraphicsImagePixelFormatInfo` no longer has `directQImageView`, which described Qt display.
 - Every image, Range, point cloud and surface can carry capture information: capture time, kind of content, sensor region, pose, camera identity and calibration, and capture conditions such as the exposure time (`GraphicsCaptureInfo`). A frame can carry attributes of its own. GFD files and process transfers keep all of it.
 - A test now fails when the memory layout or virtual function order of an installed frame type changes.
@@ -59,7 +57,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 - The optional native FrameBridge SDK now supports routed writer publication and atomic mixed-frame transactions with typed enqueue outcomes. The existing publish API and wire format are unchanged.
 
-- Frame IPC now always uses native transport in DEFAULT and HEADLESS. This removes the old Qt LocalIpc SDK and the Qt FramePlane C++ ABI; rebuild old clients using the [native migration guide](docs/operations/build.md#migrate-from-qt-localipc). Qt/VTK rendering and the frame wire protocol are unchanged. An Engine-only consumer may still omit FramePlane.
+- Frame IPC now always uses native transport in DEFAULT and HEADLESS. This removes the old Qt LocalIpc SDK and the Qt FramePlane C++ ABI. Qt/VTK rendering and the frame wire protocol are unchanged. An Engine-only consumer may still omit FramePlane.
 
 - The settings panel close button now uses the host's 12px `close-window-48` glyph, like the host's title bars, so the host theme colors it like every other icon button. It no longer swaps to a boxed icon on hover.
 

@@ -1,7 +1,7 @@
 #include "engine/source/SourceTabs.h"
 #include "engine/source/TabLayout.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QtTest/QtTest>
 

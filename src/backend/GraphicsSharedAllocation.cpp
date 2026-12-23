@@ -1,6 +1,6 @@
 #include "backend/GraphicsFramePlaneTestProbe.h"
 #include "backend/GraphicsSharedAllocation.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 #include "backend/GraphicsEngineTestHooks.h"

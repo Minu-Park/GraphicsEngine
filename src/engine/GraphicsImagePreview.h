@@ -1,8 +1,7 @@
 #pragma once
 #include "GraphicsEngineExport.h"
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/range/GeometryRangeBuilder.h"
-#include "graphics/data/GraphicsData.h"
 #include <QImage>
 #include <QRect>
 #include <QString>

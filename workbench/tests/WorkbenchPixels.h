@@ -1,10 +1,9 @@
 #pragma once
 
 #include "../WorkbenchAdapter.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsViewer.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
-#include "graphics/data/GraphicsData.h"
 #include "graphics/image/ImageViewWidget.h"
 #include "graphics/rhi/RhiViewerWidget.h"
 

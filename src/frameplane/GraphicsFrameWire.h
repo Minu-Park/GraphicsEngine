@@ -1,7 +1,6 @@
 #pragma once
 
-#include "engine/GraphicsFrame.h"
-#include "engine/GraphicsFrameContext.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <cstddef>
 #include <cstdint>

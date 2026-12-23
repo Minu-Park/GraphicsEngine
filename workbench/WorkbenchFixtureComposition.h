@@ -2,7 +2,7 @@
 
 #include "WorkbenchFixtures.h"
 #include "data/GraphicsCpuProcessing.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <limits>

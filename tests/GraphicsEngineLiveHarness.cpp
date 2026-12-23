@@ -9,9 +9,7 @@
 
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFileDialog.h"
-#include "engine/GraphicsFrame.h"
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsMessageBox.h"
 #include "engine/GraphicsPresentation.h"
 #include "LiveMeasurementScenario.h"

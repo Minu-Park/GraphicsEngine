@@ -11,12 +11,12 @@
 | `GraphicsEngine::NativeIpc` | Bounded messages and local OS descriptor transfer | Native Engine owns descriptor handles; no Qt, VTK or renderer |
 | `GraphicsEngine::FramePlane` | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameWire and NativeIpc; no Qt/VTK dependencies |
 | `GraphicsEngine::Viewer` | GUI-affine source bindings, accepted-root transactions, topology, projection and rendering | Presentation adapters, Qt and RHI; VTK only with the optional file codecs |
-| Internal `GraphicsEngineImageRaster` | 2D display plans, native raster conversion and source-value hover sampling | Qt GUI/Presentation and the existing OpenMP path; no VTK. Objects are linked into Viewer, not installed separately. |
+| Internal `GraphicsEngineImageRaster` | 2D display plans, native raster conversion and source-value hover sampling | Qt GUI/Presentation and the existing OpenMP path; no VTK. Objects are linked into Viewer. |
 
-`HEADLESS` exposes the same neutral Engine API without Qt or VTK. Its
-[default native transport](../operations/build.md#native-frame-plane)
-on supported platforms is also installable; FramePlane stays source-only
-because it owns registrations against the private Broker. A wire decode does
+Only Contracts can be [installed](../operations/build.md#install-the-frame-types);
+the other targets come from a source build. `HEADLESS` exposes the same neutral
+Engine API without Qt or VTK, and includes the
+[native transport](../operations/build.md#native-frame-plane). A wire decode does
 not grant storage rights. A native mapping does not own frame budgets or
 session lifecycle. The DEFAULT renderer uses the same native transport with
 the existing Qt/RHI Viewer and the application's existing Engine/Broker owner.

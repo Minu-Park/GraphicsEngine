@@ -1,7 +1,7 @@
 #include "data/GraphicsCpuUnpack.h"
 
 #include "data/detail/GraphicsImageCodeReaders.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <limits>
 #include <new>

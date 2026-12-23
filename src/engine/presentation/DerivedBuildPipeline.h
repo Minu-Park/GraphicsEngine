@@ -30,10 +30,8 @@
  * settles exactly once and at most one build runs.
  */
 
-#include "engine/GraphicsAllocation.h"
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "graphics/data/GraphicsRenderOptions.h"
-#include "engine/GraphicsImage.h"
 
 #include <QFutureWatcher>
 #include <QObject>
