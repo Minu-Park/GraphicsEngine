@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -60,11 +61,18 @@ ALLOWED_PROBE_SKIPS = frozenset((
     "liveStreamFinishesWhileCoveredAndAfterUncover",
 ))
 
+# Report file (executable) -> (QtTest class, method) rows that must pass.
 REQUIRED_QT_ROWS = {
-    "GraphicsEngineGeometryPreviewTests": ("meshProjectsToAutomaticGridWithRainbowRange",),
-    "GraphicsEngineImageViewBackendRoiTests": ("packedBayerKeepsFixedPixelsAtPreviewThreshold",),
-    "GraphicsEngineSceneFileLoaderTests": ("scalarTiffTypesAndByteOrderAreExact",),
-    DRAW_CORE: ("surfaceAppearance",),
+    "GraphicsEngineGeometryPreviewTests": (
+        ("GraphicsGeometryPreviewTests", "meshProjectsToAutomaticGridWithRainbowRange"),
+    ),
+    "GraphicsEngineImageViewBackendRoiTests": (
+        ("ImageViewBackendRoiTests", "packedBayerKeepsFixedPixelsAtPreviewThreshold"),
+    ),
+    "GraphicsEngineSceneFileLoaderTests": (
+        ("GraphicsSceneFileLoaderTests", "scalarTiffTypesAndByteOrderAreExact"),
+    ),
+    DRAW_CORE: (("GraphicsRhiDrawCoreTests", "surfaceAppearance"),),
 }
 PROBE_MESSAGES = {
     "image": "2D viewport pixels verified for both revisions",
@@ -256,19 +264,19 @@ def verify_named_report(xml, texts, names, *, tests_map, adapter,
 
 
 def check_witnesses(reports, required=None):
-    for executable, methods in (REQUIRED_QT_ROWS if required is None else required).items():
+    for executable, rows in (REQUIRED_QT_ROWS if required is None else required).items():
         path = reports / f"{executable}.txt"
         if not path.is_file():
             raise ValueError(f"Missing QtTest report: {executable}")
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        for method in methods:
-            witness = f"{executable}::{method}("
+        for test_class, method in rows:
+            witness = f"{test_class}::{method}("
             passed = [line for line in lines
                       if line.startswith("PASS") and witness in line]
             skipped = [line for line in lines
                        if line.startswith("SKIP") and witness in line]
             if len(passed) != 1 or skipped:
-                raise ValueError(f"Missing passing QtTest witness: {executable}::{method}")
+                raise ValueError(f"Missing passing QtTest witness: {executable}::{witness}")
             print(passed[0], flush=True)
 
 
@@ -287,12 +295,16 @@ def run_workbench_probe(executable, mode, env, *, adapter=None, prefix=(), timeo
         *prefix, str(executable), "--verify-pixels", mode, "--quit-after-ms", quit_ms,
     )
     print("+", subprocess.list2cmdline(command), flush=True)
+    probe_env = dict(env)
+    # Qt suppresses qInfo on Windows when a GUI process has no console window.
+    probe_env.setdefault("QT_FORCE_STDERR_LOGGING", "1")
     result = subprocess.run(
-        command, cwd=Path(executable).parent, env=env, text=True,
+        command, cwd=Path(executable).parent, env=probe_env, text=True,
         encoding="utf-8", errors="replace", stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, timeout=timeout,
     )
-    print(result.stdout, flush=True)
+    print(result.stdout.encode(sys.stdout.encoding or "utf-8", errors="replace").decode(
+        sys.stdout.encoding or "utf-8", errors="replace"), flush=True)
     if result.returncode != 0:
         raise ValueError(f"{mode} Workbench pixel probe failed: {result.returncode}")
     if PROBE_MESSAGES[mode] not in result.stdout:
