@@ -328,6 +328,8 @@ int verifyRangePickImpl(QApplication& app, bool surface, bool pixelGrid = false)
     view.setAttribute(Qt::WA_ShowWithoutActivating);
     view.resize(420,300);
     if (!view.setCamera(inspectionCamera(surface,pixelGrid))) return 6;
+    // The checked positions are pixel corners, where a one-pixel point may fall on any neighbour.
+    if (!surface) view.setPointCloudSize(3);
     view.setPayload(std::move(*a));
     auto click = [&](QPointF position) { return inspectClick(view,position); };
     auto matches = [=](const auto& inspection, std::uint64_t revision) {
