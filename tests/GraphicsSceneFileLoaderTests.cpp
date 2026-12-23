@@ -28,11 +28,13 @@
 #include <QBuffer>
 #include <QFile>
 #include <QImageReader>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <tiffio.h>
 #include <vtkCellArray.h>
 #include <vtkFloatArray.h>
 #include <vtkImageData.h>
@@ -166,6 +168,57 @@ template<class T> QByteArray sampleBytes(const std::vector<T>& values)
         data.append(reinterpret_cast<const char*>(&bits),sizeof(T));
     }
     return data;
+}
+
+// A regular three-pixel RGB+A TIFF created with libtiff, independent of the GE writer.
+template<class Sample>
+bool writeRgbaTiff(const QString& path, std::array<Sample, 12> row, uint16_t alphaKind,
+                   bool tiled, bool separate)
+{
+    // Exercise host-endian decoding with a big-endian 16-bit fixture.
+    const char* mode = sizeof(Sample) == 2 ? "wb" : "wl";
+#ifdef _WIN32
+    auto* handle = TIFFOpenW(reinterpret_cast<const wchar_t*>(path.utf16()), mode);
+#else
+    auto* handle = TIFFOpen(QFile::encodeName(path).constData(), mode);
+#endif
+    std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(handle, &TIFFClose);
+    if (!tiff || !TIFFSetField(handle, TIFFTAG_IMAGEWIDTH, 3U)
+        || !TIFFSetField(handle, TIFFTAG_IMAGELENGTH, 1U)
+        || !TIFFSetField(handle, TIFFTAG_BITSPERSAMPLE, static_cast<int>(sizeof(Sample) * 8U))
+        || !TIFFSetField(handle, TIFFTAG_SAMPLESPERPIXEL, 4)
+        || !TIFFSetField(handle, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB)
+        || !TIFFSetField(handle, TIFFTAG_PLANARCONFIG, separate ? PLANARCONFIG_SEPARATE : PLANARCONFIG_CONTIG)
+        || !TIFFSetField(handle, TIFFTAG_COMPRESSION, COMPRESSION_NONE)
+        || !TIFFSetField(handle, TIFFTAG_EXTRASAMPLES, 1, &alphaKind))
+        return false;
+
+    if (tiled)
+    {
+        std::array<Sample, 16U * 16U * 4U> tile{};
+        std::copy(row.begin(), row.end(), tile.begin());
+        if (!TIFFSetField(handle, TIFFTAG_TILEWIDTH, 16U)
+            || !TIFFSetField(handle, TIFFTAG_TILELENGTH, 16U)
+            || TIFFWriteEncodedTile(handle, 0, tile.data(), sizeof(tile)) < 0)
+            return false;
+    }
+    else
+    {
+        if (!TIFFSetField(handle, TIFFTAG_ROWSPERSTRIP, 1U))
+            return false;
+        if (separate)
+        {
+            for (uint16_t channel = 0; channel < 4; ++channel)
+            {
+                Sample plane[] = {row[channel], row[4 + channel], row[8 + channel]};
+                if (TIFFWriteScanline(handle, plane, 0, channel) < 0)
+                    return false;
+            }
+        }
+        else if (TIFFWriteScanline(handle, row.data(), 0, 0) < 0)
+            return false;
+    }
+    return TIFFWriteDirectory(handle) == 1;
 }
 
 // Minimal TIFF fixture writer: all IFDs precede strips, making multipage/error tests independent of Qt plugins.
@@ -1061,6 +1114,8 @@ private slots:
     void floatTiffStackKeepsEveryResourceAndMeasurement();
     void scalarTiffTypesAndByteOrderAreExact();
     void tiffMiniswhitePolarityIsNormalizedAtDecode();
+    void tiffAssociatedAlphaMatchesStraightColor_data();
+    void tiffAssociatedAlphaMatchesStraightColor();
     void unsupportedOrBrokenPageRejectsTheEntireFile();
     void scalarWindowsUseFullSourceAndHoverOriginalValues();
     void nativeTiffAndFrameRoundTripsKeepFloatBits();
@@ -3431,6 +3486,100 @@ void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
     const QString path=directory.filePath("flipped.tif"); QVERIFY(writeScalarTiff(path,{u},{32},{1},2));
     const auto flipped=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY(flipped.succeeded());
     QCOMPARE(graphicsImageScalarAt(flipped.frame.images()[0].payload,0,0),4294967295.0);
+}
+
+void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor_data()
+{
+    QTest::addColumn<bool>("wide");
+    QTest::addColumn<bool>("tiled");
+    QTest::addColumn<bool>("separate");
+    QTest::newRow("rgba8-strip") << false << false << false;
+    QTest::newRow("rgba8-tile") << false << true << false;
+    QTest::newRow("rgba16-strip-big-endian") << true << false << false;
+    QTest::newRow("rgba16-planar-big-endian") << true << false << true;
+    QTest::newRow("rgba16-tile-big-endian") << true << true << false;
+}
+
+void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor()
+{
+    QFETCH(bool, wide);
+    QFETCH(bool, tiled);
+    QFETCH(bool, separate);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto straightPath = directory.filePath(QStringLiteral("straight.tiff"));
+    const auto associatedPath = directory.filePath(QStringLiteral("associated.tiff"));
+    if (wide)
+    {
+        QVERIFY(writeRgbaTiff<uint16_t>(straightPath, {60000, 27003, 1530, 21845,
+                            65535, 23211, 40000, 65535, 999, 888, 777, 0}, EXTRASAMPLE_UNASSALPHA, tiled, separate));
+        QVERIFY(writeRgbaTiff<uint16_t>(associatedPath, {20000, 9001, 510, 21845,
+                            65535, 23211, 40000, 65535, 0, 0, 0, 0}, EXTRASAMPLE_ASSOCALPHA, tiled, separate));
+    }
+    else
+    {
+        QVERIFY(writeRgbaTiff<uint8_t>(straightPath, {240, 120, 60, 85, 255, 90, 157, 255, 44, 33, 22, 0},
+                           EXTRASAMPLE_UNASSALPHA, tiled, separate));
+        QVERIFY(writeRgbaTiff<uint8_t>(associatedPath, {80, 40, 20, 85, 255, 90, 157, 255, 0, 0, 0, 0},
+                           EXTRASAMPLE_ASSOCALPHA, tiled, separate));
+    }
+
+    // Use the normal Viewer Open service and its native 2D raster conversion.
+    auto context = GraphicsFrameContext::local();
+    const auto* fileService = configuredGraphicsViewerFileService();
+    const auto straight = fileService->load(straightPath, context);
+    const auto associated = fileService->load(associatedPath, context);
+    QVERIFY2(straight.succeeded(), qPrintable(straight.diagnostic));
+    QVERIFY2(associated.succeeded(), qPrintable(associated.diagnostic));
+    QCOMPARE(straight.sources.size(), std::size_t(1));
+    QCOMPARE(associated.sources.size(), std::size_t(1));
+    QCOMPARE(straight.sources[0].root->images().size(), std::size_t(1));
+    QCOMPARE(associated.sources[0].root->images().size(), std::size_t(1));
+    const auto& straightPayload = straight.sources[0].root->images().front().payload;
+    const auto& associatedPayload = associated.sources[0].root->images().front().payload;
+    const auto pixelFormat = wide ? GraphicsImagePixelFormat::RGBA64 : GraphicsImagePixelFormat::RGBA32;
+    QCOMPARE(straightPayload.pixelFormat, pixelFormat);
+    QCOMPARE(associatedPayload.pixelFormat, pixelFormat);
+    const auto composite = [](const GraphicsImage& image) {
+        QImage buffer;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize{}, 1);
+        if (raster.isNull()) return QImage{};
+        QImage result(raster.size(), QImage::Format_RGB32);
+        result.fill(Qt::black);
+        QPainter painter(&result);
+        painter.drawImage(0, 0, raster);
+        painter.end();
+        return result;
+    };
+    const auto straightDisplay = composite(straightPayload);
+    const auto associatedDisplay = composite(associatedPayload);
+    QCOMPARE(straightDisplay.size(), QSize(3, 1));
+    QCOMPARE(associatedDisplay.size(), QSize(3, 1));
+    QCOMPARE(straightDisplay.pixelColor(0, 0), wide ? QColor(78, 35, 2) : QColor(80, 40, 20));
+    QCOMPARE(associatedDisplay.pixelColor(0, 0), straightDisplay.pixelColor(0, 0));
+    QCOMPARE(associatedDisplay, straightDisplay);
+    QCOMPARE(straightDisplay.pixelColor(2, 0), QColor(Qt::black));
+
+    // The compatibility reader also provides straight samples, preserving 16-bit precision.
+    const QImage straightImage = GraphicsInputFileLoader::loadImage(straightPath);
+    const QImage associatedImage = GraphicsInputFileLoader::loadImage(associatedPath);
+    const auto imageFormat = wide ? QImage::Format_RGBA64 : QImage::Format_RGBA8888;
+    QCOMPARE(straightImage.format(), imageFormat);
+    QCOMPARE(associatedImage.format(), imageFormat);
+    const QRgba64 expected = wide ? QRgba64::fromRgba64(60000, 27003, 1530, 21845)
+                                 : QRgba64::fromRgba64(240 * 257, 120 * 257, 60 * 257, 85 * 257);
+    const auto compareSample = [](QRgba64 actual, QRgba64 expected) {
+        QCOMPARE(actual.red(), expected.red());
+        QCOMPARE(actual.green(), expected.green());
+        QCOMPARE(actual.blue(), expected.blue());
+        QCOMPARE(actual.alpha(), expected.alpha());
+    };
+    compareSample(straightImage.pixelColor(0, 0).rgba64(), expected);
+    compareSample(associatedImage.pixelColor(0, 0).rgba64(), expected);
+    QCOMPARE(associatedImage.pixelColor(1, 0), straightImage.pixelColor(1, 0));
+    compareSample(associatedImage.pixelColor(2, 0).rgba64(), QRgba64::fromRgba64(0, 0, 0, 0));
+    compareSample(straightImage.pixelColor(2, 0).rgba64(), wide ? QRgba64::fromRgba64(999, 888, 777, 0)
+                  : QRgba64::fromRgba64(44 * 257, 33 * 257, 22 * 257, 0));
 }
 
 void GraphicsSceneFileLoaderTests::tiffMiniswhitePolarityIsNormalizedAtDecode()
