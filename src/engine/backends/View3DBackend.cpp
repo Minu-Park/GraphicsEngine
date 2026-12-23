@@ -79,12 +79,12 @@ bool hasSurface(VtkViewWidget& view)
 }
 
 bool setPreparedSurface(VtkViewWidget& view, GraphicsViewerPreparedRange& geometry,
-                       std::shared_ptr<const RangeFrame>, std::uint64_t revision)
+                       std::shared_ptr<const RangeFrame> source, std::uint64_t revision)
 {
     auto* current = std::get_if<RangeSurfaceGeometry>(&geometry.value);
     Q_ASSERT(current);
     if (!current) return false;
-    view.setPreparedRange(std::move(*current), revision);
+    view.setPreparedRange(std::move(*current), source.get(), revision);
     return true;
 }
 
@@ -574,6 +574,11 @@ bool View3DBackend::setRangeInspectionReferencePlane(std::optional<GraphicsRefer
 #endif
         return false;
     });
+}
+
+void View3DBackend::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
+{
+    withRenderer(m_widget, [&](auto& view) { return view.setLengthDisplayUnit(unit); });
 }
 
 void View3DBackend::setPointInspectionEnabled(const bool enabled)

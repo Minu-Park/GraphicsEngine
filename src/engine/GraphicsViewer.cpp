@@ -8656,6 +8656,7 @@ void GraphicsViewer::applyRenderOptions()
     }
     m_view3DBackend->setSurfaceRenderOptions(surfaceRenderOptions());
     m_view3DBackend->setPointCloudRenderOptions(pointCloudRenderOptions());
+    m_view3DBackend->setLengthDisplayUnit(m_displayOptions.lengthDisplayUnit);
 }
 GraphicsDisplayMode GraphicsViewer::displayMode() const noexcept
 {

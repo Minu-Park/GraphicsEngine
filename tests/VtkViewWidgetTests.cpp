@@ -794,6 +794,76 @@ private slots:
         QVERIFY(std::abs(widget.m_pickMarkerPosition[2] - expected.physicalZAt(sample)) < 1.0e-5);
     }
 
+    void pickReadoutFollowsTheUnitDownToOneNanometre_data()
+    {
+        QTest::addColumn<QString>("kind");
+        for (const char* kind : {"surface", "derived cloud", "direct cloud", "mesh"}) QTest::newRow(kind) << QString::fromLatin1(kind);
+    }
+
+    void pickReadoutFollowsTheUnitDownToOneNanometre()
+    {
+        QFETCH(QString, kind);
+        VtkViewWidget widget;
+        if (kind == QStringLiteral("surface") || kind == QStringLiteral("derived cloud"))
+        {
+            RangeFrame frame;
+            frame.width = frame.height = 2;
+            frame.lengthUnit = GraphicsLengthUnit::Nanometer;
+            frame.zValues = makeSpan<float>({5.0F, 5.0F, 5.0F, 5.0F});
+            if (kind == QStringLiteral("surface")) widget.setRangeFrame(frame);
+            else
+            {
+                auto source = std::make_shared<const RangeFrame>(std::move(frame));
+                std::vector<std::size_t> rows;
+                GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, *source, true, &rows).value();
+                widget.setPointCloud(std::move(cloud), source, std::move(rows));
+            }
+        }
+        else if (kind == QStringLiteral("direct cloud"))
+        {
+            PointCloudData cloud;
+            cloud.coordinateUnit = GraphicsLengthUnit::Nanometer;
+            cloud.xyz = makeSpan<float>({0, 0, 5, 1, 0, 5});
+            widget.setPointCloud(std::move(cloud));
+        }
+        else
+        {
+            SurfaceMeshData mesh;
+            mesh.coordinateUnit = GraphicsLengthUnit::Nanometer;
+            mesh.xyz = makeSpan<float>({0, 0, 5, 1, 0, 5, 0, 1, 5});
+            mesh.triangles = makeSpan<std::uint32_t>({0, 1, 2});
+            widget.setSurfaceMesh(std::move(mesh));
+        }
+        auto* data = widget.currentPolyData();
+        QVERIFY(data && data->GetNumberOfPoints() > 1);
+        double point[3]{};
+        data->GetPoint(1, point);
+        widget.setPickMarker(1, widget.m_activeActorKind, point);
+        widget.m_pickInfoText = widget.pickInfoText(data, 1, point);
+        const auto shows = [&widget](const char* text) {
+            return widget.m_pickInfoText.startsWith(QString::fromUtf8(text));
+        };
+        QVERIFY2(shows("Point 1  X 1.000  Y 0.000  Z 5.000 nm"), qPrintable(widget.m_pickInfoText));
+
+        QSignalSpy changed(&widget, &VtkViewWidget::hoverInfoChanged);
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Micrometer);
+        QVERIFY2(shows("Point 1  X 0.001  Y 0.000  Z 0.005 \xC2\xB5m"), qPrintable(widget.m_pickInfoText));
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Millimeter);
+        QVERIFY2(shows("Point 1  X 0.000001  Y 0.000  Z 0.000005 mm"), qPrintable(widget.m_pickInfoText));
+        QCOMPARE(changed.count(), 2);
+        QCOMPARE(changed.last().at(0).toString(), widget.m_pickInfoText);
+
+        // The camera of a nanometre view still turns and zooms.
+        auto* camera = widget.m_renderer->GetActiveCamera();
+        const double distance = camera->GetDistance();
+        const std::array<double, 3> before{camera->GetPosition()[0], camera->GetPosition()[1], camera->GetPosition()[2]};
+        widget.rotateCamera(30.0, 0.0);
+        double moved = 0;
+        for (int axis = 0; axis < 3; ++axis) moved += std::pow(camera->GetPosition()[axis] - before[axis], 2);
+        QVERIFY(std::abs(std::sqrt(moved) / distance - 2.0 * std::sin(15.0 * 3.14159265358979323846 / 180.0)) < 1.e-6);
+    }
+
     void organizedPickSurvivesGridResize_data()
     {
         organizedPickFollowsGridSample_data();
@@ -1454,6 +1524,47 @@ private slots:
 
         QVERIFY2(std::abs(orthogonality() - 90.0) < 1.0e-6,
                  qPrintable(QStringLiteral("orthogonality after re-apply = %1").arg(orthogonality())));
+    }
+
+    void nanometreSurfaceDrawsLikeMillimetreSurface()
+    {
+        const NativeGlGateResult gate = nativeGlGate();
+        if (gate.gate == NativeGlGate::NotRequested) QSKIP(qPrintable(gate.message));
+        QVERIFY2(gate.gate == NativeGlGate::Ready, qPrintable(gate.message));
+
+        // Only the unit differs, so the fitted and turned pictures must match.
+        const auto draw = [](VtkViewWidget& widget, const GraphicsLengthUnit unit) {
+            RangeFrame frame;
+            frame.width = frame.height = 9;
+            frame.lengthUnit = unit;
+            std::vector<float> heights;
+            for (int row = 0; row < 9; ++row)
+                for (int column = 0; column < 9; ++column) heights.push_back(static_cast<float>(4 - std::abs(column - 4)));
+            frame.zValues = makeSpan(std::move(heights));
+            widget.resize(320, 240);
+            widget.setRangeFrame(frame);
+            widget.show();
+            if (!QTest::qWaitForWindowExposed(&widget)) return QImage();
+            widget.rotateCamera(35.0, 25.0);
+            widget.zoomCamera(1.5);
+            return widget.captureImage();
+        };
+        VtkViewWidget reference, small;
+        const QImage expected = draw(reference, GraphicsLengthUnit::Millimeter);
+        const QImage actual = draw(small, GraphicsLengthUnit::Nanometer);
+        QVERIFY(!expected.isNull());
+        QCOMPARE(actual.size(), expected.size());
+        int painted = 0, different = 0;
+        for (int y = 0; y < expected.height(); ++y)
+            for (int x = 0; x < expected.width(); ++x)
+            {
+                const QRgb a = actual.pixel(x, y), b = expected.pixel(x, y);
+                if (b != expected.pixel(1, 1)) ++painted;
+                if (std::abs(qRed(a) - qRed(b)) > 8 || std::abs(qGreen(a) - qGreen(b)) > 8
+                    || std::abs(qBlue(a) - qBlue(b)) > 8) ++different;
+            }
+        QVERIFY(painted > expected.width() * expected.height() / 10);
+        QVERIFY2(different < painted / 50, qPrintable(QStringLiteral("%1 of %2 painted pixels differ").arg(different).arg(painted)));
     }
 
     /**

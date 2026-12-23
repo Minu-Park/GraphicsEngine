@@ -631,7 +631,7 @@ public:
     /**
      * @brief Compares the currently picked calibrated Range sample to an oriented plane.
      * @note GUI thread only. The plane belongs to the picked Range resource, not other sources.
-     * The native Viewer displays deviation in mm, following only submitted samples.
+     * The native Viewer displays deviation in the readout unit, following only submitted samples.
      * Pass nullopt to clear. Returns false on unsupported backends or when setting a
      * plane without a valid physical Range pick; the previous plane is then unchanged.
      */

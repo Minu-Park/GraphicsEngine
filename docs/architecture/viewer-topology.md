@@ -73,7 +73,7 @@ single `AnalysisResultStore` stays queryable through `analysisResults`,
 `clearAnalysisResults` across attached, retired and untagged records, and a
 recreated tab under a fresh tab ID never inherits a retired tab's Live bindings.
 Each tab's `lengthDisplayUnit` (`tabLengthDisplayUnit`) drives its synchronous
-and Live calculations independently of sibling tabs.
+and Live calculations and its pick readout independently of sibling tabs.
 
 
 ## Multi-host transfer

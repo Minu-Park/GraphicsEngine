@@ -10,6 +10,8 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 - Loading a VTI or VTS file with a not-a-number sample in an integer channel stores zero, and an unknown coordinate mode falls back to uniform spacing.
 - The status text now says when a 3D view has too many points or not enough memory, instead of `No 3D frame`.
 - Per-source presentation statistics keep the registered sources and the 64 most recently removed ones, so a long session that adds and removes sources no longer grows without limit.
+- The opt-in native 3D Viewer now shades, fits, rotates and zooms data with a sample pitch down to 1 nm. Surfaces with a pitch of 10 nm or less previously lost their shading, and a view closer than about 10 nm did not turn.
+- The coordinates of a 3D pick now use the configured length unit, as the 2D readout does: `Automatic` shows the unit of the source instead of always millimetres. Millimetres show up to six decimals, so 1 nm is readable. This applies to both 3D Viewers, and the VTK readout now names its unit.
 - Renaming a source while one of its tabs is being dragged no longer cancels the drag or restores the old tab order.
 - An initial view hint with an extremely large or non-finite distance scale now keeps the fitted distance in both 3D Viewers instead of producing an unusable camera.
 - An exact presentation observer of the VTK 3D view now reports `SkippedHidden` when the view is hidden before its queued render runs, instead of staying pending.
@@ -30,7 +32,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
   The marker moves with the submitted view and follows the selected Range row
   and column across live frames, hiding when that sample is unavailable.
 
-- The opt-in native Viewer can report signed deviation from a caller-supplied reference plane for a picked calibrated Range sample. The plane is evaluated against the original coordinates of each submitted frame, in millimetres.
+- The opt-in native Viewer can report signed deviation from a caller-supplied reference plane for a picked calibrated Range sample. The plane is evaluated against the original coordinates of each submitted frame.
   The native viewport can also define and orient a plane by picking three calibrated Range samples from one displayed frame.
 
 - The optional native FrameBridge SDK now supports routed writer publication and atomic mixed-frame transactions with typed enqueue outcomes. The existing publish API and wire format are unchanged.
