@@ -1,0 +1,87 @@
+name: GE main compiler cache warm
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'RELEASE_NOTE.md'
+      - 'AGENTS.md'
+      - 'MEMORY.md'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ge-main-cache-warm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warm-windows-rhi:
+    # Only trusted main in this public repository may populate the shared compiler cache.
+    # PR validation lanes restore read-only and never write to Actions cache.
+    if: >-
+      ${{ github.repository == 'Minu-Park/GraphicsEngine' &&
+          github.ref == 'refs/heads/main' &&
+          toJSON(github.event.repository.private) == 'false' }}
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Restore previous trusted main Windows RHI compiler cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ge-sccache
+          key: ge-win-rhi-sccache-v1-${{ runner.os }}-${{ hashFiles('trusted/.github/scripts/check-windows-rhi.py', 'trusted/.github/scripts/compiler_cache.py', 'trusted/.github/scripts/windows-qt-vtk-explicit.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ge-win-rhi-sccache-v1-${{ runner.os }}-${{ hashFiles('trusted/.github/scripts/check-windows-rhi.py', 'trusted/.github/scripts/compiler_cache.py', 'trusted/.github/scripts/windows-qt-vtk-explicit.txt') }}-
+
+      - name: Check out trusted main at candidate path
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the locked Windows VTK and TIFF codec SDK
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        working-directory: trusted
+        run: ./.github/scripts/check-windows-qt-vtk.ps1 -Stage install
+
+      - name: Warm Windows RHI compiler cache on trusted main
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: cmd
+        working-directory: trusted
+        timeout-minutes: 30
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          if not defined GE_WIN_QT_PREFIX exit /b 1
+          python -B .github/scripts/check-windows-rhi.py --source "%GITHUB_WORKSPACE%\candidate" ^
+            --legacy-sdk-prefix "%GE_WIN_QT_PREFIX%" --warm-cache-only --main-sha "%GITHUB_SHA%" ^
+            --sccache-dir "%RUNNER_TEMP%\ge-sccache"
+          if errorlevel 1 exit /b 1
+
+      - name: Save trusted main Windows RHI compiler cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ge-sccache
+          key: ge-win-rhi-sccache-v1-${{ runner.os }}-${{ hashFiles('trusted/.github/scripts/check-windows-rhi.py', 'trusted/.github/scripts/compiler_cache.py', 'trusted/.github/scripts/windows-qt-vtk-explicit.txt') }}-${{ github.sha }}

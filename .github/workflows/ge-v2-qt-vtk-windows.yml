@@ -28,7 +28,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 40
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
     defaults:
       run:
         working-directory: candidate
@@ -52,6 +52,14 @@ jobs:
           python -B tools/git/validate_pr.py --materialize ../candidate \
             --expect-base "$GE_VALIDATION_BASE" --expect-head "$GE_PR_HEAD" --expect-tree "$GE_EXPECTED_TREE"
 
+      - name: Restore trusted main Windows RHI compiler cache (read-only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ge-sccache
+          key: ge-win-rhi-sccache-v1-${{ runner.os }}-${{ hashFiles('trusted/.github/scripts/check-windows-rhi.py', 'trusted/.github/scripts/compiler_cache.py', 'trusted/.github/scripts/windows-qt-vtk-explicit.txt') }}-${{ inputs.tested-base }}
+          restore-keys: |
+            ge-win-rhi-sccache-v1-${{ runner.os }}-${{ hashFiles('trusted/.github/scripts/check-windows-rhi.py', 'trusted/.github/scripts/compiler_cache.py', 'trusted/.github/scripts/windows-qt-vtk-explicit.txt') }}-
+
       - name: Install the locked Windows VTK and TIFF codec SDK
         shell: pwsh
         run: ./.github/scripts/check-windows-qt-vtk.ps1 -Stage install
@@ -70,7 +78,8 @@ jobs:
           if not defined GE_WIN_QT_PREFIX exit /b 1
           python -B .github/scripts/check-windows-rhi.py --source "%GITHUB_WORKSPACE%\candidate" ^
             --legacy-sdk-prefix "%GE_WIN_QT_PREFIX%" --base "%GE_VALIDATION_BASE%" ^
-            --head "%GE_PR_HEAD%" --tree "%GE_EXPECTED_TREE%"
+            --head "%GE_PR_HEAD%" --tree "%GE_EXPECTED_TREE%" ^
+            --sccache-dir "%RUNNER_TEMP%\ge-sccache"
           if errorlevel 1 exit /b 1
 
       - name: Verify the relocated MeshProjection SDK without Qt or OpenGL
@@ -91,7 +100,7 @@ jobs:
             -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON ^
             "-DCMAKE_PREFIX_PATH=%GE_WIN_QT_PREFIX%/Library" "-DVTK_DIR=%GE_WIN_QT_PREFIX%/Library/lib/cmake/vtk-9.7"
           if errorlevel 1 exit /b 1
-          cmake --build "%mesh_producer%" --target GraphicsEngineMeshProjection GraphicsEngineFrameWire --parallel 2
+          cmake --build "%mesh_producer%" --target GraphicsEngineMeshProjection GraphicsEngineFrameWire --parallel 4
           if errorlevel 1 exit /b 1
           cmake "-Dproducer=%mesh_producer%" "-Dwork=%mesh_consumer%" "-DVTK_DIR=%GE_WIN_QT_PREFIX%/Library/lib/cmake/vtk-9.7" ^
             "-Dvtk_dependency_prefix=%GE_WIN_QT_PREFIX%/Library" ^

@@ -14,6 +14,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compiler_cache as cache
 import rhi_lane as lane
 
 ROOT = lane.REPO_ROOT
@@ -63,7 +64,31 @@ def verify_tree(source, base, head, tree):
         raise ValueError("Windows RHI must build the clean, exact materialized base/head squash tree")
 
 
-def install_qt(work):
+def verify_main_tree(source, main_sha):
+    if not re.fullmatch("[0-9a-f]{40}", main_sha):
+        raise ValueError("Expected complete lowercase main SHA for cache warm")
+    head = run("git", "-C", source, "rev-parse", "HEAD", capture=True).strip()
+    current = run("git", "-C", source, "rev-parse", "HEAD^{tree}", capture=True).strip()
+    index = run("git", "-C", source, "write-tree", capture=True).strip()
+    status = run("git", "-C", source, "status", "--porcelain", "--untracked-files=all",
+                 capture=True).strip()
+    if head != main_sha or index != current or status:
+        raise ValueError("Windows RHI cache warm must build the clean, exact trusted main commit")
+
+
+def prepare_work_dir(root):
+    # Use a deterministic directory inside RUNNER_TEMP so MSVC #line and -I
+    # paths match between main cache warming and PR validation runs.
+    work = Path(root) / "ge-rhi"
+    if work.is_symlink() or work.is_file():
+        work.unlink()
+    elif work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    return work
+
+
+def install_qt(work, *, threads=cache.DEFAULT_BUILD_PARALLEL):
     seven_zip = Path(os.environ["ProgramFiles"]) / "7-Zip" / "7z.exe"
     qt = work / "qt"
     qt.mkdir()
@@ -77,7 +102,7 @@ def install_qt(work):
         with local.open("rb") as archive:
             if hashlib.file_digest(archive, "sha256").hexdigest() != digest:
                 raise ValueError(f"Unexpected SHA-256 for {filename}")
-        run(seven_zip, "x", "-y", "-bb0", "-bd", "-mmt=2", f"-o{qt}", local)
+        run(seven_zip, "x", "-y", "-bb0", "-bd", f"-mmt={threads}", f"-o{qt}", local)
     shutil.copyfile(qt / "d3dcompiler_47.dll", qt / "bin" / "d3dcompiler_47.dll")
     for entry in (
         "bin/Qt6Core.dll", "bin/Qt6Gui.dll", "bin/Qt6Widgets.dll", "bin/Qt6Xml.dll",
@@ -120,7 +145,7 @@ def stage_probe_runtime(build, qt, executables=None):
         shutil.copyfile(qt / "bin" / name, build / name)
 
 
-def configure(build, *, source, workbench, tests, qt, legacy, env):
+def configure(build, *, source, workbench, tests, qt, legacy, env, launcher_args=()):
     run(
         "cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release", "-DCMAKE_CXX_COMPILER=cl",
@@ -141,6 +166,7 @@ def configure(build, *, source, workbench, tests, qt, legacy, env):
         "-DGRAPHICSENGINE_BUILD_PERF_TESTS=OFF",
         "-DGRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=ON",
         f"-DGRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY={'ON' if tests else 'OFF'}",
+        *launcher_args,
         env=env,
     )
 
@@ -160,20 +186,48 @@ def verify_report(xml, texts):
     )
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--legacy-sdk-prefix", required=True, type=Path)
     for name in ("base", "head", "tree"):
-        parser.add_argument(f"--{name}", required=True)
-    args = parser.parse_args()
-    if os.name != "nt":
-        parser.error("This proof requires native Windows")
-    source = args.source.resolve(strict=True)
-    verify_tree(source, args.base, args.head, args.tree)
+        parser.add_argument(f"--{name}")
+    parser.add_argument("--warm-cache-only", action="store_true",
+                        help="compile the trusted main tree to warm sccache without running tests")
+    parser.add_argument("--main-sha",
+                        help="exact trusted main commit SHA required with --warm-cache-only")
+    parser.add_argument("--sccache-dir", type=Path,
+                        help="local disk cache directory for hash-pinned sccache")
+    args = parser.parse_args(argv)
+    if args.warm_cache_only:
+        if not args.main_sha:
+            parser.error("--warm-cache-only requires --main-sha")
+        if args.sccache_dir is None:
+            parser.error("--warm-cache-only requires --sccache-dir")
+        if any(getattr(args, name) is not None for name in ("base", "head", "tree")):
+            parser.error("--warm-cache-only does not accept --base, --head or --tree")
+    else:
+        if args.main_sha is not None:
+            parser.error("--main-sha is valid only with --warm-cache-only")
+        if any(getattr(args, name) is None for name in ("base", "head", "tree")):
+            parser.error("--base, --head and --tree are required for validation runs")
+    return args
 
-    work = Path(tempfile.mkdtemp(prefix="ge-rhi-", dir=os.environ["RUNNER_TEMP"]))
-    qt = install_qt(work)
+
+def main(argv=None):
+    args = parse_args(argv)
+    if os.name != "nt":
+        raise SystemExit("This proof requires native Windows")
+    source = args.source.resolve(strict=True)
+    if args.warm_cache_only:
+        verify_main_tree(source, args.main_sha)
+    else:
+        verify_tree(source, args.base, args.head, args.tree)
+
+    runner_temp = Path(os.environ["RUNNER_TEMP"])
+    parallel = cache.build_parallelism()
+    work = prepare_work_dir(runner_temp)
+    qt = install_qt(work, threads=parallel)
     legacy = args.legacy_sdk_prefix.resolve(strict=True) / "Library"
     vtk = legacy / "lib" / "cmake" / "vtk-9.7"
     if not (vtk / "vtk-config.cmake").is_file() or not (legacy / "include" / "tiffio.h").is_file():
@@ -182,67 +236,90 @@ def main():
         if not (legacy / entry).is_file():
             raise ValueError(f"Missing locked VTK file I/O dependency: {entry}")
     env = build_environment(qt, legacy)
+    sccache_bin = None
+    if args.sccache_dir is not None:
+        sccache_bin, env = cache.setup_best_effort(
+            args.sccache_dir, env, bin_dir=runner_temp / "ge-sccache-bin",
+        )
+        if args.warm_cache_only and sccache_bin is None:
+            raise RuntimeError("sccache is required for --warm-cache-only; refusing to save an empty cache")
 
     build = work / "b"
-    configure(build, source=source, workbench=True, tests=True, qt=qt, legacy=legacy, env=env)
-    run("cmake", "--build", build, "--parallel", "2", env=env)
-    registry = json.loads(run(
-        "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
-    registered = lane.check_registry(registry, EXPECTED)
-    stage_probe_runtime(build, qt)
-    with tempfile.TemporaryDirectory(prefix="ge-windows-rhi-", dir=os.environ["RUNNER_TEMP"]) as temporary:
-        report = Path(temporary) / "ctest.xml"
-        run(
-            "ctest", "--test-dir", build, "--parallel", "1", "--no-tests=error",
-            "--stop-on-failure", "--output-on-failure", "--output-junit", report,
-            "-E", "^GeWorkbench", "-LE", "native-display", env=env,
+    try:
+        configure(
+            build, source=source, workbench=True, tests=True, qt=qt, legacy=legacy,
+            env=env, launcher_args=cache.cmake_launcher_args(sccache_bin),
         )
-        cases = list(ET.parse(report).iter("testcase"))
-        lane.check_results(cases, registered)
-        print(f"Passed all {len(cases)} registered offscreen RHI CTests", flush=True)
-    reports = build / "Testing" / "QtTest"
-    lane.check_witnesses(reports)
-    draw_adapters = verify_text(
-        DRAW_CORE, (reports / f"{DRAW_CORE}.txt").read_text(encoding="utf-8", errors="replace"))
-    lane.print_skips(reports)
+        run("cmake", "--build", build, "--parallel", str(parallel), env=env)
+        if args.warm_cache_only:
+            print(
+                f"Windows RHI cache warm complete for main {args.main_sha} "
+                f"(parallel {parallel}).",
+                flush=True,
+            )
+            return
+        registry = json.loads(run(
+            "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
+        registered = lane.check_registry(registry, EXPECTED)
+        stage_probe_runtime(build, qt)
+        with tempfile.TemporaryDirectory(prefix="ge-windows-rhi-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+            report = Path(temporary) / "ctest.xml"
+            run(
+                "ctest", "--test-dir", build, "--parallel", "1", "--no-tests=error",
+                "--stop-on-failure", "--output-on-failure", "--output-junit", report,
+                "-E", "^GeWorkbench", "-LE", "native-display", env=env,
+            )
+            cases = list(ET.parse(report).iter("testcase"))
+            lane.check_results(cases, registered)
+            print(f"Passed all {len(cases)} registered offscreen RHI CTests", flush=True)
+        reports = build / "Testing" / "QtTest"
+        lane.check_witnesses(reports)
+        draw_adapters = verify_text(
+            DRAW_CORE, (reports / f"{DRAW_CORE}.txt").read_text(encoding="utf-8", errors="replace"))
+        lane.print_skips(reports)
 
-    with tempfile.TemporaryDirectory(prefix="ge-windows-probe-", dir=os.environ["RUNNER_TEMP"]) as temporary:
-        native_report = Path(temporary) / "native-display.xml"
-        run(
-            "ctest", "--test-dir", build, "-R", f"^{PROBE}$", "--no-tests=error",
-            "--output-on-failure", "--output-junit", native_report, env=env,
-        )
-        probe_text = (reports / f"{PROBE}.txt").read_text(encoding="utf-8", errors="replace")
-        probe_adapters = lane.verify_named_report(
-            native_report.read_text(encoding="utf-8"), {PROBE: probe_text}, [PROBE],
-            tests_map=TESTS, adapter="warp", context="Windows RHI",
-        )
-        print(
-            f"Passed native-display probe {PROBE} on D3D11 WARP ({probe_adapters})",
-            flush=True,
-        )
+        with tempfile.TemporaryDirectory(prefix="ge-windows-probe-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+            native_report = Path(temporary) / "native-display.xml"
+            run(
+                "ctest", "--test-dir", build, "-R", f"^{PROBE}$", "--no-tests=error",
+                "--output-on-failure", "--output-junit", native_report, env=env,
+            )
+            probe_text = (reports / f"{PROBE}.txt").read_text(encoding="utf-8", errors="replace")
+            probe_adapters = lane.verify_named_report(
+                native_report.read_text(encoding="utf-8"), {PROBE: probe_text}, [PROBE],
+                tests_map=TESTS, adapter="warp", context="Windows RHI",
+            )
+            print(
+                f"Passed native-display probe {PROBE} on D3D11 WARP ({probe_adapters})",
+                flush=True,
+            )
 
-    workbench = build / "workbench"
-    stage_probe_runtime(workbench, qt, ["GeWorkbench"])
-    image_env = {**env, "QT_QPA_PLATFORM": "offscreen"}
-    lane.run_workbench_probe(workbench / "GeWorkbench.exe", "image", image_env,
-                             adapter=None, timeout=60)
-    surface_env = {**env, "QT_QPA_PLATFORM": "windows"}
-    surface_output = lane.run_workbench_probe(
-        workbench / "GeWorkbench.exe", "surface", surface_env, adapter="warp", timeout=60)
-    adapter_names = draw_adapters | set(filter(None, probe_adapters.split(", ")))
-    adapter_names |= lane.verify_adapters(surface_output, "warp", "Workbench surface probe")
-    adapter = ", ".join(sorted(adapter_names))
-    result = (
-        f"Windows RHI PASS: Qt {QT_VERSION}, D3D11 WARP ({adapter}), VTK file I/O codecs; "
-        f"{len(cases)} offscreen CTest, native-display probe and Workbench pixels in one build tree; "
-        f"base {args.base}, head {args.head}, tree {args.tree}. "
-        "Hosted software rasterizer; not hardware qualification."
-    )
-    print(result, flush=True)
-    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with Path(summary).open("a", encoding="utf-8") as output:
-            output.write(result + "\n")
+        workbench = build / "workbench"
+        stage_probe_runtime(workbench, qt, ["GeWorkbench"])
+        image_env = {**env, "QT_QPA_PLATFORM": "offscreen"}
+        lane.run_workbench_probe(workbench / "GeWorkbench.exe", "image", image_env,
+                                 adapter=None, timeout=60)
+        surface_env = {**env, "QT_QPA_PLATFORM": "windows"}
+        surface_output = lane.run_workbench_probe(
+            workbench / "GeWorkbench.exe", "surface", surface_env, adapter="warp", timeout=60)
+        adapter_names = draw_adapters | set(filter(None, probe_adapters.split(", ")))
+        adapter_names |= lane.verify_adapters(surface_output, "warp", "Workbench surface probe")
+        adapter = ", ".join(sorted(adapter_names))
+        result = (
+            f"Windows RHI PASS: Qt {QT_VERSION}, D3D11 WARP ({adapter}), VTK file I/O codecs; "
+            f"{len(cases)} offscreen CTest, native-display probe and Workbench pixels in one build tree; "
+            f"base {args.base}, head {args.head}, tree {args.tree}. "
+            "Hosted software rasterizer; not hardware qualification."
+        )
+        print(result, flush=True)
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with Path(summary).open("a", encoding="utf-8") as output:
+                output.write(result + "\n")
+    finally:
+        cache.report_and_stop(
+            sccache_bin, env,
+            label="Windows RHI cache warm" if args.warm_cache_only else "Windows RHI",
+        )
 
 
 if __name__ == "__main__":

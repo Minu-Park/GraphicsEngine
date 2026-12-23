@@ -346,6 +346,72 @@ class WindowsLaneRuntimeAndTreeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "clean"):
                 windows.verify_tree(source, base, head, tree)
 
+    def test_verify_main_tree_requires_clean_exact_main_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(source), *args], text=True, encoding="utf-8"
+                ).strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "commit.gpgSign", "false")
+            fixture = source / "fixture.txt"
+            fixture.write_text("trusted main\n", encoding="utf-8")
+            git("add", "fixture.txt")
+            git("commit", "-q", "-m", "main")
+            main_sha = git("rev-parse", "HEAD")
+            windows.verify_main_tree(source, main_sha)
+            with self.assertRaisesRegex(ValueError, "exact trusted main"):
+                windows.verify_main_tree(source, "0" * 40)
+            with self.assertRaisesRegex(ValueError, "lowercase main SHA"):
+                windows.verify_main_tree(source, "short")
+            fixture.write_text("dirty\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "clean"):
+                windows.verify_main_tree(source, main_sha)
+
+    def test_prepare_work_dir_is_deterministic_and_cleans_previous_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stale = root / "ge-rhi" / "stale.txt"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("old", encoding="utf-8")
+            work = windows.prepare_work_dir(root)
+            self.assertEqual(work, root / "ge-rhi")
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_parse_args_separates_validation_and_cache_warm_modes(self):
+        sha = "a" * 40
+        normal = windows.parse_args([
+            "--source", "/src", "--legacy-sdk-prefix", "/sdk",
+            "--base", sha, "--head", sha, "--tree", sha,
+            "--sccache-dir", "/cache",
+        ])
+        self.assertFalse(normal.warm_cache_only)
+        self.assertEqual(normal.sccache_dir, Path("/cache"))
+
+        warm = windows.parse_args([
+            "--source", "/src", "--legacy-sdk-prefix", "/sdk",
+            "--warm-cache-only", "--main-sha", sha, "--sccache-dir", "/cache",
+        ])
+        self.assertTrue(warm.warm_cache_only)
+        self.assertEqual(warm.main_sha, sha)
+
+        for bad in (
+            ["--source", "/src", "--legacy-sdk-prefix", "/sdk", "--warm-cache-only"],
+            ["--source", "/src", "--legacy-sdk-prefix", "/sdk", "--warm-cache-only",
+             "--main-sha", sha],
+            ["--source", "/src", "--legacy-sdk-prefix", "/sdk", "--warm-cache-only",
+             "--main-sha", sha, "--sccache-dir", "/cache", "--base", sha],
+            ["--source", "/src", "--legacy-sdk-prefix", "/sdk", "--main-sha", sha],
+            ["--source", "/src", "--legacy-sdk-prefix", "/sdk", "--base", sha],
+        ):
+            with self.subTest(bad=bad), patch("sys.stderr", io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                windows.parse_args(bad)
+
     def test_pinned_runtime_is_staged_app_local_and_never_overwritten(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         build = root / "build"
@@ -420,15 +486,50 @@ class LinuxLaneTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    CACHE_PREFIX = (
+        "ge-win-rhi-sccache-v1-${{ runner.os }}-"
+        "${{ hashFiles('trusted/.github/scripts/check-windows-rhi.py', "
+        "'trusted/.github/scripts/compiler_cache.py', "
+        "'trusted/.github/scripts/windows-qt-vtk-explicit.txt') }}-"
+    )
+
     def test_windows_yaml_uses_new_lane_and_records_run_timings(self):
         text = (HERE.parent / "workflows" / "ge-v2-qt-vtk-windows.yml").read_text(encoding="utf-8")
         self.assertIn("check-windows-rhi.py", text)
         self.assertIn("check-windows-qt-vtk.ps1 -Stage install", text)
         self.assertIn("51224441861", text)
         self.assertIn("15m04s", text)
+        self.assertIn("CMAKE_BUILD_PARALLEL_LEVEL: 4", text)
+        self.assertIn("--parallel 4", text)
+        self.assertIn("--sccache-dir", text)
+        self.assertIn("actions/cache/restore@", text)
+        self.assertIn(self.CACHE_PREFIX + "${{ inputs.tested-base }}", text)
+        self.assertNotIn("actions/cache/save@", text)
         for forbidden in ("check-qt-vtk.py", "-Stage probe", "glxinfo", "--map-probe-window"):
             self.assertNotIn(forbidden, text)
         self.assertIn("MeshProjection", text)
+
+    def test_headless_yaml_uses_four_way_parallelism(self):
+        text = (HERE.parent / "workflows" / "ge-v2-headless.yml").read_text(encoding="utf-8")
+        self.assertIn("CMAKE_BUILD_PARALLEL_LEVEL: 4", text)
+
+    def test_main_cache_warm_workflow_is_trusted_main_only_and_matches_cache_key(self):
+        text = (HERE.parent / "workflows" / "main-cache-warm.yml").read_text(encoding="utf-8")
+        self.assertIn("branches: [main]", text)
+        self.assertNotIn("pull_request", text)
+        self.assertIn("github.repository == 'Minu-Park/GraphicsEngine'", text)
+        self.assertIn("github.ref == 'refs/heads/main'", text)
+        self.assertIn("toJSON(github.event.repository.private) == 'false'", text)
+        self.assertIn("permissions:\n  contents: read", text)
+        self.assertNotIn(": write", text)
+        self.assertIn("persist-credentials: false", text)
+        self.assertIn("path: candidate", text)
+        self.assertIn("--warm-cache-only", text)
+        self.assertIn("--main-sha \"%GITHUB_SHA%\"", text)
+        self.assertIn("actions/cache/restore@", text)
+        self.assertIn("actions/cache/save@", text)
+        self.assertIn(self.CACHE_PREFIX + "${{ github.sha }}", text)
+        self.assertIn("CMAKE_BUILD_PARALLEL_LEVEL: 4", text)
 
 
 if __name__ == "__main__":
