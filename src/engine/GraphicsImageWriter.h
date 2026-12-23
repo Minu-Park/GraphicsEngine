@@ -244,8 +244,10 @@ struct GraphicsImageWriteLayout
             const std::size_t start = row * rowStride;
             const std::size_t present = start < source.size ? std::min(rowBytes, source.size - start) : 0U;
             std::uint8_t* const target = destination + row * destinationStride;
-            graphics_image_detail::convertSamples(target, source.data + start, present, source.operation, sampleBytes,
-                                                  source.declaredMonoSourceBits);
+            // A row past the end of a short source has no address to read from.
+            if (present != 0U)
+                graphics_image_detail::convertSamples(target, source.data + start, present, source.operation,
+                                                      sampleBytes, source.declaredMonoSourceBits);
             if (narrows && present / 2U < width) std::memset(target + present / 2U, 0, width - present / 2U);
         }
         // Bytes after the last row are not samples and keep their order.
