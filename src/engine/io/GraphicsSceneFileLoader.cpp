@@ -2,6 +2,7 @@
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
 #include "GraphicsFileIOUtilities.h"
+#include "RangeCalibrationValidation.h"
 
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -562,17 +563,10 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
                 GraphicsSceneFileKind::ThirdPartyRangeCsv,
                 GraphicsSceneFileError::DecodeFailed);
         }
-        const RangeFrame& imported = range.value();
-        const auto finiteValue = [](const double value) { return std::isfinite(value); };
-        const auto normalScale = [](const double value) {
-            return std::isfinite(value) && std::fabs(value) >= (std::numeric_limits<double>::min)();
-        };
-        if (!finiteValue(imported.xOffset) || !finiteValue(imported.yOffset)
-            || !finiteValue(imported.zOffset) || !normalScale(imported.xScale)
-            || !normalScale(imported.yScale) || !normalScale(imported.zScale))
+        if (!GraphicsRangeCalibration::isValid(range.value()))
         {
             return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
-                            QStringLiteral("The third-party range CSV calibration is not finite and normal."),
+                            QStringLiteral("The third-party range CSV calibration is invalid."),
                             GraphicsSceneFileKind::ThirdPartyRangeCsv);
         }
         GraphicsFrameFileLoadResult result;

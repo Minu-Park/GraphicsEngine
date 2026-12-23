@@ -1,4 +1,5 @@
 #include "GraphicsSceneFileIO.h"
+#include "RangeCalibrationValidation.h"
 #include "VtkXmlValidator.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
@@ -516,16 +517,6 @@ GraphicsFrameError readVtkRgbChannel(GraphicsFrameBuilder& builder,
     return GraphicsFrameError::None;
 }
 
-bool validRangeCalibration(const RangeFrame& frame) noexcept
-{
-    const auto finite = [](const double value) { return std::isfinite(value); };
-    const auto scale = [](const double value) {
-        return std::isfinite(value) && std::fabs(value) >= (std::numeric_limits<double>::min)();
-    };
-    return finite(frame.xOffset) && finite(frame.yOffset) && finite(frame.zOffset)
-        && scale(frame.xScale) && scale(frame.yScale) && scale(frame.zScale);
-}
-
 GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                                                 const int width,
                                                 const int height,
@@ -575,12 +566,6 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     frame.xOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundXOffset").value_or(fallbackXOffset);
     frame.yOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundYOffset").value_or(fallbackYOffset);
     frame.zOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundZOffset").value_or(0.0);
-    if (!validRangeCalibration(frame))
-    {
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
-                           QStringLiteral("The VTK structured data calibration is not finite and normal."),
-                           GraphicsSceneFileKind::DepthRaster);
-    }
 
     GraphicsFrameError err = readVtkScalarChannel(builder, pointData, "Range", count, frame.zValues);
     if (err != GraphicsFrameError::None)
@@ -698,7 +683,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             frame.yValues = builder.seal(std::move(yRegion).value());
         }
     }
-    if (!frame.isValid())
+    if (!frame.isValid() || !GraphicsRangeCalibration::isValid(frame))
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The VTK structured data does not contain a valid RangeFrame."),

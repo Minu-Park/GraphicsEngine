@@ -406,7 +406,7 @@ bool validateBmpFile(const QString& path, QString& diagnostic)
     std::int64_t width = 0, heightSigned = 0;
     std::uint16_t planes = 1, bpp = 0;
     std::uint32_t compression = 0;
-    std::uint32_t imageSize = 0, colorUsed = 0;
+    std::uint32_t imageSize = 0;
     if (dibSize == 12U) {
         width = little16(header + 18);
         heightSigned = little16(header + 20);
@@ -419,8 +419,6 @@ bool validateBmpFile(const QString& path, QString& diagnostic)
         bpp = little16(header + 28);
         compression = little32(header + 30);
         imageSize = little32(header + 34);
-        colorUsed = little32(header + 46);
-        Q_UNUSED(colorUsed);
     }
     if (width <= 0 || heightSigned == 0 || heightSigned == (std::numeric_limits<std::int32_t>::min)()
         || width > (std::numeric_limits<int>::max)() || planes != 1) {
@@ -470,13 +468,8 @@ bool validateBmpFile(const QString& path, QString& diagnostic)
     if (decodedBytes > available) {
         diagnostic = QStringLiteral("The BMP pixel payload is truncated."); return false;
     }
-    const std::uint32_t bmpFileSize = little32(header + 2);
-    if (bmpFileSize != 0 && static_cast<qint64>(bmpFileSize) > fileSize) {
-        diagnostic = QStringLiteral("The BMP declared file size exceeds the file."); return false;
-    }
-    const std::uint64_t declaredPayload = imageSize != 0 ? imageSize
-        : (bmpFileSize >= pixelOffset ? static_cast<std::uint64_t>(bmpFileSize - pixelOffset) : 0U);
-    if (declaredPayload != 0 && declaredPayload != decodedBytes) {
+    if (imageSize != 0U
+        && (imageSize < decodedBytes || imageSize > decodedBytes + 3U)) {
         diagnostic = QStringLiteral("The BMP image dimensions contradict its stored pixel payload."); return false;
     }
     return true;

@@ -3,6 +3,7 @@
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
+#include "RangeCalibrationValidation.h"
 
 #include <QDataStream>
 #include <QBuffer>
@@ -422,12 +423,7 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
     {
         return false;
     }
-    const auto finiteOffset = [](const double value) { return std::isfinite(value); };
-    const auto normalScale = [](const double value) {
-        return std::isfinite(value) && std::fabs(value) >= (std::numeric_limits<double>::min)();
-    };
-    if (!finiteOffset(frame.xOffset) || !finiteOffset(frame.yOffset) || !finiteOffset(frame.zOffset)
-        || !normalScale(frame.xScale) || !normalScale(frame.yScale) || !normalScale(frame.zScale))
+    if (!GraphicsRangeCalibration::isValid(frame))
     {
         return false;
     }
@@ -489,15 +485,6 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& bui
     {
         return GraphicsFrameError::InvalidInput;
     }
-    const auto finiteOffset = [](const double value) { return std::isfinite(value); };
-    const auto normalScale = [](const double value) {
-        return std::isfinite(value) && std::fabs(value) >= (std::numeric_limits<double>::min)();
-    };
-    if (!finiteOffset(frame.xOffset) || !finiteOffset(frame.yOffset) || !finiteOffset(frame.zOffset)
-        || !normalScale(frame.xScale) || !normalScale(frame.yScale) || !normalScale(frame.zScale))
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
     std::size_t expected = 0;
     if (!rangeSampleCount(width, height, expected))
     {
@@ -535,7 +522,8 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& bui
     frame.height = height;
     frame.lengthUnit = static_cast<GraphicsLengthUnit>(lengthUnit);
     frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(coordinateMode);
-    return frame.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
+    return frame.isValid() && GraphicsRangeCalibration::isValid(frame)
+        ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
 }
 
 bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
@@ -1119,7 +1107,7 @@ GraphicsSceneFileLoadResult readSceneImpl(
         }
         scene.sources.push_back({descriptor, std::make_shared<const GraphicsFrame>(std::move(record.frame))});
     }
-    if (device.pos() != device.size())
+    if (loadedFromFile && device.pos() != device.size())
     {
         return sceneFailure(GraphicsSceneFileError::DecodeFailed,
                             QStringLiteral("The GraphicsFrame file has data after its declared sources."));

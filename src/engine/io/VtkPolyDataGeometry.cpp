@@ -240,6 +240,8 @@ GraphicsResult<PointCloudData> VtkPolyDataGeometry::pointCloudFrom(
     return cloud;
 }
 
+namespace
+{
 bool validCellTopology(vtkCellArray* cells, const vtkIdType pointCount)
 {
     if (cells == nullptr)
@@ -324,6 +326,7 @@ bool validPolyDataTopology(vtkPolyData* data)
     }
     return true;
 }
+} // namespace
 
 GraphicsResult<SurfaceMeshData> VtkPolyDataGeometry::surfaceMeshFrom(
     GraphicsFrameBuilder& builder,
