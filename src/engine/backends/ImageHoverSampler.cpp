@@ -38,6 +38,15 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
     return symbol.isEmpty() ? QString() : QStringLiteral(" ") + symbol;
 }
 
+/** Reads a full-depth color sample, independent of the 8-bit presentation raster. */
+[[nodiscard]] GraphicsCpu::detail::RgbCodes rawRgb16(
+    const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
+{
+    const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+    return GraphicsCpu::detail::readRgbCodes(row, static_cast<std::size_t>(pixel.x()),
+        16, plan.componentCount, plan.bgr, plan.alpha, image.bitAlignment, false);
+}
+
 /** Reads one original CFA sample; never demosaics or maps it to display depth. */
 [[nodiscard]] QString rawBayerValueText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
@@ -95,6 +104,13 @@ QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const
             + static_cast<std::size_t>(pixel.x()) * plan.componentCount;
         return QStringLiteral("R %1\nG %2\nB %3")
             .arg(code[plan.bgr ? 2 : 0]).arg(code[1]).arg(code[plan.bgr ? 0 : 2]);
+    }
+    case Hover::Rgb16:
+    {
+        const auto codes = rawRgb16(image, plan, pixel);
+        QString text = QStringLiteral("R %1\nG %2\nB %3").arg(codes.red).arg(codes.green).arg(codes.blue);
+        if (plan.alpha) text += QStringLiteral("\nA %1").arg(codes.alpha);
+        return text;
     }
     default:
         return {};
@@ -180,6 +196,14 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
             + static_cast<std::size_t>(pixel.x()) * plan.componentCount;
         return tr("X%1 Y%2 | RGB %3 %4 %5").arg(pixel.x()).arg(pixel.y())
             .arg(code[plan.bgr ? 2 : 0]).arg(code[1]).arg(code[plan.bgr ? 0 : 2]);
+    }
+    case Hover::Rgb16:
+    {
+        const auto codes = rawRgb16(image, plan, pixel);
+        QString text = tr("X%1 Y%2 | RGB %3 %4 %5").arg(pixel.x()).arg(pixel.y())
+            .arg(codes.red).arg(codes.green).arg(codes.blue);
+        if (plan.alpha) text += tr(" | A %1").arg(codes.alpha);
+        return text;
     }
     case Hover::ConvertedSample:
     {

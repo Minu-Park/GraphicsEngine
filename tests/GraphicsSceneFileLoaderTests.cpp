@@ -8,6 +8,7 @@
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/backends/NativePixelDecoding.h"
 #include "engine/backends/ImageHoverSampler.h"
+#include "engine/backends/NativeTileScheduler.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include <QtEndian>
 #include <cmath>
@@ -170,11 +171,12 @@ template<class T> QByteArray sampleBytes(const std::vector<T>& values)
     return data;
 }
 
-// A regular three-pixel RGB+A TIFF created with libtiff, independent of the GE writer.
+// A regular three-pixel RGB or RGB+A TIFF created with libtiff, independent of the GE writer.
 template<class Sample>
-bool writeRgbaTiff(const QString& path, std::array<Sample, 12> row, uint16_t alphaKind,
-                   bool tiled, bool separate)
+bool writeColorTiff(const QString& path, std::array<Sample, 12> row,
+                    std::optional<uint16_t> alphaKind, bool tiled, bool separate)
 {
+    const int channels = alphaKind ? 4 : 3;
     // Exercise host-endian decoding with a big-endian 16-bit fixture.
     const char* mode = sizeof(Sample) == 2 ? "wb" : "wl";
 #ifdef _WIN32
@@ -186,20 +188,20 @@ bool writeRgbaTiff(const QString& path, std::array<Sample, 12> row, uint16_t alp
     if (!tiff || !TIFFSetField(handle, TIFFTAG_IMAGEWIDTH, 3U)
         || !TIFFSetField(handle, TIFFTAG_IMAGELENGTH, 1U)
         || !TIFFSetField(handle, TIFFTAG_BITSPERSAMPLE, static_cast<int>(sizeof(Sample) * 8U))
-        || !TIFFSetField(handle, TIFFTAG_SAMPLESPERPIXEL, 4)
+        || !TIFFSetField(handle, TIFFTAG_SAMPLESPERPIXEL, channels)
         || !TIFFSetField(handle, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_RGB)
         || !TIFFSetField(handle, TIFFTAG_PLANARCONFIG, separate ? PLANARCONFIG_SEPARATE : PLANARCONFIG_CONTIG)
         || !TIFFSetField(handle, TIFFTAG_COMPRESSION, COMPRESSION_NONE)
-        || !TIFFSetField(handle, TIFFTAG_EXTRASAMPLES, 1, &alphaKind))
+        || (alphaKind && !TIFFSetField(handle, TIFFTAG_EXTRASAMPLES, 1, &*alphaKind)))
         return false;
 
     if (tiled)
     {
         std::array<Sample, 16U * 16U * 4U> tile{};
-        std::copy(row.begin(), row.end(), tile.begin());
+        std::copy_n(row.begin(), 3 * channels, tile.begin());
         if (!TIFFSetField(handle, TIFFTAG_TILEWIDTH, 16U)
             || !TIFFSetField(handle, TIFFTAG_TILELENGTH, 16U)
-            || TIFFWriteEncodedTile(handle, 0, tile.data(), sizeof(tile)) < 0)
+            || TIFFWriteEncodedTile(handle, 0, tile.data(), 16U * 16U * channels * sizeof(Sample)) < 0)
             return false;
     }
     else
@@ -208,9 +210,9 @@ bool writeRgbaTiff(const QString& path, std::array<Sample, 12> row, uint16_t alp
             return false;
         if (separate)
         {
-            for (uint16_t channel = 0; channel < 4; ++channel)
+            for (uint16_t channel = 0; channel < channels; ++channel)
             {
-                Sample plane[] = {row[channel], row[4 + channel], row[8 + channel]};
+                Sample plane[] = {row[channel], row[channels + channel], row[2 * channels + channel]};
                 if (TIFFWriteScanline(handle, plane, 0, channel) < 0)
                     return false;
             }
@@ -1116,6 +1118,8 @@ private slots:
     void tiffMiniswhitePolarityIsNormalizedAtDecode();
     void tiffAssociatedAlphaMatchesStraightColor_data();
     void tiffAssociatedAlphaMatchesStraightColor();
+    void tiffColorReadoutUsesSourceCodes_data();
+    void tiffColorReadoutUsesSourceCodes();
     void unsupportedOrBrokenPageRejectsTheEntireFile();
     void scalarWindowsUseFullSourceAndHoverOriginalValues();
     void nativeTiffAndFrameRoundTripsKeepFloatBits();
@@ -3511,16 +3515,16 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor()
     const auto associatedPath = directory.filePath(QStringLiteral("associated.tiff"));
     if (wide)
     {
-        QVERIFY(writeRgbaTiff<uint16_t>(straightPath, {60000, 27003, 1530, 21845,
+        QVERIFY(writeColorTiff<uint16_t>(straightPath, {60000, 27003, 1530, 21845,
                             65535, 23211, 40000, 65535, 999, 888, 777, 0}, EXTRASAMPLE_UNASSALPHA, tiled, separate));
-        QVERIFY(writeRgbaTiff<uint16_t>(associatedPath, {20000, 9001, 510, 21845,
+        QVERIFY(writeColorTiff<uint16_t>(associatedPath, {20000, 9001, 510, 21845,
                             65535, 23211, 40000, 65535, 0, 0, 0, 0}, EXTRASAMPLE_ASSOCALPHA, tiled, separate));
     }
     else
     {
-        QVERIFY(writeRgbaTiff<uint8_t>(straightPath, {240, 120, 60, 85, 255, 90, 157, 255, 44, 33, 22, 0},
+        QVERIFY(writeColorTiff<uint8_t>(straightPath, {240, 120, 60, 85, 255, 90, 157, 255, 44, 33, 22, 0},
                            EXTRASAMPLE_UNASSALPHA, tiled, separate));
-        QVERIFY(writeRgbaTiff<uint8_t>(associatedPath, {80, 40, 20, 85, 255, 90, 157, 255, 0, 0, 0, 0},
+        QVERIFY(writeColorTiff<uint8_t>(associatedPath, {80, 40, 20, 85, 255, 90, 157, 255, 0, 0, 0, 0},
                            EXTRASAMPLE_ASSOCALPHA, tiled, separate));
     }
 
@@ -3580,6 +3584,92 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor()
     compareSample(associatedImage.pixelColor(2, 0).rgba64(), QRgba64::fromRgba64(0, 0, 0, 0));
     compareSample(straightImage.pixelColor(2, 0).rgba64(), wide ? QRgba64::fromRgba64(999, 888, 777, 0)
                   : QRgba64::fromRgba64(44 * 257, 33 * 257, 22 * 257, 0));
+}
+
+void GraphicsSceneFileLoaderTests::tiffColorReadoutUsesSourceCodes_data()
+{
+    QTest::addColumn<bool>("wide");
+    QTest::addColumn<bool>("alpha");
+    QTest::newRow("rgb8") << false << false;
+    QTest::newRow("rgba8") << false << true;
+    QTest::newRow("rgb16") << true << false;
+    QTest::newRow("rgba16") << true << true;
+}
+
+void GraphicsSceneFileLoaderTests::tiffColorReadoutUsesSourceCodes()
+{
+    QFETCH(bool, wide);
+    QFETCH(bool, alpha);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("color.tiff"));
+    const bool saved = wide
+        ? (alpha ? writeColorTiff<uint16_t>(path, {40960, 8192, 16384, 32641, 40961, 8192, 16384, 32642,
+                                                   0, 0, 0, 65535}, EXTRASAMPLE_UNASSALPHA, false, false)
+                 : writeColorTiff<uint16_t>(path, {40960, 8192, 16384, 40961, 8192, 16384, 0, 0, 0},
+                                           std::nullopt, false, false))
+        : (alpha ? writeColorTiff<uint8_t>(path, {160, 32, 64, 127, 161, 32, 64, 128, 0, 0, 0, 255},
+                                           EXTRASAMPLE_UNASSALPHA, false, false)
+                 : writeColorTiff<uint8_t>(path, {160, 32, 64, 161, 32, 64, 0, 0, 0},
+                                          std::nullopt, false, false));
+    QVERIFY(saved);
+
+    auto context = GraphicsFrameContext::local();
+    const auto opened = configuredGraphicsViewerFileService()->load(path, context);
+    QVERIFY2(opened.succeeded(), qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(), std::size_t(1));
+    QCOMPARE(opened.sources.front().root->images().size(), std::size_t(1));
+    const auto& source = opened.sources.front().root->images().front().payload;
+    QCOMPARE(source.pixelFormat, wide ? (alpha ? GraphicsImagePixelFormat::RGBA64 : GraphicsImagePixelFormat::RGB48)
+                                      : (alpha ? GraphicsImagePixelFormat::RGBA32 : GraphicsImagePixelFormat::RGB24));
+    const auto plan = ImageDisplayPlan::resolve(source, {});
+    const auto hover = [&](int x) {
+        return ImageHoverSampler::nativeHoverText(source, plan, QPoint(x, 0));
+    };
+    const auto first = wide ? QStringLiteral("X0 Y0 | RGB 40960 8192 16384") : QStringLiteral("X0 Y0 | RGB 160 32 64");
+    const auto second = wide ? QStringLiteral("X1 Y0 | RGB 40961 8192 16384") : QStringLiteral("X1 Y0 | RGB 161 32 64");
+    QCOMPARE(hover(0), wide && alpha ? first + QStringLiteral(" | A 32641") : first);
+    QCOMPARE(hover(1), wide && alpha ? second + QStringLiteral(" | A 32642") : second);
+
+    const auto firstLabel = wide ? QStringLiteral("R 40960\nG 8192\nB 16384") : QStringLiteral("R 160\nG 32\nB 64");
+    const auto secondLabel = wide ? QStringLiteral("R 40961\nG 8192\nB 16384") : QStringLiteral("R 161\nG 32\nB 64");
+    const auto expectedFirstLabel = wide && alpha ? firstLabel + QStringLiteral("\nA 32641") : firstLabel;
+    const auto expectedSecondLabel = wide && alpha ? secondLabel + QStringLiteral("\nA 32642") : secondLabel;
+    QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(0, 0)), expectedFirstLabel);
+    QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(1, 0)), expectedSecondLabel);
+    if (!wide && !alpha)
+    {
+        // RGB24 uses the source-view route, not the conversion tile scheduler.
+        QImage buffer;
+        const auto direct = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize{}, 1);
+        QVERIFY(!direct.isNull());
+        QCOMPARE(direct.pixelColor(0, 0).red(), 160);
+        QCOMPARE(direct.pixelColor(1, 0).red(), 161);
+        return;
+    }
+
+    // The actual zoom tile publishes the raster and its source-value labels together.
+    QObject receiver;
+    QImage raster;
+    NativeTileScheduler::PixelValues values;
+    NativeTileScheduler tiles(&receiver, [&](const QImage& tile, const QRect&, NativeTileScheduler::PixelValues labels) {
+        raster = tile;
+        values = std::move(labels);
+        return true;
+    }, [] {}, [] {});
+    NativeTileScheduler::Request request;
+    request.source = source;
+    request.plan = plan;
+    request.sourceRect = QRect(0, 0, 2, 1);
+    request.presentationSize = request.sourceRect.size();
+    request.capturePixelValues = true;
+    tiles.request(request, request.sourceRect, false);
+    QTRY_VERIFY(bool(values));
+    QCOMPARE(raster.width(), 2);
+    QCOMPARE(raster.pixelColor(0, 0).red(), 160);
+    QCOMPARE(raster.pixelColor(1, 0).red(), wide ? 160 : 161);
+    QCOMPARE(values(QPoint(0, 0)), expectedFirstLabel);
+    QCOMPARE(values(QPoint(1, 0)), expectedSecondLabel);
 }
 
 void GraphicsSceneFileLoaderTests::tiffMiniswhitePolarityIsNormalizedAtDecode()

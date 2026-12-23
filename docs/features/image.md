@@ -82,8 +82,10 @@ coefficients and storage formula. The 8-bit Bayer RGB888 pool keeps up to 384 Mi
 The backend evaluates new source dimensions before installation and revisits
 the route on zoom, settled viewport resize, and color changes. A full-frame
 view pans using its installed raster. Native hover reads the logical pixel
-from the source in every presentation, including downsampled Fit. Compressed
-JPEG reads from its full-size decoded source raster.
+from the source in every presentation, including downsampled Fit. For native
+16-bit RGB and RGBA channels, hover and zoomed pixel labels report the original
+codes (including alpha when present), even though the displayed colors use an
+8-bit raster. Compressed JPEG reads from its full-size decoded source raster.
 
 
 ### Native Image

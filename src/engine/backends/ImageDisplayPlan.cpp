@@ -189,8 +189,12 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         plan.sampleFormat = QImage::Format_Grayscale8;
         break;
     case Family::Rgb:
-        plan.hover = info.componentBits == 8 && (info.componentCount == 3 || info.alpha)
-            ? Hover::PackedRgb8 : Hover::ConvertedSample;
+        plan.hover = Hover::ConvertedSample;
+        if (info.componentCount == 3 || info.alpha)
+        {
+            if (info.componentBits == 8) plan.hover = Hover::PackedRgb8;
+            if (info.componentBits == 16) plan.hover = Hover::Rgb16;
+        }
         if (rowsAreQImageFormat(format))
         {
             plan.decoder = Decoder::SourceView;
