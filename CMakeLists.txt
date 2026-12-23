@@ -1097,6 +1097,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         graphicsengine_add_qtest(GraphicsRhiDrawCoreTests)
         graphicsengine_set_test_runtime(GraphicsRhiDrawCoreTests)
         set_tests_properties(GraphicsRhiDrawCoreTests PROPERTIES TIMEOUT 120)
+        # A build with both 3D viewers packs for the selected one.
+        set_property(TEST GraphicsRhiDrawCoreTests APPEND PROPERTY ENVIRONMENT "GRAPHICSENGINE_VIEWER_BACKEND=rhi")
         if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY)
             graphicsengine_add_qtest(GeNativeViewerValueProbe)
             graphicsengine_set_test_runtime(GeNativeViewerValueProbe)
