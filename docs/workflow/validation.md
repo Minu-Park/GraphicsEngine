@@ -128,8 +128,9 @@ second Qt SDK beside the pinned Qt 6.12 kit, checks `vulkaninfo`, installs
 the checksum-locked official Qt 6.12 kit (with GuiPrivate and ShaderTools), requires that every
 built program loads Qt only from that kit, because `libvtk9-dev` also installs the system Qt
 runtime, runs full CTest
-offscreen with `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1`, and runs the native-display probe
-and Workbench pixel checks under Xvfb with Mesa lavapipe. Only explicit platform-dependent
+offscreen with `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1`, and runs `GraphicsRhiDrawCoreTests`,
+the native-display probe and Workbench pixel checks under Xvfb with Mesa lavapipe. The draw
+core test needs that display because the offscreen platform of Qt has no Vulkan on Linux. Only explicit platform-dependent
 probe skip rows are accepted on Linux; every other skip fails the lane.
 The Windows workflow installs the locked VTK/TIFF codec prefix with the unchanged installer
 stage, then runs trusted main's `check-windows-rhi.py` (and shared `rhi_lane.py`) against the

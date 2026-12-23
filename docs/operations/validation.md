@@ -70,7 +70,9 @@ surface appearance and the unit readout. Set
 `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1` (or the existing
 `GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1`) to turn a missing device into a failure
 instead of a skip; the Linux and Windows lanes set it. `QT_QPA_PLATFORM=offscreen`
-is only the Qt platform; QRhi still uses the real graphics API. Edges and
+is only the Qt platform; QRhi still uses the real graphics API. On Linux that
+platform cannot create a Vulkan instance, so the test switches to `xcb` when
+`DISPLAY` is set, for example under `xvfb-run`; it opens no window. Edges and
 wireframe require `QRhi::NonFillPolygonMode`; `surfaceAppearance` fails instead
 of skipping when that feature is unavailable, and both lanes require its passing
 witness.

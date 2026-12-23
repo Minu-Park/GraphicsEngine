@@ -2996,6 +2996,12 @@ private slots:
 int main(int argc, char** argv)
 {
     qputenv("QT_RHI_LEAK_CHECK", "1");
+#if defined(GE_OFFSCREEN_VULKAN)
+    // The offscreen platform of Qt cannot create a Vulkan instance. Use the X11 display when there is
+    // one. The test opens no window on it.
+    if (qgetenv("QT_QPA_PLATFORM") == "offscreen" && !qEnvironmentVariableIsEmpty("DISPLAY"))
+        qputenv("QT_QPA_PLATFORM", "xcb");
+#endif
     QApplication app(argc, argv);
     GraphicsRhiDrawCoreTests test;
     return QTest::qExec(&test, argc, argv);

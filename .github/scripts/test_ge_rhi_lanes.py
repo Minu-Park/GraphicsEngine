@@ -385,6 +385,8 @@ class LinuxLaneTests(unittest.TestCase):
     def test_package_rules_allow_no_second_qt_sdk(self):
         for package in ("libvtk9-dev", "libvtk9.5", "mesa-vulkan-drivers", "vulkan-tools"):
             self.assertIn(package, linux.APT_PACKAGES)
+        # The draw core test compiles against the Vulkan headers.
+        self.assertIn("libvulkan-dev", linux.APT_PACKAGES)
         for package in linux.FORBIDDEN_QT_SDK_PACKAGES:
             self.assertNotIn(package, linux.APT_PACKAGES)
             with self.assertRaisesRegex(ValueError, package):
