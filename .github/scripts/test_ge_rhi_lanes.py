@@ -41,17 +41,27 @@ def registry(names, *, native=True):
     return {"tests": tests}
 
 
+# As the Qt 6.12 backends print them (qrhid3d11.cpp, qrhivulkan.cpp).
+DEVICE_LINES = {
+    "warp": (
+        "qt.rhi.general: Adapter 0: 'Microsoft Basic Render Driver' "
+        "(vendor 0x1414 device 0x8C flags 0x2)",
+        "qt.rhi.general:   using this adapter",
+    ),
+    "lavapipe": (
+        "qt.rhi.general: Physical device 0: 'llvmpipe (LLVM 20.1.2, 256 bits)' 25.0.7 "
+        "(api 1.4.305 vendor 0x10005 device 0x0 type 4)",
+        "qt.rhi.general:     using this physical device",
+    ),
+}
+
+
 def qtest_log(test_class, identity, witnesses, *, adapter="warp", witnessed=None,
               skips=()):
-    adapter_name = ("Microsoft Basic Render Driver" if adapter == "warp"
-                    else "llvmpipe (LLVM 20, 256 bits)")
-    vendor, flags = ("0x1414", "0x2") if adapter == "warp" else ("0x10005", "0x0")
     lines = [
         "Config: Using QtTest library 6.12.0, Qt 6.12.0 (x86_64)",
         f"QINFO  : {test_class}::initTestCase() {identity}",
-        f"QDEBUG : {test_class}::row() qt.rhi.general: Adapter 0: '{adapter_name}' "
-        f"(vendor {vendor} device 0x8C flags {flags})",
-        f"QDEBUG : {test_class}::row() qt.rhi.general:   using this adapter",
+        *(f"QDEBUG : {test_class}::row() {line}" for line in DEVICE_LINES[adapter]),
     ]
     for witness in (witnesses if witnessed is None else witnessed):
         lines.append(f"PASS   : {test_class}::{witness}")
@@ -83,6 +93,17 @@ class RosterAndRegistryTests(unittest.TestCase):
         self.assertIn("NewFeatureTests", registered)
         with self.assertRaisesRegex(ValueError, "native-display"):
             lane.check_registry(registry(expected, native=False), expected)
+        label = [{"name": "LABELS", "value": ["native-display"]}]
+        for name in (lane.DRAW_CORE, "NewFeatureTests"):
+            mislabeled = registry(expected)
+            for test in mislabeled["tests"]:
+                if test["name"] == name:
+                    test["properties"] = label
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                lane.check_registry(mislabeled, expected)
+        workbench = registry(expected)
+        workbench["tests"].append({"name": "GeWorkbenchRhiNative", "properties": label})
+        self.assertNotIn("GeWorkbenchRhiNative", lane.check_registry(workbench, expected))
 
     def test_registration_and_results_cover_missing_duplicates_and_skips(self):
         expected = lane.expected_tests()
@@ -120,12 +141,15 @@ class SharedLaneTests(unittest.TestCase):
         self.assertEqual(
             lane.verify_rhi_log(lane.DRAW_CORE, text, test_class=test_class,
                                 identity=identity, witnesses=witnesses, adapter="lavapipe"),
-            {"llvmpipe (LLVM 20, 256 bits)"},
+            {"llvmpipe (LLVM 20.1.2, 256 bits)"},
         )
         for bad, error in (
             (text.replace("Qt 6.12.0", "Qt 6.11.3"), "identity"),
-            (text.replace("llvmpipe", "AMD Radeon"), "lavapipe"),
-            (text.replace("using this adapter", "not selected"), "WARP"),
+            (text.replace("llvmpipe", "AMD Radeon"), "Mesa lavapipe Vulkan adapter"),
+            (text.replace("type 4)", "type 2)"), "Mesa lavapipe Vulkan adapter"),
+            (text.replace("using this physical device", "not selected"), "selected adapter"),
+            (text + "\nqt.rhi.general:     using this physical device", "selected adapter"),
+            (qtest_log(test_class, identity, witnesses), "selected adapter"),
             (text.replace("PASS   :", "SKIP   :", 1), "skipped"),
             (text.replace("PASS   :", "XPASS  :", 1), "witness"),
             (text.replace("0 skipped", "1 skipped"), "fewer rows"),
@@ -222,7 +246,8 @@ class SharedLaneTests(unittest.TestCase):
         for mode, platform, prefix, extra, adapter_name in (
             ("image", "offscreen", (), "", None),
             ("surface", "windows", (), adapter, "warp"),
-            ("surface", "xcb", lane.XVFB_PREFIX, adapter, "warp"),
+            ("surface", "xcb", lane.XVFB_PREFIX,
+             "\n".join(DEVICE_LINES["lavapipe"]) + "\n", "lavapipe"),
         ):
             output = lane.PROBE_MESSAGES[mode] + "\n" + extra
             completed = mock.Mock(returncode=0, stdout=output)
