@@ -41,6 +41,10 @@
 #include <tuple>
 #include <vector>
 
+#ifdef Q_OS_WIN
+void saveStacksOnStall(); // tests/StallStacks.cpp
+#endif
+
 namespace
 {
 QObject* viewer3DBackend(const GraphicsViewer& viewer)
@@ -331,6 +335,11 @@ private:
 class ExperimentalNativeViewerValueProbe final : public QObject
 {
     Q_OBJECT
+public:
+#ifdef Q_OS_WIN
+    // QTEST_MAIN calls this before it creates the application.
+    static void initMain() { saveStacksOnStall(); }
+#endif
 private slots:
     void initTestCase()
     {
