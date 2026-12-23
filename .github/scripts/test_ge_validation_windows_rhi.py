@@ -155,5 +155,46 @@ class WindowsRhiTreeTests(unittest.TestCase):
                 rhi.verify_tree(source, base, head, tree)
 
 
+class WindowsRhiRegistryAndWorkbenchTests(unittest.TestCase):
+    def test_registry_requires_native_probe_label_and_excludes_it_from_offscreen(self):
+        tests = [{"name": name} for name in rhi.EXPECTED if name != rhi.PROBE]
+        tests.append({"name": rhi.PROBE, "properties": [{"name": "LABELS", "value": ["native-display"]}]})
+        tests.append({"name": "NewFeatureTests"})
+        registered = rhi.check_registry({"tests": tests})
+        self.assertNotIn(rhi.PROBE, registered)
+        self.assertIn("NewFeatureTests", registered)
+        tests[-2]["properties"] = []
+        with self.assertRaisesRegex(ValueError, "native-display"):
+            rhi.check_registry({"tests": tests})
+
+    def test_surface_appearance_witness_cannot_be_skipped_or_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory)
+            (reports / "GraphicsRhiDrawCoreTests.txt").write_text(
+                "PASS   : GraphicsRhiDrawCoreTests::surfaceAppearance()\n")
+            rhi.check_witnesses(reports, {"GraphicsRhiDrawCoreTests": ("surfaceAppearance",)})
+            (reports / "GraphicsRhiDrawCoreTests.txt").write_text(
+                "SKIP   : GraphicsRhiDrawCoreTests::surfaceAppearance() line polygons\n")
+            with self.assertRaisesRegex(ValueError, "witness"):
+                rhi.check_witnesses(reports, {"GraphicsRhiDrawCoreTests": ("surfaceAppearance",)})
+            (reports / "GraphicsRhiDrawCoreTests.txt").write_text("PASS   : Other::surfaceAppearance()\n")
+            with self.assertRaisesRegex(ValueError, "witness"):
+                rhi.check_witnesses(reports, {"GraphicsRhiDrawCoreTests": ("surfaceAppearance",)})
+
+    def test_workbench_surface_output_requires_explicit_warp_adapter(self):
+        log = "\n".join((
+            "qt.rhi.general: Adapter 0: 'Microsoft Basic Render Driver' "
+            "(vendor 0x1414 device 0x8C flags 0x2)",
+            "qt.rhi.general:   using this adapter",
+        ))
+        self.assertEqual(rhi.verify_warp(log, "Workbench"), {"Microsoft Basic Render Driver"})
+        for bad in (log.replace("vendor 0x1414", "vendor 0x10DE"),
+                    log.replace("flags 0x2", "flags 0x0"),
+                    log.replace("using this adapter", "not selected"),
+                    log + "\nqt.rhi.general: using this adapter\n"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "WARP"):
+                rhi.verify_warp(bad, "Workbench")
+
+
 if __name__ == "__main__":
     unittest.main()

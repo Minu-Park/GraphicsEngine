@@ -1,7 +1,8 @@
-"""Run the admitted Windows RHI Viewer and draw core with explicit D3D11 WARP."""
+"""Build and test the full Windows RHI Viewer composition on explicit D3D11 WARP."""
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,9 @@ import subprocess
 import tempfile
 import urllib.request
 import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[2]
+EXPECTED = (Path(__file__).with_name("qt-vtk-tests.txt")).read_text().splitlines()
 
 QT_VERSION = "6.12.0"
 QT_REPOSITORY = (
@@ -31,8 +35,8 @@ QT_ARCHIVES = (
 PROBE = "GeNativeViewerValueProbe"
 DRAW_CORE = "GraphicsRhiDrawCoreTests"
 PROBE_RUNTIME = (
-    "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Concurrent.dll", "Qt6Test.dll",
-    "d3dcompiler_47.dll",
+    "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Xml.dll", "Qt6Concurrent.dll",
+    "Qt6Test.dll", "d3dcompiler_47.dll",
 )
 # CTest name -> QtTest class, line that names the tested renderer, rows that must pass.
 TESTS = {
@@ -61,6 +65,7 @@ TESTS = {
         "stagedFrameIsNotPickableUntilSubmitted()",
         "resetGraphicsOnNewDeviceRedrawsWithoutResubmitting()",
         "workerPackingObservesCancellation()",
+        "surfaceAppearance()",
     )),
 }
 ADAPTER = re.compile(
@@ -69,14 +74,57 @@ ADAPTER = re.compile(
     r"[^\r\n]*qt\.rhi\.general:\s+using this adapter\s*$",
     re.MULTILINE | re.IGNORECASE,
 )
+SELECTED = re.compile(r"^.*qt\.rhi\.general:\s+using this adapter\s*$", re.MULTILINE)
 
 
-def run(*args, capture=False, env=None):
+def run(*args, capture=False, env=None, timeout=None):
     command = tuple(map(str, args))
     print("+", subprocess.list2cmdline(command), flush=True)
-    return subprocess.run(command, check=True, env=env, text=True,
-                          encoding="utf-8", errors="replace",
-                          stdout=subprocess.PIPE if capture else None).stdout
+    return subprocess.run(
+        command, check=True, env=env, text=True, encoding="utf-8", errors="replace",
+        stdout=subprocess.PIPE if capture else None, timeout=timeout,
+    ).stdout
+
+
+def check_registration(names):
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    missing = sorted(set(EXPECTED) - set(names))
+    if duplicates or missing:
+        raise ValueError(f"CTest registration: missing={missing}, duplicates={duplicates}")
+    added = sorted(set(names) - set(EXPECTED))
+    if added:
+        print(f"Tests not in the required list yet; they must pass as well: {added}", flush=True)
+
+
+def check_results(cases, registered):
+    names = [case.attrib["name"] for case in cases]
+    if sorted(names) != sorted(registered):
+        raise ValueError(
+            f"CTest results do not match the registration: missing={sorted(set(registered) - set(names))}, "
+            f"unexpected={sorted(set(names) - set(registered))}, got {len(names)} of {len(registered)}"
+        )
+    for case in cases:
+        if any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+            raise ValueError(f"CTest did not pass: {case.attrib['name']}")
+
+
+def test_labels(test):
+    for prop in test.get("properties", []):
+        if prop.get("name") == "LABELS":
+            return set(prop.get("value", []))
+    return set()
+
+
+def check_registry(registry):
+    names = [test["name"] for test in registry["tests"]]
+    check_registration(names)
+    native = {
+        test["name"] for test in registry["tests"]
+        if "native-display" in test_labels(test)
+    }
+    if PROBE not in native:
+        raise ValueError(f"{PROBE} must be registered with the native-display label")
+    return [name for name in names if name not in native]
 
 
 def verify_tree(source, base, head, tree):
@@ -108,11 +156,11 @@ def install_qt(work):
             if hashlib.file_digest(archive, "sha256").hexdigest() != digest:
                 raise ValueError(f"Unexpected SHA-256 for {filename}")
         run(seven_zip, "x", "-y", "-bb0", "-bd", "-mmt=2", f"-o{qt}", local)
-    # The compiler archive has a one-file root. Keep it beside the
-    # pinned Qt tools/process, not in Windows or the legacy Qt/VTK prefix.
     shutil.copyfile(qt / "d3dcompiler_47.dll", qt / "bin" / "d3dcompiler_47.dll")
     for entry in (
-        "bin/Qt6Core.dll", "bin/qsb.exe", "plugins/platforms/qwindows.dll",
+        "bin/Qt6Core.dll", "bin/Qt6Gui.dll", "bin/Qt6Widgets.dll", "bin/Qt6Xml.dll",
+        "bin/Qt6Test.dll", "bin/qsb.exe", "plugins/platforms/qwindows.dll",
+        "plugins/platforms/qoffscreen.dll",
         "lib/cmake/Qt6/Qt6Config.cmake", "lib/cmake/Qt6GuiPrivate/Qt6GuiPrivateConfig.cmake",
         "lib/cmake/Qt6ShaderTools/Qt6ShaderToolsConfig.cmake",
     ):
@@ -121,11 +169,24 @@ def install_qt(work):
     return qt
 
 
-def stage_probe_runtime(build, qt):
-    # CTest prepends the VTK runtime directory, which also contains a different
-    # Qt. Give the fresh executables app-local copies from the pinned kit;
-    # Windows resolves those before PATH without changing other CTest launches.
-    for name in TESTS:
+def build_environment(qt, legacy):
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join((str(qt / "bin"), str(legacy / "bin"), env["PATH"]))
+    env["QT_PLUGIN_PATH"] = str(qt / "plugins")
+    env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt / "plugins" / "platforms")
+    env["QT_LOGGING_RULES"] = "qt.rhi.general.debug=true"
+    env["QSG_RHI_PREFER_SOFTWARE_RENDERER"] = "1"
+    env["GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE"] = "1"
+    env.pop("QT_D3D_ADAPTER_INDEX", None)
+    return env
+
+
+def stage_probe_runtime(build, qt, executables=None):
+    # The legacy VTK file I/O prefix also contains an older Qt. Give the fresh
+    # executables app-local copies from the pinned kit so Windows resolves those
+    # first without changing other processes.
+    names = list(TESTS) if executables is None else list(executables)
+    for name in names:
         if not (build / f"{name}.exe").is_file():
             raise ValueError(f"Missing Windows RHI test executable in {build}: {name}")
     for name in PROBE_RUNTIME:
@@ -137,12 +198,45 @@ def stage_probe_runtime(build, qt):
         shutil.copyfile(qt / "bin" / name, build / name)
 
 
-def verify_report(xml, texts):
-    tests = list(ET.fromstring(xml).iter("testcase"))
-    if (sorted(case.get("name") for case in tests) != sorted(TESTS)
-            or any(case.find(tag) is not None for case in tests for tag in ("failure", "error", "skipped"))):
-        raise ValueError("Missing or unsuccessful actual Windows RHI CTest")
-    return ", ".join(sorted(set().union(*(verify_text(name, texts[name]) for name in TESTS))))
+def configure(build, *, source, workbench, tests, qt, legacy, env):
+    run(
+        "cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release", "-DCMAKE_CXX_COMPILER=cl",
+        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL",
+        f"-DQt6_DIR={qt / 'lib' / 'cmake' / 'Qt6'}",
+        f"-DVTK_DIR={legacy / 'lib' / 'cmake' / 'vtk-9.7'}",
+        f"-DGRAPHICSENGINE_TIFF_ROOT={legacy}",
+        f"-DCMAKE_PREFIX_PATH={qt};{legacy}",
+        "-DCMAKE_DISABLE_FIND_PACKAGE_Qt5=ON",
+        "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF",
+        "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DGRAPHICSENGINE_PROFILE=DEFAULT",
+        "-DGRAPHICSENGINE_BUILD_RENDERER=ON",
+        "-DGRAPHICSENGINE_BUILD_SHARED=OFF",
+        f"-DGRAPHICSENGINE_BUILD_TESTS={'ON' if tests else 'OFF'}",
+        f"-DGRAPHICSENGINE_BUILD_WORKBENCH={'ON' if workbench else 'OFF'}",
+        "-DGRAPHICSENGINE_BUILD_PERF_TESTS=OFF",
+        "-DGRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=ON",
+        f"-DGRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY={'ON' if tests and not workbench else 'OFF'}",
+        env=env,
+    )
+
+
+def selected_adapters(text):
+    selected = ADAPTER.findall(text)
+    count = len(SELECTED.findall(text))
+    if not selected or len(selected) != count:
+        raise ValueError("Expected one explicitly selected RHI adapter (WARP on Windows)")
+    return selected
+
+
+def verify_warp(text, context):
+    selected = selected_adapters(text)
+    if any(int(vendor, 16) != 0x1414 or not (int(flags, 16) & 0x2)
+           for _, vendor, flags in selected):
+        raise ValueError(f"Expected explicitly selected Microsoft D3D11 software adapter (WARP): {context}")
+    return {adapter for adapter, _, _ in selected}
 
 
 def verify_text(name, text):
@@ -157,14 +251,70 @@ def verify_text(name, text):
     for witness in witnesses:
         if not re.search(rf"^PASS\s*: {test_class}::" + re.escape(witness) + r"\s*$", text, re.MULTILINE):
             raise ValueError(f"Missing passing Windows RHI witness: {witness}")
-    selected = ADAPTER.findall(text)
-    selected_count = len(re.findall(r"^.*qt\.rhi\.general:\s+using this adapter\s*$",
-                                    text, re.MULTILINE))
-    if (not selected or len(selected) != selected_count or
-            any(int(vendor, 16) != 0x1414 or not (int(flags, 16) & 0x2)
-                for _, vendor, flags in selected)):
-        raise ValueError(f"Expected explicitly selected Microsoft D3D11 software adapter (WARP): {name}")
-    return {adapter for adapter, _, _ in selected}
+    return verify_warp(text, name)
+
+
+def verify_named_report(xml, texts, names):
+    tests = list(ET.fromstring(xml).iter("testcase"))
+    if (sorted(case.get("name") for case in tests) != sorted(names)
+            or any(case.find(tag) is not None for case in tests for tag in ("failure", "error", "skipped"))):
+        raise ValueError("Missing or unsuccessful actual Windows RHI CTest")
+    return ", ".join(sorted(set().union(*(verify_text(name, texts[name]) for name in names))))
+
+
+def verify_report(xml, texts):
+    return verify_named_report(xml, texts, list(TESTS))
+
+
+def check_witnesses(reports, required):
+    for executable, methods in required.items():
+        path = reports / f"{executable}.txt"
+        if not path.is_file():
+            raise ValueError(f"Missing QtTest report: {executable}")
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for method in methods:
+            witness = f"{executable}::{method}("
+            passed = [line for line in lines
+                      if line.startswith("PASS") and witness in line]
+            skipped = [line for line in lines
+                       if line.startswith("SKIP") and witness in line]
+            if len(passed) != 1 or skipped:
+                raise ValueError(f"Missing passing QtTest witness: {executable}::{method}")
+            print(passed[0], flush=True)
+
+
+def print_skips(reports):
+    skips = [line for file in sorted(reports.glob("*.txt"))
+             for line in file.read_text(encoding="utf-8", errors="replace").splitlines()
+             if line.startswith("SKIP ") or line.startswith("SKIP:")]
+    print(f"QtTest row skips (not claimed as verification): {len(skips)}", flush=True)
+    for skip in skips:
+        print(skip, flush=True)
+
+
+def run_workbench_probes(workbench, env):
+    probes = (
+        ("image", "offscreen", "2D viewport pixels verified for both revisions", 15000),
+        ("surface", "windows", "Calibrated surface geometry and RHI framebuffer verified for both revisions", 25000),
+    )
+    adapter_names = set()
+    for mode, platform, expected, timeout_ms in probes:
+        probe_env = {**env, "QT_QPA_PLATFORM": platform}
+        command = (str(workbench / "GeWorkbench.exe"), "--verify-pixels", mode,
+                   "--quit-after-ms", str(timeout_ms))
+        print("+", subprocess.list2cmdline(command), flush=True)
+        result = subprocess.run(
+            command, cwd=workbench, env=probe_env, text=True, encoding="utf-8", errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60000,
+        )
+        print(result.stdout, flush=True)
+        if result.returncode != 0:
+            raise ValueError(f"{mode} Workbench pixel probe failed: {result.returncode}")
+        if expected not in result.stdout:
+            raise ValueError(f"{mode} Workbench pixel probe did not report its strict verification")
+        if mode == "surface":
+            adapter_names |= verify_warp(result.stdout, "Workbench surface probe")
+    return adapter_names
 
 
 def main():
@@ -185,39 +335,61 @@ def main():
     vtk = legacy / "lib" / "cmake" / "vtk-9.7"
     if not (vtk / "vtk-config.cmake").is_file() or not (legacy / "include" / "tiffio.h").is_file():
         raise ValueError("Missing locked legacy VTK/TIFF C++ file I/O dependencies")
+    for entry in ("lib/vtkIOFFMPEG-9.7.lib", "bin/vtkIOFFMPEG-9.7.dll"):
+        if not (legacy / entry).is_file():
+            raise ValueError(f"Missing locked VTK file I/O dependency: {entry}")
+    env = build_environment(qt, legacy)
+
     build = work / "b"
-    env = dict(os.environ)
-    # Qt GUI/plugins/qsb all come from the same kit. Only native VTK file I/O
-    # dependencies use the older lock. Do not select its Qt/OpenGL provider.
-    env["PATH"] = os.pathsep.join((str(qt / "bin"), str(legacy / "bin"), env["PATH"]))
-    env["QT_PLUGIN_PATH"] = str(qt / "plugins")
-    env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt / "plugins" / "platforms")
-    env["QT_LOGGING_RULES"] = "qt.rhi.general.debug=true"
-    env["QSG_RHI_PREFER_SOFTWARE_RENDERER"] = "1"
-    env["GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE"] = "1"
-    env.pop("QT_D3D_ADAPTER_INDEX", None)
-    run("cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-        "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release", "-DCMAKE_CXX_COMPILER=cl",
-        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL", f"-DQt6_DIR={qt / 'lib/cmake/Qt6'}",
-        f"-DVTK_DIR={vtk}", f"-DGRAPHICSENGINE_TIFF_ROOT={legacy}",
-        f"-DCMAKE_PREFIX_PATH={qt};{legacy}",
-        "-DCMAKE_DISABLE_FIND_PACKAGE_Qt5=ON", "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF",
-        "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
-        "-DGRAPHICSENGINE_PROFILE=DEFAULT", "-DGRAPHICSENGINE_BUILD_RENDERER=ON",
-        "-DGRAPHICSENGINE_BUILD_SHARED=ON", "-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=OFF",
-        "-DGRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=ON", "-DGRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER=ON",
-        "-DGRAPHICSENGINE_BUILD_TESTS=ON", "-DGRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY=ON", env=env)
-    run("cmake", "--build", build, "--target", *TESTS, "--parallel", "2", env=env)
+    configure(build, source=source, workbench=False, tests=True, qt=qt, legacy=legacy, env=env)
+    run("cmake", "--build", build, "--parallel", "2", env=env)
+    registry = json.loads(run(
+        "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
+    registered = check_registry(registry)
     stage_probe_runtime(build, qt)
-    report = work / "native-display.xml"
-    run("ctest", "--test-dir", build, "-R", f"^({'|'.join(TESTS)})$", "--no-tests=error",
-        "--output-on-failure", "--output-junit", report, env=env)
-    # QtTest writes these in the local 8-bit encoding; the checked lines are ASCII.
-    texts = {name: (build / "Testing" / "QtTest" / f"{name}.txt").read_text(encoding="utf-8", errors="replace")
-             for name in TESTS}
-    adapter = verify_report(report.read_text(encoding="utf-8"), texts)
+    with tempfile.TemporaryDirectory(prefix="ge-windows-rhi-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+        report = Path(temporary) / "ctest.xml"
+        run(
+            "ctest", "--test-dir", build, "--parallel", "1", "--no-tests=error",
+            "--stop-on-failure", "--output-on-failure", "--output-junit", report,
+            "-LE", "native-display", env=env,
+        )
+        cases = list(ET.parse(report).iter("testcase"))
+        check_results(cases, registered)
+        print(f"Passed all {len(cases)} registered offscreen RHI CTests", flush=True)
+    reports = build / "Testing" / "QtTest"
+    check_witnesses(reports, {
+        "GraphicsEngineGeometryPreviewTests": ("meshProjectsToAutomaticGridWithRainbowRange",),
+        "GraphicsEngineImageViewBackendRoiTests": ("packedBayerKeepsFixedPixelsAtPreviewThreshold",),
+        "GraphicsEngineSceneFileLoaderTests": ("scalarTiffTypesAndByteOrderAreExact",),
+        DRAW_CORE: ("surfaceAppearance",),
+    })
+    draw_adapters = verify_text(
+        DRAW_CORE, (reports / f"{DRAW_CORE}.txt").read_text(encoding="utf-8", errors="replace"))
+    print_skips(reports)
+
+    with tempfile.TemporaryDirectory(prefix="ge-windows-probe-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+        native_report = Path(temporary) / "native-display.xml"
+        run(
+            "ctest", "--test-dir", build, "-R", f"^{PROBE}$", "--no-tests=error",
+            "--output-on-failure", "--output-junit", native_report, env=env,
+        )
+        probe_text = (reports / f"{PROBE}.txt").read_text(encoding="utf-8", errors="replace")
+        probe_adapters = verify_named_report(
+            native_report.read_text(encoding="utf-8"), {PROBE: probe_text}, [PROBE])
+        print(f"Passed native-display probe {PROBE} on D3D11 WARP ({probe_adapters})", flush=True)
+
+    workbench_build = work / "wb"
+    configure(workbench_build, source=source, workbench=True, tests=False, qt=qt, legacy=legacy, env=env)
+    run("cmake", "--build", workbench_build, "--target", "GeWorkbench", "--parallel", "2", env=env)
+    workbench = workbench_build / "workbench"
+    stage_probe_runtime(workbench, qt, ["GeWorkbench"])
+    adapter_names = draw_adapters | set(filter(None, probe_adapters.split(", ")))
+    adapter_names |= run_workbench_probes(workbench, env)
+    adapter = ", ".join(sorted(adapter_names))
     result = (
-        f"Windows RHI PASS: Qt {QT_VERSION}, D3D11 WARP ({adapter}), VTK file I/O bundled; "
+        f"Windows RHI PASS: Qt {QT_VERSION}, D3D11 WARP ({adapter}), VTK file I/O codecs; "
+        f"{len(cases)} offscreen CTest, native-display probe and Workbench pixels; "
         f"base {args.base}, head {args.head}, tree {args.tree}. "
         "Hosted software rasterizer; not hardware qualification."
     )
