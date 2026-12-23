@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -302,7 +303,8 @@ def run_workbench_probe(executable, mode, env, *, adapter=None, prefix=(), timeo
         encoding="utf-8", errors="replace", stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, timeout=timeout,
     )
-    print(result.stdout, flush=True)
+    print(result.stdout.encode(sys.stdout.encoding or "utf-8", errors="replace").decode(
+        sys.stdout.encoding or "utf-8", errors="replace"), flush=True)
     if result.returncode != 0:
         raise ValueError(f"{mode} Workbench pixel probe failed: {result.returncode}")
     if PROBE_MESSAGES[mode] not in result.stdout:
