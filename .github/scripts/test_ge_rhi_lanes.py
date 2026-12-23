@@ -1,6 +1,7 @@
 """Offline checks for the shared RHI lane helpers and lane scripts."""
 
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -256,6 +257,16 @@ class SharedLaneTests(unittest.TestCase):
                 patch.object(lane.subprocess, "run", return_value=bad_adapter):
             lane.run_workbench_probe(
                 Path("/tmp/x/GeWorkbench"), "surface", {}, adapter="warp", timeout=60)
+        legacy_stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp949", errors="strict")
+        completed = mock.Mock(
+            returncode=0,
+            stdout=lane.PROBE_MESSAGES["surface"] + "\nCalibrated \ufffd \u00b5m\n" + adapter,
+        )
+        with patch.object(lane.subprocess, "run", return_value=completed), \
+                patch("sys.stdout", legacy_stdout):
+            lane.run_workbench_probe(
+                Path("/tmp/x/GeWorkbench"), "surface", {}, adapter="warp", timeout=60)
+        legacy_stdout.flush()
 
 
 class LinuxLaneTests(unittest.TestCase):
