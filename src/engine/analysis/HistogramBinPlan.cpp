@@ -158,7 +158,6 @@ HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept
         bins = exactBinCount;
         width = 1.0;
         minimum -= 0.5;
-        maximum += 0.5;
         discreteBins = true;
     }
     else if (widthRequested && image)

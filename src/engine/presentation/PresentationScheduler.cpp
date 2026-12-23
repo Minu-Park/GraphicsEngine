@@ -570,19 +570,17 @@ void PresentationScheduler::rearmLocked(std::vector<WakeClass>& wakes)
     }
     const bool fifoReady = fifoEligibleLocked();
     const bool latestReady = latestEligibleIndexLocked().has_value();
-    bool fifo = fifoReady && !m_fifoWakePosted;
-    bool latest = latestReady && !m_latestWakePosted;
+    const bool fifo = fifoReady && !m_fifoWakePosted;
+    const bool latest = latestReady && !m_latestWakePosted;
     if (fifo && latest)
     {
         if (m_preferLatestWake)
         {
-            latest = false;
             m_latestWakePosted = true;
             wakes.push_back(WakeClass::Latest);
         }
         else
         {
-            fifo = false;
             m_fifoWakePosted = true;
             wakes.push_back(WakeClass::Fifo);
         }

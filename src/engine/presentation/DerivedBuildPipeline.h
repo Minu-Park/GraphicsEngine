@@ -32,6 +32,7 @@
 
 #include "engine/GraphicsAllocation.h"
 #include "graphics/data/GraphicsData.h"
+#include "graphics/data/GraphicsRenderOptions.h"
 #include "engine/GraphicsImage.h"
 
 #include <QFutureWatcher>
@@ -120,6 +121,8 @@ struct DerivedBuildRequest
     DirectGeometry direct;
     std::shared_ptr<GraphicsViewerRangeTopology> topology;
     DerivedBuildKind kind = DerivedBuildKind::PointCloud;
+    /** Color settings at submit time; they only decide which scalar field the build packs. */
+    ColorMappingSettings colors;
     std::uint64_t conversionRevision = 0;
     /** Stamped by the pipeline at submit time from its generation counter. */
     std::uint64_t generation = 0;

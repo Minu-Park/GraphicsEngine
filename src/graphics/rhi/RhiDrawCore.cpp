@@ -1,5 +1,6 @@
 #include "RhiDrawCore.h"
 
+#include "data/detail/GraphicsRangeCoordinateAccess.h"
 #include "data/detail/GraphicsRangePointIdentity.h"
 
 #include "graphics/data/GraphicsData.h"
@@ -15,83 +16,83 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <type_traits>
 #include <utility>
-
-namespace GraphicsRangeGeometry::detail
-{
-struct RangeCoordinateAccess
-{
-    static std::array<double,3> at(const RangeFrame& frame, std::size_t sample)
-    {
-        constexpr auto unit = GraphicsLengthUnit::Millimeter;
-        const auto columns = static_cast<std::size_t>(frame.width);
-        const auto x = static_cast<int>(sample % columns), y = static_cast<int>(sample / columns);
-        return {frame.usesPixelGridXY() ? double(x) : frame.precisePhysicalXAt(sample,x,unit),
-                frame.usesPixelGridXY() ? double(y) : frame.precisePhysicalYAt(sample,y,unit),
-                frame.precisePhysicalZAt(sample,unit)};
-    }
-};
-}
 
 namespace ge::rhi {
 namespace {
 
+// The std140 block of both shaders.
 struct Uniforms
 {
     float mvp[16];
     float view[16];
-    float params[4];
-    float pointSpriteStep[4];
+    float point[4];
+    float style[4];
+    float range[4];
+    float solidColor[4];
 };
-static_assert(sizeof(Uniforms) == 160);
-static_assert(std::is_standard_layout_v<Vertex> && sizeof(Vertex) == 40);
+static_assert(sizeof(Uniforms) == 192);
+static_assert(std::is_standard_layout_v<Vertex> && sizeof(Vertex) == 28);
+
+// Values of Uniforms::style[0] and style[1].
+enum class ShaderColor { Vertex, Scalar, Height, Solid };
+enum class ShaderLight { None, PerVertex, Smooth, Face, Point };
+
+// Shaders cannot test for NaN reliably (Metal compiles with fast math), so an
+// invalid sample is a number above every valid one.
+constexpr float maximumScalar = 3.e38f;
+constexpr float invalidScalar = (std::numeric_limits<float>::max)();
+
+// What packing does with a position that is not finite or exceeds Float32.
+enum class InvalidPosition { Refuse, Keep };
+
+bool isStopped(const std::atomic<bool>* cancelled)
+{
+    return cancelled && cancelled->load(std::memory_order_relaxed);
+}
 
 template<class PositionAt, class Colors>
 std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, const Colors& colors,
-    const std::array<double, 3>& origin, const std::atomic<bool>* cancelled = nullptr)
+    const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled = nullptr)
 {
     if (!count || (!colors.empty() && colors.size() != count * 3U)
         || count > kMaximumDrawVertices)
         return std::nullopt;
     // Cancellation is observed at a coarse interval so a superseded or
     // cancelled build stops packing instead of running to completion.
-    const auto stopped = [cancelled] {
-        return cancelled && cancelled->load(std::memory_order_relaxed);
-    };
-    if (stopped()) return std::nullopt;
+    if (isStopped(cancelled)) return std::nullopt;
 
     DrawPayload out;
     out.vertices.resize(count);
-    double low = std::numeric_limits<double>::infinity();
-    double high = -low;
-    std::array<double, 3> minimum{low, low, low}, maximum{high, high, high};
+    out.hasRgb = !colors.empty();
+    constexpr double infinity = std::numeric_limits<double>::infinity();
+    std::array<double, 3> minimum{infinity, infinity, infinity}, maximum{-infinity, -infinity, -infinity};
     for (std::size_t i = 0; i < count; ++i) {
-        if ((i & 65535U) == 0 && stopped()) return std::nullopt;
+        if ((i & 65535U) == 0 && isStopped(cancelled)) return std::nullopt;
         auto& vertex = out.vertices[i];
         const auto position = positionAt(i);
+        const std::array<double, 3> local{position[0] - origin[0], position[1] - origin[1], position[2] - origin[2]};
+        const bool valid = std::all_of(local.begin(), local.end(), [](double value) {
+            return std::abs(value) <= (std::numeric_limits<float>::max)(); // False for NaN.
+        });
+        if (!valid) {
+            if (invalid == InvalidPosition::Refuse) return std::nullopt;
+            for (float& value : vertex.position) value = std::numeric_limits<float>::quiet_NaN();
+            vertex.color[3] = 0;
+            continue;
+        }
         for (std::size_t axis = 0; axis < 3; ++axis) {
-            const double value = position[axis] - origin[axis];
-            if (!std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)())
-                return std::nullopt;
-            vertex.position[axis] = static_cast<float>(value);
+            vertex.position[axis] = static_cast<float>(local[axis]);
             minimum[axis] = std::min(minimum[axis], double(vertex.position[axis]));
             maximum[axis] = std::max(maximum[axis], double(vertex.position[axis]));
+            if (out.hasRgb) vertex.color[axis] = colors[i * 3U + axis];
         }
-        low = std::min(low, double(vertex.position[2]));
-        high = std::max(high, double(vertex.position[2]));
     }
+    if (!(minimum[0] <= maximum[0])) return std::nullopt; // No valid position.
     out.boundsMinimum = minimum;
     out.boundsMaximum = maximum;
-    for (std::size_t i = 0; i < count; ++i) {
-        if ((i & 65535U) == 0 && stopped()) return std::nullopt;
-        auto& vertex = out.vertices[i];
-        const auto normalized = low < high ? (vertex.position[2] - low) / (high - low) : .5;
-        const auto rgb = sampleRainbow(normalized);
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            vertex.color[axis] = colors.empty() ? float(rgb[axis]) : colors[i*3+axis] / 255.f;
-        vertex.color[3] = 1.f;
-    }
     return out;
 }
 
@@ -106,7 +107,14 @@ std::optional<DrawPayload> packVertexSpan(const Coordinates& xyz, const Colors& 
             return convertGraphicsLength(xyz[base + axis],coordinateUnit,GraphicsLengthUnit::Millimeter);
         };
         return std::array<double,3>{mm(0),mm(1),mm(2)};
-    },colors,origin,cancelled);
+    },colors,origin,InvalidPosition::Keep,cancelled);
+}
+
+std::array<double, 3> renderOrigin(const DrawPayload& payload)
+{
+    return payload.source
+        ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload.source)
+        : std::array<double, 3>{};
 }
 
 QVector3D vector(const float* x) { return {x[0], x[1], x[2]}; }
@@ -288,7 +296,7 @@ std::optional<std::size_t> pickVisibleSurfaceVertex(const DrawPayload& draw,
 }
 
 std::optional<std::size_t> pickVisiblePoint(const DrawPayload& draw, const QMatrix4x4& transform,
-    QSize viewport, float x, float y, QSize pointSize)
+    QSize viewport, float x, float y, QSize pointSize, bool roundPoints)
 {
     std::optional<std::size_t> picked;
     float nearest = 1.f;
@@ -298,20 +306,137 @@ std::optional<std::size_t> pickVisiblePoint(const DrawPayload& draw, const QMatr
             || point->y() < 0 || point->y() > viewport.height()
             || point->z() < -1.f || point->z() >= nearest)
             continue;
-        if (std::abs(x - point->x()) > pointSize.width() * .5f
-            || std::abs(y - point->y()) > pointSize.height() * .5f)
-            continue;
+        const float dx = std::abs(x - point->x()) / (pointSize.width() * .5f);
+        const float dy = std::abs(y - point->y()) / (pointSize.height() * .5f);
+        if (dx > 1.f || dy > 1.f || (roundPoints && dx * dx + dy * dy > 1.f)) continue;
         picked = i;
         nearest = point->z();
     }
     return picked;
 }
 
+// The first finite position, in millimetres; not finite if there is none.
 std::array<double, 3> geometryOrigin(const GraphicsSpan<float>& xyz, GraphicsLengthUnit unit)
 {
-    return {convertGraphicsLength(xyz[0], unit, GraphicsLengthUnit::Millimeter),
-            convertGraphicsLength(xyz[1], unit, GraphicsLengthUnit::Millimeter),
-            convertGraphicsLength(xyz[2], unit, GraphicsLengthUnit::Millimeter)};
+    std::array<double, 3> origin{std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0};
+    for (std::size_t base = 0; base + 2U < xyz.size(); base += 3U) {
+        if (!std::isfinite(xyz[base]) || !std::isfinite(xyz[base + 1U]) || !std::isfinite(xyz[base + 2U])) continue;
+        for (std::size_t axis = 0; axis < 3U; ++axis)
+            origin[axis] = convertGraphicsLength(xyz[base + axis], unit, GraphicsLengthUnit::Millimeter);
+        break;
+    }
+    return origin;
+}
+
+// The scalar field that `source` names, as in the 2D channels: Intensity and
+// Confidence by name, Scalar as the active field of a mesh or the first one.
+const GraphicsSpan<float>* namedScalars(const GeometryVertexSource& geometry, ScalarFieldSource source)
+{
+    const auto count = geometry.xyz.size() / 3U;
+    if (source == ScalarFieldSource::Height) return nullptr;
+    if (source == ScalarFieldSource::Scalar && !geometry.scalar.empty() && geometry.scalar.size() == count)
+        return &geometry.scalar;
+    const char* name = source == ScalarFieldSource::Intensity ? "Intensity"
+        : source == ScalarFieldSource::Confidence ? "Confidence" : nullptr;
+    for (const auto& field : geometry.scalarFields)
+        if ((!name || field.name == name) && field.isValidFor(count)) return &field.values;
+    return nullptr;
+}
+
+// The range channel that `source` shows on organized geometry. An organized
+// cloud has no active field, so Scalar is its first channel; a surface has none.
+std::optional<ScalarFieldSource> rangeChannel(const OrganizedSource& source, ScalarFieldSource wanted)
+{
+    const auto samples = source.range->zValues.size();
+    const bool intensity = !source.range->intensity.empty() && source.range->intensity.size() == samples;
+    const bool confidence = !source.range->confidence.empty() && source.range->confidence.size() == samples;
+    if (wanted == ScalarFieldSource::Scalar && std::holds_alternative<OrganizedSource::RowStarts>(source.identity))
+        wanted = intensity ? ScalarFieldSource::Intensity : ScalarFieldSource::Confidence;
+    if (wanted == ScalarFieldSource::Intensity && intensity) return wanted;
+    if (wanted == ScalarFieldSource::Confidence && confidence) return wanted;
+    return std::nullopt;
+}
+
+bool isScalarImage(const DrawPayload& payload)
+{
+    return payload.source && std::holds_alternative<ScalarImageSource>(*payload.source);
+}
+
+// Whether the payload has values for `source`. The value of a scalar image is its height.
+bool hasScalarSource(const DrawPayload& payload, ScalarFieldSource source)
+{
+    if (!payload.source) return false;
+    if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source))
+        return namedScalars(*geometry, source) != nullptr;
+    if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
+        return rangeChannel(*organized, source).has_value();
+    return true;
+}
+
+ResolvedColorSource resolvedColorSource(const DrawPayload& payload, const ColorMappingSettings& settings)
+{
+    return resolveColorSource(settings, payload.hasRgb, hasScalarSource(payload, settings.scalarSource), true);
+}
+
+// The channel that has to be packed for `settings`, if any.
+std::optional<ScalarFieldSource> packedScalarSource(const DrawPayload& payload, const ColorMappingSettings& settings)
+{
+    if (isScalarImage(payload) || resolvedColorSource(payload, settings) != ResolvedColorSource::Scalar)
+        return std::nullopt;
+    return settings.scalarSource;
+}
+
+// No value when cancelled. The payload must have values for `source`.
+std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarFieldSource source,
+                                         const std::atomic<bool>* cancelled)
+{
+    ScalarChannel channel;
+    channel.source = source;
+    channel.values.resize(payload.vertices.size());
+    double minimum = std::numeric_limits<double>::infinity(), maximum = -minimum;
+    const auto fill = [&](auto valueAt) {
+        for (std::size_t i = 0; i < channel.values.size(); ++i) {
+            if ((i & 65535U) == 0 && isStopped(cancelled)) return false;
+            const float value = valueAt(i);
+            if (std::isfinite(value)) {
+                minimum = std::min(minimum, double(value));
+                maximum = std::max(maximum, double(value));
+            }
+            channel.values[i] = std::isnan(value) ? invalidScalar : std::clamp(value, -maximumScalar, maximumScalar);
+        }
+        return true;
+    };
+    bool complete = false;
+    if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source)) {
+        const auto& values = *namedScalars(*geometry, source);
+        complete = fill([&](std::size_t vertex) { return values[vertex]; });
+    } else {
+        const auto& organized = std::get<OrganizedSource>(*payload.source);
+        const auto& range = *organized.range;
+        const bool intensity = rangeChannel(organized, source) == ScalarFieldSource::Intensity;
+        const auto valueAt = [&](std::size_t sample) {
+            const bool valid = intensity ? range.intensitySampleIsValid(sample) : range.confidenceSampleIsValid(sample);
+            return !valid ? std::numeric_limits<float>::quiet_NaN()
+                : intensity ? range.intensity[sample] : range.confidence[sample];
+        };
+        if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity)) {
+            complete = fill([&](std::size_t vertex) { return valueAt((*topology)->validIndices[vertex]); });
+        } else {
+            // The renderable samples in row order, as the organized cloud was packed.
+            std::size_t sample = 0;
+            complete = fill([&](std::size_t) {
+                while (!range.physicalPointIsRenderable(sample)) ++sample;
+                return valueAt(sample++);
+            });
+        }
+    }
+    if (!complete) return std::nullopt;
+    if (minimum <= maximum) {
+        channel.hasRange = true;
+        channel.minimum = minimum;
+        channel.maximum = maximum;
+    }
+    return channel;
 }
 
 } // namespace
@@ -324,7 +449,7 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::ui
     if (!validOrigin(origin)) return std::nullopt;
     auto out = packVertexSpan(points.xyz, points.rgb, points.coordinateUnit, origin, cancelled);
     if (out && revision) out->source = GeometryVertexSource{
-        points.xyz, points.rgb, {}, points.coordinateUnit, revision, origin};
+        points.xyz, points.rgb, {}, points.scalarFields, points.coordinateUnit, revision, origin};
     return out;
 }
 
@@ -350,7 +475,7 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, Organiz
         while (sample < range.zValues.size() && !range.physicalPointIsRenderable(sample)) ++sample;
         if (sample < range.zValues.size()) return RangeCoordinateAccess::at(range, sample++);
         return std::array<double,3>{std::numeric_limits<double>::quiet_NaN(),0,0};
-    }, points.rgb, source.renderOrigin, cancelled);
+    }, points.rgb, source.renderOrigin, InvalidPosition::Refuse, cancelled);
     if (!result) return std::nullopt;
     result->source = std::move(source);
     return result;
@@ -365,9 +490,16 @@ std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uin
     if (!validOrigin(origin)) return std::nullopt;
     auto out = packVertexSpan(mesh.xyz, mesh.rgb, mesh.coordinateUnit, origin, cancelled);
     if (!out) return std::nullopt;
-    out->indices.assign(mesh.triangles.data(), mesh.triangles.data() + mesh.triangles.size());
+    out->indices.reserve(mesh.triangles.size());
+    for (std::size_t i = 0; i < mesh.triangles.size(); i += 3U) {
+        // A triangle needs three valid corners.
+        const auto valid = [&](std::size_t corner) { return out->vertices[mesh.triangles[i + corner]].color[3] != 0; };
+        if (!valid(0) || !valid(1) || !valid(2)) continue;
+        for (std::size_t corner = 0; corner < 3U; ++corner) out->indices.push_back(mesh.triangles[i + corner]);
+    }
+    if (out->indices.empty()) return std::nullopt;
     if (revision) out->source = GeometryVertexSource{
-        mesh.xyz, mesh.rgb, mesh.scalars, mesh.coordinateUnit, revision, origin};
+        mesh.xyz, mesh.rgb, mesh.scalars, mesh.scalarFields, mesh.coordinateUnit, revision, origin};
     if (!accumulateSurfaceNormals(*out, cancelled)) return std::nullopt;
     return out;
 }
@@ -398,7 +530,7 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
     if (!validOrigin(origin)) return std::nullopt;
     auto out = packVertices(count, [&](std::size_t point) {
         return RangeCoordinateAccess::at(*range, topology->validIndices[point]);
-    },prepared.rgb,origin,cancelled);
+    },prepared.rgb,origin,InvalidPosition::Refuse,cancelled);
     if (!out) return std::nullopt;
     const bool haveTriangles = std::visit([&](const auto& cells) {
         const auto& indices = cells.connectivity;
@@ -437,7 +569,6 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
     const std::array<double,3> origin{0.0, 0.0, first->value};
     DrawPayload out;
     out.vertices.resize(topology->samples.size());
-    float low = 0.f, high = 0.f;
     bool firstVertex = true;
     for (std::size_t i = 0; i < out.vertices.size(); ++i) {
         if ((i & 65535U) == 0 && stopped()) return std::nullopt;
@@ -449,8 +580,6 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
         vertex.position[0] = float(pixel->x);
         vertex.position[1] = float(pixel->y);
         vertex.position[2] = float(z);
-        low = std::min(low, vertex.position[2]);
-        high = std::max(high, vertex.position[2]);
         for (std::size_t axis = 0; axis < 3; ++axis) {
             out.boundsMinimum[axis] = firstVertex
                 ? double(vertex.position[axis])
@@ -460,13 +589,6 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
                 : std::max(out.boundsMaximum[axis], double(vertex.position[axis]));
         }
         firstVertex = false;
-    }
-    if (stopped()) return std::nullopt;
-    for (auto& vertex : out.vertices) {
-        const auto color = sampleRainbow(low < high
-            ? (double(vertex.position[2]) - low) / (double(high) - low) : .5);
-        for (std::size_t axis = 0; axis < 3; ++axis) vertex.color[axis] = float(color[axis]);
-        vertex.color[3] = 1.f;
     }
     if (stopped()) return std::nullopt;
     std::size_t triangleCount = 0;
@@ -483,6 +605,14 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
     if (!accumulateSurfaceNormals(out, cancelled)) return std::nullopt;
     out.source = ScalarImageSource{std::move(image),std::move(*topology),revision,origin};
     return out;
+}
+
+bool selectScalars(DrawPayload& payload, const ColorMappingSettings& settings, const std::atomic<bool>* cancelled)
+{
+    const auto wanted = packedScalarSource(payload, settings);
+    if (!wanted || (payload.scalars && payload.scalars->source == *wanted)) return true;
+    payload.scalars = packScalars(payload, *wanted, cancelled);
+    return payload.scalars.has_value();
 }
 
 DrawCore::DrawCore() = default;
@@ -541,9 +671,98 @@ void DrawCore::setScreenProjection(const GraphicsScreenProjection::Transform pro
     if (auto* scene = newestScene()) scene->projection = projection;
 }
 
-void DrawCore::setBackfaceCulling(const bool enabled)
+void DrawCore::setSurfaceOptions(const SurfaceRenderOptions& options)
 {
-    m_cullBackfaces = enabled;
+    const bool colorsChanged = !(static_cast<const ColorMappingSettings&>(options) == m_surfaceOptions);
+    m_surfaceOptions = options;
+    if (colorsChanged) changeColorSettings(true);
+}
+
+void DrawCore::setPointCloudOptions(const PointCloudRenderOptions& options)
+{
+    const bool colorsChanged = !(static_cast<const ColorMappingSettings&>(options) == m_cloudOptions);
+    m_cloudOptions = options;
+    if (colorsChanged) changeColorSettings(false);
+}
+
+const ColorMappingSettings& DrawCore::colorSettings(const Scene& scene) const
+{
+    if (scene.indexed()) return m_surfaceOptions;
+    return m_cloudOptions;
+}
+
+void DrawCore::changeColorSettings(const bool surface)
+{
+    (surface ? m_surfacePin : m_cloudPin).reset();
+    // The newest scene first: it pins the range of the first frame.
+    for (auto* scene : {&m_waiting, &m_upload, &m_shown})
+        if (*scene && (*scene)->indexed() == surface) applyColorSettings(**scene);
+}
+
+void DrawCore::applyColorSettings(Scene& scene)
+{
+    const auto& settings = colorSettings(scene);
+    const auto wanted = packedScalarSource(*scene.payload, settings);
+    if (wanted && (!scene.scalars || scene.scalars->source != *wanted)) {
+        // Only after a change of the settings; a worker packs the scalars of new frames.
+        scene.scalars.reset();
+        scene.scalarValues.reset();
+        scene.uploadedBytes = std::min(scene.uploadedBytes, scene.geometryBytes());
+        try {
+            scene.scalars = packScalars(*scene.payload, *wanted, nullptr);
+        } catch (const std::bad_alloc&) {
+            // The geometry stays visible in the color of unavailable data.
+        }
+    }
+    if (settings.scalarRangeMode != ScalarRangeMode::FirstFrame) return;
+    auto& pin = scene.indexed() ? m_surfacePin : m_cloudPin;
+    const auto color = resolveColor(scene);
+    // Another quantity, for example Height after a frame without Intensity, needs its own range.
+    if (color.hasRange && (!pin || pin->key != color.key)) pin = PinnedRange{color.key, color.minimum, color.maximum};
+}
+
+DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
+{
+    const auto& settings = colorSettings(scene);
+    const auto& payload = *scene.payload;
+    ResolvedColor color;
+    color.source = resolvedColorSource(payload, settings);
+    if (color.source == ResolvedColorSource::Scalar && !isScalarImage(payload)
+        && (!scene.scalars || scene.scalars->source != settings.scalarSource))
+        color.source = ResolvedColorSource::Unavailable;
+    if (color.source == ResolvedColorSource::Rgb || color.source == ResolvedColorSource::Unavailable) return color;
+
+    if (color.source == ResolvedColorSource::Scalar) {
+        color.key = isScalarImage(payload) ? RainbowRangeKey::Scalar : rainbowRangeKeyFor(settings.scalarSource);
+    }
+    if (color.source == ResolvedColorSource::Scalar && !isScalarImage(payload)) {
+        color.hasRange = scene.scalars->hasRange;
+        if (color.hasRange) {
+            color.minimum = scene.scalars->minimum;
+            color.maximum = scene.scalars->maximum;
+        }
+    } else {
+        const double origin = renderOrigin(payload)[2];
+        color.hasRange = true;
+        color.minimum = origin + payload.boundsMinimum[2];
+        color.maximum = origin + payload.boundsMaximum[2];
+    }
+    const auto& pin = scene.indexed() ? m_surfacePin : m_cloudPin;
+    if (settings.scalarRangeMode == ScalarRangeMode::Fixed) {
+        const auto& fixed = settings.rainbowRanges.at(color.key);
+        color.minimum = fixed.minimum;
+        color.maximum = fixed.maximum;
+    } else if (settings.scalarRangeMode == ScalarRangeMode::FirstFrame && pin && pin->key == color.key) {
+        color.minimum = pin->minimum;
+        color.maximum = pin->maximum;
+    }
+    return color;
+}
+
+void DrawCore::visitRetained(const std::function<void(const DrawPayload&, const ScalarChannel*)>& visit) const
+{
+    for (const auto* scene : {&m_shown, &m_upload, &m_waiting})
+        if (*scene) visit(*(*scene)->payload, (*scene)->scalars ? &*(*scene)->scalars : nullptr);
 }
 
 void DrawCore::setPayload(DrawPayload data)
@@ -552,12 +771,16 @@ void DrawCore::setPayload(DrawPayload data)
         m_shown.reset();
         m_upload.reset();
         m_waiting.reset();
+        m_surfacePin.reset();
+        m_cloudPin.reset();
         return;
     }
     Scene scene;
+    scene.scalars = std::exchange(data.scalars, std::nullopt);
     scene.payload = std::make_shared<const DrawPayload>(std::move(data));
     scene.camera = m_camera;
     scene.projection = m_screenProjection;
+    applyColorSettings(scene);
     // Finish a running upload first; restarting it for every payload would
     // never show anything. A change between points and triangles is a view
     // change, so the old upload is worth nothing.
@@ -569,23 +792,19 @@ void DrawCore::setPayload(DrawPayload data)
     m_waiting.reset();
 }
 
-void DrawCore::setPointCloudOpacity(float opacity)
-{
-    m_pointCloudOpacity = opacity;
-}
-
 void DrawCore::resetGraphics()
 {
-    m_pipeline.reset();
+    m_mainPipeline = {};
+    m_edgePipeline = {};
     m_bindings.reset();
     m_uniforms.reset();
     for (auto* scene : {&m_shown, &m_upload, &m_waiting}) {
         if (!*scene) continue;
+        (*scene)->scalarValues.reset();
         (*scene)->indices.reset();
         (*scene)->vertices.reset();
         (*scene)->uploadedBytes = 0;
     }
-    m_pipelineKey = {};
     m_encoded.reset();
     m_submitted.reset();
     m_rhi = nullptr;
@@ -594,33 +813,37 @@ void DrawCore::resetGraphics()
 bool DrawCore::ensureUniforms()
 {
     if (m_bindings) return true;
-    std::unique_ptr<QRhiBuffer> uniforms(m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(Uniforms)));
+    // One block for the fill or the points, one for the edges.
+    std::unique_ptr<QRhiBuffer> uniforms(m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer,
+        quint32(m_rhi->ubufAligned(sizeof(Uniforms))) * 2U));
     if (!uniforms->create()) return false;
     std::unique_ptr<QRhiShaderResourceBindings> bindings(m_rhi->newShaderResourceBindings());
-    bindings->setBindings({QRhiShaderResourceBinding::uniformBuffer(0,
-        QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, uniforms.get())});
+    bindings->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0,
+        QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+        uniforms.get(), sizeof(Uniforms))});
     if (!bindings->create()) return false;
     m_uniforms = std::move(uniforms);
     m_bindings = std::move(bindings);
     return true;
 }
 
-bool DrawCore::ensurePipeline(const PipelineKey& key)
+bool DrawCore::ensurePipeline(Pipeline& slot, const PipelineKey& key)
 {
     if (!ensureUniforms()) return false;
-    if (m_pipeline && m_pipelineKey == key) return true;
+    if (slot.pipeline && slot.key == key) return true;
     const auto vertex = loadShader(":/ge/rhi/rhi3d.vert.qsb");
-    const auto fragment = loadShader(":/ge/rhi/rhi3d.frag.qsb");
+    const auto fragment = loadShader(key.roundPoints ? ":/ge/rhi/rhi3d_round.frag.qsb" : ":/ge/rhi/rhi3d.frag.qsb");
     if (!vertex.isValid() || !fragment.isValid()) return false;
 
     std::unique_ptr<QRhiGraphicsPipeline> pipeline(m_rhi->newGraphicsPipeline());
     pipeline->setShaderStages({{QRhiShaderStage::Vertex,vertex},{QRhiShaderStage::Fragment,fragment}});
     QRhiVertexInputLayout layout;
-    layout.setBindings({{sizeof(Vertex), key.pointSprites ? QRhiVertexInputBinding::PerInstance
-                                                      : QRhiVertexInputBinding::PerVertex}});
+    const auto step = key.pointSprites ? QRhiVertexInputBinding::PerInstance : QRhiVertexInputBinding::PerVertex;
+    layout.setBindings({{sizeof(Vertex), step}, {sizeof(float), step}});
     layout.setAttributes({{0,0,QRhiVertexInputAttribute::Float3,offsetof(Vertex,position)},
                           {0,1,QRhiVertexInputAttribute::Float3,offsetof(Vertex,normal)},
-                          {0,2,QRhiVertexInputAttribute::Float4,offsetof(Vertex,color)}});
+                          {0,2,QRhiVertexInputAttribute::UNormByte4,offsetof(Vertex,color)},
+                          {1,3,QRhiVertexInputAttribute::Float,0}});
     pipeline->setVertexInputLayout(layout);
     pipeline->setShaderResourceBindings(m_bindings.get());
     pipeline->setTopology(key.indexed ? QRhiGraphicsPipeline::Triangles
@@ -632,6 +855,11 @@ bool DrawCore::ensurePipeline(const PipelineKey& key)
     pipeline->setDepthWrite(true);
     pipeline->setRenderPassDescriptor(key.renderPass);
     pipeline->setSampleCount(key.samples);
+    if (key.lines) pipeline->setPolygonMode(QRhiGraphicsPipeline::Line);
+    if (key.behindLines) {
+        pipeline->setDepthBias(1);
+        pipeline->setSlopeScaledDepthBias(1.f);
+    }
     if (key.translucent) {
         // The fragment shader writes straight alpha. Like the ordinary
         // translucent pass, do not use one translucent point to mask others.
@@ -642,49 +870,75 @@ bool DrawCore::ensurePipeline(const PipelineKey& key)
         pipeline->setDepthWrite(false);
     }
     if (!pipeline->create()) return false;
-    m_pipelineKey = key;
-    m_pipeline = std::move(pipeline);
+    slot = {key, std::move(pipeline)};
     return true;
 }
 
 bool DrawCore::invisible(const Scene& scene) const
 {
-    return scene.indexed() ? m_surfaceHidden : m_pointCloudOpacity == 0.f;
+    return (scene.indexed() ? m_surfaceOptions.opacity : m_cloudOptions.opacity) == 0.0;
 }
 
 bool DrawCore::ensureBuffers(Scene& scene)
 {
-    if (scene.vertices) return true;
-    const auto vbytes = scene.vertexBytes();
-    const auto ibytes = scene.bytes() - vbytes;
-    constexpr auto max = (std::numeric_limits<quint32>::max)();
-    if (vbytes > max || ibytes > max) return false;
-    std::unique_ptr<QRhiBuffer> vertices(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, quint32(vbytes)));
-    if (!vertices->create()) return false;
-    std::unique_ptr<QRhiBuffer> indices;
-    if (scene.indexed()) {
-        indices.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, quint32(ibytes)));
-        if (!indices->create()) return false;
-    }
-    scene.vertices = std::move(vertices);
-    scene.indices = std::move(indices);
-    return true;
+    const auto ensure = [this](std::unique_ptr<QRhiBuffer>& buffer, QRhiBuffer::UsageFlag usage, std::size_t bytes) {
+        if (buffer || bytes == 0) return true;
+        if (bytes > (std::numeric_limits<quint32>::max)()) return false;
+        std::unique_ptr<QRhiBuffer> created(m_rhi->newBuffer(QRhiBuffer::Immutable, usage, quint32(bytes)));
+        if (!created->create()) return false;
+        buffer = std::move(created);
+        return true;
+    };
+    return ensure(scene.vertices, QRhiBuffer::VertexBuffer, scene.vertexBytes())
+        && ensure(scene.indices, QRhiBuffer::IndexBuffer, scene.geometryBytes() - scene.vertexBytes())
+        && ensure(scene.scalarValues, QRhiBuffer::VertexBuffer, scene.bytes() - scene.geometryBytes());
 }
 
-void DrawCore::uploadNextPiece(Scene& scene, QRhiResourceUpdateBatch& updates)
+void DrawCore::uploadNextPiece(Scene& scene, QRhiResourceUpdateBatch& updates, const std::size_t limit)
 {
-    const auto vbytes = scene.vertexBytes();
-    const auto end = std::min(scene.bytes(), scene.uploadedBytes + uploadPieceBytes);
-    while (scene.uploadedBytes < end) {
-        const bool inVertices = scene.uploadedBytes < vbytes;
-        const auto offset = inVertices ? scene.uploadedBytes : scene.uploadedBytes - vbytes;
-        const auto size = (inVertices ? std::min(end, vbytes) : end) - scene.uploadedBytes;
-        const auto* data = inVertices ? reinterpret_cast<const char*>(scene.payload->vertices.data())
-                                      : reinterpret_cast<const char*>(scene.payload->indices.data());
-        updates.uploadStaticBuffer(inVertices ? scene.vertices.get() : scene.indices.get(),
-                                   quint32(offset), quint32(size), data + offset);
+    struct Part { QRhiBuffer* buffer; const void* data; std::size_t begin, end; };
+    const std::array<Part, 3> parts{{
+        {scene.vertices.get(), scene.payload->vertices.data(), 0U, scene.vertexBytes()},
+        {scene.indices.get(), scene.payload->indices.data(), scene.vertexBytes(), scene.geometryBytes()},
+        {scene.scalarValues.get(), scene.scalars ? scene.scalars->values.data() : nullptr,
+         scene.geometryBytes(), scene.bytes()}}};
+    const auto end = scene.uploadedBytes + std::min(limit, scene.bytes() - scene.uploadedBytes);
+    for (const auto& part : parts) {
+        if (scene.uploadedBytes >= end) return;
+        if (scene.uploadedBytes >= part.end) continue;
+        const auto offset = scene.uploadedBytes - part.begin;
+        const auto size = std::min(end, part.end) - scene.uploadedBytes;
+        updates.uploadStaticBuffer(part.buffer, quint32(offset), quint32(size),
+                                   static_cast<const char*>(part.data) + offset);
         scene.uploadedBytes += size;
     }
+}
+
+namespace
+{
+// Color part of the uniforms. Height limits are absolute; vertices are relative to originZ.
+void setColor(Uniforms& uniforms, ResolvedColorSource source, double minimum, double maximum, double originZ,
+              bool heightIsScalar)
+{
+    std::copy(kInvalidDataColor.begin(), kInvalidDataColor.end(), uniforms.solidColor);
+    uniforms.range[3] = maximumScalar;
+    if (source == ResolvedColorSource::Rgb || source == ResolvedColorSource::Unavailable) {
+        uniforms.style[0] = float(source == ResolvedColorSource::Rgb ? ShaderColor::Vertex : ShaderColor::Solid);
+        return;
+    }
+    const bool height = source == ResolvedColorSource::Height || heightIsScalar;
+    uniforms.style[0] = float(height ? ShaderColor::Height : ShaderColor::Scalar);
+    // The rule of the 2D view: an empty or reversed range is one unit wide.
+    const double extent = maximum > minimum ? maximum - minimum : 1.0;
+    const double low = height ? minimum - originZ : minimum;
+    // Scale by a power of two, which is exact, so that neither the values nor
+    // the inverse leave Float32 for a range of any size.
+    const double largest = std::max({std::abs(low), std::abs(low + extent), (std::numeric_limits<double>::min)()});
+    const double scale = std::ldexp(1.0, std::clamp(-std::ilogb(largest), -126, 126));
+    uniforms.range[0] = float(scale);
+    uniforms.range[1] = float(low * scale);
+    uniforms.range[2] = float(std::min(1.0 / (extent * scale), double((std::numeric_limits<float>::max)())));
+}
 }
 
 bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& commands,
@@ -710,7 +964,10 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
         m_encoded.reset();
         return true;
     }
-    if (m_shown && m_shown->uploadedBytes < m_shown->bytes()) {
+    // New scalars for geometry that is already on screen follow at once.
+    const bool recolored = m_shown && m_shown->vertices && m_shown->uploadedBytes < m_shown->bytes()
+        && m_shown->uploadedBytes >= m_shown->geometryBytes();
+    if (m_shown && !recolored && m_shown->uploadedBytes < m_shown->bytes()) {
         // Hidden before its upload finished, or the device is new.
         if (!m_upload) m_upload = std::move(m_shown);
         m_shown.reset();
@@ -722,7 +979,7 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     const Scene& scene = drawn ? *drawn : *m_upload;
     const bool indexed = scene.indexed();
     const auto rasterWidth = [&](int pixels, int logical) {
-        return std::max(1,qRound(double(m_logicalPointSize) * pixels / logical));
+        return std::max(1,qRound(double(qRound(m_cloudOptions.pointSize)) * pixels / logical));
     };
     const QSize pointSize = indexed ? QSize(1,1) : QSize(rasterWidth(size.width(),logicalSize.width()),
                                                         rasterWidth(size.height(),logicalSize.height()));
@@ -731,23 +988,39 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     const int width = pointSize.width();
     const bool nativePoint = width == pointSize.height() && (width == 1
         || (width <= 3 && rhi.isFeatureSupported(QRhi::VertexShaderPointSize)));
-    const bool pointSprites = !indexed && !nativePoint;
+    const bool roundPoints = !indexed && m_cloudOptions.renderPointsAsSpheres;
+    const bool pointSprites = !indexed && (!nativePoint || roundPoints);
+    const bool lines = indexed && rhi.isFeatureSupported(QRhi::NonFillPolygonMode);
+    const bool wireframe = lines && m_surfaceOptions.wireframe;
+    const bool edges = lines && m_surfaceOptions.showEdges && !wireframe;
+    const float opacity = float(indexed ? m_surfaceOptions.opacity : m_cloudOptions.opacity);
+    PipelineKey key;
+    key.renderPass = target.renderPassDescriptor();
+    key.samples = target.sampleCount();
+    key.indexed = indexed;
+    key.pointSprites = pointSprites;
+    key.roundPoints = roundPoints;
+    key.cullBackfaces = indexed && m_surfaceOptions.backfaceCulling;
+    key.reflected = key.cullBackfaces && scene.projection.reflected;
+    key.translucent = opacity < 1.f;
+    key.lines = wireframe;
+    key.behindLines = edges;
+    PipelineKey edgeKey = key;
+    edgeKey.lines = true;
+    edgeKey.behindLines = false;
     if (!scene.camera || (pointSprites && !rhi.isFeatureSupported(QRhi::Instancing))
-        || !ensurePipeline({target.renderPassDescriptor(), target.sampleCount(), indexed, pointSprites,
-                            indexed && m_cullBackfaces, m_cullBackfaces && scene.projection.reflected,
-                            !indexed && m_pointCloudOpacity < 1.f})) return false;
+        || !ensurePipeline(m_mainPipeline, key) || (edges && !ensurePipeline(m_edgePipeline, edgeKey))) return false;
     const auto& camera = *scene.camera;
     const auto& payload = scene.payload;
-    const auto origin = payload->source
-        ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload->source)
-        : std::array<double,3>{};
+    const auto origin = renderOrigin(*payload);
     const auto eye = vec3(camera.position) - vec3(origin);
     const auto targetPoint = vec3(camera.focalPoint) - vec3(origin);
 
-    if (m_upload && !ensureBuffers(*m_upload)) return false;
+    if ((m_upload && !ensureBuffers(*m_upload)) || (recolored && !ensureBuffers(*m_shown))) return false;
 
     auto* updates = rhi.nextResourceUpdateBatch();
     if (m_upload) uploadNextPiece(*m_upload, *updates);
+    if (recolored) uploadNextPiece(*m_shown, *updates, m_shown->bytes());
     const auto view = lookAt(eye,targetPoint,vec3(camera.viewUp));
     const float aspect = float(size.width()) / float(size.height());
     QMatrix4x4 projection;
@@ -767,44 +1040,77 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     Uniforms uniforms{};
     std::memcpy(uniforms.mvp,mvp.constData(),sizeof(uniforms.mvp));
     std::memcpy(uniforms.view,view.constData(),sizeof(uniforms.view));
-    uniforms.params[0] = pointSprites ? 1.f : float(width);
+    uniforms.point[2] = pointSprites ? 1.f : float(width);
+    uniforms.point[3] = rhi.isYUpInNDC() ? 1.f : -1.f;
     if (pointSprites) {
-        uniforms.pointSpriteStep[0] = float(pointSize.width()) / size.width();
-        uniforms.pointSpriteStep[1] = float(pointSize.height()) / size.height();
+        uniforms.point[0] = float(pointSize.width()) / size.width();
+        uniforms.point[1] = float(pointSize.height()) / size.height();
     }
-    uniforms.params[1] = indexed ? 1.f : 0.f;
-    uniforms.params[2] = indexed ? 1.f : m_pointCloudOpacity;
-    uniforms.params[3] = indexed ? 1.f : 0.f;
+    const auto color = resolveColor(scene);
+    setColor(uniforms, color.source, color.minimum, color.maximum, origin[2],
+             color.source == ResolvedColorSource::Scalar && isScalarImage(*payload));
+    auto light = ShaderLight::None;
+    if (!indexed) light = m_cloudOptions.lighting ? ShaderLight::Point : ShaderLight::None;
+    else if (m_surfaceOptions.shadingMode == SurfaceShadingMode::Gouraud) light = ShaderLight::PerVertex;
+    // A line has no screen area to take a face normal from.
+    else if (m_surfaceOptions.shadingMode == SurfaceShadingMode::Flat && !wireframe) light = ShaderLight::Face;
+    else light = ShaderLight::Smooth;
+    uniforms.style[1] = float(light);
+    uniforms.style[2] = opacity;
     updates->updateDynamicBuffer(m_uniforms.get(),0,sizeof(uniforms),&uniforms);
+    const auto edgeOffset = quint32(rhi.ubufAligned(sizeof(Uniforms)));
+    if (edges) {
+        auto edge = uniforms;
+        edge.style[0] = float(ShaderColor::Solid);
+        edge.style[1] = float(ShaderLight::None);
+        std::copy(m_surfaceOptions.edgeColor.begin(), m_surfaceOptions.edgeColor.end(), edge.solidColor);
+        updates->updateDynamicBuffer(m_uniforms.get(),edgeOffset,sizeof(edge),&edge);
+    }
+    // Without scalars the shader does not read them, but the input needs a
+    // buffer with a value per vertex; the vertices are always large enough.
+    const auto vertexInputs = [](const Scene& input) {
+        return std::array<QRhiCommandBuffer::VertexInput, 2>{{{input.vertices.get(), 0U},
+            {input.scalarValues ? input.scalarValues.get() : input.vertices.get(), 0U}}};
+    };
 
     commands.beginPass(&target,clearColor,{1.f,0},updates);
-    commands.setGraphicsPipeline(m_pipeline.get());
+    commands.setGraphicsPipeline(m_mainPipeline.pipeline.get());
     commands.setViewport(QRhiViewport(0,0,float(size.width()),float(size.height())));
-    commands.setShaderResources();
+    const QRhiCommandBuffer::DynamicOffset mainBlock(0, 0U);
+    commands.setShaderResources(nullptr, 1, &mainBlock);
     if (m_upload && !completes) {
         // QRhi on Metal writes a static buffer only when it is bound. Without
         // this, every piece would be written in the frame that first draws it.
-        const QRhiCommandBuffer::VertexInput pending(m_upload->vertices.get(),0);
-        commands.setVertexInput(0,1,&pending,m_upload->indices.get(),0,QRhiCommandBuffer::IndexUInt32);
+        const auto pending = vertexInputs(*m_upload);
+        commands.setVertexInput(0,2,pending.data(),m_upload->indices.get(),0,QRhiCommandBuffer::IndexUInt32);
     }
     if (!drawn) {
         commands.endPass();
         m_encoded.reset();
         return true;
     }
-    const QRhiCommandBuffer::VertexInput vertex(scene.vertices.get(),0);
+    const auto inputs = vertexInputs(scene);
     if (indexed) {
-        commands.setVertexInput(0,1,&vertex,scene.indices.get(),0,QRhiCommandBuffer::IndexUInt32);
+        commands.setVertexInput(0,2,inputs.data(),scene.indices.get(),0,QRhiCommandBuffer::IndexUInt32);
         commands.drawIndexed(quint32(payload->indices.size()));
+        if (edges) {
+            commands.setGraphicsPipeline(m_edgePipeline.pipeline.get());
+            commands.setViewport(QRhiViewport(0,0,float(size.width()),float(size.height())));
+            const QRhiCommandBuffer::DynamicOffset edgeBlock(0, edgeOffset);
+            commands.setShaderResources(nullptr, 1, &edgeBlock);
+            commands.setVertexInput(0,2,inputs.data(),scene.indices.get(),0,QRhiCommandBuffer::IndexUInt32);
+            commands.drawIndexed(quint32(payload->indices.size()));
+        }
     } else {
-        commands.setVertexInput(0,1,&vertex);
+        commands.setVertexInput(0,2,inputs.data());
         const auto count = quint32(payload->vertices.size());
         if (pointSprites) commands.draw(4,count);
         else commands.draw(count);
     }
     commands.endPass();
     if (payload->source)
-        m_encoded = InspectableDraw{payload, cameraProjection, size, pointSize, m_cullBackfaces};
+        m_encoded = InspectableDraw{payload, cameraProjection, size, pointSize, roundPoints,
+                                  m_surfaceOptions.backfaceCulling};
     else
         m_encoded.reset();
     if (completes) {
@@ -927,7 +1233,7 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
     if (const auto* source = std::get_if<GeometryVertexSource>(&*payload.source)) {
         const bool mesh = !payload.indices.empty();
         const auto vertex = mesh ? pickSurface()
-                                 : pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize);
+                                 : pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize, draw.roundPoints);
         if (!vertex) return std::nullopt;
         PickedGeometryVertex result{source->revision, *vertex, {},
             source->coordinateUnit, std::nullopt, std::nullopt};
@@ -947,7 +1253,7 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
         const auto vertex = pickSurface();
         if (vertex) sample = (*topology)->validIndices[*vertex];
     } else {
-        const auto picked = pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize);
+        const auto picked = pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize, draw.roundPoints);
         if (picked)
             sample = GraphicsRangeGeometry::detail::sourceSampleForPoint(
                 range, std::get<OrganizedSource::RowStarts>(source.identity), *picked);

@@ -46,6 +46,19 @@ share that publication path. Decoded and native TIFF writers use the same
 platform-aware opener, preserving Unicode paths on Windows. Point-cloud and
 surface PLY exports validate their own inputs before one shared serializer.
 
+Geometry exported from a Range writes the calibrated Float64 coordinates of the
+source samples, not the Float32 millimetres of the derived cloud or mesh: PLY
+declares `double` properties with 17 significant digits, and VTP and VTS store
+Float64 points. A 1 nm pitch therefore survives far from the origin. Directly
+supplied clouds and meshes hold Float32 coordinates and are written as `float`
+with nine significant digits, which reproduces the exact value. The VTI origin
+and spacing are Float64. A mesh saved as points keeps its coordinate unit. PLY
+has no unit field, so its coordinates are plain numbers.
+
+Import does not keep that precision for every format: PLY and VTP geometry
+loads into the Float32 coordinates of `PointCloudData` and `SurfaceMeshData`.
+Use GFD, VTI or VTS to save and reopen a Range without losing its calibration.
+
 `GraphicsSaveFormatPlan` owns scene-format definitions, offer gates, dialog order, default suffixes and writer dispatch. The `.gfd` writer receives the whole scene from the click-time snapshot (every source root in descriptor order) and the geometry writers receive the active resource cohort. A missing path suffix uses the selected filter, then the mode default; an explicit suffix wins. Image aliases, filter patterns and concrete writer selection share the image writer's catalog. Image-aware filters resolve PNM availability from the source color model.
 
 `GraphicsLoadFormatPlan` owns extension-to-decoder policy and dialog patterns for

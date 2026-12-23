@@ -212,7 +212,8 @@ def main():
     report = work / "native-display.xml"
     run("ctest", "--test-dir", build, "-R", f"^({'|'.join(TESTS)})$", "--no-tests=error",
         "--output-on-failure", "--output-junit", report, env=env)
-    texts = {name: (build / "Testing" / "QtTest" / f"{name}.txt").read_text(encoding="utf-8")
+    # QtTest writes these in the local 8-bit encoding; the checked lines are ASCII.
+    texts = {name: (build / "Testing" / "QtTest" / f"{name}.txt").read_text(encoding="utf-8", errors="replace")
              for name in TESTS}
     adapter = verify_report(report.read_text(encoding="utf-8"), texts)
     result = (
