@@ -3259,6 +3259,10 @@ private slots:
     void shutdownReleasesBlockedWorker();
     void guiSetFrameCountsInStats();
     void guiSetFrameAppliesBeforeReturnWhenNotPaused();
+    void supersededCallbackReentrantFrameKeepsNewestApplied();
+    void newerFrameOfOneSourceDoesNotDropAnOpen();
+    void overtakenConditionalFrameReportsItsConflict();
+    void retiredPagesPruneViewerState();
     void guiSetFrameNeverBlocks();
     void guiSetFrameRejectedWhilePausedFull();
     void guiSetFrameAppliesPastWaitingWorkerTicket();
@@ -3323,6 +3327,8 @@ private slots:
     void imageTargetCallbackMayDestroyViewer();
     void gridActiveSourceCallbackDestroysViewerSafely();
     void scalarSurfaceActiveSourceCallbackDestroysViewerSafely();
+    void hiddenResetCallbackDestroysViewerSafely();
+    void viewportOnlyCallbackDestroysViewerSafely();
     void viewerDestructionCancelsTargetObserver();
     void revisionReplacedBeforePaintCountsSuperseded();
     void twelveSourcesLatestOnlyPaintOnceAfterOnePaint();
@@ -5712,6 +5718,157 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameCountsInStats()
     QCOMPARE(after.presented, before.presented + 1U);
     QCOMPARE(after.skipped, before.skipped);
     QCOMPARE(after.queueDepth, std::uint64_t(0U));
+}
+
+void GraphicsEngineFrameRoutingTests::supersededCallbackReentrantFrameKeepsNewestApplied()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    GraphicsDisplayOptions options = viewer.displayOptions();
+    options.limitToMonitorRefresh = false;
+    options.presentation.policy = GraphicsDisplayQueuePolicy::LatestOnly;
+    viewer.setDisplayOptions(options);
+    const QImage pixels(2, 2, QImage::Format_RGB888);
+    const auto frameWithIndex = [&](const std::uint64_t index)
+    {
+        return singleImageFrame("image", pixels, "Image", {}, index);
+    };
+
+    int f0Outcome = -1;
+    int f0Terminals = 0;
+    int f1Terminals = 0;
+    GraphicsFrameOutcome f1Outcome = GraphicsFrameOutcome::Applied;
+    int f2Terminals = 0;
+    bool reentered = false;
+    std::thread worker([&]()
+    {
+        GraphicsSubmitOptions workerOptions;
+        workerOptions.onOutcome = [&](const GraphicsFrameEvent& event)
+        {
+            ++f0Terminals;
+            f0Outcome = static_cast<int>(event.outcome);
+            if (reentered) return;
+            reentered = true;
+            GraphicsSubmitOptions inner;
+            inner.onOutcome = [&](const GraphicsFrameEvent&) { ++f2Terminals; };
+            (void)viewer.setFrame(frameWithIndex(2U), std::move(inner));
+        };
+        (void)viewer.setFrame(frameWithIndex(0U), std::move(workerOptions));
+    });
+    worker.join();
+
+    GraphicsSubmitOptions outerOptions;
+    outerOptions.onOutcome = [&](const GraphicsFrameEvent& event)
+    {
+        ++f1Terminals;
+        f1Outcome = event.outcome;
+    };
+    const GraphicsSubmitResult result = viewer.setFrame(frameWithIndex(1U), std::move(outerOptions));
+    QVERIFY(result.admitted());
+    QVERIFY(reentered);
+    QCOMPARE(f0Terminals, 1);
+    QCOMPARE(f0Outcome, static_cast<int>(GraphicsFrameOutcome::Superseded));
+    QCOMPARE(f1Terminals, 1);
+    QCOMPARE(f1Outcome, GraphicsFrameOutcome::Superseded);
+    QCOMPARE(f2Terminals, 1);
+    const auto snapshot = viewer.activeSourceSnapshot();
+    QVERIFY(snapshot && snapshot->root);
+    QCOMPARE(snapshot->root->metadata().frameIndex, std::uint64_t(2U));
+}
+
+void GraphicsEngineFrameRoutingTests::newerFrameOfOneSourceDoesNotDropAnOpen()
+{
+    // A Live source keeps committing frames that are newer than the pending Open.
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    const auto live = viewer.addSource({1U, "live", "Live"});
+    QVERIFY(live.has_value());
+    const QImage pixels(2, 2, QImage::Format_RGB888);
+    bool reentered = false;
+    std::thread worker([&]()
+    {
+        GraphicsSubmitOptions options;
+        options.onOutcome = [&](const GraphicsFrameEvent&)
+        {
+            if (std::exchange(reentered, true)) return;
+            GraphicsSubmitOptions next;
+            next.source = *live;
+            QVERIFY(viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 2U), std::move(next)).admitted());
+        };
+        options.source = *live;
+        QVERIFY(viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 1U), std::move(options)).admitted());
+    });
+    worker.join();
+
+    GraphicsSceneFileLoadResult scene;
+    scene.sources.push_back({{}, std::make_shared<const GraphicsFrame>(
+        singleImageFrame("image", pixels, "File", {}, 7U))});
+    QVERIFY(viewer.submitFileScene(std::move(scene), false));
+    QVERIFY(reentered);
+    const auto& file = viewer.m_sourceState.sourceSlots.front();
+    QVERIFY(file.root);
+    QCOMPARE(file.root->metadata().frameIndex, std::uint64_t(7U));
+    QVERIFY(viewer.m_sourceState.fileOrigin.has_value());
+}
+
+void GraphicsEngineFrameRoutingTests::overtakenConditionalFrameReportsItsConflict()
+{
+    // A callback commits a newer frame, which also invalidates the expected revision. The caller must
+    // learn about the conflict, because it can only retry when it knows that the revision changed.
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    const QImage pixels(2, 2, QImage::Format_RGB888);
+    QVERIFY(viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 0U)).admitted());
+    const auto initial = viewer.activeSourceSnapshot();
+    QVERIFY(initial);
+
+    bool reentered = false;
+    std::vector<GraphicsFrameOutcome> outcomes;
+    std::thread worker([&]()
+    {
+        // The first conditional frame succeeds and its callback overtakes the second one.
+        GraphicsSubmitOptions first;
+        first.onOutcome = [&](const GraphicsFrameEvent&)
+        {
+            if (std::exchange(reentered, true)) return;
+            (void)viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 3U));
+        };
+        (void)viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 1U), std::move(first));
+        GraphicsSubmitOptions second;
+        second.expectedRevision = initial->revision;
+        second.onOutcome = [&](const GraphicsFrameEvent& event) { outcomes.push_back(event.outcome); };
+        (void)viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 2U), std::move(second));
+    });
+    worker.join();
+    QTRY_COMPARE(outcomes.size(), std::size_t(1U));
+    QVERIFY(reentered);
+    QCOMPARE(outcomes.front(), GraphicsFrameOutcome::RevisionConflict);
+    QCOMPARE(viewer.activeSourceSnapshot()->root->metadata().frameIndex, std::uint64_t(3U));
+}
+
+void GraphicsEngineFrameRoutingTests::retiredPagesPruneViewerState()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    const QImage pixels(1, 1, QImage::Format_RGB888);
+    for (int index = 0; index < 200; ++index)
+    {
+        QVERIFY(viewer.setFrame(singleImageFrame(
+            "image." + std::to_string(index), pixels, "Image", {}, static_cast<std::uint64_t>(index))).admitted());
+    }
+    QVERIFY2(viewer.m_sourceState.measurementGenerations.size() <= 2,
+             qPrintable(QStringLiteral("measurementGenerations=%1")
+                            .arg(viewer.m_sourceState.measurementGenerations.size())));
+    QVERIFY2(viewer.m_viewRateSamples.size() <= 2,
+             qPrintable(QStringLiteral("viewRateSamples=%1").arg(viewer.m_viewRateSamples.size())));
+    QVERIFY2(viewer.m_viewRateStartedMs.size() <= 2,
+             qPrintable(QStringLiteral("viewRateStartedMs=%1").arg(viewer.m_viewRateStartedMs.size())));
+    viewer.clearData();
+    QVERIFY(viewer.m_sourceState.measurementGenerations.size() <= 2);
+    QVERIFY(viewer.m_viewRateSamples.isEmpty());
+    QVERIFY(viewer.m_viewRateStartedMs.isEmpty());
 }
 
 // WP-G3: a not-paused GUI call applies before return, including a hidden view.
@@ -12910,6 +13067,90 @@ void GraphicsEngineFrameRoutingTests::scalarSurfaceActiveSourceCallbackDestroysV
     QVERIFY(viewer.isNull());
 }
 
+void GraphicsEngineFrameRoutingTests::hiddenResetCallbackDestroysViewerSafely()
+{
+    const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
+        for (int i = 0; i < 2; ++i)
+        {
+            auto region = builder.reserve<std::uint8_t>(16, alignof(float)).value();
+            const float init[4] = {-2.5F, 1.0F, 2.0F, 4.0F};
+            std::memcpy(region.data(), init, sizeof(init));
+            GraphicsImage image;
+            image.pixels = builder.seal(std::move(region));
+            image.width = image.height = 2;
+            image.stride = 8;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+            builder.addImage("image." + std::to_string(i), image,
+                             "Image " + std::to_string(i + 1), "stack");
+        }
+    });
+    for (const bool viewStateQuery : {false, true})
+    {
+        QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
+        QVERIFY(viewer->setFrame(frame).admitted());
+        viewer->setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QCOMPARE(viewer->displayMode(), GraphicsDisplayMode::Surface3D);
+        QVERIFY(viewer->m_hiddenRenderPending);
+        const auto& pages = viewer->m_sourceState.sourceSlots.front().pages;
+        QCOMPARE(pages.size(), std::size_t(2));
+        const QString secondPage = pages.back().pageId;
+        viewer->m_activeView.activeImageResourceId = QStringLiteral("image.1");
+
+        bool fired = false;
+        const QPointer<GraphicsViewer> guard(viewer);
+        QObject::connect(viewer->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged,
+                         viewer.data(), [guard, secondPage, &fired](const QString& pageId)
+        {
+            if (pageId != secondPage) return;
+            fired = true;
+            delete guard.data();
+        });
+        if (viewStateQuery) (void)viewer->viewState();
+        else viewer->resetView();
+        QVERIFY(fired);
+        QVERIFY(viewer.isNull());
+        QCoreApplication::processEvents();
+        QVERIFY(viewer.isNull());
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::viewportOnlyCallbackDestroysViewerSafely()
+{
+    QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
+    viewer->resize(320, 240);
+    viewer->show();
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
+        const QImage image = solidTestImage(4, 4, 20);
+        builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "A");
+        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "B");
+    });
+    QVERIFY(viewer->setFrame(frame).admitted());
+    const auto& pages = viewer->m_sourceState.sourceSlots.front().pages;
+    QCOMPARE(pages.size(), std::size_t(2));
+    const QString pageA = pages.front().pageId;
+    const QString pageB = pages.back().pageId;
+    viewer->m_imageBackend->setActiveSource(pageB);
+    viewer->m_activeView.activeImageResourceId = QStringLiteral("image.a");
+    viewer->m_activeView.activeFrameResourceId = QStringLiteral("image.a");
+    viewer->setViewportOnly(true);
+
+    bool fired = false;
+    const QPointer<GraphicsViewer> guard(viewer);
+    QObject::connect(viewer->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged,
+                     viewer.data(), [guard, pageA, &fired](const QString& pageId)
+    {
+        if (pageId != pageA) return;
+        fired = true;
+        delete guard.data();
+    });
+    viewer->setViewportOnly(false);
+    QVERIFY(fired);
+    QVERIFY(viewer.isNull());
+    QCoreApplication::processEvents();
+    QVERIFY(viewer.isNull());
+}
+
 void GraphicsEngineFrameRoutingTests::viewerDestructionCancelsTargetObserver()
 {
     using State = graphics::SourceContributionTracker::TargetState;
@@ -13811,8 +14052,13 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
         QVERIFY(detached.m_liveAnalysisBindings[f3BindingIndexFor(detached, tabA)].live);
         QVERIFY(detached.m_liveAnalysisBindings[f3BindingIndexFor(detached, tabA)].plot != nullptr);
 
-        // Detached clear removes only A.
+        // Detached clear removes only A, and no viewer keeps a record of a result that was never shown.
+        const auto unseen = detached.requestAnalysis(f2cHistogramRequest(true, 4), false);
+        QVERIFY(unseen && unseen->isReady());
+        QVERIFY(engine.m_liveAnalysisBindings.m_resultEpochs.contains(unseen->resultId));
         detached.clearAnalysisResults();
+        QVERIFY(!engine.m_liveAnalysisBindings.m_resultEpochs.contains(unseen->resultId));
+        QVERIFY(!detached.m_liveAnalysisBindings.m_resultEpochs.contains(unseen->resultId));
         QVERIFY(detached.analysisResults().isEmpty());
         QVERIFY(engine.analysisResults().isEmpty());
         QCOMPARE(f3BindingIndexFor(detached, tabA), -1);

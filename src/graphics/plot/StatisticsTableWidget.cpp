@@ -15,10 +15,22 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace
 {
 constexpr int kStandardDeviationColumn = 7;
+
+/** @brief Formats an exact integral 32-bit statistic without rounding away its digits. */
+[[nodiscard]] QString formatStatisticValue(const double value)
+{
+    if (std::isfinite(value) && std::floor(value) == value
+        && std::abs(value) <= 9007199254740992.0)
+    {
+        return QString::number(static_cast<qlonglong>(value));
+    }
+    return QString::number(value, 'g', 8);
+}
 
 /**
  * @brief Formats the source-qualified region label shown in the shared table.
@@ -352,7 +364,7 @@ void StatisticsTableWidget::rebuildDisplayedData()
             const auto valueOrNotAvailable = [&stats](const double value)
             {
                 return stats.count > 0U
-                    ? QString::number(value, 'g', 8)
+                    ? formatStatisticValue(value)
                     : QStringLiteral("n/a");
             };
             const QStringList values = {

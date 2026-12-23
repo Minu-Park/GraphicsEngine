@@ -22,5 +22,23 @@ struct RangeCoordinateAccess
                 frame.usesPixelGridXY() ? double(y) : frame.precisePhysicalYAt(sample, y, unit),
                 frame.precisePhysicalZAt(sample, unit)};
     }
+
+    [[nodiscard]] static double xAt(const RangeFrame& frame, const std::size_t sample,
+                                    const int x, const GraphicsLengthUnit outputUnit)
+    {
+        return frame.precisePhysicalXAt(sample, x, outputUnit);
+    }
+
+    [[nodiscard]] static double yAt(const RangeFrame& frame, const std::size_t sample,
+                                    const int y, const GraphicsLengthUnit outputUnit)
+    {
+        return frame.precisePhysicalYAt(sample, y, outputUnit);
+    }
+
+    [[nodiscard]] static double zAt(const RangeFrame& frame, const std::size_t sample,
+                                    const GraphicsLengthUnit outputUnit)
+    {
+        return frame.precisePhysicalZAt(sample, outputUnit);
+    }
 };
 }

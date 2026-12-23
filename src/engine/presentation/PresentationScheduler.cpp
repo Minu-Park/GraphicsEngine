@@ -1713,6 +1713,13 @@ void PresentationScheduler::recordApplied(const bool presented)
     ++(presented ? m_stats.presented : m_stats.skipped);
 }
 
+void PresentationScheduler::recordSuperseded(const std::uint32_t slot)
+{
+    Lock lock(*this);
+    ++m_stats.coalesced;
+    ++sourceStatsLocked(slot).coalesced;
+}
+
 void PresentationScheduler::recordStaleDiscarded(const std::uint32_t slot)
 {
     Lock lock(*this);

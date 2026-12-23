@@ -806,7 +806,9 @@ if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
     target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
     graphicsengine_viewer_object(GraphicsEngineVtkFileCodecs
         src/engine/io/GraphicsSceneVtkLoader.cpp src/engine/io/GraphicsSceneVtkFileIO.cpp
-        src/engine/io/VtkPolyDataGeometry.cpp src/engine/io/VtkPolyDataGeometry.h)
+        src/engine/io/PlyGeometryReader.cpp src/engine/io/PlyGeometryReader.h
+        src/engine/io/VtkPolyDataGeometry.cpp src/engine/io/VtkPolyDataGeometry.h
+        src/engine/io/VtkXmlValidator.cpp src/engine/io/VtkXmlValidator.h)
     set_target_properties(GraphicsEngineVtkFileCodecs PROPERTIES AUTOMOC OFF)
     target_link_libraries(GraphicsEngineVtkFileCodecs PRIVATE
         GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Gui ${_ge_vtk_file_components})

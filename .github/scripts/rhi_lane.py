@@ -50,8 +50,8 @@ WITNESSES = {
     ),
 }
 
-# Explicitly allowed platform-dependent probe skips on the hosted Linux/Xvfb
-# software display. Every other skipped row fails the lane.
+# Explicitly allowed platform-dependent probe skips of the manual Linux script on
+# an Xvfb software display. Every other skipped row fails the lane.
 ALLOWED_PROBE_SKIPS = frozenset((
     "rhiMinimizedWindowSettlesAndRestoreDrawsNewestContent",
     "liveStreamFinishesWhileMinimizedAndAfterRestore",

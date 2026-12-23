@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graphics/data/GraphicsData.h"
+#include "data/detail/GraphicsRangeCoordinateAccess.h"
 
 #include <cmath>
 #include <optional>
@@ -16,10 +17,12 @@ struct RangePhysicalPoint { double x, y; };
     if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return std::nullopt;
     const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
         + static_cast<std::size_t>(x);
-    const float px = frame.physicalXAt(index, x, outputUnit);
-    const float py = frame.physicalYAt(index, y, outputUnit);
+    const double px = GraphicsRangeGeometry::detail::RangeCoordinateAccess::xAt(
+        frame, index, x, outputUnit);
+    const double py = GraphicsRangeGeometry::detail::RangeCoordinateAccess::yAt(
+        frame, index, y, outputUnit);
     if (!std::isfinite(px) || !std::isfinite(py)) return std::nullopt;
-    return RangePhysicalPoint{static_cast<double>(px), static_cast<double>(py)};
+    return RangePhysicalPoint{px, py};
 }
 
 [[nodiscard]] inline std::optional<double> rangeValueAt(const RangeFrame& frame,
@@ -31,8 +34,9 @@ struct RangePhysicalPoint { double x, y; };
     switch (field) {
     case RangeFrameChannel::Range:
         if (frame.rangeSampleIsValid(index)) {
-            const float value = frame.physicalZAt(index, outputUnit);
-            if (std::isfinite(value)) return static_cast<double>(value);
+            const double value = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
+                frame, index, outputUnit);
+            if (std::isfinite(value)) return value;
         }
         break;
     case RangeFrameChannel::Intensity:

@@ -1,4 +1,6 @@
 #include "GraphicsSceneFileIO.h"
+#include "RangeCalibrationValidation.h"
+#include "VtkXmlValidator.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
@@ -143,6 +145,26 @@ void addFloatArray(vtkPointData* pointData,
 }
 
 template <typename Values>
+void addDoubleArray(vtkPointData* pointData,
+                    const char* name,
+                    const Values& values)
+{
+    if (!pointData || values.empty())
+    {
+        return;
+    }
+    auto array = vtkSmartPointer<vtkDoubleArray>::New();
+    array->SetName(name);
+    array->SetNumberOfComponents(1);
+    array->SetNumberOfTuples(static_cast<vtkIdType>(values.size()));
+    for (std::size_t index = 0; index < values.size(); ++index)
+    {
+        array->SetValue(static_cast<vtkIdType>(index), values[index]);
+    }
+    pointData->AddArray(array);
+}
+
+template <typename Values>
 void addByteArray(vtkPointData* pointData,
                   const char* name,
                   const Values& values)
@@ -225,13 +247,14 @@ void addRangePointData(vtkPointData* pointData,
 {
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
-    std::vector<float> worldZ(count, std::numeric_limits<float>::quiet_NaN());
+    std::vector<double> worldZ(count, std::numeric_limits<double>::quiet_NaN());
     for (std::size_t index = 0; index < count; ++index)
     {
-        worldZ[index] = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
+        worldZ[index] = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
+            frame, index, GraphicsLengthUnit::Millimeter);
     }
     addFloatArray(pointData, "Range", frame.zValues);
-    addFloatArray(pointData, "Z", worldZ);
+    addDoubleArray(pointData, "Z", worldZ);
     addByteArray(pointData, "ValidMask", frame.validMask);
     addFloatArray(pointData, "Intensity", frame.intensity);
     addFloatArray(pointData, "Confidence", frame.confidence);
@@ -398,7 +421,7 @@ std::optional<QString> vtkStringField(vtkFieldData* fieldData, const char* name)
         return std::nullopt;
     }
     const auto* field = vtkStringArray::SafeDownCast(fieldData->GetAbstractArray(name));
-    if (!field || field->GetNumberOfValues() == 0)
+    if (!field || field->GetNumberOfTuples() <= 0 || field->GetNumberOfValues() <= 0)
     {
         return std::nullopt;
     }
@@ -412,7 +435,7 @@ std::optional<double> vtkDoubleField(vtkFieldData* fieldData, const char* name)
         return std::nullopt;
     }
     auto* field = vtkDataArray::SafeDownCast(fieldData->GetAbstractArray(name));
-    if (!field || field->GetNumberOfTuples() == 0 || field->GetNumberOfComponents() != 1)
+    if (!field || field->GetNumberOfTuples() <= 0 || field->GetNumberOfComponents() != 1)
     {
         return std::nullopt;
     }
@@ -681,7 +704,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             frame.yValues = builder.seal(std::move(yRegion).value());
         }
     }
-    if (!frame.isValid())
+    if (!frame.isValid() || !GraphicsRangeCalibration::isValid(frame))
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The VTK structured data does not contain a valid RangeFrame."),
@@ -704,10 +727,15 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
 }
 
 bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
-                    const bool isDouble, const bool hasRgb, const std::size_t triangleCount)
+                    const bool isDouble, const bool hasRgb, const std::size_t triangleCount,
+                    const GraphicsLengthUnit unit)
 {
     const char* type = isDouble ? "double" : "float";
     stream << "ply\nformat ascii 1.0\n";
+    if (unit != GraphicsLengthUnit::Unspecified)
+    {
+        stream << "comment PlaygroundCoordinateUnit " << graphicsLengthUnitSymbol(unit) << "\n";
+    }
     stream << (triangleCount == 0U ? "obj_info is_mesh 0\n" : "obj_info is_mesh 1\n");
     stream << "element vertex " << pointCount << "\n"
            << "property " << type << " x\nproperty " << type << " y\nproperty " << type << " z\n";
@@ -728,6 +756,7 @@ bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
 GraphicsFileSaveResult writePly(ExportPositions positions,
                                const GraphicsSpan<std::uint8_t>& rgb,
                                const GraphicsSpan<std::uint32_t>& triangles,
+                               const GraphicsLengthUnit unit,
                                const QString& filePath)
 {
     GraphicsSaveProfiler::StageTimer totalStage("writer.ply.total");
@@ -747,7 +776,7 @@ GraphicsFileSaveResult writePly(ExportPositions positions,
     const std::size_t triangleCount = triangles.size() / 3U;
     {
         GraphicsSaveProfiler::StageTimer stage("writer.ply.encode");
-        if (!writePlyHeader(stream, pointCount, positions.isDouble(), !rgb.empty(), triangleCount))
+        if (!writePlyHeader(stream, pointCount, positions.isDouble(), !rgb.empty(), triangleCount, unit))
         {
             return failure(QStringLiteral("Could not write the PLY header."));
         }
@@ -793,7 +822,7 @@ GraphicsFileSaveResult savePointCloudPly(const ExportGeometry<PointCloudData>& c
     {
         return failure(QStringLiteral("No valid point cloud is available."));
     }
-    return writePly({cloud.data.xyz, cloud.range}, cloud.data.rgb, {}, filePath);
+    return writePly({cloud.data.xyz, cloud.range}, cloud.data.rgb, {}, cloud.data.coordinateUnit, filePath);
 }
 
 /** @brief Validates mesh data before the shared PLY serializer. */
@@ -803,7 +832,8 @@ GraphicsFileSaveResult saveSurfacePly(const ExportGeometry<SurfaceMeshData>& mes
     {
         return failure(QStringLiteral("No valid surface mesh is available."));
     }
-    return writePly({mesh.data.xyz, mesh.range}, mesh.data.rgb, mesh.data.triangles, filePath);
+    return writePly({mesh.data.xyz, mesh.range}, mesh.data.rgb, mesh.data.triangles,
+                    mesh.data.coordinateUnit, filePath);
 }
 /** Reads one aligned frame record from the current stream position. */
 } // namespace
@@ -970,7 +1000,23 @@ GraphicsFrameFileLoadResult loadVti(const QString& filePath, GraphicsFrameContex
     auto reader = vtkSmartPointer<vtkXMLImageDataReader>::New();
     const QByteArray encodedPath = QFile::encodeName(filePath);
     reader->SetFileName(encodedPath.constData());
-    reader->Update();
+    try
+    {
+        const GraphicsVtkXmlValidation::Result validation =
+            GraphicsVtkXmlValidation::validate(filePath, QStringLiteral("ImageData"));
+        if (!validation.ok)
+        {
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                               validation.diagnostic, GraphicsSceneFileKind::DepthRaster);
+        }
+        reader->Update();
+    }
+    catch (const std::exception&)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                           QStringLiteral("The VTI file reader failed."),
+                           GraphicsSceneFileKind::DepthRaster);
+    }
     vtkImageData* image = reader->GetOutput();
     if (!image)
     {
@@ -999,7 +1045,23 @@ GraphicsFrameFileLoadResult loadVts(const QString& filePath, GraphicsFrameContex
     auto reader = vtkSmartPointer<vtkXMLStructuredGridReader>::New();
     const QByteArray encodedPath = QFile::encodeName(filePath);
     reader->SetFileName(encodedPath.constData());
-    reader->Update();
+    try
+    {
+        const GraphicsVtkXmlValidation::Result validation =
+            GraphicsVtkXmlValidation::validate(filePath, QStringLiteral("StructuredGrid"));
+        if (!validation.ok)
+        {
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                               validation.diagnostic, GraphicsSceneFileKind::DepthRaster);
+        }
+        reader->Update();
+    }
+    catch (const std::exception&)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                           QStringLiteral("The VTS file reader failed."),
+                           GraphicsSceneFileKind::DepthRaster);
+    }
     vtkStructuredGrid* grid = reader->GetOutput();
     if (!grid)
     {

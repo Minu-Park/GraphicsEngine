@@ -1,5 +1,6 @@
 #include "engine/backends/ImageHoverSampler.h"
 
+#include "data/detail/GraphicsRangeCoordinateAccess.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
@@ -54,6 +55,13 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
     return tr("Raw %1 %2").arg(channelName).arg(code);
 }
 
+[[nodiscard]] QString rangeReadoutNumber(const double value)
+{
+    // Fifteen significant digits preserve a one-nanometre step at a one-metre
+    // offset while keeping compact integers and ordinary values unchanged.
+    return QString::number(value, 'g', 15);
+}
+
 [[nodiscard]] unsigned nativeMonoCode(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
     const auto* line = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
@@ -96,15 +104,25 @@ QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const
 QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel channel,
                             const GraphicsLengthDisplayUnit unit, const QPoint& pixel)
 {
-    const auto value = rangeChannelValueAt(frame, channel, pixel);
-    if (!value) return QString::fromUtf8("—");
-    if (channel != RangeFrameChannel::Range) return QString::number(*value, 'g', 4);
+    if (frame == nullptr
+        || pixel.x() < 0 || pixel.y() < 0
+        || pixel.x() >= frame->width || pixel.y() >= frame->height)
+        return QString::fromUtf8("—");
+    const auto index = static_cast<std::size_t>(pixel.y())
+        * static_cast<std::size_t>(frame->width)
+        + static_cast<std::size_t>(pixel.x());
+    if (channel != RangeFrameChannel::Range)
+    {
+        const auto value = rangeChannelValueAt(frame, channel, pixel);
+        return value ? QString::number(*value, 'g', 4) : QString::fromUtf8("—");
+    }
+    if (!frame->rangeSampleIsValid(index)) return QString::fromUtf8("—");
     const auto displayUnit = resolveGraphicsLengthUnit(unit, frame->lengthUnit);
-    const auto index = static_cast<std::size_t>(pixel.y()) * frame->width + pixel.x();
-    const double physical = frame->physicalZAt(index, rangeReadoutValueUnit(*frame, displayUnit));
+    const double physical = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
+        *frame, index, rangeReadoutValueUnit(*frame, displayUnit));
     if (!std::isfinite(physical)) return QString::fromUtf8("—");
     const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
-    return QString::number(physical, 'g', 4) + (symbol.isEmpty() ? QString() : QStringLiteral("\n") + symbol);
+    return rangeReadoutNumber(physical) + (symbol.isEmpty() ? QString() : QStringLiteral("\n") + symbol);
 }
 
 QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel,
@@ -260,14 +278,16 @@ QString rangeHoverText(const RangeFrame* frame,
         .arg(pixel.y());
     if (frame->hasPhysicalXY())
     {
-        const float x = frame->physicalXAt(index, pixel.x(), valueUnit);
-        const float y = frame->physicalYAt(index, pixel.y(), valueUnit);
+        const double x = GraphicsRangeGeometry::detail::RangeCoordinateAccess::xAt(
+            *frame, index, pixel.x(), valueUnit);
+        const double y = GraphicsRangeGeometry::detail::RangeCoordinateAccess::yAt(
+            *frame, index, pixel.y(), valueUnit);
         if (std::isfinite(x) && std::isfinite(y))
         {
             coordinateText = tr("X%1%2 Y%3%2")
-                .arg(QString::number(x, 'g', 8),
+                .arg(rangeReadoutNumber(x),
                      lengthUnitSuffix(displayUnit),
-                     QString::number(y, 'g', 8));
+                     rangeReadoutNumber(y));
         }
     }
 
@@ -279,11 +299,12 @@ QString rangeHoverText(const RangeFrame* frame,
 
     if (channel == RangeFrameChannel::Range)
     {
-        const float displayValue = frame->physicalZAt(index, valueUnit);
+        const double displayValue = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
+            *frame, index, valueUnit);
         return tr("%1 | %2 %3%4")
             .arg(coordinateText,
                  channelName,
-                 QString::number(displayValue, 'g', 8),
+                 rangeReadoutNumber(displayValue),
                  lengthUnitSuffix(displayUnit));
     }
 
@@ -291,9 +312,9 @@ QString rangeHoverText(const RangeFrame* frame,
         .arg(coordinateText, channelName, QString::number(*value, 'g', 6));
 }
 
-std::optional<float> rangeChannelValueAt(const RangeFrame* frame,
-                                         const RangeFrameChannel channel,
-                                         const QPoint& pixel)
+std::optional<double> rangeChannelValueAt(const RangeFrame* frame,
+                                          const RangeFrameChannel channel,
+                                          const QPoint& pixel)
 {
     if (frame == nullptr
         || !frame->isValid()
@@ -313,8 +334,9 @@ std::optional<float> rangeChannelValueAt(const RangeFrame* frame,
         {
             return std::nullopt;
         }
-        const float value = frame->physicalZAt(index);
-        return std::isfinite(value) ? std::optional<float>(value) : std::nullopt;
+        const double value = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
+            *frame, index, GraphicsLengthUnit::Millimeter);
+        return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
     }
 
     switch (channel)
@@ -323,11 +345,11 @@ std::optional<float> rangeChannelValueAt(const RangeFrame* frame,
         return std::nullopt;
     case RangeFrameChannel::Intensity:
         return frame->intensitySampleIsValid(index)
-            ? std::optional<float>(frame->intensity[index])
+            ? std::optional<double>(frame->intensity[index])
             : std::nullopt;
     case RangeFrameChannel::Confidence:
         return frame->confidenceSampleIsValid(index)
-            ? std::optional<float>(frame->confidence[index])
+            ? std::optional<double>(frame->confidence[index])
             : std::nullopt;
     }
 

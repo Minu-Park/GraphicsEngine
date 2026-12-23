@@ -60,13 +60,36 @@ void visitRectangleSamples(const RectangleRoi& roi, int width, int height, Callb
     const int columnCount = rectangleSlots(rectangleWidth);
     const int rowCount = rectangleSlots(rectangleHeight);
     constexpr double tolerance = 1.0e-9;
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
+    const double expandedHalfWidth = halfWidth + tolerance;
+    const double expandedHalfHeight = halfHeight + tolerance;
+    const double absoluteCosine = std::abs(cosine);
+    const double absoluteSine = std::abs(sine);
+    const double extentX = absoluteCosine * expandedHalfWidth + absoluteSine * expandedHalfHeight;
+    const double extentY = absoluteSine * expandedHalfWidth + absoluteCosine * expandedHalfHeight;
+    const double minXReal = std::floor(centerX - extentX) - 1.0;
+    const double maxXReal = std::ceil(centerX + extentX) + 1.0;
+    const double minYReal = std::floor(centerY - extentY) - 1.0;
+    const double maxYReal = std::ceil(centerY + extentY) + 1.0;
+    if (!std::isfinite(minXReal) || !std::isfinite(maxXReal)
+        || !std::isfinite(minYReal) || !std::isfinite(maxYReal))
+    {
+        return;
+    }
+    const int firstX = static_cast<int>(std::clamp(minXReal, 0.0, static_cast<double>(width)));
+    const int lastX = static_cast<int>(std::clamp(maxXReal, -1.0, static_cast<double>(width - 1)));
+    const int firstY = static_cast<int>(std::clamp(minYReal, 0.0, static_cast<double>(height)));
+    const int lastY = static_cast<int>(std::clamp(maxYReal, -1.0, static_cast<double>(height - 1)));
+    if (firstX > lastX || firstY > lastY)
+    {
+        return;
+    }
+    for (int y = firstY; y <= lastY; ++y) {
+        for (int x = firstX; x <= lastX; ++x) {
             const double deltaX = static_cast<double>(x) - centerX;
             const double deltaY = static_cast<double>(y) - centerY;
             const double localX = deltaX * cosine + deltaY * sine;
             const double localY = -deltaX * sine + deltaY * cosine;
-            if (!(std::abs(localX) <= halfWidth + tolerance && std::abs(localY) <= halfHeight + tolerance))
+            if (!(std::abs(localX) <= expandedHalfWidth && std::abs(localY) <= expandedHalfHeight))
                 continue;
             callback(x, y, rectangleSlot(localX, halfWidth, columnCount),
                            rectangleSlot(localY, halfHeight, rowCount));

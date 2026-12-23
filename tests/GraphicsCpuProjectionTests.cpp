@@ -204,6 +204,32 @@ void handlesUnevenSpacingAndPhysicallyUnsupportedBins()
     assert(x.front().total == 0 && x.back().count == 0 && std::isnan(x.back().mean));
     assert(result->vertical.bins.front().position == 0);
 }
+
+void calibratedProjectionKeepsNanometrePitchAtOffset()
+{
+    GraphicsFrameBuilder builder;
+    RangeFrame frame;
+    frame.width = 2;
+    frame.height = 1;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    frame.xOffset = 1000.0;
+    frame.xScale = 1.0e-6;
+    frame.yOffset = 2000.0;
+    frame.yScale = 1.0e-6;
+    frame.zOffset = 1000.0;
+    frame.zScale = 1.0e-6;
+    frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    const auto result = projectRectangle(
+        frame, RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, {0.5, 0.0, 2.0, 1.0, 0.0});
+    assert(result && result->coordinateUnit == GraphicsLengthUnit::Millimeter);
+    assert(result->total == 2 && result->count == 2);
+    assert(result->horizontal.bins.size() == 2);
+    assert(std::abs(result->horizontal.bins[0].mean - 1000.0) < 1e-12);
+    assert(std::abs(result->horizontal.bins[1].mean - 1000.000001) < 1e-12);
+    assert(std::abs(std::abs(result->horizontal.bins[1].position - result->horizontal.bins[0].position) - 1.0e-6) < 1e-12);
+    assert(std::abs(result->vertical.bins[0].mean - 1000.0000005) < 1e-12);
+}
 } // namespace
 
 int main()
@@ -213,4 +239,5 @@ int main()
     calibratedAxesRetainIndependentFieldMasks();
     calibratedBoundaryPreservesPhysicalDirections();
     handlesUnevenSpacingAndPhysicallyUnsupportedBins();
+    calibratedProjectionKeepsNanometrePitchAtOffset();
 }

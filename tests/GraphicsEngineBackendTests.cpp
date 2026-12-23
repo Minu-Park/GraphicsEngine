@@ -204,6 +204,48 @@ void reservationTrimFreesBrokerBacking()
 #endif
 }
 
+void brokerAllocationFailureAfterEvictionReportsFreed()
+{
+    using namespace graphics_backend_detail;
+
+    struct Observer final : BrokerArenaObserver
+    {
+        void onArenaBackingEvent(const std::uint64_t allocationId, const BrokerArenaEventKind kind,
+                                 const std::uint64_t arenaSeq) noexcept override
+        {
+            assert(kind == BrokerArenaEventKind::Freed);
+            freed = {allocationId, kind, arenaSeq};
+            ++notifications;
+        }
+        BrokerArenaEvent freed;
+        unsigned int notifications = 0U;
+    };
+
+    constexpr std::size_t budget = 1152U * 1024U;
+    constexpr std::size_t idlePayload = 768U * 1024U;
+    constexpr std::size_t failedPayload = 512U * 1024U;
+    GraphicsEngine engine({budget});
+    auto producer = engine.registerProducer({"shared idle"}).value();
+    const auto arena = SharedArenaAccess::arenaOf(engine).lock();
+    const auto brokerId = SharedArenaAccess::registerBroker(arena);
+    const auto observer = std::make_shared<Observer>();
+    auto grant = SharedArenaAccess::brokerAllocateShared(
+        arena, brokerId, producer.id(), idlePayload, 64U, 1U, 1U, observer).value();
+    const auto idle = SharedArenaAccess::brokerUpdatePin(
+        arena, brokerId, 1U, 2U, false, false, false, std::move(grant.allocationRef));
+    assert(idle.outcome == BrokerPinOutcome::Idle);
+    assert(engine.stats().idleBytes == idlePayload && observer->notifications == 0U);
+
+    {
+        graphics_backend_testing::ScopedAllocationFailure fault;
+        const auto failed = SharedArenaAccess::brokerAllocateShared(
+            arena, brokerId, producer.id(), failedPayload, 64U, 2U, 1U, observer);
+        assert(failed.error() == GraphicsFrameError::Allocation);
+    }
+    assert(observer->notifications == 1U && observer->freed.allocationId == 1U);
+    assert(engine.stats().managedBytes == 0U && engine.stats().idleBytes == 0U);
+}
+
 void adaptiveBudgetConstraintsAndLifecycle()
 {
     using graphics_backend_detail::constraintAllowance;
@@ -3269,6 +3311,7 @@ int main()
     headlessConstruction();
     reservationChecksLiveChargeAndTrimsIdle();
     reservationTrimFreesBrokerBacking();
+    brokerAllocationFailureAfterEvictionReportsFreed();
     adaptiveBudgetConstraintsAndLifecycle();
     adaptiveLocalReusePreservesReservations();
     adaptiveFloorDoesNotClampSampledBudget();

@@ -369,7 +369,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn("actions: read", plan)
         self.assertIn("pull-requests: read", plan)
         self.assertIn("GH_TOKEN: ${{ github.token }}", plan)
-        for lane in ("headless", "linux-qt-vtk", "windows-qt-vtk", "validation"):
+        for lane in ("headless", "windows-qt-vtk", "validation"):
             self.assertNotIn("actions: read", jobs[lane])
             self.assertNotIn("GH_TOKEN", jobs[lane])
         publishers = {"status-plan-failure", "status-pending", "status-result"}
@@ -377,7 +377,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^\s+([a-z-]+):\s*write\s*$", text), ["statuses", "statuses", "statuses"])
         # Protect each caller and callee even if a partial rerun reuses the
         # previous attempt's successful planner outputs.
-        self.assertEqual(text.count("github.run_attempt == 1"), 4)
+        self.assertEqual(text.count("github.run_attempt == 1"), 3)
         for path in WORKFLOW.parent.glob("ge-v2-*.yml"):
             self.assertIn("\non:\n  workflow_call:\n", path.read_text(encoding="utf-8"))
             self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?m)^  (?:push|pull_request|workflow_dispatch):")
@@ -451,7 +451,7 @@ class VerdictTests(unittest.TestCase):
             "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
             "EXPECTED_BASE": BASE, "TESTED_BASE": BASE, "EXPECTED_TREE": TREE, "TESTED_TREE": TREE,
-            "HEADLESS": "success", "LINUX_QT_VTK": "success", "WINDOWS_QT_VTK": "success",
+            "HEADLESS": "success", "WINDOWS_QT_VTK": "success",
             **overrides,
         }
         return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
@@ -466,7 +466,7 @@ class VerdictTests(unittest.TestCase):
         self.assertIn(binding, lines)
         self.assertIn(proof, lines)
         for field, source in (("base", "base_sha"), ("head", "head_sha"), ("tree", "tree")):
-            self.assertEqual(lines.count(f"      tested-{field}: ${{{{ needs.plan.outputs.{source} }}}}"), 3)
+            self.assertEqual(lines.count(f"      tested-{field}: ${{{{ needs.plan.outputs.{source} }}}}"), 2)
         self.assertNotIn("          ref: ${{ steps.admit.outputs.merge }}", lines)
         for path in WORKFLOW.parent.glob("ge-v2-*.yml"):
             lane = path.read_text(encoding="utf-8")
@@ -475,7 +475,19 @@ class VerdictTests(unittest.TestCase):
             self.assertIn("working-directory: candidate", lane)
             self.assertIn("working-directory: trusted", lane)
             self.assertIn('validate_pr.py --materialize ../candidate', lane)
-            self.assertNotIn("continue-on-error", lane)
+            header, _, steps_block = lane.partition("\n    steps:\n")
+            self.assertTrue(steps_block, f"{path.name} missing steps")
+            self.assertNotIn("continue-on-error", header)
+            steps = re.split(r"(?m)^      - name: ", steps_block)[1:]
+            self.assertGreaterEqual(len(steps), 3, f"{path.name} missing expected steps")
+            for step in steps:
+                if "continue-on-error" in step:
+                    # Only the optional read-only compiler cache restore step may
+                    # fall back on cache service or archive errors; never a build,
+                    # checkout, materialization or verification step.
+                    self.assertIn("uses: actions/cache/restore@", step)
+                    self.assertNotIn("actions/cache/save@", step)
+                    self.assertNotRegex(step, r"(?m)^        run:")
         self.assertGreater(lines.index(proof), lines.index("      - name: Require all planned validation lanes"))
         self.assertEqual(lines[lines.index(proof) + 1].strip(), "run: 'true'")
         for obsolete in ("Verified owner approval", "GE Owner Validation", "review_record", "ADMISSION"):
@@ -485,7 +497,7 @@ class VerdictTests(unittest.TestCase):
         r = self.verdict()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         r = self.verdict(PLAN_SCOPE="docs", HEADLESS="skipped",
-                         LINUX_QT_VTK="skipped", WINDOWS_QT_VTK="skipped")
+                         WINDOWS_QT_VTK="skipped")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_gate_refuses_incomplete_or_untrusted_evidence(self):
@@ -495,7 +507,7 @@ class VerdictTests(unittest.TestCase):
             {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
             {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
             {"TESTED_TREE": ""}, {"TESTED_TREE": BASE}, {"EXPECTED_TREE": HEAD},
-            {"PLAN_SCOPE": "docs"}, {"HEADLESS": "skipped"}, {"LINUX_QT_VTK": "cancelled"},
+            {"PLAN_SCOPE": "docs"}, {"HEADLESS": "skipped"}, {"HEADLESS": "cancelled"},
             {"WINDOWS_QT_VTK": "failure"}, {"WINDOWS_QT_VTK": ""}, {"WINDOWS_QT_VTK": "neutral"},
         ):
             with self.subTest(override=override):

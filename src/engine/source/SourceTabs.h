@@ -106,6 +106,8 @@ struct SourceSlot
     /** True for a source added and retired through addSource()/removeSource(). */
     bool dynamic = false;
     std::uint64_t revision = 0;
+    /** Admission sequence of the most recent applied frame or document commit for this source. */
+    std::uint64_t committedAdmissionSequence = 0;
     std::shared_ptr<const GraphicsFrame> root;
     std::size_t producerSlot = static_cast<std::size_t>(-1);
     /** Tabs of this source's current root, in image, range, point-cloud, surface order. */

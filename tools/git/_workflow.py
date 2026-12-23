@@ -839,9 +839,9 @@ def exact_ci(pr: dict, live_base: str, live_tree: str, landed_scope: str) -> tup
             raise Refused("manual CI lacks successful v3 proof or v4 proof for its original PR head, base and squash tree")
     # The successful exact-tree lane step and concrete jobs establish the original
     # scope. A docs-only run must never stand in for newly material changes.
-    wrappers = ("headless", "linux-qt-vtk", "windows-qt-vtk")
+    wrappers = ("headless", "windows-qt-vtk")
     native = ("headless / headless (ubuntu-24.04)", "headless / headless (windows-2022)",
-              "linux-qt-vtk / qt-vtk", "windows-qt-vtk / windows-framebuffer")
+              "windows-qt-vtk / windows-framebuffer")
     names = {row.get("name") for row in rows}
     if names.intersection(native) and names.intersection(wrappers):
         raise Refused("official CI contains contradictory native and docs-only lane evidence")

@@ -13,6 +13,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compiler_cache as cache
 import rhi_lane as lane
 
 ROOT = lane.REPO_ROOT
@@ -50,9 +51,9 @@ QT_REQUIRED = (
     "lib/libicudata.so.73",
 )
 APT_PACKAGES = (
-    "g++", "ninja-build", "p7zip-full", "libvtk9-dev", "libvtk9.5", "libtiff-dev",
+    "g++", "ninja-build", "libvtk9-dev", "libvtk9.5", "libtiff-dev",
     "fonts-dejavu-core", "xvfb", "xauth", "mesa-vulkan-drivers", "vulkan-tools",
-    "libvulkan1", "libxkbcommon-x11-0", "libxkbcommon0", "libxcb-cursor0",
+    "libvulkan1", "libvulkan-dev", "libxkbcommon-x11-0", "libxkbcommon0", "libxcb-cursor0",
     "libxcb-icccm4", "libxcb-image0", "libxcb-keysyms1", "libxcb-randr0",
     "libxcb-render-util0", "libxcb-shape0", "libxcb-xinerama0", "libxcb-xkb1",
     "libxcb-glx0", "libxcb-xfixes0", "libxcb-sync1", "libxcb-shm0",
@@ -135,9 +136,6 @@ def install_packages():
 
 
 def install_qt(work):
-    seven = shutil.which("7z")
-    if not seven:
-        raise ValueError("7z (p7zip-full) is required to extract the pinned Qt 6.12 kit")
     qt = work / "qt"
     downloads = work / "downloads"
     qt.mkdir()
@@ -153,7 +151,8 @@ def install_qt(work):
                 raise ValueError(f"Unexpected SHA-256 for {filename}")
         destination = qt / "lib" if filename.startswith("icu-") else qt
         destination.mkdir(parents=True, exist_ok=True)
-        lane.run(seven, "x", "-y", "-bb0", "-bd", "-mmt=2", f"-o{destination}", local)
+        # 7-Zip 26 refuses the library links of the kit, because they point to other links.
+        lane.run("cmake", "-E", "tar", "xf", local, cwd=destination)
     for entry in QT_REQUIRED:
         if not (qt / entry).is_file():
             raise ValueError(f"Missing pinned Qt SDK file: {entry}")
@@ -232,7 +231,7 @@ def main():
         registry = json.loads(lane.run(
             "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
         registered = lane.check_registry(registry, EXPECTED)
-        lane.run("cmake", "--build", build, "--parallel", "2", env=env)
+        lane.run("cmake", "--build", build, "--parallel", str(cache.build_parallelism()), env=env)
         # Before the build the registry holds no program path that exists, so read it again.
         registry = json.loads(lane.run(
             "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
@@ -242,41 +241,38 @@ def main():
             lane.run(
                 "ctest", "--test-dir", build, "--parallel", "1",
                 "--no-tests=error", "--stop-on-failure", "--output-on-failure",
-                "--output-junit", report, "-E", "^GeWorkbench", "-LE", "native-display",
+                "--output-junit", report, "-E", f"^(GeWorkbench.*|{lane.DRAW_CORE})$",
+                "-LE", "native-display",
                 env=env,
             )
             cases = list(ET.parse(report).iter("testcase"))
-            lane.check_results(cases, registered)
+            lane.check_results(cases, [name for name in registered if name != lane.DRAW_CORE])
             print(f"Passed all {len(cases)} registered offscreen RHI CTests", flush=True)
         reports = build / "Testing" / "QtTest"
-        lane.check_witnesses(reports)
-        rhi_tests = lane.tests("Vulkan")
-        draw_text = (reports / f"{lane.DRAW_CORE}.txt").read_text(
-            encoding="utf-8", errors="replace")
-        test_class, identity, witnesses = rhi_tests[lane.DRAW_CORE]
-        lane.verify_rhi_log(
-            lane.DRAW_CORE, draw_text, test_class=test_class, identity=identity,
-            witnesses=witnesses, adapter="lavapipe")
-        lane.print_skips(reports)
 
+        # The offscreen platform of Qt has no Vulkan on Linux, so the draw core test uses the
+        # virtual display as well. It opens no window.
+        display_tests = [lane.DRAW_CORE, lane.PROBE]
         probe_env = {**env, "QT_QPA_PLATFORM": "xcb"}
         with tempfile.TemporaryDirectory(prefix="ge-linux-probe-") as report_dir:
             native_report = Path(report_dir) / "native-display.xml"
             lane.run(
                 *lane.XVFB_PREFIX,
-                "ctest", "--test-dir", build, "-R", f"^{lane.PROBE}$",
-                "--no-tests=error", "--output-on-failure",
+                "ctest", "--test-dir", build, "-R", f"^({'|'.join(display_tests)})$",
+                "--parallel", "1", "--no-tests=error", "--output-on-failure",
                 "--output-junit", native_report,
                 env=probe_env,
             )
-            probe_text = (reports / f"{lane.PROBE}.txt").read_text(
-                encoding="utf-8", errors="replace")
             lane.verify_named_report(
-                native_report.read_text(encoding="utf-8"), {lane.PROBE: probe_text},
-                [lane.PROBE], tests_map=rhi_tests, adapter="lavapipe",
+                native_report.read_text(encoding="utf-8"),
+                {name: (reports / f"{name}.txt").read_text(encoding="utf-8", errors="replace")
+                 for name in display_tests},
+                display_tests, tests_map=lane.tests("Vulkan"), adapter="lavapipe",
                 allowed_skips={lane.PROBE: lane.ALLOWED_PROBE_SKIPS},
             )
-            print(f"Passed native-display probe {lane.PROBE} under Xvfb", flush=True)
+            print(f"Passed {' and '.join(display_tests)} under Xvfb", flush=True)
+        lane.check_witnesses(reports)
+        lane.print_skips(reports)
 
         workbench = build / "workbench" / "GeWorkbench"
         for mode in ("image", "surface"):
