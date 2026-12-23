@@ -34,6 +34,7 @@
 struct GraphicsDiagnosticBuffers;
 struct GraphicsViewerPreparedRange;
 struct GraphicsViewerPreparedDrawPayload;
+enum class GraphicsViewerDrawFailure;
 class QAction;
 
 class GRAPHICSENGINE_EXPORT View3DBackend final : public QWidget
@@ -108,6 +109,8 @@ public:
     void setScreenProjection(const GraphicsScreenProjection::Transform& transform);
     [[nodiscard]] const GraphicsScreenProjection::Transform& screenProjection() const noexcept;
     void clearData();
+    /** Clears the view and states why the newest geometry is not shown. */
+    void clearData(GraphicsViewerDrawFailure reason);
     void resetView();
     /** @brief Copies the active camera without sharing renderer objects or geometry. */
     [[nodiscard]] std::optional<GraphicsCameraState> cameraState() const;
@@ -154,6 +157,9 @@ private:
     QAction* m_actionRotateRight = nullptr;
     QAction* m_actionRotateUp = nullptr;
     QAction* m_actionRotateDown = nullptr;
+    /** Replaces the status text after a failed packing; false when there is no reason to report. */
+    bool reportDrawFailure(GraphicsViewerDrawFailure reason);
+
     QString m_statusSummary;
     std::size_t m_statusPointCount = 0;
     bool m_statusIsPointCloud = false;

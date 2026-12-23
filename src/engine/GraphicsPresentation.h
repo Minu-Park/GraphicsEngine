@@ -145,6 +145,7 @@ struct GraphicsPresentationStats
     std::uint64_t physicalBytes = 0;
     std::uint64_t peakRetainedBytes = 0;
     std::uint64_t oldestPendingAgeNs = 0;
+    /** Registered sources and the 64 most recently removed ones. */
     std::vector<GraphicsSourcePresentationStats> perSource;
     /**
      * Observation only. Sum over drawing surfaces (`ImageGraphicsView` and `VtkViewWidget`) of
