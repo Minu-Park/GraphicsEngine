@@ -43,7 +43,7 @@ runs every other slot unchanged, including
 `vtkRenderIncrementsRenderedSupersededCancelledAndResets`, which is render
 bookkeeping with no framebuffer oracle and stays in the default run.
 `GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack`
-uses the same opt-in gate and is likewise skipped by default; run it by
+needs the VTK widget, uses the same opt-in gate and is likewise skipped by default; run it by
 invoking that executable directly with the same environment (for example
 `QT_QPA_PLATFORM=cocoa GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1` on macOS). Before
 rendering, both it and the three VTK slots verify the actual
@@ -51,7 +51,9 @@ rendering, both it and the three VTK slots verify the actual
 `GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1` a non-qualifying driver (for example an
 RDP session offering only GL 3.0) fails promptly with the context diagnostics
 instead of hanging in render/grab waits; every wait in the slot is bounded by
-a finite timeout. The
+a finite timeout. For the RHI Viewer, the same sequence is checked by
+`detachedRangeDrawsAfterDetachNewFrameAndAttachBack` in the
+[native product probe](../features/rendering.md#experimental-native-viewer). The
 adjacent `f4TabActionButtonsLogicalMetricsAtEffectiveDpr` slot runs in the
 default suite and additionally accepts `GRAPHICSENGINE_TEST_EXPECT_DPR`
 (fresh process per scale factor) plus `PLAYGROUND_844_EVIDENCE_DIR` to save

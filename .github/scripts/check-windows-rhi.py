@@ -43,6 +43,7 @@ TESTS = {
         "scalarImageReadsTheActuallySubmittedFrame(perspective)",
         "derivedRangeReadsOriginalCalibrationAndRejectsAMaskedHole(parallel)",
         "derivedRangeReadsOriginalCalibrationAndRejectsAMaskedHole(perspective)",
+        "detachedRangeDrawsAfterDetachNewFrameAndAttachBack()",
         "refitsClipDepthWithoutChangingTheCurrentPose()",
         "largeRangeOffsetsPreserveLocalGeometryAndExactSamples(surface)",
         "largeRangeOffsetsPreserveLocalGeometryAndExactSamples(point-cloud)",
