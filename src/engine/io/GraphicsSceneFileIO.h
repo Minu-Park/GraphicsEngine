@@ -78,8 +78,8 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
 /**
  * Writes a whole scene (every source, in order, with its descriptor and its own
  * GraphicsFrame record) at the current position of an open binary, random-access
- * device. Source IDs must be unique; at most 1024 sources are stored. Payload
- * alignment is relative to the device start. The caller owns flushing and publication.
+ * device. Source IDs must be unique. Payload alignment is relative to the device
+ * start. The caller owns flushing and publication.
  */
 [[nodiscard]] GraphicsFileSaveResult writeGraphicsScene(
     const std::vector<GraphicsSceneFileSource>& sources, QIODevice& device);

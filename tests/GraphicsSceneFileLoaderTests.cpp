@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
@@ -280,6 +281,80 @@ private:
     qint64 m_highWater = 0;
 };
 
+// Random-access device for frames too large to store in a test. It keeps small transfers, records
+// where large ones go, and never touches their memory, so untouched pages stay unallocated.
+class SparseDevice final : public QIODevice
+{
+public:
+    struct Transfer
+    {
+        const char* memory = nullptr;
+        qint64 position = 0;
+        qint64 bytes = 0;
+    };
+
+    [[nodiscard]] bool isSequential() const override { return false; }
+    [[nodiscard]] qint64 size() const override { return m_size; }
+    [[nodiscard]] qint64 pos() const override { return m_position; }
+    bool seek(const qint64 position) override
+    {
+        if (position < 0) return false;
+        m_position = position;
+        return true;
+    }
+
+    /** Takes the large transfers recorded so far. */
+    [[nodiscard]] std::vector<Transfer> takeTransfers() { return std::exchange(m_transfers, {}); }
+
+protected:
+    qint64 readData(char* const data, const qint64 bytes) override
+    {
+        if (bytes < 0 || bytes > m_size - m_position) return -1;
+        if (bytes >= kLargeBytes) m_transfers.push_back({data, m_position, bytes});
+        else
+        {
+            std::fill_n(data, bytes, '\0');
+            for (auto it = m_small.lower_bound(m_position); it != m_small.end() && it->first < m_position + bytes; ++it)
+                data[it->first - m_position] = it->second;
+        }
+        m_position += bytes;
+        return bytes;
+    }
+    qint64 writeData(const char* const data, const qint64 bytes) override
+    {
+        if (bytes < 0) return -1;
+        if (bytes >= kLargeBytes) m_transfers.push_back({data, m_position, bytes});
+        else for (qint64 index = 0; index < bytes; ++index) m_small[m_position + index] = data[index];
+        m_position += bytes;
+        m_size = qMax(m_size, m_position);
+        return bytes;
+    }
+
+private:
+    static constexpr qint64 kLargeBytes = 1024 * 1024;
+    std::map<qint64, char> m_small;
+    std::vector<Transfer> m_transfers;
+    qint64 m_position = 0;
+    qint64 m_size = 0;
+};
+
+/** File position of a payload that the transfers cover exactly once and in order, or -1. */
+qint64 coveredPosition(const std::vector<SparseDevice::Transfer>& transfers, const void* const data,
+                       const std::size_t bytes)
+{
+    const auto* const begin = static_cast<const char*>(data);
+    qint64 start = -1;
+    qint64 covered = 0;
+    for (const SparseDevice::Transfer& transfer : transfers)
+    {
+        if (transfer.memory < begin || transfer.memory >= begin + bytes) continue;
+        if (start < 0) start = transfer.position;
+        if (transfer.memory != begin + covered || transfer.position != start + covered) return -1;
+        covered += transfer.bytes;
+    }
+    return covered == static_cast<qint64>(bytes) ? start : -1;
+}
+
 template <typename T>
 GraphicsSpan<T> filledSpan(GraphicsFrameBuilder& builder, const std::size_t count, const T value)
 {
@@ -288,8 +363,7 @@ GraphicsSpan<T> filledSpan(GraphicsFrameBuilder& builder, const std::size_t coun
     return builder.seal(std::move(region));
 }
 
-// For refusal cases the writer must reject on size before reading samples, so
-// the backing pages are never touched.
+// For cases that never read the samples, so the backing pages stay untouched.
 template <typename T>
 GraphicsSpan<T> unfilledSpan(GraphicsFrameBuilder& builder, const std::size_t count)
 {
@@ -880,7 +954,13 @@ private slots:
     void gfdPointCloudBeyondScalarLimitWritesAndRoundTrips();
     void gfdSurfaceArraysBeyondScalarLimitWrite();
     void gfdRangeRgbBeyondScalarLimitWrites();
-    void gfdRefusesArraysJustBeyondElementLimits();
+    void gfdHasNoFixedArraySizeLimit_data();
+    void gfdHasNoFixedArraySizeLimit();
+    void gfdHasNoFixedItemCountLimit();
+    void gfdHugeStoredCountsFailBeforeAllocation_data();
+    void gfdHugeStoredCountsFailBeforeAllocation();
+    void gfdLargeFramesKeepTheirValues_data();
+    void gfdLargeFramesKeepTheirValues();
     void roundTripsGraphicsFrameCombinations_data();
     void roundTripsGraphicsFrameCombinations();
     void roundTripsNativeMono16Image();
@@ -1783,40 +1863,220 @@ void GraphicsSceneFileLoaderTests::gfdRangeRgbBeyondScalarLimitWrites()
     device.close();
 }
 
-void GraphicsSceneFileLoaderTests::gfdRefusesArraysJustBeyondElementLimits()
+void GraphicsSceneFileLoaderTests::gfdHasNoFixedArraySizeLimit_data()
 {
-    // A range grid one sample past 50,000,000 is refused by the reader, so the
-    // writer must refuse it too even though every channel matches the grid.
+    QTest::addColumn<QString>("kind");
+    QTest::newRow("127 MP range") << QStringLiteral("range");
+    QTest::newRow("image above 2 GiB") << QStringLiteral("image");
+    QTest::newRow("point cloud array above 2 GiB") << QStringLiteral("cloud");
+}
+
+void GraphicsSceneFileLoaderTests::gfdHasNoFixedArraySizeLimit()
+{
+    // Checks sizes and placement only: the device records the transfers without touching the
+    // samples. gfdLargeFramesKeepTheirValues covers real values.
+    QFETCH(const QString, kind);
+    struct Payload
+    {
+        const void* data;
+        std::size_t bytes;
+    };
+    const auto payloads = [](const GraphicsFrame& frame) {
+        std::vector<Payload> result;
+        for (const auto& image : frame.images())
+            result.push_back({image.payload.data(), image.payload.pixels.size()});
+        for (const auto& range : frame.ranges())
+        {
+            result.push_back({range.payload.zValues.data(), range.payload.zValues.sizeBytes()});
+            result.push_back({range.payload.rgb.data(), range.payload.rgb.sizeBytes()});
+        }
+        for (const auto& cloud : frame.pointClouds())
+        {
+            result.push_back({cloud.payload.xyz.data(), cloud.payload.xyz.sizeBytes()});
+            result.push_back({cloud.payload.rgb.data(), cloud.payload.rgb.sizeBytes()});
+        }
+        return result;
+    };
+
+    SparseDevice device;
+    QVERIFY(device.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
+    std::vector<std::size_t> expectedBytes;
+    std::vector<qint64> positions;
     {
         GraphicsFrameBuilder builder;
-        RangeFrame range;
-        range.width = 50000001;
-        range.height = 1;
-        range.zValues = unfilledSpan<float>(builder, 50000001U);
-        QVERIFY(range.isValid());
-        builder.addRange("range", std::move(range));
+        if (kind == QLatin1String("range"))
+        {
+            RangeFrame range;
+            range.width = 13376;
+            range.height = 9528;
+            const auto samples = std::size_t(range.width) * std::size_t(range.height);
+            range.zValues = unfilledSpan<float>(builder, samples);
+            range.rgb = unfilledSpan<std::uint8_t>(builder, samples * 3U);
+            builder.addRange("range", std::move(range));
+        }
+        else if (kind == QLatin1String("image"))
+        {
+            GraphicsImage image;
+            image.width = 50000;
+            image.height = 45000;
+            image.stride = 50000;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            image.pixels = unfilledSpan<std::uint8_t>(builder, std::size_t(50000) * 45000U);
+            builder.addImage("image", std::move(image));
+        }
+        else
+        {
+            constexpr std::size_t points = 180000000U;
+            PointCloudData cloud;
+            cloud.xyz = unfilledSpan<float>(builder, points * 3U);
+            cloud.rgb = unfilledSpan<std::uint8_t>(builder, points * 3U);
+            builder.addPointCloud("cloud", std::move(cloud));
+        }
         const GraphicsFrame frame = std::move(builder).publish().value();
-        DiscardingDevice device;
-        QVERIFY(device.open(QIODevice::ReadWrite));
-        QVERIFY(!GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
-        QVERIFY(device.size() < 1024 * 1024);
-        device.close();
+        const auto written = GraphicsSceneFileIO::writeGraphicsFrame(frame, device);
+        QVERIFY2(written.success, qPrintable(written.error));
+        const auto transfers = device.takeTransfers();
+        for (const Payload& payload : payloads(frame))
+        {
+            expectedBytes.push_back(payload.bytes);
+            positions.push_back(coveredPosition(transfers, payload.data, payload.bytes));
+            QVERIFY(positions.back() > 0);
+        }
     }
 
-    // One point past 50,000,000: 150,000,003 xyz scalars.
+    QVERIFY(device.seek(0));
+    const auto loaded = GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto transfers = device.takeTransfers();
+    const auto restored = payloads(loaded.frame);
+    QCOMPARE(restored.size(), expectedBytes.size());
+    for (std::size_t index = 0; index < restored.size(); ++index)
+    {
+        QCOMPARE(restored[index].bytes, expectedBytes[index]);
+        QCOMPARE(coveredPosition(transfers, restored[index].data, restored[index].bytes), positions[index]);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gfdHasNoFixedItemCountLimit()
+{
+    // Above the former caps of 1024 sources, 64 scalar fields and 1 MiB strings.
+    constexpr int sourceCount = 1100;
+    constexpr int fieldCount = 100;
+    const std::string longName(3U * 1024U * 1024U, 'n');
+    GraphicsFrameBuilder builder;
+    PointCloudData cloud = makePointCloud();
+    for (int index = 0; index < fieldCount; ++index)
+        cloud.scalarFields.push_back({"field " + std::to_string(index),
+                                      makeSpan<float>({float(index), float(-index)}), {}});
+    builder.addPointCloud("cloud", std::move(cloud), longName);
+    SurfaceMeshData mesh = makeSurface();
+    for (int index = 0; index < fieldCount; ++index)
+        mesh.scalarFields.push_back({"field " + std::to_string(index),
+                                     makeSpan<float>({float(index), 1.0F, 2.0F}), {}});
+    builder.addSurface("surface", std::move(mesh));
+    const auto root = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
+    GraphicsFrameBuilder smallBuilder;
+    smallBuilder.addPointCloud("cloud", makePointCloud());
+    const auto smallRoot = std::make_shared<const GraphicsFrame>(std::move(smallBuilder).publish().value());
+
+    std::vector<GraphicsSceneFileSource> sources;
+    for (int index = 0; index < sourceCount; ++index)
+        sources.push_back({GraphicsSourceDescriptor{static_cast<std::uint32_t>(index), "source " + std::to_string(index), ""},
+                           index == 0 ? root : smallRoot});
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("many.gfd"));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsScene(sources, path);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.sources.size(), std::size_t(sourceCount));
+    QCOMPARE(loaded.sources.back().descriptor.id, sources.back().descriptor.id);
+    const GraphicsFrame& frame = *loaded.sources.front().root;
+    QVERIFY(frame.pointClouds().front().descriptor.displayName == longName);
+    const auto& cloudFields = frame.pointClouds().front().payload.scalarFields;
+    const auto& surfaceFields = frame.surfaces().front().payload.scalarFields;
+    QCOMPARE(cloudFields.size(), std::size_t(fieldCount));
+    QCOMPARE(surfaceFields.size(), std::size_t(fieldCount));
+    QCOMPARE(cloudFields.back().name, std::string("field 99"));
+    QCOMPARE(cloudFields.back().values[1], -99.0F);
+    QCOMPARE(surfaceFields.back().values[0], 99.0F);
+
+    // A repeated source ID is still refused.
+    sources.back().descriptor.id = sources.front().descriptor.id;
+    QVERIFY(!GraphicsSceneFileIO::saveGraphicsScene(sources, directory.filePath(QStringLiteral("twice.gfd"))).success);
+}
+
+void GraphicsSceneFileLoaderTests::gfdLargeFramesKeepTheirValues_data()
+{
+    QTest::addColumn<QString>("kind");
+    QTest::newRow("127 MP range") << QStringLiteral("range");
+    QTest::newRow("more than 50 million points") << QStringLiteral("points");
+    QTest::newRow("more than 50 million triangles") << QStringLiteral("triangles");
+    QTest::newRow("array above 2 GiB") << QStringLiteral("above 2 GiB");
+}
+
+void GraphicsSceneFileLoaderTests::gfdLargeFramesKeepTheirValues()
+{
+    if (qEnvironmentVariableIntValue("GRAPHICSENGINE_TEST_LARGE_MEMORY") == 0)
+        QSKIP("Set GRAPHICSENGINE_TEST_LARGE_MEMORY=1; the largest row needs 5 GiB of memory and 2.2 GiB of disk.");
+    QFETCH(const QString, kind);
+    // The period is no divisor of a transfer length, so a misplaced part changes the values.
+    constexpr std::uint32_t period = 16777213U;
+    const auto numbered = [](GraphicsFrameBuilder& builder, const std::size_t count) {
+        auto region = builder.reserve<float>(count).value();
+        std::uint32_t next = 0U;
+        for (float& sample : region)
+        {
+            sample = float(next);
+            next = next + 1U == period ? 0U : next + 1U;
+        }
+        return builder.seal(std::move(region));
+    };
+    GraphicsFrame frame;
     {
         GraphicsFrameBuilder builder;
-        PointCloudData cloud;
-        cloud.xyz = unfilledSpan<float>(builder, 150000003U);
-        QVERIFY(cloud.isValid());
-        builder.addPointCloud("cloud", std::move(cloud));
-        const GraphicsFrame frame = std::move(builder).publish().value();
-        DiscardingDevice device;
-        QVERIFY(device.open(QIODevice::ReadWrite));
-        QVERIFY(!GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
-        QVERIFY(device.size() < 1024 * 1024);
-        device.close();
+        if (kind == QLatin1String("range"))
+        {
+            RangeFrame range;
+            range.width = 13376;
+            range.height = 9528;
+            range.zValues = numbered(builder, std::size_t(13376) * 9528U);
+            builder.addRange("range", std::move(range));
+        }
+        else if (kind == QLatin1String("triangles"))
+        {
+            SurfaceMeshData mesh = makeSurface();
+            auto region = builder.reserve<std::uint32_t>(50000001U * std::size_t(3)).value();
+            std::uint32_t state = 1U;
+            for (std::uint32_t& index : region)
+            {
+                state = state * 1664525U + 1013904223U;
+                index = (state >> 16U) % 3U;
+            }
+            mesh.triangles = builder.seal(std::move(region));
+            builder.addSurface("surface", std::move(mesh));
+        }
+        else
+        {
+            PointCloudData cloud;
+            cloud.xyz = numbered(builder, (kind == QLatin1String("points") ? 50000001U : 180000000U) * std::size_t(3));
+            builder.addPointCloud("cloud", std::move(cloud));
+        }
+        frame = std::move(builder).publish().value();
     }
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath(QStringLiteral("large.gfd")));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    if (kind == QLatin1String("range"))
+        QVERIFY(sameSpan(loaded.frame.ranges().front().payload.zValues, frame.ranges().front().payload.zValues));
+    else if (kind == QLatin1String("triangles"))
+        QVERIFY(sameSpan(loaded.frame.surfaces().front().payload.triangles, frame.surfaces().front().payload.triangles));
+    else
+        QVERIFY(sameSpan(loaded.frame.pointClouds().front().payload.xyz, frame.pointClouds().front().payload.xyz));
 }
 
 void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations_data()
@@ -2122,11 +2382,10 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
         QVERIFY(refusedWith(path, {running}));
     }
 
-    // The checked source count refuses an empty scene and one above the 1,024-source maximum.
-    for (const quint32 count : {0U, 1025U})
+    // An empty scene is refused by its source count.
     {
-        const QString path = writeHeader(QStringLiteral("count-%1.gfd").arg(count),
-                                         kFileVersionMajor, kFileVersionMinor, kFileVersionPatch, count);
+        const QString path = writeHeader(QStringLiteral("count-0.gfd"),
+                                         kFileVersionMajor, kFileVersionMinor, kFileVersionPatch, 0U);
         QVERIFY(!path.isEmpty());
         const auto invalid = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
         QVERIFY(!invalid.succeeded());
@@ -3819,6 +4078,80 @@ void GraphicsSceneFileLoaderTests::gfdVertexChannelsAreBoundedByTheVertexCount()
     QVERIFY(!loaded.succeeded());
     QCOMPARE(loaded.error, GraphicsSceneFileError::InvalidData);
     QCOMPARE(loaded.frameError, GraphicsFrameError::InvalidInput);
+    QCOMPARE(allocator->managedBytes(), std::size_t(0));
+}
+
+void GraphicsSceneFileLoaderTests::gfdHugeStoredCountsFailBeforeAllocation_data()
+{
+    QTest::addColumn<QString>("field");
+    QTest::addColumn<quint64>("value");
+    QTest::newRow("array beyond the file") << QStringLiteral("array") << (quint64(1) << 40U);
+    // 4 * (2^62 + 6) wraps to 24, the bytes really stored.
+    QTest::newRow("array bytes wrap") << QStringLiteral("array") << (quint64(1) << 62U) + 6U;
+    QTest::newRow("largest array") << QStringLiteral("array") << (std::numeric_limits<quint64>::max)();
+    QTest::newRow("largest string") << QStringLiteral("string") << (std::numeric_limits<quint64>::max)();
+    const quint64 most = (std::numeric_limits<quint32>::max)();
+    QTest::newRow("scalar fields") << QStringLiteral("fields") << most;
+    QTest::newRow("resources") << QStringLiteral("resources") << most;
+    QTest::newRow("sources") << QStringLiteral("sources") << most;
+}
+
+void GraphicsSceneFileLoaderTests::gfdHugeStoredCountsFailBeforeAllocation()
+{
+    QFETCH(const QString, field);
+    QFETCH(const quint64, value);
+    GraphicsFrameBuilder builder;
+    PointCloudData cloud;
+    const std::vector<float> xyz{11.5F, 12.5F, 13.5F, 14.5F, 15.5F, 16.5F};
+    cloud.xyz = makeSpan<float>(xyz);
+    builder.addPointCloud("cloud", std::move(cloud));
+    const GraphicsFrame frame = std::move(builder).publish().value();
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+    output.close();
+
+    // Offsets from the documented container: a 45-byte header, then three empty strings, the frame
+    // index and the image, range and cloud counts. An empty rgb array follows xyz before the fields.
+    const qsizetype dataAt = encoded.indexOf(QByteArray(reinterpret_cast<const char*>(xyz.data()), 24));
+    QVERIFY(dataAt > 0);
+    constexpr qsizetype sourceCountAt = 13;
+    constexpr qsizetype firstStringAt = 45;
+    constexpr qsizetype cloudCountAt = 45 + 4 * 8 + 2 * 4;
+    const qsizetype fieldCountAt = dataAt + 24 + 9;
+    if (field == QLatin1String("array"))
+    {
+        qsizetype countAt = -1;
+        for (int padding = 0; padding < 4; ++padding)
+            if (quint8(encoded[dataAt - padding - 1]) == padding
+                && qFromLittleEndian<quint64>(encoded.constData() + dataAt - padding - 9) == 6U)
+                countAt = dataAt - padding - 9;
+        QVERIFY(countAt > 0);
+        qToLittleEndian<quint64>(value, encoded.data() + countAt);
+    }
+    else if (field == QLatin1String("string"))
+    {
+        QCOMPARE(qFromLittleEndian<quint64>(encoded.constData() + firstStringAt), quint64(0));
+        qToLittleEndian<quint64>(value, encoded.data() + firstStringAt);
+    }
+    else
+    {
+        const qsizetype at = field == QLatin1String("fields") ? fieldCountAt
+            : field == QLatin1String("resources") ? cloudCountAt : sourceCountAt;
+        QCOMPARE(qFromLittleEndian<quint32>(encoded.constData() + at),
+                 quint32(field == QLatin1String("fields") ? 0 : 1));
+        qToLittleEndian<quint32>(quint32(value), encoded.data() + at);
+    }
+
+    auto allocator = std::make_shared<ManagedTestAllocator>(64U * 1024U);
+    GraphicsFrameContext context(allocator);
+    QBuffer input(&encoded);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto loaded = GraphicsSceneFileIO::readGraphicsScene(input, context);
+    QVERIFY(!loaded.succeeded());
+    // An attempt to reserve the claimed bytes would report Capacity instead.
+    QVERIFY(loaded.error == GraphicsSceneFileError::InvalidData || loaded.error == GraphicsSceneFileError::DecodeFailed);
     QCOMPARE(allocator->managedBytes(), std::size_t(0));
 }
 
