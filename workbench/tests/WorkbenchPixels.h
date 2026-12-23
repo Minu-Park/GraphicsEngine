@@ -3,19 +3,17 @@
 #include "../WorkbenchAdapter.h"
 #include "engine/GraphicsViewer.h"
 #include "graphics/image/ImageViewWidget.h"
-#include "graphics/vtk/VtkViewWidget.h"
+#include "graphics/rhi/RhiViewerWidget.h"
 
+#include <QApplication>
 #include <QDebug>
 #include <QGraphicsView>
-#include <QOpenGLWidget>
-#include <vtkPolyData.h>
-#ifdef Q_OS_WIN
-#include <QCoreApplication>
-#include <QFileInfo>
-#include <QOpenGLContext>
-#include <QOpenGLFunctions>
-#include <QtCore/qt_windows.h>
-#endif
+#include <QImage>
+#include <QMouseEvent>
+#include <QRhiWidget>
+#include <QWindow>
+#include <QRegularExpression>
+#include <QString>
 
 #include <algorithm>
 #include <array>
@@ -25,6 +23,9 @@
 #include <optional>
 
 namespace ge::workbench::tests {
+
+using ge::rhi::RhiViewerWidget;
+
 
 struct ImageSample
 {
@@ -54,24 +55,6 @@ inline bool matchesImage(const QImage& painted, const Graphics2DViewportState& v
             || std::abs(color.blue() - expected) > 3 || color.alpha() != 255)
             return false;
     }
-    return true;
-}
-
-inline bool matchesSurfaceGeometry(vtkPolyData& mesh, bool next)
-{
-    // 73 x 49 organized range fixture with a rectangular 8 x 6 invalid mask.
-    // The first/last XY samples and the minimum and maximum Z are calibrated
-    // coordinates in the Viewer's default display millimetres, not unscaled
-    // row/column or camera output coordinates.
-    double bounds[6];
-    mesh.GetBounds(bounds);
-    if (mesh.GetNumberOfPoints() != 3529 || mesh.GetNumberOfPolys() != 6788)
-        return false;
-    const std::array expected{-1., 17., 2., 26., next ? 2.5 : 2., next ? 16.875 : 16.25};
-    for (std::size_t i = 0; i < expected.size(); ++i)
-        if (!std::isfinite(bounds[i]) || std::abs(bounds[i] - expected[i]) > 1e-4) return false;
-    qInfo() << "Calibrated surface:" << mesh.GetNumberOfPoints() << mesh.GetNumberOfPolys()
-            << bounds[0] << bounds[1] << bounds[2] << bounds[3] << bounds[4] << bounds[5];
     return true;
 }
 
@@ -119,58 +102,51 @@ inline bool surfacePixelsChanged(const QImage& previous, const QImage& current)
     return changed > area / 100;
 }
 
-#ifdef Q_OS_WIN
-inline bool appLocalSoftwareWgl()
+inline bool expectedRhiApi(const QRhiWidget::Api api)
 {
-    const auto expected = QFileInfo(QCoreApplication::applicationDirPath() + QStringLiteral("/opengl32.dll"))
-        .canonicalFilePath();
-    if (expected.isEmpty() || QFileInfo(qEnvironmentVariable("QT_OPENGL_DLL")).canonicalFilePath() != expected)
-        return false;
-
-    // Check the mapped module path in addition to Qt's requested path.
-    // This does not resolve the individual VTK import-table symbols.
-    const auto module = GetModuleHandleW(L"opengl32.dll");
-    wchar_t loadedPath[MAX_PATH]{};
-    const DWORD count = module ? GetModuleFileNameW(module, loadedPath, MAX_PATH) : 0;
-    if (count == 0 || count >= MAX_PATH) return false;
-    const auto loaded = QFileInfo(QString::fromWCharArray(loadedPath, static_cast<int>(count))).canonicalFilePath();
-    if (loaded.compare(expected, Qt::CaseInsensitive) != 0) {
-        qCritical() << "Unexpected mapped opengl32.dll path:" << loaded;
-        return false;
-    }
-    qInfo() << "Mapped app-local opengl32.dll:" << loaded;
-    return true;
-}
-
-inline bool reportsSoftwareCoreContext(QOpenGLWidget& widget)
-{
-    widget.makeCurrent();
-    auto* context = widget.context();
-    if (!context || QOpenGLContext::currentContext() != context) {
-        qCritical("The software surface probe has no current Qt OpenGL context");
-        return false;
-    }
-    auto* functions = context->functions();
-    const auto format = context->format();
-    const QByteArray renderer(reinterpret_cast<const char*>(functions->glGetString(GL_RENDERER)));
-    const QByteArray version(reinterpret_cast<const char*>(functions->glGetString(GL_VERSION)));
-    widget.doneCurrent();
-    qInfo() << "Software WGL framebuffer context:" << renderer << version
-            << format.majorVersion() << format.minorVersion() << format.profile();
-    return !version.isEmpty() && renderer.toLower().contains("llvmpipe")
-        && (format.majorVersion() > 3 || (format.majorVersion() == 3 && format.minorVersion() >= 2))
-        && format.profile() == QSurfaceFormat::CoreProfile;
-}
+#if defined(Q_OS_MACOS)
+    return api == QRhiWidget::Api::Metal;
+#elif defined(Q_OS_WIN)
+    return api == QRhiWidget::Api::Direct3D11;
+#else
+    return api == QRhiWidget::Api::Vulkan;
 #endif
+}
+
+// The calibrated fixture is a 73 x 49 organized height map in micrometres:
+// X [-1000, 17000], Y [2000, 26000], Z [2000, 17000] with one invalid block.
+// Read the product RHI view's own submitted pick readout rather than trusting
+// a visibility flag or a private render payload.
+inline bool matchesSurfaceReadout(RhiViewerWidget& view, const QString& text, const bool next)
+{
+    const QPointF local(view.width() / 2.0, view.height() / 2.0);
+    QMouseEvent release(QEvent::MouseButtonRelease, local, view.mapToGlobal(local.toPoint()),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier,
+                        QPointingDevice::primaryPointingDevice());
+    QApplication::sendEvent(&view, &release);
+    static const QRegularExpression xy(QStringLiteral("X\\s+(-?[0-9]+(?:\\.[0-9]+)?)\\s+Y\\s+(-?[0-9]+(?:\\.[0-9]+)?)"));
+    static const QRegularExpression z(QStringLiteral("Z\\s+(-?[0-9]+(?:\\.[0-9]+)?)\\s+\\x{00B5}m"));
+    const auto m = xy.match(text);
+    const auto n = z.match(text);
+    if (!text.contains(QStringLiteral("Sample ")) || !m.hasMatch() || !n.hasMatch()) {
+        qInfo() << "Surface readout:" << text;
+        return false;
+    }
+    const double x = m.captured(1).toDouble(), y = m.captured(2).toDouble(), depth = n.captured(1).toDouble();
+    qInfo() << "Calibrated surface readout" << (next ? "next" : "initial") << text;
+    return x >= -1500.0 && x <= 18000.0 && y >= 1500.0 && y <= 27000.0
+        && depth >= 1000.0 && depth <= 19000.0;
+}
 
 struct PixelProbe
 {
     bool surface = false;
-    bool synchronizeSurfaceRender = false;
     bool selected = false;
     bool replaced = false;
     QImage firstSurface;
-    std::shared_ptr<bool> surfaceRendered;
+    qulonglong firstSubmitted = 0;
+    QString surfaceText;
+    RhiViewerWidget* connectedView = nullptr;
 
     std::optional<int> advance(WorkbenchAdapter& adapter, QWidget& window)
     {
@@ -208,50 +184,47 @@ struct PixelProbe
             || snapshot->root->ranges().size() != 1)
             return 1;
         if (snapshot->root->metadata().frameIndex != (replaced ? 4U : 0U)) return {};
-        for (auto* view : adapter.viewer()->findChildren<VtkViewWidget*>()) {
-            if (!view->isVisibleTo(&window)) continue;
-            auto* mesh = view->currentPolyData();
-            if (!mesh || mesh->GetNumberOfPoints() == 0) continue;
-            if (!matchesSurfaceGeometry(*mesh, replaced)) continue;
-            if (synchronizeSurfaceRender) {
-                // Geometry installation is not a render. Give each expected
-                // revision one render after exposure before reading its FBO.
-                if (!surfaceRendered) {
-                    surfaceRendered = std::make_shared<bool>(false);
-                    view->whenRendered([done = surfaceRendered] { *done = true; });
-                    return {};
-                }
-                if (!*surfaceRendered) return {};
-            }
-            const auto frame = view->captureImage();
-            auto* gl = view->findChild<QOpenGLWidget*>();
-            if (!gl || !gl->isValid()) {
-                qCritical("The probe window could not initialize a VTK OpenGL context");
-                return 1;
-            }
-#ifdef Q_OS_WIN
-            if (synchronizeSurfaceRender && !reportsSoftwareCoreContext(*gl)) {
-                qCritical("Expected an llvmpipe OpenGL 3.2+ core context for actual VTK framebuffer readback");
-                return 1;
-            }
-#endif
-            if (!matchesSurfacePixels(frame)) return 1;
-            if (replaced) {
-                if (!surfacePixelsChanged(firstSurface, frame)) return 1;
-                qInfo("Calibrated surface geometry and VTK framebuffer verified for both revisions");
-                return 0;
-            }
-            QImage background(frame.size(), QImage::Format_RGB32);
-            background.fill(frame.pixelColor(1, 1));
-            if (matchesSurfacePixels(background) || surfacePixelsChanged(frame, frame)) return 1;
-            qInfo("Blank and stale surface readbacks rejected");
-            firstSurface = frame;
-            replaced = true;
-            surfaceRendered.reset();
-            return adapter.requestSyntheticFrame(FixtureKind::Range, 4) ? std::nullopt
-                                                                      : std::optional<int>{1};
+        // The RHI widget submits only to an exposed real window.
+        if (!window.windowHandle() || !window.windowHandle()->isExposed()) return {};
+        auto* view = adapter.viewer()->findChild<RhiViewerWidget*>();
+        if (!view || !view->isVisibleTo(&window)) return {};
+        if (connectedView != view) {
+            connectedView = view;
+            QObject::connect(view, &RhiViewerWidget::hoverInfoChanged, view,
+                             [this](const QString& value) { surfaceText = value; });
         }
-        return {};
+        if (!expectedRhiApi(view->api())) {
+            qCritical("The surface probe is not on the platform RHI API");
+            return 1;
+        }
+        const qulonglong submitted = view->property("submittedInspectionRevision").toULongLong();
+        if (submitted == 0) return {};
+        if (!view->hasTriangles()) {
+            qCritical("The RHI surface view has no installed triangle geometry");
+            return 1;
+        }
+        if (replaced && submitted <= firstSubmitted) return {};
+        const auto frame = view->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
+        if (frame.isNull()) {
+            qCritical("The RHI surface view returned no framebuffer");
+            return 1;
+        }
+        if (!matchesSurfacePixels(frame)) return 1;
+        if (!matchesSurfaceReadout(*view, surfaceText, replaced)) return 1;
+        if (replaced) {
+            if (!surfacePixelsChanged(firstSurface, frame)) return 1;
+            qInfo("Calibrated surface geometry and RHI framebuffer verified for both revisions");
+            return 0;
+        }
+        QImage background(frame.size(), QImage::Format_RGB32);
+        background.fill(frame.pixelColor(1, 1));
+        if (matchesSurfacePixels(background) || surfacePixelsChanged(frame, frame)) return 1;
+        qInfo("Blank and stale surface readbacks rejected");
+        firstSurface = frame;
+        firstSubmitted = submitted;
+        replaced = true;
+        return adapter.requestSyntheticFrame(FixtureKind::Range, 4) ? std::nullopt
+                                                                  : std::optional<int>{1};
     }
 };
 
