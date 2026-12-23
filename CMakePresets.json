@@ -61,6 +61,8 @@
         "GraphicsEngineNativeHistogramTests",
         "GraphicsEngineNativeSharedRegionTests",
         "GraphicsEngineBackendTests",
+        "GraphicsEngineFrameLayoutTests",
+        "GraphicsEngineCaptureInfoTests",
         "GraphicsEngineRangeGeometryTests",
         "GraphicsEngineRangeGeometryCancellationTests",
         "GraphicsEngineMeshProjectionTests",
@@ -89,7 +91,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GraphicsEngine(WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend|RangeGeometry|RangeGeometryCancellation|MeshProjection)Tests$"
+          "name": "^GraphicsEngine(WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend|FrameLayout|CaptureInfo|RangeGeometry|RangeGeometryCancellation|MeshProjection)Tests$"
         }
       }
     },
@@ -101,7 +103,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GeWorkbench(FixtureTests|LaunchSmoke|SurfaceSmoke|Exercise|ImagePixels|SurfacePixels)$"
+          "name": "^GeWorkbench(FixtureTests|LaunchSmoke|SurfaceSmoke|Exercise|ImagePixels|SurfacePixels|RhiNative|PointPick|PointSizeUploadReuse|SurfacePick|PixelGridPick|UnsignedScalarPick|SignedScalarPick)$"
         }
       }
     }

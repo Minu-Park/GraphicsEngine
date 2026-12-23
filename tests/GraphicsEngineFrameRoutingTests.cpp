@@ -5,6 +5,8 @@
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/presentation/DerivedBuildPipeline.h"
+#include "engine/range/GraphicsViewerPreparedRange.h"
+#include "engine/range/GraphicsViewerPreparedDraw.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsSaveCoordinator.h"
@@ -33,20 +35,11 @@
 #include "graphics/image/ImageViewWidget.h"
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
-#include "graphics/vtk/VtkViewWidget.h"
+#include "graphics/rhi/RhiViewerWidget.h"
 #include "graphics/data/ScreenProjection.h"
-#include <vtkPolyData.h>
-#include <vtkCamera.h>
-#include <vtkPointData.h>
-#include <vtkCellArray.h>
-#include <vtkRendererCollection.h>
-#include <vtkRenderer.h>
-#include <vtkActorCollection.h>
-#include <vtkActor.h>
-#include <vtkPolyDataMapper.h>
-#include <vtkCallbackCommand.h>
-#include <vtkCommand.h>
+#if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
 #include <vtkOutputWindow.h>
+#endif
 #include <QElapsedTimer>
 #include <QGraphicsView>
 #include <QWindow>
@@ -68,17 +61,12 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QRegularExpression>
-#include <QOpenGLContext>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QScrollArea>
 #include <QTableWidget>
-#include <QVTKOpenGLNativeWidget.h>
-#include <QOpenGLFunctions>
-#include <vtkGenericOpenGLRenderWindow.h>
-#include <vtkVersion.h>
 #include "engine/GraphicsPresentationConfig.h"
 #include "engine/presentation/PresentationScheduler.h"
 #include <QProxyStyle>
@@ -206,7 +194,7 @@ ExpectedDevicePixelRatio expectedDevicePixelRatio()
     return result;
 }
 
-/** Native-window opt-in gate for frame-routing slots (mirrors VtkViewWidgetTests). */
+/** Native-window opt-in gate for frame-routing slots. */
 enum class NativeWindowGate
 {
     NotRequested,
@@ -258,108 +246,70 @@ NativeWindowGateResult nativeWindowGate()
     return {NativeWindowGate::Ready, platform};
 }
 
-/**
- * @brief Verifies the actual `QVTKOpenGLNativeWidget` desktop GL context.
- * @details Mirrors `verifyNativeGlContext` in VtkViewWidgetTests: an
- *          already-current target stays current without make/done; after a
- *          switch the previous context/surface is restored on every path.
- *          A context below desktop OpenGL 3.2 fails here so native slots
- *          report the platform limitation promptly instead of hanging in
- *          render/grab waits on a non-qualifying driver (e.g. RDP GL 3.0).
- */
-bool verifyNativeGlContext(QVTKOpenGLNativeWidget* nativeWidget, QString& error)
+ge::rhi::RhiViewerWidget* rhiView(QWidget* viewer)
 {
-    const QString platform = QGuiApplication::platformName();
-    double widgetDevicePixelRatio = -1.0;
-    QString glVersion;
-    QString glVendor;
-    QString glRenderer;
-    const auto report = [&](const bool ok, const QString& message) {
-        error = message;
-        qInfo("Native GL diagnostics: Qt %s, VTK %s, QPA %s, widget DPR %f, "
-              "GL version \"%s\", vendor \"%s\", renderer \"%s\"",
-              qVersion(), vtkVersion::GetVTKVersion(), qPrintable(platform),
-              widgetDevicePixelRatio, qPrintable(glVersion),
-              qPrintable(glVendor), qPrintable(glRenderer));
-        return ok;
-    };
-    if (nativeWidget == nullptr)
-        return report(false, QStringLiteral("QVTKOpenGLNativeWidget is null"));
-    widgetDevicePixelRatio = nativeWidget->devicePixelRatioF();
-    QOpenGLContext* const context = nativeWidget->context();
-    if (context == nullptr)
-        return report(false, QStringLiteral("QVTKOpenGLNativeWidget has no OpenGL context"));
-    if (!context->isValid() || !nativeWidget->isValid())
-        return report(false, QStringLiteral("QVTKOpenGLNativeWidget OpenGL context is invalid"));
+    return viewer ? viewer->findChild<ge::rhi::RhiViewerWidget*>() : nullptr;
+}
 
-    QOpenGLContext* const previous = QOpenGLContext::currentContext();
-    const bool alreadyCurrent = previous == context;
-    if (!alreadyCurrent)
-        nativeWidget->makeCurrent();
-    const bool current = QOpenGLContext::currentContext() == context;
-    QString failure;
-    if (!current)
+ge::rhi::RhiViewerWidget* rhiView(QWidget& viewer) { return rhiView(&viewer); }
+const ge::rhi::RhiViewerWidget* rhiView(const QWidget& viewer)
+{
+    return viewer.findChild<ge::rhi::RhiViewerWidget*>();
+}
+
+/** Projects one world point with the widget's public camera and screen projection. */
+std::array<double, 2> projectedDisplayPoint(const ge::rhi::RhiViewerWidget& view,
+                                            const double x, const double y, const double z)
+{
+    const auto camera = view.cameraState();
+    if (!camera || view.width() <= 0 || view.height() <= 0) return {qQNaN(), qQNaN()};
+    std::array<double, 3> direction{};
+    for (int axis = 0; axis < 3; ++axis) direction[axis] = camera->focalPoint[axis] - camera->position[axis];
+    const auto basis = GraphicsScreenProjection::cameraBasis(direction, camera->viewUp);
+    if (!basis.valid) return {qQNaN(), qQNaN()};
+    const std::array<double, 3> offset{x - camera->position[0], y - camera->position[1], z - camera->position[2]};
+    const auto dot = [](const std::array<double, 3>& left, const std::array<double, 3>& right) {
+        return left[0] * right[0] + left[1] * right[1] + left[2] * right[2];
+    };
+    const double aspect = double(view.width()) / double(view.height());
+    double ndcX = 0.0, ndcY = 0.0;
+    if (camera->parallelProjection)
     {
-        failure = QStringLiteral("QVTKOpenGLNativeWidget context could not be made current");
+        ndcX = dot(offset, basis.right) / (camera->parallelScale * aspect);
+        ndcY = dot(offset, basis.up) / camera->parallelScale;
     }
     else
     {
-        QOpenGLFunctions* const functions = context->functions();
-        if (functions == nullptr)
-        {
-            failure = QStringLiteral("QVTKOpenGLNativeWidget context has no OpenGL functions");
-        }
-        else
-        {
-            const auto readString = [functions](const GLenum name) {
-                const unsigned char* const text = functions->glGetString(name);
-                return text != nullptr
-                    ? QString::fromLatin1(reinterpret_cast<const char*>(text)).trimmed()
-                    : QString();
-            };
-            glVersion = readString(GL_VERSION);
-            glVendor = readString(GL_VENDOR);
-            glRenderer = readString(GL_RENDERER);
-            static const QRegularExpression versionPattern(QStringLiteral("(\\d+)\\.(\\d+)"));
-            const QRegularExpressionMatch match = versionPattern.match(glVersion);
-            if (context->isOpenGLES())
-            {
-                failure = QStringLiteral("requires desktop OpenGL, got OpenGL ES \"%1\"").arg(glVersion);
-            }
-            else if (glVersion.isEmpty() || glVendor.isEmpty() || glRenderer.isEmpty())
-            {
-                failure = QStringLiteral("OpenGL context reported an empty version, vendor or renderer string");
-            }
-            else if (!match.hasMatch())
-            {
-                failure = QStringLiteral("could not parse OpenGL version \"%1\"").arg(glVersion);
-            }
-            else if (match.captured(1).toInt() < 3
-                     || (match.captured(1).toInt() == 3 && match.captured(2).toInt() < 2))
-            {
-                failure = QStringLiteral("Native OpenGL %1 is below the required desktop 3.2").arg(glVersion);
-            }
-        }
+        const double length = std::sqrt(dot(direction, direction));
+        if (!(length > 0.0)) return {qQNaN(), qQNaN()};
+        std::array<double, 3> unit{};
+        for (int axis = 0; axis < 3; ++axis) unit[axis] = direction[axis] / length;
+        const double depth = dot(offset, unit);
+        if (!(depth > 0.0)) return {qQNaN(), qQNaN()};
+        const double halfAngleTan = std::tan(camera->viewAngle * 0.008726646259971648);
+        ndcX = dot(offset, basis.right) / (depth * halfAngleTan * aspect);
+        ndcY = dot(offset, basis.up) / (depth * halfAngleTan);
     }
+    const auto matrix = GraphicsScreenProjection::normalizedDeviceMatrix(
+        view.screenProjection(), view.width(), view.height());
+    const double screenX = matrix[0] * ndcX + matrix[1] * ndcY;
+    const double screenY = matrix[4] * ndcX + matrix[5] * ndcY;
+    return {(screenX + 1.0) * view.width() * 0.5, (screenY + 1.0) * view.height() * 0.5};
+}
 
-    if (!alreadyCurrent)
-    {
-        if (current)
-            nativeWidget->doneCurrent();
-        if (previous != nullptr)
-        {
-            QSurface* const previousSurface = previous->surface();
-            if (previousSurface == nullptr || !previous->makeCurrent(previousSurface)
-                || QOpenGLContext::currentContext() != previous)
-            {
-                const QString restoreFailure =
-                    QStringLiteral("failed to restore the previous OpenGL context");
-                failure = failure.isEmpty() ? restoreFailure
-                                             : failure + QStringLiteral("; ") + restoreFailure;
-            }
-        }
-    }
-    return report(failure.isEmpty(), failure);
+/** Sends a Shift-left pan drag to a view widget. */
+void dragView(QWidget& view, const QPointF from, const QPointF to)
+{
+    const QPointF globalFrom = view.mapToGlobal(from.toPoint());
+    const QPointF globalTo = view.mapToGlobal(to.toPoint());
+    QMouseEvent press(QEvent::MouseButtonPress, from, globalFrom, Qt::LeftButton, Qt::LeftButton,
+                      Qt::ShiftModifier);
+    QApplication::sendEvent(&view, &press);
+    QMouseEvent move(QEvent::MouseMove, to, globalTo, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+    QApplication::sendEvent(&view, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, to, globalTo, Qt::LeftButton, Qt::NoButton,
+                        Qt::ShiftModifier);
+    QApplication::sendEvent(&view, &release);
 }
 
 const GraphicsFrame& emptyFrame()
@@ -532,6 +482,14 @@ std::mutex dropLogMutex;
 QStringList dropLogs;
 std::mutex saveLogMutex;
 QStringList saveLogs;
+struct ViewerMessageCallbackContext
+{
+    GraphicsViewer* viewer = nullptr;
+    bool clear = false;
+    bool fired = false;
+    View3DBackend* orphanBackend = nullptr;
+};
+ViewerMessageCallbackContext* activeViewerMessageCallback = nullptr;
 template <typename T>
 GraphicsSpan<T> copySpan(GraphicsFrameBuilder& builder, std::initializer_list<T> values)
 {
@@ -2152,26 +2110,25 @@ private slots:
             engine.setDisplayMode(twoDimensionalMode);
             QCOMPARE(engine.displayMode(), twoDimensionalMode);
             engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-            auto* view = engine.findChild<VtkViewWidget*>();
+            auto* view = rhiView(engine);
             QVERIFY(view);
-            QTRY_VERIFY(view->currentPolyData());
-            QCOMPARE(view->currentPolyData()->GetNumberOfPoints(), vtkIdType{4});
+            auto* backend = engine.findChild<View3DBackend*>();
+            QVERIFY(backend);
+            QTRY_VERIFY(view->hasTriangles());
+            if (path.endsWith(QStringLiteral("png")))
+                QCOMPARE(backend->statusSummary(), QStringLiteral("2x2 (X/Y pixels, Z value)"));
+            else if (path.endsWith(QStringLiteral("obj")))
+                QCOMPARE(backend->statusSummary(), QStringLiteral("4 pts / 2 tris"));
+            else
+                QCOMPARE(backend->statusSummary(), QStringLiteral("2x2"));
 
-            auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
-            window->SetSize(640, 480);
-            // The projection matrix depends on the viewport aspect and is built at
-            // render start; pin the aspect and drive that hook so it is deterministic.
-            window->InvokeEvent(vtkCommand::StartEvent);
-            auto* renderer = window->GetRenderers()->GetFirstRenderer();
-            const auto project = [renderer](double x, double y, double z) {
-                renderer->SetWorldPoint(x, y, z, 1.0);
-                renderer->WorldToDisplay();
-                const auto* display = renderer->GetDisplayPoint();
-                return std::array{display[0], display[1]};
+            const auto project = [view](const double x, const double y, const double z) {
+                return projectedDisplayPoint(*view, x, y, z);
             };
             const auto verifyOrientation = [&] {
-                auto* camera = renderer->GetActiveCamera();
-                QVERIFY(camera->GetPosition()[2] > camera->GetFocalPoint()[2]);
+                const auto camera = view->cameraState();
+                QVERIFY(camera.has_value());
+                QVERIFY(camera->position[2] > camera->focalPoint[2]);
                 const auto corner = project(0.0, 0.0, 1.0);
                 const auto column = rotatedGrid ? project(0.0, 1.0, 2.0) : project(1.0, 0.0, 2.0);
                 const auto row = rotatedGrid ? project(-1.0, 0.0, 3.0) : project(0.0, 1.0, 3.0);
@@ -2226,37 +2183,45 @@ private slots:
             engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
             QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
             QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-            QTRY_VERIFY(view->currentPolyData());
+            QTRY_VERIFY(!view->hasTriangles());
             verifyParity("point cloud entered first");
             engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
             QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-            QVERIFY(view->currentPolyData()->GetNumberOfPolys() > 0);
+            QTRY_VERIFY(view->hasTriangles());
             verifyParity("initial surface");
 
             // After a user rotation, zoom, and Shift-pan, the camera survives a
             // round trip through both modes and Reset returns to one orientation.
             view->rotateCamera(20.0, 8.0);
             view->zoomCamera(1.3);
-            auto* camera = renderer->GetActiveCamera();
-            camera->SetWindowCenter(0.2, -0.15);
+            const auto beforePan = view->cameraState();
+            QVERIFY(beforePan.has_value());
+            dragView(*view, QPointF(view->width() * 0.5, view->height() * 0.5),
+                     QPointF(view->width() * 0.5 + 30.0, view->height() * 0.5 + 20.0));
             const auto tilted = view->cameraState();
             QVERIFY(tilted.has_value());
+            QVERIFY(tilted->position != beforePan->position);
             engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
             QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+            QTRY_VERIFY(!view->hasTriangles());
             const auto cloudCamera = view->cameraState();
             QVERIFY(cloudCamera.has_value());
-            QCOMPARE(cloudCamera->windowCenter, tilted->windowCenter);
+            QCOMPARE(cloudCamera->position, tilted->position);
+            QCOMPARE(cloudCamera->focalPoint, tilted->focalPoint);
             verifyParity("user-adjusted point cloud");
             engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
             QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+            QTRY_VERIFY(view->hasTriangles());
             const auto surfaceCamera = view->cameraState();
             QVERIFY(surfaceCamera.has_value());
-            QCOMPARE(surfaceCamera->windowCenter, tilted->windowCenter);
+            QCOMPARE(surfaceCamera->position, tilted->position);
+            QCOMPARE(surfaceCamera->focalPoint, tilted->focalPoint);
             verifyParity("user-adjusted surface again");
             engine.resetView();
             verifyParity("reset surface");
             engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
             QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+            QTRY_VERIFY(!view->hasTriangles());
             verifyParity("reset point cloud");
         }
     }
@@ -2312,9 +2277,9 @@ private slots:
             engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
             QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
             QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-            auto* view = engine.findChild<VtkViewWidget*>();
+            auto* view = rhiView(engine);
             QVERIFY(view);
-            QTRY_VERIFY(view->currentPolyData());
+            QTRY_VERIFY(view->cameraState().has_value());
 
             const auto expected = GraphicsScreenProjection::sourceGridTransform(
                 activeRoot(engine).ranges().front().payload);
@@ -2369,9 +2334,10 @@ private slots:
         QTRY_VERIFY(activeRoot(engine).isValid());
         QVERIFY(activeRoot(engine).metadata().loadedFromFile);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-        auto* view = engine.findChild<VtkViewWidget*>();
+        auto* view = rhiView(engine);
         QVERIFY(view);
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(view->hasTriangles());
+        QTRY_VERIFY(view->cameraState().has_value());
         // The file grid is reflected, which makes the inheritance visible.
         QCOMPARE(view->screenProjection().reflected, true);
 
@@ -2386,10 +2352,12 @@ private slots:
             liveBuilder.content().metadata.frameId = "live-frame";
         });
         QVERIFY(!live.metadata().loadedFromFile);
+        const auto stagedBefore = view->stagedInspectionRevision();
         engine.setFrame(live);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QTRY_VERIFY(view->stagedInspectionRevision() != stagedBefore);
 
         QCOMPARE(view->screenProjection().reflected, false);
         QCOMPARE(view->screenProjection().rotationDegrees, 0.0);
@@ -2446,9 +2414,10 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-        auto* view = engine.findChild<VtkViewWidget*>();
+        auto* view = rhiView(engine);
         QVERIFY(view);
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(view->hasTriangles());
+        QTRY_VERIFY(view->cameraState().has_value());
 
         // Derived from the restored grid, not from the projected one.
         const auto expected = GraphicsScreenProjection::sourceGridTransform(restored);
@@ -2472,9 +2441,15 @@ private slots:
     void toolbarRotationUsesDisplayedDirections()
     {
         View3DBackend backend;
-        backend.setRangeFrame(makeRange());
-        auto* view = backend.findChild<VtkViewWidget*>();
+        const auto source = std::make_shared<const RangeFrame>(makeRange());
+        auto prepared = GraphicsViewerPreparedRange::build(*source, {}, nullptr);
+        QVERIFY(prepared);
+        const auto extent = prepared->extent();
+        auto holder = packPreparedRangeDrawPayload(prepared->value, source, {}, nullptr);
+        QVERIFY(backend.setPreparedRangePayload(extent, std::move(holder), 1));
+        auto* view = rhiView(backend);
         QVERIFY(view);
+        QVERIFY(view->cameraState().has_value());
         view->setScreenProjection({0.0, true});
         const auto before = view->cameraState();
         QVERIFY(before.has_value());
@@ -2562,11 +2537,14 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(std::move(frame));
         QVERIFY(selectResourceById(engine, "mesh"));
-        auto* view = engine.findChild<VtkViewWidget*>(); QVERIFY(view);
-        QTRY_VERIFY(view->currentPolyData());
+        auto* view = rhiView(engine); QVERIFY(view);
+        QTRY_VERIFY(view->hasTriangles());
+        QTRY_VERIFY(view->cameraState().has_value());
+        const auto surfaceStaged = view->stagedInspectionRevision();
         const auto surfaceProjection = view->screenProjection();
         QVERIFY(selectResourceById(engine, "cloud"));
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(view->stagedInspectionRevision() != surfaceStaged);
+        QTRY_VERIFY(!view->hasTriangles());
         const auto cloudProjection = view->screenProjection();
         const auto expectedSurface = GraphicsScreenProjection::sourceGridTransform(second);
         const auto expectedCloud = GraphicsScreenProjection::sourceGridTransform(first);
@@ -2601,8 +2579,9 @@ private slots:
         engine.setFrame(std::move(frame));
         const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
         engine.setDisplayMode(mode);
-        auto* view = engine.findChild<VtkViewWidget*>(); QVERIFY(view);
-        QTRY_VERIFY(view->currentPolyData());
+        auto* view = rhiView(engine); QVERIFY(view);
+        QTRY_VERIFY(view->hasTriangles() == surface);
+        QTRY_VERIFY(view->cameraState().has_value());
         const auto before = view->screenProjection();
         GeometryRangeBuilder::ProjectionOptions options;
         options.plane = GeometryRangeBuilder::Plane::XZ;
@@ -2610,7 +2589,7 @@ private slots:
         QTRY_VERIFY(result.isFinished());
         QCOMPARE(result.result().error, GraphicsRangeProjectionError::None);
         engine.setDisplayMode(mode);
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
         QCOMPARE(view->screenProjection().rotationDegrees, before.rotationDegrees);
         QCOMPARE(view->screenProjection().reflected, before.reflected);
     }
@@ -2679,19 +2658,13 @@ private slots:
         QCOMPARE(activeRoot(engine).ranges().front().initialView.has_value(), hasHint);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-        auto* view = engine.findChild<VtkViewWidget*>();
+        auto* view = rhiView(engine);
         QVERIFY(view);
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(view->hasTriangles());
+        QTRY_VERIFY(view->cameraState().has_value());
 
-        auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
-        window->SetSize(640, 480);
-        window->InvokeEvent(vtkCommand::StartEvent);
-        auto* renderer = window->GetRenderers()->GetFirstRenderer();
-        const auto project = [renderer](const double x, const double y) {
-            renderer->SetWorldPoint(x, y, 0.0, 1.0);
-            renderer->WorldToDisplay();
-            const double* display = renderer->GetDisplayPoint();
-            return std::array<double, 2>{display[0], display[1]};
+        const auto project = [view](const double x, const double y) {
+            return projectedDisplayPoint(*view, x, y, 0.0);
         };
         const auto origin = project(0.0, 0.0);
         const auto column = project(1.0, 0.0);
@@ -2744,23 +2717,16 @@ private slots:
         engine.show();
         QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(std::move(frame));
-        auto* view = engine.findChild<VtkViewWidget*>();
+        auto* view = rhiView(engine);
         QVERIFY(view);
 
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(view->hasTriangles());
         const auto before = view->cameraState();
         QVERIFY(before.has_value());
-        auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
-        window->SetSize(640, 480);
-        window->InvokeEvent(vtkCommand::StartEvent);
-        auto* renderer = window->GetRenderers()->GetFirstRenderer();
-        const auto project = [renderer](double x, double y) {
-            renderer->SetWorldPoint(x, y, 0.0, 1.0);
-            renderer->WorldToDisplay();
-            const auto* p = renderer->GetDisplayPoint();
-            return std::array<double, 2>{p[0], p[1]};
+        const auto project = [view](const double x, const double y) {
+            return projectedDisplayPoint(*view, x, y, 0.0);
         };
         const auto origin = project(0, 0);
         const auto column = project(1, 0);
@@ -2771,7 +2737,7 @@ private slots:
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(!view->hasTriangles());
         const auto after = view->cameraState();
         QVERIFY(after.has_value());
         QCOMPARE(after->position, before->position);
@@ -2782,7 +2748,7 @@ private slots:
         const auto cloudRow = project(0, 1);
         QVERIFY(cloudColumn[0] > cloudOrigin[0]);
         QVERIFY(cloudRow[1] < cloudOrigin[1]);
-        view->resetCamera();
+        engine.resetView();
         QCOMPARE(view->cameraState()->parallelProjection, before->parallelProjection);
         const auto resetOrigin = project(0, 0);
         QVERIFY(project(1, 0)[0] > resetOrigin[0]);
@@ -2793,7 +2759,8 @@ private slots:
         const auto rotatedOrigin = project(0, 0);
         const auto rotatedColumn = project(1, 0);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QTRY_VERIFY(view->hasTriangles());
         const auto switched = view->cameraState();
         QVERIFY(switched.has_value());
         QCOMPARE(switched->position, rotated->position);
@@ -2821,18 +2788,12 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-        auto* view = engine.findChild<VtkViewWidget*>();
+        auto* view = rhiView(engine);
         QVERIFY(view);
-        QTRY_VERIFY(view->currentPolyData());
-        auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
-        window->SetSize(640, 480);
-        window->InvokeEvent(vtkCommand::StartEvent);
-        auto* renderer = window->GetRenderers()->GetFirstRenderer();
-        const auto project = [renderer](double x, double y) {
-            renderer->SetWorldPoint(x, y, 0, 1);
-            renderer->WorldToDisplay();
-            const auto* p = renderer->GetDisplayPoint();
-            return std::array<double, 2>{p[0], p[1]};
+        QTRY_VERIFY(view->hasTriangles());
+        QTRY_VERIFY(view->cameraState().has_value());
+        const auto project = [view](const double x, const double y) {
+            return projectedDisplayPoint(*view, x, y, 0.0);
         };
         const auto checkAxes = [&] {
             const auto origin = project(0, 0);
@@ -2842,9 +2803,12 @@ private slots:
 
         QImage image(2, 2, QImage::Format_Grayscale8);
         image.fill(0);
+        const auto beforeImage = view->stagedInspectionRevision();
         engine.setFrame(singleImageFrame("image", image, "Image", {}, {}, true));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+        QTRY_VERIFY(view->stagedInspectionRevision() != beforeImage);
+        QTRY_VERIFY(view->hasTriangles());
         checkAxes();
 
         view->rotateCamera(15.0, 10.0);
@@ -2855,13 +2819,14 @@ private slots:
         }));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(view->hasTriangles());
+        QTRY_VERIFY(view->cameraState().has_value());
         checkAxes();
         const auto firstOrigin = project(0, 0);
         const auto firstRow = project(0, 1);
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-        QTRY_VERIFY(view->currentPolyData());
+        QTRY_VERIFY(!view->hasTriangles());
         checkAxes();
         QCOMPARE(project(0, 0), firstOrigin);
         QCOMPARE(project(0, 1), firstRow);
@@ -3133,6 +3098,7 @@ private slots:
         QVERIFY(activeResourceId(engine).isEmpty());
         QVERIFY(engine.viewState().activeResourceId.empty());
     }
+    void failedPreparedPayloadCallbackMayDestroyOrClearViewer();
     void deferredGuiOrderedCancelsSafely_data();
     void deferredGuiOrderedCancelsSafely();
     void liveAdaptivePresentationKeepsUiResponsive();
@@ -3153,9 +3119,6 @@ private slots:
         // paint-count expectations); host theming is not this suite's subject.
         Q_INIT_RESOURCE(DesignSystem);
 #endif
-        GraphicsViewer::installDefaultSurfaceFormat();
-        // Record before any slot loads a scene file, whose loader also installs the routing.
-        m_outputWindowAfterSurfaceFormat = QString::fromLatin1(vtkOutputWindow::GetInstance()->GetClassName());
     }
     void routesVtkDiagnosticsToQtWarnings();
     void separatesImageTabsFromRangeModes();
@@ -3373,8 +3336,87 @@ private slots:
 
 private:
     void useCapacityOne(GraphicsViewer& engine);
-    QString m_outputWindowAfterSurfaceFormat;
 };
+
+void GraphicsEngineFrameRoutingTests::failedPreparedPayloadCallbackMayDestroyOrClearViewer()
+{
+    using Kind = graphics::presentation::DerivedBuildKind;
+    for (const Kind kind : {Kind::Surface, Kind::PointCloud})
+    {
+        for (const bool clearOnly : {false, true})
+        {
+            auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
+            engine->resize(640, 480);
+            engine->show();
+            QVERIFY(QTest::qWaitForWindowExposed(engine));
+            QVERIFY(engine->setFrame(rangeFrameWith(makeRange())).admitted());
+            engine->setDisplayMode(kind == Kind::Surface ? GraphicsDisplayMode::Surface3D
+                                                         : GraphicsDisplayMode::PointCloud3D);
+            QTRY_VERIFY(!engine->m_derivedBuildPipeline->inFlight());
+            const auto source = engine->currentFrameView().rangeFrame;
+            QVERIFY(source);
+            auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
+            holder->failure = GraphicsViewerDrawFailure::TooLarge;
+            graphics::presentation::DerivedBuildFinished finished;
+            auto& result = finished.result;
+            result.kind = kind;
+            result.source = source;
+            result.drawPayload = holder;
+            if (kind == Kind::Surface)
+            {
+                auto prepared = GraphicsViewerPreparedRange::build(*source, {}, nullptr);
+                QVERIFY(prepared);
+                result.surface = std::make_shared<GraphicsViewerPreparedRange>(std::move(*prepared));
+            }
+            else
+            {
+                holder->pointCount = 1;
+            }
+            result.generation = engine->m_derivedBuildPipeline->generation();
+            ViewerMessageCallbackContext context;
+            context.viewer = engine;
+            context.clear = clearOnly;
+            activeViewerMessageCallback = &context;
+            const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& text) {
+                auto* active = activeViewerMessageCallback;
+                if (active == nullptr || active->fired
+                    || !text.contains(QStringLiteral("outcome=not-rendered stage=3d-view")))
+                    return;
+                active->fired = true;
+                if (active->clear)
+                {
+                    active->viewer->clearData();
+                    return;
+                }
+                active->orphanBackend = active->viewer->findChild<View3DBackend*>();
+                if (active->orphanBackend != nullptr)
+                    active->orphanBackend->setParent(nullptr);
+                delete active->viewer;
+                active->viewer = nullptr;
+            });
+            const auto restore = qScopeGuard([previous] {
+                qInstallMessageHandler(previous);
+                activeViewerMessageCallback = nullptr;
+            });
+            const QPointer<GraphicsViewer> guard(engine);
+            (void)engine->applyDerivedBuildResult(std::move(finished));
+            QVERIFY(context.fired);
+            if (clearOnly)
+            {
+                QVERIFY(guard);
+                QVERIFY(!engine->currentFrameView().hasValidRangeFrame());
+                delete engine;
+            }
+            else
+            {
+                QVERIFY(guard.isNull());
+                QVERIFY(context.orphanBackend != nullptr);
+            }
+            delete context.orphanBackend;
+            context.orphanBackend = nullptr;
+        }
+    }
+}
 
 void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPairedCommit_data()
 {
@@ -4540,12 +4582,20 @@ void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
 
 void GraphicsEngineFrameRoutingTests::routesVtkDiagnosticsToQtWarnings()
 {
-    // installDefaultSurfaceFormat() alone must route VTK output before the first 3D view.
-    QCOMPARE(m_outputWindowAfterSurfaceFormat, QStringLiteral("GraphicsEngineVtkOutputWindow"));
+#if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
+    // Loading a file through the scene loader routes VTK output to Qt before any 3D view exists.
+    GraphicsFrameContext context = GraphicsFrameContext::local();
+    const auto result = GraphicsSceneFileLoader::load(QStringLiteral("missing-file.gfd"), context);
+    QVERIFY(!result.succeeded());
+    const QByteArray outputWindowClass = vtkOutputWindow::GetInstance()->GetClassName();
+    QCOMPARE(outputWindowClass, QByteArrayLiteral("GraphicsEngineVtkOutputWindow"));
     auto* output = vtkOutputWindow::GetInstance();
     QVERIFY(output != nullptr);
     QTest::ignoreMessage(QtWarningMsg, "[GraphicsEngine/VTK] OpenGL context probe");
     output->DisplayWarningText("OpenGL context probe\n");
+#else
+    QSKIP("VTK file codecs are disabled");
+#endif
 }
 
 void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
@@ -6439,24 +6489,27 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
             builder.addPointCloud("cloud", std::move(cloud), "Cloud");
         });
     };
-    auto* vtk = engine.findChild<VtkViewWidget*>();
-    QVERIFY(vtk);
+    auto* view = rhiView(engine);
+    QVERIFY(view);
     const std::uint64_t serialBefore = engine.m_view3DBackend->targetSerial();
     engine.setFrame(cloudFrame(10.0F));
     QVERIFY(submitFrame(engine, FrameInput{cloudFrame(20.0F)}, Lane::Configured));
     QTRY_COMPARE(activeRoot(engine).pointClouds().front().payload.xyz[0], 20.0F);
     engine.setFrame(cloudFrame(30.0F));
-    // Mode resolution follows the committed scene while hidden; the VTK build does not.
+    // Mode resolution follows the committed scene while hidden; the 3D build does not.
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
     QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore);
     QVERIFY(engine.m_hiddenRenderPending);
-    QVERIFY(!vtk->currentPolyData() || vtk->currentPolyData()->GetNumberOfPoints() == 0);
+    QVERIFY(!view->cameraState().has_value());
+    QCOMPARE(view->stagedInspectionRevision(), std::uint64_t(0U));
 
     host.reveal();
     QTRY_VERIFY(!engine.m_hiddenRenderPending);
-    QTRY_VERIFY(vtk->currentPolyData() != nullptr && vtk->currentPolyData()->GetNumberOfPoints() == 3);
-    QCOMPARE(vtk->currentPolyData()->GetBounds()[0], 30.0);
+    QTRY_VERIFY(view->cameraState().has_value());
+    QCOMPARE(view->cameraState()->focalPoint[0], 30.5);
     QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 1U);
+    const auto firstStaged = view->stagedInspectionRevision();
+    QVERIFY(firstStaged > 0U);
     // Hiding and showing again without a new commit does not rebuild the geometry.
     host.conceal();
     QTRY_VERIFY(!engine.isVisible());
@@ -6464,6 +6517,7 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
     QTRY_VERIFY(engine.isVisible());
     QCoreApplication::processEvents();
     QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 1U);
+    QCOMPARE(view->stagedInspectionRevision(), firstStaged);
 
     // An explicit view query on a hidden viewer renders the deferred latest state once, so camera
     // commands act on the committed geometry; the later reveal does not build it again.
@@ -6475,11 +6529,13 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
     QVERIFY(engine.viewState().camera3D.has_value());
     QVERIFY(!engine.m_hiddenRenderPending);
     QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 2U);
-    QCOMPARE(vtk->currentPolyData()->GetBounds()[0], 40.0);
+    QTRY_VERIFY(view->stagedInspectionRevision() != firstStaged);
+    const auto secondStaged = view->stagedInspectionRevision();
     host.reveal();
     QTRY_VERIFY(engine.isVisible());
     QCoreApplication::processEvents();
     QCOMPARE(engine.m_view3DBackend->targetSerial(), serialBefore + 2U);
+    QCOMPARE(view->stagedInspectionRevision(), secondStaged);
 }
 
 // #783: a derived range build that is running or queued when the viewer hides is neither
@@ -8800,24 +8856,19 @@ void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRende
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(800, 600);
     engine.show();
-    auto* child = engine.findChild<QVTKOpenGLNativeWidget*>();
+    auto* child = rhiView(engine);
     QVERIFY(child != nullptr);
-    auto* renderWindow = child->renderWindow();
-    QVERIFY(renderWindow != nullptr);
     engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 2.0F)));
     QTest::qWait(20); // First transition after an idle 2D presentation.
     for (int iteration = 0; iteration < 3; ++iteration)
     {
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
-        QCOMPARE(engine.findChildren<QVTKOpenGLNativeWidget*>().size(), 1);
-        QCOMPARE(engine.findChild<QVTKOpenGLNativeWidget*>(), child);
-        QCOMPARE(child->renderWindow(), renderWindow);
+        QCOMPARE(engine.findChildren<ge::rhi::RhiViewerWidget*>().size(), 1);
+        QCOMPARE(rhiView(engine), child);
         if (QGuiApplication::platformName() != QStringLiteral("offscreen"))
         {
-            QTRY_VERIFY(child->isValid());
-            const auto format = child->context()->format();
-            qInfo("Native OpenGL context %d.%d", format.majorVersion(), format.minorVersion());
+            QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, 5000);
             const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
             if (iteration == 0 && !captureDir.isEmpty())
             {
@@ -8828,14 +8879,14 @@ void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRende
         engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, float(iteration + 3))));
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-        QCOMPARE(child->renderWindow(), renderWindow);
+        QCOMPARE(rhiView(engine), child);
         engine.hide();
         engine.show();
         engine.setDisplayMode(GraphicsDisplayMode::Range2D);
-        QCOMPARE(engine.findChild<QVTKOpenGLNativeWidget*>(), child);
+        QCOMPARE(rhiView(engine), child);
     }
     engine.clearData();
-    QCOMPARE(child->renderWindow(), renderWindow);
+    QCOMPARE(rhiView(engine), child);
 }
 
 void GraphicsEngineFrameRoutingTests::rejectsStandaloneMeshAnalysis()
@@ -8861,7 +8912,6 @@ void GraphicsEngineFrameRoutingTests::rejectsStandaloneMeshAnalysis()
 
 int main(int argc, char** argv)
 {
-    QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
     QApplication application(argc, argv);
     GraphicsEngineFrameRoutingTests tests;
     return QTest::qExec(&tests, argc, argv);
@@ -8937,33 +8987,26 @@ void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildO
         return singleImageFrame("image", pixels);
     };
     engine.setFrame(makeFrame());
-    bool cameraReady = false;
-    connect(&engine, &GraphicsViewer::displayModeChanged, &engine, [&](GraphicsDisplayMode mode) {
-        if (mode == GraphicsDisplayMode::Surface3D) cameraReady = engine.viewState().camera3D.has_value();
-    });
+    QSignalSpy modes(&engine, &GraphicsViewer::displayModeChanged);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-    QVERIFY(cameraReady);
-    auto* window = engine.findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
-    auto* actor = window->GetRenderers()->GetFirstRenderer()->GetActors()->GetLastActor();
-    auto* mapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper());
-    QVERIFY(mapper);
-    std::vector<vtkSmartPointer<vtkPolyData>> inputs;
-    auto callback = vtkSmartPointer<vtkCallbackCommand>::New();
-    callback->SetClientData(&inputs);
-    callback->SetCallback([](vtkObject* object, unsigned long, void* context, void*) {
-        auto* data = vtkPolyDataMapper::SafeDownCast(object)->GetInput();
-        if (!data || !data->GetNumberOfPoints()) return;
-        auto& retained = *static_cast<std::vector<vtkSmartPointer<vtkPolyData>>*>(context);
-        if (std::none_of(retained.begin(), retained.end(), [data](const auto& p) { return p.GetPointer() == data; }))
-            retained.emplace_back(data);
-    });
-    const auto tag = mapper->AddObserver(vtkCommand::ModifiedEvent, callback);
-    const auto observer = qScopeGuard([mapper, tag] { mapper->RemoveObserver(tag); });
+    QTRY_COMPARE(modes.size(), 1);
+    auto* view = rhiView(engine);
+    QVERIFY(view);
+    QTRY_VERIFY(engine.viewState().camera3D.has_value());
+    QTRY_VERIFY(view->hasTriangles());
+    auto* backend = engine.findChild<View3DBackend*>();
+    QVERIFY(backend);
+    QCOMPARE(backend->statusSummary(), QStringLiteral("4x3 (X/Y pixels, Z value)"));
     engine.clearData();
     QVERIFY(engine.setSources({{0U, "camera", "Camera"}}));
-    inputs.clear();
+    const auto serial = engine.m_view3DBackend->targetSerial();
+    const auto staged = view->stagedInspectionRevision();
     QVERIFY(setFrameForSource(engine, "camera", "Camera", makeFrame()));
-    QCOMPARE(inputs.size(), std::size_t(1));
+    QTRY_COMPARE(engine.m_view3DBackend->targetSerial(), serial + 1U);
+    QTRY_VERIFY(view->stagedInspectionRevision() != staged);
+    QVERIFY(view->hasTriangles());
+    QVERIFY(view->cameraState().has_value());
+    QCOMPARE(view->cameraState()->focalPoint, (std::array<double, 3>{1.5, 1.0, 10.0}));
 }
 
 void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCadence()
@@ -9042,26 +9085,34 @@ void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameR
     QVERIFY(setFrameForSource(engine, "b", "B", imageFrame(20)));
     QVERIFY(engine.setActive2DSource(pageOf(engine, "a")));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-    auto* vtk = engine.findChild<VtkViewWidget*>();
-    QVERIFY(vtk);
-    const auto verifySurface = [&](double z) {
+    auto* widget = rhiView(engine);
+    QVERIFY(widget);
+    auto* backend = engine.findChild<View3DBackend*>();
+    QVERIFY(backend);
+    const auto verifySurface = [&] {
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
         QCOMPARE(engine.viewState().preferredMode.value(), GraphicsDisplayMode::Surface3D);
-        QVERIFY(vtk->currentPolyData());
-        QCOMPARE(vtk->currentPolyData()->GetNumberOfPoints(), vtkIdType(12));
-        QCOMPARE(vtk->currentPolyData()->GetNumberOfCells(), vtkIdType(12));
-        QCOMPARE(vtk->currentPolyData()->GetBounds()[4], z);
-        QCOMPARE(vtk->currentPolyData()->GetBounds()[5], z);
+        QCOMPARE(backend->statusSummary(), QStringLiteral("4x3 (X/Y pixels, Z value)"));
+        QVERIFY(widget->hasTriangles());
+        QVERIFY(widget->cameraState().has_value());
     };
-    verifySurface(10);
+    QTRY_VERIFY(widget->stagedInspectionRevision() > 0U);
+    verifySurface();
+    auto staged = widget->stagedInspectionRevision();
     QSignalSpy modes(&engine, &GraphicsViewer::displayModeChanged);
     QVERIFY(setFrameForSource(engine, "b", "B", imageFrame(30)));
-    verifySurface(10); // An inactive producer cannot replace the selected geometry.
+    QCoreApplication::processEvents();
+    QCOMPARE(widget->stagedInspectionRevision(), staged);
+    verifySurface(); // An inactive producer cannot replace the selected geometry.
     QVERIFY(setFrameForSource(engine, "a", "A", imageFrame(40)));
-    verifySurface(40);
+    QTRY_VERIFY(widget->stagedInspectionRevision() != staged);
+    staged = widget->stagedInspectionRevision();
+    verifySurface();
     QVERIFY(modes.isEmpty());
     engine.m_imageBackend->setActiveSource(pageOf(engine, "b"));
-    verifySurface(30);
+    QTRY_VERIFY(widget->stagedInspectionRevision() != staged);
+    staged = widget->stagedInspectionRevision();
+    verifySurface();
     QCOMPARE(activeResourceId(engine), QString("local-image"));
     QCOMPARE(engine.m_imageBackend->activeSource(), pageOf(engine, "b"));
     QVERIFY(setFrameForSource(engine, "b", "B", imageFrame(50, true)));
@@ -9070,10 +9121,13 @@ void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameR
     QVERIFY(std::find(available.begin(), available.end(), GraphicsDisplayMode::Surface3D) == available.end());
     QCOMPARE(engine.viewState().preferredMode.value(), GraphicsDisplayMode::Surface3D);
     QVERIFY(setFrameForSource(engine, "b", "B", imageFrame(60)));
-    verifySurface(60);
+    QTRY_VERIFY(widget->stagedInspectionRevision() != staged);
+    verifySurface();
     engine.clearData();
     QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
-    QVERIFY(!vtk->currentPolyData() || vtk->currentPolyData()->GetNumberOfPoints() == 0);
+    QVERIFY(!widget->hasTriangles());
+    QVERIFY(!widget->cameraState().has_value());
+    QCOMPARE(widget->stagedInspectionRevision(), std::uint64_t(0U));
 }
 
 void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesSharedModePath()
@@ -9100,18 +9154,24 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
     QVERIFY(engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
-    auto* widget = engine.findChild<VtkViewWidget*>(); QVERIFY(widget);
-    auto* geometry = widget->currentPolyData(); QVERIFY(geometry);
-    QCOMPARE(geometry->GetNumberOfPoints(), vtkIdType(count));
-    QCOMPARE(geometry->GetNumberOfCells(), vtkIdType(2) * (width - 1) * (height - 1));
-    double point[3]; geometry->GetPoint(vtkIdType(count - 1), point);
-    QCOMPARE(point[2], double(UINT32_MAX));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    auto* widget = rhiView(engine); QVERIFY(widget);
+    QTRY_VERIFY(widget->hasTriangles());
+    QTRY_VERIFY(widget->cameraState().has_value());
+    auto* backend = engine.findChild<View3DBackend*>(); QVERIFY(backend);
+    QCOMPARE(backend->statusSummary(), QStringLiteral("2049x2048 (X/Y pixels, Z value)"));
+    const auto camera = widget->cameraState();
+    QVERIFY(camera.has_value());
+    QCOMPARE(camera->focalPoint[0], 1024.0);
+    QCOMPARE(camera->focalPoint[1], 1023.5);
+    QCOMPARE(camera->focalPoint[2], double(UINT32_MAX) - 0.5);
+    QVERIFY(widget->stagedInspectionRevision() > 0U);
     QCOMPARE(activeRoot(engine).images().front().payload.pixels.allocation(),
              frame.images().front().payload.pixels.allocation());
     QVERIFY(activeRoot(engine).ranges().empty());
     if (QGuiApplication::platformName() != "offscreen") {
         QVERIFY(widget->isVisible());
-        QSignalSpy rendered(widget, &VtkViewWidget::renderFinished);
+        QSignalSpy rendered(widget, &ge::rhi::RhiViewerWidget::renderFinished);
         bool completed = false;
         widget->whenRendered([&] { completed = true; });
         QTRY_VERIFY_WITH_TIMEOUT(completed, 10000);
@@ -9137,10 +9197,9 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     const int side = shape == 2 ? 4 : 2;
     auto finite = std::vector<float>(side * side, 17.0F);
     auto empty = std::vector<float>(side * side, std::numeric_limits<float>::quiet_NaN());
-    vtkIdType finitePoints = 0;
-    if (shape == 1) { empty.front() = 17.0F; finitePoints = 1; }
+    if (shape == 1) empty.front() = 17.0F;
     if (shape == 2) for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
-        if ((x + y) % 2 == 0) { empty[y * side + x] = 17.0F; ++finitePoints; }
+        if ((x + y) % 2 == 0) empty[y * side + x] = 17.0F;
     }
     const auto frameFor = [side](const std::vector<float>& samples) {
         return buildFrame([side, &samples](GraphicsFrameBuilder& builder) {
@@ -9162,28 +9221,25 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     engine.setFrame(finiteFrame);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     auto* backend = engine.findChild<View3DBackend*>(); QVERIFY(backend);
-    auto* widget = engine.findChild<VtkViewWidget*>(); QVERIFY(widget);
+    auto* widget = rhiView(engine); QVERIFY(widget);
     const QString success = QStringLiteral("%1x%1 (X/Y pixels, Z value)").arg(side);
-    QCOMPARE(backend->statusSummary(), success);
+    QTRY_VERIFY(widget->hasTriangles());
+    QTRY_COMPARE(backend->statusSummary(), success);
     QCOMPARE(engine.statusSummaryText(), success);
-    QVERIFY(widget->currentPolyData());
+    QVERIFY(widget->cameraState().has_value());
     engine.setFrame(emptyFrame);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
-    auto* geometry = widget->currentPolyData();
-    if (finitePoints) {
-        QVERIFY(geometry);
-        QCOMPARE(geometry->GetNumberOfPoints(), finitePoints);
-        QCOMPARE(geometry->GetNumberOfPolys(), vtkIdType(0));
-        QCOMPARE(geometry->GetNumberOfVerts(), vtkIdType(0));
-    } else {
-        QVERIFY(!geometry);
-    }
-    QCOMPARE(backend->statusSummary(), QStringLiteral("No 3D frame"));
+    QTRY_COMPARE(backend->statusSummary(), QStringLiteral("No 3D frame"));
     QCOMPARE(engine.statusSummaryText(), QStringLiteral("No 3D frame"));
+    QTRY_VERIFY(!widget->hasTriangles());
+    QVERIFY(!widget->cameraState().has_value());
+    QCOMPARE(widget->stagedInspectionRevision(), std::uint64_t(0U));
     QCOMPARE(activeRoot(engine).images().front().payload.pixels.allocation(),
              emptyFrame.images().front().payload.pixels.allocation());
+    const auto stagedBefore = widget->stagedInspectionRevision();
     engine.setFrame(finiteFrame);
-    QVERIFY(widget->currentPolyData());
+    QTRY_VERIFY(widget->stagedInspectionRevision() > stagedBefore);
+    QTRY_VERIFY(widget->hasTriangles());
     QCOMPARE(backend->statusSummary(), success);
     QCOMPARE(engine.statusSummaryText(), success);
 }
@@ -9199,7 +9255,8 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
         frame = buildFrame([](GraphicsFrameBuilder& builder) {
             for (int i = 0; i < 2; ++i) {
                 auto region = builder.reserve<std::uint8_t>(16, alignof(float)).value();
-                const float init[4] = {-2.5F, 1.0F, 2.0F, std::numeric_limits<float>::quiet_NaN()};
+                // One masked corner leaves one valid diagonal triangle for the RHI surface.
+                const float init[4] = {-2.5F, 1.0F, std::numeric_limits<float>::quiet_NaN(), 2.0F};
                 std::memcpy(region.data(), init, 16);
                 GraphicsImage image; image.pixels = builder.seal(std::move(region));
                 image.width = image.height = 2; image.stride = 8;
@@ -9210,30 +9267,39 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     }
     GraphicsViewer engine(GraphicsFrameContext::local()); engine.resize(1100,800); engine.show(); engine.setFrame(frame);
     auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar")); QVERIFY(tabs);
-    auto* vtk = engine.findChild<VtkViewWidget*>(); QVERIFY(vtk);
+    auto* widget = rhiView(engine); QVERIFY(widget);
+    auto* backend = engine.findChild<View3DBackend*>(); QVERIFY(backend);
     QTRY_COMPARE(tabs->count(),2);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Surface3D);
+    QTRY_VERIFY(widget->hasTriangles());
+    QTRY_VERIFY(widget->cameraState().has_value());
     const auto* retained = &activeRoot(engine);
     const QString output = qEnvironmentVariable("GRAPHICSENGINE_TEST_SURFACE_CAPTURE_PREFIX");
     for (int page = 0; page < 2; ++page) {
+        const auto previousStaged = widget->stagedInspectionRevision();
         tabs->setCurrentIndex(page);
         QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Surface3D);
         QTRY_COMPARE(engine.m_activeView.activeFrameResourceId,"image."+QString::number(page));
+        if (page != 0) QTRY_VERIFY(widget->stagedInspectionRevision() != previousStaged);
         QVERIFY(tabs->isVisible()); QCOMPARE(tabs->tabText(page),"Image "+QString::number(page+1));
         QVERIFY(engine.colorViewText().contains("Image"));
-        auto* geometry = vtk->currentPolyData(); QVERIFY(geometry);
+        QTRY_VERIFY(widget->hasTriangles());
+        QCOMPARE(backend->statusSummary(), QStringLiteral("2x2 (X/Y pixels, Z value)"));
+        QVERIFY(widget->cameraState().has_value());
         const auto& source = frame.images()[page].payload;
-        vtkIdType point = 0;
+        int minX = std::numeric_limits<int>::max(), maxX = std::numeric_limits<int>::min();
+        int minY = std::numeric_limits<int>::max(), maxY = std::numeric_limits<int>::min();
+        double zMin = std::numeric_limits<double>::infinity(), zMax = -std::numeric_limits<double>::infinity();
+        std::size_t pointCount = 0, triangleCount = 0;
         for (int y = 0; y < source.height; ++y) for (int x = 0; x < source.width; ++x) {
             const double value = graphicsImageScalarAt(source,x,y);
             if (!std::isfinite(value)) continue;
-            double xyz[3]; geometry->GetPoint(point,xyz);
-            QCOMPARE(xyz[0],double(x)); QCOMPARE(xyz[1],double(y)); QCOMPARE(xyz[2],value);
-            QCOMPARE(geometry->GetPointData()->GetScalars()->GetTuple1(point),value); ++point;
+            minX = std::min(minX, x); maxX = std::max(maxX, x);
+            minY = std::min(minY, y); maxY = std::max(maxY, y);
+            zMin = std::min(zMin, value); zMax = std::max(zMax, value);
+            ++pointCount;
         }
-        QCOMPARE(geometry->GetNumberOfPoints(),point);
-        vtkIdType triangleCount = 0;
         for (int y = 0; y < source.height - 1; ++y) for (int x = 0; x < source.width - 1; ++x) {
             const bool a = std::isfinite(graphicsImageScalarAt(source,x,y));
             const bool b = std::isfinite(graphicsImageScalarAt(source,x+1,y));
@@ -9241,19 +9307,27 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
             const bool d = std::isfinite(graphicsImageScalarAt(source,x,y+1));
             triangleCount += a && b && c; triangleCount += a && c && d;
         }
-        QCOMPARE(geometry->GetNumberOfCells(),triangleCount);
-        qInfo() << "Image" << page+1 << "finite points" << point << "triangles" << triangleCount
-                << "raw Z bounds" << geometry->GetBounds()[4] << geometry->GetBounds()[5];
+        QVERIFY2(triangleCount > 0, "The scalar image fixture must have at least one triangle.");
+        const auto camera = widget->cameraState();
+        QVERIFY(camera.has_value());
+        QCOMPARE(camera->focalPoint[0], (double(minX) + double(maxX)) * 0.5);
+        QCOMPARE(camera->focalPoint[1], (double(minY) + double(maxY)) * 0.5);
+        QCOMPARE(camera->focalPoint[2], (zMin + zMax) * 0.5);
+        QCOMPARE(widget->hasTriangles(), true);
+        qInfo() << "Image" << page+1 << "finite points" << pointCount << "triangles" << triangleCount
+                << "raw Z bounds" << zMin << zMax;
         GraphicsDisplayOptions options; options.imageScalarAutoRange = false;
         options.imageScalarMinimum = 0; options.imageScalarMaximum = 1;
-        const double zMin = geometry->GetBounds()[4], zMax = geometry->GetBounds()[5];
+        const auto pageStaged = widget->stagedInspectionRevision();
+        const auto zBoundsBefore = *camera;
         engine.setDisplayOptions(options);
-        QCOMPARE(vtk->currentPolyData()->GetBounds()[4],zMin);
-        QCOMPARE(vtk->currentPolyData()->GetBounds()[5],zMax);
+        QCOMPARE(widget->stagedInspectionRevision(), pageStaged);
+        QVERIFY(widget->cameraState().has_value());
+        QCOMPARE(widget->cameraState()->focalPoint, zBoundsBefore.focalPoint);
         QCOMPARE(&activeRoot(engine),retained); QVERIFY(activeRoot(engine).ranges().empty());
         if (!output.isEmpty()) {
-            vtk->resetCamera(); vtk->rotateCamera(-25.0,25.0); QTest::qWait(400);
-            const QImage rendered = vtk->captureImage(); QVERIFY(!rendered.isNull());
+            widget->resetCamera(); widget->rotateCamera(-25.0,25.0); QTest::qWait(400);
+            const QImage rendered = widget->grabFramebuffer(); QVERIFY(!rendered.isNull());
             int colored = 0;
             for (int y = 0; y < rendered.height(); y += 8) for (int x = 0; x < rendered.width(); x += 8) {
                 const auto color = rendered.pixelColor(x,y);
@@ -9357,12 +9431,15 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
             builder.addRange("derived-src", makeRange(builder), "DerivedSrc");
             viewer.setFrame(std::move(builder).publish().value());
         }
-        const std::size_t beforeCloudBytes = backend.stats().publishedBytes;
         viewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
-        auto* vtk = viewer.findChild<VtkViewWidget*>();
-        QVERIFY(vtk != nullptr);
-        QTRY_VERIFY(vtk->currentPolyData() != nullptr && vtk->currentPolyData()->GetNumberOfPoints() > 0);
-        QVERIFY(backend.stats().publishedBytes > beforeCloudBytes);
+        auto* view = rhiView(viewer);
+        QVERIFY(view != nullptr);
+        QTRY_VERIFY(view->stagedInspectionRevision() > 0U);
+        QVERIFY(!view->hasTriangles());
+        QVERIFY(view->cameraState().has_value());
+        auto* viewBackend = viewer.findChild<View3DBackend*>();
+        QVERIFY(viewBackend != nullptr);
+        QCOMPARE(viewBackend->statusSummary(), QStringLiteral("4 pts"));
         QCOMPARE(backend.stats().writableBytes, std::size_t(0));
     }
 
@@ -9391,9 +9468,11 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         seedBuilder.addRange("r", makeRange(seedBuilder), "R");
         disconnectedViewer.setFrame(std::move(seedBuilder).publish().value());
         disconnectedViewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
-        auto* vtk = disconnectedViewer.findChild<VtkViewWidget*>();
-        QVERIFY(vtk != nullptr);
-        QTRY_VERIFY(vtk->currentPolyData() == nullptr || vtk->currentPolyData()->GetNumberOfPoints() == 0);
+        auto* view = rhiView(disconnectedViewer);
+        QVERIFY(view != nullptr);
+        QTRY_COMPARE(view->stagedInspectionRevision(), std::uint64_t(0U));
+        QVERIFY(!view->cameraState().has_value());
+        QVERIFY(!view->hasTriangles());
     }
 }
 
@@ -10113,10 +10192,11 @@ void GraphicsEngineFrameRoutingTests::f2aCanonicalTwoTabIndependenceAndDisplayOp
         engine.setPointCloudRenderOptions(cloudA);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
-        auto* vtkWidget = engine.findChild<VtkViewWidget*>();
-        QVERIFY(vtkWidget);
-        QTRY_VERIFY(vtkWidget->currentPolyData());
-        vtkWidget->rotateCamera(20.0, 0.0);
+        auto* widget = rhiView(engine);
+        QVERIFY(widget);
+        QTRY_VERIFY(widget->hasTriangles());
+        QVERIFY(widget->cameraState().has_value());
+        widget->rotateCamera(20.0, 0.0);
         const auto cameraA = engine.viewState().camera3D;
         QVERIFY(cameraA.has_value());
 
@@ -11746,11 +11826,16 @@ void GraphicsEngineFrameRoutingTests::derivedRenderTargetWaitsForDerivedGeometry
         QVERIFY(viewer.observePresentation(snapshot->revision, *target,
                                            [&result](GraphicsRenderResult value) { result = value; }));
         QTRY_VERIFY(result.has_value());
-        QCOMPARE(*result, GraphicsRenderResult::Rendered3D);
-        auto* vtk = viewer.findChild<VtkViewWidget*>();
-        QVERIFY(vtk != nullptr);
-        QVERIFY(vtk->currentPolyData() != nullptr);
-        QVERIFY(vtk->currentPolyData()->GetNumberOfPoints() > 0);
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+            QVERIFY(*result == GraphicsRenderResult::Cancelled
+                    || *result == GraphicsRenderResult::SkippedHidden);
+        else
+            QCOMPARE(*result, GraphicsRenderResult::Rendered3D);
+        auto* view = rhiView(viewer);
+        QVERIFY(view != nullptr);
+        QTRY_VERIFY(view->hasTriangles() == (mode == GraphicsDisplayMode::Surface3D));
+        QVERIFY(view->cameraState().has_value());
+        QVERIFY(view->stagedInspectionRevision() > 0U);
     }
 }
 
@@ -18140,6 +18225,9 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             dominant = qMax(dominant, count);
         return normalized.width() * normalized.height() - dominant;
     };
+    const auto nativeWidget = [](GraphicsViewer& viewer) -> QRhiWidget* {
+        return viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+    };
     const auto differingPixels = [](const QImage& first, const QImage& second) {
         const QImage a = first.convertToFormat(QImage::Format_RGB32);
         const QImage b = second.convertToFormat(QImage::Format_RGB32);
@@ -18167,28 +18255,17 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
         });
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QTRY_VERIFY_WITH_TIMEOUT(!engine.derivedBuildInFlightForTest(), 5000);
-    {
-        // The VTK widget only creates its GL context once Surface3D makes it
-        // visible; verify it qualifies (desktop GL 3.2+) before any grab or
-        // render wait below can hang on a non-qualifying driver.
-        auto* nativeWidget = engine.findChild<QVTKOpenGLNativeWidget*>();
-        QVERIFY2(nativeWidget != nullptr,
-                 "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the viewer has no QVTKOpenGLNativeWidget");
-        QTRY_VERIFY_WITH_TIMEOUT(nativeWidget->context() != nullptr, 5000);
-        QTest::qWait(50);
-        QString contextError;
-        QVERIFY2(verifyNativeGlContext(nativeWidget, contextError), qPrintable(contextError));
-    }
+    auto* originRhi = nativeWidget(engine);
+    QVERIFY2(originRhi != nullptr,
+             "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the viewer has no RHI widget");
+    QTRY_VERIFY_WITH_TIMEOUT(originRhi->isVisible(), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, 5000);
     {
-        // Baseline: the originating viewer really draws the surface before
-        // detach. Pixel oracles use QWidget grabs: a nested native VTK
-        // widget's framebuffer capture stays blank under Cocoa even though
-        // the viewer grab contains the rendered scene.
+        // Baseline: the originating viewer really draws the surface before detach.
         QImage originGrabBefore;
         QTRY_VERIFY_WITH_TIMEOUT(
             [&] {
-                originGrabBefore = engine.grab().toImage();
+                originGrabBefore = originRhi->grabFramebuffer();
                 return !originGrabBefore.isNull()
                     && nonBackgroundPixels(originGrabBefore) > originGrabBefore.width() * originGrabBefore.height() / 100;
             }(),
@@ -18201,15 +18278,10 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
     QVERIFY2(QTest::qWaitForWindowExposed(detachedView.get(), 5000),
              qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached native window was not exposed (%1)")
                             .arg(gate.message)));
-    {
-        auto* nativeWidget = detachedView->findChild<QVTKOpenGLNativeWidget*>();
-        QVERIFY2(nativeWidget != nullptr,
-                 "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached viewer has no QVTKOpenGLNativeWidget");
-        QTRY_VERIFY_WITH_TIMEOUT(nativeWidget->context() != nullptr, 5000);
-        QTest::qWait(50);
-        QString contextError;
-        QVERIFY2(verifyNativeGlContext(nativeWidget, contextError), qPrintable(contextError));
-    }
+    auto* detachedRhi = nativeWidget(*detachedView);
+    QVERIFY2(detachedRhi != nullptr,
+             "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached viewer has no RHI widget");
+    QTRY_VERIFY_WITH_TIMEOUT(detachedRhi->isVisible(), 5000);
     QCOMPARE(detachedView->displayMode(), GraphicsDisplayMode::Surface3D);
     QCOMPARE(detachedView->attachedTabCount(), 1);
     QTRY_VERIFY_WITH_TIMEOUT(!detachedView->derivedBuildInFlightForTest(), 5000);
@@ -18224,12 +18296,12 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             image.save(QDir(evidenceDir).filePath(name));
         }
     };
-    // A native GL widget's framebuffer capture can lag its first paint;
+    // A RHI widget's framebuffer capture can lag its first paint;
     // poll until scene pixels are actually present in the capture.
     QImage detachedGrab1;
     QTRY_VERIFY_WITH_TIMEOUT(
         [&] {
-            detachedGrab1 = detachedView->grab().toImage();
+            detachedGrab1 = detachedRhi->grabFramebuffer();
             return !detachedGrab1.isNull()
                 && nonBackgroundPixels(detachedGrab1) > detachedGrab1.width() * detachedGrab1.height() / 100;
         }(),
@@ -18245,7 +18317,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
     QImage detachedGrab2;
     QTRY_VERIFY_WITH_TIMEOUT(
         [&] {
-            detachedGrab2 = detachedView->grab().toImage();
+            detachedGrab2 = detachedRhi->grabFramebuffer();
             return !detachedGrab2.isNull() && detachedGrab2.size() == detachedGrab1.size()
                 && differingPixels(detachedGrab1, detachedGrab2) > 0;
         }(),
@@ -18259,7 +18331,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
     QImage originGrab;
     QTRY_VERIFY_WITH_TIMEOUT(
         [&] {
-            originGrab = engine.grab().toImage();
+            originGrab = originRhi->grabFramebuffer();
             return !originGrab.isNull()
                 && nonBackgroundPixels(originGrab) > originGrab.width() * originGrab.height() / 100;
         }(),

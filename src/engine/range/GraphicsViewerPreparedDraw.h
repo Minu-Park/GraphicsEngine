@@ -2,14 +2,9 @@
 
 // Private to the Viewer worker and its 3D adapter. A payload packed on the
 // derived worker travels in this holder to the GUI thread, where the widget
-// stamps its inspection revision and resource and installs it. The holder is
-// complete in every configuration so renderer-neutral code can read the
-// point count; the packed payload member exists only where the RHI backend
-// is compiled in.
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+// stamps its inspection revision and resource and installs it.
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "graphics/rhi/RhiDrawCore.h"
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -32,9 +27,7 @@ enum class GraphicsViewerDrawFailure
 
 struct GraphicsViewerPreparedDrawPayload
 {
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
     std::optional<ge::rhi::DrawPayload> payload;
-#endif
     /** Point count of a cloud or a directly supplied mesh. An organized cloud
      *  keeps it also when packing failed, because its spans were released;
      *  zero for a derived surface and for an invalid cloud. */
@@ -47,15 +40,10 @@ struct GraphicsViewerPreparedDrawPayload
     /** False when packing failed; installing such a payload clears the view. */
     [[nodiscard]] bool isDrawable() const noexcept
     {
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
         return payload.has_value();
-#else
-        return false;
-#endif
     }
 };
 
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
 // The worker cannot know the widget's next internal revision, so it packs
 // with this placeholder; install replaces it on the GUI thread.
 inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
@@ -163,4 +151,3 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
     });
     return holder;
 }
-#endif
