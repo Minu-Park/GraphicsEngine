@@ -63,10 +63,14 @@ APT_PACKAGES = (
 QUERY_PACKAGES = (
     "libvtk9-dev", "libvtk9.5", "libtiff-dev", "mesa-vulkan-drivers", "libvulkan1",
 )
-FORBIDDEN_VTK_QT_PACKAGES = ("libvtk9-qt-dev", "libvtk9.5-qt")
+# The dependencies of libvtk9-dev install libvtk9.5-qt and the system Qt runtime, and the
+# VTK CMake files need those libraries to exist. Only a second Qt SDK is refused here;
+# check_loaded_qt() verifies that no built program loads the system Qt.
+FORBIDDEN_QT_SDK_PACKAGES = ("libvtk9-qt-dev", "qt6-base-dev", "qt6-base-private-dev")
+LOADED_LIBRARY = re.compile(r"^\s*(\S+) => (\S+)", re.MULTILINE)
 
 
-def check_no_vtk_qt_packages(status_lookup=None):
+def check_no_second_qt_sdk(status_lookup=None):
     if status_lookup is None:
         def status_lookup(package):
             result = subprocess.run(
@@ -75,9 +79,40 @@ def check_no_vtk_qt_packages(status_lookup=None):
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
             )
             return result.stdout
-    for package in FORBIDDEN_VTK_QT_PACKAGES:
-        if "installed" in status_lookup(package):
+    for package in FORBIDDEN_QT_SDK_PACKAGES:
+        if status_lookup(package).strip().endswith(" installed"):
             raise ValueError(f"{package} must not be installed beside pinned Qt 6.12")
+
+
+def verify_loaded_qt(name, text, library):
+    """Check one ldd listing: Qt comes from the pinned kit and no VTK Qt module is loaded."""
+    loaded = LOADED_LIBRARY.findall(text)
+    if not loaded or any(path == "not" for _, path in loaded):
+        raise ValueError(f"{name}: cannot resolve every shared library")
+    qt = [(entry, path) for entry, path in loaded if entry.startswith("libQt6")]
+    foreign = [path for _, path in qt if Path(path).resolve().parent != library.resolve()]
+    vtk_qt = [entry for entry, _ in loaded if re.match(r"libvtk\w*Qt", entry)]
+    if foreign or vtk_qt:
+        raise ValueError(f"{name} loads a Qt outside the pinned kit: {foreign + vtk_qt}")
+    return len(qt)
+
+
+def check_loaded_qt(build, registry, qt, env):
+    programs = {build / "workbench" / "GeWorkbench"}
+    for test in registry["tests"]:
+        program = Path(test.get("command", [""])[0])
+        if program.is_file() and build in program.parents:
+            programs.add(program)
+    users = 0
+    for program in sorted(programs):
+        listing = subprocess.run(
+            ("ldd", str(program)), check=True, env=env, text=True, encoding="utf-8",
+            errors="replace", stdout=subprocess.PIPE,
+        ).stdout
+        users += verify_loaded_qt(program.name, listing, qt / "lib") > 0
+    if not users:
+        raise ValueError("No built program uses the pinned Qt kit")
+    print(f"Pinned Qt is the only Qt of {users} Qt programs ({len(programs)} checked)", flush=True)
 
 
 def install_packages():
@@ -87,7 +122,7 @@ def install_packages():
         *APT_PACKAGES,
     )
     lane.run("dpkg-query", "-W", *QUERY_PACKAGES)
-    check_no_vtk_qt_packages()
+    check_no_second_qt_sdk()
     lane.run("c++", "--version")
     lane.run("cmake", "--version")
     lane.run("df", "-h", ".")
@@ -198,6 +233,10 @@ def main():
             "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
         registered = lane.check_registry(registry, EXPECTED)
         lane.run("cmake", "--build", build, "--parallel", "2", env=env)
+        # Before the build the registry holds no program path that exists, so read it again.
+        registry = json.loads(lane.run(
+            "ctest", "--test-dir", build, "--show-only=json-v1", capture=True, env=env))
+        check_loaded_qt(build, registry, qt, env)
         with tempfile.TemporaryDirectory(prefix="ge-linux-rhi-") as report_dir:
             report = Path(report_dir) / "ctest.xml"
             lane.run(
