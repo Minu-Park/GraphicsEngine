@@ -142,13 +142,13 @@ verify their original scope, but only a run with this RHI configuration attests 
 Hosted lanes build with `CMAKE_BUILD_PARALLEL_LEVEL=4` (4-way parallelism on the public hosted
 runners). To keep Windows RHI build times bounded without exposing GitHub Actions cache writes to
 pull requests, [GE main compiler cache warm](../../.github/workflows/main-cache-warm.yml) runs only
-on trusted `main` pushes (and manual `main` dispatches) with `contents: read`, builds the exact
-trusted `main` commit using hash-pinned `sccache` (`.github/scripts/compiler_cache.py`) in the same
-deterministic `candidate` and `RUNNER_TEMP/ge-rhi` paths, and saves the disk cache to Actions cache.
-It never checks out PR code, never writes commit statuses, and is not validation evidence. The
-Windows RHI validation lane restores that cache read-only (`actions/cache/restore` only, never
-`actions/cache/save`) and provisions `sccache` best-effort so a cache or download failure falls
-back to an uncached local compile rather than blocking or weakening validation.
+by manual `workflow_dispatch` on trusted `main` (no automatic `push` trigger) with `contents: read`,
+builds the exact trusted `main` commit using hash-pinned `sccache` (`.github/scripts/compiler_cache.py`)
+in the same deterministic `candidate` and `RUNNER_TEMP/ge-rhi` paths, and saves the disk cache to
+Actions cache. It never checks out PR code, never writes commit statuses, and is not validation
+evidence. The Windows RHI validation lane restores that cache read-only (`actions/cache/restore`
+only, never `actions/cache/save`) and provisions `sccache` best-effort so a cache or download
+failure falls back to an uncached local compile rather than blocking or weakening validation.
 
 Both existing headless jobs also opt into static native FramePlane with Qt/VTK
 discovery disabled. The two required parent/worker tests cover retained pixels
