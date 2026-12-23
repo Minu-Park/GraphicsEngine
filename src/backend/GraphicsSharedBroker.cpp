@@ -1495,6 +1495,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         bool desiredQuarantined = false;
         bool desiredRetired = false;
         GraphicsAllocationRef refToRelease;
+        // A connected owner's slot came back without an Idle event: its waiting grants must be told.
+        bool ownerSlotReleased = false;
     };
 
     struct PinSyncBatch final
@@ -1604,6 +1606,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         }
 
         const bool desiredPinned = computeDesiredPinnedLocked(backing);
+        const bool ownerSlotReleased = !desiredPinned && quarantineUncertainMappersLocked(backing);
         const bool desiredQuarantined =
             (backing.state == GraphicsBackingState::Retiring && !backing.quarantineEpochs.empty());
         const bool desiredRetired =
@@ -1614,7 +1617,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         if (desiredPinned == backing.arenaPinned
             && desiredQuarantined == backing.arenaQuarantined
             && desiredRetired == backing.arenaRetired
-            && refMatches)
+            && refMatches
+            && !ownerSlotReleased)
         {
             return;
         }
@@ -1636,7 +1640,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
             desiredPinned,
             desiredQuarantined,
             desiredRetired,
-            std::move(refToRelease)
+            std::move(refToRelease),
+            ownerSlotReleased
         };
         outHasSync = true;
     }
@@ -1690,6 +1695,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
 
         if (ev.kind == graphics_backend_detail::BrokerArenaEventKind::BecameIdle)
         {
+            // A quarantine that started while this event was on its way already took the block out of the idle list.
+            if (!backing.quarantineEpochs.empty()) return;
             releaseCreditAndSlotCountersLocked(backing);
             backing.blockRef = {};
             backing.arenaPinned = false;
@@ -1835,6 +1842,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     {
         if (lockedArena)
         {
+            if (sync.ownerSlotReleased) freedBatch.capacityAvailable = true;
             auto res = graphics_backend_detail::SharedArenaAccess::brokerUpdatePin(
                 lockedArena,
                 brokerId,
@@ -1877,6 +1885,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
             PendingPinSync& sync = items[i];
             if (lockedArena)
             {
+                if (sync.ownerSlotReleased) freedBatch.capacityAvailable = true;
                 auto res = graphics_backend_detail::SharedArenaAccess::brokerUpdatePin(
                     lockedArena,
                     brokerId,
@@ -2048,22 +2057,42 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         recordCreditDeltaLocked(backing.creditCell, -1);
     }
 
-    [[nodiscard]] bool mappedByUncertainWriterLocked(const BackingRecord& backing) const noexcept
+    /**
+     * Quarantines a backing without broker holders for every uncertainly disconnected writer that
+     * still maps it: such a writer may store into it until its exit is proven, whoever owned the
+     * last generation. The capacity of `quarantineEpochs` is reserved when a writer is installed
+     * and when an epoch is marked uncertain. Returns true when a connected owner got its slot back.
+     */
+    [[nodiscard]] bool quarantineUncertainMappersLocked(BackingRecord& backing) noexcept
     {
-        return std::any_of(backing.installedWriterPeers.begin(), backing.installedWriterPeers.end(),
-            [this](const PeerEpochKey& key) {
-                const auto it = epochs.find(key.epoch);
-                return it != epochs.end() && it->second.status == EpochStatus::UncertainDisconnected;
-            });
+        bool mapped = false;
+        for (const PeerEpochKey& key : backing.installedWriterPeers)
+        {
+            const auto it = epochs.find(key.epoch);
+            if (it == epochs.end() || it->second.status != EpochStatus::UncertainDisconnected) continue;
+            addUniquePeerKey(backing.quarantineEpochs, key);
+            mapped = true;
+        }
+        if (!mapped) return false;
+
+        backing.state = GraphicsBackingState::Retiring;
+        backing.writerQuarantined = true;
+        const auto owner = epochs.find(backing.slotOwnerEpoch);
+        const bool ownerSlotReleased = backing.countsAsInFlightSlot
+            && owner != epochs.end() && owner->second.status == EpochStatus::Active;
+        // The owner is done with it and may take another backing; the arena keeps the bytes charged.
+        releaseCreditAndSlotCountersLocked(backing);
+        return ownerSlotReleased;
     }
 
     /**
-     * True while the current generation belongs to another writer epoch. An epoch that only mapped
-     * the backing for an earlier generation must not take it away from that writer or its readers.
+     * True while holders of another writer epoch's generation pin the backing. An epoch that only
+     * mapped it for an earlier generation must not take it away from them; it is quarantined for
+     * that epoch when the last of them releases it.
      */
     [[nodiscard]] static bool heldByOtherWriter(const BackingRecord& backing, const PeerEpochKey& key) noexcept
     {
-        return backing.state != GraphicsBackingState::Idle
+        return computeDesiredPinnedLocked(backing)
             && (backing.slotOwnerPeerId != key.peerId || backing.slotOwnerEpoch != key.epoch);
     }
 
@@ -2074,8 +2103,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     {
         const PeerEpochKey key{session.peerId, session.epoch};
         // Prefer an Idle backing already installed for this peer/epoch, then any Idle backing
-        // of the exact class for this producer. One that an uncertainly disconnected writer still
-        // maps waits for the proof of its exit.
+        // of the exact class for this producer.
         for (const auto& [allocId, backingPtr] : backings)
         {
             const BackingRecord& backing = *backingPtr;
@@ -2085,8 +2113,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                 && backing.classAlignment == cls.alignment
                 && backing.state == GraphicsBackingState::Idle
                 && !backing.regrantPending
-                && containsPeerKey(backing.installedWriterPeers, key)
-                && !mappedByUncertainWriterLocked(backing))
+                && containsPeerKey(backing.installedWriterPeers, key))
             {
                 return allocId;
             }
@@ -2099,8 +2126,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                 && backing.classBytes == cls.bytes
                 && backing.classAlignment == cls.alignment
                 && backing.state == GraphicsBackingState::Idle
-                && !backing.regrantPending
-                && !mappedByUncertainWriterLocked(backing))
+                && !backing.regrantPending)
             {
                 return allocId;
             }
@@ -2865,7 +2891,13 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
                 const bool alreadyInstalled = containsPeerKey(backing.installedWriterPeers, key);
                 try
                 {
-                    if (!alreadyInstalled) backing.installedWriterPeers.reserve(backing.installedWriterPeers.size() + 1U);
+                    if (!alreadyInstalled)
+                    {
+                        const std::size_t writers = backing.installedWriterPeers.size() + 1U;
+                        backing.installedWriterPeers.reserve(writers);
+                        // Every writer that maps it, and one reader.
+                        backing.quarantineEpochs.reserve(writers + 1U);
+                    }
                     m_impl->reserveLeaseInsertLocked();
                 }
                 catch (const std::bad_alloc&)
@@ -2926,7 +2958,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
                     try
                     {
                         record->installedWriterPeers.reserve(1U);
-                        record->quarantineEpochs.reserve(1U);
+                        record->quarantineEpochs.reserve(2U);
                         m_impl->reserveLeaseInsertLocked();
                         m_impl->backings.reserve(m_impl->backings.size() + 1U);
                         reserved = true;
@@ -4085,7 +4117,10 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::markEpochDisconnectedUncertain(
                     }
                 }
             }
-            if (maybeAffected && backing.quarantineEpochs.size() >= backing.quarantineEpochs.capacity())
+            // Room for this epoch and for every writer that preparePinSyncLocked() may add later.
+            const std::size_t neededEpochs = backing.quarantineEpochs.size() + backing.installedWriterPeers.size()
+                + (containsPeerKey(backing.installedWriterPeers, key) ? 0U : 1U);
+            if (maybeAffected && neededEpochs > backing.quarantineEpochs.capacity())
             {
                 try
                 {
@@ -4093,7 +4128,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::markEpochDisconnectedUncertain(
                     {
                         throw std::bad_alloc();
                     }
-                    backing.quarantineEpochs.reserve(backing.quarantineEpochs.size() + 1U);
+                    backing.quarantineEpochs.reserve(neededEpochs);
                 }
                 catch (const std::bad_alloc&)
                 {

@@ -5,7 +5,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
-- When a hung producer process is replaced and later disconnects, the replacement keeps its frames. Previously the disconnect could withdraw a backing that the replacement was already writing.
+- When a hung producer process is replaced and later disconnects, the replacement keeps its frames. Previously the disconnect could withdraw a backing that the replacement was already writing. A backing that the disconnected process may still write to is neither reused nor freed until that process is known to have exited.
 - A producer class that is lowered more than once now returns all of its excess memory, also when a credit was published between the changes. A grant refused while a class was being deactivated no longer keeps its backing pinned.
 - A synchronous IPC receive now refuses a payload above 16 MiB, as the sender and the duplex receiver already did.
 - The opt-in native 3D Viewer now shades, fits, rotates and zooms data with a sample pitch down to 1 nm. Surfaces with a pitch of 10 nm or less previously lost their shading, and a view closer than about 10 nm did not turn.
