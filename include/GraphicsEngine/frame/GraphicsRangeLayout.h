@@ -49,6 +49,8 @@ constexpr GraphicsRangeChannel& operator|=(GraphicsRangeChannel& left, const Gra
     return (static_cast<std::uint16_t>(channels) & static_cast<std::uint16_t>(channel)) != 0U;
 }
 
+namespace graphics_frame_detail
+{
 /** @brief Channels a RangeFrame conversion produces besides the mandatory Z samples. */
 struct GraphicsRangeFrameChannels
 {
@@ -126,3 +128,4 @@ struct GraphicsRangeWriteLayout
     if (!add(plan.rgb, layout.channels.rgb, 3U, alignof(std::uint8_t))) return GraphicsFrameError::Capacity;
     return plan;
 }
+} // namespace graphics_frame_detail

@@ -1,6 +1,6 @@
 #include "GraphicsThirdPartyRangeCsvAdapter.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -202,7 +202,7 @@ bool GraphicsThirdPartyRangeCsvAdapter::canLoad(const QString& filePath)
 
 GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     const QString& filePath,
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const std::size_t maxSamples,
     QString* diagnostic)
 {

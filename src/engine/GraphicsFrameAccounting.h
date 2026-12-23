@@ -9,7 +9,7 @@
  * without ever reading sample contents.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <array>
 #include <cstddef>

@@ -1,5 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QtTest/QtTest>
 #include <atomic>
@@ -15,7 +15,7 @@ using GeometryRangeBuilder::Side;
 template <typename T>
 GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     return builder.adopt(std::move(values)).value();
 }
 

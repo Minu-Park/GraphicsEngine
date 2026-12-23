@@ -1,13 +1,11 @@
 #pragma once
 
 #include "GraphicsEngineExport.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
 #include <optional>
 
-class GraphicsFrameBuilder;
-class GraphicsFrameContext;
 
 namespace GeometryRangeBuilder
 {
@@ -57,9 +55,9 @@ struct ProjectionEstimate
 
 /** Restores a complete, single-height, uniform XY grid from the original vertices. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> restoreGrid(
-    GraphicsFrameBuilder& builder, const PointCloudData& cloud);
+    GraphicsFrameAssembler& builder, const PointCloudData& cloud);
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> restoreGrid(
-    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh);
+    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh);
 
 /** Estimates dimensions without allocating the output raster. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<ProjectionGrid> projectionGrid(
@@ -67,10 +65,10 @@ struct ProjectionEstimate
 
 /** Samples the first triangle hit or nearest-depth point per cell; leaves absent cells invalid. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> project(
-    GraphicsFrameBuilder& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> project(
-    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 
 /** Appends a projected range in the source's group. Failed attempts preserve the frame. */

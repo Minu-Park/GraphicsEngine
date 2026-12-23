@@ -2,7 +2,7 @@
 #undef NDEBUG
 #endif
 #include "engine/GraphicsFrameAccounting.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "backend/GraphicsEngine.h"
 #include <array>
 #include <cassert>
@@ -41,7 +41,7 @@ public:
     int bad = 0;
 };
 
-template<class T> GraphicsSpan<T> reserve(GraphicsFrameBuilder& b, std::size_t count, std::size_t alignment)
+template<class T> GraphicsSpan<T> reserve(GraphicsFrameAssembler& b, std::size_t count, std::size_t alignment)
 {
     auto region = b.reserve<T>(count, alignment).value();
     for (auto& value : region) value = T{};
@@ -64,7 +64,7 @@ void sharedSlices()
 {
     auto allocator = std::make_shared<SliceAllocator>();
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     // Allocate in a different order from resource traversal.
     auto xyz = reserve<float>(builder, 9, 16);       // 0
     auto pixels = reserve<std::uint8_t>(builder, 3, 1); // 36
@@ -102,7 +102,7 @@ void badSlices()
 {
     auto allocator = std::make_shared<SliceAllocator>();
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     allocator->bad = 1;
     assert(builder.reserve<float>(1).error() == GraphicsFrameError::Allocation);
     allocator->bad = 2;

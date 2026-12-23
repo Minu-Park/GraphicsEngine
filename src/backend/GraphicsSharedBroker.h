@@ -15,7 +15,7 @@
 
 #include "GraphicsEngineBackendExport.h"
 #include "backend/GraphicsEngine.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "ipc/RegionDescriptor.h"
 
 #include <cstddef>

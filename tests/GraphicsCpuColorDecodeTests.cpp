@@ -3,7 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuColorDecode.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <array>
@@ -22,7 +22,7 @@ using Alignment = GraphicsImageBitAlignment;
 GraphicsImage sourceImage(const std::vector<std::uint8_t>& bytes, int width, int height,
                           int stride, Format format, Alignment alignment = Alignment::Packed)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto pixels = builder.adopt(std::vector<std::uint8_t>(bytes));
     assert(pixels);
     GraphicsImage image;

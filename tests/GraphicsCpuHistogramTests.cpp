@@ -3,7 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuHistogram.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>
 #include <cmath>
@@ -18,7 +18,7 @@ template <typename T>
 GraphicsImage paddedImage(GraphicsImagePixelFormat format, int width, int height, const std::vector<T>& values)
 {
     assert(values.size() == static_cast<std::size_t>(width) * height);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsImage result;
     result.width = width;
     result.height = height;
@@ -57,7 +57,7 @@ void clippedAndDeclaredCodeHistogram()
 
     // Use explicit little-endian bytes. The selected field is 10-bit native
     // codes in 16-bit storage, not the full-frame API's storage lattice.
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsImage widened;
     widened.width = 4;
     widened.height = 1;
@@ -114,7 +114,7 @@ void observedWideAndFloatHistograms()
 
 void calibratedDepthAndIndependentAuxiliaryMasks()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame frame;
     frame.width = 4;
     frame.height = 1;
@@ -143,7 +143,7 @@ void calibratedDepthAndIndependentAuxiliaryMasks()
 
 void rangeHistogramKeepsNanometrePitchAtOffset()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame frame;
     frame.width = 2;
     frame.height = 1;

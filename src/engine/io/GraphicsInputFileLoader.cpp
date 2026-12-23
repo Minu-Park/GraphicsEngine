@@ -1,7 +1,7 @@
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
 #include "GraphicsFileIOUtilities.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include <QFile>
 #include <QFileInfo>
@@ -165,7 +165,7 @@ bool tiffLowBitDecodeCheck(TIFF* tiff, QString& error)
     return true;
 }
 
-GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameBuilder& builder, const std::uint64_t fileBytes,
+GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const std::uint64_t fileBytes,
                            std::uint64_t& storedTotal, QString& error, GraphicsFrameError& frameError)
 {
     frameError = GraphicsFrameError::None;
@@ -217,7 +217,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameBuilder& builder, const std:
             rgba[i*4+2]=static_cast<std::uint8_t>(TIFFGetB(packed)); rgba[i*4+3]=static_cast<std::uint8_t>(TIFFGetA(packed));
         }
         GraphicsSpan<std::uint32_t> u32Span = builder.seal(std::move(raster));
-        GraphicsImage image; image.pixels = GraphicsFrameBuilder::asBytes(u32Span);
+        GraphicsImage image; image.pixels = GraphicsFrameAssembler::asBytes(u32Span);
         image.width=static_cast<int>(width); image.height=static_cast<int>(height); image.stride=static_cast<int>(width*4U);
         image.bitsPerPixel=32; image.pixelFormat=GraphicsImagePixelFormat::RGBA32; return image;
     }
@@ -330,7 +330,7 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& 
     std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(handle, &TIFFClose);
     if (!tiff) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, QStringLiteral("Could not open TIFF."));
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     GraphicsFrameMetadata meta = GraphicsFileIO::metadataForPath(path);
     const std::string group = "file:" + meta.sourceName;
     const auto fileBytes = static_cast<std::uint64_t>((std::max<qint64>)(0, QFileInfo(path).size()));
@@ -604,7 +604,7 @@ bool directQtDecodeSpec(const QImage::Format qFormat, DirectQtDecodeSpec& spec) 
 
 GraphicsImage tryDirectQtDecode(
     QImageReader& reader,
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     bool& attempted,
     GraphicsFrameError& frameError,
     QString& diagnostic)
@@ -734,7 +734,7 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
             imageDiagnostic, GraphicsSceneFileKind::GraphicsFrameFile);
     }
     QImageReader reader(filePath); reader.setAutoTransform(true);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     bool directAttempted = false;
     GraphicsFrameError directFrameError = GraphicsFrameError::None;
     QString directError;

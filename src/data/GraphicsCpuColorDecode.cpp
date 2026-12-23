@@ -1,7 +1,7 @@
 #include "data/GraphicsCpuColorDecode.h"
 
 #include "data/detail/ColorDecodeRows.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <limits>
 #include <new>
@@ -39,7 +39,7 @@ GraphicsResult<GraphicsImage> render(GraphicsFrameContext& context, const Graphi
         return GraphicsFrameError::Capacity;
     try
     {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         auto reservation = builder.reserve<std::uint8_t>(rowBytes * static_cast<std::size_t>(raster.outputHeight));
         if (!reservation) return reservation.error();
         auto output = std::move(reservation).value();

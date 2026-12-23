@@ -4,7 +4,7 @@
 #endif
 
 #include "GraphicsCaptureFixture.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "frameplane/GraphicsFrameWire.h"
 
 #include <cassert>
@@ -117,7 +117,7 @@ struct Scene final : GraphicsWireStorageResolver, GraphicsWireSpanImporter
 
     Scene()
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto region = builder.reserve<std::uint8_t>(64U, 16U).value();
         for (std::size_t index = 0; index < 64U; ++index) region[index] = 0U;
         block = builder.seal(std::move(region));
@@ -127,7 +127,7 @@ struct Scene final : GraphicsWireStorageResolver, GraphicsWireSpanImporter
     template <typename T>
     [[nodiscard]] GraphicsSpan<T> span(const std::size_t count) const
     {
-        return GraphicsFrameBuilder::slice<T>(block, 0U, count).value();
+        return GraphicsFrameAssembler::slice<T>(block, 0U, count).value();
     }
 
     void addTo(GraphicsFrameContent& content) const
@@ -157,7 +157,7 @@ struct Scene final : GraphicsWireStorageResolver, GraphicsWireSpanImporter
 
     [[nodiscard]] GraphicsFrame frame() const
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         addTo(builder.content());
         return std::move(builder).publish().value();
     }
@@ -169,7 +169,7 @@ struct Scene final : GraphicsWireStorageResolver, GraphicsWireSpanImporter
     GraphicsResult<GraphicsSpan<std::uint8_t>> import(
         std::uint32_t, const std::uint64_t offset, const std::uint64_t bytes, std::size_t) const noexcept override
     {
-        return GraphicsFrameBuilder::slice<std::uint8_t>(
+        return GraphicsFrameAssembler::slice<std::uint8_t>(
             block, static_cast<std::size_t>(offset), static_cast<std::size_t>(bytes));
     }
 
@@ -202,7 +202,7 @@ void publishRefusesInvalidCapture()
 {
     const Scene scene;
     const auto reason = [&scene](const auto& change) {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         scene.addTo(builder.content());
         change(builder.content());
         const std::string text = builder.content().validationFailureReason();
@@ -247,7 +247,7 @@ void wireKeepsEveryField()
     assertSame(source, decoded.value());
 
     // An enumerator of a later version survives.
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     scene.addTo(builder.content());
     builder.content().images.back().descriptor.capture.content = static_cast<GraphicsContentKind>(200);
     const auto later = scene.decode(scene.encode(std::move(builder).publish().value()));
@@ -261,7 +261,7 @@ void wireKeepsEveryField()
 void wireRefusesDamagedCapture()
 {
     const Scene scene;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsImage image;
     image.pixels = scene.span<std::uint8_t>(1U);
     image.width = image.height = image.stride = 1;
@@ -296,7 +296,7 @@ void steadyStreamAllocatesNothing()
     auto pool = GraphicsFrameContentPool::create(2U);
     GraphicsFrameContext context = GraphicsFrameContext::local().withContentPool(pool);
     const auto produce = [&] {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         scene.addTo(builder.content());
         const auto frame = std::move(builder).publish();
         assert(frame);
@@ -309,7 +309,7 @@ void steadyStreamAllocatesNothing()
     assert(allocations == 0U);
 
     // A frame without capture information after them shows nothing of the earlier ones.
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     GraphicsImage image;
     image.pixels = scene.span<std::uint8_t>(1U);
     image.width = image.height = image.stride = 1;

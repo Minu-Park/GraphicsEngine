@@ -1,6 +1,6 @@
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/HistogramBinPlanner.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QImage>
 #include <QtTest/QtTest>
@@ -123,7 +123,7 @@ QImage floatImage(const std::vector<float>& reds)
 
 GraphicsImage mono32(const std::vector<std::uint32_t>& codes)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto region = builder.reserve<std::uint8_t>(codes.size() * 4U, alignof(std::uint32_t)).value();
     std::memcpy(region.data(), codes.data(), region.size());
     GraphicsImage image;
@@ -137,7 +137,7 @@ GraphicsImage mono32(const std::vector<std::uint32_t>& codes)
 
 RangeFrame rangeFrame(const std::vector<float>& z)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame frame;
     frame.width = static_cast<int>(z.size());
     frame.height = 1;

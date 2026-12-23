@@ -7,7 +7,7 @@
  * A span references one GraphicsAllocation and a typed sample range inside it.
  * It has no owning mode, no mutable accessor and no implicit materialization:
  * copying a span shares the allocation, and reading never allocates. Spans are
- * created only by GraphicsFrameBuilder, which validates alignment and bounds
+ * created only by GraphicsFrameAssembler, which validates alignment and bounds
  * once, so readers can trust data()/size() without further checks.
  */
 
@@ -18,6 +18,11 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+
+namespace graphics_frame_detail
+{
+class GraphicsFrameAssembler;
+} // namespace graphics_frame_detail
 
 template <typename T>
 class GraphicsSpan final
@@ -72,7 +77,7 @@ public:
     [[nodiscard]] const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
 
     /** The allocation that keeps these samples alive; the accounting identity. */
-    [[nodiscard]] const GraphicsAllocationRef& allocation() const noexcept { return m_allocation; }
+    [[nodiscard]] const graphics_frame_detail::GraphicsAllocationRef& allocation() const noexcept { return m_allocation; }
     /** Byte offset of the first sample inside its allocation. */
     [[nodiscard]] std::size_t byteOffset() const noexcept
     {
@@ -89,15 +94,15 @@ public:
     }
 
 private:
-    friend class GraphicsFrameBuilder;
+    friend class graphics_frame_detail::GraphicsFrameAssembler;
 
-    GraphicsSpan(GraphicsAllocationRef allocation, const T* data, const std::size_t size) noexcept
+    GraphicsSpan(graphics_frame_detail::GraphicsAllocationRef allocation, const T* data, const std::size_t size) noexcept
         : m_allocation(std::move(allocation)), m_data(size == 0 ? nullptr : data), m_size(size)
     {
         if (m_size == 0) m_allocation = {};
     }
 
-    GraphicsAllocationRef m_allocation;
+    graphics_frame_detail::GraphicsAllocationRef m_allocation;
     const T* m_data = nullptr;
     std::size_t m_size = 0;
 };

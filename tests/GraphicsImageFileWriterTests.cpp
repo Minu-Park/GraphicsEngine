@@ -1,5 +1,5 @@
 #include "engine/io/GraphicsImageFileWriter.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
@@ -91,7 +91,7 @@ private slots:
                     reinterpret_cast<quint16*>(source.scanLine(y))[x] = quint16((y * 1280 + x) & 0xffff);
                 else source.scanLine(y)[x] = uchar((x + y * 17) & 0xff);
             }
-            GraphicsFrameBuilder adapterBuilder(GraphicsFrameContext::local());
+            GraphicsFrameAssembler adapterBuilder(GraphicsFrameContext::local());
             const auto image = graphicsImageFromQImage(adapterBuilder, source).value();
             const auto original = makeGraphicsImagePreview(image, source.rect());
             QVERIFY2(original.error.isEmpty(), qPrintable(original.error));
@@ -107,7 +107,7 @@ private slots:
             const QRect rect(13, 17, 127, 63);
             QCOMPARE(makeGraphicsImagePreview(image, rect).image, source.copy(rect));
         }
-        GraphicsFrameBuilder previewBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler previewBuilder(GraphicsFrameContext::local());
         QImage wide(3001, 64, QImage::Format_Grayscale8); wide.fill(71);
         QCOMPARE(makeGraphicsImagePreview(graphicsImageFromQImage(previewBuilder, wide).value(), wide.rect()).image, wide);
         QImage oversized(4097, 4096, QImage::Format_Grayscale8); oversized.fill(0);
@@ -233,7 +233,7 @@ private slots:
 
         auto samples = std::make_shared<std::array<std::uint32_t, 4>>(
             std::array<std::uint32_t, 4>{0U, 16777217U, 4294967294U, 4294967295U});
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImage image;
         image.pixels = builder.borrow<std::uint8_t>(
             samples,

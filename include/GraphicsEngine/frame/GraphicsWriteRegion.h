@@ -4,13 +4,13 @@
  * @file GraphicsWriteRegion.h
  * @brief Sole write authority over samples of an in-progress frame.
  *
- * GraphicsFrameBuilder::reserve() is the only way to obtain write access to
- * frame storage. The region is move-only; GraphicsFrameBuilder::seal() consumes
+ * GraphicsFrameAssembler::reserve() is the only way to obtain write access to
+ * frame storage. The region is move-only; GraphicsFrameAssembler::seal() consumes
  * it and returns the immutable GraphicsSpan, ending write authority before the
  * samples can become visible through a published frame. A region destroyed
  * without seal() releases its storage. Samples may be written from any thread;
- * seal() and destruction run on the builder's thread, and a region never
- * outlives its builder.
+ * seal() and destruction run on the assembler's thread, and a region never
+ * outlives its assembler.
  *
  * Fault model: cooperative. Keeping data() after seal() is a contract
  * violation; the API grants no path to it, and no per-access check is made.
@@ -21,7 +21,9 @@
 #include <cstddef>
 #include <utility>
 
-class GraphicsFrameBuilder;
+namespace graphics_frame_detail
+{
+class GraphicsFrameAssembler;
 
 template <typename T>
 class GraphicsWriteRegion final
@@ -52,7 +54,7 @@ public:
     [[nodiscard]] bool isOpen() const noexcept { return m_openRegions != nullptr; }
 
 private:
-    friend class GraphicsFrameBuilder;
+    friend class GraphicsFrameAssembler;
 
     GraphicsWriteRegion(GraphicsAllocationRef allocation, T* data, const std::size_t size,
                         std::size_t* openRegions) noexcept
@@ -86,3 +88,4 @@ private:
     std::size_t m_size = 0;
     std::size_t* m_openRegions = nullptr;
 };
+} // namespace graphics_frame_detail

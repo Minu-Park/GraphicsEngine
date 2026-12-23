@@ -30,7 +30,7 @@
  * settles exactly once and at most one build runs.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QFutureWatcher>
@@ -49,7 +49,6 @@
 struct GraphicsViewerPreparedDrawPayload;
 struct GraphicsViewerPreparedRange;
 struct GraphicsViewerRangeTopology;
-class GraphicsFrameContext;
 
 namespace graphics::presentation
 {

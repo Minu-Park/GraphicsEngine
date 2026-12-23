@@ -3,7 +3,7 @@
 #endif
 
 #include "data/GraphicsMeshProjection.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
 #include <cassert>
@@ -20,14 +20,14 @@ using GraphicsRangeGeometry::ProjectionPlane;
 using GraphicsRangeGeometry::ProjectionSide;
 
 template <typename T>
-GraphicsSpan<T> samples(GraphicsFrameBuilder& builder, std::vector<T> values)
+GraphicsSpan<T> samples(GraphicsFrameAssembler& builder, std::vector<T> values)
 {
     auto storage = builder.adopt(std::move(values));
     assert(storage);
     return std::move(storage).value();
 }
 
-SurfaceMeshData makeMesh(GraphicsFrameBuilder& builder, ProjectionPlane plane,
+SurfaceMeshData makeMesh(GraphicsFrameAssembler& builder, ProjectionPlane plane,
                          const std::vector<float>& uvDepth, std::vector<std::uint32_t> indices,
                          GraphicsLengthUnit unit = GraphicsLengthUnit::Micrometer)
 {
@@ -77,7 +77,7 @@ void allPlanesSidesAndLifetime()
         GraphicsAllocationLifeRef donor;
         RangeFrame retained;
         {
-            GraphicsFrameBuilder source;
+            GraphicsFrameAssembler source;
             // Includes both CCW and CW windings on the foreground layer.
             const auto surface = makeMesh(
                 source, plane,
@@ -85,7 +85,7 @@ void allPlanesSidesAndLifetime()
                 {0, 1, 2, 3, 5, 4, 3, 4, 5});
             donor = surface.xyz.allocation()->life();
 
-            GraphicsFrameBuilder destination(context);
+            GraphicsFrameAssembler destination(context);
             const auto back = GraphicsMeshProjection::project(destination, surface, {plane, ProjectionSide::Negative, 1.0});
             const auto front = GraphicsMeshProjection::project(destination, surface, {plane, ProjectionSide::Positive, 1.0});
             assert(back && front && allocator->count == 4U && destination.openWriteRegions() == 0U);
@@ -125,12 +125,12 @@ void allPlanesSidesAndLifetime()
 void deterministicBoundaryAndSharedEdges()
 {
     // Shared diagonal edge x + y == 2 between two adjacent triangles forming a sloped plane z = 2*x + 3*y + 1.
-    GraphicsFrameBuilder source;
+    GraphicsFrameAssembler source;
     const auto quad = makeMesh(
         source, ProjectionPlane::XY,
         {0, 0, 1, 2, 0, 5, 0, 2, 7, 2, 2, 11},
         {0, 1, 2, 1, 3, 2});
-    GraphicsFrameBuilder destination;
+    GraphicsFrameAssembler destination;
     const auto projected = GraphicsMeshProjection::project(
         destination, quad, {ProjectionPlane::XY, ProjectionSide::Positive, 0.5});
     assert(projected);
@@ -193,9 +193,9 @@ void offRayDonorTrianglesDoNotAffectHits()
                 tris.insert(tris.end(), {base, base + 1U, base + 2U});
             }
         }
-        GraphicsFrameBuilder source;
+        GraphicsFrameAssembler source;
         const auto surface = makeMesh(source, ProjectionPlane::XY, coords, std::move(tris));
-        GraphicsFrameBuilder destination;
+        GraphicsFrameAssembler destination;
         const auto result = GraphicsMeshProjection::project(
             destination, surface, {ProjectionPlane::XY, ProjectionSide::Positive, 1.0});
         assert(result);
@@ -227,8 +227,8 @@ void offRayDonorTrianglesDoNotAffectHits()
 
 void degenerateAndNonFiniteInputs()
 {
-    GraphicsFrameBuilder source;
-    GraphicsFrameBuilder destination;
+    GraphicsFrameAssembler source;
+    GraphicsFrameAssembler destination;
 
     // Coincident / collinear / vertical-in-XY triangles alone produce no coverage -> InvalidInput.
     const auto coincident = makeMesh(source, ProjectionPlane::XY, {1, 1, 5, 1, 1, 5, 1, 1, 5}, {0, 1, 2});
@@ -261,7 +261,7 @@ void degenerateAndNonFiniteInputs()
 
 void failuresAndCancellationDoNotPublish()
 {
-    GraphicsFrameBuilder source;
+    GraphicsFrameAssembler source;
     const auto surface = makeMesh(source, ProjectionPlane::XY, {0, 0, 0, 2, 0, 0, 0, 2, 0}, {0, 1, 2});
 
     for (const unsigned denied : {1U, 2U})
@@ -269,14 +269,14 @@ void failuresAndCancellationDoNotPublish()
         auto allocator = std::make_shared<TrackingAllocator>();
         allocator->denied = denied;
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder destination(context);
+        GraphicsFrameAssembler destination(context);
         assert(GraphicsMeshProjection::project(destination, surface, {}).error() == GraphicsFrameError::Capacity);
         assert(allocator->count == denied && !allocator->first.alive() && destination.openWriteRegions() == 0U);
     }
 
     auto allocator = std::make_shared<TrackingAllocator>();
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder destination(context);
+    GraphicsFrameAssembler destination(context);
     const std::atomic_bool cancelled{true};
     assert(GraphicsMeshProjection::project(destination, surface, {}, &cancelled).error() == GraphicsFrameError::InvalidInput);
     assert(allocator->count == 0U && destination.openWriteRegions() == 0U);

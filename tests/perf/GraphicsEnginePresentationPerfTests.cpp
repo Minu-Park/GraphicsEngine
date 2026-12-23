@@ -4,7 +4,7 @@
 #include "engine/GraphicsViewer.h"
 #include "PerfPresentation.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/rhi/RhiDrawCore.h"
 #include "graphics/rhi/RhiViewerWidget.h"
@@ -87,7 +87,7 @@ RangeFrame rangeFixture(const int width, const int height, const int revision, c
     frame.width = width; frame.height = height;
     frame.xScale = frame.yScale = 0.02;
     const std::size_t count = static_cast<std::size_t>(width) * height;
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto zRegion = builder.reserve<float>(count);
     if (!zRegion) return {};
     float* const zValues = zRegion.value().data();
@@ -134,20 +134,20 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
         const auto sharedB = std::make_shared<const RangeFrame>(sourceB);
         std::vector<std::size_t> rowsA, rowsB;
         {
-            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            GraphicsFrameAssembler builder(GraphicsFrameContext::local());
             const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
                 builder, sourceA, true, &rowsA);
             if (!cloud) { error = "Standalone point-cloud fixture build failed"; return false; }
         }
         {
-            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            GraphicsFrameAssembler builder(GraphicsFrameContext::local());
             const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
                 builder, sourceB, true, &rowsB);
             if (!cloud) { error = "Standalone point-cloud fixture build failed"; return false; }
         }
         std::uint64_t hash = 0;
         {
-            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            GraphicsFrameAssembler builder(GraphicsFrameContext::local());
             auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, sourceA, true, &rowsA);
             if (!cloud) { error = "Standalone point-cloud hash fixture failed"; return false; }
             const auto payload = ge::rhi::makeDrawPayload(cloud.value(),
@@ -162,7 +162,7 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
             {
                 QElapsedTimer timer;
                 timer.start();
-                GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                 auto built = RangeFrameGeometryBuilder::buildPointCloud(
                     builder, i % 2 ? sourceB : sourceA, true, i % 2 ? &rowsB : &rowsA).value();
                 const double buildMs = timer.nsecsElapsed() / 1'000'000.0;
@@ -186,21 +186,21 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     std::optional<SurfaceMeshData> meshA, meshB;
     if (directCloud)
     {
-        GraphicsFrameBuilder builderA(GraphicsFrameContext::local());
-        GraphicsFrameBuilder builderB(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builderA(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builderB(GraphicsFrameContext::local());
         cloudA = RangeFrameGeometryBuilder::buildPointCloud(builderA, sourceA).value();
         cloudB = RangeFrameGeometryBuilder::buildPointCloud(builderB, sourceB).value();
     }
     if (directMesh)
     {
-        GraphicsFrameBuilder builderA(GraphicsFrameContext::local());
-        GraphicsFrameBuilder builderB(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builderA(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builderB(GraphicsFrameContext::local());
         meshA = RangeFrameGeometryBuilder::buildSurfaceMesh(builderA, sourceA).value();
         meshB = RangeFrameGeometryBuilder::buildSurfaceMesh(builderB, sourceB).value();
     }
     const auto frameFor = [&](const int revision)
     {
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         if (directCloud) builder.addPointCloud("cloud", revision % 2 ? cloudB : cloudA);
         else if (directMesh) builder.addSurface("mesh", *(revision % 2 ? meshB : meshA));
         else builder.addRange("range", revision % 2 ? sourceB : sourceA);

@@ -4,7 +4,7 @@
 #include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/analysis/GraphicsStatisticsAccumulator.h"
 
@@ -125,7 +125,7 @@ GraphicsResult<GraphicsImage> compose(GraphicsFrameContext& context, int width, 
     const auto size = stride * static_cast<std::size_t>(height);
 
     try {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         auto reservation = builder.reserve<std::uint8_t>(size, static_cast<std::size_t>(bytes));
         if (!reservation) return reservation.error();
         auto output = std::move(reservation).value();

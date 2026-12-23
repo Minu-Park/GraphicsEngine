@@ -1,5 +1,5 @@
 #include "GraphicsSceneFileIO.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/detail/GraphicsCaptureFields.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
@@ -265,7 +265,7 @@ bool writeVector(QDataStream& stream, const GraphicsSpan<T>& values, const std::
  * guarantees alignment).
  */
 template <typename T>
-GraphicsFrameError readVector(QDataStream& stream, GraphicsFrameBuilder& builder, GraphicsSpan<T>& values,
+GraphicsFrameError readVector(QDataStream& stream, GraphicsFrameAssembler& builder, GraphicsSpan<T>& values,
                               const std::size_t maxElements, const std::shared_ptr<const void>& owner,
                               const GraphicsSceneFileIO::StorageResolver& resolver = {})
 {
@@ -466,7 +466,7 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
         && writeString(stream, frame.frameId);
 }
 
-GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& builder, RangeFrame& frame,
+GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameAssembler& builder, RangeFrame& frame,
                                   const std::shared_ptr<const void>& owner,
                                   const GraphicsSceneFileIO::StorageResolver& resolver,
                                   const FileVersion& fileVersion)
@@ -550,7 +550,7 @@ bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
     return stream.status() == QDataStream::Ok;
 }
 
-GraphicsFrameError readPointCloud(QDataStream& stream, GraphicsFrameBuilder& builder, PointCloudData& cloud,
+GraphicsFrameError readPointCloud(QDataStream& stream, GraphicsFrameAssembler& builder, PointCloudData& cloud,
                                   const std::shared_ptr<const void>& owner,
                                   const GraphicsSceneFileIO::StorageResolver& resolver,
                                   const FileVersion& fileVersion)
@@ -620,7 +620,7 @@ bool writeSurfaceMesh(QDataStream& stream, const SurfaceMeshData& mesh)
         })();
 }
 
-GraphicsFrameError readSurfaceMesh(QDataStream& stream, GraphicsFrameBuilder& builder, SurfaceMeshData& mesh,
+GraphicsFrameError readSurfaceMesh(QDataStream& stream, GraphicsFrameAssembler& builder, SurfaceMeshData& mesh,
                                    const std::shared_ptr<const void>& owner,
                                    const GraphicsSceneFileIO::StorageResolver& resolver,
                                    const FileVersion& fileVersion)
@@ -888,7 +888,7 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
     return stream.status() == QDataStream::Ok && writeAlignedBlob(stream, image.data(), image.pixels.size());
 }
 
-GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameBuilder& builder, GraphicsImage& image,
+GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameAssembler& builder, GraphicsImage& image,
                                      const std::shared_ptr<const void>& owner,
                                      const GraphicsSceneFileIO::StorageResolver& resolver,
                                      const FileVersion& fileVersion)
@@ -1004,7 +1004,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
     const GraphicsSceneFileIO::StorageResolver& storageResolver,
     const FileVersion& fileVersion)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     if (!readFrameMetadata(stream, builder.content().metadata))
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,

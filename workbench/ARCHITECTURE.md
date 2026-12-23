@@ -25,9 +25,9 @@ composition root that selects both a real Engine and the portable renderer.
 
 ## Data flow and ownership
 
-1. A producer uses [`GraphicsFrameBuilder`](../include/GraphicsEngine/frame/GraphicsFrameBuilder.h)
+1. A producer uses [`GraphicsFrameAssembler`](../include/GraphicsEngine/frame/GraphicsFrameAssembler.h)
    with a local or Engine-managed context. `reserve<T>()` grants writable storage;
-   fill it, then `seal()` to obtain a read-only span. The builder can also adopt
+   fill it, then `seal()` to obtain a read-only span. It can also adopt
    owned samples. `publish()` validates the complete frame and transitions its
    backing to published storage. It refuses unsealed writes, invalid resources,
    and wrong-domain managed backing. Consumers read the immutable frame, not a

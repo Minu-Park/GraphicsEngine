@@ -229,7 +229,7 @@ private slots:
         QCOMPARE(plan.value().alignment, std::size_t{2});
         auto allocator = std::make_shared<RefusingAllocator>();
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         const auto image = writeGraphicsImage(builder, source);
         QVERIFY(!image.isValid());
         QCOMPARE(allocator->lastRequested, plan.value().bytes);
@@ -253,7 +253,7 @@ private slots:
         source.sourceFormat = 0x01080001;
         source.frameSequence = 23U;
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const GraphicsImage image = writeGraphicsImage(builder, source);
         QVERIFY(image.isValid());
         QCOMPARE(image.pixels.size(), bytes.size());
@@ -275,7 +275,7 @@ private slots:
         const GraphicsImageWriterSource source =
             baseSource(bytes.data(), bytes.size(), 5, 3, 0, GraphicsImagePixelFormat::Mono8);
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const GraphicsImage image = writeGraphicsImage(builder, source);
         QCOMPARE(image.stride, 5);
         verifyBytes(image, bytes);
@@ -288,7 +288,7 @@ private slots:
             baseSource(bytes.data(), bytes.size(), 4, 3, 4, GraphicsImagePixelFormat::Mono8);
         auto allocator = std::make_shared<RefusingAllocator>();
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
 
         const GraphicsImage image = writeGraphicsImage(builder, source);
         QCOMPARE(allocator->requests, std::size_t{1});
@@ -306,7 +306,7 @@ private slots:
         std::vector<std::uint8_t> destination(bytes.size(), 0xAAU);
         auto allocator = std::make_shared<FixedBufferAllocator>(destination.data(), destination.size());
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
 
         g_allocations.store(0U);
         const GraphicsImage image = writeGraphicsImage(builder, source);
@@ -351,7 +351,7 @@ private slots:
             baseSource(bytes.data(), bytes.size(), width, height, stride, format);
         source.operation = GraphicsImageWriterOperation::SwapByteOrder;
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const GraphicsImage image = writeGraphicsImage(builder, source);
         QCOMPARE(image.stride, stride);
         QCOMPARE(image.pixelFormat, format);
@@ -384,7 +384,7 @@ private slots:
         std::vector<std::uint8_t> expected = bytes;
         shiftSamples(expected, declaredBits);
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const GraphicsImage image = writeGraphicsImage(builder, source);
         QCOMPARE(image.declaredMonoSourceBits, static_cast<std::uint8_t>(declaredBits));
         QCOMPARE(image.bitAlignment, GraphicsImageBitAlignment::LeastSignificant);
@@ -403,7 +403,7 @@ private slots:
         source.bitsPerPixel = 8;
         source.declaredMonoSourceBits = 0U;
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const GraphicsImage image = writeGraphicsImage(builder, source);
         QCOMPARE(image.pixels.size(), std::size_t{15});
         QCOMPARE(image.stride, 5);
@@ -431,7 +431,7 @@ private slots:
             baseSource(bytes.data(), bytes.size(), 5, 3, 10, GraphicsImagePixelFormat::Mono16);
         source.operation = GraphicsImageWriterOperation::NarrowMono16To8;
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const GraphicsImage image = writeGraphicsImage(builder, source);
         verifyBytes(image, narrowSamples(samples, 5, 3));
     }
@@ -451,7 +451,7 @@ private slots:
                 GraphicsImagePixelFormat::Mono16);
         source.operation = GraphicsImageWriterOperation::NarrowMono16To8;
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const GraphicsImage image = writeGraphicsImage(builder, source);
         const std::vector<std::uint8_t> expected{10U, 255U, 255U, 4U, 5U, 6U};
         verifyBytes(image, expected);
@@ -498,7 +498,7 @@ private slots:
         source.declaredMonoSourceBits = static_cast<std::uint8_t>(declaredBits);
         auto allocator = std::make_shared<RefusingAllocator>();
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
 
         const GraphicsImage image = writeGraphicsImage(builder, source);
         QCOMPARE(allocator->requests, std::size_t{1});
@@ -510,7 +510,7 @@ private slots:
         const std::vector<std::uint8_t> bytes = makeBytes(32U);
         const GraphicsImageWriterSource valid =
             baseSource(bytes.data(), bytes.size(), 4, 2, 4, GraphicsImagePixelFormat::Mono8);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         QVERIFY(!writeGraphicsImage(builder, {}).isValid());
 
         GraphicsImageWriterSource source = valid;
@@ -574,7 +574,7 @@ private slots:
             GraphicsImagePixelFormat::YCbCr422_8);
         auto allocator = std::make_shared<RefusingAllocator>();
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         GraphicsImageFailure failure = GraphicsImageFailure::None;
         QVERIFY(!writeGraphicsImageWithFailure(builder, source, &failure).isValid());
         QCOMPARE(failure, GraphicsImageFailure::OddWidth);
@@ -591,7 +591,7 @@ private slots:
             minimumStride, GraphicsImagePixelFormat::Mono16);
         auto allocator = std::make_shared<RefusingAllocator>();
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder refusingBuilder(context);
+        GraphicsFrameAssembler refusingBuilder(context);
         const auto check = [&](const GraphicsImageWriterSource& source,
                                GraphicsImageFailure expected) {
             GraphicsImageFailure failure = GraphicsImageFailure::None;
@@ -617,7 +617,7 @@ private slots:
         check(valid, GraphicsImageFailure::StorageRefused);
         QCOMPARE(allocator->requests, std::size_t{1});
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImageFailure failure = GraphicsImageFailure::StorageRefused;
         const auto image = writeGraphicsImageWithFailure(builder, valid, &failure);
         QVERIFY(image.isValid());

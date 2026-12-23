@@ -1,5 +1,5 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/View3DBackend.h"
 #include "engine/presentation/DerivedBuildPipeline.h"
@@ -236,7 +236,7 @@ GraphicsCameraState makeCamera(bool perspective = false, double scale = 10.0)
 }
 
 template<class T>
-GraphicsSpan<T> own(GraphicsFrameBuilder& builder, std::vector<T> values)
+GraphicsSpan<T> own(GraphicsFrameAssembler& builder, std::vector<T> values)
 {
     auto adopted = builder.adopt(std::move(values));
     return adopted ? std::move(adopted).value() : GraphicsSpan<T>{};
@@ -294,7 +294,7 @@ std::optional<ge::rhi::DrawPayload> makePointPayload(
     const std::vector<std::array<float, 3>>& points,
     const std::vector<std::array<std::uint8_t, 3>>& colors, std::uint64_t revision)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
     for (std::size_t i = 0; i < points.size(); ++i) {
@@ -318,7 +318,7 @@ std::optional<ge::rhi::DrawPayload> makeQuadPayload(
     const std::array<std::array<std::uint8_t, 3>, 4>& colors,
     const std::array<float, 4>& scalars, std::uint64_t revision)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     SurfaceMeshData mesh;
     mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
     mesh.xyz = own<float>(builder, {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0});
@@ -340,7 +340,7 @@ std::optional<ge::rhi::DrawPayload> makeLargePayload(
     bool surface, const std::array<std::uint8_t, 3>& color, std::uint64_t revision)
 {
     const std::uint32_t side = surface ? 1250 : 1650;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
     xyz.reserve(std::size_t{side} * side * 3);
@@ -384,7 +384,7 @@ std::size_t uploadPieces(const ge::rhi::DrawPayload& payload)
 // 5 explicit XY with gaps and RGB (organized cloud).
 GraphicsFrame workerPayloadRangeFrame(int kind)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = 6;
     range.height = 5;
@@ -502,7 +502,7 @@ std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, boo
                                                            float intensityOffset = 0.f)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     std::vector<float> xyz, z, intensity, confidence;
     std::vector<std::uint8_t> rgb;
     for (int row = 0; row < 2; ++row)
@@ -615,7 +615,7 @@ bool sameFloats(const std::vector<float>& actual, const std::vector<float>& expe
 
 ge::rhi::DrawPayload colorPointPayload(bool scalarField, float value, std::uint64_t revision)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     PointCloudData cloud;
     cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
     auto xyz = builder.adopt(std::vector<float>{0.f, 0.f, scalarField ? 0.f : value});
@@ -684,7 +684,7 @@ private slots:
             }
             triangles.insert(triangles.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
         }
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
         mesh.xyz = own<float>(builder, std::move(xyz));
@@ -782,7 +782,7 @@ private slots:
         // Hand-derived calibration: sample (column,row) is at
         // (-3 + 2*column, -2 + 2*row, 10 + 0.5*z). Sample 1 is (-1,-2,12)
         // and projects to (83.3,133.3) with parallelScale 6 on 200 pixels.
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto range = std::make_shared<RangeFrame>();
         range->width = 4;
         range->height = 3;
@@ -865,7 +865,7 @@ private slots:
         for (int y = 0; y < 3; ++y)
             for (int x = 0; x < 4; ++x)
                 bytes[y * 6 + x] = static_cast<std::uint8_t>(100 + 2 * x + 3 * y);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImage image;
         image.width = 4;
         image.height = 3;
@@ -1051,7 +1051,7 @@ private slots:
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         // The standard quad with reversed winding: its normal faces away
         // from the camera, so culling must remove it entirely.
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
         mesh.xyz = own<float>(builder, {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0});
@@ -1526,7 +1526,7 @@ private slots:
                     && workerGeometry->confidence.empty());
         } else {
             const auto buildCloud = [&]() {
-                GraphicsFrameBuilder builder;
+                GraphicsFrameAssembler builder;
                 std::vector<std::size_t> rows;
                 auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
                 if (!built) return std::pair<PointCloudData, std::vector<std::size_t>>{};
@@ -1603,7 +1603,7 @@ private slots:
     // frame's samples for picking, and an earlier cancellation leaves nothing to install.
     void directWorkerPackingMatchesSynchronousPayloadAndCancels()
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Micrometer;
         mesh.xyz = own<float>(builder, {-5,-5,1, 5,-5,2, 5,5,3, -5,5,4});
@@ -1659,7 +1659,7 @@ private slots:
             const GraphicsFrame frame = workerPayloadRangeFrame(5);
             QVERIFY(frame.isValid() && frame.ranges().size() == 1);
             const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             std::vector<std::size_t> rows;
             auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
             QVERIFY(built);
@@ -1690,7 +1690,7 @@ private slots:
         // One attempt is not enough on a loaded machine (the canceller may
         // not be scheduled before a 3M-sample pack ends), so a bounded
         // number of attempts runs and at least one must stop midway.
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         RangeFrame large;
         large.width = 2000;
         large.height = 1500;
@@ -1785,7 +1785,7 @@ private slots:
             for (int y = 0; y < 3; ++y)
                 for (int x = 0; x < 4; ++x)
                     bytes[y * 6 + x] = static_cast<std::uint8_t>(100 + 2 * x + 3 * y);
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             GraphicsImage image;
             image.width = 4;
             image.height = 3;
@@ -1803,7 +1803,7 @@ private slots:
                 QVERIFY(geometry);
                 payload = ge::rhi::makeDrawPayload(*geometry, range, 8);
             } else {
-                GraphicsFrameBuilder builder;
+                GraphicsFrameAssembler builder;
                 std::vector<std::size_t> rows;
                 auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
                 QVERIFY(built);
@@ -1860,7 +1860,7 @@ private slots:
         struct Shot { QImage image; std::vector<std::array<float, 3>> normals; ge::rhi::PickedRangeSample pick; };
         const auto shoot = [&](double pitchMm, GraphicsLengthUnit unit, double zoom) -> std::optional<Shot> {
             const double pitch = convertGraphicsLength(pitchMm, GraphicsLengthUnit::Millimeter, unit);
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             auto range = std::make_shared<RangeFrame>();
             range->width = range->height = side;
             range->lengthUnit = unit;
@@ -2022,7 +2022,7 @@ private slots:
         const auto& context = GraphicsFrameContext::local();
         const std::atomic<bool> stop{false};
         for (const auto kind : {DerivedBuildKind::Surface, DerivedBuildKind::PointCloud, DerivedBuildKind::DirectPointCloud}) {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             DerivedBuildRequest request;
             request.kind = kind;
             if (kind == DerivedBuildKind::DirectPointCloud) {
@@ -2070,7 +2070,7 @@ private slots:
         OffscreenTarget fixture;
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImage image;
         image.width = 3;
         image.height = 2;
@@ -2234,7 +2234,7 @@ private slots:
         OffscreenTarget fixture;
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         PointCloudData cloud;
         cloud.xyz = own<float>(builder, {-5, 0, 0, 0, 0, 0, 5, 0, 0});
         cloud.scalarFields.push_back({"Intensity", own<float>(builder, {low, middle, high}), {}});
@@ -2268,7 +2268,7 @@ private slots:
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
         for (const bool surface : {false, true}) {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             // The quad of makeQuadPayload behind two samples that have no position.
             auto xyz = own<float>(builder, {nan, 0, 0, 0, inf, 0, -5, -5, 0, 5, -5, 0, 5, 5, 0, -5, 5, 0});
             auto rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>{0, 0, 255, 0, 0, 255, 240, 30, 20,
@@ -2307,7 +2307,7 @@ private slots:
             QCOMPARE(std::get<ge::rhi::PickedGeometryVertex>(*pick).vertex, std::size_t{5});
         }
         // Nothing can be drawn without one valid position.
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         PointCloudData cloud;
         cloud.xyz = own<float>(builder, {nan, 0, 0, 0, nan, 0});
         QVERIFY(!ge::rhi::makeDrawPayload(cloud, 87));
@@ -2485,7 +2485,7 @@ private slots:
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         // A roof whose ridge is x = 0: the shared ridge normals face up, the outer ones sideways.
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         std::vector<float> xyz{-5, -5, -5, 0, -5, 0, 5, -5, -5, -5, 5, -5, 0, 5, 0, 5, 5, -5};
         for (float& value : xyz) value = float(value * scale);
@@ -2575,7 +2575,7 @@ private slots:
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         // About 1.7 million points, more than one piece, with an intensity that grows to the right.
         constexpr int side = 1300;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         std::vector<float> xyz, intensity;
         for (int y = 0; y < side; ++y)
             for (int x = 0; x < side; ++x) {
@@ -2709,7 +2709,7 @@ private slots:
         OffscreenTarget fixture;
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         PointCloudData cloud;
         cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
         auto xyz = builder.adopt(std::vector<float>{-3.f, 0.f, 0.f, 0.f, 0.f, float(value)});
@@ -2754,7 +2754,7 @@ private slots:
     {
         QFETCH(bool, surface);
         QFETCH(bool, confidence);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto range = std::make_shared<RangeFrame>();
         range->width = range->height = 3;
         range->lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -2785,7 +2785,7 @@ private slots:
             QVERIFY(prepared);
             payload = ge::rhi::makeDrawPayload(*prepared, range, 102);
         } else {
-            GraphicsFrameBuilder cloudBuilder;
+            GraphicsFrameAssembler cloudBuilder;
             std::vector<std::size_t> rows;
             auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, *range, true, &rows, nullptr);
             QVERIFY(cloud);
@@ -2842,7 +2842,7 @@ private slots:
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const int bytes = format == GraphicsImagePixelFormat::Mono16 ? 2 : 4;
         const int stride = width * bytes + 4;
         std::vector<std::uint8_t> storage(std::size_t(stride) * height, 0xEE);
@@ -2935,7 +2935,7 @@ private slots:
 
     void invalidScalarImageStorageIsRefusedWithItsStatus()
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         struct InvalidCase {
             GraphicsImagePixelFormat format;
             int width, height, stride;
@@ -2994,7 +2994,7 @@ private slots:
         QFETCH(bool, withMask);
         QFETCH(bool, explicitXY);
         const std::size_t count = std::size_t(width) * std::size_t(height);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         RangeFrame frame;
         frame.width = width;
         frame.height = height;

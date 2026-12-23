@@ -12,7 +12,7 @@
 
 #include "backend/GraphicsEngine.h"
 #include "GraphicsEngineBackendExport.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "backend/GraphicsMemoryBudget.h"
 
 #include <array>

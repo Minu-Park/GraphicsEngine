@@ -1,7 +1,7 @@
 #include "data/GraphicsMeshProjection.h"
 
 #include "data/detail/GraphicsPointProjection.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +29,7 @@ constexpr double kBoundsPadSamples = 1.0e-9;
 }
 
 GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
-    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh,
+    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh,
     const GraphicsRangeGeometry::ProjectionOptions& options, const std::atomic_bool* cancelled)
 {
     if (stopRequested(cancelled) || !mesh.isValid()) return GraphicsFrameError::InvalidInput;

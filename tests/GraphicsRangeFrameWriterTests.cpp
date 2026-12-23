@@ -162,7 +162,7 @@ private slots:
 
 void GraphicsRangeFrameWriterTests::writerSerializationGolden()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     const std::uint8_t bytes8[] = {1, 2, 3, 4, 5, 6};
     const std::uint8_t bytes16[] = {1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0};
     for (int bits : {8, 16})
@@ -213,7 +213,7 @@ void GraphicsRangeFrameWriterTests::providedStorageHoldsEveryChannelExactlyOnce(
 {
     auto allocator = std::make_shared<RecordingAllocator>();
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     GraphicsRangeFrameWriter writer(builder, allChannels(2, 2));
     QVERIFY(writer.isValid());
     QCOMPARE(builder.openWriteRegions(), std::size_t(1));
@@ -295,7 +295,7 @@ void GraphicsRangeFrameWriterTests::ordinaryMemoryFallbackStaysAligned()
     layout.channels.validMask = true;
     layout.channels.intensity = true;
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsRangeFrameWriter writer(builder, layout);
     QVERIFY(writer.isValid());
     auto* const z = writer.zData();
@@ -326,7 +326,7 @@ void GraphicsRangeFrameWriterTests::refusedStorageDropsTheFrame()
     auto allocator = std::make_shared<RecordingAllocator>();
     allocator->refuse = true;
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder refusedBuilder(context);
+    GraphicsFrameAssembler refusedBuilder(context);
     GraphicsRangeFrameWriter refused(refusedBuilder, layout);
     QVERIFY(!refused.isValid());
     QCOMPARE(refused.failure(), GraphicsRangeFrameWriterFailure::StorageRefused);
@@ -342,7 +342,7 @@ void GraphicsRangeFrameWriterTests::refusedStorageDropsTheFrame()
     GraphicsRangeFrameLayout invalid;
     invalid.width = 0;
     invalid.height = 2;
-    GraphicsFrameBuilder emptyBuilder;
+    GraphicsFrameAssembler emptyBuilder;
     GraphicsRangeFrameWriter empty(emptyBuilder, invalid);
     QVERIFY(!empty.isValid());
     QCOMPARE(empty.failure(), GraphicsRangeFrameWriterFailure::InvalidDimensions);
@@ -360,7 +360,7 @@ void GraphicsRangeFrameWriterTests::refusedStorageDropsTheFrame()
     QVERIFY(misaligned.zData() == nullptr);
     QCOMPARE(refusedBuilder.openWriteRegions(), std::size_t(0));
 
-    GraphicsFrameBuilder validBuilder;
+    GraphicsFrameAssembler validBuilder;
     GraphicsRangeFrameWriter valid(validBuilder, layout);
     QCOMPARE(valid.blockBytes(), allocator->requested);
     QCOMPARE(valid.failure(), GraphicsRangeFrameWriterFailure::None);
@@ -375,7 +375,7 @@ void GraphicsRangeFrameWriterTests::rawImportsNormalizeByteOrder()
     layout.channels.rangeRaw = true;
     layout.channels.intensityRaw = true;
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsRangeFrameWriter writer(builder, layout);
     QVERIFY(writer.isValid());
     const std::uint8_t bigEndian[] = {0x01, 0x02, 0x11, 0x22, 0xFF, 0xFE};
@@ -396,7 +396,7 @@ void GraphicsRangeFrameWriterTests::rawImportsNormalizeByteOrder()
     QVERIFY(frame.confidenceRaw.empty());
 
     // A host-order copy of the same values stays byte-identical.
-    GraphicsFrameBuilder hostBuilder;
+    GraphicsFrameAssembler hostBuilder;
     GraphicsRangeFrameWriter hostWriter(hostBuilder, layout);
     QVERIFY(hostWriter.writeRangeRaw(littleEndian, GraphicsSampleByteOrder::LittleEndian));
     const RangeFrame host = hostWriter.takeFrame();
@@ -431,7 +431,7 @@ void GraphicsRangeFrameWriterTests::plannedChannelsFollowEncodedOrder()
     QCOMPARE(cursor, p.totalBytes);
     auto allocator = std::make_shared<RecordingAllocator>();
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     // The layout constructor reserves exactly the planned block.
     GraphicsRangeFrameWriter writer(builder, allChannels(3, 1));
     QVERIFY(writer.isValid());
@@ -448,7 +448,7 @@ void GraphicsRangeFrameWriterTests::layoutMatchesEncodedRangeArrayOffsets()
     // the real range codec. Every later array must be encoded from the same
     // pointer the writer exposed, otherwise the worker falls back to a copy.
     const GraphicsRangeFrameLayout layout = allChannels(3, 2);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsRangeFrameWriter writer(builder, layout);
     QVERIFY(writer.isValid());
     const std::size_t count = writer.sampleCount();

@@ -1,5 +1,5 @@
 #include "framebridge/GraphicsFrameBridge.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <array>
@@ -177,7 +177,7 @@ GraphicsFrame makeFrame(bridge::Peer& peer, std::uint8_t pixel)
 {
     auto context = peer.tryBeginFrame(kClass.bytes);
     check(context.hasValue(), "FrameBridge peer could not reserve its granted context");
-    GraphicsFrameBuilder builder(context.value());
+    GraphicsFrameAssembler builder(context.value());
     auto backing = builder.reserve<std::uint8_t>(kClass.bytes, kClass.alignment);
     check(backing.hasValue(), "FrameBridge peer could not reserve its granted memory");
     std::fill(backing.value().begin(), backing.value().end(), pixel);

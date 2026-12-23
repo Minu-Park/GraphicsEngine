@@ -536,7 +536,7 @@ public:
     {
         if (shouldForceAllocationFailure()) return nullptr;
         const std::size_t effectiveAlign = std::max(alignment, alignof(ManagedAllocation));
-        const std::size_t header = graphics_allocation_detail::roundUp(sizeof(ManagedAllocation), effectiveAlign);
+        const std::size_t header = graphics_frame_detail::roundUp(sizeof(ManagedAllocation), effectiveAlign);
         if (bytes > (std::numeric_limits<std::size_t>::max)() - header) return nullptr;
         void* raw = ::operator new(header + bytes, std::align_val_t(effectiveAlign), std::nothrow);
         if (raw == nullptr) return nullptr;
@@ -549,7 +549,7 @@ public:
     {
         if (bytes == 0U || !isPowerOfTwo(alignment)) return false;
         const std::size_t effectiveAlign = std::max(alignment, alignof(ManagedAllocation));
-        const std::size_t header = graphics_allocation_detail::roundUp(sizeof(ManagedAllocation), effectiveAlign);
+        const std::size_t header = graphics_frame_detail::roundUp(sizeof(ManagedAllocation), effectiveAlign);
         return bytes <= (std::numeric_limits<std::size_t>::max)() - header;
     }
 
@@ -825,7 +825,7 @@ std::size_t ManagedArena::backingFootprint(
     // Charge for the aligned object/payload header, allocator metadata, and the
     // leading alignment slack in addition to the page-rounded requested extent.
     const auto effectiveAlignment = std::max(alignment, alignof(ManagedAllocation));
-    const auto header = graphics_allocation_detail::roundUp(sizeof(ManagedAllocation), effectiveAlignment);
+    const auto header = graphics_frame_detail::roundUp(sizeof(ManagedAllocation), effectiveAlignment);
     const auto max = (std::numeric_limits<std::size_t>::max)();
     if (effectiveAlignment > max - header || m_pageSize > max - header - effectiveAlignment) return 0U;
     return roundedFootprint(bytes, header + effectiveAlignment + m_pageSize);

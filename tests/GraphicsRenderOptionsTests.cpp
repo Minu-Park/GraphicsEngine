@@ -1,6 +1,6 @@
 #include "engine/range/RangeFrameImageConverter.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/backends/ImageDisplayTransform.h"
@@ -25,7 +25,7 @@ namespace
 template <typename T>
 GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     return builder.adopt(std::move(values)).value();
 }
 
@@ -828,7 +828,7 @@ private slots:
         frame.zValues = makeSpan<float>({1, 2, 3, 4});
         std::vector<std::size_t> starts{99, 99};
         std::atomic<bool> cancelled{true};
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const auto cancelledRes = RangeFrameGeometryBuilder::buildPointCloud(
             builder, frame, true, &starts, &cancelled);
         QVERIFY(!cancelledRes.hasValue());
@@ -849,7 +849,7 @@ private slots:
 
     void rangePointCloudPreservesScalarFields()
     {
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, makeRangeFrame()).value();
         QVERIFY(cloud.isValid());
         QVERIFY(cloud.rgb.empty());
@@ -863,7 +863,7 @@ private slots:
     {
         RangeFrame frame = makeRangeFrame();
         frame.rgb = makeSpan<std::uint8_t>({1U, 2U, 3U, 4U, 5U, 6U});
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(
             builder, frame, true, nullptr, nullptr, false).value();
         QVERIFY(cloud.isValid());
@@ -888,7 +888,7 @@ private slots:
         const QImage image = converter.convert(frame, RangeFrameChannel::Range, options);
         QVERIFY(matchesRainbow(image.pixelColor(0, 0), 0.2));
 
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, frame).value();
         QVERIFY(cloud.isValid());
         QCOMPARE(frame.physicalZAt(0, 0), 12.0F);

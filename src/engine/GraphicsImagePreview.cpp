@@ -1,5 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/range/RangeFrameImageConverter.h"
@@ -135,7 +135,7 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
             .arg(GeometryRangeBuilder::ProjectionOptions::maximumSamples);
         return result;
     }
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto range = GeometryRangeBuilder::project(builder, geometry, projectionOptions, cancelled);
     if (cancelled && cancelled->load(std::memory_order_relaxed)) {
         result.failure = GraphicsGeometryPreviewError::Cancelled; error = "The projection was cancelled."; return result;

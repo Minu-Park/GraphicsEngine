@@ -3,7 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuRangeProfile.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <array>
@@ -21,7 +21,7 @@ namespace {
 template<class T>
 GraphicsSpan<T> span(const std::array<T, 15>& data)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto reservation = builder.reserve<T>(data.size());
     assert(reservation);
     std::copy(data.begin(), data.end(), reservation.value().data());
@@ -102,7 +102,7 @@ void missingPhysicalAndIndependentMasks()
 
 void largeOffsetTinyPitchKeepsDistanceAndValues()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame frame;
     frame.width = 2;
     frame.height = 1;

@@ -1,6 +1,6 @@
 #include "WorkbenchFixtures.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -13,7 +13,7 @@ GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision, GraphicsFrameCon
 {
     constexpr int width = 161, height = 97, stride = 168;
     const auto phase = static_cast<int>(revision % 8);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto pixels = builder.reserve<std::uint8_t>(stride * height);
     if (!pixels) return pixels.error();
 
@@ -47,7 +47,7 @@ GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision, GraphicsFrameCon
 {
     constexpr int width = 73, height = 49, count = width * height;
     const auto phase = static_cast<int>(revision % 8);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto z = builder.reserve<float>(count);
     if (!z) return z.error();
     auto mask = builder.reserve<std::uint8_t>(count);
