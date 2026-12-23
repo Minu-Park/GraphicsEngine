@@ -369,11 +369,10 @@ void StatisticsTableWidget::rebuildDisplayedData()
 
             if (m_liveControlsVisible)
             {
-                QWidget* cell = m_table->cellWidget(row, 0);
                 auto* toggle = liveToggleAt(row);
                 if (toggle == nullptr)
                 {
-                    cell = new QWidget(m_table);
+                    auto* cell = new QWidget(m_table);
                     auto* cellLayout = new QHBoxLayout(cell);
                     cellLayout->setContentsMargins(0, 0, 0, 0);
                     cellLayout->addStretch(1);

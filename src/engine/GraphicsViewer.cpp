@@ -5422,7 +5422,6 @@ bool GraphicsViewer::attachDataTabAt(DetachedDataTab&& detached, std::optional<q
 
     const GraphicsSourceBinding binding = detached.sourceBinding;
     const QString tabId = detached.tabEntry.pageId;
-    const DataTabAnchorKind anchorKind = detached.tabEntry.anchorKind;
     const std::string rawResourceId = detached.tabEntry.resourceId;
     const QString resourceId = QString::fromStdString(rawResourceId);
     // After every callback-producing step below, never trust a raw slot/entry pointer
