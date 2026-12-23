@@ -150,8 +150,6 @@ struct GraphicsImagePixelFormatInfo
     /** YCbCr 4:2:2 stores Cb before the first luma sample (CbYCrY). */
     bool cbFirst = false;
     GraphicsImageCfaPattern cfa = GraphicsImageCfaPattern::None;
-    /** Rows are already a QImage format (Mono8, Mono16, RGB24, BGR24), shown without conversion or tiles. */
-    bool directQImageView = false;
 
     /** @brief Returns the minimum packed bits per pixel. */
     [[nodiscard]] constexpr int packedBitsPerPixel() const noexcept
@@ -171,35 +169,33 @@ constexpr Info none(const Format format, const char* name, const Family family) 
 {
     return {format, name, family};
 }
-constexpr Info mono(const Format format, const char* name, const std::uint8_t bits,
-                    const bool direct = false) noexcept
+constexpr Info mono(const Format format, const char* name, const std::uint8_t bits) noexcept
 {
-    return {format, name, Family::Mono, bits, 1U, false, false, false, Cfa::None, direct};
+    return {format, name, Family::Mono, bits, 1U, false, false, false, Cfa::None};
 }
 constexpr Info rgb(const Format format, const char* name, const std::uint8_t bits,
-                   const std::uint8_t count, const bool bgr, const bool alpha,
-                   const bool direct = false) noexcept
+                   const std::uint8_t count, const bool bgr, const bool alpha) noexcept
 {
-    return {format, name, Family::Rgb, bits, count, bgr, alpha, false, Cfa::None, direct};
+    return {format, name, Family::Rgb, bits, count, bgr, alpha, false, Cfa::None};
 }
 constexpr Info cfa(const Format format, const char* name, const Family family,
                    const std::uint8_t bits, const Cfa pattern) noexcept
 {
-    return {format, name, family, bits, 1U, false, false, false, pattern, false};
+    return {format, name, family, bits, 1U, false, false, false, pattern};
 }
 
 /** Indexed by the GraphicsImagePixelFormat value. */
 inline constexpr Info kFormats[] = {
     none(Format::Unknown, "Unknown", Family::Unknown),
-    mono(Format::Mono8, "Mono 8", 8U, true),
+    mono(Format::Mono8, "Mono 8", 8U),
     mono(Format::Mono10Packed, "Mono 10 Packed", 10U),
     mono(Format::Mono12Packed, "Mono 12 Packed", 12U),
     mono(Format::Mono14Packed, "Mono 14 Packed", 14U),
-    mono(Format::Mono16, "Mono 16", 16U, true),
+    mono(Format::Mono16, "Mono 16", 16U),
     mono(Format::Mono32, "Mono 32", 32U),
     {Format::Binary, "Binary", Family::Binary, 1U, 1U},
-    rgb(Format::RGB24, "RGB 24", 8U, 3U, false, false, true),
-    rgb(Format::BGR24, "BGR 24", 8U, 3U, true, false, true),
+    rgb(Format::RGB24, "RGB 24", 8U, 3U, false, false),
+    rgb(Format::BGR24, "BGR 24", 8U, 3U, true, false),
     {Format::YCbCr422_8, "YCbCr 422 8", Family::YCbCr422, 8U, 2U},
     {Format::YCbCr422_8_CbYCrY, "YCbCr 422 CbYCrY 8", Family::YCbCr422, 8U, 2U, false, false, true},
     rgb(Format::RGBA32, "RGBA 32", 8U, 4U, false, true),

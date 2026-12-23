@@ -661,7 +661,7 @@ private slots:
         QFile gfd(gfdPath);
         QVERIFY(gfd.open(QIODevice::ReadOnly));
         QByteArray expectedHeader("GFRM\0",5);
-        for (const unsigned component : {0u, unsigned(GRAPHICSENGINE_FILE_VERSION_MAJOR),
+        for (const unsigned component : {unsigned(GRAPHICSENGINE_FILE_VERSION_MAJOR),
                                          unsigned(GRAPHICSENGINE_FILE_VERSION_MINOR),
                                          unsigned(GRAPHICSENGINE_FILE_VERSION_PATCH)})
         {

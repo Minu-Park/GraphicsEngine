@@ -71,6 +71,8 @@ The existing hosted native `GraphicsEngineNativeFramePlaneReadWriteTest` runs th
 
 ## Standalone FrameBridge SDK prototype
 
+[GraphicsBridge](engine-api.md#bridge) replaces this prototype. The text below describes the current code.
+
 The optional native `GraphicsEngine::FrameBridge` target installs a narrow
 frame/session facade on HEADLESS. Its public Host factory creates one owned
 Engine, Broker and FramePlane host with an explicit positive fixed budget.

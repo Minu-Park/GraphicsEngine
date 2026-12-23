@@ -168,12 +168,6 @@ private slots:
         QVERIFY(!graphicsImagePixelFormatInfo(GraphicsImagePixelFormat::RGBX64).alpha);
         QCOMPARE(graphicsImagePixelFormatInfo(GraphicsImagePixelFormat::BiColorGBGR10).cfa,
                  GraphicsImageCfaPattern::GBGR);
-        int direct = 0;
-        for (const GraphicsImagePixelFormatInfo& info : GraphicsImagePixelFormatTable::kFormats)
-        {
-            direct += info.directQImageView ? 1 : 0;
-        }
-        QCOMPARE(direct, 4); // Mono8, Mono16, RGB24, BGR24
         // Out-of-range values describe Unknown instead of reading past the table.
         QCOMPARE(graphicsImagePixelFormatInfo(static_cast<GraphicsImagePixelFormat>(250)).format,
                  GraphicsImagePixelFormat::Unknown);
