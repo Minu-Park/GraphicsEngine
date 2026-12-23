@@ -715,6 +715,7 @@ private slots:
     void grantPoolTracksAdmittedWork();
     void idleGrowthShrinks();
     void loweredBaselineShrinksDespiteRecentDemand();
+    void publishedCreditLeavesNoReclaimRequestBehind();
     void pressureShrinksDemandGrowth();
     void budgetPressureReclaimsAndRecoveryRefills();
     void pressureFreesReturnedIdleBackings();
@@ -2987,6 +2988,54 @@ void GraphicsFramePlaneTests::loweredBaselineShrinksDespiteRecentDemand()
     QVERIFY(session->setClassTargets(Span<const GraphicsBackingClass>(&lowered, 1U)));
     QVERIFY(!reclaimWithin(300));
     QVERIFY(!session->hasEnded());
+}
+
+void GraphicsFramePlaneTests::publishedCreditLeavesNoReclaimRequestBehind()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"reclaim-published", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker, {});
+    QVERIFY(host.hasValue());
+    std::string error;
+    auto invitation = host.value()->createProducerInvitation(1478U, producer, {{256U, 64U, 3U}}, &error);
+    QVERIFY2(invitation != nullptr, error.c_str());
+    auto raw = connectRaw(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(raw.ok);
+    QVERIFY(raw.peer.pumpGrants(3U));
+    const auto reclaimed = [&]() -> std::uint64_t {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            Ipc::native::IpcChannel::Message message;
+            std::string receiveError;
+            if (raw.peer.channel->receive(&message, 50, &receiveError) != Ipc::native::IpcChannel::ReceiveStatus::Message) continue;
+            MessageType type{};
+            if (!peekMessageType(message.payload, &type)) return 0U;
+            if (type != MessageType::Reclaim) continue;
+            ReclaimMessage reclaim;
+            return decodeReclaim(message.payload, &reclaim) ? reclaim.count : 0U;
+        }
+        return 0U;
+    };
+    const auto setTarget = [&](const std::size_t count) {
+        const GraphicsBackingClass cls{256U, 64U, count};
+        return bool(raw.acc.session->setClassTargets(Span<const GraphicsBackingClass>(&cls, 1U)));
+    };
+
+    // The peer was writing every credit when the target fell: it answers the Reclaim by publishing one of them.
+    QVERIFY(setTarget(2U));
+    QCOMPARE(reclaimed(), std::uint64_t{1U});
+    PublishMessage publish;
+    const GrantMessage written = raw.peer.grants[0];
+    publish.leases = {GraphicsSubmittedLease{written.allocationId, written.leaseId, written.generation}};
+    publish.frameBodies = {encodeBodyWithIndex(0U)};
+    QVERIFY(raw.peer.send(encodePublish(publish)));
+    QVERIFY(waitUntil([&] { return raw.acc.session->stats().frames == 1U; }));
+
+    // The next shrink asks for its own credit instead of counting the request that the publication satisfied.
+    QVERIFY(setTarget(1U));
+    QCOMPARE(reclaimed(), std::uint64_t{1U});
+    QVERIFY(!raw.acc.session->hasEnded());
 }
 
 void GraphicsFramePlaneTests::idleGrowthShrinks()

@@ -155,17 +155,17 @@ struct GraphicsPresentationStats
     /** Registered sources and the 64 most recently removed ones. */
     std::vector<GraphicsSourcePresentationStats> perSource;
     /**
-     * Observation only. Sum over drawing surfaces (`ImageGraphicsView` and `VtkViewWidget`) of
-     * paints or completed VTK renders that drew content newly installed in that view
-     * (`ImageViewWidget::setImage` / `setTileImage` and `VtkViewWidget::finishGeometryUpdate`), so
+     * Observation only. Sum over drawing surfaces (`ImageGraphicsView` and `RhiViewerWidget`) of
+     * paints or completed 3D renders that drew content newly installed in that view
+     * (`ImageViewWidget::setImage` / `setTileImage` and `RhiViewerWidget` payload installation), so
      * each Grid view counts on its own while paints before async conversion completes and repaints
      * of a view's unchanged revision are excluded. Not part of the admission conservation identity.
      */
     std::uint64_t painted = 0;
-    /** Observation only. Completed VTK renders that drew newly installed content. */
+    /** Observation only. Completed 3D renders that drew newly installed content. */
     std::uint64_t rendered = 0;
     /** Observation only. Conversions or installed revisions superseded/coalesced before paint or render completion. */
     std::uint64_t superseded = 0;
-    /** Observation only. Every image-view paint and completed VTK render, including repaints. */
+    /** Observation only. Every image-view paint and completed 3D render, including repaints. */
     std::uint64_t paintCalls = 0;
 };

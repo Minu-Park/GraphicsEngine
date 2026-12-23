@@ -96,7 +96,6 @@ bool present(GraphicsViewer& engine, const GraphicsFrame& frame, double& millise
 
 int main(int argc, char** argv)
 {
-    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication app(argc, argv);
     QCommandLineParser parser; parser.addHelpOption();
     parser.addOption({"out", "JSON report path.", "path", "ingress-perf.json"});

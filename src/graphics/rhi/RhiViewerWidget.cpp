@@ -200,6 +200,12 @@ void RhiViewerWidget::setPointCloud(PointCloudData&& points, const std::uint64_t
     present(makeDrawPayload(points, ++m_internalRevision), revision);
 }
 
+void RhiViewerWidget::setInitialViewHint(std::optional<InitialView3D> hint)
+{
+    if (m_preserveHint && m_established) return;
+    m_hint = std::move(hint);
+}
+
 void RhiViewerWidget::setPointCloud(PointCloudData&& points, std::shared_ptr<const RangeFrame> source,
                                    std::vector<std::size_t> rows, const std::uint64_t revision)
 {
@@ -298,7 +304,7 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
     const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
     // Replace only an unusable part of the hint; the cross threshold matches
     // the camera validity check in DrawCore. The look length is not a
-    // distance: distanceScale owns that, as in the VTK Viewer.
+    // distance: distanceScale owns that.
     std::array<double,3> lookDirection = hint.lookDirection;
     if (!usableDirection(lookDirection)) lookDirection = {0,0,-1};
     const double lookLength = vectorLength(lookDirection);
@@ -441,7 +447,7 @@ void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
         std::array<double,3> delta;
         for (int axis = 0; axis < 3; ++axis) delta[axis] = camera.position[axis] - camera.focalPoint[axis];
         const auto spun = rotated(delta,camera.viewUp,azimuth);
-        // Elevation uses the legacy camera convention: rotate around camera
+        // Elevation rotates around camera
         // left, not right. Cursor and screen-projection signs stay unchanged.
         const auto left = cross(spun,camera.viewUp);
         const auto moved = rotated(spun,left,elevation);

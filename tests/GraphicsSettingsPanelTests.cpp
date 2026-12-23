@@ -950,39 +950,6 @@ private slots:
         QVERIFY(latestPointCloud.lighting);
     }
 
-    // GE-46: Recenter coordinates is a Point Cloud option and starts off.
-    void recenterCoordinatesAppliesToPointCloudOptions()
-    {
-        GraphicsSettingsPanel panel({}, {}, {}, {});
-        auto* recenter = panel.findChild<QCheckBox*>(
-            QStringLiteral("GraphicsSettingsPointCloudRecenterCoordinates"));
-        QVERIFY(recenter != nullptr);
-        QVERIFY(!recenter->isChecked());
-        QVERIFY(!recenter->toolTip().isEmpty());
-
-        int applyCount = 0;
-        PointCloudRenderOptions latest;
-        connect(&panel,
-                &GraphicsSettingsPanel::settingsApplied,
-                &panel,
-                [&applyCount, &latest](const GraphicsDisplayOptions&,
-                                       const RangeImageDisplayOptions&,
-                                       const SurfaceRenderOptions&,
-                                       const PointCloudRenderOptions& pointCloud)
-                {
-                    ++applyCount;
-                    latest = pointCloud;
-                });
-        recenter->setChecked(true);
-        QCOMPARE(applyCount, 1);
-        QVERIFY(latest.recenterCoordinates);
-
-        // Options pushed back from the engine update the box without re-applying.
-        panel.setOptions({}, {}, {}, PointCloudRenderOptions{});
-        QVERIFY(!recenter->isChecked());
-        QCOMPARE(applyCount, 1);
-    }
-
     void sharedRainbowFieldAppliesToAllDisplayOptions()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});

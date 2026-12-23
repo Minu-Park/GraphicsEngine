@@ -254,14 +254,6 @@ struct PointCloudAppearance
     double opacity = 1.0;
     bool renderPointsAsSpheres = false;
     bool lighting = false;
-    /**
-     * Recenters and rescales point coordinates before GPU upload (VTK vertex
-     * buffer shift/scale), so a cloud far from the origin does not jitter
-     * when the camera moves. Off by default: every uploaded frame then also
-     * pays a bounds scan and a coordinate conversion on the GUI thread.
-     * Surface3D always recenters.
-     */
-    bool recenterCoordinates = false;
 };
 
 /** @brief Returns the first invalid surface field, or null for valid appearance. */
@@ -324,11 +316,10 @@ struct RangeImageDisplayOptions : ColorMappingSettings
         && a.showEdges == b.showEdges && a.wireframe == b.wireframe && a.backfaceCulling == b.backfaceCulling;
 }
 
-/** @brief Compares point appearance, coordinate presentation, and color policy. */
+/** @brief Compares point appearance and color policy. */
 [[nodiscard]] inline bool operator==(const PointCloudRenderOptions& a, const PointCloudRenderOptions& b) noexcept
 {
     return static_cast<const ColorMappingSettings&>(a) == static_cast<const ColorMappingSettings&>(b)
         && a.pointSize == b.pointSize && a.opacity == b.opacity
-        && a.renderPointsAsSpheres == b.renderPointsAsSpheres && a.lighting == b.lighting
-        && a.recenterCoordinates == b.recenterCoordinates;
+        && a.renderPointsAsSpheres == b.renderPointsAsSpheres && a.lighting == b.lighting;
 }

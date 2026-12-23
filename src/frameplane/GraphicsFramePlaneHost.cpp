@@ -3187,6 +3187,10 @@ struct GraphicsFramePlaneHostSession::Impl
                 if (cls.outstanding > 0U) {
                     --cls.outstanding;
                 }
+                // A published credit left the excess without a Release; a request that it
+                // satisfied must not stand in for a later one.
+                cls.shrinkReclaimRequested = std::min(cls.shrinkReclaimRequested,
+                    cls.outstanding > cls.target ? cls.outstanding - cls.target : 0U);
                 cls.publishTopUpPending = cls.active;
             }
         }

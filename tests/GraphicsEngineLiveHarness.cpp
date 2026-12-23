@@ -1059,7 +1059,6 @@ private:
 
 int main(int argc, char* argv[])
 {
-    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
 #ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_DESIGNSYSTEM
     Playground::UI::installDesignSystem(application);

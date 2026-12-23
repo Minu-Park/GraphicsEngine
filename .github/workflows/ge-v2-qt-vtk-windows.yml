@@ -1,4 +1,4 @@
-name: GE v2 Windows Qt and VTK checks
+name: GE v2 Windows RHI checks
 
 on:
   workflow_call:
@@ -20,6 +20,9 @@ permissions:
   contents: read
 
 jobs:
+  # Run 51224441861 took 15m04s for the old Windows lane: SDK install 25s,
+  # full build/test 11m22s and WARP probe 2m41s. This lane builds Workbench in
+  # the test tree, so expect roughly 15-20 minutes inside the 40-minute job budget.
   windows-framebuffer:
     if: ${{ github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
     runs-on: windows-2022
@@ -49,24 +52,26 @@ jobs:
           python -B tools/git/validate_pr.py --materialize ../candidate \
             --expect-base "$GE_VALIDATION_BASE" --expect-head "$GE_PR_HEAD" --expect-tree "$GE_EXPECTED_TREE"
 
-      - name: Install the locked prebuilt Windows SDK and Mesa WGL
+      - name: Install the locked Windows VTK and TIFF codec SDK
         shell: pwsh
         run: ./.github/scripts/check-windows-qt-vtk.ps1 -Stage install
 
-      - name: Build and test full GE Qt and VTK composition and build Workbench
+      - name: Build and test full GE RHI composition, WARP probe and Workbench pixels
         shell: cmd
+        working-directory: trusted
+        timeout-minutes: 35
+        env:
+          GE_VALIDATION_BASE: ${{ inputs.tested-base }}
+          GE_PR_HEAD: ${{ inputs.tested-head }}
+          GE_EXPECTED_TREE: ${{ inputs.tested-tree }}
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
           if not defined GE_WIN_QT_PREFIX exit /b 1
-          dumpbin /dependents "%GE_WIN_QT_PREFIX%\Library\bin\vtkRenderingOpenGL2-9.7.dll" | findstr /i /c:"OPENGL32.dll"
+          python -B .github/scripts/check-windows-rhi.py --source "%GITHUB_WORKSPACE%\candidate" ^
+            --legacy-sdk-prefix "%GE_WIN_QT_PREFIX%" --base "%GE_VALIDATION_BASE%" ^
+            --head "%GE_PR_HEAD%" --tree "%GE_EXPECTED_TREE%"
           if errorlevel 1 exit /b 1
-          python -B .github/scripts/check-qt-vtk.py --windows-sdk-prefix "%GE_WIN_QT_PREFIX%"
-          if errorlevel 1 exit /b 1
-
-      - name: Verify two real 2D and software 3D framebuffer revisions
-        shell: pwsh
-        run: ./.github/scripts/check-windows-qt-vtk.ps1 -Stage probe
 
       - name: Verify the relocated MeshProjection SDK without Qt or OpenGL
         shell: cmd
@@ -92,21 +97,4 @@ jobs:
             "-Dvtk_dependency_prefix=%GE_WIN_QT_PREFIX%/Library" ^
             "-Dvtk_runtime_directory=%GE_WIN_QT_PREFIX%/Library/bin" -DCMAKE_GET_RUNTIME_DEPENDENCIES_TOOL=dumpbin ^
             -P tests/InstalledMeshProjectionConsumer/run.cmake
-          if errorlevel 1 exit /b 1
-
-      - name: Verify the native RHI Viewer and bundled codecs on explicit D3D11 WARP
-        shell: cmd
-        working-directory: trusted
-        timeout-minutes: 14
-        env:
-          GE_VALIDATION_BASE: ${{ inputs.tested-base }}
-          GE_PR_HEAD: ${{ inputs.tested-head }}
-          GE_EXPECTED_TREE: ${{ inputs.tested-tree }}
-        run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
-          if errorlevel 1 exit /b 1
-          if not defined GE_WIN_QT_PREFIX exit /b 1
-          python -B .github/scripts/check-windows-rhi.py --source "%GITHUB_WORKSPACE%\candidate" ^
-            --legacy-sdk-prefix "%GE_WIN_QT_PREFIX%" --base "%GE_VALIDATION_BASE%" ^
-            --head "%GE_PR_HEAD%" --tree "%GE_EXPECTED_TREE%"
           if errorlevel 1 exit /b 1

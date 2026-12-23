@@ -5,9 +5,13 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- The Viewer now draws 3D views with the RHI renderer only (Metal, Direct3D 11 or Vulkan) and needs Qt 6.12. The notes below on the 3D Viewer describe this renderer. The VTK/OpenGL 3D renderer, its build options and startup selector, and `PointCloudRenderOptions::recenterCoordinates` are removed together with `GraphicsViewer::requiresOpenGLWidgetComposition()`, `installDefaultSurfaceFormat()` and `configureDefaultSurfaceFormat()`; VTK remains only for the optional file I/O add-on (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`), and the diagnostics key `vtkRenderCpuWall` is now `renderCpuWall`.
+- The 3D Viewer now applies the color source, the scalar range modes, surface opacity, edges, wireframe, Flat and Gouraud shading, point lighting and spherical points. It previously ignored these settings. Changing one redraws without uploading the positions again.
+- The 3D Viewer draws the valid samples of a direct cloud or mesh that also holds non-finite positions, instead of showing nothing.
+- When a hung producer process is replaced and later disconnects, the replacement keeps its frames. Previously the disconnect could withdraw a backing that the replacement was already writing. A backing that the disconnected process may still write to is neither reused nor freed until that process is known to have exited.
+- A producer class that is lowered more than once now returns all of its excess memory, also when a credit was published between the changes. A grant refused while a class was being deactivated no longer keeps its backing pinned.
+- A synchronous IPC receive now refuses a payload above 16 MiB, as the sender and the duplex receiver already did.
 - Damaged or adversarial input files no longer crash, hang or request huge allocations while opening: PLY uses a native ASCII and little/big-endian reader that checks every count and index before allocating; depth PNG uses a complete chunk/CRC check and Qt decode; VTI, VTS and VTP share a VTK XML pre-validator for counts, extents, offsets, base64/raw block framing and compression headers; OBJ/VTP/PLY topology is validated before triangulation; BMP and JPEG headers are size-proved before Qt allocation; low-bit TIFF pages decode into scanline/tile scratch before reserving RGBA storage; and third-party reader exceptions report `DecodeFailed`. PLY also accepts double/integer coordinates, normals, color, scalar fields, polygon faces and a coordinate-unit comment. Provably inconsistent GFD trailing data, range calibration and header image payload sizes are refused while valid files keep their values and row order.
-- The opt-in native 3D Viewer now applies the color source, the scalar range modes, surface opacity, edges, wireframe, Flat and Gouraud shading, point lighting and spherical points. It previously ignored these settings. Changing one redraws without uploading the positions again.
-- The opt-in native 3D Viewer draws the valid samples of a direct cloud or mesh that also holds non-finite positions, instead of showing nothing.
 - Saving a Range as PLY, VTP or VTS now writes its Float64 coordinates, so a 1 nm sample pitch survives far from the origin. PLY declares `double` properties for such data. Previously the coordinates were rounded to Float32 millimetres.
 - Saving a mesh as points in a VTP file keeps its coordinate unit. Previously a mesh in micrometres or nanometres was written as millimetres.
 - Running out of memory while opening a file or converting a 2D view no longer ends the application. The current scene stays, the reason is logged, and a waiting Open or view update still runs.
@@ -15,29 +19,28 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 - Loading a VTI or VTS file with a not-a-number sample in an integer channel stores zero, and an unknown coordinate mode falls back to uniform spacing.
 - The status text now says when a 3D view has too many points or not enough memory, instead of `No 3D frame`.
 - Per-source presentation statistics keep the registered sources and the 64 most recently removed ones, so a long session that adds and removes sources no longer grows without limit.
-- The opt-in native 3D Viewer now shades, fits, rotates and zooms data with a sample pitch down to 1 nm. Surfaces with a pitch of 10 nm or less previously lost their shading, and a view closer than about 10 nm did not turn.
-- The coordinates of a 3D pick now use the configured length unit, as the 2D readout does: `Automatic` shows the unit of the source instead of always millimetres. Millimetres show up to six decimals, so 1 nm is readable. This applies to both 3D Viewers, and the VTK readout now names its unit.
+- The 3D Viewer now shades, fits, rotates and zooms data with a sample pitch down to 1 nm. Surfaces with a pitch of 10 nm or less previously lost their shading, and a view closer than about 10 nm did not turn.
+- The coordinates of a 3D pick now use the configured length unit, as the 2D readout does: `Automatic` shows the unit of the source instead of always millimetres. Millimetres show up to six decimals, so 1 nm is readable. The readout names the unit.
 - Renaming a source while one of its tabs is being dragged no longer cancels the drag or restores the old tab order.
-- An initial view hint with an extremely large or non-finite distance scale now keeps the fitted distance in both 3D Viewers instead of producing an unusable camera.
-- An exact presentation observer of the VTK 3D view now reports `SkippedHidden` when the view is hidden before its queued render runs, instead of staying pending.
+- An initial view hint with an extremely large or non-finite distance scale now keeps the fitted distance instead of producing an unusable camera.
 - Saving a GFD file now fails when a Range, measurement field or image holds an enum value the reader does not accept; previously the file was saved but could not be opened. Loading a damaged GFD file no longer allocates color or scalar arrays larger than its geometry.
 - A Range shown as a 3D surface or point cloud now keeps updating when frames arrive faster than its geometry is built. Previously the view stayed on the old image until the stream slowed down. The shown geometry can be one build behind the newest frame.
-- The native 3D Viewer shows the original RGB values of a selected Range sample when the displayed frame carries RGB.
+- The 3D Viewer shows the original RGB values of a selected Range sample when the displayed frame carries RGB.
 - GFD files now store the GraphicsEngine version that wrote them instead of a schema number, and keep point-cloud and surface coordinate units, which previously loaded as millimetres. Files written from this layout on stay readable in later GraphicsEngine versions; files with the retired schema number must be saved again.
 - GFD files no longer have fixed size limits, so any data that fits in memory can be saved and loaded again. Previously images above 1 GiB, Ranges above 50 megapixels, point clouds and surfaces above about 16.7 million points, vertices or triangles, more than 64 scalar fields and more than 1,024 sources were refused.
-- The opt-in native 3D Viewer now prepares directly supplied meshes, point clouds and scalar image surfaces on its existing worker instead of the GUI thread. The previous geometry stays until the new one is ready. The camera state of the first frame is available once it is shown, not when `setFrame()` returns. The VTK Viewer is unchanged.
-- The opt-in native 3D Viewer uploads geometry above 32 MiB over several frames instead of in one step, so the window keeps responding. The previous geometry stays visible until the new one is complete.
+- The 3D Viewer now prepares directly supplied meshes, point clouds and scalar image surfaces on its existing worker instead of the GUI thread. The previous geometry stays until the new one is ready. The camera state of the first frame is available once it is shown, not when `setFrame()` returns.
+- The 3D Viewer uploads geometry above 32 MiB over several frames instead of in one step, so the window keeps responding. The previous geometry stays visible until the new one is complete.
 - Resetting the view or changing the length unit while a 3D view was still being built no longer discards that build. The newest frame previously stayed off screen until another frame arrived, also when a hidden Viewer was reset and then shown. The reset now also fits the finished geometry.
-- Clearing a Viewer right after another display change no longer leaves the previous VTK 3D image on screen.
+- Clearing a Viewer right after another display change no longer leaves the previous 3D image on screen.
 - On macOS, dragging a tab that is not selected to a new place in the tab strip now keeps the new order; before, the strip returned to its old order on release.
 - Unsigned 8, 16 and 32-bit TIFF pages stored as MINISWHITE now load min-is-black instead of appearing inverted. Signed and float pages are unchanged.
-- The opt-in native Viewer keeps depth precision when a perspective camera is inside the content bounds, fits content smaller than 1 mm, and replaces an unusable view hint instead of drawing nothing.
-- The opt-in native Viewer now completes pending presentation work when a frame cannot be drawn or its window is hidden, minimized or fully covered, and draws the latest content when the window is visible again.
-- The opt-in native 3D Viewer marks the original point selected by a click.
+- The 3D Viewer keeps depth precision when a perspective camera is inside the content bounds, fits content smaller than 1 mm, and replaces an unusable view hint instead of drawing nothing.
+- The 3D Viewer now completes pending presentation work when a frame cannot be drawn or its window is hidden, minimized or fully covered, and draws the latest content when the window is visible again.
+- The 3D Viewer marks the original point selected by a click.
   The marker moves with the submitted view and follows the selected Range row
   and column across live frames, hiding when that sample is unavailable.
 
-- The opt-in native Viewer can report signed deviation from a caller-supplied reference plane for a picked calibrated Range sample. The plane is evaluated against the original coordinates of each submitted frame.
+- The 3D Viewer can report signed deviation from a caller-supplied reference plane for a picked calibrated Range sample. The plane is evaluated against the original coordinates of each submitted frame.
   The native viewport can also define and orient a plane by picking three calibrated Range samples from one displayed frame.
 
 - The optional native FrameBridge SDK now supports routed writer publication and atomic mixed-frame transactions with typed enqueue outcomes. The existing publish API and wire format are unchanged.

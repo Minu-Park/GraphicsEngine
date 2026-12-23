@@ -101,7 +101,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GeWorkbench(FixtureTests|LaunchSmoke|SurfaceSmoke|Exercise|ImagePixels|SurfacePixels)$"
+          "name": "^GeWorkbench(FixtureTests|LaunchSmoke|SurfaceSmoke|Exercise|ImagePixels|SurfacePixels|RhiNative|PointPick|PointSizeUploadReuse|SurfacePick|PixelGridPick|UnsignedScalarPick|SignedScalarPick)$"
         }
       }
     }
