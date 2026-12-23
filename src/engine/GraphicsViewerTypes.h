@@ -14,7 +14,7 @@
  * DeviceSession or processing nodes.
  */
 
-#include "GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "GraphicsPresentation.h"
 #include "GraphicsPresentationConfig.h"
 

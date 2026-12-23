@@ -5,9 +5,7 @@
  * @brief Converts supported offline files into owned GraphicsFrame data.
  */
 
-#include "engine/GraphicsAllocation.h"
-#include "engine/GraphicsFrame.h"
-#include "engine/GraphicsFrameContext.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsSceneTypes.h"
 
 #include "engine/GraphicsPresentation.h"

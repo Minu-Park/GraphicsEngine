@@ -1,9 +1,7 @@
 #pragma once
 
 #include "GraphicsEngineExport.h"
-#include "engine/GraphicsAllocation.h"
-#include "engine/GraphicsFrame.h"
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <atomic>
 #include <optional>

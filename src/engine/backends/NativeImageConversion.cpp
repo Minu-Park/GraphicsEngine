@@ -3,7 +3,7 @@
 #include "data/detail/BayerRasterRows.h"
 #include "data/detail/ColorDecodeRows.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/backends/ImageConversionPolicy.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/GraphicsImageScalar.h"

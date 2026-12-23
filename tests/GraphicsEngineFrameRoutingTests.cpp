@@ -25,7 +25,7 @@
 #include <limits>
 #include <mutex>
 #include "engine/GraphicsFrameAccounting.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/backends/MultiSourceImageBackend.h"

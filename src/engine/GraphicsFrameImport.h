@@ -25,8 +25,7 @@
  * destination storage and one frame content. No arena lock is held across a copy.
  */
 
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsFrameContext.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <array>
 #include <cstddef>

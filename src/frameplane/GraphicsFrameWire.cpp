@@ -1,5 +1,5 @@
 #include "frameplane/GraphicsFrameWire.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/detail/GraphicsCaptureFields.h"
 
 #include <array>

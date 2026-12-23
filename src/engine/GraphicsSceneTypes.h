@@ -8,10 +8,9 @@
  * structures shared by backends and UI.
  */
 
-#include "GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "GraphicsImageScalar.h"
 #include "GraphicsPresentationConfig.h"
-#include "graphics/data/GraphicsData.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
 

@@ -1,7 +1,7 @@
 #include "GraphicsSceneFileIO.h"
 #include "RangeCalibrationValidation.h"
 #include "VtkXmlValidator.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"

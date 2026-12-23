@@ -1,5 +1,4 @@
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QtTest/QtTest>
 

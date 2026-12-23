@@ -1,6 +1,6 @@
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisResultStore.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QImage>
 #include <QJsonArray>

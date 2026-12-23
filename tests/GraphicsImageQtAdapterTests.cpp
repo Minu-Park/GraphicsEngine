@@ -1,6 +1,6 @@
 #include "engine/GraphicsImageQtAdapter.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImageScalar.h"
 
 #include <QImage>

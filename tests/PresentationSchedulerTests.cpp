@@ -4,7 +4,7 @@
 #include "engine/presentation/LivePresentationCycle.h"
 #include "engine/presentation/PresentationScheduler.h"
 #include "graphics/PresentationCompletion.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>

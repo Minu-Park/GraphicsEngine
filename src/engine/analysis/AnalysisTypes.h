@@ -10,7 +10,7 @@
 
 #include "engine/analysis/HistogramBinMode.h"
 #include "engine/GraphicsSceneTypes.h"
-#include "graphics/data/MeasurementField.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QColor>
 #include <QDateTime>

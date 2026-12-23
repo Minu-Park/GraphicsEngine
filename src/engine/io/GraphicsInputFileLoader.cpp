@@ -1,7 +1,7 @@
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
 #include "GraphicsFileIOUtilities.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImageQtAdapter.h"
 #include <QFile>
 #include <QFileInfo>

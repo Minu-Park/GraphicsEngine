@@ -13,7 +13,7 @@
  */
 
 #include "engine/analysis/AnalysisTypes.h"
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QImage>
 

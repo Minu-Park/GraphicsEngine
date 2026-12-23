@@ -17,7 +17,6 @@ option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/RHI GraphicsEngine ta
 option(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS "Enable the VTK file I/O add-on for GraphicsViewer." ON)
 option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
 option(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE "Build the Qt/VTK-free Workbench reference consumer." OFF)
-# Defined after GRAPHICSENGINE_PROFILE so HEADLESS builds include VTK-free MeshProjection by default.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,7 +28,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
-set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
+set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT HEADLESS)
 if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY AND
    (NOT GRAPHICSENGINE_BUILD_TESTS OR NOT GRAPHICSENGINE_BUILD_RENDERER
         OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT"))
@@ -37,34 +36,14 @@ if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY AND
 endif()
 # Frame IPC has one implementation. Engine-only consumers may omit it.
 set(_ge_native_frameplane_default OFF)
-if(NOT GRAPHICSENGINE_PROFILE STREQUAL "WIRE" AND
-   CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$")
+if(CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux|Darwin)$")
     set(_ge_native_frameplane_default ON)
 endif()
 option(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE "Build the Qt-free local process transport."
     ${_ge_native_frameplane_default})
 unset(_ge_native_frameplane_default)
-if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE AND GRAPHICSENGINE_PROFILE STREQUAL "WIRE")
-    message(FATAL_ERROR "FramePlane is not available in WIRE")
-endif()
 if(GRAPHICSENGINE_BUILD_PERF_TESTS AND NOT GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
     message(FATAL_ERROR "FramePlane performance tests require native FramePlane")
-endif()
-option(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK "Install the native FrameBridge SDK in HEADLESS." OFF)
-if(GRAPHICSENGINE_BUILD_FRAMEBRIDGE_SDK AND
-   (NOT GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE OR NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS"))
-    message(FATAL_ERROR "The FrameBridge SDK requires HEADLESS with native FramePlane enabled")
-endif()
-set(_ge_mesh_projection_default OFF)
-if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-    set(_ge_mesh_projection_default ON)
-endif()
-option(GRAPHICSENGINE_BUILD_MESH_PROJECTION "Build the VTK-free MeshProjection SDK in HEADLESS."
-    ${_ge_mesh_projection_default})
-unset(_ge_mesh_projection_default)
-if(GRAPHICSENGINE_BUILD_MESH_PROJECTION AND NOT GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-    message(FATAL_ERROR
-        "GRAPHICSENGINE_BUILD_MESH_PROJECTION is a HEADLESS-only SDK option; the DEFAULT Viewer already includes mesh projection")
 endif()
 if(GRAPHICSENGINE_BUILD_WORKBENCH AND
    (NOT PROJECT_IS_TOP_LEVEL OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" OR NOT GRAPHICSENGINE_BUILD_RENDERER
@@ -76,50 +55,40 @@ if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE AND
     message(FATAL_ERROR "The portable Workbench consumer requires a standalone HEADLESS build")
 endif()
 
-if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" OR GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-    if(GRAPHICSENGINE_PROFILE STREQUAL "WIRE" AND NOT PROJECT_IS_TOP_LEVEL)
-        message(FATAL_ERROR "WIRE requires a standalone build")
-    endif()
+if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
     if(GRAPHICSENGINE_BUILD_RENDERER OR GRAPHICSENGINE_BUILD_PERF_TESTS)
-        message(FATAL_ERROR "${GRAPHICSENGINE_PROFILE} requires renderer and performance tests OFF")
+        message(FATAL_ERROR "HEADLESS requires renderer and performance tests OFF")
     endif()
     set(CMAKE_AUTOMOC OFF)
     set(CMAKE_AUTORCC OFF)
     set(CMAKE_AUTOUIC OFF)
-    set(_ge_contract_install COMPONENT WireSDK)
 elseif(GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
     set(CMAKE_AUTOMOC ON)
     set(CMAKE_AUTORCC ON)
     set(CMAKE_AUTOUIC ON)
-    if(GRAPHICSENGINE_BUILD_WORKBENCH)
-        # The standalone native Engine package requires its sibling Contracts.
-        set(_ge_contract_install COMPONENT PluginSDK)
-    else()
-        set(_ge_contract_install COMPONENT PluginSDK EXCLUDE_FROM_ALL)
-    endif()
 else()
     message(FATAL_ERROR "Unknown GRAPHICSENGINE_PROFILE: '${GRAPHICSENGINE_PROFILE}'")
 endif()
 
+# Every header of the frame types. A consumer includes GraphicsFrame.h, which reaches the others.
 set(GRAPHICSENGINE_CONTRACT_HEADERS
-    src/engine/GraphicsAllocation.h
-    src/engine/GraphicsSpan.h
-    src/engine/GraphicsWriteRegion.h
-    src/engine/GraphicsFrameContext.h
-    src/engine/GraphicsFrameContentPool.h
-    src/engine/GraphicsFrameBuilder.h
-    src/engine/GraphicsCaptureInfo.h
-    src/engine/GraphicsImage.h
-    src/engine/GraphicsImageSource.h
-    src/engine/GraphicsImageWriter.h
-    src/engine/GraphicsFrame.h
-    src/engine/GraphicsFrameAdapter.h
-    src/engine/GraphicsSourceDescriptor.h
-    src/engine/GraphicsWriteLayout.h
-    src/graphics/data/GraphicsData.h
-    src/graphics/data/GraphicsRangeFrameWriter.h
-    src/graphics/data/GraphicsRangeLayout.h
-    src/graphics/data/MeasurementField.h
+    include/GraphicsEngine/GraphicsFrame.h
+    include/GraphicsEngine/frame/GraphicsAllocation.h
+    include/GraphicsEngine/frame/GraphicsCaptureInfo.h
+    include/GraphicsEngine/frame/GraphicsData.h
+    include/GraphicsEngine/frame/GraphicsFrameAdapter.h
+    include/GraphicsEngine/frame/GraphicsFrameBuilder.h
+    include/GraphicsEngine/frame/GraphicsFrameContentPool.h
+    include/GraphicsEngine/frame/GraphicsFrameContext.h
+    include/GraphicsEngine/frame/GraphicsFrameTypes.h
+    include/GraphicsEngine/frame/GraphicsImage.h
+    include/GraphicsEngine/frame/GraphicsImageSource.h
+    include/GraphicsEngine/frame/GraphicsRangeLayout.h
+    include/GraphicsEngine/frame/GraphicsSourceDescriptor.h
+    include/GraphicsEngine/frame/GraphicsSpan.h
+    include/GraphicsEngine/frame/GraphicsWriteLayout.h
+    include/GraphicsEngine/frame/GraphicsWriteRegion.h
+    include/GraphicsEngine/frame/MeasurementField.h
 )
 
 find_package(Threads REQUIRED)
@@ -186,7 +155,8 @@ function(graphicsengine_assert_neutral_includes_no_vtk)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/rhi/*.cpp")
     file(GLOB_RECURSE _data_files LIST_DIRECTORIES FALSE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/data/*.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/data/*.cpp")
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/data/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
     list(APPEND _guarded_files ${_rhi_files} ${_data_files}
         "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/GraphicsViewer.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/GraphicsViewer.cpp")
@@ -206,48 +176,31 @@ graphicsengine_assert_neutral_includes_no_vtk()
 add_library(GraphicsEngineContracts INTERFACE)
 add_library(GraphicsEngine::Contracts ALIAS GraphicsEngineContracts)
 target_compile_features(GraphicsEngineContracts INTERFACE cxx_std_17)
-target_include_directories(GraphicsEngineContracts
-    INTERFACE
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-        $<INSTALL_INTERFACE:include/GraphicsEngine>
-)
-foreach(contract_header IN LISTS GRAPHICSENGINE_CONTRACT_HEADERS)
-    target_sources(GraphicsEngineContracts INTERFACE
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/${contract_header}>)
-    get_filename_component(contract_directory "${contract_header}" DIRECTORY)
-    string(REGEX REPLACE "^src/" "" contract_directory "${contract_directory}")
-    install(FILES "${contract_header}"
-        DESTINATION "include/GraphicsEngine/${contract_directory}" ${_ge_contract_install})
-endforeach()
+target_include_directories(GraphicsEngineContracts INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+list(TRANSFORM GRAPHICSENGINE_CONTRACT_HEADERS PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" OUTPUT_VARIABLE _ge_contract_sources)
+target_sources(GraphicsEngineContracts INTERFACE "$<BUILD_INTERFACE:${_ge_contract_sources}>")
+unset(_ge_contract_sources)
 set_target_properties(GraphicsEngineContracts PROPERTIES EXPORT_NAME Contracts VERSION ${PROJECT_VERSION})
-install(TARGETS GraphicsEngineContracts EXPORT GraphicsEngineContractsTargets ${_ge_contract_install})
-install(EXPORT GraphicsEngineContractsTargets NAMESPACE GraphicsEngine::
-    DESTINATION lib/cmake/GraphicsEngineContracts ${_ge_contract_install})
-include(CMakePackageConfigHelpers)
-configure_package_config_file(cmake/GraphicsEngineContractsConfig.cmake.in
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfig.cmake"
-    INSTALL_DESTINATION lib/cmake/GraphicsEngineContracts)
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfigVersion.cmake"
-    DESTINATION lib/cmake/GraphicsEngineContracts ${_ge_contract_install})
+include(cmake/GraphicsEngineInstall.cmake)
 
 add_library(GraphicsEngineFrameWire STATIC src/frameplane/GraphicsFrameWire.cpp src/frameplane/GraphicsFrameWire.h)
 add_library(GraphicsEngine::FrameWire ALIAS GraphicsEngineFrameWire)
 if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
     set_target_properties(GraphicsEngineFrameWire PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
+target_include_directories(GraphicsEngineFrameWire PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(GraphicsEngineFrameWire PUBLIC GraphicsEngine::Contracts)
 set_target_properties(GraphicsEngineFrameWire PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)
 
 add_library(GraphicsEngineRenderInput INTERFACE)
 add_library(GraphicsEngine::RenderInput ALIAS GraphicsEngineRenderInput)
-set_target_properties(GraphicsEngineRenderInput PROPERTIES EXPORT_NAME RenderInput)
+target_include_directories(GraphicsEngineRenderInput INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(GraphicsEngineRenderInput INTERFACE GraphicsEngine::Contracts)
 target_sources(GraphicsEngineRenderInput INTERFACE
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/data/GraphicsRenderSource.h>)
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/data/GraphicsRenderSource.h")
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
@@ -255,6 +208,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         add_test(NAME GraphicsEngineEmbeddedPluginSdkTest
             COMMAND "${CMAKE_COMMAND}"
                 "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/tests/EmbeddedPluginSdk"
+                "-Dstandalone=${CMAKE_CURRENT_BINARY_DIR}"
                 "-Dgenerator=${CMAKE_GENERATOR}"
                 "-Dgenerator_platform=${CMAKE_GENERATOR_PLATFORM}"
                 "-Dgenerator_toolset=${CMAKE_GENERATOR_TOOLSET}"
@@ -284,6 +238,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineFrameBuilderContractTests
         tests/GraphicsFrameBuilderContractTests.cpp
     )
+    target_include_directories(GraphicsEngineFrameBuilderContractTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(GraphicsEngineFrameBuilderContractTests PRIVATE GraphicsEngine::Contracts)
     target_compile_features(GraphicsEngineFrameBuilderContractTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFrameBuilderContractTests
@@ -336,7 +291,6 @@ function(graphicsengine_add_frame_plane)
         target_compile_definitions(GraphicsEngineFramePlane PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     set_target_properties(GraphicsEngineFramePlane PROPERTIES
-        EXPORT_NAME FramePlane
         VERSION ${PROJECT_VERSION}
         AUTOMOC OFF
         AUTORCC OFF
@@ -345,8 +299,8 @@ function(graphicsengine_add_frame_plane)
     target_compile_features(GraphicsEngineFramePlane PUBLIC cxx_std_17)
     target_include_directories(GraphicsEngineFramePlane
         PUBLIC
-            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-            $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/frameplane>
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_BINARY_DIR}/frameplane"
     )
     target_link_libraries(GraphicsEngineFramePlane
         PUBLIC
@@ -364,32 +318,12 @@ endfunction()
 
 include(cmake/GraphicsEngineNativeTransport.cmake)
 
-if(NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT")
-    set_target_properties(GraphicsEngineFrameWire PROPERTIES EXPORT_NAME FrameWire)
-    install(TARGETS GraphicsEngineFrameWire EXPORT GraphicsEngineFrameWireTargets
-        ARCHIVE DESTINATION lib COMPONENT WireSDK)
-    install(FILES src/frameplane/GraphicsFrameWire.h
-        DESTINATION include/GraphicsEngine/frameplane COMPONENT WireSDK)
-    install(EXPORT GraphicsEngineFrameWireTargets NAMESPACE GraphicsEngine::
-        DESTINATION lib/cmake/GraphicsEngineFrameWire COMPONENT WireSDK)
-    configure_package_config_file(cmake/GraphicsEngineFrameWireConfig.cmake.in
-        "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineFrameWireConfig.cmake"
-        INSTALL_DESTINATION lib/cmake/GraphicsEngineFrameWire)
-    write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineFrameWireConfigVersion.cmake"
-        VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineFrameWireConfig.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineFrameWireConfigVersion.cmake"
-        DESTINATION lib/cmake/GraphicsEngineFrameWire COMPONENT WireSDK)
-    if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
-        include(cmake/GraphicsEngineBackend.cmake)
-        include(cmake/GraphicsEngineRangeGeometry.cmake)
-        if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
-            graphicsengine_add_native_transport()
-        endif()
-
-        if(GRAPHICSENGINE_BUILD_MESH_PROJECTION)
-            include(cmake/GraphicsEngineMeshProjection.cmake)
-        endif()
+if(GRAPHICSENGINE_PROFILE STREQUAL "HEADLESS")
+    include(cmake/GraphicsEngineBackend.cmake)
+    include(cmake/GraphicsEngineRangeGeometry.cmake)
+    include(cmake/GraphicsEngineMeshProjection.cmake)
+    if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
+        graphicsengine_add_native_transport()
     endif()
     if(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE)
         enable_testing()
@@ -690,13 +624,9 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsDiagnosticBuffers.h
     src/engine/GraphicsFileDialog.cpp
     src/engine/GraphicsFileDialog.h
-    src/engine/GraphicsImage.h
-    src/engine/GraphicsImageSource.h
     src/engine/GraphicsImageWriter.h
     src/engine/GraphicsImageQtAdapter.cpp
     src/engine/GraphicsImageQtAdapter.h
-    src/engine/GraphicsFrame.h
-    src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsPresentationConfig.h
     src/engine/GraphicsViewerTypes.h
@@ -769,10 +699,7 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisResultStore.h
     src/engine/analysis/AnalysisTypes.h
     src/engine/analysis/MeasurementSnapshot.h
-    src/graphics/data/GraphicsData.h
     src/graphics/data/GraphicsRangeFrameWriter.h
-    src/graphics/data/GraphicsRangeLayout.h
-    src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/data/GraphicsViewportState.h
@@ -1069,7 +996,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(GraphicsEngineImageValidationTests PRIVATE Qt6::Test)
+    target_link_libraries(GraphicsEngineImageValidationTests PRIVATE GraphicsEngine::Contracts Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineImageValidationTests)
 
     qt_add_executable(GraphicsEngineImageWriterTests
@@ -1079,7 +1006,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(GraphicsEngineImageWriterTests PRIVATE Qt6::Test)
+    target_link_libraries(GraphicsEngineImageWriterTests PRIVATE GraphicsEngine::Contracts Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineImageWriterTests)
 
     qt_add_executable(GraphicsEngineRangeFrameWriterTests
@@ -1384,7 +1311,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(GraphicsEngineAnalysisIdentityTests PRIVATE Qt6::Test Qt6::Gui)
+    target_link_libraries(GraphicsEngineAnalysisIdentityTests PRIVATE GraphicsEngine::Contracts Qt6::Test Qt6::Gui)
     graphicsengine_add_qtest(GraphicsEngineAnalysisIdentityTests)
     graphicsengine_set_test_runtime(GraphicsEngineAnalysisIdentityTests)
 

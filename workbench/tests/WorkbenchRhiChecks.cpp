@@ -2,7 +2,7 @@
 #include "WorkbenchFixtures.h"
 #include "data/GraphicsRangeGeometry.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "graphics/rhi/RhiDrawCore.h"
 
 #include <QApplication>

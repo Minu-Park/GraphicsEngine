@@ -3,7 +3,7 @@
 #include "data/GraphicsMeshProjection.h"
 #include "data/GraphicsRangeGeometry.h"
 #include "data/detail/GraphicsPointProjection.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QUuid>
 

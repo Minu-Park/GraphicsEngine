@@ -4,7 +4,7 @@
 #endif
 
 #include "engine/GraphicsFrameAccounting.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <atomic>
 #include <cassert>

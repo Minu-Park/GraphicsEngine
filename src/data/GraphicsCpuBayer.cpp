@@ -1,7 +1,7 @@
 #include "data/GraphicsCpuBayer.h"
 
 #include "data/detail/BayerRasterRows.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <limits>
 #include <new>

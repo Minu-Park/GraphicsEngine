@@ -116,7 +116,7 @@ The validation workflow calls these platform lanes when required:
 
 | Workflow | Required coverage when affected |
 | --- | --- |
-| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDKs including VTK-free MeshProjection, and native FramePlane and FrameBridge process tests |
+| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, the installed frame types with a separate consumer, and native FramePlane and FrameBridge process tests |
 | [GE v2 Windows RHI checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows RHI-only tree: pinned Qt 6.12 on D3D11 WARP, full offscreen CTest, native-display probe, and Workbench pixels |
 
 The Viewer, its renderer and the Workbench are validated on Windows only. The hosted Linux coverage
@@ -155,10 +155,8 @@ discovery disabled. The two required parent/worker tests cover retained pixels
 after forced exit and a single ReadWrite peer that releases its targeted
 read-only offer, recovers its sole writer credit and publishes again before
 clean shutdown. On Windows the job also checks the test executable's ordinary
-and delay-load imports for Qt/VTK. The same build also opts into the static
-FrameBridge SDK and runs its existing relocated consumer checks with real
-parent/peer processes, including named routing and an atomic transaction.
-The regular portable preset and other SDK checks remain in place.
+and delay-load imports for Qt/VTK. The FrameBridge tests use real parent/peer
+processes as well, including named routing and an atomic transaction.
 
 The Windows RHI lane builds the full DEFAULT RHI renderer composition with tests enabled.
 It requires every test in the [required CTest list](../../.github/scripts/rhi-tests.txt),

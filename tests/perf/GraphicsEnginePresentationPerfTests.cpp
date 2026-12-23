@@ -4,7 +4,7 @@
 #include "engine/GraphicsViewer.h"
 #include "PerfPresentation.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/rhi/RhiDrawCore.h"
 #include "graphics/rhi/RhiViewerWidget.h"

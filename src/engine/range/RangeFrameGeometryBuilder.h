@@ -5,8 +5,7 @@
  * @brief Derives physical point-cloud and surface-mesh caches from RangeFrame.
  */
 
-#include "engine/GraphicsAllocation.h"
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <cstddef>
 #include <atomic>

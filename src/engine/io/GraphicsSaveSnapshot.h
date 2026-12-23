@@ -5,7 +5,7 @@
  * @brief Immutable save input captured before the Save dialog.
  */
 
-#include "engine/GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/GraphicsViewerTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"

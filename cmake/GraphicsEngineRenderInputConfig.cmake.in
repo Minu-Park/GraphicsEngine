@@ -1,6 +1,0 @@
-@PACKAGE_INIT@
-include(CMakeFindDependencyMacro)
-find_dependency(GraphicsEngineContracts @PROJECT_VERSION@ EXACT CONFIG
-    PATHS "${CMAKE_CURRENT_LIST_DIR}/../GraphicsEngineContracts" NO_DEFAULT_PATH)
-include("${CMAKE_CURRENT_LIST_DIR}/GraphicsEngineRenderInputTargets.cmake")
-check_required_components(GraphicsEngineRenderInput)

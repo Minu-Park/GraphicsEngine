@@ -4,7 +4,7 @@
 
 #include "data/GraphicsCpuProjection.h"
 #include "data/detail/GraphicsProjectionSampling.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <cassert>

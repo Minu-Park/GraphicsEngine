@@ -10,9 +10,7 @@
  * into an immutable GraphicsImage span. Every output byte is written once.
  */
 
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsImage.h"
-#include "engine/GraphicsImageSource.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <cstring>

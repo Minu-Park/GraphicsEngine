@@ -454,6 +454,7 @@ void measureLargeOffsetTinyRangeAndTightRectangle()
 }
 
 void testUnpackImageCodes();
+void testDemosaicBayer();
 
 int main()
 {
@@ -469,4 +470,5 @@ int main()
     failCompositionWithoutAllocatingOrMutatingInputs();
     measureLargeOffsetTinyRangeAndTightRectangle();
     testUnpackImageCodes();
+    testDemosaicBayer();
 }

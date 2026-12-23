@@ -3,7 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuHistogram.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <cassert>
 #include <cmath>

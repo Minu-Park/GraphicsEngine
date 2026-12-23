@@ -8,7 +8,7 @@
  * conversion driven by the resolved display plan.
  */
 
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/backends/ImageDisplayPlan.h"
 
 #include <QImage>

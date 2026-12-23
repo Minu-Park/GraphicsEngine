@@ -3,7 +3,7 @@
 /** @file GraphicsImageScalar.h
  * @brief Exact scalar reads shared by display, hover, and analysis.
  */
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include <cmath>
 #include <cstring>
 #include <limits>

@@ -4,8 +4,7 @@
 #endif
 
 #include "engine/GraphicsFrameAccounting.h"
-#include "engine/GraphicsFrameAdapter.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsSceneTypes.h"
 
 #include <algorithm>

@@ -1,6 +1,6 @@
 #include "BenchAllocation.h"
 #include "BenchProcess.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include <QCoreApplication>
 #include <chrono>

@@ -1,5 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QtTest/QtTest>
 #include <atomic>

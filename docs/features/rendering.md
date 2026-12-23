@@ -22,7 +22,7 @@ submitted. Invalid or cropped samples, pixel-grid XY, and sources without a decl
 produce a plane deviation. The reference belongs to the picked Range resource; another source does not
 inherit it. Pass `std::nullopt` to clear the reference. 2D views do not offer this inspection.
 The calculation itself is renderer-independent,
-available from the RangeGeometry SDK, and requires no Qt or VTK.
+available from `GraphicsEngine::RangeGeometry`, and requires no Qt or VTK.
 
 In the 3D viewport, right-click **Set reference plane from 3 points**, then left-click three
 visible calibrated Range samples on one displayed frame. The order sets the sign via the right-hand

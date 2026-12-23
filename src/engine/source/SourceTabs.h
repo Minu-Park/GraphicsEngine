@@ -18,7 +18,7 @@
 #include "engine/GraphicsPresentation.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/GraphicsViewerTypes.h"
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
 #include "graphics/data/ScreenProjection.h"

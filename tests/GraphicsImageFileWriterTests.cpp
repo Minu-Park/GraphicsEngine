@@ -1,5 +1,5 @@
 #include "engine/io/GraphicsImageFileWriter.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"

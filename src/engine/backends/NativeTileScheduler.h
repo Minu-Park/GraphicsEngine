@@ -5,7 +5,7 @@
  * @brief Schedules native viewport-tile conversions for the 2D backend.
  */
 
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/backends/ImageDisplayPlan.h"
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"

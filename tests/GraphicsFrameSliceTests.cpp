@@ -2,7 +2,7 @@
 #undef NDEBUG
 #endif
 #include "engine/GraphicsFrameAccounting.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "backend/GraphicsEngine.h"
 #include <array>
 #include <cassert>

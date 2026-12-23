@@ -26,7 +26,7 @@
  *          again.
  */
 
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <array>
 #include <cmath>

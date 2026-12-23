@@ -1,6 +1,6 @@
 #include "engine/source/SourceTabs.h"
 
-#include "engine/GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QUtf8StringView>
 

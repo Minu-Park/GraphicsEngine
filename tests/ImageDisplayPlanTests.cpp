@@ -1,4 +1,4 @@
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/backends/NativeImageConversion.h"

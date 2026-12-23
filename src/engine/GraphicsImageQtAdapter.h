@@ -2,8 +2,7 @@
 
 /** Qt-owned adapter for converting a QImage into the neutral image contract. */
 
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QImage>
 #include <QRgbaFloat>

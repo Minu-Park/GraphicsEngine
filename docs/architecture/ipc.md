@@ -8,8 +8,6 @@ transport uses standard-library types and the same OS-backed mappings as the
 Engine. Windows links `advapi32` and `bcrypt`; Linux backing links `rt`.
 Qt, VTK and the Viewer are not transport dependencies. Process launch,
 supervision and consumer command routing remain outside the module.
-See the [migration notes](../operations/build.md#migrate-from-qt-localipc) for
-the removed Qt API.
 
 `IpcChannel` supports both synchronous one-shot operations and an allocation-free nonblocking duplex pump (`beginDuplex()`, `wakeDuplex()`, `pumpDuplex()`). In synchronous mode, sends are serialized internally so one message's frame never interleaves with another, and a failed or timed-out send closes the channel. `close()` is safe from any thread: it signals a close event (a close pipe on POSIX) and cancels pending I/O, so a blocked `receive()` returns `Closed` promptly and OS handles are released by the last thread to leave the channel. The channel must outlive every call in progress; owners join their threads before destroying it. A payload may hold up to 16 MiB. Both the sender and the receiver refuse a larger one, and the receiver then closes the channel.
 

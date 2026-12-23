@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
 #include <array>

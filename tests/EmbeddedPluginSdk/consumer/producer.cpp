@@ -1,0 +1,34 @@
+#include <GraphicsEngine/GraphicsFrame.h>
+
+#include <algorithm>
+
+GraphicsResult<GraphicsFrame> produceFrame()
+{
+    const std::uint8_t rows[]{1, 2, 99, 3, 4, 99};
+    GraphicsImageSource source;
+    source.data = rows;
+    source.width = 2;
+    source.height = 2;
+    source.format = GraphicsImagePixelFormat::Mono8;
+    source.stride = 3;
+    source.bytes = sizeof(rows);
+
+    GraphicsFrameBuilder builder;
+    builder.addImage("image", source);
+    auto range = builder.addRange("range", 3, 2, GraphicsRangeChannel::ValidMask);
+    range->zScale = 0.5;
+    range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
+    auto cloud = builder.addPointCloud("cloud", 2, GraphicsPointCloudChannel::Rgb);
+    auto surface = builder.addSurface("surface", 3, 1);
+    if (range && cloud && surface)
+    {
+        std::fill_n(range.z(), 6, 4.0F);
+        std::fill_n(range.validMask(), 6, std::uint8_t{1});
+        std::fill_n(cloud.xyz(), 6, 7.0F);
+        std::fill_n(cloud.rgb(), 6, std::uint8_t{8});
+        const float corners[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
+        std::copy_n(corners, 9, surface.xyz());
+        for (std::uint32_t i = 0; i != 3; ++i) surface.triangles()[i] = i;
+    }
+    return builder.publish();
+}

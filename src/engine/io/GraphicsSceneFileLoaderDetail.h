@@ -1,7 +1,7 @@
 #pragma once
 
 #include "GraphicsSceneFileLoader.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/range/GeometryRangeBuilder.h"
 

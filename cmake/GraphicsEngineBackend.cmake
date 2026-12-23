@@ -32,52 +32,14 @@ if(NOT GRAPHICSENGINE_BUILD_SHARED)
     set_target_properties(GraphicsEngineCpu PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 set_target_properties(GraphicsEngineCpu PROPERTIES
-    EXPORT_NAME Cpu
     VERSION ${PROJECT_VERSION}
     AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 target_compile_features(GraphicsEngineCpu PUBLIC cxx_std_17)
 target_include_directories(GraphicsEngineCpu PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/cpu>
-    $<INSTALL_INTERFACE:include/GraphicsEngine>
-    $<INSTALL_INTERFACE:include/GraphicsEngine/data>)
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}/cpu")
 target_link_libraries(GraphicsEngineCpu PUBLIC GraphicsEngine::Contracts)
 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineCpu)
-
-# Preserve the ordinary renderer install footprint. Explicit Engine SDK
-# consumers install the existing sibling CpuSDK as well.
-if(GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" AND NOT GRAPHICSENGINE_BUILD_WORKBENCH)
-    set(_ge_native_install_scope EXCLUDE_FROM_ALL)
-else()
-    unset(_ge_native_install_scope)
-endif()
-set(_ge_cpu_install COMPONENT CpuSDK ${_ge_native_install_scope})
-install(FILES src/data/GraphicsCpuProcessing.h src/data/GraphicsCpuRangeProfile.h
-    src/data/GraphicsCpuImageProfile.h src/data/GraphicsCpuProjection.h
-    "${CMAKE_CURRENT_BINARY_DIR}/cpu/GraphicsEngineCpuExport.h"
-    DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
-install(FILES src/data/GraphicsCpuUnpack.h
-    DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
-install(FILES src/data/GraphicsCpuHistogram.h src/data/GraphicsCpuBayer.h
-    DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
-install(FILES src/data/GraphicsCpuColorDecode.h
-    DESTINATION include/GraphicsEngine/data ${_ge_cpu_install})
-install(FILES src/engine/analysis/HistogramBinMode.h src/engine/analysis/HistogramBinPlan.h
-    DESTINATION include/GraphicsEngine/engine/analysis ${_ge_cpu_install})
-install(TARGETS GraphicsEngineCpu EXPORT GraphicsEngineCpuTargets
-    ARCHIVE DESTINATION lib ${_ge_cpu_install}
-    LIBRARY DESTINATION lib ${_ge_cpu_install}
-    RUNTIME DESTINATION bin ${_ge_cpu_install})
-install(EXPORT GraphicsEngineCpuTargets NAMESPACE GraphicsEngine::
-    DESTINATION lib/cmake/GraphicsEngineCpu ${_ge_cpu_install})
-configure_package_config_file(cmake/GraphicsEngineCpuConfig.cmake.in
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineCpuConfig.cmake"
-    INSTALL_DESTINATION lib/cmake/GraphicsEngineCpu)
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineCpuConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineCpuConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineCpuConfigVersion.cmake"
-    DESTINATION lib/cmake/GraphicsEngineCpu ${_ge_cpu_install})
 
 set(_ge_backend_sources
     src/backend/GraphicsEngine.cpp
@@ -109,7 +71,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_definitions(GraphicsEngineBackend PRIVATE GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
 endif()
 set_target_properties(GraphicsEngineBackend PROPERTIES
-    EXPORT_NAME Engine
     VERSION ${PROJECT_VERSION}
     AUTOMOC OFF
     AUTORCC OFF
@@ -118,71 +79,23 @@ set_target_properties(GraphicsEngineBackend PROPERTIES
 target_compile_features(GraphicsEngineBackend PUBLIC cxx_std_17)
 target_include_directories(GraphicsEngineBackend
     PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/backend>
-        $<INSTALL_INTERFACE:include/GraphicsEngine>
-        $<INSTALL_INTERFACE:include/GraphicsEngine/backend>
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_BINARY_DIR}/backend"
 )
 target_link_libraries(GraphicsEngineBackend
     PUBLIC
         GraphicsEngine::Contracts
         Threads::Threads
 )
-# A same-version NativeIpc SDK must not bind an old Qt Engine.
-set_property(TARGET GraphicsEngineBackend APPEND PROPERTY
-    COMPATIBLE_INTERFACE_STRING GRAPHICSENGINE_ENGINE_BACKING)
-set_property(TARGET GraphicsEngineBackend PROPERTY INTERFACE_GRAPHICSENGINE_ENGINE_BACKING native)
 if(UNIX AND NOT APPLE)
     target_link_libraries(GraphicsEngineBackend PRIVATE rt)
 endif()
 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineBackend)
-set(_ge_engine_install COMPONENT EngineSDK ${_ge_native_install_scope})
-install(FILES
-    src/backend/GraphicsEngine.h
-    "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
-    DESTINATION "include/GraphicsEngine/backend" ${_ge_engine_install})
-install(FILES src/engine/GraphicsFrameImport.h
-    DESTINATION "include/GraphicsEngine/engine" ${_ge_engine_install})
-install(TARGETS GraphicsEngineBackend EXPORT GraphicsEngineEngineTargets
-    ARCHIVE DESTINATION lib ${_ge_engine_install}
-    LIBRARY DESTINATION lib ${_ge_engine_install}
-    RUNTIME DESTINATION bin ${_ge_engine_install})
-install(EXPORT GraphicsEngineEngineTargets NAMESPACE GraphicsEngine::
-    DESTINATION lib/cmake/GraphicsEngineEngine ${_ge_engine_install})
-configure_package_config_file(cmake/GraphicsEngineEngineConfig.cmake.in
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
-    INSTALL_DESTINATION lib/cmake/GraphicsEngineEngine)
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
-    DESTINATION lib/cmake/GraphicsEngineEngine ${_ge_engine_install})
-
-# Keep the standalone packet beside Contracts where already supported. An
-# embedded DEFAULT PluginSDK exports Contracts only, but its explicit
-# EngineSDK must still install the RenderInput dependency of EngineConfig.
-if(GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT" AND NOT PROJECT_IS_TOP_LEVEL)
-    set(_ge_render_input_install ${_ge_engine_install})
-else()
-    set(_ge_render_input_install ${_ge_contract_install})
-endif()
-install(FILES src/data/GraphicsRenderSource.h
-    DESTINATION include/GraphicsEngine/data ${_ge_render_input_install})
-install(TARGETS GraphicsEngineRenderInput EXPORT GraphicsEngineRenderInputTargets ${_ge_render_input_install})
-install(EXPORT GraphicsEngineRenderInputTargets NAMESPACE GraphicsEngine::
-    DESTINATION lib/cmake/GraphicsEngineRenderInput ${_ge_render_input_install})
-configure_package_config_file(cmake/GraphicsEngineRenderInputConfig.cmake.in
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfig.cmake"
-    INSTALL_DESTINATION lib/cmake/GraphicsEngineRenderInput)
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineRenderInputConfigVersion.cmake"
-    DESTINATION lib/cmake/GraphicsEngineRenderInput ${_ge_render_input_install})
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineCpuProcessingTests tests/GraphicsCpuProcessingTests.cpp)
-    target_sources(GraphicsEngineCpuProcessingTests PRIVATE tests/GraphicsCpuUnpackTests.cpp)
+    target_sources(GraphicsEngineCpuProcessingTests PRIVATE
+        tests/GraphicsCpuBayerTests.cpp tests/GraphicsCpuUnpackTests.cpp)
     set_target_properties(GraphicsEngineCpuProcessingTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_link_libraries(GraphicsEngineCpuProcessingTests PRIVATE GraphicsEngine::Cpu GraphicsEngine::Engine)
     add_test(NAME GraphicsEngineCpuProcessingTests COMMAND GraphicsEngineCpuProcessingTests)

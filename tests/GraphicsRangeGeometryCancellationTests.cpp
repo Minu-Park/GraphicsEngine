@@ -7,7 +7,7 @@
 #include "data/GraphicsMeshProjection.h"
 #endif
 #include "data/detail/GraphicsObservedCancellation.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <array>
 #include <atomic>

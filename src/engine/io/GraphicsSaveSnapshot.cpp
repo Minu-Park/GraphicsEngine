@@ -1,6 +1,6 @@
 #include "GraphicsSaveSnapshot.h"
 
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"

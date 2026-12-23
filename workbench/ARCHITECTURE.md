@@ -25,7 +25,7 @@ composition root that selects both a real Engine and the portable renderer.
 
 ## Data flow and ownership
 
-1. A producer uses [`GraphicsFrameBuilder`](../src/engine/GraphicsFrameBuilder.h)
+1. A producer uses [`GraphicsFrameBuilder`](../include/GraphicsEngine/frame/GraphicsFrameBuilder.h)
    with a local or Engine-managed context. `reserve<T>()` grants writable storage;
    fill it, then `seal()` to obtain a read-only span. The builder can also adopt
    owned samples. `publish()` validates the complete frame and transitions its
@@ -80,9 +80,8 @@ Qt and the RHI kit belong to the interactive app and its native graphics
 context. Their packaging, platform runtime discovery, window-system
 permissions, and driver behavior are separate from GE core configuration or
 ABI. VTK is not a rendering dependency; when viewer file codecs are enabled it
-supplies only file input/output conversion for the Viewer. The Qt
-LocalIpc/FramePlane Host/Peer control path is not the neutral packet and does
-not become Qt-free with it. `FrameWire` is a separate frame-body codec, not a
+supplies only file input/output conversion for the Viewer. The FramePlane
+Host/Peer control path is not the neutral packet. `FrameWire` is a separate frame-body codec, not a
 control transport. No WebGL, vendor hardware, editor/plugin dependency, or new
 shared Scene API is delivered here.
 
@@ -108,33 +107,18 @@ The Viewer still owns source/ROI generations, latest/ordered scheduling,
 retention, cancellation, and paired display/result publication. A change to
 the math does not require changing its scheduler, history, plots or overlays.
 
-## Build and package
+## Build
 
 Use the [Workbench commands](README.md) for the local Qt/RHI app
 (`ge-workbench`, native display needed for the native and surface pixel checks)
-and the dependency-free app (`ge-portable`). For an installed native SDK, build the
-HEADLESS profile and install to a fresh prefix; use a distinct build and prefix
-for static and shared variants:
+and the dependency-free app:
 
     cmake --preset ge-portable
     cmake --build --preset ge-portable --parallel 4
     ctest --preset ge-portable
-    cmake --install build/portable --prefix <new-install-prefix>
 
-| CMake package | Public target(s) and use |
-| --- | --- |
-| `GraphicsEngineContracts` | `GraphicsEngine::Contracts`: shared frame/allocator interface; no Engine library. |
-| `GraphicsEngineCpu` | `GraphicsEngine::Cpu`: real static/shared numeric library. Use a process-local context when you do not need managed admission. |
-| `GraphicsEngineRenderInput` | `GraphicsEngine::RenderInput` for the retained neutral packet; imports only Contracts. Installed with `WireSDK` in HEADLESS or `PluginSDK` in standalone Workbench. |
-| `GraphicsEngineEngine` | `GraphicsEngine::Engine` for budgets, admission and retention. The native bundle still discovers RenderInput and Cpu for existing consumers; link each explicitly if used. |
-| `GraphicsEngineFrameWire` | `GraphicsEngine::FrameWire`: wire codec over Contracts, independent of Engine and Qt control IPC. |
-
-Discover packages with `find_package(<package> CONFIG REQUIRED)` from a fresh
-client with `CMAKE_PREFIX_PATH` pointing only at the relocated install. WIRE
-supplies only Contracts and FrameWire. A native Workbench build can install
-the native SDK packages with the corresponding Contracts; this is not a
-packaged installer for the GUI application. Keep native and default Qt builds
-out of the same process or install prefix.
+The parts that both apps use come from the source build. Only the
+[frame types](../docs/operations/build.md#install-the-frame-types) can be installed.
 
 ## Verification boundaries
 
@@ -142,7 +126,7 @@ out of the same process or install prefix.
 | --- | --- |
 | `ge-portable` | Native admission/retention, histogram and padded scalar CPU processing, calibrated range and retained image, immutable point/triangle geometry, renderer output, and the real CLI PPM file path and sequence bounds. |
 | `ge-workbench-native` | Source commits, replay without another import copy, stale-frame replacement, composition statistics and tab transfer. The 2D test checks source-mapped image samples on two revisions. The mapped RHI surface test reads the real framebuffer, checks three spread calibrated readouts against the committed RangeFrame and rejects blank or stale results. The `native` label adds the merged RHI draw/pick/point-size checks. |
-| [Relocated package harness](../tests/InstalledHeadlessConsumer/run.cmake) | WIRE codec without Engine, managed Engine and CPU with retained backing/budget/compose, then CPU-only configure, link and runtime with no Engine import or runtime edge. It also rejects the missing archive, missing Contracts, and wrong Contracts version. |
+| [Installed package test](../tests/EmbeddedPluginSdk/run.cmake) | The installed files are exactly the frame types, and a separate consumer that includes only `GraphicsEngine/GraphicsFrame.h` builds and runs from the relocated package. |
 
 The surface pixel oracle reads the RHI framebuffer in an exposed native window;
 it does not capture the desktop or compare interactive compositor pixels. It is

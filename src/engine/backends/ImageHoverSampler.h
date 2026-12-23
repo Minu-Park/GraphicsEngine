@@ -9,7 +9,7 @@
  * them keeps state, so the backend decides which source is current.
  */
 
-#include "engine/GraphicsImage.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/backends/ImageDisplayPlan.h"
 
 #include <QPoint>

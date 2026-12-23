@@ -4,8 +4,7 @@
 #endif
 
 #include "GraphicsCaptureFixture.h"
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsFrameContentPool.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "frameplane/GraphicsFrameWire.h"
 
 #include <cassert>

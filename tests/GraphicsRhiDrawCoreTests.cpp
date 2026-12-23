@@ -1,5 +1,5 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/View3DBackend.h"
 #include "engine/presentation/DerivedBuildPipeline.h"

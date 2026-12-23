@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/GraphicsCaptureInfo.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 /** Capture information with a distinct value in every field, for the codec round trips. */
 namespace GraphicsCaptureFixture

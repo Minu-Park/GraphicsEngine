@@ -8,8 +8,7 @@
  * public rendering API stays sensor-independent.
  */
 
-#include "engine/GraphicsAllocation.h"
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include <cstddef>
 #include <QString>

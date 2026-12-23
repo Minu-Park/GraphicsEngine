@@ -1,7 +1,7 @@
 #pragma once
 
 #include <QString>
-#include "engine/GraphicsFrame.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 namespace GraphicsFileIO
 {

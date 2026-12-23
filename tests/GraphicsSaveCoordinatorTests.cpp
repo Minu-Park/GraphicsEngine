@@ -1,6 +1,6 @@
 #include "engine/io/GraphicsSaveCoordinator.h"
 #include "backend/GraphicsEngine.h"
-#include "engine/GraphicsFrameBuilder.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSaveProfiler.h"

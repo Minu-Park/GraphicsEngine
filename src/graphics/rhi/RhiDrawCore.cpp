@@ -3,7 +3,7 @@
 #include "data/detail/GraphicsRangeCoordinateAccess.h"
 #include "data/detail/GraphicsRangePointIdentity.h"
 
-#include "graphics/data/GraphicsData.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QFile>
