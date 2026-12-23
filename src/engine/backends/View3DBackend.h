@@ -97,8 +97,8 @@ public:
     [[nodiscard]] std::optional<GraphicsCameraState> cameraState() const;
     /** @brief Assigns a validated complete camera through the owning 3D renderer. */
     bool setCameraState(const GraphicsCameraState& state);
-    /** @brief Applies existing camera rotation and dolly paths; GUI thread only. */
-    void adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor);
+    /** @brief Applies rotation and dolly as one change; false leaves the camera as it was. GUI thread only. */
+    bool adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor);
     bool setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane);
     /** @brief Sets the unit of the picked coordinates in hoverInfoChanged(). */
     void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);

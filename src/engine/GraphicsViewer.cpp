@@ -8386,12 +8386,8 @@ bool GraphicsViewer::set2DFit(bool enabled)
 
 bool GraphicsViewer::adjust3DCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
 {
-    if (QThread::currentThread() != thread() || !graphicsCameraRotationIsValid(azimuthDegrees, elevationDegrees)
-        || !graphicsCameraDollyFactorIsValid(dollyFactor)) return false;
-    const auto camera = viewState().camera3D;
-    if (!camera || !graphicsCameraDollyIsValid(*camera, dollyFactor)) return false;
-    m_view3DBackend->adjustCamera(azimuthDegrees, elevationDegrees, dollyFactor);
-    return true;
+    if (QThread::currentThread() != thread() || !viewState().camera3D) return false;
+    return m_view3DBackend->adjustCamera(azimuthDegrees, elevationDegrees, dollyFactor);
 }
 
 bool GraphicsViewer::set2DCenter(double x, double y)

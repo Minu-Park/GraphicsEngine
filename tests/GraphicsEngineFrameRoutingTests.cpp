@@ -81,6 +81,7 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -3256,6 +3257,8 @@ private slots:
     void directBuildFollowsItsOwnContent_data();
     void directBuildFollowsItsOwnContent();
     void directBuildKeepsTheRestoredTabCamera();
+    void refusedCameraAdjustmentChangesNothing_data();
+    void refusedCameraAdjustmentChangesNothing();
     void derivedBuildSurvivesPresentationChange_data();
     void derivedBuildSurvivesPresentationChange();
     void viewResetDuringDerivedBuildFitsItsResult_data();
@@ -8387,6 +8390,48 @@ void GraphicsEngineFrameRoutingTests::derivedBuildSurvivesPresentationChange()
     gate.release();
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
     QCOMPARE(engine.m_displayedDerivedSource.get(), newest);
+}
+
+void GraphicsEngineFrameRoutingTests::refusedCameraAdjustmentChangesNothing_data()
+{
+    QTest::addColumn<bool>("parallel");
+    QTest::addColumn<double>("dollyFactor");
+    QTest::newRow("perspective out") << false << 0.01;
+    QTest::newRow("perspective in") << false << 100.0;
+    QTest::newRow("parallel out") << true << 0.01;
+    QTest::newRow("parallel in") << true << 100.0;
+}
+
+// Rotation and dolly are one change: at the end of the drawable range neither is applied.
+void GraphicsEngineFrameRoutingTests::refusedCameraAdjustmentChangesNothing()
+{
+    QFETCH(bool, parallel);
+    QFETCH(double, dollyFactor);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(!engine.adjust3DCamera(10.0, 5.0, 1.0));
+    engine.setFrame(directFrame(QStringLiteral("mesh"), 20));
+    QTRY_VERIFY(engine.viewState().camera3D.has_value());
+    auto start = *engine.viewState().camera3D;
+    start.parallelProjection = parallel;
+    QVERIFY(engine.set3DCamera(start));
+
+    const auto values = [&engine] {
+        const auto camera = *engine.viewState().camera3D;
+        return std::make_tuple(camera.position, camera.focalPoint, camera.viewUp, camera.clippingRange,
+                               camera.parallelScale);
+    };
+    bool refused = false;
+    for (int step = 0; step < 200 && !refused; ++step)
+    {
+        const auto before = values();
+        refused = !engine.adjust3DCamera(10.0, 5.0, dollyFactor);
+        QCOMPARE(values() == before, refused);
+    }
+    QVERIFY(refused);
+    QVERIFY(engine.adjust3DCamera(10.0, 5.0, 1.0));
 }
 
 void GraphicsEngineFrameRoutingTests::viewResetDuringDerivedBuildFitsItsResult_data()
