@@ -127,6 +127,44 @@ bool validOrigin(const std::array<double, 3>& origin)
     return std::all_of(origin.begin(), origin.end(), [](double value) { return std::abs(value) <= 1.e15; });
 }
 
+// The scene unit is the millimetre, so 1 nm is 1e-6. QVector3D::normalized()
+// and QMatrix4x4::lookAt() treat lengths up to 1e-5 as zero; lengths and
+// directions of the scene therefore use double, without an absolute threshold.
+struct Vec3
+{
+    double x, y, z;
+
+    Vec3 operator-(Vec3 rhs) const { return {x - rhs.x, y - rhs.y, z - rhs.z}; }
+    Vec3 cross(Vec3 rhs) const { return {y * rhs.z - z * rhs.y,
+                                       z * rhs.x - x * rhs.z, x * rhs.y - y * rhs.x}; }
+    double dot(Vec3 rhs) const { return x * rhs.x + y * rhs.y + z * rhs.z; }
+    // Zero only for a zero vector.
+    Vec3 unit() const
+    {
+        const double length = std::sqrt(dot(*this));
+        return length > 0.0 ? Vec3{x / length, y / length, z / length} : Vec3{0.0, 0.0, 0.0};
+    }
+};
+
+Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
+Vec3 vec3(const std::array<double, 3>& v) { return {v[0], v[1], v[2]}; }
+
+// The view matrix of a valid camera whose positions are relative to the draw origin.
+QMatrix4x4 lookAt(Vec3 eye, Vec3 target, Vec3 viewUp)
+{
+    const auto back = (eye - target).unit();
+    const auto right = viewUp.unit().cross(back).unit();
+    const auto up = back.cross(right);
+    const auto row = [eye](Vec3 axis) {
+        return QVector4D(float(axis.x), float(axis.y), float(axis.z), float(-axis.dot(eye)));
+    };
+    QMatrix4x4 view;
+    view.setRow(0, row(right));
+    view.setRow(1, row(up));
+    view.setRow(2, row(back));
+    return view;
+}
+
 bool accumulateSurfaceNormals(DrawPayload& out, const std::atomic<bool>* cancelled = nullptr)
 {
     const auto stopped = [cancelled] {
@@ -139,17 +177,24 @@ bool accumulateSurfaceNormals(DrawPayload& out, const std::atomic<bool>* cancell
         auto& a = out.vertices[out.indices[i]];
         auto& b = out.vertices[out.indices[i + 1]];
         auto& c = out.vertices[out.indices[i + 2]];
-        const auto n = QVector3D::crossProduct(
-            (vector(b.position) - vector(a.position)).normalized(),
-            (vector(c.position) - vector(a.position)).normalized());
-        for (auto* v : {&a,&b,&c})
-            for (int axis = 0; axis < 3; ++axis) v->normal[axis] += n[axis];
+        const auto origin = vec3(a.position);
+        const auto n = (vec3(b.position) - origin).unit().cross((vec3(c.position) - origin).unit());
+        for (auto* v : {&a,&b,&c}) {
+            v->normal[0] += float(n.x);
+            v->normal[1] += float(n.y);
+            v->normal[2] += float(n.z);
+        }
     }
     for (std::size_t i = 0; i < out.vertices.size(); ++i) {
         if ((i & 65535U) == 0 && stopped()) return false;
         auto& v = out.vertices[i];
-        const auto n = vector(v.normal).normalized();
-        for (int axis = 0; axis < 3; ++axis) v.normal[axis] = n[axis];
+        // The sum has no length unit. Opposite faces cancel to rounding noise,
+        // which is not a direction; the shader then uses its facing normal.
+        const auto sum = vec3(v.normal);
+        const auto n = sum.dot(sum) > 1.e-10 ? sum.unit() : Vec3{0.0, 0.0, 0.0};
+        v.normal[0] = float(n.x);
+        v.normal[1] = float(n.y);
+        v.normal[2] = float(n.z);
     }
     return true;
 }
@@ -170,16 +215,6 @@ std::optional<QVector3D> projectVertex(const Vertex& vertex, const QMatrix4x4& t
 {
     return projectPosition(vector(vertex.position), transform, viewport);
 }
-
-struct Vec3
-{
-    double x, y, z;
-
-    Vec3 operator-(Vec3 rhs) const { return {x - rhs.x, y - rhs.y, z - rhs.z}; }
-    Vec3 cross(Vec3 rhs) const { return {y * rhs.z - z * rhs.y,
-                                       z * rhs.x - x * rhs.z, x * rhs.y - y * rhs.x}; }
-    double dot(Vec3 rhs) const { return x * rhs.x + y * rhs.y + z * rhs.z; }
-};
 
 std::optional<std::size_t> pickVisibleSurfaceVertex(const DrawPayload& draw,
     const QMatrix4x4& transform, QSize viewport, double x, double y, bool cullBackfaces)
@@ -467,7 +502,7 @@ bool drawableCamera(const GraphicsCameraState& camera)
     };
     if (!validFloats(camera.position) || !validFloats(camera.focalPoint)
         || !validFloats(camera.viewUp) || !validFloats(camera.clippingRange)
-        || camera.clippingRange[0] < 1.e-6 || camera.parallelScale < 1.e-6
+        || camera.clippingRange[0] < minimumCameraLength || camera.parallelScale < minimumCameraLength
         || camera.parallelScale > 1.e15
         || float(camera.clippingRange[0]) == float(camera.clippingRange[1])
         || relative(camera.position, camera.focalPoint).isNull() || vector(camera.viewUp).isNull()) return false;
@@ -706,16 +741,14 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     const auto origin = payload->source
         ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload->source)
         : std::array<double,3>{};
-    const auto eye = relative(camera.position, origin);
-    const auto targetPoint = relative(camera.focalPoint, origin);
-    if (eye == targetPoint) return false;
+    const auto eye = vec3(camera.position) - vec3(origin);
+    const auto targetPoint = vec3(camera.focalPoint) - vec3(origin);
 
     if (m_upload && !ensureBuffers(*m_upload)) return false;
 
     auto* updates = rhi.nextResourceUpdateBatch();
     if (m_upload) uploadNextPiece(*m_upload, *updates);
-    QMatrix4x4 view;
-    view.lookAt(eye,targetPoint,vector(camera.viewUp));
+    const auto view = lookAt(eye,targetPoint,vec3(camera.viewUp));
     const float aspect = float(size.width()) / float(size.height());
     QMatrix4x4 projection;
     const float scale = float(camera.parallelScale);
@@ -838,7 +871,7 @@ PickedRangeSample readRangePick(const OrganizedSource& source, std::size_t sampl
     const auto width = static_cast<std::size_t>(range.width);
     PickedRangeSample result{source.revision, sample,
         GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(range,sample),
-        range.usesPixelGridXY(), range.lengthUnit != GraphicsLengthUnit::Unspecified,
+        range.usesPixelGridXY(), range.lengthUnit,
         range.zValues[sample], std::nullopt, std::nullopt, std::nullopt,
         {source.inspectionResource, int(sample % width), int(sample / width)}};
     if (!range.rangeRaw.empty()) result.rawSensorDepth = range.rangeRaw[sample];
@@ -897,7 +930,7 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
                                  : pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize);
         if (!vertex) return std::nullopt;
         PickedGeometryVertex result{source->revision, *vertex, {},
-            source->coordinateUnit != GraphicsLengthUnit::Unspecified, std::nullopt, std::nullopt};
+            source->coordinateUnit, std::nullopt, std::nullopt};
         const auto first = 3U * (*vertex);
         for (std::size_t axis = 0; axis < 3U; ++axis)
             result.position[axis] = convertGraphicsLength(source->xyz[first + axis],

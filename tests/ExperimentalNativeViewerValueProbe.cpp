@@ -47,6 +47,9 @@ void saveStacksOnStall(); // tests/StallStacks.cpp
 
 namespace
 {
+// The test log uses the local 8-bit encoding; a byte array prints a micro sign as ASCII escapes.
+QByteArray logged(const QString& text) { return text.toUtf8(); }
+
 QObject* viewer3DBackend(const GraphicsViewer& viewer)
 {
     for (auto* child : viewer.findChildren<QObject*>())
@@ -846,8 +849,8 @@ private slots:
         };
         QVERIFY(drawPixel(hit) != picture.pixel(1,1));
         QCOMPARE(drawPixel(hole),picture.pixel(1,1));
-        const QString valueA = QStringLiteral("Sample 0  X -1.000  Y -1.000 (mm)  Z -0.300 mm  Raw 101  Intensity 11");
-        const QString valueB = QStringLiteral("Sample 0  X -1.000  Y -1.000 (mm)  Z -0.100 mm  Raw 202  Intensity 29");
+        const QString valueA = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -300.000 \u00B5m  Raw 101  Intensity 11");
+        const QString valueB = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -100.000 \u00B5m  Raw 202  Intensity 29");
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueA,2000);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hole);
@@ -872,7 +875,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,1500);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,2000);
-        qInfo() << "Real derived Range click, only after submit:" << valueA << valueB;
+        qInfo() << "Real derived Range click, only after submit:" << logged(valueA) << logged(valueB);
     }
 
     void detachedRangeDrawsAfterDetachNewFrameAndAttachBack()
@@ -1146,10 +1149,10 @@ private slots:
         const QPoint hit{native->width() / 2 - native->height() / 4 + 5,
                          native->height() / 2 + native->height() / 4 - 5};
         for (const auto& frame : std::array{
-                 std::tuple{350.f, std::uint16_t{101}, "-0.300", true},
-                 std::tuple{-99500.f, std::uint16_t{202}, "-200.000", true},
-                 std::tuple{15500.f, std::uint16_t{303}, "30.000", false},
-                 std::tuple{10495.f, std::uint16_t{404}, "19.990", true}}) {
+                 std::tuple{350.f, std::uint16_t{101}, "-300.000", true},
+                 std::tuple{-99500.f, std::uint16_t{202}, "-200000.000", true},
+                 std::tuple{15500.f, std::uint16_t{303}, "30000.000", false},
+                 std::tuple{10495.f, std::uint16_t{404}, "19990.000", true}}) {
             const auto [depth, raw, expectedZ, visible] = frame;
             if (raw != 101) {
                 const auto previous = native->property("submittedInspectionRevision").toULongLong();
@@ -1170,7 +1173,7 @@ private slots:
             QVERIFY2((painted != picture.pixel(1,1)) == visible,
                 qPrintable(QStringLiteral("Expected actual framebuffer visibility=%1 for Range sample %2").arg(visible).arg(raw)));
             QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
-            const QString expected = visible ? QStringLiteral("Sample 0  X -1.000  Y -1.000 (mm)  Z %1 mm  Raw %2  Intensity 11")
+            const QString expected = visible ? QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z %1 \u00B5m  Raw %2  Intensity 11")
                                                     .arg(QString::fromLatin1(expectedZ)).arg(raw) : QString{};
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expected,2000);
         }
@@ -1415,7 +1418,7 @@ private slots:
             QCoreApplication::sendEvent(native,&release);
         };
         const auto near = hit + QPoint(3,2);
-        const auto exact = QStringLiteral("Point 1  X 1000.000  Y -2000.000  Z 4.000 mm  RGB [201, 30, 10]");
+        const auto exact = QStringLiteral("Point 1  X 1000000.000  Y -2000000.000  Z 4000.000 \u00B5m  RGB [201, 30, 10]");
         click(near);
         QVERIFY(!values.isEmpty());
         QCOMPARE(values.last().at(0).toString(),exact);
@@ -1670,7 +1673,7 @@ private slots:
     {
         QTest::addColumn<double>("halfExtent");
         QTest::addColumn<bool>("parallel");
-        for (const double half : {10., 1., .1, .01})
+        for (const double half : {10., 1., .1, .01, 1.e-5, 5.e-6, 1.e-6, 5.e-7})
             for (const bool parallel : {true, false})
                 QTest::newRow(qPrintable(QStringLiteral("half %1 parallel %2").arg(half).arg(parallel))) << half << parallel;
     }
@@ -1743,6 +1746,107 @@ private slots:
                      qPrintable(QStringLiteral("Perspective fit fraction %1").arg(visible)));
         }
         qInfo() << "Fit half" << halfExtent << "parallel" << parallel << "painted height fraction" << fraction;
+    }
+
+    void nanometreGridRotatesZoomsAndReads_data()
+    {
+        QTest::addColumn<double>("pitch");
+        QTest::addColumn<bool>("parallel");
+        for (const double pitch : {1., 2., 5., 10.})
+            for (const bool parallel : {true, false})
+                QTest::newRow(qPrintable(QStringLiteral("%1 nm parallel %2").arg(pitch).arg(parallel))) << pitch << parallel;
+    }
+
+    void nanometreGridRotatesZoomsAndReads()
+    {
+        QFETCH(double, pitch);
+        QFETCH(bool, parallel);
+        GraphicsFrameBuilder builder;
+        RangeFrame range;
+        range.width = range.height = 5;
+        range.lengthUnit = GraphicsLengthUnit::Nanometer;
+        range.xScale = range.yScale = range.zScale = pitch;
+        range.xOffset = range.yOffset = -2. * pitch;
+        auto z = builder.adopt(std::vector<float>(25, 3.f));
+        QVERIFY(z);
+        range.zValues = std::move(z).value();
+        builder.addRange("primary", std::move(range));
+        builder.content().ranges.back().initialView = InitialView3D{{0,0,-1},{0,1,0},1.0,parallel};
+        auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        if (!native) QSKIP("The nanometre camera contract is specific to the RHI viewer");
+        auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        QVERIFY(readout);
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(viewer.viewState().camera3D.has_value(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+
+        // Painted size of the flat square, as fractions of the picture height.
+        const auto painted = [native] {
+            const auto image = native->grabFramebuffer();
+            if (image.isNull()) return QSizeF();
+            const auto background = image.pixel(1,1);
+            int left = image.width(), right = -1, top = image.height(), bottom = -1;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    if (image.pixel(x,y) != background) {
+                        left = std::min(left,x); right = std::max(right,x);
+                        top = std::min(top,y); bottom = std::max(bottom,y);
+                    }
+            return QSizeF(double(right - left + 1) / image.height(), double(bottom - top + 1) / image.height());
+        };
+        const auto distance = [](const GraphicsCameraState& camera) {
+            return std::hypot(camera.position[0]-camera.focalPoint[0], camera.position[1]-camera.focalPoint[1],
+                              camera.position[2]-camera.focalPoint[2]);
+        };
+        QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
+        const auto fit = painted();
+        const auto clear = native->grabFramebuffer().pixel(1,1);
+        const auto start = *viewer.viewState().camera3D;
+        QVERIFY(fit.height() > .3 && fit.height() < .95);
+
+        // The centre sample is under the centre pixel in every step.
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,{native->width()/2,native->height()/2});
+        const auto expected = QStringLiteral("Sample 12  X 0.000  Y 0.000 (nm)  Z %1.000 nm").arg(3 * int(pitch));
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expected,2000);
+
+        // A 60 degree tilt keeps the eye distance and halves the painted height.
+        submitted.clear();
+        QVERIFY(viewer.adjust3DCamera(0,60,1));
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto tilted = *viewer.viewState().camera3D;
+        QVERIFY(std::abs(distance(tilted) / distance(start) - 1) < 1.e-9);
+        QVERIFY(std::abs((tilted.position[2]-tilted.focalPoint[2]) / distance(start) - .5) < 1.e-9);
+        const auto flat = painted();
+        QVERIFY2(flat.height() < fit.height() * .7 && flat.height() > fit.height() * .4,
+                 qPrintable(QStringLiteral("tilted %1 of %2").arg(flat.height()).arg(fit.height())));
+
+        // Zooming in by 1/4 and out again scales the picture.
+        QVERIFY(viewer.adjust3DCamera(0,-60,1));
+        submitted.clear();
+        QVERIFY(viewer.adjust3DCamera(0,0,.25));
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto small = painted();
+        QVERIFY2(std::abs(small.height() / fit.height() - .25) < .03,
+                 qPrintable(QStringLiteral("zoomed %1 of %2").arg(small.height()).arg(fit.height())));
+        submitted.clear();
+        QVERIFY(viewer.adjust3DCamera(0,0,100)); // 25 times the fit: a sixth of one grid cell.
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const auto filled = native->grabFramebuffer();
+        QVERIFY(!filled.isNull());
+        for (const int x : {1, filled.width() / 2, filled.width() - 2})
+            for (const int y : {1, filled.height() / 2, filled.height() - 2})
+                QVERIFY(filled.pixel(x,y) != clear);
+        QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,{native->width()/2,native->height()/2});
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expected,2000);
     }
 
     void singlePointGetsFallbackCamera()
@@ -1943,8 +2047,8 @@ private slots:
             QCOMPARE(picked.last().at(0).toString(),expected);
             QCOMPARE(native->property("submittedInspectionRevision"),originalRevision);
         };
-        const QString front = QStringLiteral("Point 3  X 1000.000  Y -2000.000  Z 4.000 mm  S 11.25  RGB [201, 30, 10]");
-        const QString rear = QStringLiteral("Point 0  X 1000.000  Y -2000.000  Z -1.000 mm  S 1  RGB [4, 5, 203]");
+        const QString front = QStringLiteral("Point 3  X 1000000.000  Y -2000000.000  Z 4000.000 \u00B5m  S 11.25  RGB [201, 30, 10]");
+        const QString rear = QStringLiteral("Point 0  X 1000000.000  Y -2000000.000  Z -1000.000 \u00B5m  S 1  RGB [4, 5, 203]");
         pick(front);
         last = submitted.size();
         appearance.backfaceCulling = true;
@@ -2026,7 +2130,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(markerCenter(capture(),canvas->size()),2000);
         const auto first=*markerCenter(capture(),canvas->size());
         QVERIFY(QLineF(first,source()).length()<2.);
-        qInfo() << "Rendered RHI source marker:" << picked << first
+        qInfo() << "Rendered RHI source marker:" << logged(picked) << first
                 << "logical" << canvas->size() << "physical" << capture().size();
 
         // Yaw about the unchanged focal point foreshortens X but not Y.
@@ -2127,6 +2231,13 @@ private slots:
         QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
         QVERIFY(values.isValid());
         // Plane n=(3,0,4) through (999.5,0,0.2) mm, evaluation at X=1000 mm.
+        // The source is in micrometres; the readout follows the configured unit.
+        const auto showIn=[&viewer](GraphicsLengthDisplayUnit unit) {
+            auto options=viewer.displayOptions();
+            options.lengthDisplayUnit=unit;
+            viewer.setDisplayOptions(options);
+        };
+        showIn(GraphicsLengthDisplayUnit::Millimeter);
         const auto plane=GraphicsReferencePlane::fromPointAndNormal({999.5,0.,.2},{3,0,4});
         QVERIFY(plane && !viewer.setRangeInspectionReferencePlane(plane)); // No selection yet.
         QCOMPARE(viewer.setFrame(frameFor(3,350,101,false)).status,GraphicsSubmitStatus::Accepted);
@@ -2176,6 +2287,15 @@ private slots:
 
         QVERIFY(viewer.setRangeInspectionReferencePlane(plane));
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expectedA,2000);
+        for (const auto& [shown,text] : {
+                 std::pair{GraphicsLengthDisplayUnit::Automatic,
+                     QStringLiteral("Sample 4  X 1000000.000  Y 0.000 (\u00B5m)  Z -300.000 \u00B5m  Raw 101  Plane deviation -100 \u00B5m")},
+                 std::pair{GraphicsLengthDisplayUnit::Nanometer,
+                     QStringLiteral("Sample 4  X 1000000000.000  Y 0.000 (nm)  Z -300000.000 nm  Raw 101  Plane deviation -100000 nm")},
+                 std::pair{GraphicsLengthDisplayUnit::Millimeter,expectedA}}) {
+            showIn(shown);
+            QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text,2000);
+        }
 
         const auto a=native->property("submittedInspectionRevision").toULongLong();
         native->setUpdatesEnabled(false);
@@ -2195,7 +2315,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expectedB,2000);
         QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),position).length()<4.,2000);
-        qInfo() << "Submitted calibrated reference plane:" << expectedA << expectedB;
+        qInfo() << "Submitted calibrated reference plane:" << logged(expectedA) << logged(expectedB);
 
         for (const auto& frame : std::array{
             std::tuple{500.f,std::uint16_t{303},true,"Picked sample has no valid point"},
@@ -2540,7 +2660,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),2500);
         QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),picked,2000);
-        qInfo() << "RHI Surface opacity 1/0/1: pixels and pick restored" << picked;
+        qInfo() << "RHI Surface opacity 1/0/1: pixels and pick restored" << logged(picked);
     }
 
 
@@ -2608,8 +2728,8 @@ private slots:
         const auto py = hit.y() * picture.height() / native->height();
         QVERIFY(picture.pixel(px,py) != picture.pixel(1,1));
         const auto text = [=](bool second) {
-            QString result = QStringLiteral("Point %1  X 1000.000  Y -2000.000  Z %2 mm")
-                .arg(mesh ? 3 : 1).arg(second ? QStringLiteral("5.000") : QStringLiteral("4.000"));
+            QString result = QStringLiteral("Point %1  X 1000000.000  Y -2000000.000  Z %2 \u00B5m")
+                .arg(mesh ? 3 : 1).arg(second ? QStringLiteral("5000.000") : QStringLiteral("4000.000"));
             if (mesh) result += second ? QStringLiteral("  S 23.75") : QStringLiteral("  S 11.25");
             return result + (second ? QStringLiteral("  RGB [35, 56, 187]") : QStringLiteral("  RGB [201, 30, 10]"));
         };
@@ -2626,7 +2746,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
             QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
-                QStringLiteral("Point 0  X 1000.000  Y -2000.000  Z -1.000 mm  S 1  RGB [4, 5, 6]"),2000);
+                QStringLiteral("Point 0  X 1000000.000  Y -2000000.000  Z -1000.000 \u00B5m  S 1  RGB [4, 5, 6]"),2000);
             count = submitted.size();
             QVERIFY(viewer.set3DCamera(camera));
             QTRY_VERIFY_WITH_TIMEOUT(submitted.size() > count,2500);
@@ -2710,7 +2830,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text(true),2000);
-        qInfo() << (mesh ? "Native direct mesh" : "Native direct cloud") << text(false) << text(true);
+        qInfo() << (mesh ? "Native direct mesh" : "Native direct cloud") << logged(text(false)) << logged(text(true));
     }
 
     void pointCloudOpacityControlsPixelsAndSubmittedPick()
@@ -2753,7 +2873,7 @@ private slots:
         QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
         QVERIFY(viewer.set3DCamera(camera));
         QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
-        const auto original = QStringLiteral("Point 1  X 1000.000  Y -2000.000  Z 4.000 mm  RGB [201, 30, 10]");
+        const auto original = QStringLiteral("Point 1  X 1000000.000  Y -2000000.000  Z 4000.000 \u00B5m  RGB [201, 30, 10]");
         const auto click = [&](QPoint at) {
             QMouseEvent down(QEvent::MouseButtonPress,at,native->mapToGlobal(at),
                              Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);

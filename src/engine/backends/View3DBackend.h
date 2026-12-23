@@ -116,6 +116,8 @@ public:
     /** @brief Applies existing camera rotation and dolly paths; GUI thread only. */
     void adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor);
     bool setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane);
+    /** @brief Sets the unit of the picked coordinates in hoverInfoChanged(). */
+    void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
 

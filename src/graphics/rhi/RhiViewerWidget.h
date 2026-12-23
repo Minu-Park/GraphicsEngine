@@ -66,6 +66,7 @@ public:
     void setNextRangeInspectionResource(QString resource) { m_nextRangeInspectionResource = std::move(resource); }
     bool setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane);
     void setPointInspectionEnabled(bool enabled);
+    void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept { return m_inspection; }
 
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters>);
@@ -123,6 +124,7 @@ private:
     void collectPlanePoint(const std::optional<InspectionSample>&);
     void reportPlaneProgress(const QString& reason = {});
     [[nodiscard]] QString rangeInspectionText(const PickedRangeSample&) const;
+    [[nodiscard]] QString inspectionText(const InspectionSample&) const;
     void panCamera(double dx, double dy);
     struct ContentBounds
     {
@@ -170,6 +172,7 @@ private:
     bool m_inspection = true;
     bool m_diagnostics = false;
     bool m_preserveHint = false;
+    GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     QString m_lastInspection;
     QString m_nextRangeInspectionResource;
     std::optional<RangePickAnchor> m_rangePick;

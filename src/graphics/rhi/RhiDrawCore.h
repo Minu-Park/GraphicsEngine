@@ -105,7 +105,7 @@ struct PickedRangeSample
     std::size_t sample;
     std::array<double, 3> position; // Physical mm, except PixelGrid X/Y are columns/rows.
     bool pixelGridXY;
-    bool hasLengthUnit;
+    GraphicsLengthUnit lengthUnit; // Of the source; Unspecified means unitless numbers.
     float depthSample;
     std::optional<std::uint16_t> rawSensorDepth;
     std::optional<float> intensity;
@@ -128,8 +128,8 @@ struct PickedGeometryVertex
 {
     std::uint64_t revision;
     std::size_t vertex;
-    std::array<double, 3> position; // Original coordinates, converted to mm if calibrated.
-    bool calibrated;
+    std::array<double, 3> position; // Original coordinates, converted to mm if it has a unit.
+    GraphicsLengthUnit lengthUnit;     // Of the source.
     std::optional<float> scalar;
     std::optional<std::array<std::uint8_t, 3>> rgb;
 };
@@ -156,6 +156,10 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
     const std::atomic<bool>* cancelled = nullptr);
 
 inline const QColor clearColor{22, 26, 33};
+
+// Smallest near plane and parallel scale that DrawCore::setCamera accepts, in
+// mm. It is a thousandth of 1 nm, so a view can zoom far into a 1 nm grid.
+inline constexpr double minimumCameraLength = 1.e-9;
 
 class DrawCore final
 {

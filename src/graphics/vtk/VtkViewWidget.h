@@ -89,8 +89,9 @@ public:
      * @details The first content fits the camera; later frames keep it.
      */
     void setRangeFrame(const RangeFrame& frame, std::uint64_t conversionRevision = 0);
-    /** Applies immutable CPU-prepared geometry; GUI thread only. */
-    void setPreparedRange(RangeSurfaceGeometry&& geometry, std::uint64_t conversionRevision = 0);
+    /** Applies immutable CPU-prepared geometry; GUI thread only. @p source gives the units of the readout. */
+    void setPreparedRange(RangeSurfaceGeometry&& geometry, const RangeFrame* source,
+                          std::uint64_t conversionRevision = 0);
     /** @brief Displays raw scalar-image values on a pixel-coordinate surface. */
     void setScalarImage(const GraphicsImage& image, std::uint64_t conversionRevision = 0);
     void setRangeFrame(RangeFrame&& frame, std::uint64_t conversionRevision = 0);
@@ -165,6 +166,8 @@ public:
     void setScreenProjection(const GraphicsScreenProjection::Transform& transform);
     /** @brief Returns the applied screen projection. */
     [[nodiscard]] const GraphicsScreenProjection::Transform& screenProjection() const noexcept;
+    /** @brief Sets the unit of the picked coordinates; Automatic uses the unit of the source. */
+    void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
     /** Completes after the next VTK render has returned. */
@@ -290,6 +293,15 @@ private:
     [[nodiscard]] std::optional<std::size_t> organizedSampleIndex(vtkIdType pointId) const;
     /** Returns the active point showing a grid sample, or -1 when it has none. */
     [[nodiscard]] vtkIdType organizedPointId(std::size_t sampleIndex) const;
+    /** @brief Units of a readout; Unspecified means bare numbers. */
+    struct ReadoutUnits
+    {
+        GraphicsLengthUnit source = GraphicsLengthUnit::Unspecified; // Shown for Automatic.
+        GraphicsLengthUnit geometry = GraphicsLengthUnit::Unspecified; // Of the VTK points.
+        bool pixelGridXY = false;
+    };
+    /** Range geometry is built in millimetres; a direct cloud or mesh keeps its own unit. */
+    [[nodiscard]] static ReadoutUnits rangeReadoutUnits(const RangeFrame* source) noexcept;
     void updatePickMarkerGeometry();
     void setPickMarkerVisibility(bool visible);
     [[nodiscard]] QString pickInfoText(vtkPolyData* activeData, vtkIdType pointId, const double point[3]) const;
@@ -351,6 +363,8 @@ private:
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;
     QTimer* m_resizeSettledTimer = nullptr;
     QString m_pickInfoText;
+    GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
+    ReadoutUnits m_readoutUnits;
 
     vtkSmartPointer<vtkGenericOpenGLRenderWindow> m_renderWindow;
     vtkSmartPointer<vtkRenderer> m_renderer;

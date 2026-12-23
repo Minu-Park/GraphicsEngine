@@ -1,4 +1,5 @@
 #include "data/detail/GraphicsRangePointIdentity.h"
+#include "graphics/LengthReadout.h"
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsDiagnosticBuffers.h"
 #include "ScreenProjectedInteractorStyle.h"
@@ -41,6 +42,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <vector>
 #include <utility>
@@ -331,19 +333,21 @@ void VtkViewWidget::setScalarImage(
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
     m_surfacePath.setScalarImage(image);
+    m_readoutUnits = {};
     updatePickMarkerFromActiveData();
     applyActiveActor();
     finishGeometryUpdate(shouldResetCamera, conversionRevision);
 }
 
 void VtkViewWidget::setPreparedRange(
-    RangeSurfaceGeometry&& geometry, const std::uint64_t conversionRevision)
+    RangeSurfaceGeometry&& geometry, const RangeFrame* source, const std::uint64_t conversionRevision)
 {
     if (!geometry.topology) return;
     const bool shouldResetCamera = !hasRenderableContent();
     if (m_pointCloudPath.hasData() || m_activeActorKind == ActiveActorKind::PointCloud)
         m_pointCloudPath.clear();
     m_surfacePath.setPreparedRange(std::move(geometry));
+    m_readoutUnits = rangeReadoutUnits(source);
     updatePickMarkerFromActiveData();
     applyActiveActor();
     finishGeometryUpdate(shouldResetCamera, conversionRevision);
@@ -364,6 +368,7 @@ void VtkViewWidget::setRangeFrame(
         m_pointCloudPath.clear();
     }
     m_surfacePath.setRangeFrame(frame);
+    m_readoutUnits = rangeReadoutUnits(&frame);
     updatePickMarkerFromActiveData();
     applyActiveActor();
     finishGeometryUpdate(shouldResetCamera, conversionRevision);
@@ -420,6 +425,7 @@ void VtkViewWidget::setPointCloud(
 
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
+    m_readoutUnits = {cloud.coordinateUnit, cloud.coordinateUnit};
     applyPointCloudData(std::move(cloud), conversionRevision);
 }
 
@@ -438,6 +444,8 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud,
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     const bool consistent = source != nullptr
         && GraphicsRangeGeometry::detail::hasPointRowStarts(*source, rowPointStarts, pointCount);
+    m_readoutUnits = source ? rangeReadoutUnits(source.get())
+                            : ReadoutUnits{cloud.coordinateUnit, cloud.coordinateUnit};
     m_pointCloudSource = consistent ? std::move(source) : nullptr;
     m_pointCloudRowStarts = consistent ? std::move(rowPointStarts) : std::vector<std::size_t>{};
     applyPointCloudData(std::move(cloud), conversionRevision);
@@ -469,6 +477,7 @@ void VtkViewWidget::setSurfaceMesh(
     {
         m_pointCloudPath.clear();
     }
+    m_readoutUnits = {mesh.coordinateUnit, mesh.coordinateUnit};
     m_surfacePath.setSurfaceMesh(std::move(mesh));
     updatePickMarkerFromActiveData();
     applyActiveActor();
@@ -821,6 +830,25 @@ void VtkViewWidget::setPointInspectionEnabled(const bool enabled)
     {
         clearPickInfo();
     }
+}
+
+void VtkViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
+{
+    if (m_lengthDisplayUnit == unit) return;
+    m_lengthDisplayUnit = unit;
+    vtkPolyData* data = activePolyData();
+    if (!m_hasPickMarker || !m_pickMarkerResolved || m_pickInfoText.isEmpty() || data == nullptr
+        || m_pickMarkerPointId < 0 || m_pickMarkerPointId >= data->GetNumberOfPoints()) return;
+    const QString detail = pickInfoText(data, m_pickMarkerPointId, m_pickMarkerPosition.data());
+    if (detail == m_pickInfoText) return;
+    m_pickInfoText = detail;
+    emit hoverInfoChanged(detail);
+}
+
+VtkViewWidget::ReadoutUnits VtkViewWidget::rangeReadoutUnits(const RangeFrame* source) noexcept
+{
+    if (source == nullptr) return {};
+    return {source->lengthUnit, GraphicsLengthUnit::Millimeter, source->usesPixelGridXY()};
 }
 
 bool VtkViewWidget::isPointInspectionEnabled() const noexcept
@@ -1315,11 +1343,22 @@ QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType poi
         return tr("Pixel [%1, %2]  Value %3")
             .arg(point[0], 0, 'f', 0).arg(point[1], 0, 'f', 0).arg(point[2], 0, 'g', 17);
     }
-    QString detail = tr("Point %1  X %2  Y %3  Z %4")
+    const auto unit = resolveGraphicsLengthUnit(m_lengthDisplayUnit, m_readoutUnits.source);
+    const auto length = [&](const double value) {
+        return graphics::lengthReadoutNumber(
+            convertGraphicsLength(value, m_readoutUnits.geometry, GraphicsLengthUnit::Millimeter), unit);
+    };
+    const auto gridNumber = [&](const double value) {
+        return m_readoutUnits.pixelGridXY
+            ? graphics::lengthReadoutNumber(value, GraphicsLengthUnit::Unspecified) : length(value);
+    };
+    QString detail = tr("Point %1  X %2  Y %3")
         .arg(pointId)
-        .arg(point[0], 0, 'f', 3)
-        .arg(point[1], 0, 'f', 3)
-        .arg(point[2], 0, 'f', 3);
+        .arg(gridNumber(point[0]), gridNumber(point[1]));
+    if (m_readoutUnits.pixelGridXY) detail += tr(" (px)");
+    detail += tr("  Z %1").arg(length(point[2]));
+    if (unit != GraphicsLengthUnit::Unspecified)
+        detail += QLatin1Char(' ') + QString::fromUtf8(graphicsLengthUnitSymbol(unit));
 
     if (activeData == nullptr || activeData->GetPointData() == nullptr)
     {
@@ -1329,7 +1368,11 @@ QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType poi
     if (vtkDataArray* scalars = activeData->GetPointData()->GetScalars();
         scalars != nullptr && scalars->GetNumberOfComponents() == 1)
     {
-        detail += tr("  S %1").arg(scalars->GetTuple1(pointId), 0, 'f', 3);
+        const double scalar = scalars->GetTuple1(pointId);
+        // The height scalar is Z itself, in the unit shown for Z.
+        const bool height = scalars->GetName() && std::strcmp(scalars->GetName(), "Height") == 0;
+        detail += tr("  S %1").arg(height ? length(scalar)
+                                           : QString::number(scalar, 'f', 3));
     }
     else if (vtkUnsignedCharArray* colors = vtkUnsignedCharArray::SafeDownCast(activeData->GetPointData()->GetScalars());
              colors != nullptr && colors->GetNumberOfComponents() == 3)

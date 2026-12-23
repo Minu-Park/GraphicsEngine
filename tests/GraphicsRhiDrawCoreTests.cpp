@@ -2,12 +2,14 @@
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/range/GraphicsViewerPreparedDraw.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
+#include "graphics/LengthReadout.h"
 #include "graphics/rhi/RhiDrawCore.h"
 
 #include <QApplication>
 #include <QImage>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSet>
 #include <QtTest/QtTest>
 #include <rhi/qrhi.h>
 #include <rhi/qrhi_platform.h>
@@ -693,7 +695,7 @@ private slots:
         QCOMPARE(sample->anchor.resource, QStringLiteral("range-resource"));
         QCOMPARE(sample->anchor.column, 1);
         QCOMPARE(sample->anchor.row, 0);
-        QVERIFY(sample->hasLengthUnit && !sample->pixelGridXY);
+        QVERIFY(sample->lengthUnit != GraphicsLengthUnit::Unspecified && !sample->pixelGridXY);
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
     }
 
@@ -1627,6 +1629,128 @@ private slots:
         }
         QVERIFY(payload->boundsMinimum == minimum);
         QVERIFY(payload->boundsMaximum == maximum);
+    }
+
+    void nanometreGridDrawsLikeMillimetreGrid_data()
+    {
+        QTest::addColumn<double>("pitchNm");
+        QTest::addColumn<bool>("perspective");
+        QTest::addColumn<bool>("nanometreSource");
+        for (const double pitch : {1., 2., 5., 10.})
+            for (const bool perspective : {false, true})
+                for (const bool nanometres : {true, false})
+                    QTest::newRow(qPrintable(QStringLiteral("%1 nm %2 %3 source").arg(pitch)
+                        .arg(perspective ? QStringLiteral("perspective") : QStringLiteral("parallel"),
+                             nanometres ? QStringLiteral("nm") : QStringLiteral("mm"))))
+                        << pitch << perspective << nanometres;
+    }
+
+    void nanometreGridDrawsLikeMillimetreGrid()
+    {
+        QFETCH(double, pitchNm);
+        QFETCH(bool, perspective);
+        QFETCH(bool, nanometreSource);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+
+        // A roof: the two halves face different ways, so shading separates
+        // them although every sample has the same color. Only the pitch
+        // changes between the pictures, therefore they must match.
+        constexpr int side = 9;
+        struct Shot { QImage image; std::vector<std::array<float, 3>> normals; ge::rhi::PickedRangeSample pick; };
+        const auto shoot = [&](double pitchMm, GraphicsLengthUnit unit, double zoom) -> std::optional<Shot> {
+            const double pitch = convertGraphicsLength(pitchMm, GraphicsLengthUnit::Millimeter, unit);
+            GraphicsFrameBuilder builder;
+            auto range = std::make_shared<RangeFrame>();
+            range->width = range->height = side;
+            range->lengthUnit = unit;
+            range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range->xScale = range->yScale = range->zScale = pitch;
+            range->xOffset = range->yOffset = -4. * pitch;
+            std::vector<float> heights;
+            for (int row = 0; row < side; ++row)
+                for (int column = 0; column < side; ++column) heights.push_back(float(4 - std::abs(column - 4)));
+            range->zValues = own<float>(builder, std::move(heights));
+            range->rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>(side * side * 3, 200));
+            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            if (!prepared) return std::nullopt;
+            auto payload = ge::rhi::makeDrawPayload(*prepared, range, 51);
+            if (!payload) return std::nullopt;
+            Shot shot;
+            for (const auto& vertex : payload->vertices)
+                shot.normals.push_back({vertex.normal[0], vertex.normal[1], vertex.normal[2]});
+
+            // A tilted eye, so a view matrix that ignores the direction fails.
+            GraphicsCameraState camera;
+            camera.parallelProjection = !perspective;
+            camera.parallelScale = 6. * pitchMm / zoom;
+            const double distance = (perspective ? 24. / zoom : 24.) * pitchMm;
+            camera.position = {distance * .6, -distance * .3, distance * .74};
+            camera.viewUp = {0, 1, 0};
+            camera.clippingRange = {distance * .3, distance * 2.};
+            ge::rhi::DrawCore core;
+            core.setPayload(std::move(*payload));
+            if (!core.setCamera(camera)) return std::nullopt;
+            bool ok = false;
+            shot.image = fixture.render(core, logicalSize, true, ok);
+            const auto pick = core.inspect(QPointF(103, 97), logicalSize);
+            if (!ok || !pick) return std::nullopt;
+            shot.pick = std::get<ge::rhi::PickedRangeSample>(*pick);
+            return shot;
+        };
+        const auto unit = nanometreSource ? GraphicsLengthUnit::Nanometer : GraphicsLengthUnit::Millimeter;
+        for (const double zoom : {1., 2.}) {
+            const auto expected = shoot(1., GraphicsLengthUnit::Millimeter, zoom);
+            const auto actual = shoot(pitchNm * 1.e-6, unit, zoom);
+            QVERIFY(expected && actual);
+
+            // The oracle itself shows two shades.
+            QSet<int> shades;
+            for (int x = 0; x < logicalSize.width(); ++x)
+                if (const auto pixel = expected->image.pixel(x, 100); !isClearPixel(pixel, 6)) shades.insert(qRed(pixel) / 16);
+            QVERIFY(shades.size() >= 2);
+
+            QCOMPARE(actual->normals.size(), expected->normals.size());
+            for (std::size_t i = 0; i < expected->normals.size(); ++i) {
+                double cosine = 0;
+                for (int axis = 0; axis < 3; ++axis) cosine += double(actual->normals[i][axis]) * expected->normals[i][axis];
+                QVERIFY2(cosine > .9999, qPrintable(QStringLiteral("normal %1 cosine %2").arg(i).arg(cosine)));
+            }
+            int different = 0;
+            for (int y = 0; y < logicalSize.height(); ++y)
+                for (int x = 0; x < logicalSize.width(); ++x) {
+                    const auto a = actual->image.pixel(x, y), b = expected->image.pixel(x, y);
+                    if (std::abs(qRed(a) - qRed(b)) > 4) ++different;
+                }
+            // Float32 rounding may move single edge pixels.
+            QVERIFY2(different < 100, qPrintable(QStringLiteral("zoom %1: %2 pixels differ").arg(zoom).arg(different)));
+
+            QCOMPARE(actual->pick.sample, expected->pick.sample);
+            for (int axis = 0; axis < 3; ++axis)
+                QVERIFY(std::abs(actual->pick.position[axis] / (pitchNm * 1.e-6) - expected->pick.position[axis]) < 1.e-6);
+        }
+    }
+
+    void lengthReadoutShowsOneNanometreInEveryUnit()
+    {
+        using Unit = GraphicsLengthUnit;
+        const auto text = graphics::lengthReadoutNumber;
+        for (const int pitch : {1, 2, 5, 10}) {
+            const double millimetres = pitch * 1.e-6;
+            QCOMPARE(text(millimetres, Unit::Nanometer), QStringLiteral("%1.000").arg(pitch));
+            QCOMPARE(text(millimetres, Unit::Micrometer), QStringLiteral("0.%1").arg(pitch, 3, 10, QLatin1Char('0')));
+        }
+        QCOMPARE(text(1.e-6, Unit::Millimeter), QStringLiteral("0.000001"));
+        QCOMPARE(text(-1.25e-5, Unit::Micrometer), QStringLiteral("-0.013"));
+        QCOMPARE(text(1.e-5, Unit::Millimeter), QStringLiteral("0.00001"));
+        // A double keeps 1 nm at a large offset.
+        QCOMPARE(text(100.000001, Unit::Millimeter), QStringLiteral("100.000001"));
+        // Trailing zeros stop at three decimals, and a Float32 value shows no rounding error.
+        QCOMPARE(text(4., Unit::Millimeter), QStringLiteral("4.000"));
+        QCOMPARE(text(double(-.3f), Unit::Millimeter), QStringLiteral("-0.300"));
+        QCOMPARE(text(double(100.1f), Unit::Millimeter), QStringLiteral("100.100"));
+        QCOMPARE(text(double(1000.1f), Unit::Unspecified), QStringLiteral("1000.100"));
     }
 
 };
